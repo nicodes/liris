@@ -19,6 +19,9 @@ use serde_json::{Value, json};
 use crate::Result;
 
 pub(super) const VERBS: &[&str] = &[
+    "read-aaf",
+    "import-aaf",
+    "place-aaf",
     "new",
     "import",
     "place-midi",

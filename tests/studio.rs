@@ -12184,6 +12184,22 @@ fn studio_docs_pdf_guards_search_geometry_annotations_and_download() {
     let svg = studio.get("/pdf-page.svg?revision=1&page=page-4");
     svg.assert_status(200);
     assert!(svg.text().contains("viewBox=\"0 0 612 792\""));
+    let source = workspace
+        .liris()
+        .args([
+            "docs",
+            "preview-pdf-page",
+            "main.json",
+            "-",
+            "--page",
+            "page-4",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(source.status.success());
+    assert_eq!(svg.body, source.stdout);
     let annotation = json!({"op":"edit_pdf","edit":{"kind":"set_annotation","id":"glacier",
         "page":"page-4","annotation":"highlight","bounds":bounds,"text":"Verify"}});
     studio
@@ -12291,4 +12307,300 @@ fn studio_canvas_components_share_atomic_variant_and_local_override_edits() {
         .assert_status(200);
     let restored = studio.get("/state").json();
     assert_eq!(restored["components"]["instances"][0], *a);
+}
+
+#[test]
+fn studio_docs_pdf_form_values_are_typed_and_revision_guarded() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let data = STANDARD.encode(pdf_fixture::classic_form());
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"import_pdf","data":data}]}),
+        )
+        .assert_status(200);
+    let one = studio.get("/pdf-form?revision=1&page=page-3").json();
+    assert_eq!(one["fields"][0]["value"], "Alpine team");
+    assert_eq!(one["fields"][1]["read_only"], true);
+    let edit = json!({"op":"edit_pdf","edit":{"kind":"set_field","id":"field-7","value":"New winter team"}});
+    studio
+        .post("/apply", json!({"revision":0,"changes":[edit]}))
+        .assert_status(409);
+    studio
+        .post("/apply", json!({"revision":1,"changes":[edit]}))
+        .assert_status(200);
+    studio
+        .get("/pdf-form?revision=1&page=page-5")
+        .assert_status(409);
+    let two = studio.get("/pdf-form?revision=2&page=page-5").json();
+    assert_eq!(two["fields"][0]["value"], "New winter team");
+    assert_eq!(
+        two["fields"][1]["widgets"][0]["display_bounds"],
+        json!([68.0, 50.0, 88.0, 70.0])
+    );
+    let exported = studio.get("/pdf-export.pdf?revision=2");
+    exported.assert_status(200);
+    let cli = workspace
+        .liris()
+        .args(["docs", "export-pdf", "main.json", "-", "--if-revision", "2"])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    assert_eq!(exported.body, cli.stdout);
+}
+
+#[test]
+fn studio_docs_pdf_redaction_requires_revision_and_exports_fresh_page_images() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let data = STANDARD.encode(pdf_fixture::two_pages());
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"import_pdf","data":data}]}),
+        )
+        .assert_status(200);
+    studio
+        .get("/pdf-redacted.pdf?revision=1&dpi=72")
+        .assert_status(422);
+    let region = json!({"op":"edit_pdf","edit":{"kind":"set_redaction","id":"test","page":"page-4","bounds":[50,160,200,186]}});
+    studio
+        .post("/apply", json!({"revision":1,"changes":[region]}))
+        .assert_status(200);
+    studio
+        .get("/pdf-redacted.pdf?revision=1&dpi=72")
+        .assert_status(409);
+    studio.get("/pdf-export.pdf?revision=2").assert_status(422);
+    studio
+        .get("/pdf-export.pdf?revision=2&allow_unredacted=false")
+        .assert_status(422);
+    studio
+        .get("/pdf-export.pdf?revision=2&allow_unredacted=1")
+        .assert_status(400);
+    studio
+        .get("/pdf-pages?revision=2&allow_unredacted=true")
+        .assert_status(400);
+    let ordinary = studio.get("/pdf-export.pdf?revision=2&allow_unredacted=true");
+    ordinary.assert_status(200);
+    assert!(
+        ordinary
+            .headers
+            .contains("filename=\"main-unredacted.pdf\"")
+    );
+    assert!(String::from_utf8_lossy(&ordinary.body).contains("Glacier field notes"));
+    let review = studio.get("/pdf-redaction-review?revision=2&dpi=72").json();
+    assert_eq!(review["ready"], true);
+    assert_eq!(review["pages_losing_text_search"], 2);
+    let pdf = studio.get("/pdf-redacted.pdf?revision=2&dpi=72");
+    pdf.assert_status(200);
+    assert!(pdf.headers.contains("filename=\"main-redacted.pdf\""));
+    let raw = String::from_utf8_lossy(&pdf.body);
+    assert!(!raw.contains("Glacier field notes"));
+    assert!(!raw.contains("/Font"));
+    let same = workspace
+        .liris()
+        .args([
+            "docs",
+            "export-redacted-pdf",
+            "main.json",
+            "-",
+            "--dpi",
+            "72",
+            "--if-revision",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    assert!(same.status.success());
+    assert_eq!(pdf.body, same.stdout);
+    assert_eq!(
+        studio.get("/pdf-search?revision=2&query=Glacier").json()["hits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn studio_canvas_penpot_preflight_guards_losses_conflicts_and_snapshot_placement() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    workspace.draw(&["new", "source.json", "--width", "240", "--height", "160"]);
+    workspace.draw(&["apply","source.json",r##"[
+        {"op":"create","id":"tile","kind":"rectangle","x":12,"y":12,"width":42,"height":26,"fill":"#287e9b"},
+        {"op":"component","edit":{"action":"create","id":"ticket","root":"tile","name":"Ticket","variant":"default"}}
+    ]"##]);
+    let archive = workspace
+        .liris()
+        .args(["canvas", "export-penpot", "source.json", "-"])
+        .output()
+        .unwrap();
+    assert!(
+        archive.status.success(),
+        "{}",
+        String::from_utf8_lossy(&archive.stderr)
+    );
+    let studio = workspace.serve(&["main.json"]);
+    let upload = |path: &str, body: &[u8]| {
+        studio.raw(
+        &format!(
+            "POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/vnd.penpot\r\nX-Liris-Filename: Ticket.penpot\r\nContent-Length: {1}\r\n\r\n",
+            studio.authority,body.len()
+        ), body,
+    )
+    };
+    assert_eq!(studio.get("/penpot.js").status, 200);
+    let input = upload("/inspect-penpot", &archive.stdout);
+    input.assert_status(200);
+    assert_eq!(input.json()["report"]["components"], 1);
+    let preflight = upload(
+        "/inspect-penpot-place?revision=0&library_only=true",
+        &archive.stdout,
+    );
+    preflight.assert_status(200);
+    assert_eq!(preflight.json()["collisions"], json!([]));
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"create","id":"native","kind":"ellipse","x":0,"y":0,"width":12,"height":10,"fill":"#ad5588"}
+    ]})).assert_status(200);
+    upload(
+        "/place-penpot?revision=0&library_only=true",
+        &archive.stdout,
+    )
+    .assert_status(409);
+    upload("/place-penpot?library_only=true", &archive.stdout).assert_status(400);
+    upload(
+        "/place-penpot?revision=1&library_only=true",
+        &archive.stdout,
+    )
+    .assert_status(200);
+    let placed = studio.get("/state").json();
+    assert_eq!(placed["revision"], 2);
+    assert_eq!(
+        placed["components"]["definitions"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+    let collision = upload(
+        "/inspect-penpot-place?revision=2&library_only=true",
+        &archive.stdout,
+    )
+    .json();
+    assert!(
+        collision["collisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item == "Component name \"Ticket\"")
+    );
+    upload(
+        "/place-penpot?revision=2&library_only=true",
+        &archive.stdout,
+    )
+    .assert_status(422);
+    studio.get("/penpot-info?revision=1").assert_status(409);
+    let report = studio.get("/penpot-info?revision=2").json();
+    assert_eq!(report["report"]["components"], 1);
+    let download = studio.get("/export.penpot?revision=2");
+    download.assert_status(200);
+    assert!(
+        download
+            .headers
+            .to_ascii_lowercase()
+            .contains("content-type: application/vnd.penpot")
+    );
+    assert!(download.body.starts_with(b"PK\x03\x04"));
+    let reopened = upload("/import-penpot", &download.body);
+    reopened.assert_status(201);
+    let url = reopened.json()["project"]["url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let opened = studio.get(&format!("{url}state")).json();
+    assert_eq!(
+        opened["components"]["definitions"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert!(studio.get("/state").json().get("components").is_none());
+
+    let mut invalid = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+    invalid
+        .start_file("../manifest.json", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    invalid.write_all(b"{}").unwrap();
+    let invalid = invalid.finish().unwrap().into_inner();
+    upload("/inspect-penpot", &invalid).assert_status(422);
+}
+
+#[test]
+fn aaf_studio_places_selected_audio_on_active_video_with_revision_guards() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    workspace.draw(&[
+        "apply",
+        "main.json",
+        r#"[{"op":"set_timeline","fps":24,"frames":48}]"#,
+    ]);
+    let studio = workspace.serve(&["main.json"]);
+    let file = support::aaf::file(support::aaf::Case {
+        nested_second: true,
+        ..Default::default()
+    });
+    let binary = |route: &str, bytes: &[u8]| {
+        studio.raw(&format!(
+        "POST {route} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/octet-stream\r\nContent-Length: {1}\r\n\r\n",
+        studio.authority, bytes.len()),bytes)
+    };
+    let plan = binary("/read-aaf", &file);
+    assert_eq!(plan.status, 200, "{}", plan.json());
+    let info = plan.json();
+    let id = info["tracks"][0]["clips"][0]["source"].as_str().unwrap();
+    assert!(info["tracks"][1]["unsupported"].is_string());
+    let media = support::aaf::mono_wav();
+    let envelope = |ids: Vec<u32>| {
+        let header = serde_json::to_vec(&json!({
+            "options":{"destination":"video","tracks":ids,"prefix":"aaf","offset":1},
+            "aaf_bytes":file.len(),"media":[{"id":id,"bytes":media.len()}]
+        }))
+        .unwrap();
+        let mut bytes = (header.len() as u32).to_le_bytes().to_vec();
+        bytes.extend(header);
+        bytes.extend(&file);
+        bytes.extend(&media);
+        bytes
+    };
+    assert_eq!(studio.get("/state").json()["revision"], 1);
+    let bump = studio.post(
+        "/apply",
+        json!({"revision":1,"changes":[{"op":"set_timeline","fps":24,"frames":50}]}),
+    );
+    assert_eq!(bump.status, 200, "{}", bump.json());
+    let attempted = binary("/place-aaf?revision=1", &envelope(vec![7]));
+    assert_eq!(attempted.status, 409, "{}", attempted.json());
+    assert_eq!(studio.get("/state").json()["revision"], 2);
+    let blocked = binary("/place-aaf?revision=2", &envelope(vec![7, 8]));
+    assert!(blocked.status >= 400);
+    assert_eq!(studio.get("/state").json()["revision"], 2);
+    let committed = binary("/place-aaf?revision=2", &envelope(vec![7]));
+    assert_eq!(committed.status, 200, "{}", committed.json());
+    let saved = studio.get("/state").json();
+    assert_eq!(saved["audio"]["clips"][0]["start"], 2240);
+    assert_eq!(saved["audio"]["clips"][0]["offset"], 1250);
+    assert_eq!(saved["timeline"]["frames"], 50);
+    assert_eq!(saved["tracks"]["audio"][0]["name"], "Rain");
+    assert_eq!(studio.post("/undo", json!({"revision":3})).status, 200);
+    assert!(studio.get("/state").json()["audio"].is_null());
 }

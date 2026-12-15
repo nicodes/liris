@@ -19,17 +19,17 @@ const MAX_INSTANCE_NODES: usize = 2048;
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ComponentLibrary {
-    definitions: BTreeMap<String, Definition>,
-    instances: BTreeMap<String, ComponentInstance>,
+    pub(super) definitions: BTreeMap<String, Definition>,
+    pub(super) instances: BTreeMap<String, ComponentInstance>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Definition {
-    name: String,
-    default_variant: String,
+pub(super) struct Definition {
+    pub(super) name: String,
+    pub(super) default_variant: String,
     roles: BTreeMap<String, Role>,
-    variants: BTreeMap<String, Variant>,
+    pub(super) variants: BTreeMap<String, Variant>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -52,35 +52,35 @@ enum RoleKind {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Variant {
-    name: String,
-    root: String,
-    nodes: BTreeMap<String, String>,
+pub(super) struct Variant {
+    pub(super) name: String,
+    pub(super) root: String,
+    pub(super) nodes: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct ComponentInstance {
-    component: String,
-    variant: String,
-    nodes: BTreeMap<String, String>,
+pub(super) struct ComponentInstance {
+    pub(super) component: String,
+    pub(super) variant: String,
+    pub(super) nodes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    overrides: BTreeMap<String, Fields>,
+    pub(super) overrides: BTreeMap<String, Fields>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Fields {
     #[serde(skip_serializing_if = "Option::is_none")]
-    text: Option<String>,
+    pub(super) text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    fill: Option<String>,
+    pub(super) fill: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    stroke: Option<String>,
+    pub(super) stroke: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    visible: Option<bool>,
+    pub(super) visible: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    opacity: Option<f64>,
+    pub(super) opacity: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -167,7 +167,7 @@ fn name(value: &str) -> Result<(), String> {
 }
 
 impl Fields {
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         *self == Self::default()
     }
 
@@ -829,7 +829,7 @@ impl Document {
         self.components.validate(self)
     }
 
-    fn rebuild_component(&mut self, id: &str, work: &mut usize) -> Result<(), String> {
+    pub(super) fn rebuild_component(&mut self, id: &str, work: &mut usize) -> Result<(), String> {
         let instance = self.components.instance(id)?.clone();
         let variant = self.components.effective_variant(&instance)?.clone();
         let hierarchy = Hierarchy::new(self)?;

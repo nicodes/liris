@@ -18,6 +18,7 @@ pub(super) struct Page {
     pub(super) contents: Vec<usize>,
     pub(super) extras: Dict,
     pub(super) annotations: Vec<PdfAnnotation>,
+    pub(super) widgets: Vec<usize>,
 }
 
 #[derive(Clone, Default)]
@@ -135,7 +136,7 @@ impl Visitor<'_> {
                     .resources
                     .unwrap_or_else(|| Arc::new(Value::Dict(Dict::new())));
                 let contents = self.contents(dict)?;
-                let annotations = self.annotations(dict, crop, id)?;
+                let (annotations, widgets) = self.annotations(dict, crop, id)?;
                 let extras = [b"BleedBox".as_slice(), b"TrimBox", b"ArtBox", b"Group"]
                     .into_iter()
                     .filter_map(|key| get(dict, key).map(|value| (key.to_vec(), value.clone())))
@@ -149,6 +150,7 @@ impl Visitor<'_> {
                     contents,
                     extras,
                     annotations,
+                    widgets,
                 });
                 Ok(1)
             }
@@ -182,9 +184,9 @@ impl Visitor<'_> {
         page: &Dict,
         crop: PdfBox,
         page_id: usize,
-    ) -> Result<Vec<PdfAnnotation>, String> {
+    ) -> Result<(Vec<PdfAnnotation>, Vec<usize>), String> {
         let Some(annots) = get(page, b"Annots") else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         };
         let items = self
             .file
@@ -195,6 +197,7 @@ impl Visitor<'_> {
             return Err("PDF annotations exceed the page limit".into());
         }
         let mut result = Vec::new();
+        let mut widgets = Vec::new();
         for (index, item) in items.iter().enumerate() {
             let dict = self
                 .file
@@ -202,6 +205,13 @@ impl Visitor<'_> {
                 .dict()
                 .ok_or("invalid PDF annotation dictionary")?;
             let kind = match get(dict, b"Subtype").and_then(Value::name) {
+                Some(b"Widget") => {
+                    widgets.push(
+                        item.reference()
+                            .ok_or("PDF widgets must be indirect objects")?,
+                    );
+                    continue;
+                }
                 Some(b"Text") => PdfKind::Note,
                 Some(b"Highlight") => PdfKind::Highlight,
                 _ => return Err("PDF import supports Text notes and Highlight annotations".into()),
@@ -242,7 +252,7 @@ impl Visitor<'_> {
             annotation.validate(crop)?;
             result.push(annotation);
         }
-        Ok(result)
+        Ok((result, widgets))
     }
 }
 

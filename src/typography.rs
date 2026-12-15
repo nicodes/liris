@@ -59,15 +59,15 @@ enum Align {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Typography {
-    text: String,
-    font: String,
+    pub(super) text: String,
+    pub(super) font: String,
     #[serde(default, skip_serializing_if = "FontAxes::is_empty")]
     axes: FontAxes,
-    family: String,
-    style: String,
-    size: f64,
-    tracking: f64,
-    leading: f64,
+    pub(super) family: String,
+    pub(super) style: String,
+    pub(super) size: f64,
+    pub(super) tracking: f64,
+    pub(super) leading: f64,
     align: Align,
     #[serde(
         default,

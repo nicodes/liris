@@ -15,10 +15,10 @@ pub(super) const BASE: &str = "base";
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ColorMode {
-    pub(super) id: String,
-    pub(super) name: String,
+    pub(crate) id: String,
+    pub(crate) name: String,
     #[serde(deserialize_with = "read_values")]
-    pub(super) values: BTreeMap<String, String>,
+    pub(crate) values: BTreeMap<String, String>,
 }
 
 fn read_values<'de, D: Deserializer<'de>>(
@@ -54,7 +54,7 @@ fn read_values<'de, D: Deserializer<'de>>(
 }
 
 impl Document {
-    pub(super) fn active_mode(&self) -> &str {
+    pub(crate) fn active_mode(&self) -> &str {
         self.active_color_mode.as_deref().unwrap_or(BASE)
     }
 

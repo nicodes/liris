@@ -22264,6 +22264,51 @@ fn beats_two_cli_discovers_instruments_and_round_trips_tempo_midi() {
 mod pdf_fixture;
 
 #[test]
+fn docs_pdf_page_preview_uses_stable_ids_and_guards_source_artwork() {
+    let workspace = Workspace::new();
+    let pdf = |args: &[&str]| workspace.workspace_ok("docs", args);
+    fs::write(workspace.0.join("letter.pdf"), pdf_fixture::two_pages()).unwrap();
+    pdf(&["import-pdf", PROJECT, "letter.pdf"]);
+    pdf(&["rotate-pdf-page", PROJECT, "page-4", "--degrees", "90"]);
+    let preview = |file: &str, page: &str, rev: &str| {
+        workspace
+            .workspace_command(
+                "docs",
+                &[
+                    "preview-pdf-page",
+                    PROJECT,
+                    file,
+                    "--page",
+                    page,
+                    "--if-revision",
+                    rev,
+                ],
+            )
+            .output()
+            .unwrap()
+    };
+    let result = preview("current.svg", "page-4", "1");
+    assert!(result.status.success());
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["source_only"], true);
+    let source = fs::read(workspace.0.join("current.svg")).unwrap();
+    assert!(String::from_utf8_lossy(&source).contains("viewBox=\"0 0 792 612\""));
+    assert_eq!(source, preview("-", "page-4", "1").stdout);
+    for (file, page, rev) in [
+        ("current.svg", "page-6", "1"),
+        ("stale.svg", "page-4", "0"),
+        ("missing.svg", "page-0", "1"),
+        ("wrong.pdf", "page-4", "1"),
+    ] {
+        assert!(!preview(file, page, rev).status.success());
+        if file != "current.svg" {
+            assert!(!workspace.0.join(file).exists());
+        }
+    }
+    assert_eq!(fs::read(workspace.0.join("current.svg")).unwrap(), source);
+}
+
+#[test]
 fn docs_pdf_cli_persists_search_annotations_and_portable_export() {
     let workspace = Workspace::new();
     let pdf = |args: &[&str]| workspace.workspace_ok("docs", args);
@@ -22271,6 +22316,7 @@ fn docs_pdf_cli_persists_search_annotations_and_portable_export() {
     for verb in [
         "import-pdf",
         "read-pdf",
+        "preview-pdf-page",
         "search-pdf",
         "move-pdf-page",
         "rotate-pdf-page",
@@ -22822,4 +22868,704 @@ fn canvas_components_place_a_nested_card_in_existing_auto_layout() {
         .unwrap();
     assert!(emitted.status.success());
     assert!(String::from_utf8_lossy(&emitted.stdout).contains("#ece3cd"));
+}
+
+#[test]
+fn docs_pdf_form_edits_share_widget_values_and_reopen_as_real_fields() {
+    let workspace = Workspace::new();
+    let pdf = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("docs", args);
+    for verb in ["read-pdf-form", "set-pdf-field"] {
+        assert_eq!(pdf(&["describe", verb]), pdf(&[verb, "--help"]));
+    }
+    fs::write(workspace.0.join("paper.pdf"), pdf_fixture::classic_form()).unwrap();
+    pdf(&["import-pdf", PROJECT, "paper.pdf"]);
+    let original = pdf(&["read-pdf-form", PROJECT, "--if-revision", "0"]);
+    assert_eq!(
+        original["fields"][0]["widgets"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(
+        original["fields"][1]["widgets"][0]["display_bounds"],
+        json!([68.0, 50.0, 88.0, 70.0])
+    );
+    assert_eq!(original["fields"][2]["read_only"], true);
+    reject(&["set-pdf-field", PROJECT, "field-11", "--text", "Revised"]);
+    reject(&["set-pdf-field", PROJECT, "field-7", "--checked", "true"]);
+    pdf(&[
+        "set-pdf-field",
+        PROJECT,
+        "field-7",
+        "--text",
+        "New winter team",
+        "--if-revision",
+        "0",
+    ]);
+    pdf(&[
+        "set-pdf-field",
+        PROJECT,
+        "field-10",
+        "--checked",
+        "true",
+        "--if-revision",
+        "1",
+    ]);
+    reject(&["read-pdf-form", PROJECT, "--if-revision", "1"]);
+    let second = pdf(&["read-pdf-form", PROJECT, "--page", "page-5"]);
+    assert_eq!(second["fields"][0]["value"], "New winter team");
+    assert_eq!(second["fields"][1]["value"], true);
+    pdf(&["export-pdf", PROJECT, "completed.pdf", "--if-revision", "2"]);
+    let bytes = fs::read(workspace.0.join("completed.pdf")).unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("/AcroForm"));
+    assert!(String::from_utf8_lossy(&bytes).contains("/AS /Ready"));
+    pdf(&["import-pdf", "complete.json", "completed.pdf"]);
+    let reopened = pdf(&["read-pdf-form", "complete.json"]);
+    assert_eq!(
+        reopened["fields"][0]["widgets"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(reopened["fields"][0]["value"], "New winter team");
+    assert_eq!(reopened["fields"][1]["value"], true);
+    assert_eq!(reopened["fields"][2]["read_only"], true);
+    pdf(&["undo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(
+        pdf(&["read-pdf-form", PROJECT])["fields"][1]["value"],
+        false
+    );
+    pdf(&["redo", PROJECT, "--if-revision", "3"]);
+    assert_eq!(pdf(&["read-pdf-form", PROJECT])["fields"][1]["value"], true);
+}
+
+#[test]
+fn docs_pdf_redaction_is_export_only_and_irreversible() {
+    let workspace = Workspace::new();
+    let pdf = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("docs", args);
+    for verb in [
+        "set-pdf-redaction",
+        "remove-pdf-redaction",
+        "review-pdf-redaction",
+        "export-redacted-pdf",
+    ] {
+        assert_eq!(pdf(&["describe", verb]), pdf(&[verb, "--help"]));
+    }
+    fs::write(workspace.0.join("source.pdf"), pdf_fixture::two_pages()).unwrap();
+    pdf(&["import-pdf", PROJECT, "source.pdf"]);
+    reject(&["export-redacted-pdf", PROJECT, "empty.pdf"]);
+    reject(&[
+        "set-pdf-redaction",
+        PROJECT,
+        "outside",
+        "--page",
+        "page-4",
+        "--bounds",
+        "0,0,900,900",
+    ]);
+    pdf(&[
+        "set-pdf-redaction",
+        PROJECT,
+        "glacier",
+        "--page",
+        "page-4",
+        "--bounds",
+        "50,160,200,186",
+        "--if-revision",
+        "0",
+    ]);
+    let review = pdf(&[
+        "review-pdf-redaction",
+        PROJECT,
+        "--dpi",
+        "72",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(review["ready"], true);
+    assert_eq!(review["page_count"], 2);
+    assert_eq!(review["affected_pages"], 1);
+    assert_eq!(review["pages_losing_text_search"], 2);
+    assert_eq!(pdf(&["read-pdf", PROJECT])["pending_redactions"], 1);
+    for output in ["-", "leak.pdf"] {
+        reject(&["export-pdf", PROJECT, output]);
+        reject(&["export-pdf", PROJECT, output, "--allow-unredacted", "false"]);
+    }
+    reject(&[
+        "export-redacted-pdf",
+        PROJECT,
+        "leak.pdf",
+        "--allow-unredacted",
+        "true",
+    ]);
+    assert!(!workspace.0.join("leak.pdf").exists());
+    pdf(&[
+        "export-pdf",
+        PROJECT,
+        "original-content.pdf",
+        "--allow-unredacted",
+        "true",
+    ]);
+    let original = fs::read(workspace.0.join("original-content.pdf")).unwrap();
+    assert!(String::from_utf8_lossy(&original).contains("Glacier field notes"));
+    reject(&[
+        "export-redacted-pdf",
+        PROJECT,
+        "stale.pdf",
+        "--if-revision",
+        "0",
+    ]);
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    pdf(&[
+        "export-redacted-pdf",
+        PROJECT,
+        "flattened.pdf",
+        "--dpi",
+        "72",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    let output = fs::read(workspace.0.join("flattened.pdf")).unwrap();
+    let cli = workspace
+        .workspace_command(
+            "docs",
+            &[
+                "export-redacted-pdf",
+                PROJECT,
+                "-",
+                "--dpi",
+                "72",
+                "--if-revision",
+                "1",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    assert_eq!(output, cli.stdout);
+    pdf(&["import-pdf", "flat.json", "flattened.pdf"]);
+    assert_eq!(
+        pdf(&["search-pdf", "flat.json", "Moraine survey"])["hits"],
+        json!([])
+    );
+    assert_eq!(
+        pdf(&["search-pdf", PROJECT, "Glacier field"])["hits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    reject(&[
+        "export-redacted-pdf",
+        PROJECT,
+        "flattened.pdf",
+        "--dpi",
+        "72",
+    ]);
+    pdf(&[
+        "remove-pdf-redaction",
+        PROJECT,
+        "glacier",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(pdf(&["review-pdf-redaction", PROJECT])["ready"], false);
+}
+
+#[test]
+fn penpot_component_source_stays_visible_above_its_backdrop() {
+    let w = Workspace::new();
+    let canvas = |args: &[&str]| w.workspace_ok("canvas", args);
+    canvas(&["new", PROJECT, "--width", "96", "--height", "64"]);
+    w.ok(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "sky",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "96",
+        "--height",
+        "64",
+        "--fill",
+        "#17274a",
+    ]);
+    w.ok(&[
+        "create", PROJECT, "ellipse", "light", "--x", "8", "--y", "8", "--width", "30", "--height",
+        "32", "--fill", "#ff8053",
+    ]);
+    canvas(&[
+        "create-component",
+        PROJECT,
+        "lantern",
+        "light",
+        "--name",
+        "Lantern",
+    ]);
+    canvas(&[
+        "place-component",
+        PROJECT,
+        "lantern",
+        "second",
+        "--x",
+        "52",
+        "--y",
+        "8",
+    ]);
+    canvas(&["export-penpot", PROJECT, "night.penpot"]);
+    canvas(&["import-penpot", "returned.json", "night.penpot"]);
+    w.ok(&["render", PROJECT, "before.png"]);
+    w.ok(&["render", "returned.json", "after.png"]);
+    assert_eq!(
+        fs::read(w.0.join("before.png")).unwrap(),
+        fs::read(w.0.join("after.png")).unwrap()
+    );
+
+    // A new foreground object straddles the source. A single screen
+    // cannot represent both the background and foreground ordering.
+    w.ok(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "tag",
+        "--x",
+        "8",
+        "--y",
+        "16",
+        "--width",
+        "40",
+        "--height",
+        "4",
+        "--fill",
+        "#ffffff",
+    ]);
+    let report = canvas(&["inspect-penpot-export", PROJECT]);
+    assert!(
+        report["report"]["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("stacking order"))
+    );
+    w.workspace_fails("canvas", &["export-penpot", PROJECT, "unreviewed.penpot"]);
+    assert!(!w.0.join("unreviewed.penpot").exists());
+}
+
+#[test]
+fn canvas_penpot_round_trip_keeps_editable_sources_variants_tokens_layout_and_navigation() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let rejects = |args: &[&str]| workspace.workspace_fails("canvas", args);
+    workspace.ok(&["new", PROJECT, "--width", "350", "--height", "200"]);
+    let font = workspace.0.join("label.ttf");
+    fs::write(
+        &font,
+        include_bytes!("../src/docs/slides/fonts/DejaVuSans.ttf"),
+    )
+    .unwrap();
+    let rectangle = |id, x, y, fill| {
+        json!({
+            "op":"create","id":id,"kind":"rectangle","x":x,"y":y,"width":142,"height":46,"fill":fill
+        })
+    };
+    let component = |edit| json!({"op":"component","edit":edit});
+    let seed = json!([
+        rectangle("primary-bg", 20, 230, "#286372"),
+        rectangle("quiet-bg", 20, 300, "#5c6389"),
+        {"op":"add_board","id":"detail","name":"Confirmation","x":380,"y":0,"width":350,"height":200},
+        {"op":"add_color","id":"accent","name":"Surface.Accent","value":"#286372"},
+        {"op":"bind_color","id":"primary-bg","field":"fill","token":"accent"},
+        {"op":"add_color_mode","id":"night","name":"Night"},
+        {"op":"set_color","id":"accent","mode":"night","value":"#7456a5"},
+        {"op":"create","kind":"rectangle","id":"first","x":0,"y":0,"width":50,"height":30,"fill":"#e6bb63"},
+        {"op":"create","kind":"ellipse","id":"second","x":0,"y":0,"width":50,"height":30,"fill":"#739dba"},
+    ]);
+    canvas(&["apply", PROJECT, &seed.to_string()]);
+    for (id, y, text) in [
+        ("primary", "244", "Book a ferry"),
+        ("quiet", "314", "Check next sail"),
+    ] {
+        canvas(&[
+            "add-text",
+            PROJECT,
+            &format!("{id}-label"),
+            "--text",
+            text,
+            "--font-file",
+            "label.ttf",
+            "--size",
+            "15",
+            "--x",
+            "37",
+            "--y",
+            y,
+            "--fill",
+            "#ffffff",
+        ]);
+        workspace.ok(&[
+            "group",
+            PROJECT,
+            &format!("{id}-art"),
+            &format!("{id}-bg"),
+            &format!("{id}-label"),
+        ]);
+    }
+    canvas(&[
+        "add-frame",
+        PROJECT,
+        "rail",
+        "first",
+        "second",
+        "--x",
+        "10",
+        "--y",
+        "100",
+        "--width",
+        "280",
+        "--height",
+        "60",
+        "--direction",
+        "row",
+        "--gap",
+        "12",
+        "--padding",
+        "8,8,8,8",
+    ]);
+    let setup = json!([
+        component(
+            json!({"action":"create","id":"button","root":"primary-art","name":"Booking button","variant":"primary","variant_name":"Primary"})
+        ),
+        component(
+            json!({"action":"add_variant","id":"button","root":"quiet-art","variant":"quiet","name":"Quiet"})
+        ),
+        component(
+            json!({"action":"place","id":"booking-a","component":"button","variant":"primary","name":"First booking","x":20,"y":24})
+        ),
+        component(
+            json!({"action":"place","id":"booking-b","component":"button","variant":"quiet","name":"Second booking","x":175,"y":24})
+        ),
+        component(
+            json!({"action":"set_override","id":"booking-b","role":"primary-label","fields":{"text":"Two seats"}})
+        ),
+    ]);
+    canvas(&["apply", PROJECT, &setup.to_string()]);
+    let state = canvas(&["read-components", PROJECT, "--instance", "booking-a"]);
+    let bg = state["instances"][0]["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["role"] == "primary-bg")
+        .unwrap();
+    let link = json!([{"op":"set_interaction","id":bg["node"],"board":"main","trigger":"click","action":"navigate","target":"detail"}]);
+    canvas(&["apply", PROJECT, &link.to_string()]);
+    let revision = workspace.inspect()["revision"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    for verb in [
+        "inspect-penpot",
+        "import-penpot",
+        "inspect-penpot-place",
+        "place-penpot",
+        "inspect-penpot-export",
+        "export-penpot",
+    ] {
+        let info = canvas(&["describe", verb]);
+        assert_eq!(info["verb"], verb);
+        assert!(!info["examples"].as_array().unwrap().is_empty());
+        assert_eq!(canvas(&[verb, "--help"]), info);
+    }
+    let export = canvas(&["inspect-penpot-export", PROJECT, "--if-revision", &revision]);
+    assert_eq!(export["report"]["components"], 1);
+    assert_eq!(export["report"]["variants"], 2);
+    assert_eq!(export["report"]["instances"], 2);
+    assert_eq!(export["report"]["bindings"], 2);
+    assert_eq!(export["report"]["interactions"], 1);
+    assert_eq!(export["report"]["warnings"], json!([]));
+    canvas(&[
+        "export-penpot",
+        PROJECT,
+        "design.penpot",
+        "--if-revision",
+        &revision,
+    ]);
+    rejects(&["export-penpot", PROJECT, "design.penpot"]);
+    rejects(&[
+        "export-penpot",
+        PROJECT,
+        "stale.penpot",
+        "--if-revision",
+        "0",
+    ]);
+    assert!(!workspace.0.join("stale.penpot").exists());
+    let source_report = canvas(&["inspect-penpot", "design.penpot"]);
+    assert_eq!(source_report["components"], 1);
+    assert_eq!(source_report["instances"], 2);
+    assert_eq!(source_report["interactions"], 1);
+    assert_eq!(source_report["warnings"], json!([]));
+    let reopened = "reopened.json";
+    canvas(&["import-penpot", reopened, "design.penpot"]);
+    let reopened_state = canvas(&["inspect", reopened]);
+    let screen = reopened_state["artboards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|board| board["name"] == "Confirmation")
+        .unwrap();
+    assert_eq!(screen["x"], 380.0);
+    let rail = reopened_state["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["name"] == "rail")
+        .unwrap();
+    assert_eq!(rail["frame"]["gap"], 12.0);
+    let state = canvas(&["read-components", reopened]);
+    let first = state["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|instance| instance["bounds"]["x"] == 20.0)
+        .unwrap();
+    let second = state["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|instance| instance["bounds"]["x"] == 175.0)
+        .unwrap();
+    let first_bg = first["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["effective_values"]["fill"] == "#286372")
+        .unwrap();
+    let second_text = second["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["effective_values"]["text"] == "Two seats")
+        .unwrap();
+    let first_bg_id = first_bg["node"].as_str().unwrap();
+    let token = reopened_state["color_tokens"][0]["id"].as_str().unwrap();
+    let source_id = first_bg["source"].as_str().unwrap();
+    let change = json!([
+        {"op":"set_color","id":token,"value":"#007744"},
+        {"op":"set","id":source_id,"width":160}
+    ]);
+    canvas(&["apply", reopened, &change.to_string(), "--if-revision", "0"]);
+    let edited = canvas(&["inspect", reopened]);
+    let bg = edited["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["id"] == first_bg_id)
+        .unwrap();
+    assert_eq!(bg["fill"], "#007744");
+    assert_eq!(bg["width"], 160.0);
+    let retained = canvas(&["read-components", reopened]);
+    let second_now = retained["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|instance| instance["id"] == second["id"])
+        .unwrap();
+    assert!(
+        second_now["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|role| role["node"] == second_text["node"]
+                && role["effective_values"]["text"] == "Two seats")
+    );
+
+    canvas(&[
+        "new",
+        "destination.json",
+        "--width",
+        "350",
+        "--height",
+        "200",
+    ]);
+    // A new destination's initial board covers the linked button. Its
+    // imported hotspot must still navigate from the imported screen.
+    canvas(&["new", "stacked.json", "--width", "1024", "--height", "600"]);
+    canvas(&[
+        "place-penpot",
+        "stacked.json",
+        "design.penpot",
+        "--if-revision",
+        "0",
+    ]);
+    let stacked = canvas(&["inspect-penpot-export", "stacked.json"]);
+    assert_eq!(stacked["report"]["interactions"], 1);
+    assert!(
+        stacked["report"]["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|msg| msg.as_str().unwrap().contains("overlapping"))
+    );
+    canvas(&[
+        "export-penpot",
+        "stacked.json",
+        "stacked.penpot",
+        "--allow-loss",
+        "true",
+    ]);
+    assert_eq!(
+        canvas(&["inspect-penpot", "stacked.penpot"])["interactions"],
+        1
+    );
+    let preview = canvas(&[
+        "inspect-penpot-place",
+        "destination.json",
+        "design.penpot",
+        "--library-only",
+        "true",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(preview["collisions"], json!([]));
+    assert_eq!(preview["report"]["instances"], 0);
+    rejects(&[
+        "place-penpot",
+        "destination.json",
+        "design.penpot",
+        "--library-only",
+        "true",
+    ]);
+    canvas(&[
+        "place-penpot",
+        "destination.json",
+        "design.penpot",
+        "--library-only",
+        "true",
+        "--if-revision",
+        "0",
+    ]);
+    let snapshot = canvas(&["read-components", "destination.json"]);
+    assert_eq!(snapshot["definitions"].as_object().unwrap().len(), 1);
+    assert!(snapshot["instances"].as_array().unwrap().is_empty());
+    let colliding = canvas(&[
+        "inspect-penpot-place",
+        "destination.json",
+        "design.penpot",
+        "--library-only",
+        "true",
+        "--if-revision",
+        "1",
+    ]);
+    assert!(
+        colliding["collisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry == "Component name \"Booking button\"")
+    );
+    let before = fs::read(workspace.0.join("destination.json")).unwrap();
+    rejects(&[
+        "place-penpot",
+        "destination.json",
+        "design.penpot",
+        "--library-only",
+        "true",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(
+        fs::read(workspace.0.join("destination.json")).unwrap(),
+        before
+    );
+    canvas(&["undo", "destination.json", "--if-revision", "1"]);
+    assert!(
+        canvas(&["read-components", "destination.json"])["definitions"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn aaf_cli_selects_one_track_and_reopens_with_exact_clip_ranges() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    fs::write(
+        workspace.0.join("edit.aaf"),
+        support::aaf::file(support::aaf::Case::default()),
+    )
+    .unwrap();
+    fs::write(workspace.0.join("source.wav"), support::aaf::mono_wav()).unwrap();
+    let plan = audio(&["read-aaf", "edit.aaf"]);
+    let id = plan["tracks"][0]["clips"][0]["source"].as_str().unwrap();
+    let mapping = format!("{id}=source.wav");
+    for verb in ["read-aaf", "import-aaf", "place-aaf"] {
+        for describe in [&audio as &dyn Fn(&[&str]) -> Value, &video] {
+            let spec = describe(&["describe", verb]);
+            assert!(spec["syntax"].as_str().unwrap().contains(verb));
+            assert!(spec["examples"][0].as_str().unwrap().contains(verb));
+        }
+    }
+    workspace.workspace_fails(
+        "audio",
+        &["import-aaf", "missing.json", "edit.aaf", "--tracks", "7"],
+    );
+    assert!(!workspace.0.join("missing.json").exists());
+    audio(&[
+        "import-aaf",
+        PROJECT,
+        "edit.aaf",
+        "--tracks",
+        "7",
+        "--media",
+        &mapping,
+        "--offset-samples",
+        "321",
+    ]);
+    let state = audio(&["inspect", PROJECT]);
+    assert_eq!(state["audio"]["clips"][0]["start"], 561);
+    assert_eq!(state["audio"]["clips"][0]["offset"], 1250);
+    assert_eq!(state["audio"]["clips"][0]["length"], 840);
+    assert_eq!(state["tracks"]["audio"][0]["name"], "Rain");
+    workspace.workspace_fails(
+        "audio",
+        &[
+            "place-aaf",
+            PROJECT,
+            "edit.aaf",
+            "--tracks",
+            "7",
+            "--media",
+            &mapping,
+            "--if-revision",
+            "1",
+        ],
+    );
+    assert_eq!(audio(&["inspect", PROJECT]), state);
+    audio(&[
+        "place-aaf",
+        PROJECT,
+        "edit.aaf",
+        "--tracks",
+        "7",
+        "--media",
+        &mapping,
+        "--prefix",
+        "new",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(
+        audio(&["inspect", PROJECT])["tracks"]["audio"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    audio(&["undo", PROJECT, "--if-revision", "1"]);
+    let restored = audio(&["inspect", PROJECT]);
+    assert_eq!(restored["audio"], state["audio"]);
+    assert_eq!(restored["tracks"], state["tracks"]);
 }

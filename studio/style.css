@@ -3191,3 +3191,50 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #canvas-components-recover:not([hidden]){display:grid;gap:7px;padding:8px;border:1px solid var(--line);border-radius:6px}
 #canvas-components-recover h3{margin:0}
 #canvas-components-draft-values{max-height:130px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+#pdf-form-panel, #pdf-form-fields { width: 100%; }
+#pdf-form-title { margin: .25rem 0 .55rem; font-size: 1rem; }
+.pdf-field-form { display: grid; justify-items: start; gap: .4rem; margin-bottom: .65rem; }
+.pdf-field-form label { width: 100%; }
+.pdf-field-form label:has(input[type=checkbox]) { display: flex; align-items: center; justify-content: space-between; }
+#pdf-dialog .pdf-field-form input[type=checkbox] { width: auto; }
+.pdf-widget { cursor: pointer; }
+.pdf-widget-box { fill: #edf6ff; stroke: #4a75a5; stroke-width: 1; }
+.pdf-widget-check { fill: none; stroke: #294f78; stroke-width: 1.5; }
+#pdf-redaction-panel { width: 100%; border-top: 1px solid #454755; padding-top: .65rem; }
+#pdf-redaction-panel summary { font-weight: 600; cursor: pointer; }
+#pdf-redaction-panel form { display: grid; gap: .4rem; justify-items: start; margin: .55rem 0; }
+#pdf-redaction-panel label { display: block; width: 100%; }
+#pdf-redaction-pages { padding-left: 1.1rem; max-height: 10rem; overflow-y: auto; }
+#pdf-redaction-point-status:empty, #pdf-redaction-summary:empty { display: none; }
+.pdf-redaction { fill: none; stroke: #c03936; stroke-width: 2; stroke-dasharray: 7 4; pointer-events: stroke; cursor: pointer; }
+.pdf-redaction.selected { stroke: #a61520; stroke-width: 3; }
+
+#penpot-dialog{width:min(500px,calc(100% - 20px));max-height:calc(100dvh - 20px);overflow:auto;padding:clamp(12px,4vw,24px)}
+#penpot-dialog form,#penpot-report:not([hidden]){display:grid;gap:10px}
+#penpot-dialog :is(h2,h3,p,ul){margin:0;overflow-wrap:anywhere}
+#penpot-dialog label:not([hidden]){display:flex;gap:8px;align-items:baseline}
+#penpot-dialog #penpot-file-label:not([hidden]){display:block}
+#penpot-dialog input[type=file]{display:block;width:100%;min-width:0;margin-top:5px}
+#penpot-report{padding:12px;border:1px solid var(--line);border-radius:8px}
+#penpot-dialog ul{padding-inline-start:20px}
+#penpot-dialog li+li{margin-top:5px}
+#penpot-dialog :is(#penpot-error,#penpot-collisions){color:#ffc1cd}
+#penpot-dialog #penpot-status:empty{display:none}
+#penpot-dialog footer{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+#penpot-dialog footer button{min-height:35px;padding-inline:9px}
+
+#studio-aaf-dialog{inline-size:min(43rem,calc(100vw - 1.5rem));max-block-size:calc(100dvh - 1.5rem);overflow:auto}
+#studio-aaf-dialog header{display:flex;align-items:center;justify-content:space-between;gap:.5rem}
+#studio-aaf-dialog fieldset{min-inline-size:0;border:1px solid #484951;border-radius:.5rem;margin:.6rem 0;padding:.65rem}
+#studio-aaf-fields{border:0!important;padding:0!important}
+#studio-aaf-dialog label{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;margin:.4rem 0}
+#studio-aaf-dialog input:not([type=file],[type=checkbox]),#studio-aaf-dialog select{background:#17181d;border:1px solid #484951;border-radius:.3rem;padding:.35rem;max-inline-size:100%}
+#studio-aaf-dialog input[type=file]{max-inline-size:100%}
+#studio-aaf-dialog p:empty,#studio-aaf-dialog small:empty{display:none}
+#studio-aaf-tracks{list-style:none;padding:0}
+#studio-aaf-tracks li+li{border-top:1px solid #484951}
+#studio-aaf-tracks li,.aaf-source-file{overflow-wrap:anywhere}
+.aaf-source-file span,.aaf-source-file input{flex-basis:100%}
+#studio-aaf-tracks details{margin:.25rem .3rem .55rem}
+#studio-aaf-tracks details ul{padding-left:1.2rem;margin:.45rem 0}
+#studio-aaf-tracks details li span{display:block;color:#c6c7d4}

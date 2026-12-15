@@ -2,7 +2,8 @@ use std::{collections::BTreeMap, io::ErrorKind, path::Path};
 
 use liris::{
     Document, EditBatch, PDF_IMPORT_MAX_BYTES, PDF_MAX_ANNOTATIONS, PDF_MAX_LOCATIONS,
-    PDF_MAX_PAGES, PDF_MAX_QUERY_BYTES, PdfInput, ProjectEdit, ProjectError, ProjectFile, Snapshot,
+    PDF_MAX_PAGES, PDF_MAX_QUERY_BYTES, PDF_MAX_REDACTIONS, PDF_REDACTION_DEFAULT_DPI, PdfInput,
+    ProjectEdit, ProjectError, ProjectFile, Snapshot,
 };
 use serde_json::{Value, json};
 
@@ -11,6 +12,9 @@ use crate::{Result, argument, finite_number, option, read_source, write_binary_s
 pub(super) const VERBS: &[&str] = &[
     "import-pdf",
     "read-pdf",
+    "read-pdf-form",
+    "preview-pdf-page",
+    "set-pdf-field",
     "search-pdf",
     "move-pdf-page",
     "rotate-pdf-page",
@@ -20,6 +24,10 @@ pub(super) const VERBS: &[&str] = &[
     "save-pdf-location",
     "remove-pdf-location",
     "export-pdf",
+    "set-pdf-redaction",
+    "remove-pdf-redaction",
+    "review-pdf-redaction",
+    "export-redacted-pdf",
 ];
 
 pub(super) fn help() -> Value {
@@ -27,12 +35,14 @@ pub(super) fn help() -> Value {
         "import":"Static PDF 1.0–1.7 with a classic cross-reference table, generation-zero objects, and a valid page tree. Imports from a PDF file or stdin. Existing native projects require explicit replacement of their PDF.",
         "edit":"Stable source page IDs survive moves and quarter-turn rotations. Page positions and search hit numbers start at 1. Removing a page also removes its annotations and saved locations from the active document. Undo restores them.",
         "search":"Case-insensitive, whitespace-normalized matches from supported simple font text. Reports missing or simplified content per page. Search locations save a result's source coordinates and stable page ID.",
+        "forms":"Edit values of static AcroForm text fields and checkboxes. Text values use WinAnsi characters, respect field length and multiline settings, and share their value across widgets. Export writes standard editable form fields and explicit appearances. Read-only fields remain read-only.",
         "positions":"Rectangles are X0,Y0,X1,Y1 in points from the unrotated crop's top-left, increasing right and down. Reads report both source bounds and quarter-turned display bounds.",
-        "preview":"Local SVG preview supports simple vector paint, common uncompressed or Flate image streams, JPEG images, and simple-font text. Complex graphics, unsupported encodings, and scanned pages have limited or unavailable preview/search.",
-        "export":"Writes a standalone PDF. Preserves retained page content and resource streams byte-for-byte. Emits editable Text notes and rectangular Highlight annotations.",
-        "unsupported":["encryption","active actions","external streams","interactive forms","incremental and hybrid xrefs","object streams","PDF 2.0","OCR"],
+        "preview":"preview-pdf-page shows the rotated source artwork in SVG. It can expose original text. Annotations, form controls and pending redactions are separate overlays. Use export-redacted-pdf to remove content. Local SVG preview supports simple vector paint, common uncompressed or Flate image streams, JPEG images, and simple-font text. Complex graphics, unsupported encodings, and scanned pages have limited or unavailable preview/search.",
+        "redaction":"Saved rectangles are pending regions. A separate flattened copy replaces their pixels, discards all searchable text on every page, and includes fresh image data only. Review checks complete rendering, rotation, limits and unsupported source content before export.",
+        "export":"Use export-redacted-pdf when you have marked regions. export-pdf --allow-unredacted true deliberately retains original content under every pending region. Writes a standalone PDF. Preserves retained page content and resource streams byte-for-byte. Emits editable Text notes and rectangular Highlight annotations.",
+        "unsupported":["encryption","active actions","external streams","XFA, scripts, nested fields and unsupported field types","incremental and hybrid xrefs","object streams","PDF 2.0","OCR"],
         "limits":{"input_bytes":PDF_IMPORT_MAX_BYTES,"pages":PDF_MAX_PAGES,"annotations":PDF_MAX_ANNOTATIONS,
-            "locations":PDF_MAX_LOCATIONS,"query_bytes":PDF_MAX_QUERY_BYTES},
+            "locations":PDF_MAX_LOCATIONS,"query_bytes":PDF_MAX_QUERY_BYTES,"redaction_regions":PDF_MAX_REDACTIONS},
         "batch_example":[{"op":"edit_pdf","edit":{"kind":"rotate_page","page":"page-5","degrees":90}}]
     })
 }
@@ -54,6 +64,27 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             vec![page_option()],
             "FILE [--page ID]",
             "field.json --page page-5",
+        ),
+        "preview-pdf-page" => (
+            vec![file, argument("output", "new-svg-file-or-stdout", true)],
+            vec![option("page", "stable-pdf-page-id", true)],
+            "FILE OUTPUT.svg|- --page ID",
+            "field.json source.svg --page page-5",
+        ),
+        "read-pdf-form" => (
+            vec![file],
+            vec![page_option()],
+            "FILE [--page ID]",
+            "form.json --page page-3",
+        ),
+        "set-pdf-field" => (
+            vec![file, argument("field", "stable-pdf-field-id", true)],
+            vec![
+                option("text", "win-ansi-text", false),
+                option("checked", "true|false", false),
+            ],
+            "FILE FIELD (--text TEXT | --checked BOOL)",
+            "form.json field-7 --text 'New winter team'",
         ),
         "search-pdf" => (
             vec![file, argument("query", "plain-text", true)],
@@ -107,10 +138,37 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             "FILE ID",
             "field.json repeat-note",
         ),
+        "set-pdf-redaction" => (
+            vec![file, id()],
+            vec![
+                option("page", "stable-pdf-page-id", true),
+                option("bounds", "x0,y0,x1,y1-points", true),
+            ],
+            "FILE ID --page ID --bounds X0,Y0,X1,Y1",
+            "field.json sample-region --page page-5 --bounds 50,152,155,180",
+        ),
+        "remove-pdf-redaction" => (
+            vec![file, id()],
+            vec![],
+            "FILE ID",
+            "field.json sample-region",
+        ),
+        "review-pdf-redaction" => (
+            vec![file],
+            vec![option("dpi", "integer-72-through-240", false)],
+            "FILE [--dpi N]",
+            "field.json --dpi 144",
+        ),
+        "export-redacted-pdf" => (
+            vec![file, argument("output", "new-pdf-file-or-stdout", true)],
+            vec![option("dpi", "integer-72-through-240", false)],
+            "FILE OUTPUT.pdf|- [--dpi N]",
+            "field.json flattened-redacted.pdf --dpi 144",
+        ),
         "export-pdf" => (
             vec![file, argument("output", "new-pdf-file-or-stdout", true)],
-            vec![],
-            "FILE OUTPUT.pdf|-",
+            vec![option("allow-unredacted", "true|false", false)],
+            "FILE OUTPUT.pdf|- [--allow-unredacted BOOL]",
             "field.json reviewed.pdf",
         ),
         _ => return None,
@@ -123,7 +181,11 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
 }
 
 pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
-    let count = if verb == "read-pdf" { 1 } else { 2 };
+    let count = if matches!(verb, "read-pdf" | "read-pdf-form" | "review-pdf-redaction") {
+        1
+    } else {
+        2
+    };
     if args.len() < count || !(args.len() - count).is_multiple_of(2) {
         return Err(format!(
             "Missing PDF arguments or options. Run liris docs describe {verb}"
@@ -174,20 +236,62 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let snapshot = project.read().map_err(|error| error.to_string())?;
     guard(&snapshot, revision)?;
     let mut report = match verb {
-        "read-pdf" | "search-pdf" => {
+        "read-pdf" | "read-pdf-form" | "search-pdf" => {
             let page = flags.remove("--page");
             check(&flags)?;
-            if verb == "read-pdf" {
-                snapshot.document.read_pdf(page)?
-            } else {
-                snapshot.document.search_pdf(&args[1], page)?
+            match verb {
+                "read-pdf" => snapshot.document.read_pdf(page)?,
+                "read-pdf-form" => snapshot.document.read_pdf_form(page)?,
+                _ => snapshot.document.search_pdf(&args[1], page)?,
             }
         }
-        "export-pdf" => {
+        "preview-pdf-page" => {
+            let page = required(&mut flags, "--page")?;
             check(&flags)?;
             let output = &args[1];
             if output == "-" {
-                return write_binary_stdout(&snapshot.document.export_pdf_document()?);
+                return write_binary_stdout(snapshot.document.preview_pdf(page)?.as_bytes());
+            }
+            let path = Path::new(output);
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+            {
+                return Err("PDF source preview requires a .svg filename or -".into());
+            }
+            let bytes = snapshot
+                .write_pdf_preview(path, page)
+                .map_err(|error| error.to_string())?;
+            json!({"output":output,"page":page,"format":"svg","source_only":true,"bytes":bytes})
+        }
+        "review-pdf-redaction" => {
+            let dpi = dpi(&mut flags)?;
+            check(&flags)?;
+            snapshot.document.review_pdf_redaction(dpi)?
+        }
+        "export-pdf" | "export-redacted-pdf" => {
+            let redacted = verb == "export-redacted-pdf";
+            let allow_unredacted = !redacted
+                && flags
+                    .remove("--allow-unredacted")
+                    .map(str::parse::<bool>)
+                    .transpose()
+                    .map_err(|_| "--allow-unredacted expects true or false")?
+                    .unwrap_or(false);
+            let dpi = if redacted {
+                dpi(&mut flags)?
+            } else {
+                PDF_REDACTION_DEFAULT_DPI
+            };
+            check(&flags)?;
+            let output = &args[1];
+            if output == "-" {
+                let data = if redacted {
+                    snapshot.document.export_redacted_pdf(dpi)?
+                } else {
+                    snapshot.document.export_editable_pdf(allow_unredacted)?
+                };
+                return write_binary_stdout(&data);
             }
             let path = Path::new(output);
             if !path
@@ -196,10 +300,13 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             {
                 return Err("PDF export requires a .pdf filename or -".into());
             }
-            let bytes = snapshot
-                .write_pdf_document(path)
-                .map_err(|error| error.to_string())?;
-            json!({"output":output,"bytes":bytes})
+            let bytes = if redacted {
+                snapshot.write_redacted_pdf(path, dpi)
+            } else {
+                snapshot.write_editable_pdf(path, allow_unredacted)
+            }
+            .map_err(|error| error.to_string())?;
+            json!({"output":output,"bytes":bytes,"format":if redacted {"image_only_pdf"}else{"pdf"}})
         }
         _ => {
             let edit = edit(verb, &args[1], flags)?;
@@ -227,6 +334,24 @@ fn guard(snapshot: &Snapshot, revision: Option<u64>) -> Result<()> {
 
 fn edit(verb: &str, id: &str, mut flags: BTreeMap<&str, &str>) -> Result<Value> {
     let result = match verb {
+        "set-pdf-redaction" => {
+            let page = required(&mut flags, "--page")?;
+            let bounds = bounds(&mut flags)?;
+            json!({"kind":"set_redaction","id":id,"page":page,"bounds":bounds})
+        }
+        "remove-pdf-redaction" => json!({"kind":"remove_redaction","id":id}),
+        "set-pdf-field" => {
+            let value = match (flags.remove("--text"), flags.remove("--checked")) {
+                (Some(text), None) => json!(text),
+                (None, Some(checked)) => json!(
+                    checked
+                        .parse::<bool>()
+                        .map_err(|_| "--checked expects true or false")?
+                ),
+                _ => return Err("set-pdf-field requires exactly one of --text or --checked".into()),
+            };
+            json!({"kind":"set_field","id":id,"value":value})
+        }
         "move-pdf-page" => {
             json!({"kind":"move_page","page":id,"to":required(&mut flags,"--to")?.parse::<usize>().map_err(|_|"--to requires a page position")?})
         }
@@ -237,13 +362,7 @@ fn edit(verb: &str, id: &str, mut flags: BTreeMap<&str, &str>) -> Result<Value> 
         "set-pdf-annotation" => {
             let page = required(&mut flags, "--page")?;
             let kind = required(&mut flags, "--kind")?;
-            let bounds = required(&mut flags, "--bounds")?
-                .split(',')
-                .map(|value| finite_number(value, "--bounds"))
-                .collect::<Result<Vec<_>>>()?;
-            if bounds.len() != 4 {
-                return Err("--bounds requires x0,y0,x1,y1 in points".into());
-            }
+            let bounds = bounds(&mut flags)?;
             json!({"kind":"set_annotation","id":id,"page":page,"annotation":kind,"bounds":bounds,
                 "text":flags.remove("--text").unwrap_or_default()})
         }
@@ -258,6 +377,26 @@ fn edit(verb: &str, id: &str, mut flags: BTreeMap<&str, &str>) -> Result<Value> 
     };
     check(&flags)?;
     Ok(result)
+}
+
+fn dpi(flags: &mut BTreeMap<&str, &str>) -> Result<u32> {
+    flags
+        .remove("--dpi")
+        .map(str::parse::<u32>)
+        .transpose()
+        .map(|dpi| dpi.unwrap_or(PDF_REDACTION_DEFAULT_DPI))
+        .map_err(|_| "--dpi requires an integer".into())
+}
+
+fn bounds(flags: &mut BTreeMap<&str, &str>) -> Result<Vec<f64>> {
+    let bounds = required(flags, "--bounds")?
+        .split(',')
+        .map(|value| finite_number(value, "--bounds"))
+        .collect::<Result<Vec<_>>>()?;
+    if bounds.len() != 4 {
+        return Err("--bounds requires x0,y0,x1,y1 in points".into());
+    }
+    Ok(bounds)
 }
 
 fn required<'a>(flags: &mut BTreeMap<&str, &'a str>, name: &str) -> Result<&'a str> {

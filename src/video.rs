@@ -15,6 +15,9 @@ use serde_json::{Value, json};
 use crate::{Result, audio};
 
 pub(super) const VERBS: &[&str] = &[
+    "read-aaf",
+    "import-aaf",
+    "place-aaf",
     "read-compositions",
     "read-composition",
     "render-composition",

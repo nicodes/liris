@@ -70,6 +70,20 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes an editable Penpot package without replacing an existing file.
+    pub fn write_penpot(
+        &self,
+        path: &Path,
+        allow_loss: bool,
+    ) -> Result<(usize, crate::PenpotReport), ProjectError> {
+        let (data, report) = self
+            .document
+            .export_penpot(allow_loss)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &data, false)?;
+        Ok((data.len(), report))
+    }
+
     /// Writes this Smart Object's editable contents to a new native project file.
     pub fn write_smart_object(&self, id: &str, path: &Path) -> Result<usize, ProjectError> {
         let bytes = self
@@ -156,14 +170,43 @@ impl Snapshot {
         Ok(exchange.len())
     }
 
+    /// Writes the cropped and rotated source preview, before review overlays.
+    pub fn write_pdf_preview(&self, path: &Path, page: &str) -> Result<usize, ProjectError> {
+        let svg = self
+            .document
+            .preview_pdf(page)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, svg.as_bytes(), false)?;
+        Ok(svg.len())
+    }
+
     /// Writes the saved page organization and annotations as a portable PDF.
     pub fn write_pdf_document(&self, path: &Path) -> Result<usize, ProjectError> {
+        self.write_editable_pdf(path, false)
+    }
+
+    /// Writes a new editable PDF with explicit handling of pending redactions.
+    pub fn write_editable_pdf(
+        &self,
+        path: &Path,
+        allow_unredacted: bool,
+    ) -> Result<usize, ProjectError> {
         let bytes = self
             .document
-            .export_pdf_document()
+            .export_editable_pdf(allow_unredacted)
             .map_err(ProjectError::InvalidDocument)?;
         store(path, &bytes, false)?;
         Ok(bytes.len())
+    }
+
+    /// Writes a flattened redacted PDF to a new file.
+    pub fn write_redacted_pdf(&self, path: &Path, dpi: u32) -> Result<usize, ProjectError> {
+        let data = self
+            .document
+            .export_redacted_pdf(dpi)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &data, false)?;
+        Ok(data.len())
     }
 
     /// Writes an OpenRaster export without replacing an existing file.
@@ -1084,6 +1127,7 @@ impl TryFrom<Vec<Value>> for EditBatch {
 pub enum ProjectEdit {
     ImportPdf(crate::PdfInput, bool),
     PlaceIdml(crate::PreparedIdml, bool),
+    PlacePenpot(Box<crate::PreparedPenpot>, bool),
     Batch(EditBatch),
     PlacePng(Placement),
     PlaceSmart(PreparedSmart, String, f64, f64),
@@ -1092,6 +1136,7 @@ pub enum ProjectEdit {
     PlaceMov(Box<MovPlacement>),
     PlaceWav(WavPlacement),
     SetBeatSample(crate::BeatSample),
+    PlaceAaf(Box<crate::AafImport>),
     PlaceMidi(MidiImport, String, u32),
     RecordMidi(crate::MidiRecording),
     PlaceObj(ObjPlacement),
@@ -1621,6 +1666,16 @@ impl ProjectFile {
                     .push_back(std::mem::replace(&mut project.document, edited));
                 project.future.clear();
             }
+            ProjectEdit::PlacePenpot(source, allow_loss) => {
+                let mut edited = project.document.clone();
+                source
+                    .apply(&mut edited, allow_loss)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
             ProjectEdit::PlaceIdml(source, allow_loss) => {
                 let mut edited = project.document.clone();
                 source
@@ -1721,6 +1776,16 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_beat_sample(sample)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::PlaceAaf(import) => {
+                let mut edited = project.document.clone();
+                import
+                    .attach(&mut edited)
                     .map_err(ProjectError::InvalidEdit)?;
                 project
                     .past

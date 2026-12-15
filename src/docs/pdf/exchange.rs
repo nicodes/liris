@@ -31,7 +31,8 @@ pub(super) fn write(pdf: &Pdf, source: &Source) -> Result<Vec<u8>, String> {
         .iter()
         .map(|page| page.object)
         .collect::<BTreeSet<_>>();
-    let mut annotations = BTreeMap::<usize, Vec<usize>>::new();
+    let forms = super::form::write(pdf, source, &mut output)?;
+    let mut annotations = forms.widgets;
 
     for item in &pdf.annotations {
         let page = source.page(item.page)?;
@@ -60,7 +61,10 @@ pub(super) fn write(pdf: &Pdf, source: &Source) -> Result<Vec<u8>, String> {
         write!(kids, "{} 0 R ", item.id).unwrap();
     }
 
-    let catalog_object = format!("<< /Type /Catalog /Pages {page_tree} 0 R >>");
+    let form = forms
+        .form
+        .map_or_else(String::new, |id| format!(" /AcroForm {id} 0 R"));
+    let catalog_object = format!("<< /Type /Catalog /Pages {page_tree} 0 R{form} >>");
     objects.insert(catalog, catalog_object);
     output
         .object(

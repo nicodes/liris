@@ -35,14 +35,14 @@ pub(super) enum Action {
 pub(super) struct Interaction {
     pub(super) board: String,
     pub(super) id: String,
-    trigger: Trigger,
-    action: Action,
+    pub(super) trigger: Trigger,
+    pub(super) action: Action,
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    target: Option<String>,
+    pub(super) target: Option<String>,
 }
 
 impl Interaction {

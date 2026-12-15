@@ -17,9 +17,9 @@ pub use modes::{MAX_COLOR_MODE_VALUES, MAX_COLOR_MODES};
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ColorToken {
-    id: String,
-    name: String,
-    value: String,
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) value: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]

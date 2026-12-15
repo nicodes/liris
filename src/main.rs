@@ -1,3 +1,4 @@
+mod aaf_cli;
 mod arrange_cli;
 mod audio_cli;
 mod canvas;
@@ -247,6 +248,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     }
     if workspace == Workspace::Audio
         && let Some(description) = audio::instruments::describe(verb)
+    {
+        return Ok(description);
+    }
+    if matches!(workspace, Workspace::Audio | Workspace::Video)
+        && let Some(description) = aaf_cli::describe(workspace.name(), verb)
     {
         return Ok(description);
     }
@@ -4421,6 +4427,9 @@ fn run() -> Result<Option<Value>> {
         }
         _ => {}
     }
+    if workspace == Workspace::Canvas && input[0] == "inspect-penpot" {
+        return canvas::penpot::inspect(&input[1..]);
+    }
     if workspace == Workspace::Canvas && input[0] == "inspect-idml" {
         return canvas::idml::inspect(&input[1..]);
     }
@@ -4429,6 +4438,11 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Docs && pdf_cli::VERBS.contains(&input[0].as_str()) {
         return pdf_cli::run(&input[0], &input[1..]);
+    }
+    if matches!(workspace, Workspace::Audio | Workspace::Video)
+        && aaf_cli::VERBS.contains(&input[0].as_str())
+    {
+        return aaf_cli::run(workspace.name(), &input[0], &input[1..]);
     }
     if workspace == Workspace::Audio && input[0] == "midi-info" {
         return audio::midi_import::info(&input[1..]).map(Some);

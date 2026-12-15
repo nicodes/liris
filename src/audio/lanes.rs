@@ -12,6 +12,8 @@ use crate::timeline::{LayerSpan, frame_sample};
 pub(crate) struct AudioLane<'a> {
     pub(crate) lane: usize,
     pub(crate) id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) name: Option<&'a str>,
     pub(crate) start: u32,
     pub(crate) end: u32,
     pub(crate) sample_start: u32,
@@ -61,6 +63,7 @@ impl Audio {
             items.push(AudioLane {
                 lane: 0,
                 id: &clip.id,
+                name: clip.name.as_deref(),
                 start,
                 end,
                 sample_start: clip.start,

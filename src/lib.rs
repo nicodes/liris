@@ -5,6 +5,11 @@ use std::{collections::HashSet, fmt::Write, sync::Arc};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+mod aaf;
+pub use aaf::{
+    AAF_MAX_BYTES, AAF_MAX_MEDIA_BYTES, AafDestination, AafImport, AafMediaRequirement, AafOptions,
+    AafSelection, AafTrackKind, read_aaf,
+};
 mod animation_export;
 mod arrange;
 mod artboards;
@@ -23,8 +28,9 @@ pub use color_tokens::{
 use color_tokens::{ColorMode, ColorToken, PaintField};
 mod docs;
 pub use docs::pdf::{
-    PDF_IMPORT_MAX_BYTES, PDF_MAX_ANNOTATIONS, PDF_MAX_LOCATIONS, PDF_MAX_NOTE_BYTES,
-    PDF_MAX_PAGES, PDF_MAX_QUERY_BYTES, PdfInput, PdfKind,
+    PDF_IMPORT_MAX_BYTES, PDF_MAX_ANNOTATIONS, PDF_MAX_FIELD_BYTES, PDF_MAX_FIELD_WIDGETS,
+    PDF_MAX_FIELDS, PDF_MAX_LOCATIONS, PDF_MAX_NOTE_BYTES, PDF_MAX_PAGES, PDF_MAX_QUERY_BYTES,
+    PDF_MAX_REDACTIONS, PDF_REDACTION_DEFAULT_DPI, PdfFieldValue, PdfInput, PdfKind,
 };
 use docs::pdf::{Pdf, PdfEdit, PdfPool, PdfRecord};
 mod gradient;
@@ -57,7 +63,9 @@ pub use publication::{
     PublicationProofOptions,
 };
 use publication::{Publication, PublicationEdit, StoryEdit};
+mod penpot;
 mod prototype;
+pub use penpot::{PENPOT_MAX_BYTES, PenpotReport, PreparedPenpot};
 use prototype::Interaction;
 pub use prototype::{
     PROTOTYPE_HTML_MAX_BOARDS, PROTOTYPE_HTML_MAX_BYTES, PROTOTYPE_HTML_MAX_PIXELS,

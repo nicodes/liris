@@ -47,10 +47,18 @@ const PdfEditor = (() => {
           <div class="pdf-actions">
             <button id="pdf-undo" type="button">Undo</button>
             <button id="pdf-redo" type="button">Redo</button>
-            <button id="pdf-download" type="button">Download PDF</button>
+            <label id="pdf-source-consent" hidden>
+              <input type="checkbox" id="pdf-allow-unredacted"> Include original content under all pending redactions
+            </label>
+            <button id="pdf-download" type="button">Download edited PDF</button>
+            <button id="pdf-go-redactions" type="button" hidden>Review redactions</button>
           </div>
         </section>
         <section class="pdf-annotations" aria-label="Page annotations">
+          <section id="pdf-form-panel" aria-labelledby="pdf-form-title" hidden>
+            <h3 id="pdf-form-title">Form fields</h3>
+            <div id="pdf-form-fields"></div>
+          </section>
           <label for="pdf-annotation">Annotation</label>
           <select id="pdf-annotation"></select>
           <form id="pdf-annotation-form">
@@ -65,6 +73,31 @@ const PdfEditor = (() => {
             <button type="submit">Save annotation</button>
           </form>
           <button id="pdf-remove-annotation" type="button" hidden>Remove annotation</button>
+          <details id="pdf-redaction-panel">
+            <summary>Redacted copy</summary>
+            <p>Mark regions for a separate image-only PDF. Its pages will lose text search and annotations.</p>
+            <label for="pdf-redaction-region">Pending region</label>
+            <select id="pdf-redaction-region"></select>
+            <button id="pdf-redaction-pick" type="button" aria-pressed="false">Choose page corners</button>
+            <button id="pdf-redaction-match" type="button" hidden>Use search bounds</button>
+            <p id="pdf-redaction-point-status" role="status"></p>
+            <form id="pdf-redaction-form">
+              <label>Region bounds (unrotated points)
+                <input id="pdf-redaction-bounds" type="text" placeholder="x0, y0, x1, y1" required>
+              </label>
+              <button id="pdf-redaction-add" type="submit">Save pending region</button>
+            </form>
+            <button id="pdf-redaction-remove" type="button" hidden>Remove region</button>
+            <form id="pdf-redaction-review-form">
+              <label>Flattened copy resolution (dpi)
+                <input id="pdf-redaction-dpi" type="number" min="72" max="240" value="144" required>
+              </label>
+              <button id="pdf-redaction-review" type="submit">Review redacted copy</button>
+            </form>
+            <p id="pdf-redaction-summary" role="status"></p>
+            <ul id="pdf-redaction-pages" aria-label="Redaction page review"></ul>
+            <button id="pdf-redaction-download" type="button" disabled>Download flattened redacted copy</button>
+          </details>
         </section>
       </div>
     </dialog>`
@@ -79,6 +112,9 @@ const PdfEditor = (() => {
     let hits = []
     let query = ''
     let incompletePages = 0
+    let redactionReview = null
+    let selectedRegion = ''
+    let firstCorner = null
     let pending = false
 
     const error = message => {
@@ -131,6 +167,49 @@ const PdfEditor = (() => {
       return [Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)]
     }
 
+    function renderFields(page) {
+      const panel = el('form-fields')
+      panel.replaceChildren()
+      const fields = documentPdf.form_fields?.filter(field =>
+        field.widgets.some(widget => widget.page === page.id)) ?? []
+      el('form-panel').hidden = !fields.length
+      for (const field of fields) {
+        const form = document.createElement('form')
+        form.className = 'pdf-field-form'
+        form.dataset.field = field.id
+        const label = document.createElement('label')
+        label.textContent = field.name
+        const input = document.createElement(field.multiline ? 'textarea' : 'input')
+        input.dataset.pdfField = field.id
+        if (field.kind === 'checkbox') {
+          input.type = 'checkbox'
+          input.checked = field.value
+        } else {
+          input.type = 'text'
+          input.value = field.value
+          input.maxLength = field.max_length ?? 4096
+        }
+        input.disabled = field.read_only
+        label.append(input)
+        form.append(label)
+        const detail = document.createElement('small')
+        detail.textContent = field.read_only ? 'Read-only field' :
+          field.widgets.length > 1 ? `Shared across ${field.widgets.length} widgets` : field.required ? 'Required field' : ''
+        if (detail.textContent) form.append(detail)
+        if (!field.read_only) {
+          const save = document.createElement('button')
+          save.type = 'submit'
+          save.textContent = 'Save field'
+          form.append(save)
+          form.addEventListener('submit', event => {
+            event.preventDefault()
+            commit({kind:'set_field',id:field.id,value:field.kind==='checkbox' ? input.checked : input.value})
+          })
+        }
+        panel.append(form)
+      }
+    }
+
     function drawOverlay() {
       const page = selectedPage()
       if (!page) return
@@ -142,11 +221,48 @@ const PdfEditor = (() => {
         overlay.append(svg('rect', {x,y,width:x1-x,height:y1-y,class:className,
           'vector-effect':'non-scaling-stroke', ...data}))
       }
+      for (const field of documentPdf.form_fields ?? []) {
+        for (const [index, widget] of field.widgets.entries()) {
+          if (widget.page !== page.id || !widget.visible) continue
+          const [x,y,x1,y1] = widget.bounds
+          const w = x1-x, h = y1-y
+          const group = svg('g',{
+            'data-field':field.id, transform:`matrix(${page.source_to_display.join(' ')})`,
+            class:'pdf-widget',
+          })
+          group.append(svg('rect',{x,y,width:w,height:h,class:'pdf-widget-box','vector-effect':'non-scaling-stroke'}))
+          const clipId = `pdf-widget-clip-${field.id}-${index}`
+          const clip = svg('clipPath',{id:clipId})
+          clip.append(svg('rect',{x,y,width:w,height:h}))
+          group.append(clip)
+          if (field.kind === 'checkbox' && field.value) {
+            const d = `M ${x+w*.2} ${y+h*.48} L ${x+w*.43} ${y+h*.72} L ${x+w*.8} ${y+h*.23}`
+            group.append(svg('path',{d, class:'pdf-widget-check','clip-path':`url(#${clipId})`}))
+          } else if (field.kind === 'text' && field.value) {
+            const lines = field.multiline ? field.value.split(/\r?\n/) : [field.value]
+            const size = Math.min(11,h*.72,(w-2)/(Math.max(...lines.map(line => line.length),1)*.8))
+            for (const [i,line] of lines.entries()) {
+              const baseline = field.multiline ? y+2+size*(i*1.2+.8) : y+h*.5+size*.32
+              if (baseline>y+h+size) break
+              const text = svg('text',{x:x+2,y:baseline,fill:'#282d35','font-size':Math.max(.1,size),
+                'clip-path':`url(#${clipId})`})
+              text.textContent = line
+              group.append(text)
+            }
+          }
+          overlay.append(group)
+        }
+      }
       for (const annotation of page.annotations) {
         const selected = annotation.id === selectedAnnotation
         rectangle(annotation.display_bounds, `pdf-mark ${annotation.kind}${selected ? ' selected' : ''}`,
           {'data-annotation':annotation.id})
       }
+      for (const region of page.redactions ?? []) {
+        const style = region.id === selectedRegion ? 'pdf-redaction selected' : 'pdf-redaction'
+        rectangle(region.display_bounds,style,{'data-redaction':region.id})
+      }
+      el('redaction-match').hidden = selectedHit?.page !== page.id
       if (selectedHit?.page === page.id) {
         rectangle(displayBounds(selectedHit.bounds,page.source_to_display), 'pdf-match')
       }
@@ -163,6 +279,37 @@ const PdfEditor = (() => {
       drawOverlay()
     }
 
+    function redactionFields(id, bounds = null) {
+      const region = selectedPage()?.redactions?.find(item => item.id === id)
+      selectedRegion = region?.id ?? ''
+      el('redaction-region').value = selectedRegion
+      el('redaction-bounds').value = (region?.bounds ?? bounds)?.join(', ') ?? ''
+      el('redaction-remove').hidden = !region
+      drawOverlay()
+    }
+
+    function picking(active) {
+      el('redaction-pick').setAttribute('aria-pressed',String(active))
+      firstCorner = null
+      el('redaction-point-status').textContent = active ? 'Choose the first corner on the page.' : ''
+    }
+
+    function clearRedactionReview() {
+      redactionReview = null
+      el('redaction-summary').textContent = ''
+      el('redaction-pages').replaceChildren()
+      el('redaction-download').disabled = true
+    }
+
+    function sourcePoint(event,page) {
+      const box = el('overlay').getBoundingClientRect()
+      const x = (event.clientX-box.left)*page.width/box.width
+      const y = (event.clientY-box.top)*page.height/box.height
+      const [a,b,c,d,e,f] = page.source_to_display
+      return [Math.max(0,Math.min(page.source_width,d*(x-e)-c*(y-f))),
+        Math.max(0,Math.min(page.source_height,-b*(x-e)+a*(y-f)))]
+    }
+
     async function showPage(id, focus = null) {
       const data = await api.request(endpoint('pdf-pages', {page:id}), {cache:'no-store'})
       if (!dialog.open) return
@@ -175,8 +322,18 @@ const PdfEditor = (() => {
         selectedHit = data.locations.find(item => item.id === selectedHit.id) ?? null
       }
       el('save-location').hidden = !hits.includes(selectedHit)
+      const marked = data.pending_redactions > 0
+      el('source-consent').hidden = el('go-redactions').hidden = !marked
+      el('allow-unredacted').checked = false
+      el('download').disabled = marked
+      el('download').textContent = marked ? 'Download unredacted PDF' : 'Download edited PDF'
       documentPdf = data
       selectedId = page.id
+      renderFields(page)
+      picking(false)
+      el('redaction-region').replaceChildren(new Option('New region',''), ...(page.redactions ?? []).map((region,index) =>
+        new Option(`Region ${index+1} · ${region.id}`,region.id)))
+      redactionFields(selectedRegion)
       el('page').replaceChildren(...data.pages.map(item =>
         new Option(`Page ${item.position} · ${pt(item.width)} × ${pt(item.height)} pt`,item.id)))
       el('page').value = page.id
@@ -223,6 +380,7 @@ const PdfEditor = (() => {
 
     async function load() {
       snapshot = api.snapshot()
+      clearRedactionReview()
       el('saved').hidden = true
       el('replace-field').hidden = !snapshot.pdf
       el('replace').checked = false
@@ -310,16 +468,37 @@ const PdfEditor = (() => {
     el('overlay').addEventListener('click', event => {
       const page = selectedPage()
       if (!page || pending) return
+      const point = sourcePoint(event,page)
+      if (el('redaction-pick').getAttribute('aria-pressed') === 'true') {
+        if (!firstCorner) {
+          firstCorner = point
+          el('redaction-point-status').textContent = 'Choose the opposite corner.'
+        } else {
+          const [x0,y0] = firstCorner
+          const [x1,y1] = point
+          redactionFields('',[Math.min(x0,x1),Math.min(y0,y1),Math.max(x0,x1),Math.max(y0,y1)])
+          picking(false)
+          el('redaction-bounds').focus()
+        }
+        return
+      }
+      const field = event.target.closest('[data-field]')?.dataset.field
+      if (field) {
+        el('form-fields').querySelector(`[data-pdf-field="${field}"]`)?.focus()
+        return
+      }
       if (event.target.dataset.annotation) {
         annotationForm(event.target.dataset.annotation)
         return
       }
-      const box = el('overlay').getBoundingClientRect()
-      const x = (event.clientX - box.left)*page.width/box.width
-      const y = (event.clientY - box.top)*page.height/box.height
-      const [a,b,c,d,e,f] = page.source_to_display
-      const sourceX = Math.max(0,Math.min(page.source_width - 1,d*(x-e)-c*(y-f)))
-      const sourceY = Math.max(0,Math.min(page.source_height - 1,-b*(x-e)+a*(y-f)))
+      const region = event.target.dataset.redaction
+      if (region) {
+        el('redaction-panel').open = true
+        redactionFields(region)
+        return
+      }
+      const sourceX = Math.max(0,Math.min(page.source_width - .01,point[0]))
+      const sourceY = Math.max(0,Math.min(page.source_height - .01,point[1]))
       annotationForm('')
       el('bounds').value = [sourceX,sourceY,Math.min(page.source_width,sourceX+18),
         Math.min(page.source_height,sourceY+18)].map(pt).join(', ')
@@ -377,14 +556,87 @@ const PdfEditor = (() => {
         if (await api.history(action,snapshot.revision,error) && dialog.open) await load()
       }))
     }
+    el('redaction-region').addEventListener('change', event => redactionFields(event.target.value))
+    click('redaction-pick', () => {
+      const choosing = el('redaction-pick').getAttribute('aria-pressed') !== 'true'
+      picking(choosing)
+    })
+    click('redaction-match', () => {
+      if (selectedHit?.page === selectedId) {
+        picking(false)
+        redactionFields('',selectedHit.bounds)
+      }
+    })
+    submit('redaction-form', () => {
+      const pieces = el('redaction-bounds').value.split(',')
+      const bounds = pieces.map(Number)
+      if (pieces.length !== 4 || pieces.some(value => !value.trim()) || bounds.some(value => !Number.isFinite(value))) {
+        error('Enter four redaction coordinates separated by commas.')
+        return
+      }
+      const id = selectedRegion || 'region-' + crypto.randomUUID()
+      selectedRegion = id
+      commit({kind:'set_redaction',id,page:selectedId,bounds})
+    })
+    click('redaction-remove', () => {
+      if (selectedRegion) commit({kind:'remove_redaction',id:selectedRegion})
+    })
+    el('redaction-dpi').addEventListener('input',clearRedactionReview)
+    submit('redaction-review-form', () => during(async () => {
+      clearRedactionReview()
+      el('redaction-summary').textContent = 'Checking complete page rendering…'
+      let result
+      try {
+        result = await api.request(endpoint('pdf-redaction-review',{dpi:el('redaction-dpi').value}),{cache:'no-store'})
+      } catch (failure) {
+        el('redaction-summary').textContent = 'Redaction review could not finish.'
+        throw failure
+      }
+      redactionReview = result.ready ? result : null
+      el('redaction-download').disabled = !result.ready
+      el('redaction-summary').textContent = result.review_message ??
+        `${result.region_count} pending ${result.region_count===1?'region':'regions'} on ${result.affected_pages} of ${result.page_count} pages. All pages will lose text search; ${result.annotations_omitted} annotations will be omitted.`
+      el('redaction-pages').replaceChildren(...result.pages.map(page => {
+        const li = document.createElement('li')
+        li.textContent =
+          `Page ${page.position} · ${page.source_rotation}° baked into ${page.width_px} × ${page.height_px} pixels · ${page.region_count} ${page.region_count===1?'region':'regions'}` +
+          (page.unsupported_content ? ' · ' + page.unsupported_content : '')
+        return li
+      }))
+    }))
+    click('redaction-download', () => during(async () => {
+      const checked = redactionReview
+      if (!checked || checked.revision!==snapshot.revision) return
+      const response = await fetch(endpoint('pdf-redacted.pdf',{dpi:checked.dpi}),{cache:'no-store'})
+      if (!response.ok) throw new Error((await response.json()).error ?? 'Could not export the redacted copy.')
+      const data = await response.blob()
+      if (!await api.isCurrent(checked.revision, () => dialog.open && redactionReview === checked)) return
+      const filename = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1]
+      api.download(data,filename ?? 'flattened-redacted.pdf')
+    }))
+    click('go-redactions', () => {
+      el('redaction-panel').open = true
+      el('redaction-review').focus()
+    })
+    el('allow-unredacted').addEventListener('change', () => {
+      el('download').disabled = !el('allow-unredacted').checked
+    })
     click('download', () => during(async () => {
       const revision = snapshot.revision
-      const response = await fetch(endpoint('pdf-export.pdf'),{cache:'no-store'})
+      const marked = documentPdf.pending_redactions > 0
+      const active = () => dialog.open && (!marked || el('allow-unredacted').checked)
+      if (!active()) return
+      const extra = marked ? {allow_unredacted:'true'} : {}
+      const response = await fetch(endpoint('pdf-export.pdf', extra),{cache:'no-store'})
       if (!response.ok) throw new Error((await response.json()).error ?? 'Could not export the PDF.')
       const data = await response.blob()
-      if (!await api.isCurrent(revision, () => dialog.open)) return
+      if (!await api.isCurrent(revision, active)) return
+      if (marked) {
+        el('allow-unredacted').checked = false
+        el('download').disabled = true
+      }
       const filename = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1]
-      api.download(data,filename ?? 'reviewed.pdf')
+      api.download(data,filename ?? (marked ? 'unredacted.pdf' : 'reviewed.pdf'))
     }))
   }
 

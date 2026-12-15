@@ -64,6 +64,9 @@ struct Graphics {
     fill: String,
     stroke: String,
     width: f64,
+    cap: &'static str,
+    join: &'static str,
+    miter: f64,
     text: TextSettings,
 }
 
@@ -74,6 +77,9 @@ impl Default for Graphics {
             fill: "#000000".into(),
             stroke: "#000000".into(),
             width: 1.0,
+            cap: "butt",
+            join: "miter",
+            miter: 10.0,
             text: TextSettings::default(),
         }
     }
@@ -117,6 +123,7 @@ struct Font {
     known_encoding: bool,
     unicode: BTreeMap<u8, String>,
     type3: bool,
+    redaction_font: bool,
 }
 
 impl Font {
@@ -217,6 +224,7 @@ fn fonts(file: &File, page: &Page) -> Result<BTreeMap<Vec<u8>, Font>, String> {
                 known_encoding,
                 unicode,
                 type3,
+                redaction_font: matches!(base, b"Courier" | b"Helvetica"),
             },
         );
     }
@@ -289,9 +297,25 @@ struct Interpreter<'a> {
     drawing: String,
     glyphs: usize,
     image_pixels: usize,
+    outlines: Option<super::outline::Outlines>,
 }
 
 pub(super) fn interpret(file: &File, page: &Page) -> Result<PageView, String> {
+    interpret_page(file, page, None)
+}
+
+pub(super) fn complete(file: &File, page: &Page) -> Result<PageView, String> {
+    if get(&page.extras, b"Group").is_some() {
+        return Err("PDF transparency groups are outside the complete redaction renderer".into());
+    }
+    interpret_page(file, page, Some(super::outline::Outlines::new()?))
+}
+
+fn interpret_page(
+    file: &File,
+    page: &Page,
+    outlines: Option<super::outline::Outlines>,
+) -> Result<PageView, String> {
     let mut data = Vec::new();
     for stream in &page.contents {
         let remaining = PAGE_STREAM_BYTES
@@ -317,6 +341,7 @@ pub(super) fn interpret(file: &File, page: &Page) -> Result<PageView, String> {
         drawing: String::new(),
         glyphs: 0,
         image_pixels: 0,
+        outlines,
     };
     let mut cursor = Cursor::at(&data, 0);
     let mut args = Vec::new();
@@ -350,6 +375,14 @@ pub(super) fn interpret(file: &File, page: &Page) -> Result<PageView, String> {
     }
     if !args.is_empty() {
         return Err("PDF page content has unused operands".into());
+    }
+    if interpreter.outlines.is_some() {
+        if !interpreter.stack.is_empty() || interpreter.in_text {
+            return Err("unbalanced PDF page graphics or text state".into());
+        }
+        if let Some(reason) = interpreter.warnings.first() {
+            return Err((*reason).to_owned());
+        }
     }
     Ok(PageView {
         drawing: interpreter.drawing,
@@ -404,6 +437,9 @@ impl Interpreter<'_> {
                 self.graphics.stroke = color(gray, gray, gray);
             }
             b"k" | b"K" => {
+                if self.outlines.is_some() {
+                    return Err("CMYK content is outside the complete redaction renderer".into());
+                }
                 let (c, m, y, k) = (n(0)?, n(1)?, n(2)?, n(3)?);
                 let ink = color(
                     (1.0 - c) * (1.0 - k),
@@ -417,6 +453,29 @@ impl Interpreter<'_> {
                 }
             }
             b"w" => self.graphics.width = n(0)?.max(0.0),
+            b"J" => {
+                self.graphics.cap = match n(0)? {
+                    0.0 => "butt",
+                    1.0 => "round",
+                    2.0 => "square",
+                    _ => return Err("invalid PDF stroke cap".into()),
+                }
+            }
+            b"j" => {
+                self.graphics.join = match n(0)? {
+                    0.0 => "miter",
+                    1.0 => "round",
+                    2.0 => "bevel",
+                    _ => return Err("invalid PDF stroke join".into()),
+                }
+            }
+            b"M" => {
+                let limit = n(0)?;
+                if limit < 1.0 {
+                    return Err("invalid PDF stroke miter limit".into());
+                }
+                self.graphics.miter = limit;
+            }
             b"m" => {
                 self.path_position = self.graphics.matrix * point(0)?;
                 self.path.move_to(self.path_position);
@@ -535,7 +594,13 @@ impl Interpreter<'_> {
                 }
             }
             b"BI" => return Err("inline PDF images are outside the local preview subset".into()),
-            b"BMC" | b"BDC" | b"EMC" | b"MP" | b"DP" | b"J" | b"j" | b"M" | b"i" => {}
+            b"BMC" | b"BDC" | b"EMC" | b"MP" | b"DP" | b"i" => {
+                if self.outlines.is_some() && args.first().and_then(Value::name) == Some(b"OC") {
+                    return Err(
+                        "optional PDF layers are outside the complete redaction renderer".into(),
+                    );
+                }
+            }
             b"W" | b"W*" | b"d" | b"gs" | b"sh" | b"CS" | b"cs" | b"SC" | b"SCN" | b"sc"
             | b"scn" => {
                 self.warnings
@@ -569,10 +634,22 @@ impl Interpreter<'_> {
         if self.path.elements().is_empty() {
             return Ok(());
         }
-        let width = (self.graphics.matrix.as_coeffs()[0]
-            .hypot(self.graphics.matrix.as_coeffs()[1])
-            * self.graphics.width)
-            .max(0.05);
+        let [a, b, c, d, _, _] = self.graphics.matrix.as_coeffs();
+        let sx = a.hypot(b);
+        let sy = c.hypot(d);
+        if self.outlines.is_some()
+            && stroke
+            && (self.graphics.width == 0.0
+                || (sx - sy).abs() > 1e-7 * sx.max(sy)
+                || (a * c + b * d).abs() > 1e-7 * sx * sy)
+        {
+            return Err(
+                "hairline or nonuniform PDF strokes are outside the complete redaction renderer"
+                    .into(),
+            );
+        }
+        let width = (sx * self.graphics.width).max(0.05);
+        let (cap, join, miter) = (self.graphics.cap, self.graphics.join, self.graphics.miter);
         let fill = if fill {
             self.graphics.fill.as_str()
         } else {
@@ -584,7 +661,7 @@ impl Interpreter<'_> {
             "none"
         };
         let rule = if evenodd { "evenodd" } else { "nonzero" };
-        write!(self.drawing,"<path d=\"{}\" fill=\"{fill}\" fill-rule=\"{rule}\" stroke=\"{stroke}\" stroke-width=\"{width}\"/>",self.path.to_svg()).unwrap();
+        write!(self.drawing,"<path d=\"{}\" fill=\"{fill}\" fill-rule=\"{rule}\" stroke=\"{stroke}\" stroke-width=\"{width}\" stroke-linecap=\"{cap}\" stroke-linejoin=\"{join}\" stroke-miterlimit=\"{miter}\"/>",self.path.to_svg()).unwrap();
         self.path = BezPath::new();
         Ok(())
     }
@@ -612,6 +689,15 @@ impl Interpreter<'_> {
                 .insert("Text using an unknown PDF font was omitted from preview and search.");
             return Ok(());
         };
+        if self.outlines.is_some()
+            && text.render != 3
+            && (text.render != 0
+                || text.size <= 0.0
+                || text.horizontal <= 0.0
+                || !font.redaction_font)
+        {
+            return Err("visible text needs a supported regular PDF base font for complete redaction rendering".into());
+        }
         if !font.known_encoding {
             self.warnings
                 .insert("An unsupported PDF font encoding was omitted from preview and search.");
@@ -680,6 +766,26 @@ impl Interpreter<'_> {
                 }
             }
             if text.render != 3 && !type3 && chars != " " {
+                if let Some(outlines) = &mut self.outlines {
+                    let mut visible = chars.chars().filter(|ch| !ch.is_control());
+                    let ch = visible
+                        .next()
+                        .ok_or("PDF text glyph cannot be rendered completely")?;
+                    if visible.next().is_some() || ch == '�' {
+                        return Err("PDF text glyph cannot be rendered completely".into());
+                    }
+                    let path = outlines.path(ch, matrix, text.size, glyph_width)?;
+                    if !path.is_empty() {
+                        write!(
+                            self.drawing,
+                            "<path fill=\"{}\" d=\"{path}\"/>",
+                            self.graphics.fill
+                        )
+                        .unwrap();
+                    }
+                    self.advance(advance);
+                    continue;
+                }
                 let matrix = transform(matrix * Affine::scale_non_uniform(text.horizontal, -1.0));
                 let fill = &self.graphics.fill;
                 write!(self.drawing,"<text font-family=\"{family}\" font-style=\"{style}\" font-weight=\"{weight}\" font-size=\"{}\" fill=\"{fill}\" transform=\"{matrix}\">",text.size.abs()).unwrap();

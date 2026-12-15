@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0df8f614eab6fada551efd8aec32951f0192274abbbd9ec4fae4bdd8808e4311 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8e8e0e7258b997a41de8942aeafad20f35a0cfaf0c6dd1ffe95a50c91af91892 -->
 
 # Liris
 
@@ -513,6 +513,26 @@ liris draw render tickets.json tickets.png
 Use `read-components` to see source values, local overrides and effective values. The role ID comes from the first source, so it stays the same across variants. Apply local text, fill, stroke, visibility or opacity with `set-component-override`. Clear one field with `clear-component-override` and `--field`, or omit the field to inherit everything for that role. In Studio, **Review** lets you inspect saved changes before restoring a local draft to the same target.
 
 Keep the project file for editable links. SVG and raster exports preserve the current appearance. Use static vector shapes, point text or embedded raster artwork. A project can hold 32 definitions, 12 variants per definition, 64 roles per definition and 96 instances, subject to the total layer limit.
+
+### Share a design or a component library
+
+Open **Projects → Export Penpot** in Canvas to inspect the archive before saving. A collaborator can choose **Open Penpot as project** to make a new project or **Add Penpot design or library** to place editable artwork in the current one. Import just the local components and color tokens to reuse those without adding the original screens. The imported copy is independent of the archive.
+
+The following commands reuse the previous ticket design. The new project has two variants and one linked instance. The library copy has both sources and no instances.
+
+```sh
+liris canvas inspect-penpot-export tickets.json
+liris canvas export-penpot tickets.json ferry.penpot --if-revision 10
+liris canvas inspect-penpot ferry.penpot
+liris canvas import-penpot kiosk.json ferry.penpot
+liris canvas read-components kiosk.json
+liris canvas new signs.json --width 640 --height 360
+liris canvas inspect-penpot-place signs.json ferry.penpot --library-only true --if-revision 0
+liris canvas place-penpot signs.json ferry.penpot --library-only true --if-revision 0
+liris canvas read-components signs.json
+```
+
+Use Penpot 2.x archives up to 16 MiB. The exchange covers basic shapes, screens, flex frames, point text, local components, color modes, linked paints and simple click actions. Check the reported changes before choosing `--allow-loss true`. On overlapping screens, shared artwork appears once. If a paint and its token disagree, the visible color takes priority. Resolve component, layer and token conflicts before placing a library. Use a fresh project to inspect a conflicting package separately.
 
 ## Link artboards and preview a prototype
 
@@ -1685,6 +1705,14 @@ liris video preview-edit review.json '{"op":"set_span","id":"reprise","start":2,
 
 Each preview reports the saved revision, the before and after ranges, the signed frame shift for keys in `layers[].key_shift` and any linked sound changes. The requested range must fit the timeline and available footage. A trim keeps at least one frame. If a key would move outside the timeline or a linked clip is locked, the edit fails.
 
+### Bring in selected AAF tracks
+
+Choose **Projects → Import AAF** in Video or Audio. Pick a composition, select the tracks you need and provide the indicated files for linked media. The inspector lists unsupported cuts by track. Choose a new project or place the tracks in the current timeline. After a concurrent edit, review the updated revision before placing.
+
+For a file named `editorial.aaf`, start with `liris video read-aaf editorial.aaf` or `liris audio read-aaf editorial.aaf`. Use the returned track IDs and source IDs. For example, if track 4 contains only embedded sound, run `liris audio import-aaf cue.json editorial.aaf --tracks 4`. To place it one second into a 48 kHz project at revision 6, run `liris audio place-aaf cut.json editorial.aaf --tracks 4 --offset-samples 48000 --if-revision 6`. For picture tracks, use `liris video place-aaf` and `--offset-frames`.
+
+Pass `--composition ID` when needed and repeat `--media SOURCE-ID=FILE` for every selected external source. Liris never opens embedded file paths or URLs. Supported inputs include flat cuts, 16-bit or 24-bit mono or stereo PCM at a common 44.1 or 48 kHz, and explicitly mapped Motion JPEG MOV pictures in Video. The AAF and the selected media each have a 24 MiB limit.
+
 ### Send an editable timeline to another editor
 
 In Video open **Export** and choose **OpenTimelineIO (ZIP)**. This packages the whole saved timeline, including cuts, gaps and separate sound clips. Unzip the package and open `timeline.otio` in an editor that supports OpenTimelineIO. Keep the `media` folder beside it.
@@ -2499,7 +2527,24 @@ liris docs read-pdf passage.json --page page-3
 liris docs export-pdf passage.json route-review.pdf --if-revision 4
 ```
 
-The exported PDF contains retained pages, text notes and highlights. Saved search locations stay in the project. Replacing an existing PDF requires `--replace true`. Use static PDFs up to 8 MiB with classic cross-reference tables. Search depends on the text encoding. The preview can omit complex graphics. Scans need a text layer for search. Encrypted files, forms, active actions and incremental saves are outside this workflow.
+The exported PDF contains retained pages, text notes and highlights. Saved search locations stay in the project. Replacing an existing PDF requires `--replace true`. Use static PDFs up to 8 MiB with classic cross-reference tables. Search depends on the text encoding. The preview can omit complex graphics. Scans need a text layer for search. Encrypted files, active actions and incremental saves are outside this workflow.
+
+### Fill forms and make a separate redacted PDF
+
+In **PDF pages**, use **Form fields** to edit supported text fields and checkboxes. Repeated widgets share one value. Read the field IDs with `liris docs read-pdf-form form.json`, then use a command such as `liris docs set-pdf-field form.json field-7 --text 'Harbor crew'` or `liris docs set-pdf-field form.json field-10 --checked true`. Text uses WinAnsi characters. Length limits, multiline settings and read-only flags apply. An ordinary PDF export preserves supported editable fields.
+
+For a static document, mark a region using **Choose page corners** or **Use search bounds**. Review the page count, regions and rendering checks, then export a separate image-only copy. This example covers the title on the rotated page from the previous example. Coordinates stay in the original unrotated crop.
+
+```sh
+liris docs preview-pdf-page passage.json original-page.svg --page page-3 --if-revision 4
+liris docs set-pdf-redaction passage.json title --page page-3 --bounds 65,192,588,299 --if-revision 4
+liris docs review-pdf-redaction passage.json --dpi 96 --if-revision 5
+liris docs export-redacted-pdf passage.json route-copy.pdf --dpi 96 --if-revision 5
+```
+
+**The source PDF, SVG preview and project history retain the original content.** Pending marks alone do not remove it. An ordinary export is blocked while marks are pending. The explicit `--allow-unredacted true` option or the one-use Studio confirmation retains the original content under every mark.
+
+Inspect the separate copy before sharing. Flattening replaces marked pixels and removes searchable text, annotations and comments from every page. The supported resolution is 72–240 dpi. Documents with interactive form fields or unsupported source artwork cannot be flattened here.
 
 ### Export a PowerPoint presentation
 

@@ -511,6 +511,7 @@ fn project_timing(
 
 pub(crate) struct ImportedAudio<'a> {
     pub(crate) id: &'a str,
+    pub(crate) name: Option<&'a str>,
     pub(crate) locked: bool,
     pub(crate) timing: (u32, u32, u32),
     pub(crate) picture: Option<usize>,
@@ -522,9 +523,17 @@ impl Document {
         source: &Document,
         imported: ImportedAudio<'_>,
     ) -> Result<(u32, u32, u32), String> {
-        let source_audio = source.audio.as_ref().ok_or("missing OTIO WAV source")?;
-        let mut clip = source_audio.clips[0].clone();
+        let source_audio = source
+            .audio
+            .as_ref()
+            .ok_or("missing imported audio source")?;
+        let mut clip = source_audio
+            .clips
+            .first()
+            .cloned()
+            .ok_or("missing imported audio clip")?;
         clip.id = imported.id.into();
+        clip.name = imported.name.map(str::to_owned);
         clip.locked = imported.locked;
         let (start, offset, length) = imported.timing;
         let timing = if let Some(index) = imported.picture {
@@ -553,12 +562,15 @@ impl Document {
             .audio
             .get_or_insert_with(|| Audio::new(source_audio.sample_rate));
         if audio.sample_rate != source_audio.sample_rate {
-            return Err("OTIO WAV sample rates do not match".into());
+            return Err("imported audio sample rate does not match the project".into());
         }
         if audio.clips.len() >= AUDIO_MAX_CLIPS {
             return Err(format!(
-                "OTIO exceeds the {AUDIO_MAX_CLIPS} audio clip limit"
+                "import exceeds the {AUDIO_MAX_CLIPS} audio clip limit"
             ));
+        }
+        if audio.clips.iter().any(|item| item.id == clip.id) {
+            return Err(format!("duplicate imported audio clip ID {:?}", clip.id));
         }
         self.audio_assets.merge(&source.audio_assets);
         audio.clips.push(clip);

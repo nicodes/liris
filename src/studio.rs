@@ -1,6 +1,7 @@
 use crate::audio::{AudioFormat, beat_export::Format as BeatExport, midi_import};
 use crate::photo::{LayeredFormat, PHOTOSHOP_MEDIA, RasterInput};
 use crate::sculpt_cli::MeshInput;
+mod aaf;
 mod audio_recording;
 mod library;
 mod material;
@@ -423,8 +424,11 @@ pub(super) fn help() -> Value {
         "edit":"POST [PROJECT_PREFIX]/apply",
         "preview":"GET [PROJECT_PREFIX]/pdf-page.svg?revision=N&page=ID",
         "inspection":"GET [PROJECT_PREFIX]/pdf-pages?revision=N[&page=ID]",
+        "form":"GET [PROJECT_PREFIX]/pdf-form?revision=N[&page=ID]",
         "search":"GET [PROJECT_PREFIX]/pdf-search?revision=N&query=TEXT[&page=ID]",
         "export":"GET [PROJECT_PREFIX]/pdf-export.pdf?revision=N",
+        "redaction_review":"GET [PROJECT_PREFIX]/pdf-redaction-review?revision=N[&dpi=N]",
+        "redacted_copy":"GET [PROJECT_PREFIX]/pdf-redacted.pdf?revision=N[&dpi=N]",
         "scope":crate::pdf_cli::help()
     });
     help["sculpt_routes"]["mesh_maps"] = crate::sculpt_cli::mesh_map_help();
@@ -490,6 +494,15 @@ pub(super) fn help() -> Value {
         "inspect_export":"GET [PROJECT_PREFIX]/depth-export.json?revision=N&format=tiff&depth=32",
         "export":"GET [PROJECT_PREFIX]/depth-image?revision=N&format=tiff&depth=32",
         "edit":"POST [PROJECT_PREFIX]/apply with an edit_depth_photo change"
+    });
+    help["aaf"] = json!({
+        "inspect":"POST /read-aaf[?composition=ID] with AAF bytes",
+        "open":"POST /import-aaf",
+        "place":"POST [PROJECT_PREFIX]/place-aaf?revision=N",
+        "media_type":"application/octet-stream",
+        "envelope":"4-byte little-endian JSON length, UTF-8 JSON {options,aaf_bytes,media:[{id,bytes}]}, AAF bytes, then media bytes in manifest order",
+        "maximum_aaf_bytes":liris::AAF_MAX_BYTES,
+        "maximum_media_bytes":liris::AAF_MAX_MEDIA_BYTES
     });
     help["photo_development"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-development",
@@ -664,6 +677,16 @@ pub(super) fn help() -> Value {
         "inspect_export":"GET [PROJECT_PREFIX]/idml-info?revision=N",
         "export":"GET [PROJECT_PREFIX]/export.idml?revision=N[&allow_loss=true]",
         "upload_media": IDML_MEDIA
+    });
+    help["canvas_penpot"] = crate::canvas::penpot::help();
+    help["canvas_penpot_routes"] = json!({
+        "inspect_input":"POST /inspect-penpot",
+        "open":"POST /import-penpot[?allow_loss=true]",
+        "inspect_place":"POST [PROJECT_PREFIX]/inspect-penpot-place?revision=N[&library_only=true]",
+        "place":"POST [PROJECT_PREFIX]/place-penpot?revision=N[&library_only=true][&allow_loss=true]",
+        "inspect_export":"GET [PROJECT_PREFIX]/penpot-info?revision=N",
+        "export":"GET [PROJECT_PREFIX]/export.penpot?revision=N[&allow_loss=true]",
+        "upload_media": PENPOT_MEDIA
     });
     help["publication_routes"] = json!({
         "overlay":"GET [PROJECT_PREFIX]/publication-overlay.svg?revision=N&board=ID",
@@ -863,9 +886,12 @@ impl Studio {
                 | "export.md"
                 | "export.docx"
                 | "pdf-pages"
+                | "pdf-form"
                 | "pdf-search"
                 | "pdf-page.svg"
                 | "pdf-export.pdf"
+                | "pdf-redaction-review"
+                | "pdf-redacted.pdf"
                 | "export.xlsx"
         ) {
             return Err(ApiError::not_found("Unknown route"));
@@ -889,10 +915,57 @@ impl Studio {
                 Ok(json_reply(StatusCode::OK, out))
             }
             "state" => self.state(&path, if_none_match),
-            "pdf-pages" | "pdf-search" | "pdf-page.svg" | "pdf-export.pdf" => {
+            "pdf-redaction-review" | "pdf-redacted.pdf" => {
+                let (revision, mut fields) = revision_query_fields(query, "PDF redaction")?;
+                let dpi = fields
+                    .remove("dpi")
+                    .map(|value| value.parse::<u32>())
+                    .transpose()
+                    .map_err(|_| ApiError::invalid("Redaction DPI must be an integer"))?
+                    .unwrap_or(liris::PDF_REDACTION_DEFAULT_DPI);
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected PDF redaction options"));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                if endpoint == "pdf-redaction-review" {
+                    let mut data = snapshot
+                        .document
+                        .review_pdf_redaction(dpi)
+                        .map_err(render_error)?;
+                    data["revision"] = json!(revision);
+                    return Ok(json_reply(StatusCode::OK, data));
+                }
+                let data = snapshot
+                    .document
+                    .export_redacted_pdf(dpi)
+                    .map_err(render_error)?;
+                attachment(
+                    "application/pdf",
+                    data,
+                    &export_filename(&info.filename, None, "-redacted.pdf"),
+                )
+            }
+            "pdf-pages" | "pdf-form" | "pdf-search" | "pdf-page.svg" | "pdf-export.pdf" => {
                 let (revision, mut fields) = revision_query_fields(query, "PDF request")?;
                 let page = fields.remove("page");
                 let phrase = fields.remove("query");
+                let allow_unredacted = if endpoint == "pdf-export.pdf" {
+                    fields
+                        .remove("allow_unredacted")
+                        .map(|value| value.parse::<bool>())
+                        .transpose()
+                        .map_err(|_| ApiError::invalid("Expected allow_unredacted=true or false"))?
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
                 if !fields.is_empty()
                     || (endpoint != "pdf-search" && phrase.is_some())
                     || (endpoint == "pdf-search" && phrase.is_none())
@@ -911,9 +984,11 @@ impl Studio {
                 }
                 let document = &snapshot.document;
                 match endpoint {
-                    "pdf-pages" | "pdf-search" => {
+                    "pdf-pages" | "pdf-form" | "pdf-search" => {
                         let mut data = if let Some(phrase) = phrase {
                             document.search_pdf(&phrase, page.as_deref())
+                        } else if endpoint == "pdf-form" {
+                            document.read_pdf_form(page.as_deref())
                         } else {
                             document.read_pdf(page.as_deref())
                         }
@@ -928,11 +1003,17 @@ impl Studio {
                         Ok(response(StatusCode::OK, SVG, svg))
                     }
                     _ => {
-                        let bytes = document.export_pdf_document().map_err(render_error)?;
+                        let bytes = document
+                            .export_editable_pdf(allow_unredacted)
+                            .map_err(render_error)?;
                         attachment(
                             "application/pdf",
                             bytes,
-                            &export_filename(&info.filename, None, ".pdf"),
+                            &export_filename(
+                                &info.filename,
+                                allow_unredacted.then_some("unredacted"),
+                                ".pdf",
+                            ),
                         )
                     }
                 }
@@ -1660,6 +1741,37 @@ impl Studio {
         attachment(media, body, &export_filename(&info.filename, None, suffix))
     }
 
+    fn penpot_export(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        allow_loss: Option<bool>,
+        slot: OwnedSemaphorePermit,
+    ) -> ApiResult<Reply> {
+        let (info, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        check_penpot_revision(snapshot.revision, revision)?;
+        let Some(allow_loss) = allow_loss else {
+            let report = snapshot.document.penpot_report().map_err(render_error)?;
+            return Ok(json_reply(
+                StatusCode::OK,
+                json!({"revision":revision,"report":report}),
+            ));
+        };
+        let (bytes, _) = snapshot
+            .document
+            .export_penpot(allow_loss)
+            .map_err(render_error)?;
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        attachment(
+            PENPOT_MEDIA,
+            body,
+            &export_filename(&info.filename, None, ".penpot"),
+        )
+    }
+
     fn idml_export(
         &self,
         project: Option<&str>,
@@ -2355,6 +2467,48 @@ impl Studio {
                     self.library.create(name, document)?,
                 ))
             }
+            Post::InspectPenpot => {
+                let report = Document::inspect_penpot(&body).map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, json!({"report":report})))
+            }
+            Post::ImportPenpot(allow_loss) => {
+                let (document, report) =
+                    Document::import_penpot(&body, allow_loss).map_err(render_error)?;
+                let project = self
+                    .library
+                    .create(imported_title(filename, ".penpot"), document)?;
+                Ok(json_reply(
+                    StatusCode::CREATED,
+                    json!({"project":project,"report":report}),
+                ))
+            }
+            Post::PlacePenpot(project, revision, library_only, allow_loss) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let project = ProjectFile::new(path);
+                let current = project.read().map_err(ApiError::unavailable)?;
+                check_penpot_revision(current.revision, revision)?;
+                let source =
+                    liris::PreparedPenpot::read(&body, library_only).map_err(render_error)?;
+                let report = source.placement_report(&current.document);
+                if let Some(allow_loss) = allow_loss {
+                    let saved = project
+                        .update(
+                            Some(revision),
+                            ProjectEdit::PlacePenpot(Box::new(source), allow_loss),
+                        )
+                        .map_err(ApiError::edit)?;
+                    Ok(json_reply(
+                        StatusCode::OK,
+                        json!({"revision":saved.revision,"report":report}),
+                    ))
+                } else {
+                    let collisions = source.collisions(&current.document);
+                    Ok(json_reply(
+                        StatusCode::OK,
+                        json!({"revision":revision,"report":report,"collisions":collisions}),
+                    ))
+                }
+            }
             Post::InspectIdml => {
                 let prepared = liris::PreparedIdml::read(&body).map_err(render_error)?;
                 prepared.validate().map_err(render_error)?;
@@ -2415,6 +2569,7 @@ impl Studio {
                     self.library.create(title, document)?,
                 ))
             }
+            Post::Aaf(request) => request.handle(self, &body, filename),
             Post::ImportRaster(format) => {
                 let document = format
                     .document(&body, crate::photo::DEFAULT_ID)
@@ -3249,6 +3404,7 @@ fn decode<T: serde::de::DeserializeOwned>(body: &[u8], message: &str) -> ApiResu
 }
 
 enum Post {
+    Aaf(aaf::Request),
     New,
     Font {
         preview: bool,
@@ -3257,6 +3413,9 @@ enum Post {
     },
     ImportSvg,
     InspectIdml,
+    InspectPenpot,
+    ImportPenpot(bool),
+    PlacePenpot(Option<String>, u64, bool, Option<bool>),
     ImportIdml(bool),
     PlaceIdml(Option<String>, u64, bool),
     ImportLayeredPhoto(LayeredFormat),
@@ -3332,6 +3491,9 @@ enum Edit {
 
 impl Post {
     fn from_path(path: &str, query: Option<&str>) -> ApiResult<Self> {
+        if let Some(request) = aaf::Request::global(path, query) {
+            return request.map(Self::Aaf);
+        }
         match path {
             "/new" => Ok(Self::New),
             "/inspect-font" | "/preview-font.svg" if query.is_none() => Ok(Self::Font {
@@ -3343,6 +3505,22 @@ impl Post {
                 "Font endpoints take headers and no query options",
             )),
             "/import" => Ok(Self::ImportSvg),
+            "/inspect-penpot" if query.is_none() => Ok(Self::InspectPenpot),
+            "/inspect-penpot" => Err(ApiError::invalid(
+                "Penpot input preflight takes no query options",
+            )),
+            "/import-penpot" => {
+                let allow_loss = match query {
+                    None | Some("allow_loss=false") => false,
+                    Some("allow_loss=true") => true,
+                    _ => {
+                        return Err(ApiError::invalid(
+                            "Penpot import accepts only allow_loss=true or allow_loss=false",
+                        ));
+                    }
+                };
+                Ok(Self::ImportPenpot(allow_loss))
+            }
             "/inspect-idml" if query.is_none() => Ok(Self::InspectIdml),
             "/inspect-idml" => Err(ApiError::invalid("IDML preflight takes no query options")),
             "/import-idml" => Ok(Self::ImportIdml(idml_loss_option(query)?)),
@@ -3421,6 +3599,17 @@ impl Post {
             "/import-wav" => Err(ApiError::invalid("WAV import does not take query options")),
             _ => {
                 let (id, operation) = project_route(path);
+                if matches!(operation, "place-penpot" | "inspect-penpot-place") {
+                    let (revision, mut fields) = revision_query_fields(query, "Penpot placement")?;
+                    let library_only = penpot_flag(fields.remove("library_only"), "library_only")?;
+                    let allow_loss = penpot_loss(fields, operation == "place-penpot")?;
+                    return Ok(Self::PlacePenpot(
+                        id.map(str::to_owned),
+                        revision,
+                        library_only,
+                        allow_loss,
+                    ));
+                }
                 if operation == "place-idml" {
                     let (revision, fields) = revision_query_fields(query, "IDML placement")?;
                     return Ok(Self::PlaceIdml(
@@ -3617,6 +3806,9 @@ impl Post {
                         id.map(str::to_owned),
                         BeatSampleRequest::parse(query)?,
                     ));
+                }
+                if operation == "place-aaf" {
+                    return aaf::Request::place(id, query).map(Self::Aaf);
                 }
                 if operation == "place-midi" {
                     let mut fields = midi_query(query)?;
@@ -3854,6 +4046,42 @@ fn revision_query_fields(
         .and_then(|raw| raw.parse().ok())
         .ok_or_else(invalid)?;
     Ok((revision, fields))
+}
+
+const PENPOT_MEDIA: &str = crate::canvas::penpot::MEDIA;
+
+fn check_penpot_revision(current: u64, requested: u64) -> ApiResult<()> {
+    if current != requested {
+        return Err(ApiError::edit(ProjectError::Conflict {
+            current_revision: current,
+        }));
+    }
+    Ok(())
+}
+
+fn penpot_flag(value: Option<String>, key: &str) -> ApiResult<bool> {
+    match value.as_deref() {
+        None | Some("false") => Ok(false),
+        Some("true") => Ok(true),
+        _ => Err(ApiError::invalid(format!(
+            "Penpot {key} must be true or false"
+        ))),
+    }
+}
+
+fn penpot_loss(
+    mut fields: BTreeMap<String, String>,
+    allow_option: bool,
+) -> ApiResult<Option<bool>> {
+    let allow_loss = if allow_option {
+        Some(penpot_flag(fields.remove("allow_loss"), "allow_loss")?)
+    } else {
+        None
+    };
+    if !fields.is_empty() {
+        return Err(ApiError::invalid("Unrecognized Penpot query option"));
+    }
+    Ok(allow_loss)
 }
 
 const IDML_MEDIA: &str = crate::canvas::idml::MEDIA;
@@ -5120,6 +5348,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/audio-beats.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/aaf.js" => (
+            include_bytes!("../studio/aaf.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/audio-recording.js" => (
             include_bytes!("../studio/audio-recording.js"),
             "text/javascript; charset=utf-8",
@@ -5134,6 +5366,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/compositions.js" => (
             include_bytes!("../studio/compositions.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/penpot.js" => (
+            include_bytes!("../studio/penpot.js"),
             "text/javascript; charset=utf-8",
         ),
         "/components.js" => (
@@ -5322,6 +5558,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             "Choose a font file of at most 4 MiB as application/octet-stream",
         ),
         Post::ImportSvg => (SVG, IMPORT_LIMIT, "Choose an SVG file of at most 4 MiB"),
+        Post::InspectPenpot | Post::ImportPenpot(_) | Post::PlacePenpot(..) => (
+            PENPOT_MEDIA,
+            liris::PENPOT_MAX_BYTES,
+            "Choose a Penpot package of at most 16 MiB",
+        ),
         Post::InspectIdml | Post::ImportIdml(_) | Post::PlaceIdml(..) => (
             IDML_MEDIA,
             liris::IDML_MAX_BYTES,
@@ -5424,6 +5665,7 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             liris::BEAT_SAMPLE_MAX_BYTES,
             "Choose a local WAV, AIFF or FLAC sample of at most 4 MiB",
         ),
+        Post::Aaf(request) => request.media_limit(),
         Post::ImportMidi(..) | Post::MidiInfo(..) | Post::PlaceMidi(..) => (
             midi_import::MIME,
             liris::MIDI_IMPORT_MAX_BYTES,
@@ -5656,6 +5898,20 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 let project = project.map(str::to_owned);
                 return blocking(move || {
                     studio.render_slide(project.as_deref(), options, format, slot)
+                })
+                .await;
+            }
+            if matches!(endpoint, "penpot-info" | "export.penpot") {
+                let (revision, fields) = revision_query_fields(parts.uri.query(), "Penpot export")?;
+                let allow_loss = penpot_loss(fields, endpoint == "export.penpot")?;
+                let slot = Arc::clone(&studio.docs_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is exporting another document. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.penpot_export(project.as_deref(), revision, allow_loss, slot)
                 })
                 .await;
             }

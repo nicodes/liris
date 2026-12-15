@@ -345,6 +345,7 @@ fn import_audio(
             source,
             ImportedAudio {
                 id: &id,
+                name: None,
                 locked: locked(item)?,
                 timing,
                 picture,

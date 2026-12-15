@@ -663,6 +663,29 @@ impl Document {
             .ok_or_else(|| "video tracks are automatic; call save-tracks first".into())
     }
 
+    pub(crate) fn append_imported_track(
+        &mut self,
+        kind: TrackKind,
+        id: String,
+        name: String,
+        members: Vec<String>,
+    ) -> Result<(), String> {
+        self.add_video_track(AddTrack {
+            id,
+            kind,
+            name,
+            position: None,
+            locked: false,
+            sync_lock: true,
+        })?;
+        self.saved_tracks_mut()?
+            .tracks_mut(kind)
+            .last_mut()
+            .expect("imported track was appended")
+            .members = members;
+        Ok(())
+    }
+
     pub(crate) fn add_video_track(&mut self, edit: AddTrack) -> Result<(), String> {
         let tracks = self.saved_tracks_mut()?;
         if edit.id.len() > 255 || !valid_layer_id(&edit.id) || tracks.position(&edit.id).is_some() {

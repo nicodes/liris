@@ -425,7 +425,6 @@ fn validate(value: &Value, objects: &BTreeMap<usize, Object>) -> Result<(), Stri
                 | b"GoToR"
                 | b"GoToE"
                 | b"URI"
-                | b"AcroForm"
                 | b"XFA"
                 | b"3D"
                 | b"Action"

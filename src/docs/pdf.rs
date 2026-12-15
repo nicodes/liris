@@ -9,6 +9,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 mod exchange;
+mod form;
+mod outline;
+mod redaction;
+pub use form::{PDF_MAX_FIELD_BYTES, PDF_MAX_FIELD_WIDGETS, PDF_MAX_FIELDS, PdfFieldValue};
+pub use redaction::{PDF_MAX_REDACTIONS, PDF_REDACTION_DEFAULT_DPI};
 mod pages;
 mod parse;
 mod text;
@@ -171,11 +176,27 @@ pub(crate) struct Pdf {
     annotations: Vec<PdfAnnotation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     locations: Vec<PdfLocation>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    form_values: BTreeMap<String, PdfFieldValue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    redactions: Vec<redaction::Redaction>,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum PdfEdit {
+    SetRedaction {
+        id: String,
+        page: String,
+        bounds: [f64; 4],
+    },
+    RemoveRedaction {
+        id: String,
+    },
+    SetField {
+        id: String,
+        value: PdfFieldValue,
+    },
     MovePage {
         page: String,
         to: usize,
@@ -239,6 +260,7 @@ pub(crate) struct Source {
     id: String,
     file: parse::File,
     pages: Vec<pages::Page>,
+    form: form::Form,
 }
 
 impl Source {
@@ -246,7 +268,13 @@ impl Source {
         let id = format!("{:x}", Sha256::digest(&bytes));
         let file = parse::File::read(Arc::from(bytes))?;
         let pages = pages::collect(&file)?;
-        Ok(Self { id, file, pages })
+        let form = form::Form::read(&file, &pages)?;
+        Ok(Self {
+            id,
+            file,
+            pages,
+            form,
+        })
     }
 
     fn page(&self, id: usize) -> Result<&pages::Page, String> {
@@ -390,6 +418,7 @@ impl Pdf {
             || self.pages.len() > PDF_MAX_PAGES
             || self.annotations.len() > PDF_MAX_ANNOTATIONS
             || self.locations.len() > PDF_MAX_LOCATIONS
+            || self.redactions.len() > PDF_MAX_REDACTIONS
         {
             return Err("PDF edit state exceeds its limits".into());
         }
@@ -415,6 +444,25 @@ impl Pdf {
             check_query(&item.query)?;
             item.bounds.verify_within(source.page(item.page)?.crop)?;
         }
+        ids.clear();
+        for item in &self.redactions {
+            if !pages.contains(&item.page) || !valid_id(&item.id) || !ids.insert(&item.id) {
+                return Err("duplicate or invalid PDF redaction region".into());
+            }
+            item.bounds.verify_within(source.page(item.page)?.crop)?;
+        }
+        for (id, value) in &self.form_values {
+            let field = source.form.field(id)?;
+            if field.read_only()
+                || !field
+                    .widgets
+                    .iter()
+                    .any(|widget| pages.contains(&widget.page))
+            {
+                return Err("PDF field edit targets a read-only or absent field".into());
+            }
+            field.validate(value)?;
+        }
         Ok(())
     }
 
@@ -427,6 +475,34 @@ impl Pdf {
 
     fn apply(&mut self, source: &Source, edit: PdfEdit) -> Result<(), String> {
         match edit {
+            PdfEdit::SetRedaction { id, page, bounds } => {
+                let page = self.pages[self.position(&page)?].id;
+                let item = redaction::Redaction {
+                    id,
+                    page,
+                    bounds: PdfBox::checked(bounds)?,
+                };
+                if let Some(existing) = self
+                    .redactions
+                    .iter_mut()
+                    .find(|existing| existing.id == item.id)
+                {
+                    *existing = item;
+                } else {
+                    self.redactions.push(item);
+                }
+            }
+            PdfEdit::RemoveRedaction { id } => {
+                remove(&mut self.redactions, &id, |entry| &entry.id)?
+            }
+            PdfEdit::SetField { id, value } => {
+                let field = source.form.field(&id)?;
+                if field.read_only() {
+                    return Err("PDF field is read-only".into());
+                }
+                field.validate(&value)?;
+                self.form_values.insert(id, value);
+            }
             PdfEdit::MovePage { page, to } => {
                 let from = self.position(&page)?;
                 if !(1..=self.pages.len()).contains(&to) {
@@ -451,6 +527,15 @@ impl Pdf {
                 let page = self.pages.remove(index).id;
                 self.annotations.retain(|item| item.page != page);
                 self.locations.retain(|item| item.page != page);
+                self.redactions.retain(|item| item.page != page);
+                self.form_values.retain(|id, _| {
+                    source.form.field(id).is_ok_and(|field| {
+                        field
+                            .widgets
+                            .iter()
+                            .any(|widget| self.pages.iter().any(|page| page.id == widget.page))
+                    })
+                });
             }
             PdfEdit::SetAnnotation {
                 id,
@@ -532,6 +617,9 @@ impl Pdf {
                 "display_bounds":item.bounds.transformed(matrix)})
             })
             .collect();
+        info["redactions"]=self.redactions.iter().filter(|item|item.page==edit.id).map(|item|{
+            json!({"id":item.id,"bounds":item.bounds,"display_bounds":item.bounds.transformed(matrix)})
+        }).collect();
         Ok(info)
     }
 
@@ -636,6 +724,8 @@ impl crate::Document {
                 .flat_map(|page| page.annotations.iter().cloned())
                 .collect(),
             locations: Vec::new(),
+            form_values: BTreeMap::new(),
+            redactions: Vec::new(),
         };
         pdf.validate(&source)?;
         self.pdf_assets = PdfPool(BTreeMap::from([(source.id.clone(), source)]));
@@ -678,7 +768,8 @@ impl crate::Document {
                 "display_bounds":location.bounds.transformed(display(crop,pdf.pages[position].rotation))}));
         }
         let mut result = json!({"unit":"pt","coordinate_space":"unrotated_crop_top_left_y_down",
-            "pages":pages,"locations":locations});
+            "pages":pages,"locations":locations,"pending_redactions":pdf.redactions.len(),
+            "form_fields":source.form.views(pdf,source,None)?});
         if let Some(page) = page {
             let position = pdf.position(page)?;
             let mut selected = pdf.page_view(source, position)?;
@@ -695,6 +786,14 @@ impl crate::Document {
             result["selected"] = selected;
         }
         Ok(result)
+    }
+
+    pub fn read_pdf_form(&self, page: Option<&str>) -> Result<Value, String> {
+        let (pdf, source) = self.pdf_work()?;
+        let page = page
+            .map(|id| pdf.position(id).map(|idx| pdf.pages[idx].id))
+            .transpose()?;
+        Ok(json!({"unit":"pt","fields":source.form.views(pdf,source,page)?}))
     }
 
     pub fn search_pdf(&self, query: &str, page: Option<&str>) -> Result<Value, String> {
@@ -721,8 +820,26 @@ impl crate::Document {
             .svg(original.crop, matrix, output.width(), output.height())
     }
 
-    pub fn export_pdf_document(&self) -> Result<Vec<u8>, String> {
+    pub fn review_pdf_redaction(&self, dpi: u32) -> Result<Value, String> {
         let (pdf, source) = self.pdf_work()?;
+        redaction::review(pdf, source, dpi)
+    }
+
+    pub fn export_redacted_pdf(&self, dpi: u32) -> Result<Vec<u8>, String> {
+        let (pdf, source) = self.pdf_work()?;
+        redaction::export(pdf, source, dpi)
+    }
+
+    pub fn export_pdf_document(&self) -> Result<Vec<u8>, String> {
+        self.export_editable_pdf(false)
+    }
+
+    /// Editable copies can reveal the original content of every marked region.
+    pub fn export_editable_pdf(&self, allow_unredacted: bool) -> Result<Vec<u8>, String> {
+        let (pdf, source) = self.pdf_work()?;
+        if !allow_unredacted && !pdf.redactions.is_empty() {
+            return Err("Pending redactions would expose original content. Export a flattened redacted copy or explicitly allow the unredacted PDF.".into());
+        }
         exchange::write(pdf, source)
     }
 }

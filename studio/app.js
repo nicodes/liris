@@ -26,7 +26,7 @@ function title(layer) {
 }
 const projectPrefix = location.pathname.match(/^\/projects\/[0-9a-f]{32}\/?$/)?.[0].replace(/\/$/, '') || ''
 let project, importing = false
-let canvasComponentsPanel
+let canvasComponentsPanel, canvasPenpotPanel
 let doc, busy = false, drag, preview, pen, toastTimer, polling = false, symbolStudio, compositionEditor
 let stateTag = null, stateReadEpoch = 0
 let tool = 'select', grid = true, bounds = true, zoom = 1, pan = [0, 0], tab = 'design'
@@ -91,6 +91,7 @@ function changeView(nextMode, nextId, method) {
   }
   if (mode==='canvas' && nextMode!=='canvas') {
     canvasComponentsPanel?.leave()
+    canvasPenpotPanel?.leave()
     const idmlDialog = $('#idml-dialog')
     if (idmlDialog?.open && !idmlSession?.mutating) idmlDialog.close()
     const wrapDialog = $('#text-wrap-dialog')
@@ -366,6 +367,9 @@ function mount() {
         <button type="button" id="open-new-project">${icon('plus')}New project…</button>
         <button type="button" id="font-collections-open" aria-haspopup="dialog" hidden>${icon('art-text')}Project fonts…</button>
         <button type="button" data-action="canvas-components-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Components…</button>
+        <button type="button" data-action="penpot-open" aria-haspopup="dialog" hidden>${icon('folder-open')}Open Penpot as project…</button>
+        <button type="button" data-action="penpot-place" aria-haspopup="dialog" hidden>${icon('plus')}Add Penpot design or library…</button>
+        <button type="button" data-action="penpot-export" aria-haspopup="dialog" hidden>${icon('download')}Export Penpot…</button>
         <button type="button" data-action="idml-open" aria-haspopup="dialog" hidden>${icon('book-open')}Open IDML as project…</button>
         <button type="button" data-action="idml-place" aria-haspopup="dialog" hidden>${icon('plus')}Add IDML publication…</button>
         <button type="button" data-action="publication-wrap-menu" aria-haspopup="dialog" hidden>${icon('art-text')}Publication text wrap…</button>
@@ -377,6 +381,7 @@ function mount() {
         <button type="button" data-action="place-png" title="JPEG or PNG">${icon('plus')}Place image…</button>
         <button type="button" data-action="place-smart" hidden>${icon('layers-3')}Place Smart Object…</button>
         <button type="button" id="project-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open MOV as project…</button>
+        <button type="button" id="studio-aaf-open" data-action="import-aaf" hidden>${icon('folder-open')}Import AAF…</button>
         <button type="button" id="project-open-timeline" data-action="video-open-timeline">${icon('folder-open')}Open timeline ZIP as project…</button>
         <button type="button" data-action="audio-open-midi">${icon('folder-open')}Open MIDI as project…</button>
         <button type="button" data-action="audio-add-midi">${icon('plus')}Add MIDI to Beats…</button>
@@ -682,7 +687,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${idmlDialog()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${canvasPenpotMarkup()}${idmlDialog()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -739,6 +744,23 @@ function mount() {
     beforeOpen:()=>{const menu=$('#project-menu'); if(menu.matches(':popover-open'))menu.hidePopover()},
     restoreFocus:()=>focusControl($('.project-name'))||focusControl($('#stage')),
   })
+  canvasPenpotPanel=setupCanvasPenpot({
+    prefix:projectPrefix,
+    revision:()=>doc?.revision,
+    ready:()=>mode==='canvas'&&!busy&&!importing&&!drag,
+    filename:()=>project.filename,
+    jsonReply,
+    focus:focusControl,
+    beforeOpen:()=>{const menu=$('#project-menu'); if(menu.matches(':popover-open'))menu.hidePopover()},
+    restoreFocus:()=>focusControl($('.project-name'))||focusControl($('#stage')),
+    hasDrafts:hasMediaImportDrafts,
+    importing:value=>{importing=value},
+    reload:reloadState,
+    announce:say,
+    download:saveDownload,
+    downloadCurrent:(revision,relevant)=>downloadIsCurrent(revision,()=>mode==='canvas'&&relevant()),
+    openProject:url=>location.assign(url+'#workspace=canvas'),
+  })
   setupIdml()
   setupStoryEditor()
   setupPrototypePreview()
@@ -759,6 +781,7 @@ function mount() {
   $('#svg-file').addEventListener('change', importSvg)
   $('#open-png-file').addEventListener('change', importPhoto)
   setupPhotoLibrary()
+  AafStudio.bind()
   $('#place-png-file').addEventListener('change', placePhoto)
   $('#open-mov-file').addEventListener('change', importMov)
   setupTimelineImport()
@@ -4084,6 +4107,9 @@ function syncWorkspace() {
   $('.export-actions > [data-board-export]').hidden = photo || video || audio || docs || sculpt
   $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
   $('#project-menu [data-action="place-smart"]').hidden = !photo
+  for (const action of ['penpot-open','penpot-place','penpot-export']) {
+    $(`[data-action="${action}"]`).hidden = mode !== 'canvas'
+  }
   $('[data-action="idml-open"]').hidden = mode !== 'canvas'
   $('[data-action="canvas-components-open"]').hidden = mode !== 'canvas'
   document.title = `Liris ${name} · ${project.name}`
@@ -11807,7 +11833,7 @@ const audioClips = () => doc?.audio?.clips || []
 const audioRate = () => doc?.audio?.sample_rate || 48_000
 const audioLength = () => audioClips().reduce((end, clip) => Math.max(end, clip.start + clip.length), sequenceLength())
 const currentAudioClip = () => audioClips().find(clip => clip.id === audioClipId) || audioClips()[0]
-const audioName = clip => clip.id
+const audioName = clip => clip.name || clip.id
 const audioTime = frame => {
   const ms = Math.round(frame * 1000 / audioRate())
   return `${Math.floor(ms / 60_000)}:${(ms % 60_000 / 1000).toFixed(3).padStart(6, '0')}`
@@ -24463,6 +24489,7 @@ function setupStudioKeyboard() {
 }
 
 function panels() {
+  AafStudio.sync()
   symbolStudio?.sync()
   compositionEditor?.sync()
   $('[data-action="idml-place"]').hidden = mode !== 'canvas' || Boolean(doc.publication)
@@ -26245,6 +26272,7 @@ function update(next) {
   syncTextWrapDialog()
   syncPublicationTable()
   canvasComponentsPanel?.sync()
+  canvasPenpotPanel?.sync()
 }
 
 function connection(label, offline = false) {
@@ -27100,7 +27128,13 @@ document.addEventListener('click', async event => {
     PhotoDepth.open(popover?.id === 'project-menu' ? $('.project-name') : control,
       action === 'photo-depth-export')
   }
+  else if (action === 'import-aaf') {
+    const menu = $('#project-menu')
+    if (menu.matches(':popover-open')) menu.hidePopover()
+    AafStudio.open($('.project-name'))
+  }
   else if (action === 'open-png' || action === 'place-png') choosePhotoFile(action)
+  else if (['penpot-open','penpot-place','penpot-export'].includes(action)) canvasPenpotPanel?.open(action.slice(7),control)
   else if (action==='canvas-components-open') canvasComponentsPanel?.open(control)
   else if (['idml-open','idml-place','idml-export'].includes(action)) openIdmlDialog(action.slice(5),control)
   else if (action === 'place-smart') chooseSmartSource(control)

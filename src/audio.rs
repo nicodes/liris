@@ -83,6 +83,12 @@ pub(crate) struct Audio {
 #[serde(deny_unknown_fields)]
 struct Clip {
     id: String,
+    #[serde(
+        default,
+        deserialize_with = "crate::presentation::deserialize_name",
+        skip_serializing_if = "Option::is_none"
+    )]
+    name: Option<String>,
     asset: String,
     channels: u16,
     #[serde(default, skip_serializing_if = "WavDepth::is_pcm16")]
@@ -125,6 +131,9 @@ struct Clip {
 impl Clip {
     fn validate(&self) -> Result<(), String> {
         validate_id(&self.id)?;
+        if let Some(name) = &self.name {
+            crate::presentation::validate_name(name)?;
+        }
         if !valid_digest(&self.asset) || !matches!(self.channels, 1 | 2) {
             return Err(format!("invalid WAV asset metadata on clip {:?}", self.id));
         }
@@ -370,6 +379,7 @@ impl WavPlacement {
     fn from_wave(wave: Wave, bwf: Option<Bwf>, id: &str, start: u32) -> Result<Self, String> {
         let clip = Clip {
             id: id.into(),
+            name: None,
             asset: digest(&wave.bytes),
             channels: wave.format.channels,
             bit_depth: wave.format.depth,
@@ -455,6 +465,46 @@ impl Document {
             .0
             .get(asset)
             .map(|wave| wave.bytes.as_slice())
+    }
+
+    pub(crate) fn from_aaf_pcm(
+        bytes: &[u8],
+        sample_rate: u32,
+        channels: u16,
+        bits: u16,
+        frames: u32,
+    ) -> Result<Self, String> {
+        let depth = match bits {
+            16 => WavDepth::Pcm16,
+            24 => WavDepth::Pcm24,
+            _ => return Err("AAF PCM requires 16 or 24 bits per sample".into()),
+        };
+        let format = Format {
+            sample_rate,
+            channels,
+            frames,
+            depth,
+        };
+        if u64::from(frames) * format.stride() as u64 != bytes.len() as u64 {
+            return Err("embedded AAF PCM length disagrees with its descriptor".into());
+        }
+        let wave = Wave::from_samples(format, bytes, true)?;
+        Self::from_audio_placement(WavPlacement::from_wave(wave, None, "source", 0)?)
+    }
+
+    pub(crate) fn aaf_audio_format(&self) -> Result<(u32, u16, WavDepth, u32), String> {
+        let audio = self.audio.as_ref().ok_or("AAF media has no audio source")?;
+        let clip = audio.clips.first().ok_or("AAF media has no audio clip")?;
+        Ok((
+            audio.sample_rate,
+            clip.channels,
+            clip.bit_depth,
+            clip.source_frames,
+        ))
+    }
+
+    pub(crate) fn current_audio_rate(&self) -> Option<u32> {
+        self.audio.as_ref().map(|audio| audio.sample_rate)
     }
 
     pub(crate) fn start_empty_otio_audio(&mut self, sample_rate: u32) {
@@ -632,6 +682,7 @@ impl Document {
         source.apply_wav(WavPlacement {
             clip: Clip {
                 id: "source".to_owned(),
+                name: None,
                 asset: asset.to_owned(),
                 channels: format.channels,
                 bit_depth: format.depth,

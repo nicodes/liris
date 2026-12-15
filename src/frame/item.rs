@@ -37,7 +37,7 @@ pub(crate) struct FrameItem {
     )]
     max_height: Option<f64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(super) absolute: bool,
+    pub(crate) absolute: bool,
     #[serde(
         default,
         deserialize_with = "present",

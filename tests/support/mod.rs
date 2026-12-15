@@ -399,3 +399,6 @@ pub fn tiny_linear_dng() -> Vec<u8> {
 
 #[allow(dead_code)]
 pub mod idml;
+
+#[allow(dead_code)]
+pub mod aaf;
