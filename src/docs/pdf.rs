@@ -17,6 +17,7 @@ pub use redaction::{PDF_MAX_REDACTIONS, PDF_REDACTION_DEFAULT_DPI};
 mod pages;
 mod parse;
 mod text;
+pub(crate) mod vector;
 
 pub const PDF_IMPORT_MAX_BYTES: usize = 8 * 1024 * 1024;
 pub const PDF_MAX_PAGES: usize = 256;

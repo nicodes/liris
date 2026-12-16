@@ -350,6 +350,17 @@ impl Document {
         Ok(layer)
     }
 
+    pub(crate) fn is_motion_matte_source(&self, id: &str) -> bool {
+        self.motion_scene.as_ref().is_some_and(|scene| {
+            scene.layers.values().any(|effects| {
+                effects
+                    .matte
+                    .as_ref()
+                    .is_some_and(|matte| matte.source == id)
+            })
+        })
+    }
+
     pub(crate) fn validate_motion(&self) -> Result<(), String> {
         let Some(scene) = &self.motion_scene else {
             return Ok(());

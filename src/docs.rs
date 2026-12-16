@@ -6,6 +6,8 @@ use super::{Document, valid_layer_id};
 
 mod docx;
 mod grid;
+pub use grid::ODS_MEDIA_TYPE;
+pub use grid::XLSM_VBA_MAX_BYTES;
 pub(crate) use grid::{
     ChartEdit, FormatRange, Input as GridInput, PivotEdit, SheetImport, TableEdit,
 };
@@ -70,6 +72,12 @@ pub(super) struct Docs {
         skip_serializing_if = "Option::is_none"
     )]
     report: Option<report::Report>,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    workbook_macros: Option<grid::WorkbookMacros>,
     #[serde(skip)]
     grid_cache: grid::GridCache,
     #[serde(skip)]
@@ -227,6 +235,9 @@ impl Docs {
             }
         }
         self.review.validate(&self.paragraphs)?;
+        if let Some(macros) = &self.workbook_macros {
+            macros.validate(&self.sheets)?;
+        }
         if let Some(report) = &self.report {
             report.validate(&ids)?;
         }

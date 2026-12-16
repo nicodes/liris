@@ -38,6 +38,8 @@ pub(super) const VERBS: &[&str] = &[
     "export-redacted-pdf",
     "start-report",
     "read-report",
+    "read-workbook-macros",
+    "remove-workbook-macros",
     "render-report-page",
     "export-report",
     "set-report-style",
@@ -361,10 +363,10 @@ pub(super) fn new(args: &[String]) -> Result<Document> {
 }
 
 pub(super) const IMPORT_FORMATS: &[&str] = &[
-    "txt", "docx", "odt", "rtf", "doc", "csv", "tsv", "xlsx", "pptx",
+    "txt", "docx", "odt", "rtf", "doc", "csv", "tsv", "xlsx", "xlsm", "ods", "pptx",
 ];
 pub(super) const EXPORT_FORMATS: &[&str] = &[
-    "txt", "md", "docx", "odt", "rtf", "pdf", "csv", "tsv", "xlsx",
+    "txt", "md", "docx", "odt", "rtf", "pdf", "csv", "tsv", "xlsx", "xlsm",
 ];
 pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Export preserves direct bold, italic, single underline, strikethrough, RGB text and fill colors, horizontal alignment, and number, percent and dollar currency formatting. Supported live column, bar, line and area charts exchange as editable definitions. Chart styling and position are omitted. Pivot reports export as saved cells. Supported named tables retain ranges, styles, banding and emphasis. Import with --without-charts or --without-tables to skip either feature. Both options may be combined. Macros and external workbook resources are outside XLSX interchange.";
 pub(super) const IMPORT_SHEET_SCOPE: &str = "Adds a new sheet to an existing project as one undoable edit. The name defaults to its ID. Use a .csv or .tsv extension or specify --format, required for stdin. --as-text preserves fields such as 0012, 5.00, TRUE and leading apostrophes as literal text.";
@@ -384,7 +386,7 @@ fn extension(path: &str) -> Option<&'static str> {
     EXPORT_FORMATS
         .iter()
         .copied()
-        .chain(["pptx", "doc"])
+        .chain(["pptx", "doc", "ods"])
         .find(|format| ext.eq_ignore_ascii_case(format))
 }
 
@@ -393,10 +395,10 @@ fn check_structured_extension(path: &str, format: &str) -> Result<()> {
         && extension != format
         && (matches!(
             extension,
-            "csv" | "tsv" | "xlsx" | "pptx" | "odt" | "rtf" | "doc" | "pdf"
+            "csv" | "tsv" | "xlsx" | "xlsm" | "ods" | "pptx" | "odt" | "rtf" | "doc" | "pdf"
         ) || matches!(
             format,
-            "csv" | "tsv" | "xlsx" | "pptx" | "odt" | "rtf" | "doc" | "pdf"
+            "csv" | "tsv" | "xlsx" | "xlsm" | "ods" | "pptx" | "odt" | "rtf" | "doc" | "pdf"
         ))
     {
         return Err(format!(
@@ -407,7 +409,7 @@ fn check_structured_extension(path: &str, format: &str) -> Result<()> {
 }
 
 pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
-    const SYNTAX: &str = "Expected liris docs import PROJECT SOURCE|- [--format txt|docx|odt|rtf|doc|csv|tsv|xlsx|pptx] [--without-charts] [--without-tables]";
+    const SYNTAX: &str = "Expected liris docs import PROJECT SOURCE|- [--format txt|docx|odt|rtf|doc|csv|tsv|xlsx|xlsm|ods|pptx] [--without-charts] [--without-tables] [--preserve-vba]";
     let [source, rest @ ..] = args else {
         return Err(SYNTAX.into());
     };
@@ -415,6 +417,7 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
     let mut chosen_format = None;
     let mut without_charts = false;
     let mut without_tables = false;
+    let mut preserve_vba = false;
     while !rest.is_empty() {
         match rest {
             [flag, format, tail @ ..]
@@ -427,6 +430,10 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
             }
             [flag, tail @ ..] if flag == "--without-charts" && !without_charts => {
                 without_charts = true;
+                rest = tail;
+            }
+            [flag, tail @ ..] if flag == "--preserve-vba" && !preserve_vba => {
+                preserve_vba = true;
                 rest = tail;
             }
             [flag, tail @ ..] if flag == "--without-tables" && !without_tables => {
@@ -444,11 +451,13 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
     if extension(source) == Some("pdf") {
         return Err("Use liris docs import-pdf for PDF page projects".into());
     }
-    if without_charts && format != "xlsx" {
-        return Err("--without-charts is only supported for XLSX import".into());
+    if (without_charts || without_tables) && !matches!(format, "xlsx" | "xlsm") {
+        return Err(
+            "--without-charts and --without-tables apply only to XLSX or XLSM import".into(),
+        );
     }
-    if without_tables && format != "xlsx" {
-        return Err("--without-tables is only supported for XLSX import".into());
+    if preserve_vba && format != "xlsm" {
+        return Err("--preserve-vba applies only to XLSM".into());
     }
     check_structured_extension(source, format)?;
     project
@@ -456,7 +465,7 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
         .map_err(|error| error.to_string())?;
     let limit = match format {
         "docx" | "odt" | "rtf" | "doc" => DOCX_IMPORT_MAX_BYTES,
-        "xlsx" => XLSX_IMPORT_MAX_BYTES,
+        "xlsx" | "xlsm" | "ods" => XLSX_IMPORT_MAX_BYTES,
         "pptx" => liris::PPTX_IMPORT_MAX_BYTES,
         "txt" => TXT_IMPORT_MAX_BYTES,
         _ => DELIMITED_IMPORT_MAX_BYTES,
@@ -471,6 +480,8 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
             "rtf" => Document::from_rtf(&bytes),
             "doc" => Document::from_legacy_doc(&bytes),
             "xlsx" => Document::from_xlsx_with_options(&bytes, without_charts, without_tables),
+            "xlsm" => Document::from_xlsm(&bytes, without_charts, without_tables, preserve_vba),
+            "ods" => Document::from_ods(&bytes),
             "pptx" => Document::from_pptx(&bytes),
             _ => Document::from_txt(&bytes),
         }
@@ -613,23 +624,37 @@ pub(super) fn paragraph_index(value: &str) -> Result<u32> {
 }
 
 pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
-    let syntax = "Expected liris docs export PROJECT OUTPUT|- [--format txt|md|docx|odt|rtf|pdf|csv|tsv|xlsx] [--sheet ID]";
+    let syntax = "Expected liris docs export PROJECT OUTPUT|- [--format txt|md|docx|odt|rtf|pdf|csv|tsv|xlsx|xlsm] [--sheet ID] [--preserve-vba]";
     let [target, flags @ ..] = args else {
         return Err(syntax.into());
     };
-    if !flags.len().is_multiple_of(2) {
-        return Err(syntax.into());
-    }
     let mut format = None;
     let mut sheet = None;
-    for pair in flags.chunks_exact(2) {
-        match pair[0].as_str() {
-            "--format" if format.is_none() && EXPORT_FORMATS.contains(&pair[1].as_str()) => {
-                format = Some(pair[1].as_str());
+    let mut preserve_vba = false;
+    let mut flags = flags;
+    while !flags.is_empty() {
+        match flags {
+            [flag, value, tail @ ..]
+                if flag == "--format"
+                    && format.is_none()
+                    && EXPORT_FORMATS.contains(&value.as_str()) =>
+            {
+                format = Some(value.as_str());
+                flags = tail;
             }
-            "--sheet" if sheet.is_none() => sheet = Some(pair[1].as_str()),
+            [flag, value, tail @ ..] if flag == "--sheet" && sheet.is_none() => {
+                sheet = Some(value.as_str());
+                flags = tail;
+            }
+            [flag, tail @ ..] if flag == "--preserve-vba" && !preserve_vba => {
+                preserve_vba = true;
+                flags = tail;
+            }
             _ => return Err(syntax.into()),
         }
+    }
+    if extension(target) == Some("ods") {
+        return Err("ODS supports data import. Use XLSX, XLSM, CSV or TSV for output.".into());
     }
     if extension(target) == Some("doc") {
         return Err("Binary DOC is import-only. Choose DOCX, ODT or RTF export.".into());
@@ -640,6 +665,9 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
     let format = format.or_else(|| extension(target)).ok_or(syntax)?;
     check_structured_extension(target, format)?;
     let delimited = delimiter(format);
+    if preserve_vba && format != "xlsm" {
+        return Err("--preserve-vba applies only to XLSM".into());
+    }
     if !EXPORT_FORMATS.contains(&format) {
         return Err(syntax.into());
     }
@@ -657,6 +685,7 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
                 "rtf" => snapshot.document.export_rtf()?,
                 "pdf" => snapshot.document.export_report_pdf()?,
                 "xlsx" => snapshot.document.export_xlsx()?,
+                "xlsm" => snapshot.document.export_xlsm(preserve_vba)?,
                 "md" => snapshot.document.export_md()?.into_bytes(),
                 _ => snapshot.document.export_txt()?.into_bytes(),
             }
@@ -674,6 +703,7 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
             "rtf" => snapshot.write_rtf(path),
             "pdf" => snapshot.write_report_pdf(path),
             "xlsx" => snapshot.write_xlsx(path),
+            "xlsm" => snapshot.write_xlsm(path, preserve_vba),
             "md" => snapshot.write_md(path),
             _ => snapshot.write_txt(path),
         }

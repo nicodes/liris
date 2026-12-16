@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6f711d35dbc4af3e4eaabadb8d616cedab584983c2fd2d03d89eccfc28b1a702 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ac48c4dad5b1bcc47d649ec883dad4eb7db7f03a65425270c13d8fd0bdbaa49f -->
 
 # Liris
 
@@ -56,6 +56,24 @@ liris draw export imported.json revised.svg
 ```
 
 The importer accepts UTF-8 SVG up to 4 MiB with whole or fractional viewport dimensions. When the viewBox and viewport have the same size, the artboard retains the viewBox origin and artwork keeps its original coordinates. It reads rectangles, circles, ellipses, lines, polylines, polygons and paths. It expands relative commands, repeated pairs, horizontal and vertical segments and smooth curves into editable absolute commands. It approximates elliptical arcs with editable cubic Bézier segments of at most a quarter turn each. Each imported path has a 512 KiB and 32,768 segment limit. It keeps groups with multiple children and groups that carry clipping or appearance settings. It applies the transforms of plain single-child wrappers directly to their contents. It supports affine transforms, solid paint, linear and radial gradient fills and nonzero or even-odd fill rules. A group may reference a local clip path containing one shape in user space. Each use becomes an independently editable mask. Imported path coordinates remain local to the original SVG frame. Unsupported features such as text, external images and gradient strokes produce errors. Export writes visible layers only. Use the project file to retain hidden layers, locks and history.
+
+## Open an editable PDF or AI drawing
+
+In Draw, choose **Projects → Open editable PDF or AI** to start a new drawing. **Place editable PDF or AI** adds a page as a cropped group to the current drawing. Pick a page, inspect the preview and review any omissions. Page numbers start at one. Each drawing unit equals one PDF point.
+
+```sh
+liris draw new mark.json --width 80 --height 80
+liris draw create mark.json path sail --x 10 --y 10 --width 60 --height 60 --d 'M0 60 L42 0 L60 60 Z' --fill '#145866'
+liris draw inspect-vector-pdf-export mark.json
+liris draw export-vector-pdf mark.json sail.ai
+liris draw inspect-vector-pdf sail.ai --page 1
+liris draw import-vector-pdf reopened-mark.json sail.ai
+liris draw new boats.json --width 180 --height 100
+liris draw place-vector-pdf boats.json sail.ai ship --x 16 --y 10 --if-revision 0
+liris draw export-vector-pdf boats.json fleet.pdf
+```
+
+Use **Export drawing PDF or AI** to export one artboard or all of them. On the CLI, use `--board ID` or `--all true`. Add `--allow-loss true` only after inspecting the reported omissions. The AI file contains portable PDF paths and supported gradients. It omits private Illustrator editing data. Import covers classic PDF 1.0 through 1.7 cross-reference tables. Older PostScript AI, object streams, raster images, unoutlined fonts and some color spaces and effects are outside the editable subset.
 
 ## Add and edit text in Draw and Canvas
 
@@ -1324,6 +1342,25 @@ liris video render studio-rig.json full-rig.png --format apng
 
 Mask coordinates are relative to the layer. A track matte uses a second picture layer’s alpha or luminance and can invert that value. Choose a different layer without its own matte. Use top-level picture layers outside symbols and multicamera groups. Key interpolation supports linear changes and holds. The camera is front-facing and the light is uniform. Use `read-motion` to inspect the stored settings and the values evaluated for a single frame.
 
+### Animate a formula and save a render job
+
+Open **Video → Expressions and renders** with a timeline. Choose a layer and set a formula for X, Y, opacity or blur. Set a blur radius before attaching a formula to it. Use `value` for the underlying property, `frame` for the frame number and `time` for seconds. Opacity runs from zero to one. Formulas use arithmetic, `pi`, `sin`, `cos`, `abs`, `min`, `max` and `clamp`.
+
+```sh
+liris video new blink.json --width 128 --height 72
+liris video set-timeline blink.json --frames 12 --fps 12
+liris draw create blink.json ellipse lamp --x 56 --y 28 --width 16 --height 16 --fill '#f38052'
+liris video set-blur blink.json lamp 2
+liris video set-expression blink.json lamp opacity '0.6 + 0.4*sin(2*pi*time)'
+liris video set-expression blink.json lamp blur 'value + time'
+liris video read-expressions blink.json 3
+liris video render blink.json blink.png --frame 3 --format png
+liris video queue-render blink.json apng 0 11 --if-revision 5
+liris video list-renders blink.json
+```
+
+**Capture revision** saves a snapshot beside the project. Later edits leave that snapshot unchanged. Choose a PNG frame or an inclusive APNG range of up to 96 frames. Start the job with **Run**, or pass the returned ID to `liris video run-render blink.json JOB`. Use `liris video export-render blink.json JOB result.png` to save a finished render. Use `cancel-render` to stop queued or running work and `remove-render` to discard a finished job and its local copies.
+
 ### Export an animation
 
 Choose **Export video** in Video or the arrow beside **Export SVG** in Draw to download a still PNG or JPEG, animated PNG (APNG) or animated GIF. For animation, choose the first and last frames, scale, background and play count. A play count of zero repeats forever. Each export reads one saved project revision.
@@ -2395,6 +2432,23 @@ liris docs merge invitation.json invitations.docx --sheet guests
 
 Use a new sheet ID and a unique name. The name defaults to the ID. Omit `--format` for a file ending in `.csv` or `.tsv`. Include it for stdin. The file and workbook limits also apply to added sheets.
 
+### Import OpenDocument data or preserve an Excel macro project
+
+In **Docs → Sheets**, choose **Open as new project**. An ODS file imports sheet names, text, booleans, numbers and saved formula results. Dates and durations become numeric serials. To continue calculating, enter fresh formulas in the project. Save the workbook as XLSX to pass on your edits.
+
+For XLSM files with VBA, Studio asks before retaining the embedded project. Liris stores the original bytes and code names without executing or editing VBA. Check the fingerprint with `liris docs read-workbook-macros book.json`. The CLI requires `--preserve-vba` on both import and export when the workbook contains VBA.
+
+```sh
+liris docs import book.json survey.xlsm --preserve-vba
+liris docs read-workbook-macros book.json
+liris docs set-cell book.json sheet-1 B2 --input 87 --if-revision 0
+liris docs export book.json revised.xlsm --preserve-vba --if-revision 1
+liris docs remove-workbook-macros book.json --if-revision 1
+liris docs export book.json revised.xlsx --if-revision 2
+```
+
+Use **Export sheet → Remove VBA project** before changing the worksheet roster or saving as XLSX. Undo restores the retained project. An earlier revision can still contain the original bytes. Retention covers one unsigned internal VBA project in a supported workbook with visible worksheets. Signed, linked and other unsupported content may prevent import.
+
 ### Link sheets and exchange XLSX workbooks
 
 This example continues with `supplies.json`. Commands select sheets by ID, while formulas refer to their names. Use single quotes around names containing spaces or punctuation and double any apostrophe inside the name, as in `='Mira''s Café'!B2`.
@@ -2494,7 +2548,7 @@ liris docs export notice.json accepted.txt
 
 A paragraph can have one pending proposal for its text, style or inline formatting. Use `accept-change` or `reject-change` with the proposal ID or `--all`. The accepted text supplies plain text, Markdown and mail merge. DOCX keeps supported changes by one author per paragraph and anchored comments with replies and resolution. Import assigns new IDs. Comment ranges count Unicode scalar values from zero and exclude the end. When an edit overlaps a range, the thread can detach. Detached threads keep their quotes in the local project and are omitted from DOCX.
 
-The export filename selects TXT, Markdown (`.md`), DOCX, ODT, RTF, PDF, CSV, TSV or XLSX. PDF text export requires a report. Use `--format` for standard output.
+The export filename selects TXT, Markdown (`.md`), DOCX, ODT, RTF, PDF, CSV, TSV, XLSX or XLSM. PDF text export requires a report. Use `--format` for standard output.
 
 ### Lay out a report for print
 

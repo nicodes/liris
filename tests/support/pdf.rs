@@ -69,3 +69,47 @@ fn write_pdf(bodies: Vec<Vec<u8>>) -> Vec<u8> {
     .unwrap();
     output
 }
+
+pub fn vector_artwork(passive_attachment: bool, active_action: bool) -> Vec<u8> {
+    let stream = |dictionary: &str, source: &str| {
+        format!(
+            "<< {dictionary} /Length {} >>\nstream\n{source}\nendstream",
+            source.len()
+        )
+        .into_bytes()
+    };
+    let catalog_attachment = if passive_attachment {
+        "/Names << /EmbeddedFiles << /Names [(design.payload) 9 0 R] >> >> /Metadata 11 0 R"
+    } else {
+        ""
+    };
+    let catalog_action = if active_action {
+        "/OpenAction << /S /JavaScript /JS (placeholder) >>"
+    } else {
+        ""
+    };
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [7 0 R 8 0 R] /D << /BaseState /ON /OFF [8 0 R] >> >> {catalog_attachment} {catalog_action} >>").into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 140 100] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /CropBox [10 5 130 95] /Rotate 90 /Resources << /Properties << /Visible 7 0 R /Hidden 8 0 R >> /XObject << /Artwork 5 0 R >> /ExtGState << /Translucent 6 0 R >> >> >>".to_vec(),
+        stream("", "/OC /Visible BDC q /Translucent gs /Artwork Do Q EMC /OC /Hidden BDC 0 0 1 rg 10 5 120 90 re f EMC"),
+        stream("/Type /XObject /Subtype /Form /Group << /S /Transparency /I true /CS /DeviceRGB >> /BBox [10 5 130 95]", "q 20 18 92 64 re W n 0.2 0.4 0.6 rg 25 25 m 43 73 73 73 106 25 c h f 0.1 G 2 w 1 J [4 3] 1 d 25 25 m 43 73 73 73 106 25 c h S Q"),
+        b"<< /Type /ExtGState /ca 0.75 /CA 0.75 >>".to_vec(),
+        b"<< /Type /OCG /Name (Visible) >>".to_vec(),
+        b"<< /Type /OCG /Name (Hidden) >>".to_vec(),
+    ];
+    if passive_attachment {
+        objects.extend([
+            b"<< /Type /Filespec /F (design.payload) /EF << /F 10 0 R >> >>".to_vec(),
+            stream(
+                "/Type /EmbeddedFile /Filter /ASCIIHexDecode",
+                "opaque content that Draw never decodes",
+            ),
+            stream(
+                "/Type /Metadata /Subtype /XML",
+                "<description>Original fixture</description>",
+            ),
+        ]);
+    }
+    write_pdf(objects)
+}

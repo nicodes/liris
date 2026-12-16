@@ -274,7 +274,7 @@ const MotionStudio = (() => {
       if (view) URL.revokeObjectURL(view.url)
       view={...shot,url}
       url=null
-      if (enabled() && doc.motion_scene) draw()
+      if (enabled() && (doc.motion_scene || doc.expressions)) draw()
     } catch {
       if (nextView===shot && !playback) say('Could not load the motion preview.',true)
     } finally {
@@ -285,7 +285,7 @@ const MotionStudio = (() => {
   }
 
   function paint(art,board) {
-    if (!enabled() || !doc.motion_scene) {
+    if (!enabled() || !(doc.motion_scene || doc.expressions)) {
       if (view) URL.revokeObjectURL(view.url)
       nextView=view=null
       return false

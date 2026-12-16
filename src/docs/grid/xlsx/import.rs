@@ -7,6 +7,7 @@ use super::super::{
     GRID_MAX_SHEETS, GRID_MAX_STYLED_CELLS, GRID_MAX_TOTAL_INPUT_BYTES, Range, Scalar, evaluate,
     format::CellStyle,
     formula::{self, Expr},
+    macros::WorkbookMacros,
     validate_input,
 };
 
@@ -15,7 +16,7 @@ mod package;
 mod styles;
 mod tables;
 mod worksheet;
-use package::{MAX_MANIFEST, MAX_PART, Package, REL_NS, STRICT_REL_NS, parse_xml};
+use package::{MAX_MANIFEST, MAX_PART, Package, REL_NS, STRICT_REL_NS, VBA_REL, parse_xml};
 use styles::Styles;
 use worksheet::{Totals, parse_sheet, shared_strings};
 
@@ -39,7 +40,27 @@ impl Document {
         without_charts: bool,
         without_tables: bool,
     ) -> Result<Self, String> {
-        let mut package = Package::open(bytes)?;
+        Self::from_ooxml_workbook(bytes, without_charts, without_tables, false, false)
+    }
+
+    /// Opens an XLSM workbook while retaining one opaque VBA project as binary data.
+    pub fn from_xlsm(
+        bytes: &[u8],
+        without_charts: bool,
+        without_tables: bool,
+        preserve_vba: bool,
+    ) -> Result<Self, String> {
+        Self::from_ooxml_workbook(bytes, without_charts, without_tables, true, preserve_vba)
+    }
+
+    fn from_ooxml_workbook(
+        bytes: &[u8],
+        without_charts: bool,
+        without_tables: bool,
+        xlsm: bool,
+        preserve_vba: bool,
+    ) -> Result<Self, String> {
+        let mut package = Package::open(bytes, xlsm)?;
         let roots = package.relationships("")?;
         let mut main_parts = roots.values().filter(|part| part.kind == "officeDocument");
         let workbook = &main_parts
@@ -49,13 +70,28 @@ impl Document {
         if main_parts.next().is_some() {
             return Err("multiple XLSX workbook relationships".into());
         }
-        package.check_workbook_type(workbook)?;
+        let declared_vba = package.check_workbook_type(workbook, xlsm)?;
         let parts = package.relationships(workbook)?;
-        if parts
-            .values()
-            .any(|part| part.kind == "externalLink" || part.kind == "vbaProject")
-        {
+        if parts.values().any(|part| {
+            part.kind == "externalLink"
+                || part.kind == "vbaProject"
+                || part.kind.ends_with("/vbaProjectSignature")
+        }) {
             return Err("external links and macros are unsupported in XLSX".into());
+        }
+        let mut vba_parts = parts.values().filter(|part| part.kind == VBA_REL);
+        let vba = if xlsm {
+            package.vba(declared_vba, vba_parts.next())?
+        } else if vba_parts.next().is_some() {
+            return Err("VBA requires an explicit XLSM import".into());
+        } else {
+            None
+        };
+        if vba_parts.next().is_some() {
+            return Err("XLSM has multiple VBA project relationships".into());
+        }
+        if vba.is_some() && !preserve_vba {
+            return Err("XLSM contains opaque VBA. Explicitly confirm retention with --preserve-vba or the Studio import prompt.".into());
         }
         let xml = package.read(workbook, MAX_MANIFEST)?;
         let xml = parse_xml(&xml, 8192)?;
@@ -92,6 +128,7 @@ impl Document {
 
         let mut document = Self::new_docs()?;
         let mut seen_targets = HashSet::new();
+        let mut code_names = Vec::new();
         let mut totals = Totals::default();
         let mut charts = charts::Charts::default();
         let mut tables = tables::Tables::default();
@@ -103,6 +140,9 @@ impl Document {
                 return Err("unsupported item in XLSX sheet list".into());
             }
             let name = sheet.attribute("name").ok_or("missing XLSX sheet name")?;
+            if vba.is_some() && !matches!(sheet.attribute("state"), None | Some("visible")) {
+                return Err("XLSM VBA retention requires visible worksheets".into());
+            }
             let rel = sheet
                 .attribute((REL_NS, "id"))
                 .or_else(|| sheet.attribute((STRICT_REL_NS, "id")))
@@ -116,6 +156,23 @@ impl Document {
             }
             document.add_sheet(format!("sheet-{}", index + 1), Some(name.to_owned()))?;
             let source = package.read(&part.target, MAX_PART)?;
+            if vba.is_some() {
+                let ws = parse_xml(&source, 300_000)?;
+                let ws = ws.root_element();
+                if child(ws, ns, "oleObjects")?.is_some()
+                    || child(ws, ns, "controls")?.is_some()
+                    || child(ws, ns, "legacyDrawing")?.is_some()
+                {
+                    return Err(
+                        "XLSM worksheet contains unsupported active or legacy controls".into(),
+                    );
+                }
+                code_names.push(
+                    child(ws, ns, "sheetPr")?
+                        .and_then(|part| part.attribute("codeName"))
+                        .map(str::to_owned),
+                );
+            }
             let imported = parse_sheet(
                 &source,
                 ns,
@@ -144,6 +201,17 @@ impl Document {
             return Err("XLSX workbook contains no worksheets".into());
         }
         let docs = document.docs.as_mut().expect("new Docs project");
+        if let Some(vba) = vba {
+            let code_name = child(root, ns, "workbookPr")?
+                .and_then(|part| part.attribute("codeName"))
+                .map(str::to_owned);
+            docs.workbook_macros = Some(WorkbookMacros::new(
+                vba,
+                code_name,
+                &docs.sheets,
+                code_names,
+            )?);
+        }
         docs.grid_dirty = true;
         docs.calculate_grid()?;
         Ok(document)

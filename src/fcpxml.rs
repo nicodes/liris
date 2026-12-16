@@ -25,6 +25,7 @@ impl Document {
     ) -> Result<Vec<u8>, String> {
         self.require_no_multicam_exchange()?;
         self.require_no_motion_exchange()?;
+        self.require_no_expression_exchange()?;
         check_cancelled(FORMAT, &mut cancelled)?;
         let timeline = self.require_timeline()?;
         let layout = layout::Layout::new(self, timeline)?;

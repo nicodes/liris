@@ -13021,3 +13021,169 @@ fn studio_draw_appearance_shared_edits_lifecycle_and_svg_losses() {
         state["draw_appearance"]
     );
 }
+
+#[test]
+fn studio_workbook_exchange_requires_vba_confirmation_and_keeps_ods_values() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let upload = |endpoint: &str, mime: &str, name: &str, body: &[u8]| {
+        studio.raw(&format!(
+        "POST {endpoint} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {mime}\r\nX-Liris-Filename: {name}\r\nContent-Length: {1}\r\n\r\n",
+        studio.authority,body.len()),body)
+    };
+    let mime = "application/vnd.ms-excel.sheet.macroEnabled.12";
+    let data = support::workbook_fixture::xlsm(None, false, true);
+    upload("/import-xlsm", mime, "field.xlsm", &data).assert_status(422);
+    let created = upload("/import-xlsm?preserve_vba=true", mime, "field.xlsm", &data);
+    created.assert_status(201);
+    let info = created.json();
+    let prefix = info["url"].as_str().unwrap().trim_end_matches('/');
+    let state = studio.get(&format!("{prefix}/state")).json();
+    assert_eq!(
+        state["docs"]["workbook_macros"]["bytes"],
+        support::workbook_fixture::inert_compound().len()
+    );
+    studio
+        .get(&format!("{prefix}/export.xlsm?revision=0"))
+        .assert_status(422);
+    studio
+        .get(&format!(
+            "{prefix}/export.xlsm?revision=1&preserve_vba=true"
+        ))
+        .assert_status(409);
+    let download = studio.get(&format!(
+        "{prefix}/export.xlsm?revision=0&preserve_vba=true"
+    ));
+    download.assert_status(200);
+    let mut zip = zip::ZipArchive::new(io::Cursor::new(download.body)).unwrap();
+    let mut payload = Vec::new();
+    zip.by_name("xl/vbaProject.bin")
+        .unwrap()
+        .read_to_end(&mut payload)
+        .unwrap();
+    assert_eq!(payload, support::workbook_fixture::inert_compound());
+    studio
+        .post(
+            &format!("{prefix}/apply"),
+            json!({"revision":0,"changes":[{"op":"remove_workbook_macros"}]}),
+        )
+        .assert_status(200);
+    studio
+        .get(&format!("{prefix}/export.xlsx?revision=1"))
+        .assert_status(200);
+    studio
+        .post(&format!("{prefix}/undo"), json!({"revision":1}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get(&format!("{prefix}/state")).json()["docs"]["workbook_macros"]["sha256"],
+        state["docs"]["workbook_macros"]["sha256"]
+    );
+    let ods = support::workbook_fixture::ods(None, true);
+    let created = upload(
+        "/import-ods",
+        "application/vnd.oasis.opendocument.spreadsheet",
+        "values.ods",
+        &ods,
+    );
+    created.assert_status(201);
+    let info = created.json();
+    let prefix = info["url"].as_str().unwrap().trim_end_matches('/');
+    let state = studio.get(&format!("{prefix}/state")).json();
+    assert_eq!(state["docs"]["sheets"][0]["cells"]["B2"]["input"], "999");
+}
+
+#[test]
+fn video_expression_render_queue_shares_cli_history_and_scope_with_studio() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let changes = json!([
+        {"op":"set_timeline","fps":12,"frames":12},
+        {"op":"create","id":"lamp","kind":"rectangle","x":1,"y":1,"width":12,"height":10,"fill":"#c46836"},
+        {"op":"edit_expression","edit":{"kind":"set","layer":"lamp","property":"opacity","source":"0.4+0.1*sin(time*pi)"}},
+    ]);
+    studio
+        .post("/apply", json!({"revision":0,"changes":changes}))
+        .assert_status(200);
+    let preview = studio.get("/motion.png?revision=1&frame=6");
+    preview.assert_status(200);
+    studio
+        .post(
+            "/render-queue",
+            json!({"action":"enqueue","revision":0,"spec":{"format":"png","from":6,"to":6}}),
+        )
+        .assert_status(409);
+    let queued = studio.post(
+        "/render-queue",
+        json!({"action":"enqueue","revision":1,"spec":{"format":"png","from":6,"to":6}}),
+    );
+    queued.assert_status(200);
+    let job = queued.json();
+    let id = job["id"].as_str().unwrap();
+    let download = format!("/render-output/{id}");
+    assert!(studio.get(&download).status >= 400);
+    studio.post("/apply",json!({"revision":1,"changes":[{"op":"edit_expression","edit":{"kind":"set","layer":"lamp","property":"opacity","source":"1"}}]})).assert_status(200);
+    let cli = workspace
+        .liris()
+        .args(["video", "run-render", "main.json", id])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let finished: serde_json::Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(finished["status"], "done");
+    assert_eq!(finished["revision"], 1);
+    let downloaded = studio.get(&download);
+    downloaded.assert_status(200);
+    assert_eq!(downloaded.body, preview.body);
+    assert!(
+        studio
+            .get(&format!(
+                "/projects/00000000000000000000000000000000/render-output/{id}"
+            ))
+            .status
+            >= 400
+    );
+    let listed = studio.get("/render-queue").json();
+    assert_eq!(listed["jobs"][0]["revision"], 1);
+    assert_eq!(studio.get("/state").json()["revision"], 2);
+}
+
+#[test]
+fn studio_draw_vector_pdf_preflights_and_places_using_guarded_history() {
+    let workspace = Workspace::new();
+    workspace.new_project("draft.json");
+    let studio = workspace.serve(&["draft.json"]);
+    studio.get("/vector-pdf.js").assert_status(200);
+    let pdf = pdf_fixture::vector_artwork(true, false);
+    let post = |path: &str| {
+        studio.raw(&format!(
+        "POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/pdf\r\nX-Liris-Filename: artwork.ai\r\nContent-Length: {1}\r\n\r\n",
+        studio.authority,pdf.len()),&pdf)
+    };
+    let preview = post("/inspect-vector-pdf?page=1");
+    preview.assert_status(200);
+    assert_eq!(preview.json()["report"]["path_count"], 1);
+    assert!(preview.json()["svg"].as_str().unwrap().contains("<path"));
+    post("/place-vector-pdf?revision=0&page=1&id=motif").assert_status(422);
+    post("/place-vector-pdf?revision=0&page=1&id=motif&allow_loss=true").assert_status(200);
+    post("/place-vector-pdf?revision=0&page=1&id=stale&allow_loss=true").assert_status(409);
+    studio.get("/vector-pdf-info?revision=0").assert_status(409);
+    studio.get("/vector-pdf-info?revision=1").assert_status(200);
+    let export = studio.get("/export-vector.ai?revision=1");
+    export.assert_status(200);
+    assert!(export.body.starts_with(b"%PDF-1.7"));
+    studio
+        .post("/undo", json!({"revision":1}))
+        .assert_status(200);
+    assert!(
+        studio.get("/state").json()["layers"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}

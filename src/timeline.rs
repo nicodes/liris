@@ -13,6 +13,7 @@ pub(crate) mod multicam;
 pub(crate) mod saved_tracks;
 pub(crate) mod symbols;
 pub use saved_tracks::{VIDEO_MAX_TRACKS_PER_KIND, VIDEO_TRACK_MAX_NAME_CHARS};
+pub(crate) mod expression;
 mod motion_path;
 pub(crate) mod motion_scene;
 pub(crate) use motion_path::MotionPathEdit;
@@ -845,7 +846,8 @@ impl Document {
         frame: u32,
         report_motion: bool,
     ) -> Result<(Self, Vec<(usize, Motion)>), String> {
-        self.require_timeline()?.require_frame(frame)?;
+        let timeline = self.require_timeline()?;
+        timeline.require_frame(frame)?;
         for layer in &self.layers {
             layer.prepare_shape_keys()?;
         }
@@ -856,6 +858,7 @@ impl Document {
             .collect::<HashSet<_>>();
         let mut evaluated = self.clone();
         evaluated.symbol_frame = Some(frame);
+        evaluated.expression_blur.clear();
         let mut absent = HashSet::new();
         let mut motions = Vec::new();
         for (index, layer) in evaluated.layers.iter_mut().enumerate() {
@@ -877,7 +880,8 @@ impl Document {
                     )
                 })?);
             }
-            if layer.keyframes.is_empty() {
+            let expression = self.expressions.get(&layer.id);
+            if layer.keyframes.is_empty() && expression.is_none() {
                 continue;
             }
             let clip_only = layer.fill == "none" && clips.contains(layer.id.as_str());
@@ -889,6 +893,11 @@ impl Document {
             layer.x = sample.x;
             layer.y = sample.y;
             layer.opacity = sample.opacity;
+            if let Some(expression) = expression
+                && let Some(blur) = expression.evaluate(layer, frame, timeline.fps)?
+            {
+                evaluated.expression_blur.insert(layer.id.clone(), blur);
+            }
             if let Some(motion) = sample.motion {
                 if motion.collapsed() {
                     layer.visible = false;

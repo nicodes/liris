@@ -1,5 +1,6 @@
 pub(crate) mod captions;
 pub(crate) mod compositions;
+pub(crate) mod expression;
 pub(crate) mod lottie;
 pub(crate) mod motion_scene;
 pub(crate) mod movie_import;
@@ -20,6 +21,16 @@ pub(super) const VERBS: &[&str] = &[
     "read-aaf",
     "import-aaf",
     "place-aaf",
+    "read-expressions",
+    "set-expression",
+    "remove-expression",
+    "set-blur",
+    "queue-render",
+    "list-renders",
+    "run-render",
+    "cancel-render",
+    "export-render",
+    "remove-render",
     "read-motion",
     "set-mask-key",
     "set-depth-key",

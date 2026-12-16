@@ -36,7 +36,12 @@ pub use pivot::GRID_MAX_PIVOTS;
 pub(crate) use pivot::PivotEdit;
 mod merge;
 pub use merge::MergeFormat;
+mod macros;
+mod ods;
 mod xlsx;
+pub(crate) use macros::WorkbookMacros;
+pub use macros::XLSM_VBA_MAX_BYTES;
+pub use ods::MIME as ODS_MEDIA_TYPE;
 pub use xlsx::XLSX_IMPORT_MAX_BYTES;
 
 pub const GRID_MAX_COLUMNS: u32 = 256;
@@ -551,6 +556,7 @@ impl Docs {
     }
 
     fn push_sheet(&mut self, sheet: Sheet) -> Result<(), String> {
+        self.require_unbound_workbook()?;
         if !valid_layer_id(&sheet.id) {
             return Err(format!("invalid sheet ID {:?}", sheet.id));
         }
@@ -587,6 +593,7 @@ impl Document {
 
     pub(crate) fn rename_sheet(&mut self, id: &str, name: String) -> Result<(), String> {
         let docs = self.docs_mut()?;
+        docs.require_unbound_workbook()?;
         let index = docs.sheet_index(id)?;
         docs.check_name_available(&name, id)?;
         let mut sheets = docs.sheets.clone();
@@ -600,6 +607,7 @@ impl Document {
 
     pub(crate) fn remove_sheet(&mut self, id: &str) -> Result<(), String> {
         let docs = self.docs_mut()?;
+        docs.require_unbound_workbook()?;
         let index = docs.sheet_index(id)?;
         let mut sheets = docs.sheets.clone();
         let removed = sheets.remove(index);

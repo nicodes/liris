@@ -1,3 +1,4 @@
+mod vector_pdf;
 use crate::audio::{AudioFormat, beat_export::Format as BeatExport, midi_import};
 use crate::photo::{LayeredFormat, PHOTOSHOP_MEDIA, RasterInput};
 use crate::sculpt_cli::MeshInput;
@@ -114,6 +115,7 @@ struct Studio {
     localhost: String,
     uploads: Arc<Semaphore>,
     png_exports: Arc<Semaphore>,
+    render_jobs: Arc<Semaphore>,
     asset_reads: Arc<Semaphore>,
     wav_bounces: Arc<Semaphore>,
     docs_exports: Arc<Semaphore>,
@@ -222,7 +224,7 @@ fn sequence_upload_help() -> Value {
 }
 
 fn docs_routes_help() -> Value {
-    json!({
+    let mut help = json!({
         "import":"POST /import-txt",
         "text":"GET [PROJECT_PREFIX]/export.txt?revision=N",
         "markdown":"GET [PROJECT_PREFIX]/export.md?revision=N",
@@ -258,7 +260,13 @@ fn docs_routes_help() -> Value {
         "inline_formatting":crate::docs_cli::inline_format_help(),
         "paragraph_review":crate::docs_cli::review_help(),
         "format_text":{"op":"format_text","id":"title","start":0,"end":5,"bold":true}
-    })
+    });
+    help["import_xlsm"] = json!("POST /import-xlsm[?preserve_vba=true]");
+    help["export_xlsm"] = json!("GET [PROJECT_PREFIX]/export.xlsm?revision=N[&preserve_vba=true]");
+    help["import_ods"] = json!("POST /import-ods");
+    help["macro_removal"] = json!("POST [PROJECT_PREFIX]/apply with remove_workbook_macros");
+    help["workbook_exchange"] = crate::workbook_cli::help();
+    help
 }
 
 pub(super) fn help() -> Value {
@@ -523,6 +531,12 @@ pub(super) fn help() -> Value {
         "edits":"POST [PROJECT_PREFIX]/apply with edit_multicam",
         "supports":crate::video::multicam::describe("create-multicam"),
     });
+    help["render_queue"] = json!({
+        "read":"GET [PROJECT_PREFIX]/render-queue",
+        "actions":"POST [PROJECT_PREFIX]/render-queue with enqueue, run, cancel, or remove",
+        "download":"GET [PROJECT_PREFIX]/render-output/JOB",
+        "expression_edit":{"op":"edit_expression","edit":{"kind":"set","layer":"lamp","property":"opacity","source":"value + 0.15*sin(time*pi)"}},
+    });
     help["motion"] = json!({
         "read":"GET [PROJECT_PREFIX]/motion?revision=N[&frame=N]",
         "preview":"GET [PROJECT_PREFIX]/motion.png?revision=N&frame=N",
@@ -695,6 +709,7 @@ pub(super) fn help() -> Value {
     help["publication_tables"] = crate::canvas::tables::help();
     help["draw_compounds"] = crate::compound_cli::help();
     help["draw_appearance"] = crate::appearance_cli::help();
+    help["draw_vector_pdf"] = crate::vector_pdf_cli::help();
     help["canvas_components"] = crate::canvas::component_cli::help();
     help["publication_idml"] = crate::canvas::idml::help();
     help["publication_idml_routes"] = json!({
@@ -847,6 +862,7 @@ impl Studio {
                 localhost: String::new(),
                 uploads: Arc::new(Semaphore::new(2)),
                 png_exports: Arc::new(Semaphore::new(1)),
+                render_jobs: Arc::new(Semaphore::new(1)),
                 asset_reads: Arc::new(Semaphore::new(4)),
                 wav_bounces: Arc::new(Semaphore::new(1)),
                 docs_exports: Arc::new(Semaphore::new(1)),
@@ -925,6 +941,7 @@ impl Studio {
                 | "pdf-redaction-review"
                 | "pdf-redacted.pdf"
                 | "export.xlsx"
+                | "export.xlsm"
         ) {
             return Err(ApiError::not_found("Unknown route"));
         }
@@ -1334,8 +1351,21 @@ impl Studio {
                 Ok(json_reply(StatusCode::OK, lanes))
             }
             "export.txt" | "export.md" | "export.docx" | "export.odt" | "export.rtf"
-            | "export.xlsx" => {
-                let revision = required_revision(query, "Docs export")?;
+            | "export.xlsx" | "export.xlsm" => {
+                let (revision, preserve_vba) = if endpoint == "export.xlsm" {
+                    let (revision, mut fields) = revision_query_fields(query, "XLSM export")?;
+                    let preserve = match fields.remove("preserve_vba").as_deref() {
+                        None => false,
+                        Some("true") => true,
+                        _ => return Err(ApiError::invalid("Expected preserve_vba=true")),
+                    };
+                    if !fields.is_empty() {
+                        return Err(ApiError::invalid("Unexpected XLSM export options"));
+                    }
+                    (revision, preserve)
+                } else {
+                    (required_revision(query, "Docs export")?, false)
+                };
                 let snapshot = ProjectFile::new(path)
                     .read()
                     .map_err(ApiError::unavailable)?;
@@ -1346,12 +1376,17 @@ impl Studio {
                 }
                 let document = &snapshot.document;
                 let (body, media, extension) = match endpoint {
-                    "export.docx" | "export.odt" | "export.rtf" | "export.xlsx" => {
+                    "export.docx" | "export.odt" | "export.rtf" | "export.xlsx" | "export.xlsm" => {
                         let slot = docx_slot.ok_or_else(|| {
                             ApiError::unavailable("Document export slot unavailable")
                         })?;
                         let (bytes, media, extension) = match endpoint {
                             "export.xlsx" => (document.export_xlsx(), XLSX, ".xlsx"),
+                            "export.xlsm" => (
+                                document.export_xlsm(preserve_vba),
+                                crate::workbook_cli::XLSM_MEDIA_TYPE,
+                                ".xlsm",
+                            ),
                             "export.odt" => (
                                 document.export_odt(),
                                 crate::docs_cli::ODT_MEDIA_TYPE,
@@ -2711,6 +2746,7 @@ impl Studio {
                     json!({"revision": saved.revision, "report": report}),
                 ))
             }
+            Post::VectorPdf(request) => vector_pdf::import(self, request, body, filename),
             Post::ImportSvg => {
                 let svg = std::str::from_utf8(&body).map_err(ApiError::invalid)?;
                 let document = Document::from_svg(svg)
@@ -2740,6 +2776,66 @@ impl Studio {
                 ))
             }
             Post::Aaf(request) => request.handle(self, &body, filename),
+            Post::RenderQueue(project) => {
+                #[derive(serde::Deserialize)]
+                #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+                enum Action {
+                    Enqueue {
+                        revision: u64,
+                        spec: liris::render_queue::RenderSpec,
+                    },
+                    Run {
+                        id: String,
+                    },
+                    Cancel {
+                        id: String,
+                    },
+                    Remove {
+                        id: String,
+                    },
+                }
+                let action: Action = serde_json::from_slice(&body).map_err(ApiError::invalid)?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let queue = liris::render_queue::RenderQueue::new(&path).map_err(render_error)?;
+                let result = match action {
+                    Action::Enqueue { revision, spec } => {
+                        let snapshot = ProjectFile::new(&path)
+                            .read()
+                            .map_err(ApiError::unavailable)?;
+                        if snapshot.revision != revision {
+                            return Err(ApiError::edit(ProjectError::Conflict {
+                                current_revision: snapshot.revision,
+                            }));
+                        }
+                        let job = match queue.enqueue(revision, spec) {
+                            Ok(job) => job,
+                            Err(error) if error.starts_with("project revision conflict") => {
+                                let snapshot = ProjectFile::new(&path)
+                                    .read()
+                                    .map_err(ApiError::unavailable)?;
+                                return Err(ApiError::edit(ProjectError::Conflict {
+                                    current_revision: snapshot.revision,
+                                }));
+                            }
+                            Err(error) => return Err(render_error(error)),
+                        };
+                        json!(job)
+                    }
+                    Action::Run { id } => {
+                        let _slot = self.render_jobs.clone().try_acquire_owned().map_err(|_| {
+                            ApiError::unavailable("Studio is already running a render job")
+                        })?;
+                        json!(queue.run(&id).map_err(render_error)?)
+                    }
+                    Action::Cancel { id } => json!(queue.cancel(&id).map_err(render_error)?),
+                    Action::Remove { id } => {
+                        queue.remove(&id).map_err(render_error)?;
+                        json!({"removed":id})
+                    }
+                };
+                Ok(json_reply(StatusCode::OK, result))
+            }
+
             Post::ImportRaster(format) => {
                 let document = format
                     .document(&body, crate::photo::DEFAULT_ID)
@@ -2864,12 +2960,23 @@ impl Studio {
             | Post::ImportRtf
             | Post::ImportLegacyDoc
             | Post::ImportXlsx { .. }
+            | Post::ImportXlsm { .. }
+            | Post::ImportOds
             | Post::ImportPptx => {
                 let (document, suffix) = match action {
                     Post::ImportDocx => (Document::from_docx(&body), ".docx"),
                     Post::ImportOdt => (Document::from_odt(&body), ".odt"),
                     Post::ImportRtf => (Document::from_rtf(&body), ".rtf"),
                     Post::ImportLegacyDoc => (Document::from_legacy_doc(&body), ".doc"),
+                    Post::ImportOds => (Document::from_ods(&body), ".ods"),
+                    Post::ImportXlsm {
+                        without_charts,
+                        without_tables,
+                        preserve_vba,
+                    } => (
+                        Document::from_xlsm(&body, without_charts, without_tables, preserve_vba),
+                        ".xlsm",
+                    ),
                     Post::ImportXlsx {
                         without_charts,
                         without_tables,
@@ -3583,6 +3690,7 @@ fn decode<T: serde::de::DeserializeOwned>(body: &[u8], message: &str) -> ApiResu
 }
 
 enum Post {
+    RenderQueue(Option<String>),
     Aaf(aaf::Request),
     New,
     Font {
@@ -3591,6 +3699,7 @@ enum Post {
         axes: liris::FontAxes,
     },
     ImportSvg,
+    VectorPdf(vector_pdf::Import),
     InspectIdml,
     InspectPenpot,
     ImportPenpot(bool),
@@ -3638,6 +3747,12 @@ enum Post {
     ImportRtf,
     ImportLegacyDoc,
     ImportPptx,
+    ImportOds,
+    ImportXlsm {
+        without_charts: bool,
+        without_tables: bool,
+        preserve_vba: bool,
+    },
     ImportXlsx {
         without_charts: bool,
         without_tables: bool,
@@ -3673,6 +3788,14 @@ enum Edit {
 
 impl Post {
     fn from_path(path: &str, query: Option<&str>) -> ApiResult<Self> {
+        let (project, endpoint) = project_route(path);
+        if endpoint == "render-queue" {
+            if query.is_some() {
+                return Err(ApiError::invalid("render queue actions take JSON"));
+            }
+            return Ok(Self::RenderQueue(project.map(str::to_owned)));
+        }
+
         if let Some(request) = aaf::Request::global(path, query) {
             return request.map(Self::Aaf);
         }
@@ -3687,6 +3810,9 @@ impl Post {
                 "Font endpoints take headers and no query options",
             )),
             "/import" => Ok(Self::ImportSvg),
+            "/inspect-vector-pdf" | "/import-vector-pdf" => {
+                vector_pdf::source(path, query).map(Self::VectorPdf)
+            }
             "/inspect-penpot" if query.is_none() => Ok(Self::InspectPenpot),
             "/inspect-penpot" => Err(ApiError::invalid(
                 "Penpot input preflight takes no query options",
@@ -3729,7 +3855,11 @@ impl Post {
             "/import-csv" | "/import-tsv" => Err(ApiError::invalid(
                 "Delimited import does not take query options",
             )),
-            "/import-xlsx" => {
+            "/import-ods" if query.is_none() => Ok(Self::ImportOds),
+            "/import-ods" => Err(ApiError::invalid("ODS import does not take query options")),
+            "/import-xlsx" | "/import-xlsm" => {
+                let xlsm = path == "/import-xlsm";
+                let mut preserve_vba = false;
                 let mut without_charts = false;
                 let mut without_tables = false;
                 if let Some(query) = query {
@@ -3737,17 +3867,26 @@ impl Post {
                         match flag {
                             "without_charts=true" if !without_charts => without_charts = true,
                             "without_tables=true" if !without_tables => without_tables = true,
+                            "preserve_vba=true" if xlsm && !preserve_vba => preserve_vba = true,
                             _ => {
                                 return Err(ApiError::invalid(
-                                    "XLSX import accepts without_charts=true and without_tables=true once each",
+                                    "Workbook import accepts without_charts=true and without_tables=true. Only XLSM accepts preserve_vba=true.",
                                 ));
                             }
                         }
                     }
                 }
-                Ok(Self::ImportXlsx {
-                    without_charts,
-                    without_tables,
+                Ok(if xlsm {
+                    Self::ImportXlsm {
+                        without_charts,
+                        without_tables,
+                        preserve_vba,
+                    }
+                } else {
+                    Self::ImportXlsx {
+                        without_charts,
+                        without_tables,
+                    }
                 })
             }
             "/import-pptx" if query.is_none() => Ok(Self::ImportPptx),
@@ -3786,6 +3925,9 @@ impl Post {
             "/import-wav" => Err(ApiError::invalid("WAV import does not take query options")),
             _ => {
                 let (id, operation) = project_route(path);
+                if operation == "place-vector-pdf" {
+                    return vector_pdf::place(id, query).map(Self::VectorPdf);
+                }
                 if matches!(operation, "place-penpot" | "inspect-penpot-place") {
                     let (revision, mut fields) = revision_query_fields(query, "Penpot placement")?;
                     let library_only = penpot_flag(fields.remove("library_only"), "library_only")?;
@@ -5573,6 +5715,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/penpot.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/vector-pdf.js" => (
+            include_bytes!("../studio/vector-pdf.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/draw-appearance.js" => (
             include_bytes!("../studio/draw-appearance.js"),
             "text/javascript; charset=utf-8",
@@ -5615,6 +5761,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/multicam.js" => (
             include_bytes!("../studio/multicam.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/expression-studio.js" => (
+            include_bytes!("../studio/expression-studio.js"),
             "text/javascript; charset=utf-8",
         ),
         "/motion-scene.js" => (
@@ -5767,6 +5917,7 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
     ));
     let (media, limit, error) = match action {
         Post::New => (JSON, NEW_LIMIT, "Expected new project details"),
+        Post::RenderQueue(_) => (JSON, 4096, "Expected a render queue action"),
         Post::MaterialSbs { .. } => (
             sbs::MEDIA,
             liris::MAX_SBS_BYTES,
@@ -5779,6 +5930,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             "Choose a font file of at most 4 MiB as application/octet-stream",
         ),
         Post::ImportSvg => (SVG, IMPORT_LIMIT, "Choose an SVG file of at most 4 MiB"),
+        Post::VectorPdf(..) => (
+            "application/pdf",
+            liris::PDF_IMPORT_MAX_BYTES,
+            "Choose an editable PDF or PDF-compatible AI file of at most 8 MiB",
+        ),
         Post::InspectPenpot | Post::ImportPenpot(_) | Post::PlacePenpot(..) => (
             PENPOT_MEDIA,
             liris::PENPOT_MAX_BYTES,
@@ -5838,6 +5994,16 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             DOCX,
             DOCX_IMPORT_MAX_BYTES,
             "Choose a DOCX file of at most 16 MiB",
+        ),
+        Post::ImportOds => (
+            liris::ODS_MEDIA_TYPE,
+            XLSX_IMPORT_MAX_BYTES,
+            "Choose an ODS file of at most 16 MiB",
+        ),
+        Post::ImportXlsm { .. } => (
+            crate::workbook_cli::XLSM_MEDIA_TYPE,
+            XLSX_IMPORT_MAX_BYTES,
+            "Choose an XLSM file of at most 16 MiB",
         ),
         Post::ImportXlsx { .. } => (
             XLSX,
@@ -6009,6 +6175,28 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 return Ok(response(StatusCode::OK, media, bytes));
             }
             let (project, endpoint) = project_route(path);
+            if endpoint == "render-queue" || endpoint.starts_with("render-output/") {
+                if parts.uri.query().is_some() {
+                    return Err(ApiError::invalid("unexpected render queue query"));
+                }
+                let id = endpoint.strip_prefix("render-output/").map(str::to_owned);
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    let (_, path) = studio.map_project(project.as_deref())?;
+                    let queue =
+                        liris::render_queue::RenderQueue::new(&path).map_err(render_error)?;
+                    if let Some(id) = id {
+                        let data = queue.output(&id).map_err(render_error)?;
+                        return attachment(PNG, Bytes::from(data), &format!("render-{id}.png"));
+                    }
+                    Ok(json_reply(
+                        StatusCode::OK,
+                        json!({"jobs":queue.list().map_err(render_error)?}),
+                    ))
+                })
+                .await;
+            }
+
             if matches!(endpoint, "material.sbs" | "material-sbs.json") {
                 let preview = endpoint == "material-sbs.json";
                 let (revision, loss) = sbs::query(parts.uri.query(), !preview)?;
@@ -6134,6 +6322,22 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 let project = project.map(str::to_owned);
                 return blocking(move || {
                     studio.render_slide(project.as_deref(), options, format, slot)
+                })
+                .await;
+            }
+            if matches!(
+                endpoint,
+                "vector-pdf-info" | "export-vector.pdf" | "export-vector.ai"
+            ) {
+                let request = vector_pdf::export_request(endpoint, parts.uri.query())?;
+                let slot = Arc::clone(&studio.docs_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is exporting another drawing. Try again.")
+                    })?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    vector_pdf::export(&studio, project.as_deref(), request, slot)
                 })
                 .await;
             }
@@ -6629,7 +6833,7 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
             }
             let docx_slot = if matches!(
                 endpoint,
-                "export.docx" | "export.odt" | "export.rtf" | "export.xlsx"
+                "export.docx" | "export.odt" | "export.rtf" | "export.xlsx" | "export.xlsm"
             ) {
                 Some(
                     Arc::clone(&studio.docs_exports)

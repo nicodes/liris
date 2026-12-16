@@ -190,6 +190,20 @@ dialog button{background:#ffffff0d}
   .bar .brand-suite,.bar .progress span{display:none}
   .bar .brand{margin-left:-2px}
 }
+@container (max-width:600px){
+  #editor:not([data-workspace="sculpt"]) .bar{height:auto;min-height:76px;flex-wrap:wrap;padding:5px 8px;row-gap:3px}
+  #editor:not([data-workspace="sculpt"]) .bar .brand{flex:none;margin-inline-start:0;padding-inline:4px}
+  #editor:not([data-workspace="sculpt"]) .bar .brand-suite,#editor:not([data-workspace="sculpt"]) .bar .progress span{display:none}
+  #editor:not([data-workspace="sculpt"]) .bar .project-name{flex:1 1 calc(100% - 108px);max-width:none;justify-content:flex-end}
+  #editor:not([data-workspace="sculpt"]) .bar .export-actions{margin-inline-start:auto}
+  #editor:not([data-workspace="sculpt"]) .bar :is(#project-menu,#workspaces){top:38px;max-height:calc(100dvh - 46px)}
+  #editor:not([data-workspace="sculpt"]) .bar :is(#png-export,#photo-export-menu,#sheet-export-menu){top:78px;max-height:calc(100dvh - 86px)}
+}
+#stage .tools{width:max-content;max-width:calc(100% - 12px)}
+#stage .tools > button{min-width:24px;flex:0 1 auto}
+@container (max-width:360px){
+  #stage .tools{gap:1px;padding-inline:3px}
+}
 #sheet > #point-overlay{position:absolute;inset:0;overflow:visible;pointer-events:none;}
 #sheet[data-tool="pen"],#sheet[data-tool="pen"] [data-layer]{cursor:crosshair}
 #sheet[data-tool="direct"] [data-layer]{cursor:default}
@@ -3363,3 +3377,31 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #draw-appearance-dialog .draw-appearance-check{display:flex;flex-flow:row wrap;align-items:center}
 .draw-appearance-check input[type=checkbox]{width:auto}
 #draw-appearance-error{color:#ffc1cd}
+#expression-dialog{inline-size:min(36rem,calc(100vw - 1.5rem));max-block-size:calc(100dvh - 1.5rem);overflow:auto;padding:clamp(.7rem,3vw,1.2rem)}
+#expression-dialog header{display:flex;justify-content:space-between;align-items:center;gap:.5rem}
+#expression-dialog fieldset{border:0;min-inline-size:0;padding:.5rem 0}
+#expression-dialog form,#expression-dialog label:not([hidden]){display:grid;min-inline-size:0;gap:.45rem}
+#expression-dialog form{margin:.5rem 0}
+#expression-dialog :is(input,select){inline-size:100%;min-inline-size:0;border:1px solid #43434f;border-radius:.35rem;background:#191a23;padding:.4rem}
+#expression-error{color:#ffbd9e;overflow-wrap:anywhere}
+#expression-error:empty{display:none}
+.expression-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(7rem,100%),1fr));gap:.5rem}
+.expression-actions{display:flex;flex-wrap:wrap;gap:.4rem}
+#expression-jobs{list-style:none;margin:.5rem 0;padding:0;display:grid;gap:.45rem}
+#expression-jobs li{display:grid;gap:.4rem;border-top:1px solid #43434f;padding:.4rem 0}
+#expression-jobs :is(span,small){display:block;overflow-wrap:anywhere}
+
+.video-composition-tools{display:flex;flex-wrap:wrap;gap:.35rem}
+
+#vector-pdf-dialog{width:min(490px,calc(100% - 20px));max-height:calc(100dvh - 20px);overflow:auto;padding:clamp(12px,4vw,24px)}
+#vector-pdf-dialog :is(h2,p,figure,ul){margin:0;overflow-wrap:anywhere}
+#vector-pdf-dialog :is(form,#vector-pdf-position):not([hidden]){display:grid;gap:10px;min-width:0;margin-top:12px}
+#vector-pdf-dialog form label{display:grid;gap:5px;min-width:0}
+#vector-pdf-dialog :is(input,select){max-width:100%;min-width:0}
+#vector-pdf-dialog :is(p,ul,figure,button.cta,label#vector-pdf-consent-row):not([hidden]):not(:empty){margin-top:10px}
+#vector-pdf-dialog #vector-pdf-consent-row:not([hidden]){display:flex;align-items:center;gap:8px}
+#vector-pdf-dialog figure{display:grid;place-items:center;background:var(--surface,#282b33);border-radius:6px;padding:8px}
+#vector-pdf-dialog figure[hidden]{display:none}
+#vector-pdf-dialog img{max-width:100%;max-height:240px}
+#vector-pdf-dialog button{min-height:36px;white-space:normal}
+#vector-pdf-error{color:#ffc1cd}

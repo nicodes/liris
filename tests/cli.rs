@@ -3139,6 +3139,7 @@ fn renders_an_animated_range_and_one_based_png_sequence_from_the_same_snapshot()
             "lottie",
             "jpeg",
             "jpg",
+            "png",
             "mov"
         ])
     );
@@ -4516,14 +4517,14 @@ fn docs_docx_interchange_supports_files_pipes_and_format_override() {
     assert_eq!(
         info["options"][0]["values"],
         json!([
-            "txt", "docx", "odt", "rtf", "doc", "csv", "tsv", "xlsx", "pptx"
+            "txt", "docx", "odt", "rtf", "doc", "csv", "tsv", "xlsx", "xlsm", "ods", "pptx"
         ])
     );
     assert!(info["docx_scope"].as_str().unwrap().contains("direct bold"));
     assert_eq!(
         docs(&["describe", "export"])["options"][0]["values"],
         json!([
-            "txt", "md", "docx", "odt", "rtf", "pdf", "csv", "tsv", "xlsx"
+            "txt", "md", "docx", "odt", "rtf", "pdf", "csv", "tsv", "xlsx", "xlsm"
         ])
     );
 
@@ -7410,6 +7411,32 @@ fn shared_jpeg_render_preserves_static_options_and_supports_video_frames() {
     );
     for namespace in ["draw", "canvas", "photo", "video"] {
         let help = workspace.workspace_ok(namespace, &["render", "--help"]);
+        let formats = help["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == "--format")
+            .unwrap();
+        assert!(
+            formats["values"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("png"))
+        );
+        let explicit = workspace
+            .workspace_command(
+                namespace,
+                &["render", PROJECT, "-", "--format", "png", "--board", "crop"],
+            )
+            .output()
+            .unwrap();
+        let implicit = workspace
+            .workspace_command(namespace, &["render", PROJECT, "-", "--board", "crop"])
+            .output()
+            .unwrap();
+        assert!(explicit.status.success() && implicit.status.success());
+        assert!(explicit.stdout.starts_with(b"\x89PNG"));
+        assert_eq!(explicit.stdout, implicit.stdout);
         assert_eq!(help["jpeg"]["quality"]["default"], 90);
         assert_eq!(help["jpeg"]["maximum_bytes"], 32 * 1024 * 1024);
         let raw = workspace
@@ -7475,6 +7502,16 @@ fn shared_jpeg_render_preserves_static_options_and_supports_video_frames() {
 
     let invalid: &[&[&str]] = &[
         &["render", PROJECT, "new.png", "--format", "jpeg"],
+        &["render", PROJECT, "new.jpg", "--format", "png"],
+        &[
+            "render",
+            PROJECT,
+            "new.png",
+            "--format",
+            "png",
+            "--quality",
+            "80",
+        ],
         &["render", PROJECT, "new.jpg", "--format", "gif"],
         &["render", PROJECT, "new.jpg", "--format", "apng"],
         &["render", PROJECT, "new.jpg", "--quality", "0"],
@@ -8993,7 +9030,10 @@ fn docs_xlsx_charts_and_tables_are_editable_and_can_be_explicitly_omitted() {
         .output()
         .unwrap();
     assert!(!invalid.status.success());
-    assert!(String::from_utf8_lossy(&invalid.stderr).contains("only supported for XLSX"));
+    assert!(
+        String::from_utf8_lossy(&invalid.stderr)
+            .contains("--without-charts and --without-tables apply only to XLSX or XLSM import")
+    );
 }
 
 #[test]
@@ -24595,4 +24635,425 @@ fn draw_appearance_gradient_midpoints_reverse_and_repeat_with_svg_roundtrip() {
         assert_eq!(workspace.ok(&[verb, "--help"]), description);
         assert!(description["examples"][0].as_str().unwrap().contains(verb));
     }
+}
+
+#[test]
+fn docs_workbook_exchange_retains_opaque_vba_across_guarded_history() {
+    use std::io::{Cursor, Read};
+    use zip::ZipArchive;
+
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("docs", args);
+    fs::write(
+        workspace.0.join("field.xlsm"),
+        support::workbook_fixture::xlsm(None, false, true),
+    )
+    .unwrap();
+    reject(&["import", PROJECT, "field.xlsm"]);
+    reject(&["import", PROJECT, "field.xlsm", "--format", "xlsx"]);
+    assert!(!workspace.0.join(PROJECT).exists());
+    docs(&["import", PROJECT, "field.xlsm", "--preserve-vba"]);
+    let info = docs(&["read-workbook-macros", PROJECT, "--if-revision", "0"]);
+    assert_eq!(info["retained"], true);
+    assert_eq!(info["bytes"], 1536);
+    assert_eq!(
+        info["sha256"],
+        "a4cc51315c9cec0a967dc301564ccb834adcc6824c8a1862450e14ee592e283f"
+    );
+    assert_eq!(info["worksheets"][0]["code_name"], "FieldSurvey");
+    assert_eq!(info["workbook_code_name"], "FieldBook");
+    let state = docs(&["inspect", PROJECT]);
+    assert_eq!(state["docs"]["workbook_macros"]["sha256"], info["sha256"]);
+    assert!(
+        !state["docs"]["workbook_macros"]
+            .as_object()
+            .unwrap()
+            .contains_key("data")
+    );
+    assert!(state["docs"]["workbook_macros"]["bytes"].is_number());
+    assert_eq!(
+        docs(&["read-range", PROJECT, "sheet-2", "A1"])["rows"][0][0]["value"].as_f64(),
+        Some(160.0)
+    );
+    reject(&["rename-sheet", PROJECT, "sheet-1", "--name", "Renamed"]);
+    reject(&["export", PROJECT, "field-copy.xlsm"]);
+    reject(&["export", PROJECT, "field-copy.xlsx"]);
+    docs(&[
+        "set-cell",
+        PROJECT,
+        "sheet-1",
+        "B1",
+        "--input",
+        "125",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(
+        docs(&["read-range", PROJECT, "sheet-2", "A1"])["rows"][0][0]["value"].as_f64(),
+        Some(250.0)
+    );
+    docs(&[
+        "export",
+        PROJECT,
+        "field-copy.xlsm",
+        "--preserve-vba",
+        "--if-revision",
+        "1",
+    ]);
+    let bytes = fs::read(workspace.0.join("field-copy.xlsm")).unwrap();
+    let stdout = workspace
+        .workspace_command(
+            "docs",
+            &[
+                "export",
+                PROJECT,
+                "-",
+                "--format",
+                "xlsm",
+                "--preserve-vba",
+                "--if-revision",
+                "1",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(stdout.status.success());
+    assert_eq!(stdout.stdout, bytes);
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut payload = Vec::new();
+    zip.by_name("xl/vbaProject.bin")
+        .unwrap()
+        .read_to_end(&mut payload)
+        .unwrap();
+    assert_eq!(payload, support::workbook_fixture::inert_compound());
+    docs(&[
+        "import",
+        "round-trip.json",
+        "field-copy.xlsm",
+        "--preserve-vba",
+    ]);
+    assert_eq!(
+        docs(&["read-workbook-macros", "round-trip.json"])["sha256"],
+        info["sha256"]
+    );
+    reject(&["remove-workbook-macros", PROJECT, "--if-revision", "0"]);
+    docs(&["remove-workbook-macros", PROJECT, "--if-revision", "1"]);
+    assert_eq!(docs(&["read-workbook-macros", PROJECT])["retained"], false);
+    docs(&["export", PROJECT, "field-copy.xlsx"]);
+    docs(&["undo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(
+        docs(&["read-workbook-macros", PROJECT])["sha256"],
+        info["sha256"]
+    );
+    docs(&["redo", PROJECT, "--if-revision", "3"]);
+    docs(&["rename-sheet", PROJECT, "sheet-1", "--name", "Renamed"]);
+}
+
+#[test]
+fn docs_workbook_exchange_imports_ods_saved_values_and_rejects_unbound_macro_packages() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("docs", args);
+    fs::write(
+        workspace.0.join("values.ods"),
+        support::workbook_fixture::ods(None, true),
+    )
+    .unwrap();
+    docs(&["import", PROJECT, "values.ods"]);
+    let read = docs(&["read-range", PROJECT, "sheet-1", "A1:C2"]);
+    assert_eq!(read["rows"][0][0]["value"], "005");
+    assert_eq!(read["rows"][0][1]["value"].as_f64(), Some(46371.0));
+    assert_eq!(read["rows"][0][2]["value"].as_f64(), Some(0.125));
+    assert_eq!(read["rows"][1][0]["value"], "Café  ridge\n東京");
+    assert_eq!(read["rows"][1][1]["value"].as_f64(), Some(999.0));
+    assert!(read["rows"][1][2].is_null());
+    assert_eq!(read["rows"][1][1]["input"], "999");
+    let linked = docs(&["read-range", PROJECT, "sheet-2", "A1:B1"]);
+    assert_eq!(linked["rows"][0][0]["value"], true);
+    assert_eq!(linked["rows"][0][1]["value"], "=literal");
+    docs(&["export", PROJECT, "values.xlsx"]);
+    reject(&["export", PROJECT, "illegal.ods"]);
+    fs::write(
+        workspace.0.join("uncached.ods"),
+        support::workbook_fixture::ods(None, false),
+    )
+    .unwrap();
+    reject(&["import", "uncached.json", "uncached.ods"]);
+    fs::write(
+        workspace.0.join("active.ods"),
+        support::workbook_fixture::ods(Some("Scripts/placeholder"), true),
+    )
+    .unwrap();
+    reject(&["import", "active.json", "active.ods"]);
+    for (name, body) in [
+        (
+            "sidecar.xlsm",
+            support::workbook_fixture::xlsm(Some("xl/vbaProjectSignature.bin"), false, true),
+        ),
+        (
+            "external.xlsm",
+            support::workbook_fixture::xlsm(None, true, true),
+        ),
+        (
+            "missing.xlsm",
+            support::workbook_fixture::xlsm(None, false, false),
+        ),
+    ] {
+        fs::write(workspace.0.join(name), body).unwrap();
+        reject(&["import", "rejected.json", name, "--preserve-vba"]);
+        assert!(!workspace.0.join("rejected.json").exists());
+    }
+}
+
+#[test]
+fn video_expression_queue_replays_revision_and_preserves_existing_outputs() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", PROJECT, "--width", "120", "--height", "80"]);
+    video(&["set-timeline", PROJECT, "--fps", "12", "--frames", "12"]);
+    workspace.workspace_ok(
+        "draw",
+        &[
+            "create",
+            PROJECT,
+            "rectangle",
+            "lamp",
+            "--x",
+            "40",
+            "--y",
+            "27",
+            "--width",
+            "40",
+            "--height",
+            "26",
+            "--fill",
+            "#c46836",
+        ],
+    );
+    video(&[
+        "set-key",
+        PROJECT,
+        "lamp",
+        "--frame",
+        "0",
+        "--opacity",
+        "0.7",
+    ]);
+    video(&[
+        "set-expression",
+        PROJECT,
+        "lamp",
+        "opacity",
+        "value + 0.15*sin(time*pi)",
+        "--if-revision",
+        "3",
+    ]);
+    video(&["set-blur", PROJECT, "lamp", "2"]);
+    video(&["set-expression", PROJECT, "lamp", "blur", "value + 2*time"]);
+    let sampled = video(&["read-expressions", PROJECT, "6"]);
+    assert_eq!(
+        sampled["expressions"]["sample"]["sampled_blur"]["lamp"],
+        3.0
+    );
+    let job = video(&[
+        "queue-render",
+        PROJECT,
+        "png",
+        "6",
+        "6",
+        "--if-revision",
+        "6",
+    ]);
+    let id = job["id"].as_str().unwrap();
+    video(&["render", PROJECT, "snapshot.png", "--frame", "6"]);
+    video(&["set-expression", PROJECT, "lamp", "opacity", "1/0"]);
+    assert_eq!(video(&["run-render", PROJECT, id])["status"], "done");
+    video(&["export-render", PROJECT, id, "finished.png"]);
+    assert_eq!(
+        fs::read(workspace.0.join("snapshot.png")).unwrap(),
+        fs::read(workspace.0.join("finished.png")).unwrap()
+    );
+    workspace.workspace_fails("video", &["export-render", PROJECT, id, "finished.png"]);
+    let failed = video(&[
+        "queue-render",
+        PROJECT,
+        "png",
+        "6",
+        "6",
+        "--if-revision",
+        "7",
+    ]);
+    let failed = failed["id"].as_str().unwrap();
+    assert_eq!(video(&["run-render", PROJECT, failed])["status"], "failed");
+    let pending = video(&[
+        "queue-render",
+        PROJECT,
+        "apng",
+        "0",
+        "11",
+        "--if-revision",
+        "7",
+    ]);
+    let pending = pending["id"].as_str().unwrap();
+    assert_eq!(
+        video(&["cancel-render", PROJECT, pending])["status"],
+        "cancelled"
+    );
+    workspace.workspace_fails(
+        "video",
+        &["export-render", PROJECT, pending, "cancelled.png"],
+    );
+    let list = video(&["list-renders", PROJECT]);
+    assert_eq!(list["jobs"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn draw_vector_pdf_imports_editable_geometry_and_guards_placement() {
+    let workspace = Workspace::new();
+    fs::write(
+        workspace.0.join("portable.ai"),
+        pdf_fixture::vector_artwork(true, false),
+    )
+    .unwrap();
+    fs::write(
+        workspace.0.join("action.pdf"),
+        pdf_fixture::vector_artwork(false, true),
+    )
+    .unwrap();
+    let report = workspace.ok(&["inspect-vector-pdf", "portable.ai"]);
+    assert_eq!(report["width"], 90.0);
+    assert_eq!(report["height"], 120.0);
+    assert_eq!(report["path_count"], 1);
+    assert_eq!(report["warnings"].as_array().unwrap().len(), 1);
+    workspace.fails(&["inspect-vector-pdf", "action.pdf"]);
+    workspace.fails(&["import-vector-pdf", PROJECT, "portable.ai"]);
+    assert!(!workspace.0.join(PROJECT).exists());
+    workspace.ok(&[
+        "import-vector-pdf",
+        PROJECT,
+        "portable.ai",
+        "--allow-loss",
+        "true",
+    ]);
+    let editable = workspace.ok(&["inspect", PROJECT, "pdf-path-1"]);
+    assert_eq!(editable["fill"], "#336699");
+    assert_eq!(editable["stroke"], "#1a1a1a");
+    assert_eq!(editable["stroke_style"]["dashes"], json!([4.0, 3.0]));
+    let points = workspace.ok(&["points", PROJECT, "pdf-path-1"]);
+    assert!(points.to_string().contains("\"command\":\"C\""));
+    workspace.ok(&[
+        "move-point",
+        PROJECT,
+        "pdf-path-1",
+        "--segment",
+        "1",
+        "--point",
+        "0",
+        "--x",
+        "42",
+        "--y",
+        "59",
+        "--if-revision",
+        "0",
+    ]);
+    workspace.ok(&[
+        "export-vector-pdf",
+        PROJECT,
+        "edited.ai",
+        "--if-revision",
+        "1",
+    ]);
+    let exported = fs::read(workspace.0.join("edited.ai")).unwrap();
+    assert!(exported.starts_with(b"%PDF-1.7"));
+    assert!(!exported.windows(12).any(|word| word == b"EmbeddedFile"));
+    workspace.ok(&["import-vector-pdf", "edited.json", "edited.ai"]);
+    workspace.fails(&[
+        "export-vector-pdf",
+        PROJECT,
+        "edited.ai",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(fs::read(workspace.0.join("edited.ai")).unwrap(), exported);
+    workspace.fails(&[
+        "place-vector-pdf",
+        PROJECT,
+        "portable.ai",
+        "badge",
+        "--allow-loss",
+        "true",
+        "--if-revision",
+        "0",
+    ]);
+    workspace.ok(&[
+        "place-vector-pdf",
+        PROJECT,
+        "portable.ai",
+        "badge",
+        "--x",
+        "20",
+        "--y",
+        "11",
+        "--allow-loss",
+        "true",
+        "--if-revision",
+        "1",
+    ]);
+    let placed = workspace.ok(&["inspect", PROJECT]);
+    assert!(
+        placed["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|group| group["id"] == "badge")
+    );
+    workspace.ok(&["undo", PROJECT, "--if-revision", "2"]);
+    let undone = workspace.ok(&["inspect", PROJECT]);
+    assert!(
+        !undone["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|group| group["id"] == "badge")
+    );
+    workspace.fails(&["inspect-vector-pdf", "portable.ai", "--page", "2"]);
+    workspace.ok(&["export-vector-pdf", PROJECT, "all.pdf", "--all", "true"]);
+    for command in workspace.ok(&["help"])["vector_pdf"]["commands"]
+        .as_array()
+        .unwrap()
+    {
+        let verb = command.as_str().unwrap();
+        assert_eq!(
+            workspace.ok(&["describe", verb]),
+            workspace.ok(&[verb, "--help"])
+        );
+    }
+}
+
+#[test]
+fn draw_vector_pdf_roundtrips_clipped_rgb_gradient_and_board_dimensions() {
+    let workspace = Workspace::new();
+    fs::write(workspace.0.join("ramp.svg"),r##"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="56">
+        <defs><linearGradient id="ramp"><stop offset="0" stop-color="#30527a"/><stop offset="0.6" stop-color="#b46856"/><stop offset="1" stop-color="#f1c879"/></linearGradient>
+        <clipPath id="trim"><path d="M4 4 L92 4 L92 52 L4 52 Z M44 22 L60 22 L60 33 L44 33 Z" clip-rule="evenodd"/></clipPath></defs>
+        <g clip-path="url(#trim)"><rect id="picture" x="0" y="0" width="96" height="56" fill="url(#ramp)"/></g>
+        </svg>"##).unwrap();
+    workspace.ok(&["import", PROJECT, "ramp.svg"]);
+    workspace.ok(&["export-vector-pdf", PROJECT, "painted.pdf"]);
+    let pdf_bytes = fs::read(workspace.0.join("painted.pdf")).unwrap();
+    let pdf = String::from_utf8_lossy(&pdf_bytes);
+    assert!(pdf.contains("/ShadingType 2"));
+    assert!(pdf.contains("W* n"));
+    workspace.ok(&["import-vector-pdf", "reopened.json", "painted.pdf"]);
+    let reopened = workspace.ok(&["inspect", "reopened.json", "pdf-path-1"]);
+    assert_eq!(reopened["gradient"]["stops"].as_array().unwrap().len(), 3);
+    for scale in ["1", "2", "4"] {
+        let before = workspace.run(&["render", PROJECT, "-", "--scale", scale]);
+        let after = workspace.run(&["render", "reopened.json", "-", "--scale", scale]);
+        assert!(before.status.success() && after.status.success());
+        assert_eq!(before.stdout, after.stdout);
+    }
+    workspace.fails(&["inspect-vector-pdf-export", PROJECT, "--board", "missing"]);
+    workspace.fails(&["export-vector-pdf", PROJECT, "bad.svg"]);
 }

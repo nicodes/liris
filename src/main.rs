@@ -18,7 +18,9 @@ mod sketch_dxf_cli;
 mod stencil_cli;
 mod studio;
 mod typography_cli;
+mod vector_pdf_cli;
 mod video;
+mod workbook_cli;
 
 use audio_cli as audio;
 use audio_cli::beat_export::Format as BeatExport;
@@ -239,13 +241,16 @@ fn stroke_style_help() -> Value {
 
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if workspace == Workspace::Docs
-        && let Some(value) = pdf_cli::describe(verb).or_else(|| report_cli::describe(verb))
+        && let Some(value) = pdf_cli::describe(verb)
+            .or_else(|| report_cli::describe(verb))
+            .or_else(|| workbook_cli::describe(verb))
     {
         return Ok(value);
     }
     if workspace == Workspace::Draw
-        && let Some(description) =
-            compound_cli::describe(verb).or_else(|| appearance_cli::describe(verb))
+        && let Some(description) = compound_cli::describe(verb)
+            .or_else(|| appearance_cli::describe(verb))
+            .or_else(|| vector_pdf_cli::describe(verb))
     {
         return Ok(description);
     }
@@ -269,8 +274,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         return Ok(description);
     }
     if workspace == Workspace::Video
-        && let Some(description) =
-            video::multicam::describe(verb).or_else(|| video::motion_scene::describe(verb))
+        && let Some(description) = video::multicam::describe(verb)
+            .or_else(|| video::motion_scene::describe(verb))
+            .or_else(|| video::expression::describe(verb))
     {
         return Ok(description);
     }
@@ -485,13 +491,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "new" if workspace == Workspace::Docs => (vec![], vec![], "", "story.json".into()),
         "import" if workspace == Workspace::Docs => (
-            vec![argument("source", "txt-docx-csv-tsv-xlsx-pptx-file-or-stdin", true)],
+            vec![argument("source", "document-or-workbook-file-or-stdin", true)],
             vec![
                 json!({"name":"--format","type":"enum","values":docs_cli::IMPORT_FORMATS,"required":false}),
                 json!({"name":"--without-charts","type":"flag","required":false,"default":false}),
                 json!({"name":"--without-tables","type":"flag","required":false,"default":false}),
+                json!({"name":"--preserve-vba","type":"flag","required":false,"default":false}),
             ],
-            "SOURCE|- [--format txt|docx|odt|rtf|doc|csv|tsv|xlsx|pptx] [--without-charts] [--without-tables]",
+            "SOURCE|- [--format txt|docx|odt|rtf|doc|csv|tsv|xlsx|xlsm|ods|pptx] [--without-charts] [--without-tables] [--preserve-vba]",
             "story.json draft.txt".into(),
         ),
         "inspect" if workspace == Workspace::Docs => (
@@ -755,10 +762,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "export" if workspace == Workspace::Docs => (
             vec![argument("output", "file-or-stdout", true)],
             vec![
-                json!({"name":"--format","type":"enum","values":docs_cli::EXPORT_FORMATS,"required":false,"required_unless":"output filename ends in .txt, .md, .docx, .csv, .tsv, or .xlsx"}),
+                json!({"name":"--format","type":"enum","values":docs_cli::EXPORT_FORMATS,"required":false,"required_unless":"output filename has a supported extension"}),
                 option("sheet", "sheet-id", false),
+                json!({"name":"--preserve-vba","type":"flag","required":false,"default":false}),
             ],
-            "OUTPUT|- [--format txt|md|docx|odt|rtf|pdf|csv|tsv|xlsx] [--sheet ID]",
+            "OUTPUT|- [--format txt|md|docx|odt|rtf|pdf|csv|tsv|xlsx|xlsm] [--sheet ID] [--preserve-vba]",
             "story.json story.md --format md".into(),
         ),
         "new" if workspace == Workspace::Audio => (
@@ -1796,7 +1804,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 option("background", "hex-rgb", false),
             ];
             let syntax = if workspace.supports_timeline() {
-                let mut formats = vec!["apng", "gif", "sequence", "sprite-sheet", "lottie", "jpeg", "jpg"];
+                let mut formats = vec!["apng", "gif", "sequence", "sprite-sheet", "lottie", "jpeg", "jpg", "png"];
                 if workspace == Workspace::Video {
                     formats.push("mov");
                 }
@@ -1809,13 +1817,13 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 ]);
                 if workspace == Workspace::Video {
                     options.push(json!({"name":"--audio","type":"enum","values":video::quicktime::AUDIO_MODES,"required":false,"default":"auto","requires_format":"mov"}));
-                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.mov|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format jpeg|jpg|apng|gif|sequence|sprite-sheet|lottie|mov] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--audio auto|none] [--burn-captions TRACK]"
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.mov|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|sequence|sprite-sheet|lottie|mov] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--audio auto|none] [--burn-captions TRACK]"
                 } else {
-                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format jpeg|jpg|apng|gif|sequence|sprite-sheet|lottie] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N]"
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|sequence|sprite-sheet|lottie] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N]"
                 }
             } else {
-                options.push(json!({"name":"--format","type":"enum","required":false,"values":["jpeg","jpg"]}));
-                "OUTPUT.png|OUTPUT.jpg|- [--board ID] [--scale N] [--background #RRGGBB] [--format jpeg|jpg] [--quality N]"
+                options.push(json!({"name":"--format","type":"enum","required":false,"values":["png","jpeg","jpg"]}));
+                "OUTPUT.png|OUTPUT.jpg|- [--board ID] [--scale N] [--background #RRGGBB] [--format png|jpeg|jpg] [--quality N]"
             };
             let mut quality = jpeg_cli::quality_info();
             quality["name"] = json!("--quality");
@@ -2424,6 +2432,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "import" if workspace == Workspace::Docs => {
             description["delimited_scope"] = json!(docs_cli::DELIMITED_SCOPE);
             description["xlsx_scope"] = json!(docs_cli::XLSX_SCOPE);
+            description["workbook_exchange"] = workbook_cli::help();
             description["slide_import"] = docs_cli::slide_import_help();
             description["behavior"] = json!(
                 "Creates a new project. Known extensions select their formats case-insensitively. Other names and stdin default to TXT. Use an explicit --format for structured input from stdin. TXT uses one paragraph per line and preserves empty and trailing lines."
@@ -2441,6 +2450,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "liris docs import budget.json report.csv",
                 "liris docs import budget.json - --format tsv",
                 "liris docs import budget.json budget.xlsx",
+                "liris docs import survey.json stations.xlsm --preserve-vba",
+                "liris docs import values.json stations.ods",
                 "liris docs import story.json deck.pptx",
                 "liris docs import story.json - --format pptx"
             ]);
@@ -2649,6 +2660,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "export" if workspace == Workspace::Docs => {
             description["delimited_scope"] = json!(docs_cli::DELIMITED_SCOPE);
             description["xlsx_scope"] = json!(docs_cli::XLSX_SCOPE);
+            description["workbook_exchange"] = workbook_cli::help();
             description["delimited_limits"] =
                 json!({"maximum_cells":liris::GRID_MAX_CELLS,"maximum_bytes":MAX_FILE_BYTES});
             description["behavior"] = json!(
@@ -2664,7 +2676,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "liris docs export report.json field.pdf",
                 "liris docs export budget.json report.csv --sheet sheet-1",
                 "liris docs export budget.json - --format tsv",
-                "liris docs export budget.json budget.xlsx"
+                "liris docs export budget.json budget.xlsx",
+                "liris docs export survey.json stations.xlsm --preserve-vba"
             ]);
             description["file_response"] = json!(["revision", "output", "format", "bytes"]);
         }
@@ -3204,6 +3217,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "remove_slide",
                 "set_slide_theme",
                 "add_sheet",
+                "remove_workbook_macros",
                 "rename_sheet",
                 "remove_sheet",
                 "set_cell",
@@ -3365,6 +3379,7 @@ fn command_help(workspace: Workspace) -> serde_json::Map<String, Value> {
         .chain(
             compound_cli::verbs()
                 .chain(appearance_cli::verbs())
+                .chain(vector_pdf_cli::VERBS.iter().copied())
                 .filter(|_| workspace == Workspace::Draw),
         )
         .map(|verb| {
@@ -3461,6 +3476,7 @@ fn help(workspace: Workspace) -> Value {
         );
         help["compounds"] = compound_cli::help();
         help["appearance"] = appearance_cli::help();
+        help["vector_pdf"] = vector_pdf_cli::help();
         help["combine_options"] = json!(
             "Use liris draw combine to apply a Boolean operation to two top-level layers. Use liris draw describe combine for modes and a batch example."
         );
@@ -3520,6 +3536,7 @@ fn help(workspace: Workspace) -> Value {
         help["delimited_scope"] = json!(docs_cli::DELIMITED_SCOPE);
         help["import_sheet"] = json!(docs_cli::IMPORT_SHEET_SCOPE);
         help["xlsx_scope"] = json!(docs_cli::XLSX_SCOPE);
+        help["workbook_exchange"] = workbook_cli::help();
         help["mail_merge"] = json!(docs_cli::MERGE_SCOPE);
         help["paragraph_options"] = json!(
             "Use paragraph IDs to inspect, insert, edit, move, or remove text. Use format-text to edit direct marks in a character range. Export to TXT, Markdown, or DOCX."
@@ -4061,23 +4078,23 @@ fn render_image(
                 mov = value == "mov" && workspace == Workspace::Video;
                 sprite_sheet = animated && value == "sprite-sheet";
                 lottie = animated && value == "lottie";
-                if !jpeg && !mov && !sprite_sheet && !lottie {
+                if value != "png" && !jpeg && !mov && !sprite_sheet && !lottie {
                     animation = Some(match value {
                         "apng" if animated => AnimationFormat::Apng,
                         "gif" if animated => AnimationFormat::Gif,
                         "sequence" if animated => AnimationFormat::Sequence,
                         _ if workspace == Workspace::Video => {
                             return Err(
-                                "Render format must be jpeg, jpg, apng, gif, sequence, sprite-sheet, lottie, or mov"
+                                "Render format must be png, jpeg, jpg, apng, gif, sequence, sprite-sheet, lottie, or mov"
                                     .into(),
                             );
                         }
                         _ if animated => {
                             return Err(
-                                "Render format must be jpeg, jpg, apng, gif, sequence, sprite-sheet, or lottie".into()
+                                "Render format must be png, jpeg, jpg, apng, gif, sequence, sprite-sheet, or lottie".into()
                             );
                         }
-                        _ => return Err("Render format must be jpeg or jpg".into()),
+                        _ => return Err("Render format must be png, jpeg, or jpg".into()),
                     });
                 }
             }
@@ -4462,6 +4479,7 @@ fn run() -> Result<Option<Value>> {
                 || workspace == Workspace::Draw
                     && compound_cli::verbs()
                         .chain(appearance_cli::verbs())
+                        .chain(vector_pdf_cli::VERBS.iter().copied())
                         .any(|value| value == verb)
                 || workspace == Workspace::Canvas
                     && canvas::publication::verbs().any(|value| value == verb)) =>
@@ -4469,6 +4487,9 @@ fn run() -> Result<Option<Value>> {
             return Err(workspace.unknown_verb(verb));
         }
         _ => {}
+    }
+    if workspace == Workspace::Draw && vector_pdf_cli::VERBS.contains(&input[0].as_str()) {
+        return vector_pdf_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Canvas && input[0] == "inspect-penpot" {
         return canvas::penpot::inspect(&input[1..]);
@@ -4478,6 +4499,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Canvas && fonts_cli::VERBS.contains(&input[0].as_str()) {
         return fonts_cli::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Docs && workbook_cli::VERBS.contains(&input[0].as_str()) {
+        return workbook_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Docs && report_cli::VERBS.contains(&input[0].as_str()) {
         return report_cli::run(&input[0], &input[1..]);
@@ -4512,6 +4536,9 @@ fn run() -> Result<Option<Value>> {
     let project = ProjectFile::new(input.remove(0));
     if workspace == Workspace::Audio && audio::instruments::VERBS.contains(&op.as_str()) {
         return audio::instruments::run(&op, &project, &input);
+    }
+    if workspace == Workspace::Video && video::expression::VERBS.contains(&op.as_str()) {
+        return video::expression::run(&op, &project, &input);
     }
     if workspace == Workspace::Video && video::motion_scene::VERBS.contains(&op.as_str()) {
         return video::motion_scene::run(&op, &project, &input);

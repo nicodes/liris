@@ -13,6 +13,7 @@ use super::{
 };
 
 struct SvgRender<'a> {
+    blur_prefix: &'a str,
     motion: Option<&'a crate::timeline::motion_scene::svg::MotionSvg<'a>>,
     paints: &'a SvgPaintIds,
     visible: &'a HashSet<&'a str>,
@@ -685,6 +686,28 @@ impl Document {
         viewport: &crate::Artboard,
     ) -> Result<(), String> {
         let motion = self.motion_svg(viewport);
+        let mut blur_prefix = "_liris_expression_blur_".to_owned();
+        while self
+            .layers
+            .iter()
+            .any(|layer| layer.id.starts_with(&blur_prefix))
+            || self
+                .groups
+                .iter()
+                .any(|group| group.id.starts_with(&blur_prefix))
+        {
+            blur_prefix.push('_');
+        }
+        for (layer, radius) in &self.expression_blur {
+            let (x, y, width, height) = (
+                viewport.x - 128.0,
+                viewport.y - 128.0,
+                viewport.width + 256.0,
+                viewport.height + 256.0,
+            );
+            writeln!(output, "<defs><filter id=\"{blur_prefix}{layer}\" filterUnits=\"userSpaceOnUse\" x=\"{x}\" y=\"{y}\" width=\"{width}\" height=\"{height}\"><feGaussianBlur stdDeviation=\"{radius}\"/></filter></defs>")
+                .expect("write blur filter to String");
+        }
         if let Some(motion) = &motion {
             motion.write_defs(self, output, paints, visible, raster_grid)?;
         }
@@ -694,10 +717,14 @@ impl Document {
                 .iter()
                 .filter(|layer| layer.visible && !layer.empty_path_text())
             {
+                let blurred = self.start_expression_blur(layer, output, &blur_prefix);
                 if let Some(motion) = &motion {
                     motion.write_layer(layer, output, paints, raster_grid, Matrix::IDENTITY)?;
                 } else {
                     layer.write_svg_rendered(output, paints, raster_grid, Matrix::IDENTITY)?;
+                }
+                if blurred {
+                    output.push_str("</g>\n");
                 }
             }
             return Ok(());
@@ -706,6 +733,7 @@ impl Document {
         let mut clip_index = 1;
         let render = SvgRender {
             motion: motion.as_ref(),
+            blur_prefix: &blur_prefix,
             paints,
             visible,
             raster_grid,
@@ -721,6 +749,15 @@ impl Document {
             )?;
         }
         Ok(())
+    }
+
+    fn start_expression_blur(&self, layer: &Layer, output: &mut String, prefix: &str) -> bool {
+        if !self.expression_blur.contains_key(&layer.id) {
+            return false;
+        }
+        writeln!(output, "<g filter=\"url(#{prefix}{})\">", layer.id)
+            .expect("write blur group to String");
+        true
     }
 
     fn write_svg_node(
@@ -740,10 +777,14 @@ impl Document {
             Node::Layer(index) => {
                 let layer = &self.layers[index];
                 if layer.visible {
+                    let blurred = self.start_expression_blur(layer, output, render.blur_prefix);
                     if let Some(motion) = render.motion {
                         motion.write_layer(layer, output, paints, render.raster_grid, parent)?;
                     } else {
                         layer.write_svg_rendered(output, paints, render.raster_grid, parent)?;
+                    }
+                    if blurred {
+                        output.push_str("</g>\n");
                     }
                 }
             }

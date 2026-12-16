@@ -586,6 +586,16 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes a new XLSM workbook, with explicit permission to retain any VBA payload.
+    pub fn write_xlsm(&self, path: &Path, preserve_vba: bool) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .export_xlsm(preserve_vba)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes merged letters without replacing an existing file.
     pub fn write_merge(
         &self,
@@ -624,6 +634,12 @@ impl Snapshot {
     }
 
     /// Writes a single artboard as SVG without replacing an existing file.
+    /// Atomically creates a drawing PDF file from prepared bytes.
+    pub fn write_vector_pdf_data(&self, path: &Path, bytes: &[u8]) -> Result<usize, ProjectError> {
+        store(path, bytes, false)?;
+        Ok(bytes.len())
+    }
+
     pub fn write_svg_for_board(&self, path: &Path, id: &str) -> Result<usize, ProjectError> {
         let svg = self
             .document
@@ -1166,6 +1182,7 @@ impl TryFrom<Vec<Value>> for EditBatch {
 /// A project mutation. A successful mutation advances the revision exactly once.
 pub enum ProjectEdit {
     ImportPdf(crate::PdfInput, bool),
+    PlaceVectorPdf(Box<crate::PreparedVectorPdf>, String, f64, f64, bool),
     PlaceIdml(crate::PreparedIdml, bool),
     PlacePenpot(Box<crate::PreparedPenpot>, bool),
     Batch(EditBatch),
@@ -1696,6 +1713,16 @@ impl ProjectFile {
             });
         }
         match edit {
+            ProjectEdit::PlaceVectorPdf(input, id, x, y, allow_loss) => {
+                let mut edited = project.document.clone();
+                input
+                    .place(&mut edited, &id, x, y, allow_loss)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
             ProjectEdit::ImportPdf(input, replace) => {
                 let mut edited = project.document.clone();
                 edited
@@ -2276,7 +2303,7 @@ fn sibling(path: &Path, suffix: &str) -> Result<PathBuf, ProjectError> {
     Ok(path.with_file_name(name))
 }
 
-fn store(path: &Path, bytes: &[u8], replace: bool) -> Result<(), ProjectError> {
+pub(crate) fn store(path: &Path, bytes: &[u8], replace: bool) -> Result<(), ProjectError> {
     store_tracked(path, bytes, replace).map(|_| ())
 }
 

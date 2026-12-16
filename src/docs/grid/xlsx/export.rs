@@ -24,12 +24,35 @@ const MIME: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml"
 impl Document {
     /// Writes all sheets as an XLSX workbook with calculated caches and supported formulas.
     pub fn export_xlsx(&self) -> Result<Vec<u8>, String> {
+        self.export_ooxml_workbook(false, false)
+    }
+
+    /// Writes an XLSM workbook with any retained opaque VBA project bytes.
+    pub fn export_xlsm(&self, preserve_vba: bool) -> Result<Vec<u8>, String> {
+        self.export_ooxml_workbook(true, preserve_vba)
+    }
+
+    fn export_ooxml_workbook(&self, xlsm: bool, preserve_vba: bool) -> Result<Vec<u8>, String> {
         let docs = self.docs.as_ref().ok_or("document has no Docs sheets")?;
+        let macros = docs.workbook_macros.as_ref();
+        if macros.is_some() && !xlsm {
+            return Err("XLSX cannot retain the VBA project. Export XLSM or explicitly remove the workbook VBA project first.".into());
+        }
+        if let Some(macros) = macros {
+            if !preserve_vba {
+                return Err("XLSM export contains opaque VBA. Explicitly confirm retention with --preserve-vba or the Studio download prompt.".into());
+            }
+            macros.validate(&docs.sheets)?;
+        }
         if docs.sheets.is_empty() {
             return Err("document has no Docs sheets".into());
         }
         let count = docs.sheets.len();
-        let mut workbook = format!(r#"{XML}<workbook xmlns="{MAIN}" xmlns:r="{REL}"><sheets>"#);
+        let mut workbook = format!(r#"{XML}<workbook xmlns="{MAIN}" xmlns:r="{REL}">"#);
+        if let Some(code) = macros.and_then(|macros| macros.workbook_code()) {
+            write!(workbook, r#"<workbookPr codeName="{code}"/>"#).unwrap();
+        }
+        workbook.push_str("<sheets>");
         for (index, sheet) in docs.sheets.iter().enumerate() {
             let name = &sheet.name;
             if name.encode_utf16().count() > 31
@@ -47,8 +70,13 @@ impl Document {
         }
         workbook.push_str(r#"</sheets><calcPr calcId="191029"/></workbook>"#);
 
+        let workbook_type = if xlsm {
+            "application/vnd.ms-excel.sheet.macroEnabled.main+xml".to_owned()
+        } else {
+            format!("{MIME}.sheet.main+xml")
+        };
         let mut types = format!(
-            r#"{XML}<Types xmlns="{CONTENT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="{MIME}.sheet.main+xml"/>"#
+            r#"{XML}<Types xmlns="{CONTENT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="{workbook_type}"/>"#
         );
         let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
         let mut has_dynamic = false;
@@ -65,6 +93,7 @@ impl Document {
                 &mut styles,
                 has_drawing,
                 sheet.tables.len(),
+                macros.and_then(|macros| macros.sheet_code(index)),
             )?;
             has_dynamic |= dynamic;
             entry(
@@ -121,6 +150,11 @@ impl Document {
             .unwrap();
             entry(&mut archive, "xl/styles.xml", &xml)?;
         }
+        if let Some(macros) = macros {
+            types.push_str(r#"<Override PartName="/xl/vbaProject.bin" ContentType="application/vnd.ms-office.vbaProject"/>"#);
+            rels.push_str(r#"<Relationship Id="vbaProject" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/>"#);
+            binary_entry(&mut archive, "xl/vbaProject.bin", macros.bytes())?;
+        }
         types.push_str("</Types>");
         rels.push_str("</Relationships>");
         entry(&mut archive, "[Content_Types].xml", &types)?;
@@ -172,11 +206,19 @@ fn entry(
     name: &str,
     content: &str,
 ) -> Result<(), String> {
+    binary_entry(archive, name, content.as_bytes())
+}
+
+fn binary_entry(
+    archive: &mut ZipWriter<Cursor<Vec<u8>>>,
+    name: &str,
+    content: &[u8],
+) -> Result<(), String> {
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
         .last_modified_time(zip::DateTime::default());
     archive.start_file(name, options).map_err(package_error)?;
-    archive.write_all(content.as_bytes()).map_err(package_error)
+    archive.write_all(content).map_err(package_error)
 }
 
 fn package_error(error: impl std::fmt::Display) -> String {
@@ -196,12 +238,17 @@ fn worksheet<'a>(
     style_table: &mut Styles<'a>,
     has_drawing: bool,
     tables: usize,
+    code_name: Option<&str>,
 ) -> Result<(String, bool), String> {
     let mut xml = if has_drawing || tables > 0 {
-        format!(r#"{XML}<worksheet xmlns="{MAIN}" xmlns:r="{REL}"><sheetData>"#)
+        format!(r#"{XML}<worksheet xmlns="{MAIN}" xmlns:r="{REL}">"#)
     } else {
-        format!(r#"{XML}<worksheet xmlns="{MAIN}"><sheetData>"#)
+        format!(r#"{XML}<worksheet xmlns="{MAIN}">"#)
     };
+    if let Some(code) = code_name {
+        write!(xml, r#"<sheetPr codeName="{code}"/>"#).unwrap();
+    }
+    xml.push_str("<sheetData>");
     let mut previous_row = None;
     let mut any_dynamic = false;
     let addresses: BTreeSet<_> = cells.keys().chain(styles.keys()).copied().collect();

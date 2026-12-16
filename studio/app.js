@@ -26,7 +26,7 @@ function title(layer) {
 }
 const projectPrefix = location.pathname.match(/^\/projects\/[0-9a-f]{32}\/?$/)?.[0].replace(/\/$/, '') || ''
 let project, importing = false
-let canvasComponentsPanel, canvasPenpotPanel, drawCompoundPanel, drawAppearancePanel
+let canvasComponentsPanel, canvasPenpotPanel, drawCompoundPanel, drawAppearancePanel, vectorPdfPanel
 let doc, busy = false, drag, preview, pen, toastTimer, polling = false, symbolStudio, compositionEditor
 let stateTag = null, stateReadEpoch = 0
 let tool = 'select', grid = true, bounds = true, zoom = 1, pan = [0, 0], tab = 'design'
@@ -92,6 +92,7 @@ function changeView(nextMode, nextId, method) {
   if (mode==='draw' && nextMode!=='draw') {
     drawCompoundPanel?.leave()
     drawAppearancePanel?.leave()
+    vectorPdfPanel?.leave()
   }
   if (mode==='canvas' && nextMode!=='canvas') {
     canvasComponentsPanel?.leave()
@@ -381,6 +382,9 @@ function mount() {
         <button type="button" data-action="idml-place" aria-haspopup="dialog" hidden>${icon('plus')}Add IDML publication…</button>
         <button type="button" data-action="publication-wrap-menu" aria-haspopup="dialog" hidden>${icon('art-text')}Publication text wrap…</button>
         <button type="button" data-action="publication-tables-menu" aria-haspopup="dialog" hidden>${icon('grid-2x2')}Publication tables…</button>
+        <button type="button" data-vector-pdf data-action="vector-pdf:open" aria-haspopup="dialog" hidden>${icon('folder-open')}Open editable PDF or AI…</button>
+        <button type="button" data-vector-pdf data-action="vector-pdf:place" aria-haspopup="dialog" hidden>${icon('plus')}Place editable PDF or AI…</button>
+        <button type="button" data-vector-pdf data-action="vector-pdf:export" aria-haspopup="dialog" hidden>${icon('download')}Export drawing PDF or AI…</button>
         <button type="button" id="import-svg">${icon('folder-open')}Import SVG…</button>
         <button type="button" data-action="open-depth-photo">Open high-depth Photo…</button>
         <button type="button" id="photo-depth-edit-menu" data-action="photo-depth-edit" hidden>Exposure and crop…</button>
@@ -396,7 +400,7 @@ function mount() {
         <button type="button" data-action="audio-place" title="WAV, Broadcast Wave, AIFF, AIFF-C or FLAC">${icon('plus')}Place audio…</button>
         <button type="button" data-action="docs-open" title="Open a TXT, DOCX, ODT, RTF or DOC file as a new project">${icon('folder-open')}Open text document…</button>
         <button type="button" id="project-open-pptx" data-action="slides-open-pptx">${icon('monitor')}Open PowerPoint as project…</button>
-        <button type="button" data-action="sheet-open-delimited">${icon('grid-2x2')}Open CSV, TSV or XLSX as project…</button>
+        <button type="button" data-action="sheet-open-delimited">${icon('grid-2x2')}Open CSV, TSV, XLSX, XLSM or ODS…</button>
         <small class="muted docs-file-scope">${docxScope}</small>
         <button type="button" data-action="sculpt-open">${icon('boxes')}Open OBJ or GLB as project…</button>
         <button type="button" data-action="sculpt-place">${icon('plus')}Place OBJ or GLB…</button>
@@ -416,7 +420,7 @@ function mount() {
     <input id="place-obj-file" type="file" accept=".obj,.glb,model/obj,model/gltf-binary" hidden>
     <input id="open-pptx-file" type="file" accept=".pptx,${slidesPptxType}" hidden>
     <input id="open-doc-file" type="file" accept=".txt,.docx,.odt,.rtf,.doc,text/plain,${docxMime}" hidden>
-    <input id="open-delimited-file" type="file" accept=".csv,.tsv,.xlsx,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+    <input id="open-delimited-file" type="file" accept=".csv,.tsv,.xlsx,.xlsm,.ods,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
     <div class="spacer"></div>
     <div class="chip"><i></i><span id="connection">Saved locally</span></div>${separator}
     <div class="ctrl">${button('undo', 'undo-2', 'Undo (Ctrl or Command+Z)').replace('<button ', '<button aria-keyshortcuts="Control+z Meta+z" ')}${button('redo', 'redo-2', 'Redo (Ctrl or Command+Shift+Z)').replace('<button ', '<button aria-keyshortcuts="Control+Shift+z Meta+Shift+z Control+y" ')}</div>
@@ -463,6 +467,9 @@ function mount() {
         <button type="button" data-action="sheet-export:csv">${icon('download')}Download CSV</button>
         <button type="button" data-action="sheet-export:tsv">${icon('download')}Download TSV</button>
         <button type="button" data-action="sheet-export:xlsx">${icon('download')}Download XLSX workbook</button>
+        <button type="button" data-action="sheet-export:xlsm">${icon('download')}Download XLSM workbook</button>
+        <p id="sheet-vba-export-note" role="status" hidden></p>
+        <button type="button" data-action="sheet-remove-vba" hidden>Remove VBA project…</button>
         <p class="muted">XLSX preserves supported formulas, cell formatting, editable charts, and named tables across the workbook. Pivot reports export as their saved cells. Chart positioning and styling are omitted.</p>
         <p id="sheet-export-note" class="muted">CSV and TSV export calculated values from the saved sheet.</p>
         <p id="sheet-export-status" role="status" hidden></p>
@@ -698,7 +705,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${canvasPenpotMarkup()}${idmlDialog()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${canvasPenpotMarkup()}${idmlDialog()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -834,6 +841,28 @@ function mount() {
     downloadCurrent:(revision,relevant)=>downloadIsCurrent(revision,()=>mode==='canvas'&&relevant()),
     openProject:url=>location.assign(url+'#workspace=canvas'),
   })
+  vectorPdfPanel=setupVectorPdf({
+    ready:()=>mode==='draw'&&!busy&&!drag&&!pen&&!importing,
+    revision:()=>doc?.revision,
+    board:activeBoard,
+    prefix:projectPrefix,
+    beforeOpen:()=>{const menu=$('#project-menu'); if(menu.matches(':popover-open'))menu.hidePopover()},
+    focus:focusControl,
+    restoreFocus:()=>focusControl($('.project-name'))||focusControl($('#stage')),
+    hasDrafts:hasMediaImportDrafts,
+    makeId:()=>uniqueLayerId('pdf-artwork'),
+    placed:focusGroup,
+    get:request,
+    post:(url,file)=>request(url,{method:'POST',body:file,
+      headers:{'Content-Type':'application/pdf','X-Liris-Filename':encodeURIComponent(file.name)}}),
+    reload:reloadState,
+    announce:say,
+    download:saveDownload,
+    jsonReply,
+    isCurrent:(revision,relevant)=>downloadIsCurrent(revision,()=>mode==='draw'&&relevant()),
+    filename:extension=>project.filename.replace(/\.svg$/i,'')+'.'+extension,
+    openProject:url=>location.assign(url+'#workspace=draw'),
+  })
   setupIdml()
   setupStoryEditor()
   setupPrototypePreview()
@@ -956,6 +985,7 @@ function mount() {
   setupVideoCaptions()
   MulticamStudio.bind()
   MotionStudio.bind()
+  ExpressionStudio.bind()
   setupSymbolStudio()
   setupCompositionEditor()
   setupOnionPreview()
@@ -4297,6 +4327,7 @@ function syncWorkspace() {
   $('#project-menu [data-action="place-smart"]').hidden = !photo
   $('#project-menu [data-action="draw-compounds-open"]').hidden = mode !== 'draw'
   $('#project-menu [data-action="draw-appearance-open"]').hidden = mode !== 'draw'
+  for (const control of document.querySelectorAll('[data-vector-pdf]')) control.hidden=mode!=='draw'
   for (const action of ['penpot-open','penpot-place','penpot-export']) {
     $(`[data-action="${action}"]`).hidden = mode !== 'canvas'
   }
@@ -7770,6 +7801,7 @@ function videoTransport() {
       <button type="button" id="composition-open" aria-haspopup="dialog" hidden>Compositions</button>
       <button type="button" id="multicam-open" aria-haspopup="dialog" hidden>Multicam</button>
       <button type="button" id="motion-scene-open" aria-haspopup="dialog" hidden>Motion effects</button>
+      <button type="button" id="expression-open" aria-haspopup="dialog" hidden>Expressions and renders</button>
     </div>
     ${videoCaptionControls()}
     <div class="video-rail">
@@ -17625,7 +17657,10 @@ async function downloadDocs(format) {
 const sheetColumns = 256, sheetRows = 65_536
 const sheetCellWidth = 118, sheetCellHeight = 28, sheetRowHead = 47
 const delimitedTypes = {csv: 'text/csv', tsv: 'text/tab-separated-values',
-  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', xlsm: 'application/vnd.ms-excel.sheet.macroEnabled.12',
+  ods: 'application/vnd.oasis.opendocument.spreadsheet'}
+const isExcelWorkbook = format => format === 'xlsx' || format === 'xlsm'
+const isWorkbookImport = format => isExcelWorkbook(format) || format === 'ods'
 const delimitedMaxBytes = 4 * 1024 * 1024
 let sheetDownload
 const sheetRangeLimit = 16_384, sheetInputLimit = 4096
@@ -17707,7 +17742,7 @@ function setupXlsxChartRetry() {
   for (const kind of xlsxRetryKind) $('#xlsx-without-'+kind).addEventListener('click',()=>{
     const retry=pendingXlsxRetry
     if (retry?.kind!==kind || busy || importing) return
-    openDelimitedProject(retry.file,'xlsx',[...retry.skip,kind])
+    openDelimitedProject(retry.file,retry.format,[...retry.skip,kind],retry.preserveVba)
   })
   dialog.addEventListener('close',()=>{
     pendingXlsxRetry=undefined
@@ -17716,9 +17751,9 @@ function setupXlsxChartRetry() {
   })
 }
 
-function showXlsxRetry(file,skip,kind,reason) {
+function showXlsxRetry(file,format,skip,kind,reason,preserveVba) {
   $('#toast').hidden=true
-  pendingXlsxRetry={file,skip,kind}
+  pendingXlsxRetry={file,format,skip,kind,preserveVba}
   const dialog=$('#xlsx-chart-retry')
   const omitted=[...skip,kind].join(' and ')
   $('#xlsx-chart-retry-title').textContent=`Open workbook without ${omitted}?`
@@ -17730,10 +17765,10 @@ function showXlsxRetry(file,skip,kind,reason) {
   $('#xlsx-chart-cancel').focus()
 }
 
-async function openDelimitedProject(file,format,skip=[]) {
+async function openDelimitedProject(file,format,skip=[],preserveVba=false) {
   if (busy || importing) return
   const dialog=$('#xlsx-chart-retry')
-  if (format==='xlsx' && hasMediaImportDrafts()) {
+  if (isWorkbookImport(format) && hasMediaImportDrafts()) {
     const warning='Save or discard your unsaved drafts before opening the workbook.'
     if (dialog.open) $('#xlsx-chart-retry-example').textContent=warning
     else say(warning)
@@ -17746,19 +17781,20 @@ async function openDelimitedProject(file,format,skip=[]) {
   }
   try {
     const query=new URLSearchParams(skip.map(kind=>['without_'+kind,'true']))
-    const created=await request('/import-'+format+(skip.length?'?'+query:''), {method:'POST',
+    if (format === 'xlsm' && preserveVba) query.set('preserve_vba','true')
+    const created=await request('/import-'+format+(query.size?'?'+query:''), {method:'POST',
       headers:{'Content-Type':delimitedTypes[format],'X-Liris-Filename':encodeURIComponent(file.name)},body:file})
     if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
     if (dialog.open) dialog.close()
-    if (format==='xlsx' && hasMediaImportDrafts()) {
+    if (isWorkbookImport(format) && hasMediaImportDrafts()) {
       say('The workbook is in Projects. Save or discard your unsaved drafts before switching.')
       return
     }
-    location.assign(created.url+'#workspace=docs&view=sheets'+(format==='xlsx'?'':'&sheet=sheet-1'))
+    location.assign(created.url+'#workspace=docs&view=sheets'+(isWorkbookImport(format)?'':'&sheet=sheet-1'))
   } catch (error) {
-    const kind=format==='xlsx' && xlsxRetryKind.find(item=>!skip.includes(item) && error.message.endsWith(xlsxRetrySuffix(item)))
+    const kind=isExcelWorkbook(format) && xlsxRetryKind.find(item=>!skip.includes(item) && error.message.endsWith(xlsxRetrySuffix(item)))
     if (kind) {
-      showXlsxRetry(file,skip,kind,error.message.slice(0,-xlsxRetrySuffix(kind).length))
+      showXlsxRetry(file,format,skip,kind,error.message.slice(0,-xlsxRetrySuffix(kind).length),preserveVba)
     } else {
       if (dialog.open) dialog.close()
       say(error.message || 'Could not open the file.')
@@ -17774,18 +17810,23 @@ async function importDelimited(event) {
   const input = event.currentTarget, file = input.files[0]
   input.value = ''
   if (!file || busy || importing) return
-  const extension = file.name.match(/\.(csv|tsv|xlsx)$/i)?.[1].toLowerCase()
+  const extension = file.name.match(/\.(csv|tsv|xlsx|xlsm|ods)$/i)?.[1].toLowerCase()
   const format = extension || Object.keys(delimitedTypes).find(key => file.type === delimitedTypes[key])
-  if (!format) { say('Choose a CSV, TSV or XLSX file.'); return }
-  const maxBytes = format === 'xlsx' ? 16 * 1024 * 1024 : delimitedMaxBytes
+  if (!format) { say('Choose a CSV, TSV, XLSX, XLSM or ODS file.'); return }
+  const maxBytes = isWorkbookImport(format) ? 16 * 1024 * 1024 : delimitedMaxBytes
   if (file.size > maxBytes) { say(`Choose a ${format.toUpperCase()} file of at most ${maxBytes / (1024 * 1024)} MiB.`); return }
-  await openDelimitedProject(file,format)
+  const preserveVba = format === 'xlsm'
+  if (preserveVba && !window.confirm('Open this XLSM workbook and retain any VBA project as opaque file data?')) return
+  await openDelimitedProject(file,format,[],preserveVba)
 }
 
 function syncSheetExport() {
   const trigger = $('#sheet-export'), menu = $('#sheet-export-menu')
   const active = mode === 'docs' && docsView === 'sheets'
   const sheet = active && doc && currentSheet()
+  const macro = doc?.docs?.workbook_macros
+  const retained = Boolean(macro?.retained)
+  $('#sheet-vba-badge').hidden = !active || !retained
   trigger.hidden = !active
   trigger.disabled = !sheet
   if (!sheet) {
@@ -17793,14 +17834,20 @@ function syncSheetExport() {
     return
   }
   if (sheetDownload && sheetDownload.id !== sheet.id) closeSheetExport()
-  if (menu.matches(':popover-open')) {
-    $('#sheet-export-name').textContent = sheet.name
-    const draft = sheetDrafts.size > 0
-    $('#sheet-export-note').textContent = draft
-      ? 'CSV and TSV export calculated values. Downloads exclude unsaved edits.'
-      : 'CSV and TSV export calculated values from the saved sheet.'
-    for (const option of menu.querySelectorAll('button')) option.disabled = Boolean(sheetDownload)
-  }
+  // Set retention controls before the popover becomes interactive.
+  $('#sheet-export-name').textContent = sheet.name
+  const draft = sheetDrafts.size > 0
+  $('#sheet-export-note').textContent = draft
+    ? 'CSV and TSV export calculated values. Downloads exclude unsaved edits.'
+    : 'CSV and TSV export calculated values from the saved sheet.'
+  for (const option of menu.querySelectorAll('button')) option.disabled = Boolean(sheetDownload)
+  menu.querySelector('[data-action="sheet-export:xlsx"]').disabled = Boolean(sheetDownload) || retained
+  menu.querySelector('[data-action="sheet-export:xlsm"]').textContent = retained
+    ? 'Download XLSM with VBA project' : 'Download XLSM workbook'
+  menu.querySelector('[data-action="sheet-remove-vba"]').hidden = !retained
+  const note = $('#sheet-vba-export-note')
+  note.hidden = !retained
+  note.textContent = retained ? `Saved VBA project · ${macro.bytes.toLocaleString()} bytes. Download XLSM to keep it with this workbook.` : ''
 }
 
 function closeSheetExport() {
@@ -17823,7 +17870,11 @@ function setupSheetExport() {
 
 async function exportSheet(format) {
   const sheet = currentSheet()
-  if (mode !== 'docs' || docsView !== 'sheets' || !sheet || sheetDownload || busy || !Object.hasOwn(delimitedTypes, format)) return
+  if (mode !== 'docs' || docsView !== 'sheets' || !sheet || sheetDownload || busy || !['csv','tsv','xlsx','xlsm'].includes(format)) return
+  const retained = Boolean(doc.docs.workbook_macros?.retained)
+  if (format === 'xlsx' && retained) return
+  const preserveVba = format === 'xlsm' && retained
+  if (preserveVba && !window.confirm('Download this XLSM with its retained VBA project?')) return
   const {id} = sheet, revision = doc.revision, controller = new AbortController()
   const menu = $('#sheet-export-menu')
   const status = $('#sheet-export-status'), error = $('#sheet-export-error')
@@ -17834,21 +17885,22 @@ async function exportSheet(format) {
   syncSheetExport()
   try {
     const query = new URLSearchParams({revision})
-    if (format !== 'xlsx') query.set('sheet', id)
+    if (!isExcelWorkbook(format)) query.set('sheet', id)
+    if (preserveVba) query.set('preserve_vba','true')
     const response = await fetch(`${projectPrefix}/export.${format}?${query}`, {signal: controller.signal})
     if (!response.ok) await jsonReply(response)
     if (response.headers.get('Content-Type')?.split(';')[0] !== delimitedTypes[format]) {
       throw new Error('Studio did not return a valid ' + format.toUpperCase() + ' download.')
     }
     const blob = await response.blob()
-    if (format === 'xlsx') {
+    if (isExcelWorkbook(format)) {
       const [p, k, third, fourth] = new Uint8Array(await blob.slice(0, 4).arrayBuffer())
       if (p !== 0x50 || k !== 0x4b || third !== 3 || fourth !== 4) {
-        throw new Error('Studio did not return a valid XLSX workbook.')
+        throw new Error('Studio did not return a valid workbook.')
       }
     }
     if (controller.signal.aborted || mode !== 'docs' || docsView !== 'sheets' || currentSheet()?.id !== id) return
-    if (format === 'xlsx') {
+    if (isExcelWorkbook(format)) {
       const latest = await readState(stateTag)
       if (controller.signal.aborted || sheetDownload?.controller !== controller
         || mode !== 'docs' || docsView !== 'sheets' || currentSheet()?.id !== id) return
@@ -17861,7 +17913,7 @@ async function exportSheet(format) {
     }
     const attachment = response.headers.get('Content-Disposition')?.match(/^attachment; filename="([a-z0-9._-]+)"$/i)?.[1]
     const filename = attachment?.endsWith('.' + format) ? attachment
-      : project.filename.replace(/\.[^.]+$/, '').slice(0, 96) + (format === 'xlsx' ? '' : '-' + id.slice(0, 96)) + '.' + format
+      : project.filename.replace(/\.[^.]+$/, '').slice(0, 96) + (isExcelWorkbook(format) ? '' : '-' + id.slice(0, 96)) + '.' + format
     saveDownload(blob, filename)
     sheetDownload = null
     if (menu.matches(':popover-open')) menu.hidePopover()
@@ -19609,6 +19661,10 @@ function sheetGridKey(event) {
 
 function openSheetDialog(action) {
   if (busy || sheetWorking) return
+  if (doc?.docs?.workbook_macros?.retained) {
+    say('Remove the retained VBA project before changing the worksheet roster or names.')
+    return
+  }
   const sheet = currentSheet(), dialog = $('#sheet-dialog'), form = $('#sheet-dialog-form')
   if (action !== 'add' && !sheet || action === 'add' && workbookSheets().length >= 16) return
   const removing = action === 'remove'
@@ -19666,10 +19722,19 @@ async function submitSheetDialog(event) {
   else $('#sheet-grid').focus({preventScroll: true})
 }
 
+async function removeSheetVba() {
+  if (busy || sheetWorking || !doc?.docs?.workbook_macros?.retained) return
+  const revision = doc.revision
+  if (!window.confirm('Remove the retained VBA project from the workbook? Undo can restore it.')) return
+  const ok = await sheetEdit([{op:'remove_workbook_macros'}], revision)
+  if (ok) syncSheetExport()
+}
+
 function sheetAction(action, value) {
   if (mode !== 'docs' || docsView !== 'sheets') return
   if (action === 'sheet-select') switchSheet(value)
   else if (action === 'sheet-export') exportSheet(value)
+  else if (action === 'sheet-remove-vba') removeSheetVba()
   else if (action === 'sheet-add' || action === 'sheet-rename' || action === 'sheet-remove') openSheetDialog(action.slice(6))
   else if (action === 'sheet-cancel' && !sheetWorking) $('#sheet-dialog').close()
   else if (action === 'sheet-commit') commitSheetInput()
@@ -21564,6 +21629,7 @@ function docsStage() {
       <span class="spacer"></span>
       <div id="sheet-file-tools" hidden>
         <button type="button" id="sheet-add-toolbar" data-action="sheet-attach">${icon('plus')}Add from file…</button>
+        <span id="sheet-vba-badge" role="status" hidden>VBA project retained</span>
         <button type="button" id="sheet-open-toolbar" data-action="sheet-open-delimited">${icon('folder-open')}Open as new project…</button>
       </div>
     </div>
@@ -24721,6 +24787,7 @@ function panels() {
   AafStudio.sync()
   MulticamStudio.sync()
   MotionStudio.sync()
+  ExpressionStudio.sync()
   symbolStudio?.sync()
   compositionEditor?.sync()
   $('[data-action="idml-place"]').hidden = mode !== 'canvas' || Boolean(doc.publication)
@@ -26532,6 +26599,7 @@ function update(next) {
   canvasPenpotPanel?.sync()
   drawCompoundPanel?.sync()
   drawAppearancePanel?.sync()
+  vectorPdfPanel?.update()
 }
 
 function connection(label, offline = false) {
@@ -27504,6 +27572,7 @@ document.addEventListener('click', async event => {
   else if (['canvas-frame-clear','canvas-frame-discard','canvas-frame-review'].includes(action)) canvasFrameAction(action)
   else if (action === 'group-create') createGroup()
   else if (action === 'draw-compounds-open') drawCompoundPanel?.open(control,value)
+  else if (action === 'vector-pdf') vectorPdfPanel?.open(value,control)
   else if (action === 'draw-appearance-open') {
     const menu=$('#project-menu')
     if(menu.matches(':popover-open'))menu.hidePopover()

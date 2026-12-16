@@ -402,3 +402,4 @@ pub mod idml;
 
 #[allow(dead_code)]
 pub mod aaf;
+pub mod workbook_fixture;

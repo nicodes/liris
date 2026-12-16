@@ -30,12 +30,16 @@ use draw_appearance::{
 pub use draw_appearance::{MAX_DRAW_EFFECTS, MAX_DRAW_PATTERNS};
 mod color_tokens;
 mod pdf_file;
+mod vector_pdf;
 pub use color_tokens::{
     COLOR_EXPORT_MAX_BYTES, COLOR_IMPORT_MAX_BYTES, ColorFormat, MAX_COLOR_MODE_VALUES,
     MAX_COLOR_MODES,
 };
 use color_tokens::{ColorMode, ColorToken, PaintField};
+pub use vector_pdf::PreparedVectorPdf;
 mod docs;
+pub use docs::ODS_MEDIA_TYPE;
+pub use docs::XLSM_VBA_MAX_BYTES;
 pub use docs::pdf::{
     PDF_IMPORT_MAX_BYTES, PDF_MAX_ANNOTATIONS, PDF_MAX_FIELD_BYTES, PDF_MAX_FIELD_WIDGETS,
     PDF_MAX_FIELDS, PDF_MAX_LOCATIONS, PDF_MAX_NOTE_BYTES, PDF_MAX_PAGES, PDF_MAX_QUERY_BYTES,
@@ -88,6 +92,7 @@ pub use prototype::{
 use raster::depth::{DepthEdit, DepthPhoto};
 pub use raster::depth::{DepthExport, DepthFormat, PHOTO_DEPTH_MAX_BYTES};
 mod raster;
+pub mod render_queue;
 pub use raster::{MASK_FEATHER_MAX, PHOTO_REPAIR_METHODS};
 pub use raster::{PreparedSmart, SMART_SOURCE_MAX_BYTES};
 mod sculpt;
@@ -234,6 +239,8 @@ pub struct Document {
     multicam_frame: Option<timeline::multicam::RenderedFrame>,
     motion_scene: Option<Arc<timeline::motion_scene::MotionScene>>,
     motion_frame: Option<timeline::motion_scene::MotionFrame>,
+    expressions: Arc<std::collections::BTreeMap<String, timeline::expression::LayerExpressions>>,
+    expression_blur: std::collections::BTreeMap<String, f64>,
     selection: Option<String>,
     assets: Assets,
     audio: Option<Audio>,
@@ -293,6 +300,8 @@ struct DocumentData {
     multicam: Option<timeline::multicam::Multicam>,
     #[serde(default, deserialize_with = "present")]
     motion_scene: Option<timeline::motion_scene::MotionScene>,
+    #[serde(default)]
+    expressions: std::collections::BTreeMap<String, timeline::expression::LayerExpressions>,
     selection: Option<String>,
     #[serde(default)]
     assets: Vec<AssetRecord>,
@@ -446,6 +455,8 @@ impl DocumentData {
             multicam_frame: None,
             motion_scene: data.motion_scene.map(Arc::new),
             motion_frame: None,
+            expressions: Arc::new(data.expressions),
+            expression_blur: Default::default(),
             selection: data.selection,
             assets,
             audio: data.audio,
@@ -514,6 +525,8 @@ struct DocumentView<'a> {
     multicam: Option<&'a timeline::multicam::Multicam>,
     #[serde(skip_serializing_if = "Option::is_none")]
     motion_scene: Option<&'a timeline::motion_scene::MotionScene>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    expressions: &'a std::collections::BTreeMap<String, timeline::expression::LayerExpressions>,
     selection: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assets: Option<&'a Assets>,
@@ -748,6 +761,9 @@ enum Change {
     EditMotion {
         edit: timeline::motion_scene::MotionEdit,
     },
+    EditExpression {
+        edit: timeline::expression::ExpressionEdit,
+    },
     AddFontCollection(AddFontCollection),
     SetFontCollection(SetFontCollection),
     RemoveFontCollection {
@@ -955,6 +971,7 @@ enum Change {
     },
     #[serde(skip)]
     Sequence(audio::SequenceEdit),
+    RemoveWorkbookMacros,
     AddSheet {
         id: String,
         #[serde(default, deserialize_with = "present")]
@@ -1555,6 +1572,7 @@ impl Change {
             | Self::SplitClip { .. }
             | Self::RemoveClip { .. }
             | Self::Sequence(_)
+            | Self::RemoveWorkbookMacros
             | Self::AddSheet { .. }
             | Self::RenameSheet { .. }
             | Self::RemoveSheet { .. }
@@ -1647,7 +1665,8 @@ impl Change {
             | Self::EditMulticam { .. }
             | Self::EditMaterial { .. }
             | Self::EditDepthPhoto { .. }
-            | Self::EditMotion { .. } => None,
+            | Self::EditMotion { .. }
+            | Self::EditExpression { .. } => None,
         }
     }
 }
@@ -1709,6 +1728,7 @@ impl Document {
             captions: None,
             multicam: None,
             motion_scene: None,
+            expressions: Default::default(),
             selection: None,
             assets: Vec::new(),
             audio: None,
@@ -1939,6 +1959,7 @@ impl Document {
         candidate.validate_captions()?;
         candidate.validate_multicam()?;
         candidate.validate_motion()?;
+        candidate.validate_expressions()?;
         candidate.refresh_multicam_base()?;
         candidate.validate_symbols()?;
         self.validate_sketch_edit(&candidate)?;
@@ -2025,6 +2046,7 @@ impl Document {
             captions: self.captions.as_deref(),
             multicam: self.multicam.as_deref(),
             motion_scene: self.motion_scene.as_deref(),
+            expressions: &self.expressions,
             selection: self.selection.as_deref(),
             assets: (include_assets && !self.assets.is_empty()).then_some(&self.assets),
             audio: self.audio.as_ref(),
@@ -2073,6 +2095,9 @@ impl Document {
         if self.multicam.is_some() {
             state["multicam"] = self.inspect_multicam();
         }
+        if !self.expression_blur.is_empty() {
+            state["sampled_blur"] = serde_json::json!(self.expression_blur);
+        }
         if let Some(motion) = &self.motion_frame {
             state["motion_sample"] = serde_json::json!(motion);
         }
@@ -2090,6 +2115,9 @@ impl Document {
         if let Some(tiles) = self.sculpt.as_ref().and_then(Sculpt::material_tiles) {
             state["sculpt"]["material_tiles"] =
                 serde_json::to_value(tiles).expect("Sculpt tiles are JSON serializable");
+        }
+        if let Some(info) = self.docs.as_ref().and_then(Docs::workbook_macros_info) {
+            state["docs"]["workbook_macros"] = info;
         }
         if let Some(sheets) = self.docs.as_ref().and_then(Docs::grid_inspection) {
             state["docs"]["sheets"] = sheets;
@@ -2254,6 +2282,7 @@ impl Document {
             Change::EditStencil { edit } => self.edit_stencil(edit)?,
             Change::EditMulticam { edit } => self.edit_multicam(edit)?,
             Change::EditMotion { edit } => self.edit_motion(edit)?,
+            Change::EditExpression { edit } => self.edit_expression(edit)?,
             Change::AddFontCollection(args) => self.add_font_collection(args)?,
             Change::SetFontCollection(args) => self.set_font_collection(args)?,
             Change::RemoveFontCollection { id } => self.remove_font_collection(&id)?,
@@ -2561,6 +2590,7 @@ impl Document {
             Change::SplitClip { id, new_id, at } => self.split_clip(&id, new_id, at)?,
             Change::RemoveClip { id } => self.remove_clip(&id)?,
             Change::Sequence(edit) => self.edit_sequence(edit)?,
+            Change::RemoveWorkbookMacros => self.remove_workbook_macros()?,
             Change::AddSheet { id, name } => self.add_sheet(id, name)?,
             Change::RenameSheet { id, name } => self.rename_sheet(&id, name)?,
             Change::RemoveSheet { id } => self.remove_sheet(&id)?,
@@ -2992,6 +3022,7 @@ impl Document {
             self.validate_captions()?;
             self.validate_multicam()?;
             self.validate_motion()?;
+            self.validate_expressions()?;
             self.validate_symbols()?;
         }
         if let Some(docs) = &self.docs {

@@ -15,11 +15,17 @@ const RELS_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationsh
 pub(super) const REL_NS: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 pub(super) const STRICT_REL_NS: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+pub(super) const VBA_PART: &str = "xl/vbaProject.bin";
+pub(super) const VBA_REL: &str =
+    "http://schemas.microsoft.com/office/2006/relationships/vbaProject";
+const VBA_TYPE: &str = "application/vnd.ms-office.vbaproject";
+const XLSM_TYPE: &str = "application/vnd.ms-excel.sheet.macroEnabled.main+xml";
 const MAIN_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
 
 pub(super) struct Package<'a> {
     zip: ZipArchive<Cursor<&'a [u8]>>,
+    vba_relationships: usize,
 }
 
 pub(super) struct Relationship {
@@ -28,7 +34,7 @@ pub(super) struct Relationship {
 }
 
 impl<'a> Package<'a> {
-    pub(super) fn open(bytes: &'a [u8]) -> Result<Self, String> {
+    pub(super) fn open(bytes: &'a [u8], xlsm: bool) -> Result<Self, String> {
         if bytes.len() > XLSX_IMPORT_MAX_BYTES {
             return Err("XLSX input exceeds 16 MiB".into());
         }
@@ -39,6 +45,7 @@ impl<'a> Package<'a> {
         zip.validate_header_consistency().map_err(zip_error)?;
         let mut names = HashSet::new();
         let mut expanded = 0u64;
+        let mut relationship_parts = Vec::new();
         for index in 0..zip.len() {
             let part = zip.by_index_raw(index).map_err(zip_error)?;
             let name = part.name().map_err(zip_error)?;
@@ -49,8 +56,33 @@ impl<'a> Package<'a> {
             {
                 return Err("XLSX archive contains an invalid or duplicate part name".into());
             }
-            if key.ends_with("vbaproject.bin") || key.ends_with("vbadata.xml") {
-                return Err("macro-enabled XLSX workbooks are unsupported".into());
+            if key.ends_with("vbaproject.bin") && (!xlsm || name.as_ref() != VBA_PART) {
+                return Err(
+                    "VBA requires an explicit XLSM import and the standard xl/vbaProject.bin part"
+                        .into(),
+                );
+            }
+            if key.ends_with("vbadata.xml") || key.contains("vbaprojectsignature") {
+                return Err("VBA signatures and sidecars are unsupported".into());
+            }
+            if xlsm
+                && (key.split('/').any(|segment| {
+                    matches!(
+                        segment,
+                        "macrosheets"
+                            | "dialogsheets"
+                            | "activex"
+                            | "ctrlprops"
+                            | "embeddings"
+                            | "customui"
+                            | "_xmlsignatures"
+                    )
+                }) || key.ends_with("/connections.xml"))
+            {
+                return Err(
+                    "XLSM contains unsupported active controls, signatures or data connections"
+                        .into(),
+                );
             }
             if key.split('/').any(|segment| segment == "externallinks") {
                 return Err("external XLSX workbook links are unsupported".into());
@@ -64,6 +96,9 @@ impl<'a> Package<'a> {
             {
                 return Err("unsupported XLSX archive entry".into());
             }
+            if xlsm && key.ends_with(".rels") && !part.is_dir() {
+                relationship_parts.push(name.into_owned());
+            }
             expanded = expanded
                 .checked_add(part.size())
                 .ok_or("invalid XLSX expanded size")?;
@@ -71,7 +106,42 @@ impl<'a> Package<'a> {
                 return Err("XLSX archive exceeds the expanded size limit".into());
             }
         }
-        Ok(Self { zip })
+        let mut package = Self {
+            zip,
+            vba_relationships: 0,
+        };
+        for path in relationship_parts {
+            let source = package.read(&path, MAX_MANIFEST)?;
+            let xml = parse_xml(&source, 4096)?;
+            for node in xml.root_element().children().filter(Node::is_element) {
+                if !matches!(node.attribute("TargetMode"), None | Some("Internal")) {
+                    return Err("external XLSM package relationships are unsupported".into());
+                }
+                let kind = node.attribute("Type").unwrap_or("").to_ascii_lowercase();
+                if kind == VBA_REL.to_ascii_lowercase() {
+                    package.vba_relationships += 1;
+                }
+                if [
+                    "externalLink",
+                    "vbaProjectSignature",
+                    "vbaData",
+                    "macroSheet",
+                    "dialogSheet",
+                    "activeXControl",
+                    "oleObject",
+                    "connections",
+                ]
+                .iter()
+                .any(|part| kind.ends_with(&format!("/{}", part.to_ascii_lowercase())))
+                {
+                    return Err(
+                        "XLSM contains an unsupported active or external package relationship"
+                            .into(),
+                    );
+                }
+            }
+        }
+        Ok(package)
     }
 
     pub(super) fn read(&mut self, name: &str, limit: usize) -> Result<String, String> {
@@ -93,7 +163,11 @@ impl<'a> Package<'a> {
         Ok(output)
     }
 
-    pub(super) fn check_workbook_type(&mut self, workbook: &str) -> Result<(), String> {
+    pub(super) fn check_workbook_type(
+        &mut self,
+        workbook: &str,
+        xlsm: bool,
+    ) -> Result<bool, String> {
         let manifest = self.read("[Content_Types].xml", MAX_MANIFEST)?;
         let xml = parse_xml(&manifest, 4096)?;
         let root = xml.root_element();
@@ -101,13 +175,24 @@ impl<'a> Package<'a> {
             return Err("invalid XLSX content type manifest".into());
         }
         let mut found = false;
+        let mut vba = false;
         for part in root.children().filter(Node::is_element) {
             let kind = part
                 .attribute("ContentType")
                 .ok_or("missing XLSX content type")?;
             let lower = kind.to_ascii_lowercase();
-            if lower.contains("macroenabled") || lower.contains("vbaproject") {
-                return Err("macro-enabled XLSX workbooks are unsupported".into());
+            if lower.contains("macroenabled") && (!xlsm || kind != XLSM_TYPE) {
+                return Err("macro-enabled XLSX requires explicit XLSM support and a worksheet workbook type".into());
+            }
+            if lower.contains("vbaproject") {
+                let standard = part.has_tag_name((TYPES_NS, "Default"))
+                    && part.attribute("Extension") == Some("bin")
+                    || part.has_tag_name((TYPES_NS, "Override"))
+                        && part.attribute("PartName") == Some("/xl/vbaProject.bin");
+                if !xlsm || !standard || vba || lower != VBA_TYPE {
+                    return Err("invalid, signed or unexpected XLSM VBA content type".into());
+                }
+                vba = true;
             }
             if part.has_tag_name((TYPES_NS, "Override"))
                 && part
@@ -115,15 +200,50 @@ impl<'a> Package<'a> {
                     .and_then(|name| name.strip_prefix('/'))
                     == Some(workbook)
             {
-                if found || kind != MAIN_TYPE {
+                if found || kind != if xlsm { XLSM_TYPE } else { MAIN_TYPE } {
                     return Err("unsupported or duplicate XLSX workbook content type".into());
                 }
                 found = true;
             }
         }
-        found
-            .then_some(())
-            .ok_or_else(|| "missing XLSX workbook content type".into())
+        if !found {
+            return Err("missing XLSX workbook content type".into());
+        }
+        Ok(vba)
+    }
+
+    pub(super) fn vba(
+        &mut self,
+        declared: bool,
+        relationship: Option<&Relationship>,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let present = self.zip.index_for_name(VBA_PART).is_some();
+        if present != declared
+            || present != relationship.is_some()
+            || self.vba_relationships != usize::from(present)
+            || relationship.is_some_and(|part| part.target != VBA_PART || part.kind != VBA_REL)
+        {
+            return Err(
+                "XLSM VBA part, content type and internal workbook relationship must agree".into(),
+            );
+        }
+        if !present {
+            return Ok(None);
+        }
+        let part = self.zip.by_name(VBA_PART).map_err(zip_error)?;
+        let size = part.size();
+        let limit = crate::XLSM_VBA_MAX_BYTES as u64;
+        if part.is_dir() || size > limit {
+            return Err("XLSM VBA project exceeds 1 MiB".into());
+        }
+        let mut bytes = Vec::with_capacity(size as usize);
+        part.take(limit + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("cannot read XLSM VBA project: {error}"))?;
+        if bytes.len() as u64 != size {
+            return Err("invalid expanded size for XLSM VBA project".into());
+        }
+        Ok(Some(bytes))
     }
 
     pub(super) fn relationships(

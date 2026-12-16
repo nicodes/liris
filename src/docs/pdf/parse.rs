@@ -143,6 +143,16 @@ pub(super) struct File {
 
 impl File {
     pub(super) fn read(bytes: Arc<[u8]>) -> Result<Self, String> {
+        Self::read_with_policy(bytes, false)
+    }
+
+    /// Illustrator-compatible artwork may contain passive metadata and
+    /// packaged editing data. Draw ignores those objects and never decodes them.
+    pub(super) fn read_illustration(bytes: Arc<[u8]>) -> Result<Self, String> {
+        Self::read_with_policy(bytes, true)
+    }
+
+    fn read_with_policy(bytes: Arc<[u8]>, allow_passive_objects: bool) -> Result<Self, String> {
         if bytes.len() > PDF_IMPORT_MAX_BYTES {
             return Err(format!("PDF exceeds {PDF_IMPORT_MAX_BYTES} bytes"));
         }
@@ -241,7 +251,7 @@ impl File {
             return Err("PDF cross-reference points inside another object".into());
         }
         for object in objects.values() {
-            validate(&object.value, &objects)?;
+            validate(&object.value, &objects, allow_passive_objects)?;
             if object.stream.is_some() {
                 let dict = object.value.dict().expect("validated stream dictionary");
                 if [b"F".as_slice(), b"FFilter", b"FDecodeParms"]
@@ -399,8 +409,20 @@ fn read_object(
     })
 }
 
-fn validate(value: &Value, objects: &BTreeMap<usize, Object>) -> Result<(), String> {
+fn validate(
+    value: &Value,
+    objects: &BTreeMap<usize, Object>,
+    allow_passive_objects: bool,
+) -> Result<(), String> {
     let forbidden = |name: &[u8]| {
+        if allow_passive_objects
+            && matches!(
+                name,
+                b"Metadata" | b"EmbeddedFiles" | b"EmbeddedFile" | b"Filespec" | b"FileSpec"
+            )
+        {
+            return false;
+        }
         matches!(
             name,
             b"Encrypt"
@@ -445,12 +467,12 @@ fn validate(value: &Value, objects: &BTreeMap<usize, Object>) -> Result<(), Stri
                         String::from_utf8_lossy(key)
                     ));
                 }
-                validate(item, objects)?;
+                validate(item, objects, allow_passive_objects)?;
             }
         }
         Value::Array(items) => {
             for item in items {
-                validate(item, objects)?;
+                validate(item, objects, allow_passive_objects)?;
             }
         }
         Value::Name(name) if forbidden(name) => {
