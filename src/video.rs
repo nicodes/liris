@@ -1,6 +1,7 @@
 pub(crate) mod captions;
 pub(crate) mod compositions;
 pub(crate) mod lottie;
+pub(crate) mod motion_scene;
 pub(crate) mod movie_import;
 pub(crate) mod multicam;
 pub(crate) mod onion;
@@ -19,6 +20,15 @@ pub(super) const VERBS: &[&str] = &[
     "read-aaf",
     "import-aaf",
     "place-aaf",
+    "read-motion",
+    "set-mask-key",
+    "set-depth-key",
+    "set-camera-key",
+    "set-light-key",
+    "set-matte",
+    "remove-motion-key",
+    "clear-layer-motion",
+    "clear-motion",
     "read-multicam",
     "create-multicam",
     "switch-angle",

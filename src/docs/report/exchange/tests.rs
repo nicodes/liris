@@ -1,0 +1,120 @@
+use super::*;
+use serde_json::json;
+
+fn example() -> Document {
+    let mut document = Document::new_docs().unwrap();
+    let mut rows = vec![vec!["Station".to_string(), "Reading".to_string()]];
+    rows.extend((1..=14).map(|index| vec![format!("Stake {index}"), "80 cm".into()]));
+    document.edit(&[
+        json!({"op":"add_paragraph","id":"title","text":"Moraine survey","style":"heading-1"}),
+        json!({"op":"add_paragraph","id":"opening","text":"Café station \\ sample.","after":"title"}),
+        json!({"op":"add_paragraph","id":"method","text":"Methods","style":"heading-2","after":"opening"}),
+        json!({"op":"format_text","id":"opening","start":0,"end":4,"bold":true,"italic":true}),
+        json!({"op":"edit_report","edit":{"kind":"set-paper","paper":{"width":360,"height":300,"margin":36}}}),
+        json!({"op":"edit_report","edit":{"kind":"set-style","id":"lead","style":{"name":"Field Lead","font":"serif","size":21.5,"leading":28.0,"color":"#204752"}}}),
+        json!({"op":"edit_report","edit":{"kind":"apply-style","paragraph":"title","style":"lead"}}),
+        json!({"op":"edit_report","edit":{"kind":"set-style","id":"unused","style":{"name":"Observation notes","size":11.0}}}),
+        json!({"op":"edit_report","edit":{"kind":"set-section","id":"main","section":{"header":"RIDGELINE / WINTER","footer":"Page {page}"}}}),
+        json!({"op":"edit_report","edit":{"kind":"set-section","id":"appendix","section":{"start":"method","header":"RIDGELINE / APPENDIX","footer":"Survey {page}","start_number":7}}}),
+        json!({"op":"edit_report","edit":{"kind":"set-table","id":"samples","table":{"after":"opening","caption":"Snow depth readings","header":true,"row_height":24,"rows":rows}}}),
+        json!({"op":"edit_report","edit":{"kind":"set-reference","id":"methods","reference":{"paragraph":"opening","target":"method","format":"page","prefix":" See page ","suffix":"."}}}),
+    ]).unwrap();
+    document
+}
+
+#[test]
+fn report_word_formats_round_trip_editable_structure() {
+    let document = example();
+    for (format, write, read) in [
+        (
+            "docx",
+            Document::export_docx as fn(&Document) -> Result<Vec<u8>, String>,
+            Document::from_docx as fn(&[u8]) -> Result<Document, String>,
+        ),
+        ("odt", Document::export_odt, Document::from_odt),
+    ] {
+        let data = write(&document).unwrap_or_else(|error| panic!("{format} export: {error}"));
+        assert_eq!(data, write(&document).unwrap());
+        let mut loaded = read(&data).unwrap_or_else(|error| panic!("{format} reopen: {error}"));
+        let initial = loaded.read_report(None).unwrap();
+        assert_eq!(initial.report.paper.width, 360.0);
+        assert_eq!(initial.report.paper.height, 300.0);
+        assert_eq!(initial.report.paper.margin, 36.0);
+        assert_eq!(initial.report.sections.len(), 2);
+        assert_eq!(initial.report.sections["main"].header, "RIDGELINE / WINTER");
+        assert_eq!(initial.report.sections["section-1"].footer, "Survey {page}");
+        assert_eq!(initial.report.sections["section-1"].start_number, Some(7));
+        assert_eq!(
+            initial.report.tables["table-1"].caption,
+            "Snow depth readings"
+        );
+        assert_eq!(initial.report.tables["table-1"].rows.len(), 15);
+        assert_eq!(initial.report.tables["table-1"].row_height, 24.0);
+        assert!(initial.report.tables["table-1"].header);
+        let named = &initial.report.styles[&initial.report.assignments["p-1"]];
+        assert_eq!(named.name, "Field Lead");
+        assert_eq!(initial.report.styles["unused"].name, "Observation notes");
+        assert_eq!(initial.report.assignments["p-1"], "lead");
+        assert_eq!(named.size, 21.5);
+        assert_eq!(named.leading, 28.0);
+        assert_eq!(initial.references["reference-1"].label, "7");
+        assert!(
+            loaded.inspect()["docs"]["paragraphs"][1]["runs"][0]["bold"]
+                .as_bool()
+                .unwrap()
+        );
+        assert!(
+            loaded.inspect()["docs"]["paragraphs"][1]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Café station")
+        );
+        let mut section = initial.report.sections["section-1"].clone();
+        section.start_number = Some(9);
+        loaded.edit(&[json!({"op":"edit_report","edit":{"kind":"set-section","id":"section-1","section":section}})]).unwrap();
+        assert_eq!(
+            loaded.read_report(None).unwrap().references["reference-1"].label,
+            "9"
+        );
+        assert!(loaded.export_report_pdf().unwrap().starts_with(b"%PDF-1.7"));
+    }
+}
+
+#[test]
+fn editable_exchange_rejects_unsupported_number_fields_and_rtf_reports() {
+    let mut document = example();
+    document.edit(&[json!({"op":"edit_report","edit":{"kind":"set-reference","id":"ordinal","reference":{"paragraph":"opening","target":"samples","table":true,"format":"number"}}})]).unwrap();
+    assert!(document.export_docx().unwrap_err().contains("ordinal"));
+    assert!(document.export_odt().unwrap_err().contains("ordinal"));
+    assert!(document.export_rtf().unwrap_err().contains("export-report"));
+}
+
+#[test]
+fn basic_rtf_text_marks_and_breaks_round_trip() {
+    let mut document = Document::new_docs().unwrap();
+    document.edit(&[
+        json!({"op":"add_paragraph","id":"heading","style":"heading-1","text":"L’hiver ❄ 🏔"}),
+        json!({"op":"add_paragraph","id":"body","text":"Café {west} \\   side\u{2028}second\tline","after":"heading"}),
+        json!({"op":"format_text","id":"body","start":0,"end":4,"bold":true,"strike":true}),
+    ]).unwrap();
+    let bytes = document.export_rtf().unwrap();
+    let loaded = Document::from_rtf(&bytes).unwrap();
+    assert_eq!(document.export_txt().unwrap(), loaded.export_txt().unwrap());
+    assert!(
+        !loaded.inspect()["docs"]["paragraphs"][1]["runs"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(Document::from_rtf(b"{\\rtf1 body{\\*\\unknown no} }").is_err());
+    assert!(Document::from_rtf(b"{\\rtf1 body {\\object data} }").is_err());
+    assert!(Document::from_rtf(b"{\\rtf1 \\u-10136?}").is_err());
+}
+
+#[test]
+fn ordinary_odt_preserves_text_without_creating_report() {
+    let document = Document::from_txt("Paper & ink\nCafé".as_bytes()).unwrap();
+    let opened = Document::from_odt(&document.export_odt().unwrap()).unwrap();
+    assert_eq!(document.export_txt().unwrap(), opened.export_txt().unwrap());
+    assert!(opened.read_report(None).is_err());
+}

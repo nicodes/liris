@@ -116,7 +116,7 @@ fn report_reflows_rows_and_dynamic_cross_references() {
     assert_eq!(locate(&doc, "method-page"), (" See page 7.".into(), target));
     assert!(doc.render_report_page(1).unwrap().contains("Méribel"));
     assert!(doc.export_report_pdf().unwrap().starts_with(b"%PDF-1.7"));
-    assert!(doc.export_docx().unwrap_err().contains("export-report"));
+    assert!(doc.export_docx().unwrap_err().contains("table ordinal"));
     assert!(doc.export_md().unwrap_err().contains("export-report"));
     assert!(doc.export_txt().unwrap_err().contains("export-report"));
 }

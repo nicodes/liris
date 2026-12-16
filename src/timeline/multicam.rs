@@ -177,6 +177,10 @@ pub enum MulticamEdit {
 }
 
 impl Multicam {
+    pub(crate) fn owns_layer(&self, id: &str) -> bool {
+        id == self.id || self.angles.iter().any(|angle| angle.layer == id)
+    }
+
     fn camera(&self, id: &str) -> Result<&Camera, String> {
         self.angles
             .iter()

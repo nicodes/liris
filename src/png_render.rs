@@ -40,6 +40,7 @@ pub(super) struct PngPlan<'a> {
     pub(super) pixels: u64,
     pub(super) source_pixels: u64,
     source_peak: u64,
+    appearance_peak: u64,
     native_assets: RefCell<NativeRasterAssets>,
 }
 
@@ -74,6 +75,7 @@ impl<'a> PngPlan<'a> {
 
         let (mut source_pixels, mut source_peak) = document.nested_raster_work()?;
         let hidden = document.nonrendering_group_members();
+        let appearance_peak = document.png_appearance_budget(scale, &hidden)?;
         for raster in document
             .layers
             .iter()
@@ -103,6 +105,7 @@ impl<'a> PngPlan<'a> {
             pixels,
             source_pixels,
             source_peak,
+            appearance_peak,
             native_assets: RefCell::default(),
         })
     }
@@ -150,6 +153,7 @@ impl<'a> PngPlan<'a> {
         // peak scratch as though all isolated groups on a branch fill the board.
         let estimate = self.pixels * (4 + scratch_bytes_per_pixel(tree.root()))
             + self.source_peak * 8
+            + self.appearance_peak
             + native_assets.encoded_bytes;
         if estimate > PNG_MAX_SURFACE_BYTES {
             return Err(format!(

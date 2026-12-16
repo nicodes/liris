@@ -24,6 +24,12 @@ pub(super) fn write_scene(
     output: &mut LimitedOutput,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<(), String> {
+    if document.has_draw_appearance() {
+        return Err(
+            "editable Lottie cannot preserve Draw patterns or live filters; choose rendered frames"
+                .into(),
+        );
+    }
     let boards = document.artboards();
     let board = options
         .board

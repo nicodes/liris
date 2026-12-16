@@ -224,7 +224,7 @@ fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) 
     let frames = (to - from + 1) as usize;
     let mut changes = vec![false; frames];
     // Evaluated controls can change even when ordinary layer keys hold.
-    if document.multicam.is_some() {
+    if document.multicam.is_some() || document.motion_scene.is_some() {
         changes.fill(true);
     }
 

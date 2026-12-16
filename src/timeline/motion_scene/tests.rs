@@ -1,0 +1,213 @@
+use super::*;
+use crate::raster::decode_rgba;
+
+fn make_scene() -> Document {
+    let mut doc = Document::new(120, 80).unwrap();
+    doc.edit(&[json!({"op":"set_timeline","fps":12,"frames":18})])
+        .unwrap();
+    doc
+}
+
+fn edit(edit: Value) -> Value {
+    json!({"op":"edit_motion","edit":edit})
+}
+
+fn rect(id: &str, x: i32, y: i32, w: u32, h: u32, paint: &str) -> Value {
+    json!({"op":"create","id":id,"kind":"rectangle","x":x,"y":y,"width":w,"height":h,"fill":paint})
+}
+
+fn mask(layer: &str, frame: u32, x: u32, opacity: f64) -> Value {
+    edit(
+        json!({"kind":"set_mask_key","layer":layer,"key":{"frame":frame,"value":{
+            "x":x,"y":4,"width":46,"height":46,"opacity":opacity
+        }}}),
+    )
+}
+
+fn pixels(doc: &Document, frame: u32) -> Vec<u8> {
+    let png = doc
+        .at_frame(frame)
+        .unwrap()
+        .render_png(None, 1, None)
+        .unwrap();
+    let (width, height, rgba) = decode_rgba(&png, false).unwrap();
+    assert_eq!((width, height), (120, 80));
+    rgba
+}
+
+fn bounds(rgba: &[u8]) -> [usize; 4] {
+    let mut bounds = [120, 80, 0, 0];
+    for (index, p) in rgba
+        .chunks_exact(4)
+        .enumerate()
+        .filter(|(_, pixel)| pixel[3] != 0)
+    {
+        let (x, y) = (index % 120, index / 120);
+        bounds[0] = bounds[0].min(x);
+        bounds[1] = bounds[1].min(y);
+        bounds[2] = bounds[2].max(x + 1);
+        bounds[3] = bounds[3].max(y + 1);
+        assert_ne!(p[3], 0);
+    }
+    bounds
+}
+
+fn pixel(rgba: &[u8], x: usize, y: usize) -> [u8; 4] {
+    let at = (y * 120 + x) * 4;
+    rgba[at..at + 4].try_into().unwrap()
+}
+
+#[test]
+fn motion_scene_keyed_mask_and_animated_track_matte_hold_their_endpoints() {
+    let mut doc = make_scene();
+    doc.edit(&[
+        rect("card", 18, 12, 84, 56, "#ce7140"),
+        rect("shutter", 23, 5, 50, 70, "#aaaaaa"),
+        json!({"op":"set_key","id":"shutter","frame":0,"x":23}),
+        json!({"op":"set_key","id":"shutter","frame":12,"x":47}),
+        mask("card", 0, 4, 1.0),
+        mask("card", 12, 30, 0.4),
+        edit(
+            json!({"kind":"set_matte","layer":"card","matte":{"source":"shutter","mode":"alpha"}}),
+        ),
+    ])
+    .unwrap();
+    for (frame, region, alpha) in [
+        (0, [23, 16, 68, 62], 255_i16),
+        (6, [35, 16, 81, 62], 179),
+        (12, [48, 16, 94, 62], 102),
+        (17, [48, 16, 94, 62], 102),
+    ] {
+        let rgba = pixels(&doc, frame);
+        assert_eq!(bounds(&rgba), region, "frame {frame}");
+        let center = pixel(&rgba, (region[0] + region[2]) / 2, 39);
+        assert!(
+            (i16::from(center[3]) - alpha).abs() <= 1,
+            "frame {frame}: {center:?}"
+        );
+    }
+    let sample = doc.inspect_motion(Some(6)).unwrap();
+    assert_eq!(sample["sample"]["layers"]["card"]["mask"]["x"], 17.0);
+    assert!(
+        (sample["sample"]["layers"]["card"]["mask"]["opacity"]
+            .as_f64()
+            .unwrap()
+            - 0.7)
+            .abs()
+            < 1e-9
+    );
+    let reopened: Document = serde_json::from_slice(&serde_json::to_vec(&doc).unwrap()).unwrap();
+    assert_eq!(pixels(&doc, 6), pixels(&reopened, 6));
+    assert!(
+        doc.export_otio()
+            .unwrap_err()
+            .contains("animated picture masks")
+    );
+    assert!(
+        doc.export_fcpxml()
+            .unwrap_err()
+            .contains("animated picture masks")
+    );
+}
+
+#[test]
+fn motion_scene_all_mattes_handle_source_alpha_luma_and_absence() {
+    let mut doc = make_scene();
+    doc.edit(&[
+        rect("card", 8, 8, 80, 64, "#ff8000"),
+        rect("gray", 30, 12, 50, 56, "#aaaaaa"),
+        json!({"op":"set","id":"gray","opacity":0.5}),
+        json!({"op":"set_span","id":"gray","start":0,"end":12}),
+    ])
+    .unwrap();
+    for (mode, inside, outside, end) in [
+        ("alpha", 128_i16, 0_i16, 0_i16),
+        ("alpha_inverted", 127, 255, 255),
+        ("luma", 85, 0, 0),
+        ("luma_inverted", 170, 255, 255),
+    ] {
+        doc.edit(&[edit(
+            json!({"kind":"set_matte","layer":"card","matte":{"source":"gray","mode":mode}}),
+        )])
+        .unwrap();
+        let rgba = pixels(&doc, 6);
+        let inside_pixel = pixel(&rgba, 55, 40);
+        assert!(
+            (i16::from(inside_pixel[3]) - inside).abs() <= 1,
+            "{mode} {inside_pixel:?}"
+        );
+        assert!(
+            (i16::from(pixel(&rgba, 10, 40)[3]) - outside).abs() <= 1,
+            "{mode}"
+        );
+        assert!(
+            (i16::from(pixel(&pixels(&doc, 12), 55, 40)[3]) - end).abs() <= 1,
+            "{mode}"
+        );
+        assert_eq!(pixel(&rgba, 100, 40)[3], 0, "{mode}");
+    }
+}
+
+#[test]
+fn motion_scene_camera_and_light_match_the_planar_reference_and_preserve_screen_space() {
+    let mut doc = make_scene();
+    doc.edit(&[
+        rect("card",40,25,40,30,"#ce7140"),
+        rect("hud",1,1,2,2,"#ffffff"),
+        edit(json!({"kind":"set_depth_key","layer":"card","key":{"frame":0,"value":0}})),
+        edit(json!({"kind":"set_camera_key","key":{"frame":0,"value":{"x":60,"y":40,"zoom":80,"distance":80}}})),
+        edit(json!({"kind":"set_camera_key","key":{"frame":12,"value":{"x":72,"y":40,"zoom":120,"distance":80}}})),
+        edit(json!({"kind":"set_light_key","key":{"frame":0,"value":{"intensity":1,"color":[1,1,1]}}})),
+        edit(json!({"kind":"set_light_key","key":{"frame":12,"value":{"intensity":0.4,"color":[1,1,1]}}})),
+    ]).unwrap();
+    for (frame, region, expected) in [
+        (0, [40, 25, 80, 55], [206, 113, 64, 255]),
+        (6, [27, 21, 78, 59], [144, 79, 45, 255]),
+        (12, [12, 17, 72, 63], [82, 45, 26, 255]),
+    ] {
+        let mut rgba = pixels(&doc, frame);
+        assert_eq!(pixel(&rgba, 1, 1), [255; 4]);
+        for y in 1..3 {
+            for x in 1..3 {
+                rgba[(y * 120 + x) * 4 + 3] = 0;
+            }
+        }
+        let center = pixel(&rgba, (region[0] + region[2]) / 2, 40);
+        assert!(
+            center
+                .into_iter()
+                .zip(expected)
+                .all(|(a, b)| a.abs_diff(b) <= 1),
+            "{frame}: {center:?}"
+        );
+        assert_eq!(bounds(&rgba), region, "frame {frame}");
+    }
+    assert_eq!(pixels(&doc, 12), pixels(&doc, 17));
+}
+
+#[test]
+fn motion_scene_rejects_invalid_rig_perspective_and_matte_cycles_atomically() {
+    let mut doc = make_scene();
+    doc.edit(&[
+        rect("a",8,8,50,40,"#ff0000"),
+        rect("b",16,16,50,40,"#00ff00"),
+        edit(json!({"kind":"set_matte","layer":"a","matte":{"source":"b","mode":"alpha"}})),
+        edit(json!({"kind":"set_depth_key","layer":"a","key":{"frame":0,"value":0}})),
+        edit(json!({"kind":"set_camera_key","key":{"frame":0,"value":{"x":60,"y":40,"zoom":80,"distance":80}}})),
+    ]).unwrap();
+    let old = doc.inspect();
+    for change in [
+        edit(json!({"kind":"set_matte","layer":"b","matte":{"source":"a","mode":"alpha"}})),
+        edit(json!({"kind":"set_depth_key","layer":"a","key":{"frame":3,"value":-90}})),
+        edit(
+            json!({"kind":"set_mask_key","layer":"a","key":{"frame":18,"value":{"x":0,"y":0,"width":4,"height":4,"opacity":1}}}),
+        ),
+        json!({"op":"delete","id":"b"}),
+    ] {
+        assert!(doc.edit(&[change]).is_err());
+        assert_eq!(old, doc.inspect());
+    }
+    doc.edit(&[edit(json!({"kind":"clear_layer","layer":"a"}))])
+        .unwrap();
+    assert_eq!(pixel(&pixels(&doc, 6), 20, 20), [0, 255, 0, 255]);
+}

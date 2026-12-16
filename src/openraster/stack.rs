@@ -369,6 +369,9 @@ type ExportImages<'a> = Vec<(String, &'a [u8])>;
 
 pub(super) fn export(document: &Document) -> Result<(String, ExportImages<'_>), String> {
     document.validate()?;
+    if document.has_draw_appearance() {
+        return Err("OpenRaster cannot retain Draw vector patterns or live filters; use PNG to render the current appearance".into());
+    }
     if document.layers.len() + document.groups.len() > MAX_ITEMS {
         return Err(format!(
             "OpenRaster export exceeds {MAX_ITEMS} layers and groups"

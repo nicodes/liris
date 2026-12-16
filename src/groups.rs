@@ -13,6 +13,7 @@ use super::{
 };
 
 struct SvgRender<'a> {
+    motion: Option<&'a crate::timeline::motion_scene::svg::MotionSvg<'a>>,
     paints: &'a SvgPaintIds,
     visible: &'a HashSet<&'a str>,
     raster_grid: Option<RasterGrid>,
@@ -681,20 +682,30 @@ impl Document {
         paints: &SvgPaintIds,
         visible: &HashSet<&str>,
         raster_grid: Option<RasterGrid>,
+        viewport: &crate::Artboard,
     ) -> Result<(), String> {
+        let motion = self.motion_svg(viewport);
+        if let Some(motion) = &motion {
+            motion.write_defs(self, output, paints, visible, raster_grid)?;
+        }
         if self.groups.is_empty() {
             for layer in self
                 .layers
                 .iter()
                 .filter(|layer| layer.visible && !layer.empty_path_text())
             {
-                layer.write_svg_rendered(output, paints, raster_grid, Matrix::IDENTITY)?;
+                if let Some(motion) = &motion {
+                    motion.write_layer(layer, output, paints, raster_grid, Matrix::IDENTITY)?;
+                } else {
+                    layer.write_svg_rendered(output, paints, raster_grid, Matrix::IDENTITY)?;
+                }
             }
             return Ok(());
         }
         let hierarchy = Hierarchy::new(self)?;
         let mut clip_index = 1;
         let render = SvgRender {
+            motion: motion.as_ref(),
             paints,
             visible,
             raster_grid,
@@ -729,7 +740,11 @@ impl Document {
             Node::Layer(index) => {
                 let layer = &self.layers[index];
                 if layer.visible {
-                    layer.write_svg_rendered(output, paints, render.raster_grid, parent)?;
+                    if let Some(motion) = render.motion {
+                        motion.write_layer(layer, output, paints, render.raster_grid, parent)?;
+                    } else {
+                        layer.write_svg_rendered(output, paints, render.raster_grid, parent)?;
+                    }
                 }
             }
             Node::Group(index) => {
@@ -801,13 +816,18 @@ impl Document {
 }
 
 impl Layer {
-    fn write_svg_rendered(
+    pub(crate) fn write_svg_rendered(
         &self,
         output: &mut String,
         paints: &SvgPaintIds,
         raster_grid: Option<RasterGrid>,
         parent: Matrix,
     ) -> Result<(), String> {
+        let filter = paints.effects.get(&self.id);
+        if let Some(id) = filter {
+            writeln!(output, "  <g filter=\"url(#{id})\">")
+                .expect("writing to a String is infallible");
+        }
         let fixed_stroke = raster_grid.is_some() && self.uses_document_stroke();
         if let Some(fill) = raster_grid.and_then(|grid| grid.thin_rectangle(self, parent)) {
             let _ = write!(
@@ -826,7 +846,7 @@ impl Layer {
             output.push_str("  </g>\n");
         } else if !fixed_stroke {
             self.write_svg_geometry(output, paints, SvgGeometryPaint::Layer, parent)?;
-        } else if self.fill == "none" {
+        } else if self.fill == "none" && self.pattern.is_none() {
             self.write_fixed_stroke(output, parent, true)?;
         } else {
             let _ = write!(output, "  <g opacity=\"{}\"", self.opacity);
@@ -834,6 +854,9 @@ impl Layer {
             output.push_str(">\n");
             self.write_svg_geometry(output, paints, SvgGeometryPaint::Fill, parent)?;
             self.write_fixed_stroke(output, parent, false)?;
+            output.push_str("  </g>\n");
+        }
+        if filter.is_some() {
             output.push_str("  </g>\n");
         }
         Ok(())
@@ -883,7 +906,7 @@ impl Layer {
                 ""
             };
             let _ = write!(output, "  <use href=\"#{}\"", self.id);
-            self.write_svg_fill(output, gradients);
+            self.write_svg_fill(output, gradients, &BTreeMap::new());
             let _ = write!(output, "{rule} opacity=\"{}\"", self.opacity);
             self.blend.write_layer(output);
             output.push_str("/>\n");

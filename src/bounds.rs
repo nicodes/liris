@@ -110,7 +110,7 @@ pub(super) struct Extent {
 }
 
 impl Extent {
-    fn empty() -> Self {
+    pub(super) fn empty() -> Self {
         Self {
             min: [f64::INFINITY; 2],
             max: [f64::NEG_INFINITY; 2],

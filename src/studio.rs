@@ -229,6 +229,12 @@ fn docs_routes_help() -> Value {
         "maximum_upload_bytes":TXT_IMPORT_MAX_BYTES,
         "import_docx":"POST /import-docx",
         "export_docx":"GET [PROJECT_PREFIX]/export.docx?revision=N",
+        "import_odt":"POST /import-odt",
+        "export_odt":"GET [PROJECT_PREFIX]/export.odt?revision=N",
+        "import_rtf":"POST /import-rtf",
+        "export_rtf":"GET [PROJECT_PREFIX]/export.rtf?revision=N",
+        "import_legacy_doc":"POST /import-doc",
+        "document_exchange":crate::docs_cli::exchange_help(),
         "import_csv":"POST /import-csv",
         "import_tsv":"POST /import-tsv",
         "import_sheet_csv":"POST [PROJECT_PREFIX]/import-sheet.csv?id=ID&revision=N[&name=NAME][&as_text=true]",
@@ -517,6 +523,12 @@ pub(super) fn help() -> Value {
         "edits":"POST [PROJECT_PREFIX]/apply with edit_multicam",
         "supports":crate::video::multicam::describe("create-multicam"),
     });
+    help["motion"] = json!({
+        "read":"GET [PROJECT_PREFIX]/motion?revision=N[&frame=N]",
+        "preview":"GET [PROJECT_PREFIX]/motion.png?revision=N&frame=N",
+        "edits":"POST [PROJECT_PREFIX]/apply with edit_motion",
+        "supports":crate::video::motion_scene::describe("set-mask-key"),
+    });
     help["photo_development"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-development",
         "export":"POST [PROJECT_PREFIX]/export-photo",
@@ -682,6 +694,7 @@ pub(super) fn help() -> Value {
     help["publication_stories"] = crate::canvas::stories::help();
     help["publication_tables"] = crate::canvas::tables::help();
     help["draw_compounds"] = crate::compound_cli::help();
+    help["draw_appearance"] = crate::appearance_cli::help();
     help["canvas_components"] = crate::canvas::component_cli::help();
     help["publication_idml"] = crate::canvas::idml::help();
     help["publication_idml_routes"] = json!({
@@ -899,6 +912,8 @@ impl Studio {
                 | "export.txt"
                 | "export.md"
                 | "export.docx"
+                | "export.odt"
+                | "export.rtf"
                 | "report"
                 | "report-page.svg"
                 | "report.pdf"
@@ -1318,7 +1333,8 @@ impl Studio {
                 let lanes = crate::video::lanes(&snapshot).map_err(render_error)?;
                 Ok(json_reply(StatusCode::OK, lanes))
             }
-            "export.txt" | "export.md" | "export.docx" | "export.xlsx" => {
+            "export.txt" | "export.md" | "export.docx" | "export.odt" | "export.rtf"
+            | "export.xlsx" => {
                 let revision = required_revision(query, "Docs export")?;
                 let snapshot = ProjectFile::new(path)
                     .read()
@@ -1330,15 +1346,25 @@ impl Studio {
                 }
                 let document = &snapshot.document;
                 let (body, media, extension) = match endpoint {
-                    "export.docx" | "export.xlsx" => {
+                    "export.docx" | "export.odt" | "export.rtf" | "export.xlsx" => {
                         let slot = docx_slot.ok_or_else(|| {
                             ApiError::unavailable("Document export slot unavailable")
                         })?;
-                        let (bytes, media, extension) = if endpoint == "export.xlsx" {
-                            (document.export_xlsx().map_err(render_error)?, XLSX, ".xlsx")
-                        } else {
-                            (document.export_docx().map_err(render_error)?, DOCX, ".docx")
+                        let (bytes, media, extension) = match endpoint {
+                            "export.xlsx" => (document.export_xlsx(), XLSX, ".xlsx"),
+                            "export.odt" => (
+                                document.export_odt(),
+                                crate::docs_cli::ODT_MEDIA_TYPE,
+                                ".odt",
+                            ),
+                            "export.rtf" => (
+                                document.export_rtf(),
+                                crate::docs_cli::RTF_MEDIA_TYPE,
+                                ".rtf",
+                            ),
+                            _ => (document.export_docx(), DOCX, ".docx"),
                         };
+                        let bytes = bytes.map_err(render_error)?;
                         (
                             Bytes::from_owner(SlottedBody { bytes, _slot: slot }),
                             media,
@@ -1469,6 +1495,11 @@ impl Studio {
                         "x-liris-export-note",
                         HeaderValue::from_static("live-compounds-flattened"),
                     );
+                }
+                for loss in document.draw_appearance_svg_losses() {
+                    reply
+                        .headers_mut()
+                        .append("x-liris-export-note", HeaderValue::from_static(loss));
                 }
                 Ok(reply)
             }
@@ -2444,6 +2475,46 @@ impl Studio {
         Ok(response(StatusCode::OK, PNG, body))
     }
 
+    fn motion(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        frame: Option<u32>,
+        image_slot: Option<OwnedSemaphorePermit>,
+    ) -> ApiResult<Reply> {
+        let (_, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        if let Some(slot) = image_slot {
+            let frame = frame.ok_or_else(|| ApiError::invalid("Provide a motion frame"))?;
+            let bytes = snapshot
+                .document
+                .at_frame(frame)
+                .map_err(render_error)?
+                .render_png(None, 1, None)
+                .map_err(render_error)?;
+            return Ok(response(
+                StatusCode::OK,
+                PNG,
+                Bytes::from_owner(SlottedBody { bytes, _slot: slot }),
+            ));
+        }
+        let motion = snapshot
+            .document
+            .inspect_motion(frame)
+            .map_err(render_error)?;
+        Ok(json_reply(
+            StatusCode::OK,
+            json!({"revision":revision,"motion":motion}),
+        ))
+    }
+
     fn export_beat(
         &self,
         project: Option<&str>,
@@ -2787,9 +2858,18 @@ impl Studio {
                     .create(imported_title(filename, suffix), document)?;
                 Ok(json_reply(StatusCode::CREATED, info))
             }
-            Post::ImportTxt | Post::ImportDocx | Post::ImportXlsx { .. } | Post::ImportPptx => {
+            Post::ImportTxt
+            | Post::ImportDocx
+            | Post::ImportOdt
+            | Post::ImportRtf
+            | Post::ImportLegacyDoc
+            | Post::ImportXlsx { .. }
+            | Post::ImportPptx => {
                 let (document, suffix) = match action {
                     Post::ImportDocx => (Document::from_docx(&body), ".docx"),
+                    Post::ImportOdt => (Document::from_odt(&body), ".odt"),
+                    Post::ImportRtf => (Document::from_rtf(&body), ".rtf"),
+                    Post::ImportLegacyDoc => (Document::from_legacy_doc(&body), ".doc"),
                     Post::ImportXlsx {
                         without_charts,
                         without_tables,
@@ -3554,6 +3634,9 @@ enum Post {
     ImportTimeline,
     ImportTxt,
     ImportDocx,
+    ImportOdt,
+    ImportRtf,
+    ImportLegacyDoc,
     ImportPptx,
     ImportXlsx {
         without_charts: bool,
@@ -3670,7 +3753,12 @@ impl Post {
             "/import-pptx" if query.is_none() => Ok(Self::ImportPptx),
             "/import-pptx" => Err(ApiError::invalid("PPTX import does not take query options")),
             "/import-docx" if query.is_none() => Ok(Self::ImportDocx),
-            "/import-docx" => Err(ApiError::invalid("DOCX import does not take query options")),
+            "/import-odt" if query.is_none() => Ok(Self::ImportOdt),
+            "/import-rtf" if query.is_none() => Ok(Self::ImportRtf),
+            "/import-doc" if query.is_none() => Ok(Self::ImportLegacyDoc),
+            "/import-docx" | "/import-odt" | "/import-rtf" | "/import-doc" => Err(
+                ApiError::invalid("Document import does not take query options"),
+            ),
             "/import-glb" if query.is_none() => Ok(Self::ImportMesh(MeshInput::Glb)),
             "/import-glb" => Err(ApiError::invalid("GLB import does not take query options")),
             "/import-obj" if query.is_none() => Ok(Self::ImportMesh(MeshInput::Obj)),
@@ -5485,6 +5573,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/penpot.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/draw-appearance.js" => (
+            include_bytes!("../studio/draw-appearance.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/compounds.js" => (
             include_bytes!("../studio/compounds.js"),
             "text/javascript; charset=utf-8",
@@ -5523,6 +5615,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/multicam.js" => (
             include_bytes!("../studio/multicam.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/motion-scene.js" => (
+            include_bytes!("../studio/motion-scene.js"),
             "text/javascript; charset=utf-8",
         ),
         "/cad.js" => (
@@ -5722,6 +5818,21 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             crate::docs_cli::PPTX_MEDIA_TYPE,
             liris::PPTX_IMPORT_MAX_BYTES,
             "Choose a PPTX file of at most 32 MiB",
+        ),
+        Post::ImportOdt => (
+            crate::docs_cli::ODT_MEDIA_TYPE,
+            DOCX_IMPORT_MAX_BYTES,
+            "Choose an ODT file of at most 16 MiB",
+        ),
+        Post::ImportRtf => (
+            crate::docs_cli::RTF_MEDIA_TYPE,
+            DOCX_IMPORT_MAX_BYTES,
+            "Choose an RTF file of at most 16 MiB",
+        ),
+        Post::ImportLegacyDoc => (
+            crate::docs_cli::DOC_MEDIA_TYPE,
+            DOCX_IMPORT_MAX_BYTES,
+            "Choose a binary DOC file of at most 16 MiB",
         ),
         Post::ImportDocx => (
             DOCX,
@@ -6384,6 +6495,37 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 return blocking(move || studio.bounce_audio(project.as_deref(), bounce, slot))
                     .await;
             }
+            if matches!(endpoint, "motion" | "motion.png") {
+                let (revision, mut fields) =
+                    revision_query_fields(parts.uri.query(), "Motion read")?;
+                let frame = fields
+                    .remove("frame")
+                    .map(|value| crate::video::frame_number(&value).map_err(ApiError::invalid))
+                    .transpose()?;
+                let image = endpoint == "motion.png";
+                if !fields.is_empty() || image && frame.is_none() {
+                    return Err(ApiError::invalid(
+                        "Provide the expected motion revision and frame",
+                    ));
+                }
+                let project = project.map(str::to_owned);
+                let slot = if image {
+                    Some(
+                        timeout(IO_TIMEOUT, Arc::clone(&studio.png_exports).acquire_owned())
+                            .await
+                            .map_err(|_| {
+                                ApiError::unavailable(
+                                    "Studio is rendering another frame. Try again.",
+                                )
+                            })?
+                            .map_err(ApiError::unavailable)?,
+                    )
+                } else {
+                    None
+                };
+                return blocking(move || studio.motion(project.as_deref(), revision, frame, slot))
+                    .await;
+            }
             if endpoint == "multicam.png" {
                 let (revision, mut fields) =
                     revision_query_fields(parts.uri.query(), "Multicam preview")?;
@@ -6485,7 +6627,10 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 })
                 .await;
             }
-            let docx_slot = if matches!(endpoint, "export.docx" | "export.xlsx") {
+            let docx_slot = if matches!(
+                endpoint,
+                "export.docx" | "export.odt" | "export.rtf" | "export.xlsx"
+            ) {
                 Some(
                     Arc::clone(&studio.docs_exports)
                         .try_acquire_owned()

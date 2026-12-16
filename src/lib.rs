@@ -19,8 +19,15 @@ mod bounded_output;
 mod bounds;
 mod components;
 mod compound;
+mod draw_appearance;
 use components::{ComponentEdit, ComponentLibrary};
 use compound::{Compound, CompoundEdit};
+use draw_appearance::{
+    AppearanceEdit,
+    effects::LiveEffect,
+    pattern::{PatternFill, PatternTile},
+};
+pub use draw_appearance::{MAX_DRAW_EFFECTS, MAX_DRAW_PATTERNS};
 mod color_tokens;
 mod pdf_file;
 pub use color_tokens::{
@@ -42,8 +49,8 @@ pub use docs::report::{
 };
 mod gradient;
 mod groups;
-pub use gradient::MAX_GRADIENT_STOPS;
 use gradient::{Gradient, SvgPaintIds};
+pub use gradient::{MAX_GRADIENT_REPEATS, MAX_GRADIENT_STOPS};
 mod mov_import;
 pub use mov_import::MOV_IMPORT_MAX_BYTES;
 mod fcpxml;
@@ -182,6 +189,7 @@ use timeline::captions::CaptionTracks;
 pub use timeline::captions::{
     CaptionFormat, MAX_CAPTION_BYTES, MAX_CAPTION_CUES, MAX_CAPTION_TEXT, MAX_CAPTION_TRACKS,
 };
+pub use timeline::motion_scene::{MOTION_MAX_KEYS, MOTION_MAX_LAYERS, MOTION_MAX_PIXELS};
 pub use timeline::multicam::{MULTICAM_MAX_ANGLES, MULTICAM_MAX_CUTS, MULTICAM_MAX_PIXELS};
 use timeline::saved_tracks::{AddTrack, SavedTracks, SetTrack};
 use timeline::symbols::{Instance, SymbolLibrary};
@@ -210,6 +218,7 @@ pub struct Document {
     groups: Vec<Group>,
     components: ComponentLibrary,
     compounds: std::collections::BTreeMap<String, Compound>,
+    patterns: std::collections::BTreeMap<String, PatternTile>,
     artboards: Option<Vec<Artboard>>,
     interactions: Vec<Interaction>,
     color_tokens: Vec<ColorToken>,
@@ -223,6 +232,8 @@ pub struct Document {
     captions: Option<Arc<CaptionTracks>>,
     multicam: Option<Arc<timeline::multicam::Multicam>>,
     multicam_frame: Option<timeline::multicam::RenderedFrame>,
+    motion_scene: Option<Arc<timeline::motion_scene::MotionScene>>,
+    motion_frame: Option<timeline::motion_scene::MotionFrame>,
     selection: Option<String>,
     assets: Assets,
     audio: Option<Audio>,
@@ -256,6 +267,8 @@ struct DocumentData {
     components: ComponentLibrary,
     #[serde(default)]
     compounds: std::collections::BTreeMap<String, Compound>,
+    #[serde(default)]
+    patterns: std::collections::BTreeMap<String, PatternTile>,
     #[serde(default, deserialize_with = "present")]
     artboards: Option<Vec<Artboard>>,
     #[serde(default)]
@@ -278,6 +291,8 @@ struct DocumentData {
     captions: Option<CaptionTracks>,
     #[serde(default, deserialize_with = "present")]
     multicam: Option<timeline::multicam::Multicam>,
+    #[serde(default, deserialize_with = "present")]
+    motion_scene: Option<timeline::motion_scene::MotionScene>,
     selection: Option<String>,
     #[serde(default)]
     assets: Vec<AssetRecord>,
@@ -415,6 +430,7 @@ impl DocumentData {
             groups: data.groups,
             components: data.components,
             compounds: data.compounds,
+            patterns: data.patterns,
             artboards: data.artboards,
             interactions: data.interactions,
             color_tokens: data.color_tokens,
@@ -428,6 +444,8 @@ impl DocumentData {
             captions: data.captions.map(Arc::new),
             multicam: data.multicam.map(Arc::new),
             multicam_frame: None,
+            motion_scene: data.motion_scene.map(Arc::new),
+            motion_frame: None,
             selection: data.selection,
             assets,
             audio: data.audio,
@@ -470,6 +488,8 @@ struct DocumentView<'a> {
     components: &'a ComponentLibrary,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     compounds: &'a std::collections::BTreeMap<String, Compound>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    patterns: &'a std::collections::BTreeMap<String, PatternTile>,
     #[serde(skip_serializing_if = "Option::is_none")]
     artboards: Option<&'a [Artboard]>,
     #[serde(skip_serializing_if = "<[Interaction]>::is_empty")]
@@ -492,6 +512,8 @@ struct DocumentView<'a> {
     captions: Option<&'a CaptionTracks>,
     #[serde(skip_serializing_if = "Option::is_none")]
     multicam: Option<&'a timeline::multicam::Multicam>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    motion_scene: Option<&'a timeline::motion_scene::MotionScene>,
     selection: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assets: Option<&'a Assets>,
@@ -573,6 +595,14 @@ struct Layer {
         skip_serializing_if = "Option::is_none"
     )]
     gradient: Option<Gradient>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pattern: Option<PatternFill>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    effects: Vec<LiveEffect>,
     #[serde(default)]
     fill_rule: FillRule,
     #[serde(default = "default_stroke")]
@@ -660,6 +690,9 @@ enum FillRule {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
+    Appearance {
+        edit: AppearanceEdit,
+    },
     Compound {
         edit: CompoundEdit,
     },
@@ -711,6 +744,9 @@ enum Change {
     },
     EditMulticam {
         edit: timeline::multicam::MulticamEdit,
+    },
+    EditMotion {
+        edit: timeline::motion_scene::MotionEdit,
     },
     AddFontCollection(AddFontCollection),
     SetFontCollection(SetFontCollection),
@@ -1582,6 +1618,7 @@ impl Change {
             | Self::RemoveTrack { .. }
             | Self::MoveToTrack { .. }
             | Self::SetTimeline { .. }
+            | Self::Appearance { .. }
             | Self::Compound { .. }
             | Self::Boolean { .. }
             | Self::AddBoard { .. }
@@ -1609,7 +1646,8 @@ impl Change {
             | Self::ImportPdf { .. }
             | Self::EditMulticam { .. }
             | Self::EditMaterial { .. }
-            | Self::EditDepthPhoto { .. } => None,
+            | Self::EditDepthPhoto { .. }
+            | Self::EditMotion { .. } => None,
         }
     }
 }
@@ -1658,6 +1696,7 @@ impl Document {
             groups: Vec::new(),
             components: ComponentLibrary::default(),
             compounds: Default::default(),
+            patterns: Default::default(),
             artboards: None,
             interactions: Vec::new(),
             color_tokens: Vec::new(),
@@ -1669,6 +1708,7 @@ impl Document {
             tracks: None,
             captions: None,
             multicam: None,
+            motion_scene: None,
             selection: None,
             assets: Vec::new(),
             audio: None,
@@ -1748,6 +1788,7 @@ impl Document {
                     }
                     Change::Group { members, .. } => self.resolve_member_selections(members)?,
                     Change::Compound { edit } => edit.resolve_initial(self)?,
+                    Change::Appearance { edit } => edit.resolve_initial(self)?,
                     Change::Boolean { members, .. } => self.resolve_member_selections(members)?,
                     Change::FitBoard {
                         target: Some(target),
@@ -1818,6 +1859,7 @@ impl Document {
                         | Change::Unclip { .. }
                         | Change::Boolean { .. }
                         | Change::Compound { .. }
+                        | Change::Appearance { .. }
                         | Change::SetSpan { .. }
                         | Change::MoveSpan { .. }
                         | Change::ClearSpan { .. }
@@ -1896,6 +1938,7 @@ impl Document {
         candidate.validate_timeline()?;
         candidate.validate_captions()?;
         candidate.validate_multicam()?;
+        candidate.validate_motion()?;
         candidate.refresh_multicam_base()?;
         candidate.validate_symbols()?;
         self.validate_sketch_edit(&candidate)?;
@@ -1908,6 +1951,7 @@ impl Document {
             graph.validate()?;
         }
         candidate.validate_depth_photo()?;
+        candidate.validate_draw_appearance()?;
         candidate.validate_saved_tracks()?;
         candidate.validate_dash_work()?;
         if let Some(docs) = &mut candidate.docs {
@@ -1968,6 +2012,7 @@ impl Document {
             groups: &self.groups,
             components: &self.components,
             compounds: &self.compounds,
+            patterns: &self.patterns,
             artboards: self.artboards.as_deref(),
             interactions: &self.interactions,
             color_tokens: &self.color_tokens,
@@ -1979,6 +2024,7 @@ impl Document {
             tracks: self.tracks.as_deref(),
             captions: self.captions.as_deref(),
             multicam: self.multicam.as_deref(),
+            motion_scene: self.motion_scene.as_deref(),
             selection: self.selection.as_deref(),
             assets: (include_assets && !self.assets.is_empty()).then_some(&self.assets),
             audio: self.audio.as_ref(),
@@ -2008,6 +2054,11 @@ impl Document {
     pub fn inspect(&self) -> Value {
         let mut state =
             serde_json::to_value(self.view(false)).expect("valid documents are JSON serializable");
+        if self.has_draw_appearance() {
+            state["draw_appearance"] = self
+                .appearance_preview()
+                .expect("Draw appearance is validated");
+        }
         if self.has_canvas_components() {
             state["components"] = self
                 .canvas_components()
@@ -2021,6 +2072,9 @@ impl Document {
         }
         if self.multicam.is_some() {
             state["multicam"] = self.inspect_multicam();
+        }
+        if let Some(motion) = &self.motion_frame {
+            state["motion_sample"] = serde_json::json!(motion);
         }
         if self.material_graph.is_some() {
             state["material_graph"] = self
@@ -2159,8 +2213,10 @@ impl Document {
         let paints = SvgPaintIds {
             rasters: self.write_raster_defs(&mut output, &visible, native_assets)?,
             gradients: self.write_gradient_defs(&mut output, &visible),
+            patterns: self.write_pattern_defs(&mut output, &visible)?,
+            effects: self.write_effect_defs(&mut output, &visible)?,
         };
-        self.write_svg_layers(&mut output, &paints, &visible, raster_grid)?;
+        self.write_svg_layers(&mut output, &paints, &visible, raster_grid, board)?;
         output.push_str("</svg>\n");
         Ok(output)
     }
@@ -2177,6 +2233,7 @@ impl Document {
         match change {
             Change::Publication { edit } => self.edit_publication(edit)?,
             Change::Compound { edit } => self.edit_compound(edit)?,
+            Change::Appearance { edit } => self.edit_appearance(edit)?,
             Change::Component { edit } => self.edit_component(edit, text_work)?,
             Change::Story { edit } => self.edit_publication_story(edit)?,
             Change::ImportPdf { data, replace } => {
@@ -2196,6 +2253,7 @@ impl Document {
             } => self.trace_stencil_base64(&image_data, threshold, dpi, replace)?,
             Change::EditStencil { edit } => self.edit_stencil(edit)?,
             Change::EditMulticam { edit } => self.edit_multicam(edit)?,
+            Change::EditMotion { edit } => self.edit_motion(edit)?,
             Change::AddFontCollection(args) => self.add_font_collection(args)?,
             Change::SetFontCollection(args) => self.set_font_collection(args)?,
             Change::RemoveFontCollection { id } => self.remove_font_collection(&id)?,
@@ -2278,6 +2336,8 @@ impl Document {
                     fill_token: None,
                     stroke_token: None,
                     gradient,
+                    pattern: None,
+                    effects: Vec::new(),
                     fill_rule,
                     stroke,
                     stroke_width,
@@ -2407,6 +2467,7 @@ impl Document {
                     gradient.validate()?;
                     layer.fill = gradient.stops()[0].color.clone();
                     layer.gradient = Some(gradient);
+                    layer.pattern = None;
                     layer.fill_token = None;
                 }
                 if let Some(fill_rule) = fill_rule {
@@ -2911,6 +2972,7 @@ impl Document {
         self.validate_dash_work()?;
         self.components.validate(self)?;
         self.validate_compound_structure()?;
+        self.validate_draw_appearance()?;
         self.validate_artboards()?;
         if let Some(layout) = &self.publication {
             layout.validate(self)?;
@@ -2929,6 +2991,7 @@ impl Document {
             self.validate_mix_membership()?;
             self.validate_captions()?;
             self.validate_multicam()?;
+            self.validate_motion()?;
             self.validate_symbols()?;
         }
         if let Some(docs) = &self.docs {
@@ -3012,6 +3075,17 @@ impl Layer {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if let Some(binding) = &self.pattern {
+            binding.validate()?;
+            if matches!(self.kind, Shape::Raster)
+                || self.instance.is_some()
+                || self.gradient.is_some()
+                || self.fill_token.is_some()
+                || self.typography.is_some()
+            {
+                return Err("vector pattern fills require an ordinary vector shape without another fill binding".into());
+            }
+        }
         if self.instance.is_some()
             && (!matches!(self.kind, Shape::Rectangle)
                 || self.fill != "none"
@@ -3151,7 +3225,7 @@ impl Layer {
                 }
             }
         }
-        Ok(())
+        self.validate_live_effects()
     }
 
     fn write_svg_geometry(
@@ -3165,7 +3239,7 @@ impl Layer {
             self.write_raster_svg(output, &paints.rasters);
             return Ok(());
         }
-        let id = if paint == SvgGeometryPaint::Stroke {
+        let id = if matches!(paint, SvgGeometryPaint::Stroke | SvgGeometryPaint::Tile) {
             String::new()
         } else {
             format!(" id=\"{}\"", self.id)
@@ -3230,9 +3304,9 @@ impl Layer {
         if paint == SvgGeometryPaint::Stroke {
             output.push_str(" fill=\"none\"");
         } else {
-            self.write_svg_fill(output, &paints.gradients);
+            self.write_svg_fill(output, &paints.gradients, &paints.patterns);
         }
-        if paint == SvgGeometryPaint::Layer {
+        if matches!(paint, SvgGeometryPaint::Layer | SvgGeometryPaint::Tile) {
             write!(output, " opacity=\"{}\"", self.opacity)
                 .expect("writing to a String is infallible");
         }
@@ -3257,6 +3331,7 @@ impl Layer {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SvgGeometryPaint {
     Layer,
+    Tile,
     Clip,
     Fill,
     Stroke,

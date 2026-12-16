@@ -21,6 +21,9 @@ pub(super) fn model(document: &Document) -> Result<Layout, String> {
     if layout.stories.has_tables() {
         return Err("IDML exchange cannot preserve editable publication tables".into());
     }
+    if document.has_draw_appearance() {
+        return Err("IDML cannot preserve Draw vector patterns or live filters".into());
+    }
     if document.has_smart_objects() {
         return Err("IDML cannot preserve embedded Smart Object editability".into());
     }

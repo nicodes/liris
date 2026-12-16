@@ -26,7 +26,7 @@ function title(layer) {
 }
 const projectPrefix = location.pathname.match(/^\/projects\/[0-9a-f]{32}\/?$/)?.[0].replace(/\/$/, '') || ''
 let project, importing = false
-let canvasComponentsPanel, canvasPenpotPanel, drawCompoundPanel
+let canvasComponentsPanel, canvasPenpotPanel, drawCompoundPanel, drawAppearancePanel
 let doc, busy = false, drag, preview, pen, toastTimer, polling = false, symbolStudio, compositionEditor
 let stateTag = null, stateReadEpoch = 0
 let tool = 'select', grid = true, bounds = true, zoom = 1, pan = [0, 0], tab = 'design'
@@ -89,7 +89,10 @@ function changeView(nextMode, nextId, method) {
     prototypeDownload = null
     prototypeDownloadMessage = null
   }
-  if (mode==='draw' && nextMode!=='draw') drawCompoundPanel?.leave()
+  if (mode==='draw' && nextMode!=='draw') {
+    drawCompoundPanel?.leave()
+    drawAppearancePanel?.leave()
+  }
   if (mode==='canvas' && nextMode!=='canvas') {
     canvasComponentsPanel?.leave()
     canvasPenpotPanel?.leave()
@@ -368,6 +371,7 @@ function mount() {
       <div class="project-actions">
         <button type="button" id="open-new-project">${icon('plus')}New project…</button>
         <button type="button" id="font-collections-open" aria-haspopup="dialog" hidden>${icon('art-text')}Project fonts…</button>
+        <button type="button" data-action="draw-appearance-open" aria-haspopup="dialog" hidden>${icon('paintbrush')}Patterns and live effects…</button>
         <button type="button" data-action="draw-compounds-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Compounds and Pathfinder…</button>
         <button type="button" data-action="canvas-components-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Components…</button>
         <button type="button" data-action="penpot-open" aria-haspopup="dialog" hidden>${icon('folder-open')}Open Penpot as project…</button>
@@ -390,7 +394,7 @@ function mount() {
         <button type="button" data-action="audio-add-midi">${icon('plus')}Add MIDI to Beats…</button>
         <button type="button" data-action="audio-open" title="WAV, Broadcast Wave, AIFF, AIFF-C or FLAC">${icon('waves')}Open audio as project…</button>
         <button type="button" data-action="audio-place" title="WAV, Broadcast Wave, AIFF, AIFF-C or FLAC">${icon('plus')}Place audio…</button>
-        <button type="button" data-action="docs-open">${icon('folder-open')}Open TXT or DOCX as project…</button>
+        <button type="button" data-action="docs-open" title="Open a TXT, DOCX, ODT, RTF or DOC file as a new project">${icon('folder-open')}Open text document…</button>
         <button type="button" id="project-open-pptx" data-action="slides-open-pptx">${icon('monitor')}Open PowerPoint as project…</button>
         <button type="button" data-action="sheet-open-delimited">${icon('grid-2x2')}Open CSV, TSV or XLSX as project…</button>
         <small class="muted docs-file-scope">${docxScope}</small>
@@ -411,7 +415,7 @@ function mount() {
     <input id="open-obj-file" type="file" accept=".obj,.glb,model/obj,model/gltf-binary" hidden>
     <input id="place-obj-file" type="file" accept=".obj,.glb,model/obj,model/gltf-binary" hidden>
     <input id="open-pptx-file" type="file" accept=".pptx,${slidesPptxType}" hidden>
-    <input id="open-doc-file" type="file" accept=".txt,.docx,text/plain,${docxMime}" hidden>
+    <input id="open-doc-file" type="file" accept=".txt,.docx,.odt,.rtf,.doc,text/plain,${docxMime}" hidden>
     <input id="open-delimited-file" type="file" accept=".csv,.tsv,.xlsx,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
     <div class="spacer"></div>
     <div class="chip"><i></i><span id="connection">Saved locally</span></div>${separator}
@@ -445,7 +449,10 @@ function mount() {
         <button type="button" data-action="docs-download:txt">Download TXT</button>
         <button type="button" data-action="docs-download:md">Download Markdown</button>
         <button type="button" data-action="docs-download:docx">Download DOCX</button>
-        <p class="muted docs-file-scope">DOCX keeps formatting, pending changes and anchored comments. TXT and Markdown use accepted text without inline marks.</p>
+        <button type="button" data-action="docs-download:odt">Download ODT</button>
+        <button type="button" data-action="docs-download:rtf">Download RTF</button>
+        <button type="button" data-action="docs-download:pdf" hidden>Download print PDF</button>
+        <p class="muted docs-file-scope" id="docs-exchange-scope"></p>
         <p class="muted" id="docs-export-note">Downloads the saved revision.</p>
       </section>
       <button type="button" class="cta" id="sheet-export" popovertarget="sheet-export-menu" aria-label="Export spreadsheet"
@@ -691,7 +698,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${canvasPenpotMarkup()}${idmlDialog()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${canvasPenpotMarkup()}${idmlDialog()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -759,6 +766,37 @@ function mount() {
       panels()
       draw()
       focusInspector()
+    },
+  })
+  drawAppearancePanel=setupDrawAppearance({
+    ready:()=>mode==='draw'&&!busy&&!drag&&!pen,
+    revision:()=>doc?.revision,
+    picks:()=>groupPicks.size?[...groupPicks]:[focusedGroup||displayedLayer()?.id].filter(Boolean),
+    layers:()=>[...layers.values()].filter(layer=>layer.kind!=='raster'&&!layer.instance
+      && !drawCompoundSource(layer.id) && !drawCompoundEntry(layer.id) && groups.get(parents.get(layer.id))?.clip!==layer.id),
+    label:id=>nodeTitle(groups.get(id)||layers.get(id)||{id}),
+    locked:item=>lockedNodes.has(item.id),
+    patterns:()=>doc?.patterns??{},
+    bindings:id=>[...layers.values()].filter(layer=>layer.pattern?.pattern===id).length,
+    selection:displayedLayer,
+    apply:(edit,revision,error)=>apply([{op:'appearance',edit}],revision,error),
+    focus:focusControl,
+    restoreFocus:()=>focusControl($('.project-name'))||focusControl($('#stage')),
+    uniquePattern:name=>{
+      const base=name.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,72)||'pattern'
+      let id=base, suffix=1
+      while (Object.hasOwn(doc.patterns??{},id)) id=base+'-'+ ++suffix
+      return id
+    },
+    uniqueLayer:uniqueLayerId,
+    placeOrigin:tile=>{
+      const board=activeBoard()
+      return {x:board.x+Math.max(0,(board.width-tile.width)/2),y:board.y+Math.max(0,(board.height-tile.height)/2)}
+    },
+    placed:id=>{
+      grouping=false
+      groupPicks.clear()
+      focusGroup(id)
     },
   })
   canvasComponentsPanel=setupCanvasComponents({
@@ -917,6 +955,7 @@ function mount() {
   setupVideoLanes()
   setupVideoCaptions()
   MulticamStudio.bind()
+  MotionStudio.bind()
   setupSymbolStudio()
   setupCompositionEditor()
   setupOnionPreview()
@@ -2301,14 +2340,37 @@ function gradientProblem(draft) {
   if (gradient.stops.some((stop, index) => !Number.isFinite(stop.offset) || stop.offset < 0 || stop.offset > 1
     || index > 0 && stop.offset < gradient.stops[index - 1].offset)) return 'Use nondecreasing stop positions from 0 to 100%.'
   if (gradient.stops.some(stop => !gradientColor.test(stop.color))) return 'Use a hex color at each stop.'
+  if (gradient.stops.some((stop,index) => stop.midpoint !== undefined &&
+    (!Number.isFinite(stop.midpoint) || stop.midpoint < .13 || stop.midpoint > .87
+      || !gradient.stops[index+1] || gradient.stops[index+1].offset===stop.offset))) {
+    return 'Use a midpoint from 13% to 87% between stops with different offsets.'
+  }
+  if (gradient.repeats !== undefined && (!Number.isInteger(gradient.repeats) || gradient.repeats < 1 || gradient.repeats > 100)) {
+    return 'Choose from 1 to 100 repeats.'
+  }
   if (gradient.stops.some(stop => stop.opacity !== undefined && (!Number.isFinite(stop.opacity) || stop.opacity < 0 || stop.opacity > 1))) {
     return 'Use stop opacity from 0 to 100%.'
   }
   return ''
 }
 
+function gradientMiddleStop(a,b) {
+  const color = [1,3,5].map(index => Math.round((parseInt(colorForPicker(a.color).slice(index,index+2),16)
+    + parseInt(colorForPicker(b.color).slice(index,index+2),16))/2).toString(16).padStart(2,'0')).join('')
+  const offset=a.offset+(b.offset-a.offset)*(a.midpoint??.5)
+  return {offset,color:'#'+color,opacity:((a.opacity??1)+(b.opacity??1))/2}
+}
+
+function gradientPaintStops(gradient) {
+  return gradient.stops.flatMap((stop,index) => {
+    const next=gradient.stops[index+1]
+    return next && Number.isFinite(stop.midpoint) && stop.offset!==next.offset
+      ? [stop,gradientMiddleStop(stop,next)] : [stop]
+  })
+}
+
 function gradientCss(gradient) {
-  const stops = gradient.stops.map(stop => {
+  const stops = gradientPaintStops(gradient).map(stop => {
     const color = colorForPicker(stop.color)
     const alpha = Math.round(255 * Math.max(0, Math.min(stop.opacity ?? 1, 1))).toString(16).padStart(2, '0')
     const position = Number.isFinite(stop.offset) ? gradientPercent(Math.max(0, Math.min(stop.offset, 1))) : 0
@@ -2344,6 +2406,9 @@ function gradientStops(gradient, id) {
   <div class="gradient-numbers">
     ${percentInput('gradient-offset', 'offset', 'Position %', stop.offset)}
     ${percentInput('gradient-opacity', 'stop-opacity', 'Opacity %', stop.opacity === undefined ? 1 : stop.opacity)}
+    ${selected < gradient.stops.length-1 ? `<label for="gradient-midpoint">Midpoint to next %
+      <input id="gradient-midpoint" name="midpoint" type="number" min="13" max="87" step="any"
+        value="${Number.isFinite(stop.midpoint) ? gradientPercent(stop.midpoint) : ''}" placeholder="50"></label>` : ''}
   </div>
   <div class="gradient-actions">
     <button type="button" data-action="gradient-add" ${gradient.stops.length >= 64 ? 'disabled' : ''}>${icon('plus')}Add stop</button>
@@ -2361,6 +2426,9 @@ function gradientGeometryFields(gradient) {
     <label class="gradient-field">Spread
       ${gradientControl('spread', gradient.spread ?? 'pad', [['pad', 'Pad'], ['repeat', 'Repeat'], ['reflect', 'Reflect']])}
     </label>
+    ${gradient.spread && gradient.spread !== 'pad' ? `<label class="gradient-field">Repeats across vector
+      <input type="number" name="repeats" min="1" max="100" step="1" value="${gradient.repeats ?? 1}" required></label>` : ''}
+
     ${gradient.kind === 'linear' && (gradient.units ?? 'objectBoundingBox') === 'objectBoundingBox' ? `<div class="gradient-actions gradient-directions" aria-label="Gradient direction" role="group">
       <button type="button" data-action="gradient-direction:right">Right</button>
       <button type="button" data-action="gradient-direction:down">Down</button>
@@ -2434,7 +2502,7 @@ function changeGradientKind(draft, kind) {
   }
   if (old?.kind === kind) return
   const common = {}
-  for (const key of ['units', 'spread', 'transform']) if (old?.[key] !== undefined) common[key] = old[key]
+  for (const key of ['units', 'spread', 'repeats', 'transform']) if (old?.[key] !== undefined) common[key] = old[key]
   const first = gradientColor.test(draft.solid) ? draft.solid : '#000000'
   const stops = old?.stops ?? [{offset: 0, color: first}, {offset: 1, color: first.toLowerCase() === '#ffffff' ? '#000000' : '#ffffff'}]
   draft.variantGeometry ??= {}
@@ -2491,6 +2559,12 @@ function rememberGradientInput(input) {
   } else if (input.name === 'offset' || input.name === 'stop-opacity') {
     const value = input.valueAsNumber
     gradient.stops[gradientStopOffset(gradient, layer.id)][input.name === 'offset' ? 'offset' : 'opacity'] = Number.isFinite(value) ? value / 100 : null
+  } else if (input.name === 'midpoint') {
+    const stop=gradient.stops[gradientStopOffset(gradient,layer.id)]
+    if (input.value==='' && !input.validity.badInput) delete stop.midpoint
+    else stop.midpoint=Number.isFinite(input.valueAsNumber) ? input.valueAsNumber/100 : null
+  } else if (input.name === 'repeats') {
+    gradient.repeats=Number.isInteger(input.valueAsNumber) ? input.valueAsNumber : null
   } else if (gradientGeometry[gradient?.kind]?.some(([key]) => key === input.name)) {
     if ((input.name === 'fx' || input.name === 'fy') && input.value === '' && !input.validity.badInput) delete gradient[input.name]
     else gradient[input.name] = Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : null
@@ -2511,6 +2585,7 @@ function changeGradientControl(input) {
       const stop = stops[gradientStopOffset(draft.gradient, layer.id)]
       if (stops.some((item, index) => index > 0 && item.offset < stops[index - 1].offset)) {
         stops.sort((a, b) => a.offset - b.offset)
+        delete stops.at(-1).midpoint
         draft.reordered = true
         gradientSelectedStops.set(layer.id, stops.indexOf(stop))
         panels()
@@ -2535,10 +2610,9 @@ function changeGradientControl(input) {
 
 function addGradientStop(stops, index) {
   const left = Math.min(index, stops.length - 2), a = stops[left], b = stops[left + 1]
-  const rgb = [1, 3, 5].map(i => Math.round((parseInt(colorForPicker(a.color).slice(i, i + 2), 16)
-    + parseInt(colorForPicker(b.color).slice(i, i + 2), 16)) / 2).toString(16).padStart(2, '0')).join('')
-  const opacity = ((a.opacity ?? 1) + (b.opacity ?? 1)) / 2
-  stops.splice(left + 1, 0, {offset: (a.offset + b.offset) / 2, color: '#' + rgb, ...(opacity === 1 ? {} : {opacity})})
+  const middle = gradientMiddleStop(a,b)
+  delete a.midpoint
+  stops.splice(left+1,0,middle)
   return left + 1
 }
 
@@ -2557,7 +2631,7 @@ function rebaseGradient(draft, layer) {
     if (aligned) {
       merged.stops = latest.stops.map((stop, index) => {
         const next = {...stop}
-        for (const key of ['offset', 'color', 'opacity']) {
+        for (const key of ['offset', 'color', 'opacity', 'midpoint']) {
           if (current.stops[index][key] !== base.stops[index][key]) next[key] = current.stops[index][key]
         }
         return next
@@ -2586,10 +2660,17 @@ function gradientAction(action, value, control) {
       draft.reordered = true
     } else if (action === 'gradient-remove' && stops.length > 2) {
       stops.splice(index, 1)
+      delete stops.at(-1).midpoint
       draft.reordered = true
       gradientSelectedStops.set(layer.id, Math.min(index, stops.length - 1))
     } else if (action === 'gradient-reverse' && !gradientProblem(draft)) {
-      gradient.stops = stops.slice().reverse().map(stop => ({...stop, offset: 1 - stop.offset}))
+      gradient.stops = stops.slice().reverse().map((stop,i)=>{
+        const {midpoint, ...fields}=stop
+        const previous=stops[stops.length-2-i]?.midpoint
+        return {...fields,offset:1-stop.offset,...(previous===undefined ? {} : {
+          midpoint:Math.max(.13,Math.min(.87,1-previous))
+        })}
+      })
       draft.reordered = true
       gradientSelectedStops.set(layer.id, stops.length - 1 - index)
     } else if (action === 'gradient-direction' && gradient.kind === 'linear') {
@@ -4165,6 +4246,12 @@ function properties(layer) {
     ${parents.has(layer.id) ? `<div class="block relationship"><button type="button" data-action="focus-group:${parents.get(layer.id)}">Open parent group</button>
       ${groups.get(parents.get(layer.id))?.clip === layer.id ? '<small>Mask outline shown on the artboard.</small>' : ''}</div>` : ''}
     ${raster || mode === 'photo' ? '' : fillEditor(layer)}
+    ${mode==='draw' && !raster && !layer.instance && !drawCompoundSource(layer.id) && !drawCompoundEntry(layer.id)
+      && groups.get(parents.get(layer.id))?.clip!==layer.id
+      ? `<div class="block"><div class="compound-action-row">
+          <button type="button" data-action="draw-appearance-open" aria-haspopup="dialog">Vector patterns${layer.pattern?' (applied)':''}</button>
+          <button type="button" data-action="draw-appearance-open:effects" aria-haspopup="dialog">Live effects${layer.effects?.length?' ('+layer.effects.length+')':''}</button>
+        </div></div>` : ''}
     ${layerGeometry(layer)}
     ${affineEditor(layer)}
     ${raster || layer.stroke === undefined ? '' : `<div class="block"><h3>Stroke</h3>${paintTokenTag(layer,'stroke')}${paint(layer, 'stroke', 'Stroke')}
@@ -4209,6 +4296,7 @@ function syncWorkspace() {
   $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
   $('#project-menu [data-action="place-smart"]').hidden = !photo
   $('#project-menu [data-action="draw-compounds-open"]').hidden = mode !== 'draw'
+  $('#project-menu [data-action="draw-appearance-open"]').hidden = mode !== 'draw'
   for (const action of ['penpot-open','penpot-place','penpot-export']) {
     $(`[data-action="${action}"]`).hidden = mode !== 'canvas'
   }
@@ -7142,6 +7230,7 @@ function syncBoard() {
     link.href = exportURL
     link.download = filename
     link.title = doc.compounds ? 'Download the visible compound paths as SVG'
+      : doc.draw_appearance?.svg_losses?.length ? doc.draw_appearance.svg_losses.join(' ')
       : doc.artboards ? `Download ${board.name} as SVG` : 'Download SVG'
   }
   syncLayeredPhotoButtons()
@@ -7680,6 +7769,7 @@ function videoTransport() {
     <div class="video-composition-tools">
       <button type="button" id="composition-open" aria-haspopup="dialog" hidden>Compositions</button>
       <button type="button" id="multicam-open" aria-haspopup="dialog" hidden>Multicam</button>
+      <button type="button" id="motion-scene-open" aria-haspopup="dialog" hidden>Motion effects</button>
     </div>
     ${videoCaptionControls()}
     <div class="video-rail">
@@ -16762,6 +16852,8 @@ const paragraphs = () => doc.docs?.paragraphs || []
 const docsMaxBytes = 1024 * 1024
 const docxMaxBytes = 16 * 1024 * 1024
 const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+const docsImportMime = {txt: 'text/plain', docx: docxMime, odt: 'application/vnd.oasis.opendocument.text',
+  rtf: 'application/rtf', doc: 'application/msword'}
 const docxScope = 'DOCX keeps supported styles, tracked edits and anchored comments. Detached comments stay in this project.'
 const docsMarkLabels = {bold: 'Bold', italic: 'Italic', underline: 'Underline', strike: 'Strikethrough'}
 const docsMarks = Object.keys(docsMarkLabels)
@@ -17193,14 +17285,22 @@ function docsPaper() {
     aria-label="Edit paragraph ${index + 1}${docsDrafts.has(item.id) ? ', unsaved draft' : ''}">${formattedDocText(docsDrafts.get(item.id)?.text ?? item.text, docsDrafts.get(item.id)?.runs ?? paragraphRuns(item)) || '<span class="docs-placeholder" aria-hidden="true">¶</span>'}</button>`) + docsPageBreak(item)).join('')
     + (!item && draft ? renderEditor() : '')
     + (!items.length && !draft ? `<div class="docs-empty">
-      <h2>Start writing</h2><p>Opening a file creates a separate project.</p>
+      <h2>Start writing</h2><p>Open a TXT, DOCX, ODT, RTF or DOC file as a separate project.</p>
       <div><button type="button" class="cta" data-action="docs-add">${icon('plus')}Add paragraph</button>
-      <button type="button" data-action="docs-open">${icon('folder-open')}Open TXT or DOCX…</button></div>
+      <button type="button" data-action="docs-open" title="Open a TXT, DOCX, ODT, RTF or DOC file as a new project">${icon('folder-open')}Open text document…</button></div>
       <small class="docs-file-scope">${docxScope}</small>
     </div>` : '')
 }
 
 function syncDocsControls() {
+  const report = Boolean(doc?.docs?.report)
+  for (const format of ['txt', 'md', 'rtf']) {
+    $(`[data-action="docs-download:${format}"]`).hidden = report
+  }
+  $('[data-action="docs-download:pdf"]').hidden = !report
+  $('#docs-exchange-scope').textContent = report
+    ? 'DOCX and ODT keep supported report structure. Print PDF keeps the page layout.'
+    : 'DOCX supports inline formatting and review. ODT and RTF support editable text and inline formatting.'
   const draft = docsDrafts.get(paragraphId)
   const item = paragraphs().find(item => item.id === paragraphId)
   const stale = Boolean(draft && draft.revision !== doc.revision)
@@ -17464,17 +17564,17 @@ async function importDocs(event) {
   const input = event.currentTarget, file = input.files[0]
   input.value = ''
   if (!file || busy || importing) return
-  const format = file.name.match(/\.(txt|docx)$/i)?.[1].toLowerCase()
-  if (!format) { say('Choose a .txt or .docx file'); return }
-  const isDocx = format === 'docx'
-  if (file.size > (isDocx ? docxMaxBytes : docsMaxBytes)) {
-    say(isDocx ? 'Choose a DOCX file of at most 16 MiB' : 'Choose a TXT file of at most 1 MiB')
+  const format = file.name.match(/\.(txt|docx|odt|rtf|doc)$/i)?.[1].toLowerCase()
+  if (!format) { say('Choose a .txt, .docx, .odt, .rtf or .doc file'); return }
+  const isText = format === 'txt'
+  if (file.size > (isText ? docsMaxBytes : docxMaxBytes)) {
+    say(isText ? 'Choose a TXT file of at most 1 MiB' : 'Choose a document of at most 16 MiB')
     return
   }
   importing = true
   try {
     const created = await request('/import-' + format, {method: 'POST',
-      headers: {'Content-Type': isDocx ? docxMime : 'text/plain', 'X-Liris-Filename': encodeURIComponent(file.name)},
+      headers: {'Content-Type': docsImportMime[format], 'X-Liris-Filename': encodeURIComponent(file.name)},
       body: file})
     if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
     location.assign(created.url + '#workspace=docs')
@@ -17498,13 +17598,14 @@ async function downloadIsCurrent(revision, active) {
 }
 
 async function downloadDocs(format) {
-  if (!doc.docs || docsDownload || !['txt', 'md', 'docx'].includes(format)) return
+  if (!doc.docs || docsDownload || !['txt', 'md', 'docx', 'odt', 'rtf', 'pdf'].includes(format)) return
   $('#docs-export-menu').hidePopover()
   const controller = new AbortController(), revision = doc.revision
   docsDownload = controller
   syncDocsControls()
   try {
-    const response = await fetch(`${projectPrefix}/export.${format}?revision=${doc.revision}`, {signal: controller.signal})
+    const endpoint = format === 'pdf' ? 'report.pdf' : 'export.' + format
+    const response = await fetch(`${projectPrefix}/${endpoint}?revision=${revision}`, {signal: controller.signal})
     if (!response.ok) await jsonReply(response)
     const blob = await response.blob()
     if (!await downloadIsCurrent(revision, () => !controller.signal.aborted && docsDownload === controller && mode === 'docs')) return
@@ -24619,6 +24720,7 @@ function setupStudioKeyboard() {
 function panels() {
   AafStudio.sync()
   MulticamStudio.sync()
+  MotionStudio.sync()
   symbolStudio?.sync()
   compositionEditor?.sync()
   $('[data-action="idml-place"]').hidden = mode !== 'canvas' || Boolean(doc.publication)
@@ -24950,6 +25052,7 @@ function scene(art, draft) {
   }
   const defs = svgEl('defs', {})
   const targets = new Map()
+  const patternSources = new Map()
   const place = (node, transform) => {
     if (transform) {
       const local = node.getAttribute('transform')
@@ -24969,8 +25072,8 @@ function scene(art, draft) {
   const layerAtFrame = id => {
     let layer = draft?.id === id ? draft : layers.get(id)
     if (id === paintId) {
-      if (showPaintDraft) layer = paintDraft.kind === 'solid' ? {...layer, fill: paintDraft.solid, gradient: undefined}
-        : {...layer, gradient: paintDraft.gradient, fill: paintDraft.gradient.stops[0].color}
+      if (showPaintDraft) layer = paintDraft.kind === 'solid' ? {...layer, fill: paintDraft.solid, gradient: undefined, pattern:undefined}
+        : {...layer, gradient: paintDraft.gradient, fill: paintDraft.gradient.stops[0].color, pattern:undefined}
     }
     if (id===lineId && draftStroke) layer={...layer,stroke_style:draftStroke}
     if (mode !== 'video') return layer
@@ -25003,6 +25106,10 @@ function scene(art, draft) {
       shape.setAttribute('mask', `url(#${id})`)
       return shape
     }
+    if (layer.pattern) {
+      const fill=drawPatternPaint(defs,layer.pattern,doc,patternSources,motif=>artwork(motif,{},dashBudget),place)
+      if (fill) return artwork(layer,{...attrs,fill},dashBudget)
+    }
     const gradient = layer.gradient
     if (!gradient) return artwork(layer, attrs, dashBudget)
     const id = 'studio-fill-' + defs.childElementCount
@@ -25010,9 +25117,19 @@ function scene(art, draft) {
     for (const [key,, fallback] of gradientGeometry[gradient.kind]) options[key] = gradientValue(gradient, key, fallback)
     if (gradient.units) options.gradientUnits = gradient.units
     if (gradient.spread) options.spreadMethod = gradient.spread
+    const repeats=gradient.spread && gradient.spread!=='pad' ? gradient.repeats ?? 1 : 1
+    const withinRepeat=(start,end)=>end/repeats+start*(1-1/repeats)
+    if (repeats>1 && gradient.kind==='linear') {
+      options.x2=withinRepeat(options.x1,options.x2)
+      options.y2=withinRepeat(options.y1,options.y2)
+    } else if (repeats>1) {
+      options.cx=withinRepeat(options.fx,options.cx)
+      options.cy=withinRepeat(options.fy,options.cy)
+      options.r/=repeats
+    }
     if (gradient.transform) options.gradientTransform = svgMatrix(gradient.transform)
     const definition = svgEl(gradient.kind === 'linear' ? 'linearGradient' : 'radialGradient', options)
-    for (const stop of gradient.stops) {
+    for (const stop of gradientPaintStops(gradient)) {
       definition.append(svgEl('stop', {offset: stop.offset, 'stop-color': stop.color, 'stop-opacity': stop.opacity ?? 1}))
     }
     defs.append(definition)
@@ -25031,7 +25148,8 @@ function scene(art, draft) {
       if (!layer.visible || layer.typography?.empty) return null
       const shape = filled(layer)
       targets.set(id, shape)
-      return composite(place(shape, transformFor(layer)), layer)
+      const element=place(shape, transformFor(layer))
+      return composite(drawLiveFilter(defs,layer.effects,doc.draw_appearance?.filters?.[id],element), layer)
     }
     const mask = group.clip && layerAtFrame(group.clip)
     if (mask?.videoInactive || mask?.videoCollapsed || mask?.typography?.empty) return null
@@ -25403,7 +25521,7 @@ function draw() {
   const pointPath = drag?.pointEdit?.preview
   const layer = drag?.creating ? preview : item && {...item, ...preview,
     ...(pointPath ? {d: pathString(pointPath)} : {})}
-  const targets = scene(art, layer)
+  const targets = MotionStudio.paint(art,board) ? new Map() : scene(art, layer)
   symbolStudio?.draw(art,board)
   drawPublication(art, board)
   if (mode === 'video') videoCaptions?.draw(art,board)
@@ -26413,6 +26531,7 @@ function update(next) {
   canvasComponentsPanel?.sync()
   canvasPenpotPanel?.sync()
   drawCompoundPanel?.sync()
+  drawAppearancePanel?.sync()
 }
 
 function connection(label, offline = false) {
@@ -27221,7 +27340,7 @@ function changeZoom(factor) {
 
 document.addEventListener('click', async event => {
   const svgLink = event.target.closest('a[data-board-export][href]')
-  if (svgLink && doc?.compounds) {
+  if (svgLink && (doc?.compounds || doc?.draw_appearance)) {
     event.preventDefault()
     const revision = doc.revision, board = activeBoard().id, workspace = mode
     try {
@@ -27230,7 +27349,8 @@ document.addEventListener('click', async event => {
       const svg = await response.blob()
       if (!await downloadIsCurrent(revision,()=>activeBoard().id===board&&mode===workspace)) return
       saveDownload(svg,svgLink.download)
-      say('SVG downloaded with the current compound paths. The project retains editable members.')
+      const warnings = doc.draw_appearance?.svg_losses ?? []
+      say(['SVG downloaded.', ...(doc.compounds ? ['Compound paths use the current result.'] : []), ...warnings].join(' '))
     } catch (error) { say(error.message,true) }
     return
   }
@@ -27384,6 +27504,11 @@ document.addEventListener('click', async event => {
   else if (['canvas-frame-clear','canvas-frame-discard','canvas-frame-review'].includes(action)) canvasFrameAction(action)
   else if (action === 'group-create') createGroup()
   else if (action === 'draw-compounds-open') drawCompoundPanel?.open(control,value)
+  else if (action === 'draw-appearance-open') {
+    const menu=$('#project-menu')
+    if(menu.matches(':popover-open'))menu.hidePopover()
+    drawAppearancePanel?.open(control,value)
+  }
   else if (action === 'boolean') combineShapes(value, control.closest('aside'))
   else if (action === 'collapse-group') {
     if (collapsed.has(value)) collapsed.delete(value)

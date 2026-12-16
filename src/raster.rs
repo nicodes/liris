@@ -487,6 +487,8 @@ impl Raster {
             fill_token: None,
             stroke_token: None,
             gradient: None,
+            pattern: None,
+            effects: Vec::new(),
             fill_rule: FillRule::Nonzero,
             stroke: "none".into(),
             stroke_width: 1.0,

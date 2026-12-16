@@ -10,7 +10,7 @@ use super::{
 };
 
 const XLINK: &str = "http://www.w3.org/1999/xlink";
-const PROPERTIES: [&str; 12] = [
+const PROPERTIES: [&str; 13] = [
     "x1",
     "y1",
     "x2",
@@ -23,6 +23,7 @@ const PROPERTIES: [&str; 12] = [
     "gradientUnits",
     "spreadMethod",
     "gradientTransform",
+    "data-liris-repeats",
 ];
 
 pub(super) fn is_gradient(node: Node<'_, '_>) -> bool {
@@ -215,22 +216,44 @@ impl<'a> Source<'a> {
             {
                 return Err("SVG gradients support only stop elements".into());
             }
-            if stops.len() == MAX_GRADIENT_STOPS {
-                return Err(format!("SVG gradient exceeds {MAX_GRADIENT_STOPS} stops"));
+            if stops.len() >= MAX_GRADIENT_STOPS * 2 - 1 {
+                return Err(format!(
+                    "SVG gradient exceeds {} stops including midpoint samples",
+                    MAX_GRADIENT_STOPS * 2 - 1
+                ));
             }
             stops.push(at_element(child, || stop(child))?);
         }
         Ok(Self {
             radial,
             attrs: PROPERTIES.map(|key| node.attribute(key)),
-            stops,
+            stops: reconstruct_midpoints(stops),
             href,
             nesting: 1,
         })
     }
 
     fn materialize(self, viewport: (f64, f64)) -> Result<Gradient, String> {
-        let [x1, y1, x2, y2, cx, cy, r, fx, fy, units, spread, transform] = self.attrs;
+        let [
+            x1,
+            y1,
+            x2,
+            y2,
+            cx,
+            cy,
+            r,
+            fx,
+            fy,
+            units,
+            spread,
+            transform,
+            repeats,
+        ] = self.attrs;
+        let repeats = repeats
+            .map(str::parse::<u16>)
+            .transpose()
+            .map_err(|_| "invalid SVG gradient repeat count")?
+            .unwrap_or(1);
         let units = match units.map(str::trim) {
             None | Some("objectBoundingBox") => Units::ObjectBoundingBox,
             Some("userSpaceOnUse") => Units::UserSpaceOnUse,
@@ -257,7 +280,7 @@ impl<'a> Source<'a> {
                 coordinate(value, units, basis)
             })
         };
-        let gradient = if self.radial {
+        let mut gradient = if self.radial {
             Gradient::Radial {
                 cx: coordinate(cx, w, 0.5)?,
                 cy: coordinate(cy, h, 0.5)?,
@@ -270,6 +293,7 @@ impl<'a> Source<'a> {
                     .transpose()?,
                 units,
                 spread,
+                repeats,
                 transform,
                 stops: self.stops,
             }
@@ -281,10 +305,12 @@ impl<'a> Source<'a> {
                 y2: coordinate(y2, h, 0.0)?,
                 units,
                 spread,
+                repeats,
                 transform,
                 stops: self.stops,
             }
         };
+        gradient.restore_repeat_extent();
         gradient.validate()?;
         Ok(gradient)
     }
@@ -328,7 +354,12 @@ fn stop(node: Node<'_, '_>) -> Result<Stop, String> {
         if attr.namespace().is_some()
             || !matches!(
                 attr.name(),
-                "offset" | "stop-color" | "stop-opacity" | "style"
+                "offset"
+                    | "stop-color"
+                    | "stop-opacity"
+                    | "style"
+                    | "data-liris-midpoint"
+                    | "data-vc-midpoint"
             )
         {
             return Err(format!(
@@ -361,7 +392,39 @@ fn stop(node: Node<'_, '_>) -> Result<Stop, String> {
         offset: ratio(node.attribute("offset").unwrap_or("0"))?,
         color: color(stop_color.trim())?,
         opacity: ratio(stop_opacity)?,
+        midpoint: node
+            .attribute("data-liris-midpoint")
+            .or_else(|| node.attribute("data-vc-midpoint"))
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| (0.13..=0.87).contains(value)),
     })
+}
+
+// A marked midpoint is still an ordinary SVG stop. Recover authoring data only
+// when its visible paint agrees with the stopped ramp on either side.
+fn reconstruct_midpoints(stops: Vec<Stop>) -> Vec<Stop> {
+    let mut authored: Vec<Stop> = Vec::new();
+    for (index, mut stop) in stops.iter().cloned().enumerate() {
+        if let Some(mid) = stop.midpoint
+            && let Some(left) = authored.last_mut()
+            && let Some(right) = stops.get(index + 1)
+            && left.midpoint.is_none()
+            && right.midpoint.is_none()
+            && left.offset < right.offset
+        {
+            let expected = Stop::interpolate_middle(left, right, mid);
+            if (expected.offset - stop.offset).abs() <= 0.00051
+                && (expected.opacity - stop.opacity).abs() <= 0.00051
+                && expected.color.eq_ignore_ascii_case(&stop.color)
+            {
+                left.midpoint = Some(mid);
+                continue;
+            }
+        }
+        stop.midpoint = None;
+        authored.push(stop);
+    }
+    authored
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6f344fe4800d6ed79567710c494cdb6e34ed823738209261fdff266b09f521ae -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6f711d35dbc4af3e4eaabadb8d616cedab584983c2fd2d03d89eccfc28b1a702 -->
 
 # Liris
 
@@ -194,6 +194,34 @@ Use `--gradient` on `create` or `set`. Each fill accepts 2 to 64 stops in ascend
 By default, coordinates are fractions of the shape bounds. Use `"units":"userSpaceOnUse"` for local artwork coordinates. Linear fills default to a horizontal transition from left to right. A radial fill defaults to a centered circle of radius 0.5 in object coordinates. Its focus follows its center unless you set `fx` or `fy`. Use `spread` to choose `pad`, `repeat` or `reflect` outside the stops. An optional `transform` takes six numbers in SVG matrix order.
 
 SVG import resolves local gradient references in `defs`. Each layer gets its own editable copy. Gradients apply to fills only. Give both shapes solid or empty fills before combining them with a boolean operation.
+
+Use **Midpoint to next %** to shift the halfway color between distinct stops, or **Reverse** to change direction. For a stop on the CLI, use `"midpoint":0.35` to put that halfway color 35% of the way to the next stop. Supported values run from 0.13 to 0.87. A repeating or reflected gradient can specify `"repeats":3` to fit three periods across the vector.
+
+### Make a repeating tile
+
+In Draw, select the artwork for a tile. Open **Projects → Patterns and live effects**. Name a pattern, choose grid or staggered rows or columns, then apply the fill to another shape. This example draws a flower from four shapes. The card has a separate shadow.
+
+```sh
+liris draw new garden.json --width 384 --height 216
+liris draw create garden.json path petal --x 17 --y 0 --width 24 --height 34 --d 'M12 0 Q35 23 12 34 Q-11 23 12 0 Z' --fill '#fb9c74'
+liris draw create garden.json path leaf --x 0 --y 18 --width 28 --height 25 --d 'M0 0 Q25 1 28 25 Q1 22 0 0 Z' --fill '#9ed5b6'
+liris draw create garden.json path bud --x 30 --y 18 --width 28 --height 25 --d 'M28 0 Q3 1 0 25 Q27 22 28 0 Z' --fill '#468786'
+liris draw create garden.json ellipse seed --x 25 --y 17 --width 8 --height 8 --fill '#ffdc90'
+liris draw create-pattern garden.json blossom petal leaf bud seed --width 68 --height 57 --layout brick-row --offset 0.5
+liris draw create garden.json rectangle paper --x 0 --y 0 --width 384 --height 216 --fill '#f9e5c3'
+liris draw create garden.json rectangle card --x 24 --y 20 --width 336 --height 176 --fill '#173b4c'
+liris draw add-live-effect garden.json card --kind drop-shadow --x 0 --y 6 --blur 9 --color '#6e3c2e' --opacity 0.5
+liris draw create garden.json rectangle print --x 24 --y 20 --width 336 --height 176 --fill '#173b4c'
+liris draw bind-pattern garden.json print blossom --matrix 1,0,0,1,22,23
+liris draw read-appearance garden.json print
+liris draw export garden.json garden.svg
+liris draw import returned-garden.json garden.svg
+liris draw render returned-garden.json cloth.png --scale 2
+```
+
+The swatch copies its artwork. Later edits to the original shapes leave it unchanged. To revise every bound fill, use **Place editable copy**, edit that copy, then use **Replace tile artwork**. Use `set-pattern` for tile spacing and `bind-pattern` with a six-number matrix for the placement on one shape. Use `clear-pattern` to restore its solid fill before removing a bound swatch.
+
+Under **Live effects**, add, reorder, bypass or remove drop shadows and Gaussian blur. Read `draw describe add-live-effect` for settings. Effects run in order. SVG export omits bypassed effects, so keep the project to restore them.
 
 ## Group, transform and clip
 
@@ -1272,6 +1300,30 @@ liris video render pier.json pier.mov --format mov --audio none --burn-captions 
 
 The frame at 12 contains both lines. The title disappears at frame 24 and the cue disappears at frame 36. Caption ranges include the start frame and exclude the end frame. Tracks store Unicode text and language. Keep the sidecar file to let viewers turn captions off, or pass `--burn-captions` to include a specific enabled track in the pixels. A timed title is part of the picture either way.
 
+### Animate a mask, matte, camera and light
+
+In Video, open **Motion effects**. Choose a layer mask, track matte, layer depth, stage camera or ambient light. Select the frame before saving a key. Scrub to check the result. The camera and light affect only picture layers with depth keys. Move closer by increasing the camera zoom or decreasing the layer depth.
+
+```sh
+liris video new studio-rig.json --width 120 --height 80
+liris video set-timeline studio-rig.json --fps 12 --frames 18
+liris draw create studio-rig.json rectangle card --x 18 --y 12 --width 84 --height 56 --fill '#ce7140'
+liris draw create studio-rig.json ellipse gate --x 23 --y 5 --width 50 --height 70 --fill '#aaaaaa'
+liris video set-mask-key studio-rig.json card 0 --x 4 --y 4 --width 46 --height 46 --opacity 1
+liris video set-mask-key studio-rig.json card 12 --x 30 --y 4 --width 46 --height 46 --opacity 0.4
+liris video set-matte studio-rig.json card gate --mode alpha
+liris video set-depth-key studio-rig.json card 0 --z 0
+liris video set-camera-key studio-rig.json 0 --x 60 --y 40 --zoom 80 --distance 80
+liris video set-camera-key studio-rig.json 12 --x 72 --y 40 --zoom 120 --distance 80
+liris video set-light-key studio-rig.json 0 --intensity 100 --color '#ffffff'
+liris video set-light-key studio-rig.json 12 --intensity 40 --color '#ffcc99'
+liris video read-motion studio-rig.json --frame 6
+liris video render studio-rig.json mid-rig.png --frame 6
+liris video render studio-rig.json full-rig.png --format apng
+```
+
+Mask coordinates are relative to the layer. A track matte uses a second picture layer’s alpha or luminance and can invert that value. Choose a different layer without its own matte. Use top-level picture layers outside symbols and multicamera groups. Key interpolation supports linear changes and holds. The camera is front-facing and the light is uniform. Use `read-motion` to inspect the stored settings and the values evaluated for a single frame.
+
 ### Export an animation
 
 Choose **Export video** in Video or the arrow beside **Export SVG** in Draw to download a still PNG or JPEG, animated PNG (APNG) or animated GIF. For animation, choose the first and last frames, scale, background and play count. A play count of zero repeats forever. Each export reads one saved project revision.
@@ -2153,7 +2205,7 @@ liris sculpt export-texture-channel finish.json finish-metallic.png --material D
 
 ## Write in Docs
 
-In Studio, open **Docs** and add a paragraph, or choose **Open TXT or DOCX** to start a project from a file. Click a paragraph on the page to edit it. Choose a style in the inspector. Press Enter to split at the cursor or Ctrl+S (⌘S on Mac) to save the current draft. Pasting multiple lines and saving creates one paragraph per line in a single edit.
+In Studio, open **Docs** and add a paragraph, or choose **Open text document** to start a project from a file. Click a paragraph on the page to edit it. Choose a style in the inspector. Press Enter to split at the cursor or Ctrl+S (⌘S on Mac) to save the current draft. Pasting multiple lines and saving creates one paragraph per line in a single edit.
 
 Drafts stay in the browser until saved. Exports reflect saved paragraphs. If the CLI saves a change while you type, review the latest paragraph before saving your draft or discard the draft to keep the saved version.
 
@@ -2442,7 +2494,7 @@ liris docs export notice.json accepted.txt
 
 A paragraph can have one pending proposal for its text, style or inline formatting. Use `accept-change` or `reject-change` with the proposal ID or `--all`. The accepted text supplies plain text, Markdown and mail merge. DOCX keeps supported changes by one author per paragraph and anchored comments with replies and resolution. Import assigns new IDs. Comment ranges count Unicode scalar values from zero and exclude the end. When an edit overlaps a range, the thread can detach. Detached threads keep their quotes in the local project and are omitted from DOCX.
 
-The export filename selects TXT, Markdown (`.md`), DOCX, CSV, TSV or XLSX. Use `--format` for standard output.
+The export filename selects TXT, Markdown (`.md`), DOCX, ODT, RTF, PDF, CSV, TSV or XLSX. PDF text export requires a report. Use `--format` for standard output.
 
 ### Lay out a report for print
 
@@ -2472,7 +2524,7 @@ liris docs export-report trip.json river.pdf
 
 The report uses left-to-right text and bundled fonts. Check the preview for supported glyphs. Use the PDF for the complete paginated result or `render-report-page` for an SVG of one page. The native project keeps the editable styles, paragraph anchors, sections and references.
 
-### Exchange a DOCX file
+### Exchange text and reports
 
 Use DOCX to transfer paragraph text, the five supported paragraph styles and direct bold, italic, single underline and strikethrough formatting. In Studio choose **Export** and **Download DOCX**. Each export creates a new document. Keep your original if you need other formatting, page layout, metadata or other content beyond these paragraphs.
 
@@ -2484,7 +2536,22 @@ liris docs inspect revised.json p-1
 
 The importer recognizes a `.docx` extension regardless of case. For a stream use `liris docs import revised.json - --format docx` with a fresh destination. Use `--format txt` to select plain text explicitly. Imported paragraphs get new IDs in document order.
 
-Imports accept DOCX packages up to 16 MiB with the main text in `word/document.xml`. The 1 MiB text and paragraph limits still apply. The reader checks expanded size and XML complexity and rejects unsupported content such as tables, pictures, tracked changes, external relationships and unknown paragraph styles. Only open a DOCX here for paragraph editing. Liris omits page layout and can drop unsupported run properties. Unsupported underline styles such as double or dotted are rejected.
+In Docs, use **Open text document** for TXT, DOCX, ODT, RTF or DOC. The following commands use the river report and revised document above. Open the returned report’s second sheet to inspect its printed number.
+
+```sh
+liris docs export trip.json river.docx
+liris docs import returned-trip.json river.docx
+liris docs export returned-trip.json river.odt
+liris docs import second-trip.json river.odt
+liris docs read-report second-trip.json --page 2
+liris docs export second-trip.json returned-trip.pdf
+liris docs export revised.json revised.rtf
+liris docs import returned-text.json revised.rtf
+```
+
+DOCX and ODT can carry editable reports with named paragraph styles, next-page sections, running headers and footers, rectangular tables, repeated headers and page or text references. Liris maps external typefaces to supported fonts and normalizes columns to equal widths. Keep the project for original IDs, exact typography, table numbers and review history. Compare the PDF when page layout matters.
+
+RTF supports ordinary text and direct marks. Legacy Word 97–2003 DOC import reads supported main text, paragraph breaks, tabs and soft breaks. It does not preserve the page layout or formatting. These importers accept up to 16 MiB per document. The text limit is 1 MiB. Complex fields, embedded objects, encryption, macros, merged table cells and unsupported layout features have no editable conversion. Keep your source files.
 
 ### Build and present slides
 

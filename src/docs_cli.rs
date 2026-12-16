@@ -105,7 +105,24 @@ pub(super) const VERBS: &[&str] = &[
     "describe",
     "help",
 ];
-pub(super) const DOCX_SCOPE: &str = "DOCX preserves supported paragraph styles and direct bold, italic, single underline and strikethrough. Each paragraph can carry a single author's changes and anchored comments with replies and resolution. Page layout is outside its scope. Detached threads remain in the project. TXT, Markdown and mail merge use accepted text. Export creates a fresh DOCX package.";
+pub(super) const DOCX_SCOPE: &str = "Ordinary DOCX preserves supported paragraph styles, direct bold, italic, underline and strike, and compatible review content. Reports exchange editable paragraphs, named styles, running text, section page labels, intact table rows and page or text bookmark references in DOCX and ODT. See document_exchange for the supported subset.";
+pub(super) const ODT_MEDIA_TYPE: &str = "application/vnd.oasis.opendocument.text";
+pub(super) const RTF_MEDIA_TYPE: &str = "application/rtf";
+pub(super) const DOC_MEDIA_TYPE: &str = "application/msword";
+
+pub(super) fn exchange_help() -> Value {
+    json!({
+        "docx":"Use existing text and review interchange for ordinary DOCX. Supported reports use standard editable paragraphs, named styles, equal page and body margins, next-page sections, running text, unsplit table rows with one optional repeating header, and page or text bookmark references.",
+        "odt":"Editable static ODT with the same report concepts in office:text, paragraph styles, master pages, table rows and bookmark references. Packages use standard MIME manifests and internal XML only.",
+        "rtf":"RTF 1 plain stories with Windows-1252 escape bytes, Unicode, supported paragraph styles and direct marks. RTF import rejects complex layouts, fields and objects. RTF export requires ordinary Docs paragraphs. RTF page geometry and typography outside supported inline marks and paragraph styles normalize to native defaults.",
+        "doc":"Import only. Supported Word 97–2003 version-3 compound binary DOC main stories use a bounded piece table. Keeps editable Unicode text, paragraphs, tabs, soft breaks and page breaks. For editable typography and review, use DOCX.",
+        "limits":"Report exchange requires equal body margins, uniform table row minimums, and rectangular plain text cells. Column widths normalize to equal shares. External typefaces and named-style weight map to the bundled sans or bold serif family. Import remaps IDs and may place literal reference prefix text in the paragraph.",
+        "unsupported":"Report table ordinal references, review overlays, fields other than supported page and bookmark references, merged cells, footnotes, unsupported layouts, macros, encryption, embedded content and external references have no editable conversion. Keep the native report or export its print PDF.",
+        "pdf":"The report PDF is searchable vector print output. Import PDF to organize its pages as PDF pages.",
+        "examples":["liris docs import opened.json field.odt","liris docs import archive.json notes.doc","liris docs export field.json field.docx --if-revision 4","liris docs export field.json - --format odt","liris docs export notes.json notes.rtf","liris docs export field.json print.pdf"]
+    })
+}
+
 pub(super) const INLINE_MARKS: &[&str] = &["bold", "italic", "underline", "strike"];
 
 pub(super) fn inline_format_help() -> Value {
@@ -343,8 +360,12 @@ pub(super) fn new(args: &[String]) -> Result<Document> {
     Document::new_docs()
 }
 
-pub(super) const IMPORT_FORMATS: &[&str] = &["txt", "docx", "csv", "tsv", "xlsx", "pptx"];
-pub(super) const EXPORT_FORMATS: &[&str] = &["txt", "md", "docx", "csv", "tsv", "xlsx"];
+pub(super) const IMPORT_FORMATS: &[&str] = &[
+    "txt", "docx", "odt", "rtf", "doc", "csv", "tsv", "xlsx", "pptx",
+];
+pub(super) const EXPORT_FORMATS: &[&str] = &[
+    "txt", "md", "docx", "odt", "rtf", "pdf", "csv", "tsv", "xlsx",
+];
 pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Export preserves direct bold, italic, single underline, strikethrough, RGB text and fill colors, horizontal alignment, and number, percent and dollar currency formatting. Supported live column, bar, line and area charts exchange as editable definitions. Chart styling and position are omitted. Pivot reports export as saved cells. Supported named tables retain ranges, styles, banding and emphasis. Import with --without-charts or --without-tables to skip either feature. Both options may be combined. Macros and external workbook resources are outside XLSX interchange.";
 pub(super) const IMPORT_SHEET_SCOPE: &str = "Adds a new sheet to an existing project as one undoable edit. The name defaults to its ID. Use a .csv or .tsv extension or specify --format, required for stdin. --as-text preserves fields such as 0012, 5.00, TRUE and leading apostrophes as literal text.";
 pub(super) const FIRST_SHEET_NAME: &str = "Sheet 1";
@@ -363,15 +384,20 @@ fn extension(path: &str) -> Option<&'static str> {
     EXPORT_FORMATS
         .iter()
         .copied()
-        .chain(std::iter::once("pptx"))
+        .chain(["pptx", "doc"])
         .find(|format| ext.eq_ignore_ascii_case(format))
 }
 
 fn check_structured_extension(path: &str, format: &str) -> Result<()> {
     if let Some(extension) = extension(path)
         && extension != format
-        && (matches!(extension, "csv" | "tsv" | "xlsx" | "pptx")
-            || matches!(format, "csv" | "tsv" | "xlsx" | "pptx"))
+        && (matches!(
+            extension,
+            "csv" | "tsv" | "xlsx" | "pptx" | "odt" | "rtf" | "doc" | "pdf"
+        ) || matches!(
+            format,
+            "csv" | "tsv" | "xlsx" | "pptx" | "odt" | "rtf" | "doc" | "pdf"
+        ))
     {
         return Err(format!(
             "--format {format} conflicts with the .{extension} extension"
@@ -381,7 +407,7 @@ fn check_structured_extension(path: &str, format: &str) -> Result<()> {
 }
 
 pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
-    const SYNTAX: &str = "Expected liris docs import PROJECT SOURCE|- [--format txt|docx|csv|tsv|xlsx|pptx] [--without-charts] [--without-tables]";
+    const SYNTAX: &str = "Expected liris docs import PROJECT SOURCE|- [--format txt|docx|odt|rtf|doc|csv|tsv|xlsx|pptx] [--without-charts] [--without-tables]";
     let [source, rest @ ..] = args else {
         return Err(SYNTAX.into());
     };
@@ -415,6 +441,9 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
             .filter(|format| IMPORT_FORMATS.contains(format))
             .unwrap_or("txt")
     });
+    if extension(source) == Some("pdf") {
+        return Err("Use liris docs import-pdf for PDF page projects".into());
+    }
     if without_charts && format != "xlsx" {
         return Err("--without-charts is only supported for XLSX import".into());
     }
@@ -426,7 +455,7 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
         .check_new_destination()
         .map_err(|error| error.to_string())?;
     let limit = match format {
-        "docx" => DOCX_IMPORT_MAX_BYTES,
+        "docx" | "odt" | "rtf" | "doc" => DOCX_IMPORT_MAX_BYTES,
         "xlsx" => XLSX_IMPORT_MAX_BYTES,
         "pptx" => liris::PPTX_IMPORT_MAX_BYTES,
         "txt" => TXT_IMPORT_MAX_BYTES,
@@ -438,6 +467,9 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
     } else {
         match format {
             "docx" => Document::from_docx(&bytes),
+            "odt" => Document::from_odt(&bytes),
+            "rtf" => Document::from_rtf(&bytes),
+            "doc" => Document::from_legacy_doc(&bytes),
             "xlsx" => Document::from_xlsx_with_options(&bytes, without_charts, without_tables),
             "pptx" => Document::from_pptx(&bytes),
             _ => Document::from_txt(&bytes),
@@ -581,7 +613,7 @@ pub(super) fn paragraph_index(value: &str) -> Result<u32> {
 }
 
 pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
-    let syntax = "Expected liris docs export PROJECT OUTPUT|- [--format txt|md|docx|csv|tsv|xlsx] [--sheet ID]";
+    let syntax = "Expected liris docs export PROJECT OUTPUT|- [--format txt|md|docx|odt|rtf|pdf|csv|tsv|xlsx] [--sheet ID]";
     let [target, flags @ ..] = args else {
         return Err(syntax.into());
     };
@@ -599,12 +631,18 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
             _ => return Err(syntax.into()),
         }
     }
+    if extension(target) == Some("doc") {
+        return Err("Binary DOC is import-only. Choose DOCX, ODT or RTF export.".into());
+    }
     if extension(target) == Some("pptx") {
         return Err("Use liris docs export-slides for PPTX output".into());
     }
     let format = format.or_else(|| extension(target)).ok_or(syntax)?;
     check_structured_extension(target, format)?;
     let delimited = delimiter(format);
+    if !EXPORT_FORMATS.contains(&format) {
+        return Err(syntax.into());
+    }
     if sheet.is_some() && delimited.is_none() {
         return Err("--sheet applies only to CSV and TSV output".into());
     }
@@ -615,6 +653,9 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
         } else {
             match format {
                 "docx" => snapshot.document.export_docx()?,
+                "odt" => snapshot.document.export_odt()?,
+                "rtf" => snapshot.document.export_rtf()?,
+                "pdf" => snapshot.document.export_report_pdf()?,
                 "xlsx" => snapshot.document.export_xlsx()?,
                 "md" => snapshot.document.export_md()?.into_bytes(),
                 _ => snapshot.document.export_txt()?.into_bytes(),
@@ -629,6 +670,9 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
     } else {
         match format {
             "docx" => snapshot.write_docx(path),
+            "odt" => snapshot.write_odt(path),
+            "rtf" => snapshot.write_rtf(path),
+            "pdf" => snapshot.write_report_pdf(path),
             "xlsx" => snapshot.write_xlsx(path),
             "md" => snapshot.write_md(path),
             _ => snapshot.write_txt(path),

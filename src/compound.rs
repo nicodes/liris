@@ -736,6 +736,8 @@ fn check_operand(layer: &Layer) -> Result<(), String> {
         || layer.typography.is_some()
         || layer.instance.is_some()
         || layer.gradient.is_some()
+        || layer.pattern.is_some()
+        || !layer.effects.is_empty()
         || !layer.keyframes.is_empty()
         || layer.span.is_some()
         || !layer.blend.is_normal()

@@ -1,0 +1,359 @@
+use std::{collections::BTreeMap, fmt::Write as _};
+
+use super::{
+    super::{
+        ReportAlign, ReportFont, ReportNumbering, ReportPaper, ReportReferenceFormat,
+        ReportSection, ReportStyle,
+    },
+    Docs, Paragraph, ReportSource, XML_HEADER, package, style_id, text,
+};
+use crate::docs::{
+    Marks,
+    docx::{WORD, write_run},
+};
+
+mod read;
+pub(in crate::docs) use read::read_docx;
+
+const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const CONTENT: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
+const TYPES: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+const CAPTION: &str = "LirisTableCaption";
+
+pub(in crate::docs) fn write_docx(docs: &Docs) -> Result<Vec<u8>, String> {
+    let source = ReportSource::new(docs)?;
+    let mut xml =
+        format!("{XML_HEADER}<w:document xmlns:w=\"{WORD}\" xmlns:r=\"{OFFICE}\"><w:body>");
+    let mut styles = style_sheet(&source)?;
+    let mut parts = Vec::new();
+    let mut rels = format!(
+        "{XML_HEADER}<Relationships xmlns=\"{RELS}\"><Relationship Id=\"styles\" Type=\"{OFFICE}/styles\" Target=\"styles.xml\"/>"
+    );
+    let mut content = format!(
+        "{XML_HEADER}<Types xmlns=\"{CONTENT}\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"{TYPES}.document.main+xml\"/><Override PartName=\"/word/styles.xml\" ContentType=\"{TYPES}.styles+xml\"/>"
+    );
+    let mut counter = 0;
+    for (index, (_, section)) in source.sections.iter().enumerate() {
+        for (kind, value) in [
+            ("header", section.header.clone()),
+            ("footer", footer(section)),
+        ] {
+            let id = index + 1;
+            let name = format!("{kind}{id}.xml");
+            let tag = if kind == "header" { "hdr" } else { "ftr" };
+            let _ = write!(
+                rels,
+                "<Relationship Id=\"{kind}{id}\" Type=\"{OFFICE}/{kind}\" Target=\"{name}\"/>"
+            );
+            let _ = write!(
+                content,
+                "<Override PartName=\"/word/{name}\" ContentType=\"{TYPES}.{kind}+xml\"/>"
+            );
+            let mut part = format!(
+                "{XML_HEADER}<w:{tag} xmlns:w=\"{WORD}\"><w:p><w:pPr><w:pStyle w:val=\"LirisRunning\"/></w:pPr>"
+            );
+            running(&mut part, &value)?;
+            let _ = write!(part, "</w:p></w:{tag}>");
+            parts.push((format!("word/{name}"), part));
+        }
+    }
+    let mut section_index = 0;
+    for paragraph in &docs.paragraphs {
+        let (_, section) = source.sections[section_index];
+        if source
+            .sections
+            .get(section_index + 1)
+            .is_some_and(|(_, next)| next.start.as_deref() == Some(&paragraph.id))
+        {
+            xml.push_str("<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"20\" w:lineRule=\"exact\"/><w:rPr><w:sz w:val=\"2\"/></w:rPr>");
+            write_section(&mut xml, &source.report.paper, section, section_index + 1);
+            xml.push_str("</w:pPr></w:p>");
+            section_index += 1;
+        }
+        let mut style = source
+            .style(paragraph)
+            .map(style_id)
+            .unwrap_or_else(|| paragraph.style.word_id().into());
+        if paragraph.style != crate::docs::ParagraphStyle::Normal
+            && source.style(paragraph).is_some()
+        {
+            let custom = &source.report.styles[source.style(paragraph).expect("named style")];
+            let id = format!("{style}{}", paragraph.style.word_id());
+            if !styles.contains_key(&id) {
+                styles.insert(id.clone(), named_style(&id, custom, Some(paragraph.style))?);
+            }
+            style = id;
+        }
+        let _ = write!(xml, "<w:p><w:pPr><w:pStyle w:val=\"{style}\"/></w:pPr>");
+        begin_mark(&mut xml, source.anchor(paragraph), &mut counter);
+        paragraph_body(&mut xml, paragraph)?;
+        end_mark(&mut xml, counter);
+        for (reference, target, cached) in source.references(paragraph) {
+            write_run(&mut xml, &reference.prefix, Marks::default())?;
+            let code = if matches!(reference.format, ReportReferenceFormat::Page) {
+                "PAGEREF"
+            } else {
+                "REF"
+            };
+            field(&mut xml, &format!("{code} {target}"), cached)?;
+            write_run(&mut xml, &reference.suffix, Marks::default())?;
+        }
+        if paragraph.page_break_after {
+            xml.push_str("<w:r><w:br w:type=\"page\"/></w:r>");
+        }
+        xml.push_str("</w:p>");
+        for id in &source.report.table_order {
+            let table = &source.report.tables[id];
+            if table.after == paragraph.id {
+                let bookmark = &source.table_marks[id.as_str()];
+                let _ = write!(
+                    xml,
+                    "<w:p><w:pPr><w:pStyle w:val=\"{CAPTION}\"/><w:keepNext/></w:pPr>"
+                );
+                begin_mark(&mut xml, bookmark, &mut counter);
+                write_run(&mut xml, &table.caption, Marks::default())?;
+                end_mark(&mut xml, counter);
+                xml.push_str("</w:p>");
+                let paper = &source.report.paper;
+                write_table(&mut xml, table, paper.width - 2.0 * paper.margin)?;
+            }
+        }
+    }
+    write_section(
+        &mut xml,
+        &source.report.paper,
+        source.sections[section_index].1,
+        section_index + 1,
+    );
+    xml.push_str("</w:body></w:document>");
+    rels.push_str("</Relationships>");
+    content.push_str("</Types>");
+    parts.extend([
+        ("[Content_Types].xml".into(),content),
+        ("_rels/.rels".into(),format!("{XML_HEADER}<Relationships xmlns=\"{RELS}\"><Relationship Id=\"document\" Type=\"{OFFICE}/officeDocument\" Target=\"word/document.xml\"/></Relationships>")),
+        ("word/document.xml".into(),xml),
+        ("word/_rels/document.xml.rels".into(),rels),
+        ("word/styles.xml".into(),format!("{XML_HEADER}<w:styles xmlns:w=\"{WORD}\">{}</w:styles>",styles.into_values().collect::<String>())),
+    ]);
+    package(parts, None)
+}
+
+fn paragraph_body(xml: &mut String, paragraph: &Paragraph) -> Result<(), String> {
+    if paragraph.runs.is_empty() {
+        write_run(xml, &paragraph.text, Marks::default())?;
+        return Ok(());
+    }
+    let offsets = paragraph
+        .text
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain(std::iter::once(paragraph.text.len()))
+        .collect::<Vec<_>>();
+    let mut cursor = 0;
+    for run in &paragraph.runs {
+        let (start, end) = (offsets[run.start], offsets[run.end]);
+        write_run(xml, &paragraph.text[cursor..start], Marks::default())?;
+        write_run(xml, &paragraph.text[start..end], run.marks())?;
+        cursor = end;
+    }
+    write_run(xml, &paragraph.text[cursor..], Marks::default())?;
+    Ok(())
+}
+
+fn begin_mark(xml: &mut String, name: &str, counter: &mut usize) {
+    *counter += 1;
+    let _ = write!(
+        xml,
+        "<w:bookmarkStart w:id=\"{counter}\" w:name=\"{name}\"/>"
+    );
+}
+
+fn end_mark(xml: &mut String, counter: usize) {
+    let _ = write!(xml, "<w:bookmarkEnd w:id=\"{counter}\"/>");
+}
+
+fn field(xml: &mut String, code: &str, result: &str) -> Result<(), String> {
+    let code = text(code)?;
+    let _ = write!(xml, "<w:fldSimple w:instr=\" {code} \" w:dirty=\"true\">");
+    write_run(xml, result, Marks::default())?;
+    xml.push_str("</w:fldSimple>");
+    Ok(())
+}
+
+pub(super) fn footer(section: &ReportSection) -> String {
+    if matches!(section.numbering, ReportNumbering::None) || section.footer.contains("{page}") {
+        section.footer.clone()
+    } else if section.footer.is_empty() {
+        "{page}".into()
+    } else {
+        format!("{}   ·   {{page}}", section.footer)
+    }
+}
+
+fn running(xml: &mut String, mut text: &str) -> Result<(), String> {
+    while let Some((before, after)) = text.split_once("{page}") {
+        write_run(xml, before, Marks::default())?;
+        field(xml, "PAGE", "1")?;
+        text = after;
+    }
+    write_run(xml, text, Marks::default())?;
+    Ok(())
+}
+
+fn write_section(xml: &mut String, paper: &ReportPaper, section: &ReportSection, id: usize) {
+    let fmt = match section.numbering {
+        ReportNumbering::Decimal | ReportNumbering::None => "decimal",
+        ReportNumbering::UpperRoman => "upperRoman",
+        ReportNumbering::LowerRoman => "lowerRoman",
+        ReportNumbering::UpperLetter => "upperLetter",
+        ReportNumbering::LowerLetter => "lowerLetter",
+    };
+    let _ = write!(
+        xml,
+        "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"header{id}\"/><w:footerReference w:type=\"default\" r:id=\"footer{id}\"/><w:type w:val=\"nextPage\"/><w:pgSz w:w=\"{}\" w:h=\"{}\"/><w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"240\" w:footer=\"200\" w:gutter=\"0\"/><w:pgNumType w:fmt=\"{fmt}\"",
+        twips(paper.width),
+        twips(paper.height),
+        twips(paper.margin),
+        twips(paper.margin),
+        twips(paper.margin),
+        twips(paper.margin),
+    );
+    if let Some(start) = section.start_number {
+        let _ = write!(xml, " w:start=\"{start}\"");
+    }
+    xml.push_str("/></w:sectPr>");
+}
+
+fn write_table(
+    xml: &mut String,
+    table: &super::super::ReportTable,
+    width: f32,
+) -> Result<(), String> {
+    let columns = table.rows[0].len();
+    let column_width = twips(width / columns as f32);
+    let _ = write!(
+        xml,
+        "<w:tbl><w:tblPr><w:tblW w:w=\"{}\" w:type=\"dxa\"/><w:tblLayout w:type=\"fixed\"/><w:tblBorders>",
+        twips(width)
+    );
+    for edge in ["top", "left", "bottom", "right", "insideH", "insideV"] {
+        let _ = write!(
+            xml,
+            "<w:{edge} w:val=\"single\" w:sz=\"4\" w:color=\"90A3AA\"/>"
+        );
+    }
+    xml.push_str("</w:tblBorders><w:tblCellMar><w:left w:w=\"100\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>");
+    for _ in 0..columns {
+        let _ = write!(xml, "<w:gridCol w:w=\"{column_width}\"/>");
+    }
+    xml.push_str("</w:tblGrid>");
+    for (index, row) in table.rows.iter().enumerate() {
+        let header = index == 0 && table.header;
+        let _ = write!(
+            xml,
+            "<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val=\"{}\" w:hRule=\"atLeast\"/>",
+            twips(table.row_height)
+        );
+        if header {
+            xml.push_str("<w:tblHeader/>");
+        }
+        xml.push_str("</w:trPr>");
+        for cell in row {
+            let _ = write!(
+                xml,
+                "<w:tc><w:tcPr><w:tcW w:w=\"{column_width}\" w:type=\"dxa\"/>"
+            );
+            if header {
+                xml.push_str("<w:shd w:val=\"clear\" w:fill=\"EFF6F7\"/>");
+            }
+            xml.push_str("</w:tcPr><w:p><w:pPr><w:pStyle w:val=\"LirisTableCell\"/></w:pPr>");
+            write_run(
+                xml,
+                cell,
+                Marks {
+                    bold: header.then_some(true),
+                    ..Marks::default()
+                },
+            )?;
+            xml.push_str("</w:p></w:tc>");
+        }
+        xml.push_str("</w:tr>");
+    }
+    xml.push_str("</w:tbl>");
+    Ok(())
+}
+
+fn twips(value: f32) -> u32 {
+    (value * 20.0).round() as u32
+}
+
+fn named_style(
+    id: &str,
+    style: &ReportStyle,
+    builtin: Option<crate::docs::ParagraphStyle>,
+) -> Result<String, String> {
+    let name = text(&style.name)?;
+    let (face, bold) = match style.font {
+        ReportFont::Sans => ("DejaVu Sans", ""),
+        ReportFont::Serif => ("DejaVu Serif", "<w:b/>"),
+    };
+    let align = match style.align {
+        ReportAlign::Left => "left",
+        ReportAlign::Center => "center",
+        ReportAlign::Right => "right",
+    };
+    let color = style.color[1..].to_ascii_uppercase();
+    let outline = match builtin {
+        Some(crate::docs::ParagraphStyle::Heading1) => "<w:outlineLvl w:val=\"0\"/>",
+        Some(crate::docs::ParagraphStyle::Heading2) => "<w:outlineLvl w:val=\"1\"/>",
+        Some(crate::docs::ParagraphStyle::Heading3) => "<w:outlineLvl w:val=\"2\"/>",
+        _ => "",
+    };
+    let default = if id == "Normal" {
+        " w:default=\"1\""
+    } else {
+        ""
+    };
+    Ok(format!(
+        "<w:style w:type=\"paragraph\"{default} w:styleId=\"{id}\"><w:name w:val=\"{name}\"/><w:pPr><w:spacing w:before=\"0\" w:after=\"{}\" w:line=\"{}\" w:lineRule=\"exact\"/><w:jc w:val=\"{align}\"/>{outline}</w:pPr><w:rPr><w:rFonts w:ascii=\"{face}\" w:hAnsi=\"{face}\"/>{bold}<w:color w:val=\"{color}\"/><w:sz w:val=\"{}\"/></w:rPr></w:style>",
+        twips(style.after),
+        twips(style.leading),
+        (style.size * 2.0).round(),
+    ))
+}
+
+fn style_sheet(source: &ReportSource<'_>) -> Result<BTreeMap<String, String>, String> {
+    use crate::docs::ParagraphStyle::{Heading1, Heading2, Heading3, Normal, Quote};
+    let mut out = BTreeMap::new();
+    for builtin in [Normal, Heading1, Heading2, Heading3, Quote] {
+        let mut style = ReportStyle::preset(builtin);
+        style.name = builtin.word_id().into();
+        let id = builtin.word_id();
+        out.insert(id.into(), named_style(id, &style, Some(builtin))?);
+    }
+    for (id, style) in &source.report.styles {
+        let key = style_id(id);
+        out.insert(key.clone(), named_style(&key, style, None)?);
+    }
+    for (id, name, size, leading, color, bold) in [
+        (CAPTION, "Table caption", 11.0, 15.0, "#204752", true),
+        ("LirisTableCell", "Table cell", 10.0, 13.0, "#20262c", false),
+        ("LirisRunning", "Running text", 9.0, 12.0, "#5b6370", false),
+    ] {
+        let style = ReportStyle {
+            name: name.into(),
+            size,
+            leading,
+            after: 0.0,
+            color: color.into(),
+            ..ReportStyle::default()
+        };
+        let mut xml = named_style(id, &style, None)?;
+        if bold {
+            xml = xml.replace("<w:color", "<w:b/><w:color");
+        }
+        out.insert(id.into(), xml);
+    }
+    Ok(out)
+}

@@ -422,6 +422,9 @@ fn layer_kind(document: &Document, node: Node) -> Result<RoleKind, String> {
         return Ok(RoleKind::Group);
     };
     let layer = &document.layers[index];
+    if layer.pattern.is_some() || !layer.effects.is_empty() {
+        return Err("Draw vector patterns and effects on Canvas component sources require independent artwork".into());
+    }
     if layer.instance.is_some()
         || layer.span.is_some()
         || !layer.keyframes.is_empty()

@@ -25,7 +25,7 @@ const NUMBERING: &str = "decimal|lower-roman|upper-roman|lower-letter|upper-lett
 
 pub(super) fn help() -> Value {
     json!({
-        "model":"Start a report on an existing Docs project. Native saves preserve editable prose, styles, sections, tables and references. Plain text, Markdown, legacy DOCX and mail merge exports reject a report to prevent loss.",
+        "model":"Start a report on an existing Docs project. Native saves preserve editable prose, styles, sections, tables and references. DOCX and ODT exchange supported report structures. Plain text, Markdown, RTF and mail merge exports reject reports to prevent loss.",
         "layout":"Paper and all coordinates are in points. Physical pages and table rows are one-based. Set section starts by stable paragraph ID. The main section needs no anchor. Other sections start on a new page. Numbering continues unless restarted. Headers and footers accept {page}. A footer without the token appends the label. When numbering is none, page references use the section's numeric counter.",
         "styles":"Styles have stable IDs and names. An existing custom style may be applied to any paragraph. Removing an assigned style requires clearing those assignments in the same batch or first in separate edits. The report uses the bundled sans and bold serif fonts with direct inline marks.",
         "tables":"Tables appear after stable paragraph anchors in insertion order at the same anchor. Cells accept UTF-8 text with optional U+2028 soft breaks. Row height is a minimum in points. Rows stay intact across page boundaries. Header rows repeat when requested. A row or group too tall for the page is reported.",

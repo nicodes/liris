@@ -507,6 +507,26 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes an ODT export without replacing an existing file.
+    pub fn write_odt(&self, path: &Path) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .export_odt()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes an RTF export without replacing an existing file.
+    pub fn write_rtf(&self, path: &Path) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .export_rtf()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes a plain text export without replacing an existing file.
     pub fn write_txt(&self, path: &Path) -> Result<usize, ProjectError> {
         let text = self

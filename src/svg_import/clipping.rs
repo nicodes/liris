@@ -56,9 +56,10 @@ impl Definitions {
                     );
                 }
                 only_attributes(defs, &["id"])?;
-                for clip in
-                    element_children(defs).filter(|node| !super::gradient::is_gradient(*node))
-                {
+                for clip in element_children(defs).filter(|node| {
+                    !super::gradient::is_gradient(*node)
+                        && !super::appearance::has_definitions(*node)
+                }) {
                     let (id, layer) =
                         super::at_element(clip, || parse_definition(clip, viewport, ids))?;
                     clips.insert(id, layer);

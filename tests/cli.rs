@@ -4515,12 +4515,16 @@ fn docs_docx_interchange_supports_files_pipes_and_format_override() {
     let info = docs(&["describe", "import"]);
     assert_eq!(
         info["options"][0]["values"],
-        json!(["txt", "docx", "csv", "tsv", "xlsx", "pptx"])
+        json!([
+            "txt", "docx", "odt", "rtf", "doc", "csv", "tsv", "xlsx", "pptx"
+        ])
     );
     assert!(info["docx_scope"].as_str().unwrap().contains("direct bold"));
     assert_eq!(
         docs(&["describe", "export"])["options"][0]["values"],
-        json!(["txt", "md", "docx", "csv", "tsv", "xlsx"])
+        json!([
+            "txt", "md", "docx", "odt", "rtf", "pdf", "csv", "tsv", "xlsx"
+        ])
     );
 
     docs(&["new", PROJECT]);
@@ -23717,7 +23721,7 @@ fn docs_report_cli_describes_guards_persists_and_exports_pdf() {
     assert!(output.status.success());
     assert_eq!(output.stdout, bytes);
     reject(&["export-report", PROJECT, "proof.pdf"]);
-    reject(&["export", PROJECT, "report.docx"]);
+    docs(&["export", PROJECT, "report.docx"]);
     docs(&["undo", PROJECT, "--if-revision", "8"]);
     assert_eq!(docs(&["read-report", PROJECT])["references"], json!({}));
     docs(&["redo", PROJECT, "--if-revision", "9"]);
@@ -24133,4 +24137,462 @@ fn video_multicam_cli_discovers_guarded_edits_and_reopens_graded_cuts() {
     assert_eq!(reopened["multicam"]["cuts"][1]["angle"], "east");
     assert_eq!(reopened["layers"][0]["visible"], false);
     assert_eq!(reopened["layers"][1]["visible"], false);
+}
+
+#[test]
+fn docs_interchange_cli_exchanges_reports_and_guards_outputs() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("docs", args);
+    let help = docs(&["help"]);
+    assert!(
+        help["commands"]["import"]
+            .as_str()
+            .unwrap()
+            .contains("odt|rtf|doc")
+    );
+    assert!(
+        help["commands"]["export"]
+            .as_str()
+            .unwrap()
+            .contains("odt|rtf|pdf")
+    );
+    assert_eq!(docs(&["describe", "export"]), docs(&["export", "--help"]));
+    docs(&["new", PROJECT]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r#"[
+      {"op":"add_paragraph","id":"title","text":"Moraine survey"},
+      {"op":"add_paragraph","id":"method","text":"Methods","after":"title"},
+      {"op":"edit_report","edit":{"kind":"set-paper","paper":{"width":360,"height":300,"margin":36}}},
+      {"op":"edit_report","edit":{"kind":"set-section","id":"appendix","section":{"start":"method","header":"Appendix","start_number":7}}},
+      {"op":"edit_report","edit":{"kind":"set-table","id":"rows","table":{"after":"title","caption":"Sites","header":true,"rows":[["Site","Depth"],["Ridge","80 cm"]]}}},
+      {"op":"edit_report","edit":{"kind":"set-reference","id":"page","reference":{"paragraph":"title","target":"method","format":"page","prefix":" See page ","suffix":"."}}}
+    ]"#,
+    ]);
+    for format in ["docx", "odt"] {
+        let file = format!("report.{format}");
+        let reopened = format!("{format}.json");
+        let output = docs(&["export", PROJECT, &file, "--if-revision", "1"]);
+        assert_eq!(output["format"], format);
+        let streamed = workspace
+            .workspace_command(
+                "docs",
+                &[
+                    "export",
+                    PROJECT,
+                    "-",
+                    "--format",
+                    format,
+                    "--if-revision",
+                    "1",
+                ],
+            )
+            .output()
+            .unwrap();
+        assert!(streamed.status.success());
+        assert_eq!(streamed.stdout, fs::read(workspace.0.join(&file)).unwrap());
+        reject(&["export", PROJECT, &file]);
+        reject(&["export", PROJECT, "stale.odt", "--if-revision", "0"]);
+        assert!(!workspace.0.join("stale.odt").exists());
+        docs(&["import", &reopened, &file]);
+        reject(&["import", &reopened, &file]);
+        let model = docs(&["read-report", &reopened]);
+        assert_eq!(model["report"]["tables"]["table-1"]["rows"][1][1], "80 cm");
+        assert_eq!(model["references"]["reference-1"]["label"], "7");
+        assert_eq!(model["references"]["reference-1"]["physical"], 2);
+    }
+    reject(&["export", PROJECT, "report.rtf"]);
+    reject(&["export", PROJECT, "report.doc"]);
+    docs(&["export", PROJECT, "report.pdf"]);
+    let stream = workspace
+        .workspace_command("docs", &["export-report", PROJECT, "-"])
+        .output()
+        .unwrap();
+    assert!(stream.status.success());
+    assert_eq!(
+        stream.stdout,
+        fs::read(workspace.0.join("report.pdf")).unwrap()
+    );
+}
+
+#[test]
+fn video_motion_scene_cli_keys_rig_masks_and_mattes_with_revisioned_history() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", PROJECT, "--width", "120", "--height", "80"]);
+    video(&["set-timeline", PROJECT, "--fps", "12", "--frames", "18"]);
+    workspace.workspace_ok("draw", &["apply",PROJECT,r##"[
+        {"op":"create","id":"card","kind":"rectangle","x":40,"y":25,"width":40,"height":30,"fill":"#ce7140"},
+        {"op":"create","id":"shutter","kind":"rectangle","x":36,"y":8,"width":44,"height":64,"fill":"#aaaaaa"}
+    ]"##]);
+    for verb in [
+        "read-motion",
+        "set-mask-key",
+        "set-matte",
+        "set-depth-key",
+        "set-camera-key",
+        "set-light-key",
+        "remove-motion-key",
+        "clear-layer-motion",
+        "clear-motion",
+    ] {
+        let details = video(&["describe", verb]);
+        assert!(
+            details["syntax"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("liris video {verb} "))
+        );
+        assert!(!details["examples"][0].as_str().unwrap().is_empty());
+    }
+    video(&[
+        "set-mask-key",
+        PROJECT,
+        "card",
+        "0",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "40",
+        "--height",
+        "30",
+        "--if-revision",
+        "2",
+    ]);
+    video(&[
+        "set-mask-key",
+        PROJECT,
+        "card",
+        "12",
+        "--x",
+        "6",
+        "--y",
+        "0",
+        "--width",
+        "34",
+        "--height",
+        "30",
+        "--opacity",
+        "0.4",
+    ]);
+    video(&[
+        "set-matte",
+        PROJECT,
+        "card",
+        "shutter",
+        "--mode",
+        "luma-inverted",
+    ]);
+    video(&["set-depth-key", PROJECT, "card", "0", "--z", "0"]);
+    video(&[
+        "set-camera-key",
+        PROJECT,
+        "12",
+        "--x",
+        "68",
+        "--y",
+        "40",
+        "--zoom",
+        "90",
+        "--distance",
+        "80",
+    ]);
+    video(&[
+        "set-light-key",
+        PROJECT,
+        "12",
+        "--intensity",
+        "50",
+        "--color",
+        "#ffe2a0",
+        "--if-revision",
+        "7",
+    ]);
+    let sample = video(&["read-motion", PROJECT, "--frame", "6", "--if-revision", "8"]);
+    assert_eq!(
+        sample["motion"]["sample"]["layers"]["card"]["mask"]["x"],
+        3.0
+    );
+    assert_eq!(
+        sample["motion"]["sample"]["layers"]["card"]["matte"]["mode"],
+        "luma_inverted"
+    );
+    assert_eq!(sample["motion"]["sample"]["light"]["intensity"], 0.5);
+    workspace.workspace_fails(
+        "video",
+        &[
+            "set-depth-key",
+            PROJECT,
+            "card",
+            "6",
+            "--z",
+            "-100",
+            "--if-revision",
+            "8",
+        ],
+    );
+    workspace.workspace_fails("video", &["clear-motion", PROJECT, "--if-revision", "7"]);
+    let saved = video(&["read-motion", PROJECT, "--if-revision", "8"]);
+    assert!(!saved["motion"]["scene"].is_null());
+    video(&["clear-motion", PROJECT, "--if-revision", "8"]);
+    assert!(video(&["read-motion", PROJECT])["motion"]["scene"].is_null());
+    video(&["undo", PROJECT, "--if-revision", "9"]);
+    assert_eq!(
+        video(&["read-motion", PROJECT])["motion"]["scene"],
+        saved["motion"]["scene"]
+    );
+}
+
+#[test]
+fn draw_appearance_tiles_copy_art_wrap_transparency_and_roundtrip_svg() {
+    let workspace = Workspace::new();
+    let run = |args: &[&str]| workspace.ok(args);
+    let render = |project: &str, scale: &str| {
+        let rendered = workspace.run(&["render", project, "-", "--scale", scale]);
+        assert!(
+            rendered.status.success(),
+            "{}",
+            String::from_utf8_lossy(&rendered.stderr)
+        );
+        rendered.stdout
+    };
+    run(&["new", PROJECT, "--width", "180", "--height", "132"]);
+    let seed = json!([
+        {"op":"create","id":"motif","kind":"rectangle","x":6,"y":2,"width":10,"height":8,"fill":"#388aca"},
+        {"op":"create","id":"panel","kind":"rectangle","x":30,"y":18,"width":130,"height":99,"fill":"#ead6b0"},
+        {"op":"create","id":"label","kind":"ellipse","x":12,"y":102,"width":14,"height":14,"fill":"#d34f33"}
+    ]);
+    run(&["apply", PROJECT, &seed.to_string()]);
+    run(&[
+        "create-pattern",
+        PROJECT,
+        "seam",
+        "motif",
+        "--name",
+        "Open seam",
+        "--width",
+        "20",
+        "--height",
+        "16",
+        "--origin",
+        "12,2",
+        "--if-revision",
+        "1",
+    ]);
+    run(&[
+        "bind-pattern",
+        PROJECT,
+        "panel",
+        "seam",
+        "--matrix",
+        "1,0,0,1,33,19",
+        "--if-revision",
+        "2",
+    ]);
+    let state = run(&["inspect", PROJECT]);
+    assert_eq!(
+        state["draw_appearance"]["tiles"]["seam"]["period"],
+        json!([20.0, 16.0])
+    );
+    let original_tile = state["patterns"]["seam"].clone();
+    for scale in [1, 2, 4] {
+        let bytes = render(PROJECT, &scale.to_string());
+        let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+        let mut reader = decoder.read_info().unwrap();
+        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+        let page = reader.next_frame(&mut rgba).unwrap();
+        let at = |x: u32, y: u32| -> &[u8] {
+            let start = ((y * scale * page.width + x * scale) * 4) as usize;
+            &rgba[start..start + 4]
+        };
+        assert_eq!(at(34, 21), &[56, 138, 202, 255]);
+        assert_eq!(at(40, 21)[3], 0);
+        assert_eq!(at(51, 21), &[56, 138, 202, 255]);
+    }
+    run(&[
+        "set",
+        PROJECT,
+        "motif",
+        "--fill",
+        "#fd6b59",
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(
+        run(&["inspect", PROJECT])["patterns"]["seam"],
+        original_tile
+    );
+    run(&[
+        "replace-pattern-art",
+        PROJECT,
+        "seam",
+        "motif",
+        "--if-revision",
+        "4",
+    ]);
+    let replacement = run(&["inspect", PROJECT])["patterns"]["seam"]["art"][0].clone();
+    assert_eq!(replacement["fill"], "#fd6b59");
+    assert_eq!(
+        replacement["transform"],
+        original_tile["art"][0]["transform"]
+    );
+    run(&["undo", PROJECT]);
+    assert_eq!(
+        run(&["inspect", PROJECT])["patterns"]["seam"],
+        original_tile
+    );
+    run(&[
+        "place-pattern-art",
+        PROJECT,
+        "seam",
+        "editable",
+        "--x",
+        "5",
+        "--y",
+        "30",
+    ]);
+    run(&["set", PROJECT, "editable-1", "--fill", "#8000cc"]);
+    assert_eq!(
+        run(&["inspect", PROJECT])["patterns"]["seam"],
+        original_tile
+    );
+    workspace.fails(&["remove-pattern", PROJECT, "seam"]);
+    run(&[
+        "set-pattern",
+        PROJECT,
+        "seam",
+        "--layout",
+        "brick-row",
+        "--offset",
+        "0.6",
+    ]);
+    run(&[
+        "add-live-effect",
+        PROJECT,
+        "panel",
+        "--kind",
+        "drop-shadow",
+        "--x",
+        "7",
+        "--y",
+        "3",
+        "--blur",
+        "6",
+        "--color",
+        "#482146",
+        "--opacity",
+        "0.45",
+    ]);
+    run(&[
+        "add-live-effect",
+        PROJECT,
+        "panel",
+        "--kind",
+        "gaussian-blur",
+        "--radius",
+        "2",
+    ]);
+    run(&["move-live-effect", PROJECT, "panel", "1", "0"]);
+    run(&["export", PROJECT, "exchange.svg"]);
+    let svg = fs::read_to_string(workspace.0.join("exchange.svg")).unwrap();
+    assert!(svg.contains("data-liris-layout=\"brick-row\""));
+    assert!(svg.contains("patternTransform=\"matrix(1 0 0 1 33 19)\""));
+    assert!(svg.contains("<feMerge"));
+    run(&["import", "reopened.json", "exchange.svg"]);
+    assert_eq!(render(PROJECT, "2"), render("reopened.json", "2"));
+    let reopened = run(&["read-appearance", "reopened.json", "panel"]);
+    assert_eq!(
+        reopened["appearance"]["effects"][0]["kind"],
+        "gaussian-blur"
+    );
+    assert_eq!(reopened["appearance"]["pattern"]["pattern"], "seam");
+    assert_eq!(reopened["patterns"][0]["layout"], "brick-row");
+    run(&["enable-live-effect", PROJECT, "panel", "0", "false"]);
+    assert!(
+        run(&["inspect", PROJECT])["draw_appearance"]["svg_losses"]
+            .to_string()
+            .contains("bypassed")
+    );
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    workspace.fails(&[
+        "bind-pattern",
+        PROJECT,
+        "panel",
+        "seam",
+        "--if-revision",
+        "0",
+    ]);
+    workspace.fails(&[
+        "bind-pattern",
+        PROJECT,
+        "panel",
+        "seam",
+        "--matrix",
+        "0,0,0,1,0,0",
+    ]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    run(&[
+        "bind-pattern",
+        PROJECT,
+        "panel",
+        "seam",
+        "--matrix",
+        "100,0,0,100,0,0",
+    ]);
+    workspace.fails(&["render", PROJECT, "big.png", "--scale", "8"]);
+}
+
+#[test]
+fn draw_appearance_gradient_midpoints_reverse_and_repeat_with_svg_roundtrip() {
+    let workspace = Workspace::new();
+    workspace.ok(&["new", PROJECT, "--width", "80", "--height", "40"]);
+    let gradient = json!({"kind":"radial","cx":0.55,"cy":0.5,"fx":0.45,"fy":0.5,"r":0.5,
+        "spread":"reflect","repeats":3,"stops":[{"offset":0,"color":"#002244","midpoint":0.2},
+        {"offset":0.4,"color":"#446688","opacity":0.6,"midpoint":0.7},{"offset":1,"color":"#88aacc"}]});
+    workspace.ok(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "ramp",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "80",
+        "--height",
+        "40",
+        "--gradient",
+        &gradient.to_string(),
+    ]);
+    workspace.ok(&["reverse-gradient", PROJECT, "ramp", "--if-revision", "1"]);
+    let current = workspace.ok(&["read-appearance", PROJECT, "ramp"]);
+    let reverse = &current["appearance"]["gradient"];
+    assert_eq!(reverse["stops"][0]["color"], "#88aacc");
+    assert!((reverse["stops"][0]["midpoint"].as_f64().unwrap() - 0.3).abs() < 1e-10);
+    assert_eq!(reverse["stops"][1]["midpoint"], 0.8);
+    assert_eq!(reverse["repeats"], 3);
+    workspace.ok(&["export", PROJECT, "ramp.svg"]);
+    let svg = fs::read_to_string(workspace.0.join("ramp.svg")).unwrap();
+    assert!(svg.contains("data-liris-repeats=\"3\""));
+    assert_eq!(svg.matches("data-liris-midpoint=").count(), 2);
+    workspace.ok(&["import", "ramp-copy.json", "ramp.svg"]);
+    let reopened = workspace.ok(&["read-appearance", "ramp-copy.json", "ramp"]);
+    let imported = &reopened["appearance"]["gradient"];
+    assert_eq!(imported["stops"], reverse["stops"]);
+    assert!((imported["r"].as_f64().unwrap() - 0.5).abs() < 1e-10);
+    assert_eq!(imported["repeats"], 3);
+    for verb in workspace.ok(&["help"])["appearance"]["commands"]
+        .as_array()
+        .unwrap()
+    {
+        let verb = verb.as_str().unwrap();
+        let description = workspace.ok(&["describe", verb]);
+        assert_eq!(workspace.ok(&[verb, "--help"]), description);
+        assert!(description["examples"][0].as_str().unwrap().contains(verb));
+    }
 }

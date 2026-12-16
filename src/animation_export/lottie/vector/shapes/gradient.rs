@@ -63,7 +63,7 @@ pub(super) fn fill(
         return Err(unsupported(layer, "degenerate gradient coordinates"));
     }
 
-    let stops = gradient.stops();
+    let stops = &gradient.displayed_stops();
     let has_opacity = stops.iter().any(|stop| stop.opacity != 1.0);
     let mut values = Vec::with_capacity(stops.len() * if has_opacity { 6 } else { 4 });
     for stop in stops {

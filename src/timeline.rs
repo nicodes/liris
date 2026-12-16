@@ -14,6 +14,7 @@ pub(crate) mod saved_tracks;
 pub(crate) mod symbols;
 pub use saved_tracks::{VIDEO_MAX_TRACKS_PER_KIND, VIDEO_TRACK_MAX_NAME_CHARS};
 mod motion_path;
+pub(crate) mod motion_scene;
 pub(crate) use motion_path::MotionPathEdit;
 mod shape;
 pub(crate) use lanes::VideoLane;
@@ -914,6 +915,7 @@ impl Document {
             }
         }
         evaluated.evaluate_multicam(frame)?;
+        evaluated.evaluate_motion(frame);
         // Evaluation adjusts only presentation and cannot change track assignments or timing.
         evaluated.validate_document(false)?;
         Ok((evaluated, motions))

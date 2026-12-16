@@ -50,6 +50,10 @@ pub(super) fn prepare(document: &Document) -> Result<(Output, PenpotReport), Str
         pages: 1,
         ..Default::default()
     };
+    if document.has_draw_appearance() {
+        report
+            .warn("Draw vector patterns and filters were omitted from the editable Penpot design");
+    }
     if document.has_draw_compounds() {
         report.warn("Draw compounds export their current outlines without native member links or live modes");
     }

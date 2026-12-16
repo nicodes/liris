@@ -52,6 +52,12 @@ impl Document {
             if layer.typography.is_some() {
                 return Err("outline editable text before combining it".into());
             }
+            if layer.pattern.is_some() || !layer.effects.is_empty() {
+                return Err(
+                    "remove vector patterns and live effects before combining these operands"
+                        .into(),
+                );
+            }
             if layer.gradient.is_some() {
                 return Err("gradient fills are unsupported on boolean operands".into());
             }
@@ -97,6 +103,8 @@ impl Document {
             fill_token: paint.fill_token.clone(),
             stroke_token: paint.stroke_token.clone(),
             gradient: None,
+            pattern: None,
+            effects: Vec::new(),
             fill_rule: paint.fill_rule,
             stroke: paint.stroke.clone(),
             stroke_width,

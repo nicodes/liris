@@ -12852,3 +12852,172 @@ fn video_multicam_studio_previews_native_frames_and_guards_concurrent_edits() {
         100.0
     );
 }
+
+#[test]
+fn studio_docs_interchange_reopens_guarded_odt_and_rtf() {
+    let workspace = Workspace::new();
+    assert!(
+        workspace
+            .liris()
+            .args(["docs", "new", "main.json"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"add_paragraph","id":"title","text":"Sierra Café"},
+        {"op":"add_paragraph","id":"methods","text":"Methods","after":"title"},
+        {"op":"edit_report","edit":{"kind":"set-paper","paper":{"width":360,"height":300,"margin":36}}},
+        {"op":"edit_report","edit":{"kind":"set-section","id":"appendix","section":{"start":"methods","header":"Appendix","start_number":7}}}
+    ]})).assert_status(200);
+    for extension in ["docx", "odt"] {
+        let cli = workspace
+            .liris()
+            .args([
+                "docs",
+                "export",
+                "main.json",
+                "-",
+                "--format",
+                extension,
+                "--if-revision",
+                "1",
+            ])
+            .output()
+            .unwrap();
+        assert!(cli.status.success());
+        let reply = studio.get(&format!("/export.{extension}?revision=1"));
+        reply.assert_status(200);
+        assert_eq!(reply.body, cli.stdout);
+        studio
+            .get(&format!("/export.{extension}?revision=0"))
+            .assert_status(409);
+    }
+    studio.get("/export.rtf?revision=1").assert_status(422);
+}
+
+#[test]
+fn video_motion_scene_studio_guards_reads_and_uses_the_native_frame_renderer() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let changes = json!([
+        {"op":"set_timeline","fps":12,"frames":18},
+        {"op":"create","id":"card","kind":"rectangle","x":3,"y":2,"width":10,"height":8,"fill":"#ce7140"},
+        {"op":"edit_motion","edit":{"kind":"set_mask_key","layer":"card","key":{"frame":0,"value":{"x":1,"y":1,"width":8,"height":6,"opacity":1}}}},
+        {"op":"edit_motion","edit":{"kind":"set_mask_key","layer":"card","key":{"frame":12,"value":{"x":2,"y":1,"width":7,"height":6,"opacity":0.4}}}},
+    ]);
+    studio
+        .post("/apply", json!({"revision":0,"changes":changes}))
+        .assert_status(200);
+    let read = studio.get("/motion?revision=1&frame=6");
+    read.assert_status(200);
+    assert_eq!(
+        read.json()["motion"]["sample"]["layers"]["card"]["mask"]["x"],
+        1.5
+    );
+    let preview = studio.get("/motion.png?revision=1&frame=6");
+    preview.assert_status(200);
+    let export = studio.get("/export.png?revision=1&frame=6");
+    export.assert_status(200);
+    assert_eq!(preview.body, export.body);
+    let cli = workspace
+        .liris()
+        .args([
+            "video",
+            "render",
+            "main.json",
+            "-",
+            "--frame",
+            "6",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(preview.body, cli.stdout);
+    let external = json!([{"op":"set_timeline","fps":12,"frames":20}]);
+    studio
+        .post("/apply", json!({"revision":1,"changes":external}))
+        .assert_status(200);
+    studio
+        .get("/motion.png?revision=1&frame=6")
+        .assert_status(409);
+    studio.get("/motion.png?revision=2").assert_status(400);
+    let clear = json!([{"op":"edit_motion","edit":{"kind":"clear"}}]);
+    studio
+        .post("/apply", json!({"revision":1,"changes":clear}))
+        .assert_status(409);
+    studio
+        .post("/apply", json!({"revision":2,"changes":clear}))
+        .assert_status(200);
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    let saved = studio.get("/state").json();
+    assert_eq!(saved["revision"], 4);
+    assert_eq!(saved["timeline"]["frames"], 20);
+    assert!(saved["motion_scene"]["layers"]["card"]["mask"].is_array());
+}
+
+#[test]
+fn studio_draw_appearance_shared_edits_lifecycle_and_svg_losses() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.get("/draw-appearance.js").assert_status(200);
+    let change = |edit| json!({"op":"appearance","edit":edit});
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"create","id":"ink","kind":"ellipse","x":4,"y":4,"width":8,"height":8,"fill":"#52a18f"},
+        {"op":"create","id":"panel","kind":"rectangle","x":30,"y":22,"width":58,"height":39,"fill":"#edb754"},
+        change(json!({"action":"create_pattern","id":"cells","members":["ink"],"width":16,"height":16})),
+        change(json!({"action":"bind_pattern","id":"panel","pattern":"cells"})),
+        change(json!({"action":"add_effect","id":"panel","effect":{"kind":"drop-shadow","x":6,"y":8,"blur":10,"color":"#1c3044","opacity":0.5}})),
+        change(json!({"action":"add_effect","id":"panel","effect":{"kind":"gaussian-blur","radius":4,"enabled":false}}))
+    ]})).assert_status(200);
+    let state = studio.get("/state").json();
+    assert_eq!(
+        state["draw_appearance"]["tiles"]["cells"]["period"],
+        json!([16.0, 16.0])
+    );
+    assert!(state["draw_appearance"]["filters"]["panel"].is_object());
+    assert_eq!(
+        state["draw_appearance"]["svg_losses"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    studio.get("/export.svg?revision=0").assert_status(409);
+    let svg = studio.get("/export.svg?revision=1");
+    svg.assert_status(200);
+    assert!(
+        svg.headers
+            .to_ascii_lowercase()
+            .contains("x-liris-export-note: svg omits bypassed live effects.")
+    );
+    let source = String::from_utf8(svg.body).unwrap();
+    assert!(source.contains("patternUnits=\"userSpaceOnUse\""));
+    assert_eq!(source.matches("<feGaussianBlur ").count(), 1);
+    let disable =
+        change(json!({"action":"set_effect_enabled","id":"panel","index":0,"enabled":false}));
+    studio
+        .post("/apply", json!({"revision":0,"changes":[disable.clone()]}))
+        .assert_status(409);
+    assert_eq!(studio.get("/state").json(), state);
+    studio
+        .post("/apply", json!({"revision":1,"changes":[disable]}))
+        .assert_status(200);
+    assert!(studio.get("/state").json()["draw_appearance"]["filters"]["panel"].is_null());
+    workspace.draw(&["undo", "main.json", "--if-revision", "2"]);
+    assert_eq!(
+        studio.get("/state").json()["draw_appearance"],
+        state["draw_appearance"]
+    );
+}

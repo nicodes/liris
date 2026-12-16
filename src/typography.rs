@@ -759,6 +759,8 @@ impl Document {
             fill_token: None,
             stroke_token: None,
             gradient: None,
+            pattern: None,
+            effects: Vec::new(),
             fill_rule: FillRule::Nonzero,
             stroke: default_stroke(),
             stroke_width: default_stroke_width(),

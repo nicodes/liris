@@ -1,0 +1,917 @@
+use std::collections::{BTreeMap, HashSet};
+
+use roxmltree::Node;
+
+use super::{CAPTION, CONTENT, OFFICE, RELS, TYPES, WORD};
+use crate::docs::{
+    Docs, ParagraphStyle,
+    docx::import_run,
+    report::{
+        ReportAlign, ReportFont, ReportNumbering, ReportPaper, ReportReferenceFormat,
+        ReportSection, ReportStyle, ReportTable,
+        exchange::{
+            Archive,
+            import::{ImportedParagraph, ImportedReference, ImportedReport},
+            xml,
+        },
+    },
+};
+
+const STRICT_WORD: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+const STRICT_REL: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+
+pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
+    let mut archive = Archive::read(bytes, allowed)?;
+    let body = archive.part("word/document.xml")?;
+    let doc = xml(&body)?;
+    let ns = match doc.root_element().tag_name().namespace() {
+        Some(WORD) => WORD,
+        Some(STRICT_WORD) => STRICT_WORD,
+        _ => return Err("unsupported DOCX document namespace".into()),
+    };
+    let body = child(doc.root_element(), ns, "body").ok_or("missing DOCX main body")?;
+    if !body.descendants().any(|node| {
+        node.is_element()
+            && node.tag_name().namespace() == Some(ns)
+            && matches!(
+                node.tag_name().name(),
+                "tbl" | "headerReference" | "footerReference" | "fldSimple"
+            )
+    }) {
+        return Ok(None);
+    }
+    validate_types(&archive.part("[Content_Types].xml")?)?;
+    validate_root(&archive.part("_rels/.rels")?)?;
+    let relationships = archive.part("word/_rels/document.xml.rels")?;
+    let parts = validate_story(&relationships)?;
+    let mut running = BTreeMap::new();
+    for (id, (kind, path)) in &parts {
+        running.insert(id.as_str(), read_running(&archive.part(path)?, ns, kind)?);
+    }
+    let styles = if archive.contains("word/styles.xml") {
+        archive.part("word/styles.xml")?
+    } else {
+        format!("<w:styles xmlns:w=\"{ns}\"/>")
+    };
+    let sheet = xml(&styles)?;
+    let mut styles = Styles::new(&sheet, ns);
+    let mut layouts = Vec::new();
+    let mut blocks = elements(body).peekable();
+    while let Some(block) = blocks.next() {
+        if block.has_tag_name((ns, "sectPr")) {
+            if blocks.peek().is_some() {
+                return Err("final DOCX section properties must be last".into());
+            }
+            layouts.push(block);
+        } else if let Some(section) =
+            child(block, ns, "pPr").and_then(|properties| child(properties, ns, "sectPr"))
+        {
+            layouts.push(section);
+        }
+    }
+    let mut geometries = layouts
+        .into_iter()
+        .map(|section| read_section(section, ns, &running))
+        .collect::<Result<Vec<_>, _>>()?;
+    if geometries.is_empty() {
+        geometries.push((ReportPaper::default(), ReportSection::default()));
+    }
+    let paper = geometries[0].0.clone();
+    if geometries.iter().any(|(candidate, _)| {
+        (candidate.width, candidate.height, candidate.margin)
+            != (paper.width, paper.height, paper.margin)
+    }) {
+        return Err("DOCX sections must share page dimensions and margins".into());
+    }
+    let mut report = ImportedReport::new(paper);
+    styles.declare_native(&mut report)?;
+    let mut geometries = geometries.into_iter();
+    report.section(geometries.next().expect("main section").1, None)?;
+    let mut start_section = false;
+    let mut blocks = elements(body).peekable();
+    while let Some(block) = blocks.next() {
+        if block.tag_name().namespace() != Some(ns) {
+            return Err("unsupported namespace in DOCX story".into());
+        }
+        match block.tag_name().name() {
+            "p" => {
+                let parsed = parse_paragraph(block, ns, &mut styles, &mut report)?;
+                let boundary =
+                    child(block, ns, "pPr").is_some_and(|node| child(node, ns, "sectPr").is_some());
+                if parsed.caption {
+                    if start_section || boundary {
+                        return Err("DOCX section cannot start at a table caption".into());
+                    }
+                    let table = blocks
+                        .next()
+                        .filter(|node| node.has_tag_name((ns, "tbl")))
+                        .ok_or("DOCX report caption must precede its table")?;
+                    let after = previous(&mut report)?;
+                    let bookmarks = parsed.content.bookmarks;
+                    let table = parse_table(table, ns, after, parsed.content.text)?;
+                    report.table(table, bookmarks)?;
+                    continue;
+                }
+                if boundary
+                    && parsed.content.text.is_empty()
+                    && parsed.content.fields.is_empty()
+                    && parsed.content.bookmarks.is_empty()
+                {
+                    start_section = true;
+                    continue;
+                }
+                if parsed.page_before && report.previous().is_some() {
+                    report.page_break()?;
+                }
+                let id = report.paragraph(parsed.content)?;
+                if start_section {
+                    report.section(
+                        geometries
+                            .next()
+                            .ok_or("DOCX section break lacks final section properties")?
+                            .1,
+                        Some(id),
+                    )?;
+                }
+                start_section = boundary;
+            }
+            "tbl" => {
+                if start_section {
+                    return Err("DOCX section cannot start at a table".into());
+                }
+                let after = previous(&mut report)?;
+                report.table(parse_table(block, ns, after, String::new())?, Vec::new())?;
+            }
+            "sectPr" => (),
+            _ => {
+                return Err(format!(
+                    "unsupported DOCX report block {}",
+                    block.tag_name().name()
+                ));
+            }
+        }
+    }
+    if start_section || geometries.next().is_some() {
+        return Err("DOCX section requires a following paragraph anchor".into());
+    }
+    Ok(Some(report.finish(true)?))
+}
+
+fn allowed(name: &str) -> bool {
+    matches!(
+        name,
+        "[Content_Types].xml"
+            | "_rels/.rels"
+            | "word/document.xml"
+            | "word/_rels/document.xml.rels"
+            | "word/styles.xml"
+            | "word/settings.xml"
+            | "word/fontTable.xml"
+            | "word/theme/theme1.xml"
+            | "word/numbering.xml"
+            | "word/stylesWithEffects.xml"
+            | "word/webSettings.xml"
+            | "docProps/app.xml"
+            | "docProps/core.xml"
+            | "docProps/custom.xml"
+    ) || name
+        .strip_prefix("word/")
+        .is_some_and(|part| running_path(part, "header") || running_path(part, "footer"))
+}
+
+fn running_path(name: &str, kind: &str) -> bool {
+    name.strip_prefix(kind)
+        .and_then(|name| name.strip_suffix(".xml"))
+        .is_some_and(|digits| {
+            !digits.is_empty()
+                && digits.len() <= 6
+                && digits.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn validate_types(source: &str) -> Result<(), String> {
+    let doc = xml(source)?;
+    let root = doc.root_element();
+    if !root.has_tag_name((CONTENT, "Types")) {
+        return Err("invalid DOCX content types root".into());
+    }
+    let mut seen = HashSet::new();
+    let mut main = false;
+    for node in elements(root) {
+        let mime = node
+            .attribute("ContentType")
+            .ok_or("missing DOCX content type")?;
+        if mime.to_ascii_lowercase().contains("macro") {
+            return Err("active DOCX content is unsupported".into());
+        }
+        if node.has_tag_name((CONTENT, "Override")) {
+            let path = node
+                .attribute("PartName")
+                .and_then(|value| value.strip_prefix('/'))
+                .ok_or("invalid DOCX content part")?;
+            if !allowed(path) || !seen.insert(path.to_ascii_lowercase()) {
+                return Err("unknown or duplicate DOCX content part".into());
+            }
+            if path == "word/document.xml" {
+                if mime != format!("{TYPES}.document.main+xml") {
+                    return Err("unsupported DOCX main story MIME type".into());
+                }
+                main = true;
+            }
+        } else if !node.has_tag_name((CONTENT, "Default")) {
+            return Err("invalid DOCX content entry".into());
+        }
+    }
+    if !main {
+        return Err("missing DOCX main story MIME type".into());
+    }
+    Ok(())
+}
+
+fn relations<'a>(root: Node<'a, 'a>) -> Result<Vec<(&'a str, &'a str, &'a str)>, String> {
+    if !root.has_tag_name((RELS, "Relationships")) {
+        return Err("invalid DOCX relationships root".into());
+    }
+    let mut seen = HashSet::new();
+    elements(root)
+        .map(|node| {
+            if !node.has_tag_name((RELS, "Relationship"))
+                || !matches!(node.attribute("TargetMode"), None | Some("Internal"))
+            {
+                return Err("external or unsupported DOCX relationship".into());
+            }
+            let id = node.attribute("Id").ok_or("missing DOCX relationship ID")?;
+            if id.is_empty() || !seen.insert(id) {
+                return Err("duplicate or invalid DOCX relationship ID".into());
+            }
+            let kind = node
+                .attribute("Type")
+                .ok_or("missing DOCX relationship type")?;
+            let kind = kind
+                .strip_prefix(OFFICE)
+                .or_else(|| kind.strip_prefix(STRICT_REL))
+                .or_else(|| kind.strip_prefix(RELS))
+                .and_then(|value| value.strip_prefix('/'))
+                .ok_or("unknown DOCX relationship URI")?;
+            let target = node
+                .attribute("Target")
+                .ok_or("missing DOCX relationship target")?;
+            Ok((id, kind, target))
+        })
+        .collect()
+}
+
+fn validate_root(source: &str) -> Result<(), String> {
+    let doc = xml(source)?;
+    let mut main = false;
+    for (_, kind, target) in relations(doc.root_element())? {
+        let valid = match kind {
+            "officeDocument" if !main => {
+                main = target.trim_start_matches('/') == "word/document.xml";
+                main
+            }
+            "metadata/core-properties" | "extended-properties" | "custom-properties" => {
+                allowed(target.trim_start_matches('/'))
+                    && target.trim_start_matches('/').starts_with("docProps/")
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(format!("unsupported DOCX root relationship {kind:?}"));
+        }
+    }
+    if !main {
+        return Err("missing DOCX main document relationship".into());
+    }
+    Ok(())
+}
+
+fn validate_story(source: &str) -> Result<BTreeMap<String, (String, String)>, String> {
+    let doc = xml(source)?;
+    let mut running = BTreeMap::new();
+    for (id, kind, target) in relations(doc.root_element())? {
+        let path = target
+            .strip_prefix('/')
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("word/{target}"));
+        if !allowed(&path) {
+            return Err(format!(
+                "unsupported DOCX story relationship target {target:?}"
+            ));
+        }
+        match kind {
+            "header" | "footer" if running_path(path.strip_prefix("word/").unwrap_or(""), kind) => {
+                running.insert(id.into(), (kind.into(), path));
+            }
+            "styles" if path == "word/styles.xml" => (),
+            "settings" | "fontTable" | "theme" | "numbering" | "stylesWithEffects"
+            | "webSettings" => (),
+            _ => return Err(format!("unsupported DOCX story relationship {kind:?}")),
+        }
+    }
+    Ok(running)
+}
+
+fn read_running(source: &str, ns: &str, kind: &str) -> Result<String, String> {
+    let doc = xml(source)?;
+    let root = doc.root_element();
+    if !root.has_tag_name((ns, if kind == "header" { "hdr" } else { "ftr" })) {
+        return Err("invalid DOCX running text part".into());
+    }
+    let mut value = String::new();
+    let mut content = elements(root);
+    if let Some(paragraph) = content.next() {
+        if !paragraph.has_tag_name((ns, "p")) || content.next().is_some() {
+            return Err("DOCX running text supports a single paragraph".into());
+        }
+        let mut nodes = elements(paragraph);
+        while let Some(node) = nodes.next() {
+            if node.has_tag_name((ns, "pPr")) {
+                continue;
+            }
+            if let Some(instruction) = field_instruction(node, ns, &mut nodes)? {
+                if instruction.trim() != "PAGE" {
+                    return Err("DOCX running text supports the PAGE field".into());
+                }
+                value.push_str("{page}");
+            } else if node.has_tag_name((ns, "r")) {
+                let mut page_break = false;
+                import_run(node, ns, &mut value, &mut page_break)?;
+                if page_break {
+                    return Err("page breaks are unsupported in DOCX running text".into());
+                }
+            } else {
+                return Err("unsupported DOCX running text element".into());
+            }
+        }
+    }
+    Ok(value)
+}
+
+fn read_section(
+    node: Node<'_, '_>,
+    ns: &str,
+    running: &BTreeMap<&str, String>,
+) -> Result<(ReportPaper, ReportSection), String> {
+    let mut paper = ReportPaper::default();
+    let mut section = ReportSection::default();
+    for property in elements(node) {
+        if property.tag_name().namespace() != Some(ns) {
+            return Err("unsupported DOCX section namespace".into());
+        }
+        match property.tag_name().name() {
+            "headerReference" | "footerReference" => {
+                if attr(property, ns, "type")? != "default" {
+                    return Err(
+                        "DOCX running text supports default headers and footers only".into(),
+                    );
+                }
+                let id = property
+                    .attribute((OFFICE, "id"))
+                    .or_else(|| property.attribute((STRICT_REL, "id")))
+                    .ok_or("running text lacks a DOCX relationship")?;
+                let text = running.get(id).ok_or("missing DOCX running text part")?;
+                if property.has_tag_name((ns, "headerReference")) {
+                    section.header.clone_from(text);
+                } else {
+                    section.footer.clone_from(text);
+                }
+            }
+            "pgSz" => {
+                paper.width = number::<u32>(property, ns, "w")? as f32 / 20.0;
+                paper.height = number::<u32>(property, ns, "h")? as f32 / 20.0;
+            }
+            "pgMar" => {
+                let points = number::<u32>(property, ns, "top")?;
+                for edge in ["right", "bottom", "left"] {
+                    if number::<u32>(property, ns, edge)? != points {
+                        return Err("DOCX report margins must be equal on all four edges".into());
+                    }
+                }
+                if property
+                    .attribute((ns, "gutter"))
+                    .is_some_and(|value| value != "0")
+                {
+                    return Err("DOCX report gutter margins are unsupported".into());
+                }
+                paper.margin = points as f32 / 20.0;
+            }
+            "pgNumType" => {
+                section.numbering = match property.attribute((ns, "fmt")).unwrap_or("decimal") {
+                    "decimal" => ReportNumbering::Decimal,
+                    "upperRoman" => ReportNumbering::UpperRoman,
+                    "lowerRoman" => ReportNumbering::LowerRoman,
+                    "upperLetter" => ReportNumbering::UpperLetter,
+                    "lowerLetter" => ReportNumbering::LowerLetter,
+                    _ => return Err("unsupported DOCX page numbering format".into()),
+                };
+                section.start_number = property
+                    .attribute((ns, "start"))
+                    .map(str::parse)
+                    .transpose()
+                    .map_err(|_| "invalid DOCX starting page number")?;
+            }
+            "type" if attr(property, ns, "val")? == "nextPage" => (),
+            "cols" if matches!(property.attribute((ns, "num")), None | Some("1")) => (),
+            _ => {
+                return Err(format!(
+                    "unsupported DOCX section property {}",
+                    property.tag_name().name()
+                ));
+            }
+        }
+    }
+    if !section.header.contains("{page}") && !section.footer.contains("{page}") {
+        section.numbering = ReportNumbering::None;
+    }
+    Ok((paper, section))
+}
+
+struct Parsed {
+    content: ImportedParagraph,
+    caption: bool,
+    page_before: bool,
+}
+
+fn parse_paragraph(
+    node: Node<'_, '_>,
+    ns: &str,
+    styles: &mut Styles<'_>,
+    report: &mut ImportedReport,
+) -> Result<Parsed, String> {
+    let mut content = ImportedParagraph::default();
+    let mut caption = false;
+    let mut page_before = false;
+    let mut starts = BTreeMap::new();
+    let mut ends = HashSet::new();
+    let mut nodes = elements(node);
+    while let Some(item) = nodes.next() {
+        if let Some(instruction) = field_instruction(item, ns, &mut nodes)? {
+            let parts = instruction.split_whitespace().collect::<Vec<_>>();
+            let (format, target) = match parts.as_slice() {
+                ["PAGEREF", target] | ["PAGEREF", target, "\\h"] => {
+                    (ReportReferenceFormat::Page, *target)
+                }
+                ["REF", target] | ["REF", target, "\\h"] => (ReportReferenceFormat::Text, *target),
+                _ => {
+                    return Err(
+                        "DOCX report supports static PAGEREF and REF bookmark fields only".into(),
+                    );
+                }
+            };
+            content.fields.push(ImportedReference {
+                target: target.into(),
+                format,
+                suffix: String::new(),
+            });
+            continue;
+        }
+        if item.tag_name().namespace() != Some(ns) {
+            return Err("unsupported namespace in DOCX paragraph".into());
+        }
+        match item.tag_name().name() {
+            "pPr" => {
+                for item in elements(item) {
+                    match item.tag_name().name() {
+                        "pStyle" => {
+                            let style = attr(item, ns, "val")?;
+                            caption = style == CAPTION;
+                            if !caption {
+                                styles.apply(style, report, &mut content)?;
+                            }
+                        }
+                        "pageBreakBefore" => {
+                            page_before =
+                                !matches!(item.attribute((ns, "val")), Some("0" | "false"))
+                        }
+                        "sectPr" | "spacing" | "rPr" | "keepNext" | "keepLines"
+                        | "widowControl" => (),
+                        _ => {
+                            return Err(format!(
+                                "unsupported editable DOCX paragraph property {}",
+                                item.tag_name().name()
+                            ));
+                        }
+                    }
+                }
+            }
+            "r" => {
+                if content.page_break {
+                    return Err("DOCX page break must end its paragraph".into());
+                }
+                let mut run = String::new();
+                let marks = import_run(item, ns, &mut run, &mut content.page_break)?;
+                content.push(&run, marks)?;
+            }
+            "bookmarkStart" => {
+                let id = attr(item, ns, "id")?;
+                if starts.insert(id, attr(item, ns, "name")?).is_some() {
+                    return Err("duplicate DOCX bookmark start".into());
+                }
+            }
+            "bookmarkEnd" => {
+                if !ends.insert(attr(item, ns, "id")?) {
+                    return Err("duplicate DOCX bookmark end".into());
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported editable DOCX paragraph element {}",
+                    item.tag_name().name()
+                ));
+            }
+        }
+    }
+    if starts.len() != ends.len() || starts.keys().any(|start| !ends.contains(start)) {
+        return Err("editable DOCX bookmarks must start and end in one paragraph".into());
+    }
+    content.bookmarks = starts
+        .into_values()
+        .filter(|name| !name.starts_with('_'))
+        .map(str::to_owned)
+        .collect();
+    Ok(Parsed {
+        content,
+        caption,
+        page_before,
+    })
+}
+
+fn field_instruction<'a, 'b>(
+    first: Node<'a, 'b>,
+    ns: &str,
+    following: &mut impl Iterator<Item = Node<'a, 'b>>,
+) -> Result<Option<String>, String> {
+    if first.has_tag_name((ns, "fldSimple")) {
+        for cached in elements(first) {
+            validate_cached_field_run(cached, ns)?;
+        }
+        return Ok(Some(attr(first, ns, "instr")?.into()));
+    }
+    if !first.has_tag_name((ns, "r")) {
+        return Ok(None);
+    }
+    let Some(marker) = child(first, ns, "fldChar") else {
+        return Ok(None);
+    };
+    if attr(marker, ns, "fldCharType")? != "begin" || run_payload(first, ns)?.len() != 1 {
+        return Err("unexpected DOCX field boundary".into());
+    }
+    let mut instruction = String::new();
+    let mut cached = false;
+    for run in following {
+        if !run.has_tag_name((ns, "r")) {
+            return Err("unsupported DOCX field content".into());
+        }
+        let payload = run_payload(run, ns)?;
+        if let [item] = payload.as_slice()
+            && item.has_tag_name((ns, "fldChar"))
+        {
+            match attr(*item, ns, "fldCharType")? {
+                "separate" if !cached => {
+                    cached = true;
+                    continue;
+                }
+                "end" if !instruction.trim().is_empty() => return Ok(Some(instruction)),
+                _ => return Err("unsupported nested or malformed DOCX fields".into()),
+            }
+        }
+        if cached {
+            validate_cached_field_run(run, ns)?;
+        } else {
+            for item in payload {
+                if !item.has_tag_name((ns, "instrText")) || elements(item).next().is_some() {
+                    return Err("invalid DOCX field instruction".into());
+                }
+                instruction.push_str(item.text().unwrap_or(""));
+                if instruction.len() > 512 {
+                    return Err("DOCX field instruction exceeds its limit".into());
+                }
+            }
+        }
+    }
+    Err("unterminated DOCX field".into())
+}
+
+fn run_payload<'a, 'b>(run: Node<'a, 'b>, ns: &str) -> Result<Vec<Node<'a, 'b>>, String> {
+    let payload = elements(run)
+        .filter(|item| !item.has_tag_name((ns, "rPr")))
+        .collect::<Vec<_>>();
+    if payload.len() > 128 {
+        return Err("DOCX field run exceeds its element limit".into());
+    }
+    Ok(payload)
+}
+
+fn validate_cached_field_run(run: Node<'_, '_>, ns: &str) -> Result<(), String> {
+    if !run.has_tag_name((ns, "r")) {
+        return Err("unsupported DOCX cached field result".into());
+    }
+    let mut page_break = false;
+    import_run(run, ns, &mut String::new(), &mut page_break)?;
+    if page_break {
+        return Err("DOCX field result contains a page break".into());
+    }
+    Ok(())
+}
+
+fn parse_table(
+    node: Node<'_, '_>,
+    ns: &str,
+    after: String,
+    caption: String,
+) -> Result<ReportTable, String> {
+    let mut rows = Vec::new();
+    let mut header = false;
+    let mut height = None;
+    for row in elements(node) {
+        if row.has_tag_name((ns, "tblPr")) || row.has_tag_name((ns, "tblGrid")) {
+            continue;
+        }
+        if !row.has_tag_name((ns, "tr")) {
+            return Err("unsupported DOCX table content".into());
+        }
+        let mut cells = Vec::new();
+        let mut row_height = 22.0;
+        for cell in elements(row) {
+            if cell.has_tag_name((ns, "trPr")) {
+                for property in elements(cell) {
+                    match property.tag_name().name() {
+                        "tblHeader" if rows.is_empty() => {
+                            header = !matches!(property.attribute((ns, "val")), Some("0" | "false"))
+                        }
+                        "trHeight"
+                            if matches!(
+                                property.attribute((ns, "hRule")),
+                                None | Some("atLeast")
+                            ) =>
+                        {
+                            row_height = number::<u32>(property, ns, "val")? as f32 / 20.0
+                        }
+                        "cantSplit" => (),
+                        _ => {
+                            return Err(
+                                "unsupported DOCX table row property or multiple header rows"
+                                    .into(),
+                            );
+                        }
+                    }
+                }
+                continue;
+            }
+            if !cell.has_tag_name((ns, "tc")) {
+                return Err("unsupported DOCX table row content".into());
+            }
+            let mut value = String::new();
+            let mut paragraphs = 0;
+            for item in elements(cell) {
+                if item.has_tag_name((ns, "tcPr")) {
+                    if elements(item).any(|property| {
+                        !matches!(
+                            property.tag_name().name(),
+                            "tcW" | "shd" | "tcMar" | "tcBorders" | "vAlign"
+                        )
+                    }) {
+                        return Err(
+                            "merged, spanned and advanced DOCX table cells are unsupported".into(),
+                        );
+                    }
+                    continue;
+                }
+                if !item.has_tag_name((ns, "p")) {
+                    return Err("nested DOCX tables and objects are unsupported".into());
+                }
+                if paragraphs > 0 {
+                    value.push(crate::docs::SOFT_LINE_BREAK);
+                }
+                paragraphs += 1;
+                for run in elements(item) {
+                    if run.has_tag_name((ns, "pPr")) {
+                        continue;
+                    }
+                    if !run.has_tag_name((ns, "r")) {
+                        return Err("editable DOCX table cells support plain text runs only".into());
+                    }
+                    let mut page = false;
+                    import_run(run, ns, &mut value, &mut page)?;
+                    if page {
+                        return Err("page breaks in DOCX table cells are unsupported".into());
+                    }
+                }
+            }
+            cells.push(value);
+        }
+        if height.is_some_and(|value| value != row_height) {
+            return Err("editable DOCX table needs one minimum row height".into());
+        }
+        height = Some(row_height);
+        rows.push(cells);
+        if rows.len() > super::super::super::MAX_CELLS {
+            return Err("DOCX table exceeds the report cell budget".into());
+        }
+    }
+    Ok(ReportTable {
+        after,
+        caption,
+        header,
+        row_height: height.unwrap_or(22.0),
+        rows,
+    })
+}
+
+struct Styles<'a> {
+    ns: &'a str,
+    styles: BTreeMap<&'a str, Node<'a, 'a>>,
+    maps: BTreeMap<String, String>,
+}
+
+impl<'a> Styles<'a> {
+    fn new(sheet: &'a roxmltree::Document<'a>, ns: &'a str) -> Self {
+        Self {
+            ns,
+            styles: elements(sheet.root_element())
+                .filter(|node| {
+                    node.has_tag_name((ns, "style"))
+                        && node.attribute((ns, "type")) == Some("paragraph")
+                })
+                .filter_map(|node| Some((node.attribute((ns, "styleId"))?, node)))
+                .collect(),
+            maps: BTreeMap::new(),
+        }
+    }
+
+    fn declare_native(&mut self, report: &mut ImportedReport) -> Result<(), String> {
+        for (&key, &node) in &self.styles {
+            if let Some(id) = super::super::decode_style_id(key) {
+                report.style(&id, self.read(node, 0)?)?;
+                self.maps.insert(key.into(), id);
+            }
+        }
+        Ok(())
+    }
+
+    fn apply(
+        &mut self,
+        id: &str,
+        report: &mut ImportedReport,
+        paragraph: &mut ImportedParagraph,
+    ) -> Result<(), String> {
+        paragraph.style = match id {
+            "Normal" => ParagraphStyle::Normal,
+            "Heading1" => ParagraphStyle::Heading1,
+            "Heading2" => ParagraphStyle::Heading2,
+            "Heading3" => ParagraphStyle::Heading3,
+            "Quote" => ParagraphStyle::Quote,
+            _ => {
+                let base = ["Heading1", "Heading2", "Heading3", "Quote"]
+                    .into_iter()
+                    .find_map(|suffix| {
+                        let candidate = id.strip_suffix(suffix)?;
+                        (super::super::decode_style_id(candidate).is_some()
+                            && self.maps.contains_key(candidate))
+                        .then_some(candidate)
+                    })
+                    .unwrap_or(id);
+                if let Some(native) = self.maps.get(base) {
+                    paragraph.named = Some(native.clone());
+                } else {
+                    let node = *self
+                        .styles
+                        .get(id)
+                        .ok_or_else(|| format!("unsupported DOCX report style {id:?}"))?;
+                    let style = self.read(node, 0)?;
+                    let key = (self.maps.len() + 1..)
+                        .map(|index| format!("import-style-{index}"))
+                        .find(|key| !self.maps.values().any(|used| used == key))
+                        .expect("available style ID");
+                    paragraph.named = Some(report.style(&key, style)?);
+                    self.maps.insert(id.into(), key);
+                }
+                if let Some(level) = self
+                    .styles
+                    .get(id)
+                    .and_then(|&node| child(node, self.ns, "pPr"))
+                    .and_then(|node| child(node, self.ns, "outlineLvl"))
+                    .and_then(|node| node.attribute((self.ns, "val")))
+                {
+                    return match level {
+                        "0" => {
+                            paragraph.style = ParagraphStyle::Heading1;
+                            Ok(())
+                        }
+                        "1" => {
+                            paragraph.style = ParagraphStyle::Heading2;
+                            Ok(())
+                        }
+                        "2" => {
+                            paragraph.style = ParagraphStyle::Heading3;
+                            Ok(())
+                        }
+                        _ => Err("unsupported DOCX report outline level".into()),
+                    };
+                }
+                ParagraphStyle::Normal
+            }
+        };
+        Ok(())
+    }
+
+    fn read(&self, node: Node<'a, 'a>, depth: usize) -> Result<ReportStyle, String> {
+        if depth == 16 {
+            return Err("DOCX style inheritance is too deep or cyclic".into());
+        }
+        let ns = self.ns;
+        let mut style = if let Some(base) = child(node, ns, "basedOn")
+            .and_then(|node| node.attribute((ns, "val")))
+            .and_then(|base| self.styles.get(base))
+        {
+            self.read(*base, depth + 1)?
+        } else {
+            ReportStyle::default()
+        };
+        style.name = child(node, ns, "name")
+            .and_then(|name| name.attribute((ns, "val")))
+            .ok_or("editable DOCX style needs a name")?
+            .into();
+        if let Some(properties) = child(node, ns, "rPr") {
+            if let Some(size) = child(properties, ns, "sz") {
+                style.size = number::<u32>(size, ns, "val")? as f32 / 2.0;
+            }
+            if let Some(color) = child(properties, ns, "color")
+                .and_then(|node| node.attribute((ns, "val")))
+                .filter(|value| *value != "auto")
+            {
+                style.color = format!("#{color}");
+            }
+            if child(properties, ns, "rFonts")
+                .and_then(|node| node.attribute((ns, "ascii")))
+                .is_some_and(|face| {
+                    matches!(
+                        face,
+                        "DejaVu Serif" | "Times New Roman" | "Liberation Serif" | "Georgia"
+                    )
+                })
+            {
+                style.font = ReportFont::Serif;
+            }
+        }
+        if let Some(properties) = child(node, ns, "pPr") {
+            if let Some(align) = child(properties, ns, "jc") {
+                style.align = match attr(align, ns, "val")? {
+                    "left" | "start" => ReportAlign::Left,
+                    "right" | "end" => ReportAlign::Right,
+                    "center" => ReportAlign::Center,
+                    _ => return Err("unsupported DOCX named paragraph alignment".into()),
+                };
+            }
+            if let Some(spacing) = child(properties, ns, "spacing") {
+                if let Some(after) = spacing.attribute((ns, "after")) {
+                    style.after = after
+                        .parse::<u32>()
+                        .map_err(|_| "invalid DOCX paragraph after space")?
+                        as f32
+                        / 20.0;
+                }
+                if let Some(line) = spacing.attribute((ns, "line")) {
+                    let line = line
+                        .parse::<u32>()
+                        .map_err(|_| "invalid DOCX line spacing")?
+                        as f32;
+                    style.leading = if spacing.attribute((ns, "lineRule")) == Some("exact") {
+                        line / 20.0
+                    } else {
+                        style.size * line / 240.0
+                    };
+                }
+            }
+        }
+        style.leading = style.leading.max(style.size);
+        Ok(style)
+    }
+}
+
+fn previous(report: &mut ImportedReport) -> Result<String, String> {
+    match report.previous() {
+        Some(id) => Ok(id.into()),
+        None => report.paragraph(ImportedParagraph::default()),
+    }
+}
+
+fn child<'a>(node: Node<'a, 'a>, ns: &str, name: &str) -> Option<Node<'a, 'a>> {
+    node.children().find(|child| child.has_tag_name((ns, name)))
+}
+
+fn elements<'a, 'b>(node: Node<'a, 'b>) -> impl Iterator<Item = Node<'a, 'b>> {
+    node.children().filter(Node::is_element)
+}
+
+fn attr<'a>(node: Node<'a, 'a>, ns: &str, name: &str) -> Result<&'a str, String> {
+    node.attribute((ns, name))
+        .ok_or_else(|| format!("missing DOCX {name} attribute"))
+}
+
+fn number<T: std::str::FromStr>(node: Node<'_, '_>, ns: &str, name: &str) -> Result<T, String> {
+    attr(node, ns, name)?
+        .parse()
+        .map_err(|_| format!("invalid DOCX {name} attribute"))
+}

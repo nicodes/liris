@@ -63,6 +63,7 @@ impl Document {
         match mode {
             LottieMode::Vector => {
                 self.require_no_multicam_exchange()?;
+                self.require_no_motion_exchange()?;
                 if self.has_symbol_instances() {
                     return Err(
                         "Editable Lottie does not support symbol instances; use frames mode".into(),

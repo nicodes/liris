@@ -26,6 +26,8 @@ impl RasterGrid {
         if !matches!(layer.kind, Shape::Rectangle)
             || layer.fill == "none"
             || layer.gradient.is_some()
+            || layer.pattern.is_some()
+            || !layer.effects.is_empty()
             || layer.opacity == 0.0
         {
             return None;

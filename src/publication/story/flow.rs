@@ -140,6 +140,8 @@ fn append_paint(
         fill_token: None,
         stroke_token: None,
         gradient: None,
+        pattern: None,
+        effects: Vec::new(),
         fill_rule: FillRule::Nonzero,
         stroke: if stroke_width > 0.0 {
             stroke.into()

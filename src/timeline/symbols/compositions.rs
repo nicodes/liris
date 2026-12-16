@@ -48,6 +48,11 @@ pub(crate) struct SetCompositionInstance {
 }
 
 pub(super) fn require_composition_layer(layer: &Layer) -> Result<(), String> {
+    if layer.pattern.is_some() || !layer.effects.is_empty() {
+        return Err(
+            "Video compositions cannot retain Draw vector pattern bindings or live filters".into(),
+        );
+    }
     if !valid_id(&layer.id)
         || layer.typography.is_some()
         || layer.fill_token.is_some()

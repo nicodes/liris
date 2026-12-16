@@ -15,7 +15,7 @@ use package::{Package, write_package};
 /// Maximum supported DOCX package size, in bytes.
 pub const DOCX_IMPORT_MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAIN_PART: &str = "word/document.xml";
-const WORD: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+pub(super) const WORD: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const STRICT_WORD: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
 const XML_HEADER: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
 const MAX_STORY_XML: usize = 8 * 1024 * 1024;
@@ -24,12 +24,25 @@ const MAX_STORY_NODES: u32 = 300_000;
 impl Document {
     /// Imports the main DOCX story as editable paragraphs with supported paragraph styles.
     pub fn from_docx(bytes: &[u8]) -> Result<Self, String> {
-        let mut package = Package::open(bytes)?;
-        let xml = package.read(MAIN_PART, MAX_STORY_XML)?;
-        let story = parse_xml(&xml, MAX_STORY_NODES)?;
-        let (mut docs, anchors) = import_story(&story)?;
-        review::import_comments(&mut package, &mut docs, anchors)?;
-        docs.validate()?;
+        let attempt = || -> Result<Docs, String> {
+            let mut package = Package::open(bytes)?;
+            let xml = package.read(MAIN_PART, MAX_STORY_XML)?;
+            let story = parse_xml(&xml, MAX_STORY_NODES)?;
+            let (mut docs, anchors) = import_story(&story)?;
+            review::import_comments(&mut package, &mut docs, anchors)?;
+            docs.validate()?;
+            Ok(docs)
+        };
+        let docs = match attempt() {
+            Ok(docs) => docs,
+            Err(error) => match super::report::exchange::read_docx(bytes) {
+                Ok(Some(docs)) => docs,
+                Ok(None) => return Err(error),
+                Err(report_error) => {
+                    return Err(format!("{error}. Editable report import: {report_error}"));
+                }
+            },
+        };
         let mut document = Self::new_docs()?;
         document.docs = Some(docs);
         Ok(document)
@@ -38,7 +51,9 @@ impl Document {
     /// Writes a standalone DOCX package containing text and paragraph styles.
     pub fn export_docx(&self) -> Result<Vec<u8>, String> {
         let docs = self.docs()?;
-        docs.require_legacy_doc()?;
+        if docs.report.is_some() {
+            return super::report::exchange::write_docx(docs);
+        }
         if docs.review.changes.is_empty()
             && docs
                 .review
@@ -311,7 +326,7 @@ const RUN_FORMAT: &[&str] = &[
     "snapToGrid",
 ];
 
-fn import_run(
+pub(super) fn import_run(
     node: Node<'_, '_>,
     ns: &str,
     text: &mut String,
@@ -447,7 +462,7 @@ fn require_leaf(node: Node<'_, '_>) -> Result<(), String> {
 }
 
 impl ParagraphStyle {
-    fn word_id(self) -> &'static str {
+    pub(super) fn word_id(self) -> &'static str {
         match self {
             Self::Normal => "Normal",
             Self::Heading1 => "Heading1",
@@ -516,7 +531,7 @@ fn document_xml(docs: &Docs) -> Result<String, String> {
     Ok(xml)
 }
 
-fn write_run(xml: &mut String, text: &str, marks: Marks) -> Result<usize, String> {
+pub(super) fn write_run(xml: &mut String, text: &str, marks: Marks) -> Result<usize, String> {
     write_run_content(xml, text, marks, false)
 }
 

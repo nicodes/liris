@@ -324,6 +324,9 @@ impl Definition {
 }
 
 fn require_local_layer(layer: &Layer) -> Result<(), String> {
+    if layer.pattern.is_some() || !layer.effects.is_empty() {
+        return Err("Draw symbols cannot retain vector pattern bindings or live filters".into());
+    }
     if !valid_id(&layer.id)
         || layer.raster.is_some()
         || layer.typography.is_some()
@@ -599,6 +602,8 @@ impl Document {
             fill_token: None,
             stroke_token: None,
             gradient: None,
+            pattern: None,
+            effects: Vec::new(),
             d: None,
             view_width: None,
             view_height: None,

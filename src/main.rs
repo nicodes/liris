@@ -1,4 +1,5 @@
 mod aaf_cli;
+mod appearance_cli;
 mod arrange_cli;
 mod audio_cli;
 mod canvas;
@@ -213,11 +214,13 @@ fn gradient_help() -> Value {
             "stops":[{"offset":0,"color":"#ffffff"},{"offset":1,"color":"#012345"}]},
         "units":{"values":["objectBoundingBox","userSpaceOnUse"],"default":"objectBoundingBox"},
         "spread":{"values":["pad","repeat","reflect"],"default":"pad"},
+        "repeats":{"minimum":1,"maximum":liris::MAX_GRADIENT_REPEATS,"default":1,"applies_to":["repeat","reflect"]},
         "transform":{"type":"svg-matrix","length":6},
         "radial_focal_point":"Omitted fx and fy default to cx and cy.",
         "stops":{"minimum_count":2,"maximum_count":liris::MAX_GRADIENT_STOPS,"offset_interval":[0,1],
             "order":"nondecreasing with equal offsets allowed","color":"#RGB or #RRGGBB",
-            "opacity_interval":[0,1],"default_opacity":1},
+            "opacity_interval":[0,1],"default_opacity":1,
+            "midpoint":{"interval":[0.13,0.87],"position":"relative to the following stop; omit on the last stop"}},
     })
 }
 
@@ -241,7 +244,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         return Ok(value);
     }
     if workspace == Workspace::Draw
-        && let Some(description) = compound_cli::describe(verb)
+        && let Some(description) =
+            compound_cli::describe(verb).or_else(|| appearance_cli::describe(verb))
     {
         return Ok(description);
     }
@@ -265,7 +269,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         return Ok(description);
     }
     if workspace == Workspace::Video
-        && let Some(description) = video::multicam::describe(verb)
+        && let Some(description) =
+            video::multicam::describe(verb).or_else(|| video::motion_scene::describe(verb))
     {
         return Ok(description);
     }
@@ -486,7 +491,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 json!({"name":"--without-charts","type":"flag","required":false,"default":false}),
                 json!({"name":"--without-tables","type":"flag","required":false,"default":false}),
             ],
-            "SOURCE|- [--format txt|docx|csv|tsv|xlsx|pptx] [--without-charts] [--without-tables]",
+            "SOURCE|- [--format txt|docx|odt|rtf|doc|csv|tsv|xlsx|pptx] [--without-charts] [--without-tables]",
             "story.json draft.txt".into(),
         ),
         "inspect" if workspace == Workspace::Docs => (
@@ -753,7 +758,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 json!({"name":"--format","type":"enum","values":docs_cli::EXPORT_FORMATS,"required":false,"required_unless":"output filename ends in .txt, .md, .docx, .csv, .tsv, or .xlsx"}),
                 option("sheet", "sheet-id", false),
             ],
-            "OUTPUT|- [--format txt|md|docx|csv|tsv|xlsx] [--sheet ID]",
+            "OUTPUT|- [--format txt|md|docx|odt|rtf|pdf|csv|tsv|xlsx] [--sheet ID]",
             "story.json story.md --format md".into(),
         ),
         "new" if workspace == Workspace::Audio => (
@@ -2421,14 +2426,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["xlsx_scope"] = json!(docs_cli::XLSX_SCOPE);
             description["slide_import"] = docs_cli::slide_import_help();
             description["behavior"] = json!(
-                "Creates a new project. The .docx, .csv, .tsv, .xlsx and .pptx extensions select their formats case-insensitively. Other names and stdin default to TXT. Use an explicit --format for CSV, TSV, XLSX or PPTX stdin. TXT uses one paragraph per line and preserves empty and trailing lines."
+                "Creates a new project. Known extensions select their formats case-insensitively. Other names and stdin default to TXT. Use an explicit --format for structured input from stdin. TXT uses one paragraph per line and preserves empty and trailing lines."
             );
             description["limits"] = json!({"maximum_input_bytes": TXT_IMPORT_MAX_BYTES, "maximum_docx_input_bytes": DOCX_IMPORT_MAX_BYTES,"maximum_delimited_input_bytes":liris::DELIMITED_IMPORT_MAX_BYTES,"maximum_xlsx_input_bytes":liris::XLSX_IMPORT_MAX_BYTES});
             description["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
+            description["document_exchange"] = docs_cli::exchange_help();
             description["examples"] = json!([
                 example.trim_end(),
                 "liris docs import story.json draft.docx",
                 "liris docs import story.json - --format docx",
+                "liris docs import report.json field.odt",
+                "liris docs import notes.json notes.rtf",
+                "liris docs import archive.json archive.doc",
                 "liris docs import budget.json report.csv",
                 "liris docs import budget.json - --format tsv",
                 "liris docs import budget.json budget.xlsx",
@@ -2643,12 +2652,16 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["delimited_limits"] =
                 json!({"maximum_cells":liris::GRID_MAX_CELLS,"maximum_bytes":MAX_FILE_BYTES});
             description["behavior"] = json!(
-                "Writes UTF-8 text with CRLF line endings, paragraph-style Markdown with LF line endings, or a DOCX package with supported inline formatting. TXT and Markdown omit direct inline marks. Use CSV or TSV for sheet values and select the sheet with --sheet. A .txt, .md, .docx, .csv, .tsv or .xlsx suffix selects that format case-insensitively. XLSX exports the entire workbook. Use - and an explicit --format for stdout. File output refuses existing destinations."
+                "Select an editable document, workbook, plain text, sheet values or report PDF format by suffix. TXT and Markdown omit direct inline marks on ordinary documents. Use --sheet with CSV or TSV. XLSX exports the entire workbook. Use - and an explicit --format for stdout. File output refuses existing destinations."
             );
             description["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
+            description["document_exchange"] = docs_cli::exchange_help();
             description["examples"] = json!([
                 example.trim_end(),
                 "liris docs export story.json story.docx --format docx",
+                "liris docs export report.json field.odt",
+                "liris docs export notes.json notes.rtf",
+                "liris docs export report.json field.pdf",
                 "liris docs export budget.json report.csv --sheet sheet-1",
                 "liris docs export budget.json - --format tsv",
                 "liris docs export budget.json budget.xlsx"
@@ -3349,7 +3362,11 @@ fn command_help(workspace: Workspace) -> serde_json::Map<String, Value> {
         .iter()
         .copied()
         .chain(canvas::publication::verbs().filter(|_| workspace == Workspace::Canvas))
-        .chain(compound_cli::verbs().filter(|_| workspace == Workspace::Draw))
+        .chain(
+            compound_cli::verbs()
+                .chain(appearance_cli::verbs())
+                .filter(|_| workspace == Workspace::Draw),
+        )
         .map(|verb| {
             (
                 verb.into(),
@@ -3443,6 +3460,7 @@ fn help(workspace: Workspace) -> Value {
             "Use liris draw inspect for layer or group data and liris draw bounds for document-space geometry. A clip mask is a direct child layer of the group. Selection remains on layers."
         );
         help["compounds"] = compound_cli::help();
+        help["appearance"] = appearance_cli::help();
         help["combine_options"] = json!(
             "Use liris draw combine to apply a Boolean operation to two top-level layers. Use liris draw describe combine for modes and a batch example."
         );
@@ -3492,6 +3510,7 @@ fn help(workspace: Workspace) -> Value {
         help["slide_import"] = docs_cli::slide_import_help();
         help["slide_outline"] = docs_cli::outline_help();
         help["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
+        help["document_exchange"] = docs_cli::exchange_help();
         help["inline_formatting"] = docs_cli::inline_format_help();
         help["review"] = docs_cli::review_help();
         help["spreadsheet"] = docs_cli::spreadsheet_help();
@@ -4441,7 +4460,9 @@ fn run() -> Result<Option<Value>> {
         [verb, ..]
             if !(workspace.verbs().contains(&verb.as_str())
                 || workspace == Workspace::Draw
-                    && compound_cli::verbs().any(|value| value == verb)
+                    && compound_cli::verbs()
+                        .chain(appearance_cli::verbs())
+                        .any(|value| value == verb)
                 || workspace == Workspace::Canvas
                     && canvas::publication::verbs().any(|value| value == verb)) =>
         {
@@ -4492,6 +4513,9 @@ fn run() -> Result<Option<Value>> {
     if workspace == Workspace::Audio && audio::instruments::VERBS.contains(&op.as_str()) {
         return audio::instruments::run(&op, &project, &input);
     }
+    if workspace == Workspace::Video && video::motion_scene::VERBS.contains(&op.as_str()) {
+        return video::motion_scene::run(&op, &project, &input);
+    }
     if workspace == Workspace::Video && video::multicam::VERBS.contains(&op.as_str()) {
         return video::multicam::run(&op, &project, &input);
     }
@@ -4500,6 +4524,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Sculpt && sketch_cli::handles(&op) {
         return sketch_cli::run(&op, &project, &input);
+    }
+    if workspace == Workspace::Draw && appearance_cli::verbs().any(|verb| verb == op) {
+        return appearance_cli::run(&op, &project, &input);
     }
     if workspace == Workspace::Draw && compound_cli::verbs().any(|verb| verb == op) {
         return compound_cli::run(&op, &project, &input);

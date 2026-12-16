@@ -41,6 +41,9 @@ impl PaintField {
 impl Layer {
     // A UI may round-trip a bound color in a different case or hex notation.
     pub(super) fn write_solid_paint(&mut self, field: PaintField, value: String) {
+        if matches!(field, PaintField::Fill) {
+            self.pattern = None;
+        }
         let (paint, token) = field.fields(self);
         if token.is_some() && same_color(paint, &value) {
             return;
@@ -175,6 +178,7 @@ impl Document {
         }
         if matches!(field, PaintField::Fill) {
             layer.gradient = None;
+            layer.pattern = None;
         }
         let (paint, binding) = field.fields(layer);
         paint.clone_from(value);

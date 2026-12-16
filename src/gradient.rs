@@ -46,6 +46,17 @@ pub(super) struct Stop {
     pub(super) color: String,
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub(super) opacity: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) midpoint: Option<f64>,
+}
+
+pub const MAX_GRADIENT_REPEATS: u16 = 100;
+
+fn one_repeat() -> u16 {
+    1
+}
+fn is_one_repeat(value: &u16) -> bool {
+    *value == 1
 }
 
 fn one() -> f64 {
@@ -74,6 +85,8 @@ pub(super) enum Gradient {
         units: Units,
         #[serde(default, skip_serializing_if = "Spread::is_default")]
         spread: Spread,
+        #[serde(default = "one_repeat", skip_serializing_if = "is_one_repeat")]
+        repeats: u16,
         #[serde(
             default,
             deserialize_with = "present",
@@ -105,6 +118,8 @@ pub(super) enum Gradient {
         units: Units,
         #[serde(default, skip_serializing_if = "Spread::is_default")]
         spread: Spread,
+        #[serde(default = "one_repeat", skip_serializing_if = "is_one_repeat")]
+        repeats: u16,
         #[serde(
             default,
             deserialize_with = "present",
@@ -145,6 +160,11 @@ impl Gradient {
 
     pub(super) fn validate(&self) -> Result<(), String> {
         let (_, _, transform, stops) = self.properties();
+        if !(1..=MAX_GRADIENT_REPEATS).contains(&self.repeats()) {
+            return Err(format!(
+                "gradient repeats must be from 1 to {MAX_GRADIENT_REPEATS}"
+            ));
+        }
         let coordinates = match self {
             Self::Linear { x1, y1, x2, y2, .. } => [*x1, *y1, *x2, *y2, 0.0],
             Self::Radial {
@@ -177,17 +197,104 @@ impl Gradient {
             if !(0.0..=1.0).contains(&stop.opacity) {
                 return Err("gradient stop opacity must be between 0 and 1".into());
             }
+            if stop
+                .midpoint
+                .is_some_and(|value| !(0.13..=0.87).contains(&value))
+            {
+                return Err("gradient midpoints must be from 0.13 to 0.87".into());
+            }
             if !super::valid_hex_paint(&stop.color) {
                 return Err("gradient stop color must be #RGB or #RRGGBB".into());
             }
             previous = stop.offset;
         }
+        if stops.last().is_some_and(|stop| stop.midpoint.is_some())
+            || stops
+                .windows(2)
+                .any(|pair| pair[0].midpoint.is_some() && pair[0].offset == pair[1].offset)
+        {
+            return Err(
+                "a gradient midpoint requires a following stop with a different offset".into(),
+            );
+        }
         Ok(())
     }
 
+    pub(super) fn repeats(&self) -> u16 {
+        match self {
+            Self::Linear { repeats, .. } | Self::Radial { repeats, .. } => *repeats,
+        }
+    }
+
+    pub(super) fn displayed_stops(&self) -> Vec<Stop> {
+        let stops = self.stops();
+        let mut output = Vec::with_capacity(stops.len() * 2);
+        for (index, stop) in stops.iter().enumerate() {
+            output.push(stop.clone());
+            if let Some(next) = stops.get(index + 1)
+                && let Some(middle) = stop.midpoint
+                && stop.offset != next.offset
+            {
+                output.push(Stop::interpolate_middle(stop, next, middle));
+            }
+        }
+        output
+    }
+
+    pub(super) fn reverse(&mut self) {
+        let stops = match self {
+            Self::Linear { stops, .. } | Self::Radial { stops, .. } => stops,
+        };
+        stops.reverse();
+        for index in 0..stops.len() {
+            stops[index].offset = 1.0 - stops[index].offset;
+            stops[index].midpoint = stops
+                .get(index + 1)
+                .and_then(|stop| stop.midpoint)
+                .map(|mid| (1.0 - mid).clamp(0.13, 0.87));
+        }
+    }
+
+    pub(super) fn restore_repeat_extent(&mut self) {
+        let (_, spread, _, _) = self.properties();
+        if spread == Spread::Pad || self.repeats() == 1 {
+            return;
+        }
+        let repeats = f64::from(self.repeats());
+        match self {
+            Self::Linear { x1, y1, x2, y2, .. } => {
+                *x2 = *x1 + (*x2 - *x1) * repeats;
+                *y2 = *y1 + (*y2 - *y1) * repeats;
+            }
+            Self::Radial {
+                cx, cy, r, fx, fy, ..
+            } => {
+                let (focus_x, focus_y) = (fx.unwrap_or(*cx), fy.unwrap_or(*cy));
+                *cx = focus_x + (*cx - focus_x) * repeats;
+                *cy = focus_y + (*cy - focus_y) * repeats;
+                *r *= repeats;
+            }
+        }
+    }
+
     fn write_svg(&self, output: &mut String, id: &str) {
+        let (units, spread, transform, stops) = self.properties();
+        let repeats = if spread == Spread::Pad {
+            1.0
+        } else {
+            f64::from(self.repeats())
+        };
+        let within_repeat = |start: f64, end: f64| {
+            if repeats == 1.0 {
+                end
+            } else {
+                let amount = 1.0 / repeats;
+                amount * end + (1.0 - amount) * start
+            }
+        };
         let tag = match self {
             Self::Linear { x1, y1, x2, y2, .. } => {
+                let (x2, y2) = (within_repeat(*x1, *x2), within_repeat(*y1, *y2));
                 let _ = write!(
                     output,
                     "    <linearGradient id=\"{id}\" x1=\"{x1}\" y1=\"{y1}\" x2=\"{x2}\" y2=\"{y2}\""
@@ -197,6 +304,12 @@ impl Gradient {
             Self::Radial {
                 cx, cy, r, fx, fy, ..
             } => {
+                let (focus_x, focus_y) = (fx.unwrap_or(*cx), fy.unwrap_or(*cy));
+                let (cx, cy, r) = (
+                    within_repeat(focus_x, *cx),
+                    within_repeat(focus_y, *cy),
+                    r / repeats,
+                );
                 let _ = write!(
                     output,
                     "    <radialGradient id=\"{id}\" cx=\"{cx}\" cy=\"{cy}\" r=\"{r}\""
@@ -210,7 +323,9 @@ impl Gradient {
                 "radialGradient"
             }
         };
-        let (units, spread, transform, stops) = self.properties();
+        if self.repeats() != 1 {
+            let _ = write!(output, " data-liris-repeats=\"{}\"", self.repeats());
+        }
         if units == Units::UserSpaceOnUse {
             output.push_str(" gradientUnits=\"userSpaceOnUse\"");
         }
@@ -225,26 +340,77 @@ impl Gradient {
             output.push('"');
         }
         output.push_str(">\n");
-        for stop in stops {
-            let _ = write!(
-                output,
-                "      <stop offset=\"{}\" stop-color=\"{}\"",
-                stop.offset, stop.color
-            );
-            if stop.opacity != 1.0 {
-                let _ = write!(output, " stop-opacity=\"{}\"", stop.opacity);
+        for (index, stop) in stops.iter().enumerate() {
+            write_stop(output, stop, None);
+            if let Some(next) = stops.get(index + 1)
+                && let Some(middle) = stop.midpoint
+                && stop.offset != next.offset
+            {
+                write_stop(
+                    output,
+                    &Stop::interpolate_middle(stop, next, middle),
+                    Some(middle),
+                );
             }
-            output.push_str("/>\n");
         }
         let _ = writeln!(output, "    </{tag}>");
     }
 }
 
+impl Stop {
+    pub(super) fn interpolate_middle(left: &Self, right: &Self, midpoint: f64) -> Self {
+        fn rgb(hex: &str) -> [u8; 3] {
+            let bytes = hex.as_bytes();
+            let nibble = |byte: u8| char::from(byte).to_digit(16).unwrap_or_default() as u8;
+            if bytes.len() == 4 {
+                [
+                    nibble(bytes[1]) * 17,
+                    nibble(bytes[2]) * 17,
+                    nibble(bytes[3]) * 17,
+                ]
+            } else {
+                std::array::from_fn(|i| nibble(bytes[1 + i * 2]) * 16 + nibble(bytes[2 + i * 2]))
+            }
+        }
+        let a = rgb(&left.color);
+        let b = rgb(&right.color);
+        let middle =
+            std::array::from_fn::<_, 3, _>(|i| (u16::from(a[i]) + u16::from(b[i])).div_ceil(2));
+        Self {
+            offset: left.offset + (right.offset - left.offset) * midpoint,
+            color: format!("#{:02x}{:02x}{:02x}", middle[0], middle[1], middle[2]),
+            opacity: (left.opacity + right.opacity) * 0.5,
+            midpoint: None,
+        }
+    }
+}
+
+fn write_stop(output: &mut String, stop: &Stop, marker: Option<f64>) {
+    let _ = write!(
+        output,
+        "      <stop offset=\"{}\" stop-color=\"{}\"",
+        stop.offset, stop.color
+    );
+    if stop.opacity != 1.0 {
+        let _ = write!(output, " stop-opacity=\"{}\"", stop.opacity);
+    }
+    if let Some(midpoint) = marker {
+        let _ = write!(output, " data-liris-midpoint=\"{midpoint}\"");
+    }
+    output.push_str(
+        "/>
+",
+    );
+}
+
 pub(super) type GradientIds = BTreeMap<String, String>;
 
+#[derive(Default)]
 pub(super) struct SvgPaintIds {
     pub(super) rasters: super::raster::RasterIds,
     pub(super) gradients: GradientIds,
+    pub(super) patterns: BTreeMap<String, String>,
+    pub(super) effects: BTreeMap<String, String>,
 }
 
 impl Document {
@@ -294,8 +460,13 @@ impl Document {
 }
 
 impl super::Layer {
-    pub(super) fn write_svg_fill(&self, output: &mut String, gradients: &GradientIds) {
-        if let Some(id) = gradients.get(&self.id) {
+    pub(super) fn write_svg_fill(
+        &self,
+        output: &mut String,
+        gradients: &GradientIds,
+        patterns: &BTreeMap<String, String>,
+    ) {
+        if let Some(id) = gradients.get(&self.id).or_else(|| patterns.get(&self.id)) {
             let _ = write!(output, " fill=\"url(#{id})\"");
         } else {
             let _ = write!(output, " fill=\"{}\"", self.fill);

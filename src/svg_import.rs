@@ -10,6 +10,7 @@ use super::{
 use crate::stroke_style::{Cap, Join, StrokeScaling, StrokeStyle, normalize_dashes};
 use transform::{Transform, parse_transform};
 
+mod appearance;
 mod clipping;
 mod gradient;
 mod path;
@@ -81,6 +82,9 @@ impl Document {
         let definitions = clipping::Definitions::collect(root, (width, height), &explicit_ids)?;
         let gradient_viewport = view_box.map_or((width, height), |view| (view[2], view[3]));
         let gradients = gradient::Gradients::collect(root, gradient_viewport, &explicit_ids)?;
+        let mut appearance =
+            appearance::Appearance::collect(root, &explicit_ids, gradient_viewport)?;
+        document.patterns = std::mem::take(&mut appearance.tiles);
         let mut importer = Importer {
             namespace,
             document: &mut document,
@@ -88,6 +92,7 @@ impl Document {
             explicit_ids,
             definitions,
             gradients,
+            appearance,
             next_id: 1,
         };
         validate_attributes(root, "svg", false)?;
@@ -113,6 +118,7 @@ struct Importer<'a, 'input> {
     explicit_ids: HashMap<&'input str, usize>,
     definitions: clipping::Definitions,
     gradients: gradient::Gradients,
+    appearance: appearance::Appearance,
     next_id: usize,
 }
 
@@ -193,7 +199,16 @@ impl Importer<'_, '_> {
             }
             let id = self.id(node.attribute("id"), fallback_id);
             let viewport = (self.document.width, self.document.height);
-            let (layer, transform) = load_shape(
+            let binding = self.appearance.pattern(&paint.fill);
+            let paint = if binding.is_some() {
+                Paint {
+                    fill: "none".into(),
+                    ..paint
+                }
+            } else {
+                paint
+            };
+            let (mut layer, transform) = load_shape(
                 node,
                 id,
                 &paint,
@@ -201,6 +216,7 @@ impl Importer<'_, '_> {
                 false,
                 self.gradients.paint(&paint.fill)?,
             )?;
+            layer.pattern = binding;
             let target = Target::Layer(self.document.layers.len());
             self.document.layers.push(layer);
             Ok(Some(Imported { target, transform }))
@@ -291,7 +307,46 @@ impl Importer<'_, '_> {
             }
             return Ok(None);
         }
-        if children.len() == 1 && mask_id.is_none() && !presentation_matters {
+        if let Some(filter) = self.appearance.filter(group)? {
+            if mask_id.is_some()
+                || presentation_matters
+                || transform.matrix != Matrix::IDENTITY
+                || children.len() != 1
+            {
+                return Err("editable SVG filters require a plain single-shape wrapper".into());
+            }
+            let Target::Layer(index) = children[0].target else {
+                return Err("editable SVG filters require a vector shape".into());
+            };
+            let layer = &mut self.document.layers[index];
+            if !layer.effects.is_empty() {
+                return Err("nested SVG filters cannot remain editable".into());
+            }
+            layer.effects = filter.effects;
+            let mut local = layer.clone();
+            let mut matrix = children[0].transform;
+            matrix.preserve_matrix();
+            matrix.apply_to_layer(&mut local)?;
+            let bounds = local.filter_bounds()?;
+            let actual = [bounds.x, bounds.y, bounds.width, bounds.height];
+            if actual
+                .into_iter()
+                .zip(filter.bounds)
+                .any(|(left, right)| (left - right).abs() > 1e-8_f64.max(left.abs() * 1e-10))
+            {
+                return Err("SVG filter region differs from the editable recipe".into());
+            }
+        }
+        let preserve_filter_coordinates = transform.matrix != Matrix::IDENTITY
+            && children.first().is_some_and(|child| match child.target {
+                Target::Layer(index) => !self.document.layers[index].effects.is_empty(),
+                Target::Group(_) => false,
+            });
+        if children.len() == 1
+            && mask_id.is_none()
+            && !presentation_matters
+            && !preserve_filter_coordinates
+        {
             let child = &mut children[0];
             child.transform = transform.compose(child.transform)?;
             return Ok(children.pop());
@@ -322,11 +377,13 @@ impl Importer<'_, '_> {
         match item.target {
             Target::Layer(index) => {
                 let layer = &mut self.document.layers[index];
-                if !matches!(layer.kind, Shape::Path)
-                    && layer
-                        .gradient
-                        .as_ref()
-                        .is_some_and(crate::gradient::Gradient::uses_user_space)
+                if layer.pattern.is_some()
+                    || !layer.effects.is_empty()
+                    || !matches!(layer.kind, Shape::Path)
+                        && layer
+                            .gradient
+                            .as_ref()
+                            .is_some_and(crate::gradient::Gradient::uses_user_space)
                 {
                     transform.preserve_matrix();
                 }
@@ -418,7 +475,7 @@ fn validate_attributes(node: Node<'_, '_>, tag: &str, mask: bool) -> Result<(), 
             "preserveAspectRatio",
             "version",
         ][..],
-        "g" => &["clip-path"],
+        "g" => &["clip-path", "filter"],
         "rect" => &["x", "y", "width", "height", "rx", "ry"],
         "circle" => &["cx", "cy", "r"],
         "ellipse" => &["cx", "cy", "rx", "ry"],
@@ -964,6 +1021,8 @@ fn to_layer(
         fill_token: None,
         stroke_token: None,
         gradient,
+        pattern: None,
+        effects: Vec::new(),
         fill_rule: paint.fill_rule,
         stroke: stroke.to_owned(),
         stroke_width,

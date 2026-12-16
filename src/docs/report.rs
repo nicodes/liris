@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::{Docs, Paragraph, ParagraphStyle, validate_id};
 use crate::Document;
 
+pub(super) mod exchange;
 mod layout;
 mod paint;
 
