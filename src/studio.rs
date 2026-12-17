@@ -1,5 +1,7 @@
 mod action_recipes;
+mod asset_links;
 mod draw_animation;
+mod extensions;
 mod revisions;
 mod vector_pdf;
 use crate::audio::{AudioFormat, beat_export::Format as BeatExport, midi_import};
@@ -12,6 +14,7 @@ mod inspection;
 mod library;
 mod material;
 mod photo_depth;
+mod preferences;
 mod sbs;
 
 use std::{
@@ -766,11 +769,26 @@ pub(super) fn help() -> Value {
         "revert_layer":"POST [PROJECT_PREFIX]/revert-revision-layer",
         "target":{"from":1,"to":2,"layer":"mark"}
     });
+    help["local_extensions"] = json!({
+        "registry":"GET /extensions",
+        "inspect":"POST /extensions/inspect",
+        "install":"POST /extensions/install",
+        "preview":"POST [PROJECT_PREFIX]/extensions/preview",
+        "run":"POST [PROJECT_PREFIX]/extensions/run",
+        "run_last":"POST [PROJECT_PREFIX]/extensions/run-last"
+    });
     help["action_recipes"] = json!({
         "inspect":"POST /inspect-action",
         "preview":"POST [PROJECT_PREFIX]/preview-action",
         "replay":"POST [PROJECT_PREFIX]/replay-action",
         "capture":"POST [PROJECT_PREFIX]/apply with capture_action set to the recipe name"
+    });
+    help["asset_links"] = json!({
+        "list":"GET [PROJECT_PREFIX]/asset-links?revision=N",
+        "place":"POST [PROJECT_PREFIX]/asset-link/place?revision=N&layer=ID&source_id=ID",
+        "compare":"POST [PROJECT_PREFIX]/asset-link/compare?revision=N&layer=ID",
+        "refresh":"POST [PROJECT_PREFIX]/asset-link/refresh?revision=N&layer=ID&source_sha256=HASH",
+        "variants":"POST [PROJECT_PREFIX]/asset-variant/{preview|apply}?revision=N"
     });
     help["publication_stories"] = crate::canvas::stories::help();
     help["publication_tables"] = crate::canvas::tables::help();
@@ -804,6 +822,11 @@ pub(super) fn help() -> Value {
         "capture":"POST [PROJECT_PREFIX]/inspection-capture?revision=N&mode=new|append|replace&approve_owned=true",
         "handoff":"GET [PROJECT_PREFIX]/inspection-handoff.zip?revision=N",
         "verify":"POST [PROJECT_PREFIX]/inspection-verify?revision=N[&channel=N&pixels=N]"
+    });
+    help["preferences_routes"] = json!({
+        "host":"GET or POST /preferences-host",
+        "project":"GET or POST [PROJECT_PREFIX]/preferences-project",
+        "write":"Provide revision and either a changes object or reset:true."
     });
     help["canvas_penpot_routes"] = json!({
         "inspect_input":"POST /inspect-penpot",
@@ -989,6 +1012,15 @@ impl Studio {
             ));
         }
         let (id, endpoint) = project_route(path);
+        if endpoint == "asset-links" {
+            return asset_links::list(self, id, query);
+        }
+        if let Some(request) = preferences::Request::new(id, endpoint, query) {
+            return request?.read(self);
+        }
+        if endpoint == "extensions" {
+            return extensions::list(self, query);
+        }
         if revisions::matches(endpoint) {
             return revisions::get(self, id, endpoint, query);
         }
@@ -3051,6 +3083,8 @@ impl Studio {
                     &export_filename(&info.filename, None, "-protected.pdf"),
                 )
             }
+            Post::AssetLink(request) => request.run(self, &body, filename),
+            Post::Preferences(request) => request.update(self, &body),
             Post::PdfRecognize(project) => {
                 let payload: PdfRecognition = decode(
                     &body,
@@ -3095,6 +3129,7 @@ impl Studio {
             Post::RevisionReview(project, comment) => {
                 revisions::update(self, project.as_deref(), comment, &body)
             }
+            Post::Extension(request) => request.run(self, &body),
             Post::ActionRecipe(request) => request.run(self, &body),
             Post::Inspection(request) => request.execute(self, &body),
             Post::PublicationPress {
@@ -4385,6 +4420,9 @@ where
 }
 
 enum Post {
+    AssetLink(asset_links::Request),
+    Preferences(preferences::Request),
+    Extension(extensions::Request),
     PdfRecognize(Option<String>),
     RevisionReview(Option<String>, bool),
     ActionRecipe(action_recipes::Request),
@@ -4507,6 +4545,9 @@ enum Edit {
 impl Post {
     fn from_path(path: &str, query: Option<&str>) -> ApiResult<Self> {
         let (project, endpoint) = project_route(path);
+        if let Some(request) = extensions::Request::parse(project, endpoint, query) {
+            return request.map(Self::Extension);
+        }
         if matches!(
             endpoint,
             "pdf-protect" | "pdf-unlock" | "pdf-sign" | "pdf-signatures"
@@ -4523,6 +4564,12 @@ impl Post {
                 "pdf-signatures" => Self::PdfVerify(project),
                 _ => Self::PdfUnlock(project),
             });
+        }
+        if let Some(request) = asset_links::Request::parse(project, endpoint, query) {
+            return request.map(Self::AssetLink);
+        }
+        if let Some(request) = preferences::Request::new(project, endpoint, query) {
+            return request.map(Self::Preferences);
         }
         if endpoint == "pdf-recognize" {
             if query.is_some() {
@@ -6601,12 +6648,24 @@ fn project_route(path: &str) -> (Option<&str>, &str) {
 fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
     Some(match path {
         "/" => (INDEX, HTML),
+        "/preferences.js" => (
+            include_bytes!("../studio/preferences.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/revision-review.js" => (
             include_bytes!("../studio/revision-review.js"),
             "text/javascript; charset=utf-8",
         ),
         "/action-recipes.js" => (
             include_bytes!("../studio/action-recipes.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/asset-links.js" => (
+            include_bytes!("../studio/asset-links.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/extensions.js" => (
+            include_bytes!("../studio/extensions.js"),
             "text/javascript; charset=utf-8",
         ),
         "/app.js" => (
@@ -6872,6 +6931,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             liris::inspection::MAX_INPUT_BYTES,
             "Expected inspection evidence JSON of at most 4 MiB",
         ),
+        Post::Preferences(_) => (
+            JSON,
+            preferences::MAX_BODY,
+            "Preferences require a JSON body of at most 8 KiB",
+        ),
         Post::PublicationPress { .. } => (
             "application/octet-stream",
             liris::PRESS_PROFILE_MAX_BYTES,
@@ -7133,11 +7197,13 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             PHOTO_LIST_LIMIT,
             "Expected slide image options of at most 8 KiB",
         ),
+        Post::AssetLink(request) => request.limits(),
         Post::RevisionReview(..) => (
             JSON,
             8 * 1024,
             "Expected a revision edit JSON body of at most 8 KiB",
         ),
+        Post::Extension(request) => (JSON, request.max_bytes(), "Expected bounded extension JSON"),
         Post::ActionRecipe(..) => (
             JSON,
             liris::ACTION_MAX_BYTES + 16 * 1024,

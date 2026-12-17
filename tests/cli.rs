@@ -26905,3 +26905,714 @@ fn inspect_app_captures_from_stdin_and_exports_a_revisioned_handoff() {
     );
     assert_eq!(report["passed"], true);
 }
+
+#[test]
+fn portable_asset_link_reopens_without_files_and_refreshes_every_reviewed_copy() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let rejects = |args: &[&str]| workspace.workspace_fails("photo", args);
+    let original = workspace.0.join("coast.png");
+    fs::write(&original, support::photo_png([22, 76, 144, 255])).unwrap();
+    let mut different = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut different, 4, 2);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[126, 193, 63, 255].repeat(8))
+            .unwrap();
+    }
+    fs::write(workspace.0.join("new-color.png"), different).unwrap();
+    let path = workspace.0.join(PROJECT);
+    draw(&["new", PROJECT, "--width", "32", "--height", "20"]);
+    let legacy = fs::read(&path).unwrap();
+    assert_eq!(canvas(&["list-asset-links", PROJECT])["links"], json!([]));
+    assert_eq!(fs::read(&path).unwrap(), legacy);
+    draw(&[
+        "place-asset-link",
+        PROJECT,
+        "cover",
+        "coast.png",
+        "--source-id",
+        "coast",
+        "--x",
+        "3",
+        "--y",
+        "4",
+        "--if-revision",
+        "0",
+    ]);
+    draw(&["duplicate", PROJECT, "cover", "copy", "--if-revision", "1"]);
+    draw(&[
+        "move",
+        PROJECT,
+        "copy",
+        "--x",
+        "12",
+        "--y",
+        "9",
+        "--if-revision",
+        "2",
+    ]);
+    let stored = fs::read(&path).unwrap();
+    assert!(!String::from_utf8_lossy(&stored).contains(workspace.0.to_str().unwrap()));
+    let unchecked = canvas(&["compare-asset-link", PROJECT, "cover", "--if-revision", "3"]);
+    assert_eq!(unchecked["status"], "unchecked");
+    assert_eq!(unchecked["link"]["copies"], json!(["cover", "copy"]));
+    let render = || {
+        let output = workspace
+            .workspace_command("draw", &["render", PROJECT, "-"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let image = render();
+    fs::rename(&original, workspace.0.join("coast-moved.png")).unwrap();
+    let missing = canvas(&[
+        "compare-asset-link",
+        PROJECT,
+        "cover",
+        "coast.png",
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(missing["status"], "missing");
+    assert_eq!(image, render());
+    assert_eq!(fs::read(&path).unwrap(), stored);
+    let same = canvas(&[
+        "compare-asset-link",
+        PROJECT,
+        "copy",
+        "coast-moved.png",
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(same["status"], "same");
+    assert_eq!(same["pixels_match"], true);
+    draw(&[
+        "relink-asset-link",
+        PROJECT,
+        "cover",
+        "coast-moved.png",
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(image, render());
+    let differing = canvas(&[
+        "compare-asset-link",
+        PROJECT,
+        "cover",
+        "new-color.png",
+        "--if-revision",
+        "4",
+    ]);
+    assert_eq!(differing["status"], "different");
+    assert_eq!(differing["pixels_match"], false);
+    assert_eq!(differing["width"], 4);
+    let sha = differing["candidate"]["sha256"].as_str().unwrap();
+    rejects(&[
+        "refresh-asset-link",
+        PROJECT,
+        "cover",
+        "new-color.png",
+        "--source-sha256",
+        &"0".repeat(64),
+        "--if-revision",
+        "4",
+    ]);
+    rejects(&[
+        "relink-asset-link",
+        PROJECT,
+        "cover",
+        "new-color.png",
+        "--if-revision",
+        "4",
+    ]);
+    let before = draw(&["inspect", PROJECT]);
+    let protected = fs::read(&path).unwrap();
+    rejects(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"edit_smart","id":"cover","changes":[{"op":"set","id":"source","opacity":0.5}]}]"#,
+        "--if-revision",
+        "4",
+    ]);
+    assert_eq!(fs::read(&path).unwrap(), protected);
+    let refreshed = draw(&[
+        "refresh-asset-link",
+        PROJECT,
+        "cover",
+        "new-color.png",
+        "--source-sha256",
+        sha,
+        "--if-revision",
+        "4",
+    ]);
+    assert_eq!(refreshed["affected"], json!(["cover", "copy"]));
+    assert_ne!(image, render());
+    let after = draw(&["inspect", PROJECT]);
+    for (old, new) in before["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(after["layers"].as_array().unwrap())
+    {
+        assert_eq!(old["x"], new["x"]);
+        assert_eq!(old["y"], new["y"]);
+        assert_eq!(old["width"], new["width"]);
+        assert_eq!(old["height"], new["height"]);
+        assert_ne!(old["raster"]["asset"], new["raster"]["asset"]);
+    }
+    draw(&["undo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(image, render());
+
+    let mut tampered: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    tampered["document"]["layers"][0]["raster"]["smart"]["origin"]["name"] =
+        json!("C:\\secret\\source.png");
+    fs::write(
+        workspace.0.join("tampered.json"),
+        serde_json::to_vec(&tampered).unwrap(),
+    )
+    .unwrap();
+    rejects(&["list-asset-links", "tampered.json"]);
+    tampered["document"]["layers"][0]["raster"]["smart"]["origin"]["name"] =
+        json!("different-basename.png");
+    fs::write(
+        workspace.0.join("disagree.json"),
+        serde_json::to_vec(&tampered).unwrap(),
+    )
+    .unwrap();
+    rejects(&["list-asset-links", "disagree.json"]);
+    rejects(&[
+        "compare-asset-link",
+        PROJECT,
+        "cover",
+        "https://example.invalid/test.png",
+        "--if-revision",
+        "6",
+    ]);
+
+    fs::copy(&path, workspace.0.join("template-copy.json")).unwrap();
+    fs::write(
+        workspace.0.join("hide.json"),
+        br#"{"version":1,"name":"Without a cover","visibility":{"coast":false}}"#,
+    )
+    .unwrap();
+    let copy_before = fs::read(workspace.0.join("template-copy.json")).unwrap();
+    let preview = canvas(&[
+        "preview-asset-variant",
+        "template-copy.json",
+        "hide.json",
+        "--if-revision",
+        "6",
+    ]);
+    assert_eq!(preview["layers"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        copy_before,
+        fs::read(workspace.0.join("template-copy.json")).unwrap()
+    );
+    let applied = draw(&[
+        "apply-asset-variant",
+        "template-copy.json",
+        "hide.json",
+        "--if-revision",
+        "6",
+    ]);
+    assert_eq!(applied["layers"], preview["layers"]);
+    assert_eq!(applied["revision"], 7);
+    assert_eq!(
+        draw(&["inspect", "template-copy.json", "cover"])["visible"],
+        false
+    );
+    assert_eq!(draw(&["inspect", PROJECT, "cover"])["visible"], true);
+    draw(&["undo", "template-copy.json", "--if-revision", "7"]);
+    assert_eq!(
+        draw(&["inspect", "template-copy.json", "cover"])["visible"],
+        true
+    );
+}
+
+#[test]
+fn preferences_discovery_uses_verbs_and_revision_guarded_scopes() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    let run = |args: &[&str]| workspace.workspace_ok("preferences", args);
+    let help = run(&["help"]);
+    assert_eq!(help["commands"], json!(["show", "set", "reset"]));
+    for verb in ["show", "set", "reset"] {
+        let command = run(&["describe", verb]);
+        assert_eq!(command, run(&[verb, "--help"]));
+        assert_eq!(command["verb"], verb);
+        assert_eq!(command["requires_revision"], verb != "show");
+        for usage in command["usage"].as_array().unwrap() {
+            assert!(
+                usage
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&format!("liris preferences {verb} "))
+            );
+        }
+    }
+    let old = run(&["show", "project", PROJECT]);
+    let revision = old["revision"].to_string();
+    let updated = run(&[
+        "set",
+        "project",
+        PROJECT,
+        "--show-grid",
+        "false",
+        "--if-revision",
+        &revision,
+    ]);
+    assert_eq!(updated["settings"]["show_grid"], false);
+    let revision = updated["revision"].to_string();
+    assert_eq!(
+        run(&["reset", "project", PROJECT, "--if-revision", &revision])["settings"],
+        old["settings"]
+    );
+}
+
+#[test]
+fn preferences_hosts_compare_revisions_and_do_not_modify_projects() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    let project_before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let path = workspace.0.join("host/preferences.json");
+    let command = |args: &[&str]| {
+        let mut cmd = workspace.workspace_command("preferences", args);
+        cmd.env("LIRIS_PREFERENCES_FILE", &path);
+        cmd
+    };
+    let show = || {
+        let output = command(&["host", "show"]).output().unwrap();
+        assert!(output.status.success());
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(
+        show()["settings"],
+        json!({"startup_workspace":"auto","motion":"system"})
+    );
+    assert!(!path.parent().unwrap().exists());
+    let missing = command(&["host", "set", "--motion", "reduce"])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    assert!(!path.parent().unwrap().exists());
+    let a = command(&["host", "set", "--if-revision", "0", "--motion", "reduce"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let b = command(&[
+        "host",
+        "set",
+        "--if-revision",
+        "0",
+        "--startup-workspace",
+        "canvas",
+    ])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    let outputs = [a.wait_with_output().unwrap(), b.wait_with_output().unwrap()];
+    assert_eq!(
+        outputs
+            .iter()
+            .filter(|output| output.status.success())
+            .count(),
+        1
+    );
+    let lost = outputs
+        .iter()
+        .find(|output| !output.status.success())
+        .unwrap();
+    assert!(String::from_utf8_lossy(&lost.stderr).contains("revision"));
+    assert_eq!(show()["revision"], 1);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), project_before);
+    let reset = command(&["host", "reset", "--if-revision", "1"])
+        .output()
+        .unwrap();
+    assert!(reset.status.success());
+    assert_eq!(show()["revision"], 2);
+    assert_eq!(
+        show()["settings"],
+        json!({"startup_workspace":"auto","motion":"system"})
+    );
+}
+
+#[test]
+fn preferences_project_open_legacy_update_undo_and_reset() {
+    let workspace = Workspace::new();
+    let old = br#"{"format":1,"revision":0,"document":{"width":192,"height":96,"layers":[],"selection":null},"past":[],"future":[]}"#;
+    fs::write(workspace.0.join(PROJECT), old).unwrap();
+    let show = || workspace.workspace_ok("preferences", &["project", "show", PROJECT]);
+    assert_eq!(show()["settings"]["show_grid"], true);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), old);
+    workspace.workspace_fails(
+        "preferences",
+        &["project", "set", PROJECT, "--show-grid", "false"],
+    );
+    let changed = workspace.workspace_ok(
+        "preferences",
+        &[
+            "project",
+            "set",
+            PROJECT,
+            "--if-revision",
+            "0",
+            "--show-grid",
+            "false",
+        ],
+    );
+    assert_eq!(changed["revision"], 1);
+    assert_eq!(show()["settings"]["show_grid"], false);
+    workspace.workspace_fails(
+        "preferences",
+        &["project", "reset", PROJECT, "--if-revision", "0"],
+    );
+    workspace.ok(&["undo", PROJECT, "--if-revision", "1"]);
+    assert_eq!(show()["settings"]["show_grid"], true);
+    workspace.ok(&["redo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(show()["settings"]["show_grid"], false);
+    let reset = workspace.workspace_ok(
+        "preferences",
+        &["project", "reset", PROJECT, "--if-revision", "3"],
+    );
+    assert_eq!(reset["revision"], 4);
+    assert_eq!(show()["settings"]["show_grid"], true);
+    let bytes = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let clean = workspace.workspace_ok(
+        "preferences",
+        &["project", "reset", PROJECT, "--if-revision", "4"],
+    );
+    assert_eq!(clean["revision"], 4);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), bytes);
+}
+
+#[test]
+fn extension_manifest_registry_review_replay_and_run_last_require_both_revisions() {
+    let ws = Workspace::new();
+    let draw = |args: &[&str]| ws.workspace_ok("draw", args);
+    let canvas = |args: &[&str]| ws.workspace_ok("canvas", args);
+    let fails = |args: &[&str]| ws.workspace_fails("draw", args);
+    fs::create_dir(ws.0.join("library")).unwrap();
+    let manifest = support::extension_manifest();
+    fs::write(
+        ws.0.join("manifest.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    let inspection = draw(&["inspect-extension", "manifest.json"]);
+    let digest = inspection["digest"].as_str().unwrap();
+    assert_eq!(inspection["permissions"], json!(["edit-artwork"]));
+    assert_eq!(
+        inspection["commands"][0]["recipe"]["targets"],
+        json!(["subject"])
+    );
+    let registry_path = ws.0.join("library/liris-extensions.json");
+    fails(&[
+        "install-extension",
+        "manifest.json",
+        "--library",
+        "library",
+        "--registry-revision",
+        "0",
+        "--digest",
+        digest,
+    ]);
+    assert!(!registry_path.exists());
+    let installed = draw(&[
+        "install-extension",
+        "manifest.json",
+        "--library",
+        "library",
+        "--registry-revision",
+        "0",
+        "--digest",
+        digest,
+        "--allow-edit",
+        "true",
+    ]);
+    assert_eq!(installed["revision"], 1);
+    assert_eq!(
+        canvas(&["list-extensions", "--library", "library"])["installed"][0]["digest"],
+        digest
+    );
+    fails(&[
+        "install-extension",
+        "manifest.json",
+        "--library",
+        "library",
+        "--registry-revision",
+        "1",
+        "--digest",
+        digest,
+        "--allow-edit",
+        "true",
+    ]);
+    draw(&["new", PROJECT, "--width", "64", "--height", "48"]);
+    draw(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "mark",
+        "--x",
+        "2",
+        "--y",
+        "3",
+        "--width",
+        "12",
+        "--height",
+        "8",
+    ]);
+    let inputs = r##"{"caption":"Private label","ink":"#4075bc","place_x":21}"##;
+    let mapping = r#"{"subject":"mark"}"#;
+    let run = |verb, project, registry, revision, digest, inputs, map| {
+        vec![
+            verb,
+            project,
+            "coastal",
+            "decorate",
+            "--library",
+            "library",
+            "--registry-revision",
+            registry,
+            "--digest",
+            digest,
+            "--if-revision",
+            revision,
+            "--params",
+            inputs,
+            "--map",
+            map,
+        ]
+    };
+    let original = fs::read(ws.0.join(PROJECT)).unwrap();
+    let registry_before = fs::read(&registry_path).unwrap();
+    let preview = canvas(&run(
+        "preview-extension",
+        PROJECT,
+        "1",
+        "1",
+        digest,
+        inputs,
+        mapping,
+    ));
+    assert_eq!(
+        preview["result"]["mapping"],
+        json!({"subject":"mark","badge":"action-badge-1"})
+    );
+    assert_eq!(preview["result"]["layers"][1]["x"], 21.0);
+    let mut process = ws
+        .workspace_command(
+            "canvas",
+            &run("preview-extension", PROJECT, "1", "1", digest, "-", mapping),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    process
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(inputs.as_bytes())
+        .unwrap();
+    let supplied = process.wait_with_output().unwrap();
+    assert!(
+        supplied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&supplied.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&supplied.stdout).unwrap(),
+        preview
+    );
+    assert_eq!(original, fs::read(ws.0.join(PROJECT)).unwrap());
+    assert_eq!(registry_before, fs::read(&registry_path).unwrap());
+    fails(&run(
+        "run-extension",
+        PROJECT,
+        "0",
+        "1",
+        digest,
+        inputs,
+        mapping,
+    ));
+    fails(&run(
+        "run-extension",
+        PROJECT,
+        "1",
+        "0",
+        digest,
+        inputs,
+        mapping,
+    ));
+    let wrong_digest = "0".repeat(64);
+    fails(&run(
+        "run-extension",
+        PROJECT,
+        "1",
+        "1",
+        &wrong_digest,
+        inputs,
+        mapping,
+    ));
+    let result = draw(&run(
+        "run-extension",
+        PROJECT,
+        "1",
+        "1",
+        digest,
+        inputs,
+        mapping,
+    ));
+    assert_eq!(result["result"]["revision"], 2);
+    assert_eq!(result["registry_revision"], 2);
+    assert_eq!(result["result"]["mapping"], preview["result"]["mapping"]);
+    assert_eq!(result["result"]["layers"], preview["result"]["layers"]);
+    assert!(
+        !fs::read_to_string(&registry_path)
+            .unwrap()
+            .contains("Private label")
+    );
+    let last = draw(&["list-extensions", "--library", "library"])["last"].clone();
+    assert_eq!(last["parameters"]["ink"], "#4075bc");
+    assert_eq!(last["required_text"], json!(["caption"]));
+    draw(&["undo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(
+        draw(&["inspect", PROJECT])["layers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    draw(&["new", "fresh.json", "--width", "64", "--height", "48"]);
+    draw(&[
+        "create",
+        "fresh.json",
+        "ellipse",
+        "fresh",
+        "--x",
+        "2",
+        "--y",
+        "3",
+        "--width",
+        "12",
+        "--height",
+        "8",
+    ]);
+    let fresh = r#"{"subject":"fresh"}"#;
+    let repeat = |verb, inputs| {
+        vec![
+            verb,
+            "fresh.json",
+            "--library",
+            "library",
+            "--registry-revision",
+            "2",
+            "--digest",
+            digest,
+            "--if-revision",
+            "1",
+            "--params",
+            inputs,
+            "--map",
+            fresh,
+        ]
+    };
+    fails(&repeat("preview-last-extension", "{}"));
+    let fresh_preview = draw(&repeat(
+        "preview-last-extension",
+        r#"{"caption":"Fresh label"}"#,
+    ));
+    let fresh_replay = draw(&repeat(
+        "run-last-extension",
+        r#"{"caption":"Fresh label"}"#,
+    ));
+    assert_eq!(
+        fresh_replay["result"]["layers"],
+        fresh_preview["result"]["layers"]
+    );
+    assert_eq!(fresh_replay["result"]["layers"][0]["fill"], "#4075bc");
+    assert_eq!(fresh_replay["result"]["layers"][0]["name"], "Fresh label");
+    draw(&[
+        "clear-last-extension",
+        "--library",
+        "library",
+        "--registry-revision",
+        "3",
+    ]);
+    assert!(draw(&["list-extensions", "--library", "library"])["last"].is_null());
+    let mut update = manifest;
+    update["release"] = json!("1.1");
+    fs::write(
+        ws.0.join("update.json"),
+        serde_json::to_vec(&update).unwrap(),
+    )
+    .unwrap();
+    let new = draw(&["inspect-extension", "update.json"]);
+    let updated = new["digest"].as_str().unwrap();
+    assert_ne!(updated, digest);
+    fails(&[
+        "install-extension",
+        "update.json",
+        "--library",
+        "library",
+        "--registry-revision",
+        "4",
+        "--digest",
+        digest,
+        "--allow-edit",
+        "true",
+        "--replace",
+        "true",
+    ]);
+    draw(&[
+        "install-extension",
+        "update.json",
+        "--library",
+        "library",
+        "--registry-revision",
+        "4",
+        "--digest",
+        updated,
+        "--allow-edit",
+        "true",
+        "--replace",
+        "true",
+    ]);
+    fails(&run(
+        "preview-extension",
+        PROJECT,
+        "5",
+        "3",
+        digest,
+        inputs,
+        mapping,
+    ));
+    draw(&[
+        "uninstall-extension",
+        "coastal",
+        "--library",
+        "library",
+        "--registry-revision",
+        "5",
+        "--digest",
+        updated,
+    ]);
+    assert_eq!(
+        draw(&["list-extensions", "--library", "library"])["installed"],
+        json!([])
+    );
+}

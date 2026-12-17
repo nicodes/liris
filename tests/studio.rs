@@ -50,7 +50,10 @@ impl Workspace {
 
     fn liris(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_liris"));
-        command.current_dir(&self.0);
+        command.current_dir(&self.0).env(
+            "LIRIS_PREFERENCES_FILE",
+            self.0.join("test-preferences.json"),
+        );
         command
     }
 
@@ -14402,4 +14405,217 @@ fn inspection_studio_requires_approval_and_reuses_cli_packet() {
         studio.get("/inspection?revision=1").json()["evidence"]["scope"]["implementation"],
         "studio-sample"
     );
+}
+
+#[test]
+fn studio_portable_asset_compare_and_refresh_share_guarded_fallbacks() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let original = support::photo_png([36, 76, 158, 255]);
+    let changed = support::photo_png([177, 65, 40, 255]);
+    let upload = |path: &str, bytes: &[u8], name: &str| {
+        studio.raw(
+        &format!("POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/octet-stream\r\nX-Liris-Filename: {name}\r\nContent-Length: {1}\r\n\r\n",studio.authority,bytes.len()),bytes
+    )
+    };
+    let place = "/asset-link/place?revision=0&layer=badge&source_id=brand&x=4&y=3";
+    upload(place, &original, "controlled%2Fpathname.png").assert_status(422);
+    upload(place, &original, "Badge.png").assert_status(200);
+    let initial = studio.get("/asset-links?revision=1").json();
+    assert_eq!(initial["links"][0]["status"], "unchecked");
+    assert_eq!(initial["links"][0]["origin"]["name"], "Badge.png");
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"duplicate","id":"badge","new_id":"copy"}]}),
+        )
+        .assert_status(200);
+    let revision = 2;
+    let compare = upload(
+        "/asset-link/compare?revision=2&layer=copy",
+        &changed,
+        "Alternate.png",
+    );
+    compare.assert_status(200);
+    let compare = compare.json();
+    assert_eq!(compare["status"], "different");
+    assert_eq!(compare["link"]["copies"], json!(["badge", "copy"]));
+    let sha = compare["candidate"]["sha256"].as_str().unwrap();
+    let refresh = |revision| {
+        format!("/asset-link/refresh?revision={revision}&layer=copy&source_sha256={sha}")
+    };
+    upload(&refresh(1), &changed, "Alternate.png").assert_status(409);
+    upload(&refresh(2), &original, "Alternate.png").assert_status(422);
+    assert_eq!(studio.get("/state").json()["revision"], revision);
+    let saved = upload(&refresh(2), &changed, "Alternate.png");
+    saved.assert_status(200);
+    let links = saved.json();
+    assert_eq!(links["links"][0]["copies"], json!(["badge", "copy"]));
+    let state = studio.get("/state").json();
+    assert_eq!(
+        state["layers"][0]["raster"]["asset"],
+        state["layers"][1]["raster"]["asset"]
+    );
+    assert_ne!(links["links"][0]["preview"], initial["links"][0]["preview"]);
+    assert_eq!(studio.get("/state").json()["layers"][0]["x"], 4.0);
+    let variant = json!({"version":1,"name":"Hide the badges","visibility":{"brand":false}});
+    let plan = studio
+        .post("/asset-variant/preview?revision=3", variant.clone())
+        .json();
+    assert_eq!(plan["layers"].as_array().unwrap().len(), 2);
+    assert_eq!(studio.get("/state").json()["layers"][0]["visible"], true);
+    studio
+        .post("/asset-variant/apply?revision=3", variant)
+        .assert_status(200);
+    assert_eq!(studio.get("/state").json()["layers"][0]["visible"], false);
+    studio
+        .post("/undo", json!({"revision":4}))
+        .assert_status(200);
+    assert_eq!(studio.get("/state").json()["layers"][0]["visible"], true);
+    studio
+        .post("/asset-link/embed?revision=5&layer=badge", json!({}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/asset-links?revision=6").json()["links"],
+        json!([])
+    );
+}
+
+#[test]
+fn preferences_studio_pins_host_and_project_independently() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    assert_eq!(studio.get("/preferences-host").json()["revision"], 0);
+    assert!(!workspace.0.join("test-preferences.json").exists());
+    assert_eq!(
+        studio.get("/preferences-project").json()["settings"]["show_grid"],
+        true
+    );
+    studio
+        .post(
+            "/preferences-host",
+            json!({"revision":0,"changes":{"motion":"reduce"}}),
+        )
+        .assert_status(200);
+    studio
+        .post("/preferences-host", json!({"revision":0,"reset":true}))
+        .assert_status(409);
+    assert_eq!(studio.get("/state").json()["revision"], 0);
+    studio
+        .post(
+            "/preferences-project",
+            json!({"revision":0,"changes":{"show_grid":false}}),
+        )
+        .assert_status(200);
+    studio
+        .post("/preferences-project", json!({"revision":0,"reset":true}))
+        .assert_status(409);
+    assert_eq!(
+        studio.get("/preferences-project").json()["settings"]["show_grid"],
+        false
+    );
+    assert_eq!(
+        studio.get("/preferences-host").json()["settings"]["motion"],
+        "reduce"
+    );
+    let cli = workspace
+        .liris()
+        .args([
+            "preferences",
+            "project",
+            "show",
+            "main.json",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&cli.stdout).unwrap(),
+        studio.get("/preferences-project").json()
+    );
+    studio
+        .post("/undo", json!({"revision":1}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/preferences-project").json()["settings"]["show_grid"],
+        true
+    );
+    studio
+        .post("/preferences-host", json!({"revision":1,"reset":true}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/preferences-host").json()["settings"]["motion"],
+        "system"
+    );
+}
+
+#[test]
+fn studio_extension_manifest_persists_and_rejects_registry_conflicts() {
+    let ws = Workspace::new();
+    ws.new_project("main.json");
+    let studio = ws.serve(&["main.json", "--library", "local-projects"]);
+    let manifest = support::extension_manifest();
+    let inspect = studio.post("/extensions/inspect", manifest.clone());
+    inspect.assert_status(200);
+    let info = inspect.json();
+    let digest = info["digest"].as_str().unwrap();
+    let install = |revision, allow| json!({"manifest":manifest,"registry_revision":revision,"digest":digest,"allow_edit":allow});
+    studio
+        .post("/extensions/install", install(0, false))
+        .assert_status(422);
+    studio
+        .post("/extensions/install", install(0, true))
+        .assert_status(200);
+    studio
+        .post("/extensions/install", install(0, true))
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"create","kind":"rectangle","id":"local","x":2,"y":3,"width":8,"height":9}
+            ]}),
+        )
+        .assert_status(200);
+    let request = |r, d| {
+        json!({"registry_revision":r,"revision":d,"digest":digest,"extension":"coastal",
+        "command":"decorate","parameters":{"ink":"#e14a57"},"targets":{"subject":"local"}})
+    };
+    studio
+        .post("/extensions/preview", request(0, 1))
+        .assert_status(409);
+    studio
+        .post("/extensions/preview", request(1, 0))
+        .assert_status(409);
+    let preview = studio.post("/extensions/preview", request(1, 1)).json();
+    assert_eq!(studio.get("/state").json()["revision"], 1);
+    let result = studio.post("/extensions/run", request(1, 1)).json();
+    assert_eq!(result["result"]["mapping"], preview["result"]["mapping"]);
+    assert_eq!(result["result"]["layers"], preview["result"]["layers"]);
+    studio
+        .post("/extensions/run", request(1, 2))
+        .assert_status(409);
+    assert_eq!(studio.get("/state").json()["revision"], 2);
+    let listing = studio.get("/extensions").json();
+    assert_eq!(listing["last"]["digest"], digest);
+    drop(studio);
+    let reopened = ws.serve(&["main.json", "--library", "local-projects"]);
+    assert_eq!(reopened.get("/extensions").json(), listing);
+    let wrong = json!({"registry_revision":2,"revision":2,"digest":"0".repeat(64),"targets":{"subject":"local"}});
+    reopened
+        .post("/extensions/preview-last", wrong)
+        .assert_status(422);
+    let request =
+        json!({"registry_revision":2,"revision":2,"digest":digest,"targets":{"subject":"local"}});
+    reopened
+        .post("/extensions/preview-last", request)
+        .assert_status(200);
+    reopened
+        .post("/extensions/clear-last", json!({"registry_revision":2}))
+        .assert_status(200);
+    assert!(reopened.get("/extensions").json()["last"].is_null());
 }

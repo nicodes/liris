@@ -2,11 +2,13 @@ mod aaf_cli;
 mod action_cli;
 mod appearance_cli;
 mod arrange_cli;
+mod asset_links_cli;
 mod audio_cli;
 mod canvas;
 mod compound_cli;
 mod docs_cli;
 mod draw_animation_import_cli;
+mod extensions_cli;
 mod fonts_cli;
 mod inspection_cli;
 mod jpeg_cli;
@@ -15,6 +17,7 @@ mod material_cli;
 mod material_sbs_cli;
 mod pdf_cli;
 mod photo;
+mod preferences_cli;
 mod report_cli;
 mod revision_cli;
 mod sculpt_cli;
@@ -249,7 +252,19 @@ fn stroke_style_help() -> Value {
 
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if matches!(workspace, Workspace::Draw | Workspace::Canvas)
+        && let Some(description) = extensions_cli::describe(workspace.name(), verb)
+    {
+        return Ok(description);
+    }
+    if matches!(workspace, Workspace::Draw | Workspace::Canvas)
         && let Some(description) = action_cli::describe(workspace.name(), verb)
+    {
+        return Ok(description);
+    }
+    if matches!(
+        workspace,
+        Workspace::Draw | Workspace::Canvas | Workspace::Photo
+    ) && let Some(description) = asset_links_cli::describe(workspace.name(), verb)
     {
         return Ok(description);
     }
@@ -3436,11 +3451,23 @@ fn command_help(workspace: Workspace) -> serde_json::Map<String, Value> {
         .copied()
         .chain(revision_cli::VERBS.iter().copied())
         .chain(
+            extensions_cli::VERBS
+                .iter()
+                .copied()
+                .filter(|_| matches!(workspace, Workspace::Draw | Workspace::Canvas)),
+        )
+        .chain(
             action_cli::VERBS
                 .iter()
                 .copied()
                 .filter(|_| matches!(workspace, Workspace::Draw | Workspace::Canvas)),
         )
+        .chain(asset_links_cli::VERBS.iter().copied().filter(|_| {
+            matches!(
+                workspace,
+                Workspace::Draw | Workspace::Canvas | Workspace::Photo
+            )
+        }))
         .chain(canvas::publication::verbs().filter(|_| workspace == Workspace::Canvas))
         .chain(
             compound_cli::verbs()
@@ -3648,6 +3675,7 @@ fn help(workspace: Workspace) -> Value {
             json!("--if-revision N rejects stale writes. Use @selection for the active layer ID.");
     }
     help["inspect_app"] = inspection_cli::help();
+    help["preferences"] = preferences_cli::help();
     help
 }
 
@@ -4526,6 +4554,9 @@ fn run() -> Result<Option<Value>> {
     if input.first().is_some_and(|arg| arg == "inspect-app") {
         return inspection_cli::run(&input[1..]);
     }
+    if input.first().is_some_and(|arg| arg == "preferences") {
+        return preferences_cli::run(&input[1..]);
+    }
     let workspace = match input.first().map(String::as_str) {
         Some("canvas") => {
             input.remove(0);
@@ -4589,7 +4620,13 @@ fn run() -> Result<Option<Value>> {
             if !(workspace.verbs().contains(&verb.as_str())
                 || revision_cli::VERBS.contains(&verb.as_str())
                 || matches!(workspace, Workspace::Draw | Workspace::Canvas)
+                    && extensions_cli::VERBS.contains(&verb.as_str())
+                || matches!(workspace, Workspace::Draw | Workspace::Canvas)
                     && action_cli::VERBS.contains(&verb.as_str())
+                || matches!(
+                    workspace,
+                    Workspace::Draw | Workspace::Canvas | Workspace::Photo
+                ) && asset_links_cli::VERBS.contains(&verb.as_str())
                 || workspace == Workspace::Draw
                     && compound_cli::verbs()
                         .chain(appearance_cli::verbs())
@@ -4604,9 +4641,21 @@ fn run() -> Result<Option<Value>> {
         _ => {}
     }
     if matches!(workspace, Workspace::Draw | Workspace::Canvas)
+        && extensions_cli::VERBS.contains(&input[0].as_str())
+    {
+        return extensions_cli::run(&input[0], &input[1..]);
+    }
+    if matches!(workspace, Workspace::Draw | Workspace::Canvas)
         && action_cli::VERBS.contains(&input[0].as_str())
     {
         return action_cli::run(&input[0], &input[1..]);
+    }
+    if matches!(
+        workspace,
+        Workspace::Draw | Workspace::Canvas | Workspace::Photo
+    ) && asset_links_cli::VERBS.contains(&input[0].as_str())
+    {
+        return asset_links_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Draw && draw_animation_import_cli::VERBS.contains(&input[0].as_str())
     {

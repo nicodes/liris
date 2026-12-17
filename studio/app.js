@@ -32,6 +32,7 @@ let doc, busy = false, drag, preview, pen, toastTimer, polling = false, symbolSt
 let stateTag = null, stateReadEpoch = 0
 let tool = 'select', grid = true, bounds = true, zoom = 1, pan = [0, 0], tab = 'design'
 let mode = 'draw', boardId = '', drawTool = 'select'
+let startupWorkspace='draw', sessionGridOverride=null, preferencesPanel
 const boardDrafts = new Map()
 const maxArtboardSide = 4_294_967_295
 const artboardNumber = new Intl.NumberFormat(undefined, {useGrouping: false, maximumFractionDigits: 4})
@@ -55,7 +56,19 @@ const pngAssetPath = id => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id)
 function fragment() {
   const params = new URLSearchParams(location.hash.slice(1))
   const workspace = params.get('workspace')
-  return {mode: Object.hasOwn(workspaceNames, workspace) ? workspace : 'draw', id: params.get('board') || ''}
+  return {mode: Object.hasOwn(workspaceNames, workspace) ? workspace : startupWorkspace, id: params.get('board') || ''}
+}
+
+function applyHostPreferences(settings) {
+  document.documentElement.toggleAttribute('data-reduce-interface-motion', settings?.motion === 'reduce')
+}
+
+function applyGridPreference() {
+  const value = sessionGridOverride ?? doc?.project_preferences?.show_grid ?? true
+  if (value === grid) return
+  grid = value
+  $('#stage').classList.toggle('grid',grid)
+  $('.tools').innerHTML = toolbar()
 }
 
 function boardHash(targetMode = mode, id) {
@@ -373,9 +386,12 @@ function mount() {
       <p id="project-list-status" role="status" hidden></p>
       <div class="project-actions">
         <button type="button" data-action="inspection-open">Inspect app…</button>
+        <button type="button" data-action="preferences-open">Preferences…</button>
         <button type="button" id="open-new-project">${icon('plus')}New project…</button>
         <button type="button" id="revision-review-open" aria-haspopup="dialog">${icon('undo-2')}Revision history…</button>
         <button type="button" id="action-recipe-open" aria-haspopup="dialog" hidden>${icon('book-open')}Editing actions…</button>
+        <button type="button" id="asset-link-open" aria-haspopup="dialog" hidden>${icon('image')}Linked assets…</button>
+        <button type="button" id="local-extension-open" aria-haspopup="dialog" hidden>${icon('book-open')}Local extensions…</button>
         <button type="button" id="font-collections-open" aria-haspopup="dialog" hidden>${icon('art-text')}Project fonts…</button>
         <button type="button" data-action="draw-appearance-open" aria-haspopup="dialog" hidden>${icon('paintbrush')}Patterns and live effects…</button>
         <button type="button" data-action="draw-compounds-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Compounds and Pathfinder…</button>
@@ -722,7 +738,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP details">
@@ -768,6 +784,12 @@ function mount() {
   openInspection=setupInspection({
     prefix:projectPrefix, revision:()=>doc?.revision, jsonReply, reload:reloadState,
     download:saveDownload, downloadCurrent:downloadIsCurrent, focus:()=>focusControl($('.project-name')),
+  })
+  preferencesPanel = installPreferences({
+    prefix:projectPrefix, reply:jsonReply, reload:reloadState, applyHost:applyHostPreferences,
+    session:()=>({grid,overridden:sessionGridOverride!==null}),
+    sessionGrid:value=>{sessionGridOverride=value;applyGridPreference();draw()},
+    focus:()=>focusControl($('.project-name')),
   })
   setupArrange()
   setupPublication()
@@ -907,6 +929,8 @@ function mount() {
     openProject:url=>location.assign(url+'#workspace=draw'),
   })
   setupIdml()
+  AssetLinksStudio.mount()
+  ExtensionsStudio.mount()
   RevisionReviewStudio.mount()
   $('#revision-review-open').addEventListener('click',RevisionReviewStudio.open)
   ActionRecipesStudio.mount()
@@ -4361,7 +4385,9 @@ function syncWorkspace() {
   $('#editor').dataset.workspace = mode
   $('#workspace-name').textContent = name
   $('#font-collections-open').hidden=!supportsType()
+  ExtensionsStudio.sync()
   ActionRecipesStudio.sync()
+  AssetLinksStudio.sync()
   $('.bar .brand').setAttribute('aria-label', `Liris ${name} workspaces`)
   for (const item of document.querySelectorAll('#workspaces li[data-workspace]')) {
     const current = item.dataset.workspace === mode
@@ -27038,6 +27064,8 @@ function update(next) {
     audioMix = null
   }
   doc = next
+  applyGridPreference()
+  preferencesPanel?.sync()
   RevisionReviewStudio.sync()
   photoLibraryChanged()
   photoDevelopmentChanged()
@@ -27121,6 +27149,7 @@ function update(next) {
   draw()
   syncIdmlDialog()
   ActionRecipesStudio.sync()
+  AssetLinksStudio.sync()
   syncTextWrapDialog()
   syncPublicationTable()
   canvasComponentsPanel?.sync()
@@ -27974,6 +28003,9 @@ document.addEventListener('click', async event => {
   } else if (action === 'inspection-open') {
     $('#project-menu').hidePopover()
     openInspection(control)
+  } else if (action === 'preferences-open') {
+    $('#project-menu').hidePopover()
+    preferencesPanel.open()
   } else if (action === 'select-board') {
     if (mode === 'canvas' && tab === 'pages') tab = 'design'
     changeView(mode, value, 'pushState')
@@ -28163,7 +28195,7 @@ document.addEventListener('click', async event => {
     else if (focused) $(`.tools [data-action="tool:${CSS.escape(value)}"]`)?.focus({preventScroll: true})
   }
   else if (action === 'grid' || action === 'bounds') {
-    if (action === 'grid') grid = !grid
+    if (action === 'grid') { grid = !grid; sessionGridOverride = grid }
     else bounds = !bounds
     $('#stage').classList.toggle('grid', grid)
     const restoreFocus = document.activeElement === control
@@ -28664,7 +28696,14 @@ async function refresh() {
     if (!stillCurrent()) return
     if (snapshot) {
       if (!doc) {
-        project = await request(projectPrefix + '/setup')
+        const [opened, host] = await Promise.all([
+          request(projectPrefix + '/setup'),
+          request('/preferences-host').catch(()=>null),
+        ])
+        project = opened
+        const preferred = host?.settings?.startup_workspace
+        if (Object.hasOwn(workspaceNames, preferred)) startupWorkspace=preferred
+        applyHostPreferences(host?.settings)
         if (!stillCurrent()) return
         mount()
       }

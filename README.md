@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 44373b2f9c78b49638c15cd64780831cbc40e77af453ebc7740b6b6b9d158719 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 427213d6a9f56f16fbe9fd8a8e5bb098baf88eba4c7849ce9847a0e59afa1a92 -->
 
 # Liris
 
@@ -44,6 +44,21 @@ Use the selection tool to resize an unlocked shape or group from a corner. Hold 
 
 The project menu can create drawings, import SVG, JPEG, PNG, ORA, PSD, PSB, WAV, BWF, AIFF, FLAC or MIDI and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options.
 
+### Set local and project preferences
+
+Choose **Preferences** from the project menu. Startup workspace and reduced motion belong to the local profile. A workspace link opens that workspace even when the profile has another preference. The grid default travels with the project and participates in Undo. Toggle the grid for a temporary change, then select **Use project grid** to restore the saved choice.
+
+```sh
+liris preferences describe host
+liris preferences describe session
+liris draw new grid-study.json --width 500 --height 300
+liris preferences set project grid-study.json --show-grid false --if-revision 0
+liris preferences show project grid-study.json
+liris preferences reset project grid-study.json --if-revision 1
+```
+
+For an isolated session, set `LIRIS_PREFERENCES_FILE` to an absolute path for both Studio and the CLI. Use `liris preferences show host` to read its revision before saving. For example, `liris preferences set host --if-revision 0 --startup-workspace photo --motion reduce` initializes a fresh profile. The project revision stays unchanged.
+
 ### Review edits with an external agent
 
 Use the same Liris build for Studio and the CLI. Current builds read older projects, but earlier builds reject the revision history data saved by a new edit. Keep an untouched copy if you need to return to an older build.
@@ -68,6 +83,33 @@ liris draw render panel-review.json review-after.png --if-revision 6
 
 Use `revision` as the current write guard and entries from `list-revisions` as the comparison IDs. A comment advances the write guard without adding an artwork snapshot. Comments travel in the project file for as long as the compared snapshots are retained. Older files can include unidentified steps. A selective revert creates one undoable edit for an existing top-level vector layer. It refuses conflicting changes, locked or removed layers, unsupported structure and asset-backed edits.
 
+### Refresh linked artwork
+
+In **Linked assets**, place a PNG or JPEG and give it a source ID. The project stores an embedded copy and a source fingerprint. Move the original and the project still opens. To point to an unchanged file under a different name, compare it and choose **Relink all copies**. To replace the pixels, review the selected file and refresh the link.
+
+This example creates two linked copies of one image and updates them together. Python 3 reads the fingerprint from the comparison. Check that comparison before applying it. A changed source or stale project revision invalidates the request.
+
+```sh
+liris draw new tile-art.json --width 60 --height 60
+liris draw create tile-art.json ellipse fruit --x 6 --y 6 --width 48 --height 48 --fill '#cf7735'
+liris draw render tile-art.json citrus.png
+liris draw new stamps.json --width 160 --height 80
+liris draw place-asset-link stamps.json stamp citrus.png --source-id orchard --x 10 --y 10 --if-revision 0
+liris draw duplicate stamps.json stamp repeat --if-revision 1
+liris draw move stamps.json repeat --x 90 --y 10 --if-revision 2
+liris draw set tile-art.json fruit --fill '#935096'
+liris draw render tile-art.json plum.png
+liris canvas compare-asset-link stamps.json stamp plum.png --if-revision 3 > orchard-review.json
+liris canvas refresh-asset-link stamps.json stamp plum.png --source-sha256 "$(python3 -c 'import json; print(json.load(open("orchard-review.json"))["candidate"]["sha256"])')" --if-revision 3
+liris photo render stamps.json plums.png
+printf '%s\n' '{"version":1,"name":"Plain","visibility":{"orchard":false}}' > plain-edition.json
+liris canvas preview-asset-variant stamps.json plain-edition.json --if-revision 4
+liris canvas apply-asset-variant stamps.json plain-edition.json --if-revision 4
+liris draw undo stamps.json --if-revision 5
+```
+
+The visibility map uses source IDs. A variant changes all instances of the listed sources in one edit.
+
 ### Reuse an editing action
 
 Open **Editing actions** in Draw or Canvas. Choose **Capture next edit**, perform a supported vector edit, then reopen the dialog to download the recipe. Open a second project, choose that file, assign each input layer to its destination, and preview before replaying. If another editor changes the project, preview again.
@@ -87,6 +129,27 @@ liris canvas preview-action windows.json pair.json --map '{"sun":"porthole"}' --
 liris canvas replay-action windows.json pair.json --map '{"sun":"porthole"}' --if-revision 1
 liris canvas render windows.json pair.png
 liris canvas undo windows.json --if-revision 2
+```
+
+### Run a local extension
+
+Use **Local extensions** in Draw or Canvas to review a command, approve its artwork permission and install it in the current library. Map the input to a layer and preview the result. The registry revision and the project revision must still match when you run the command. **Use last command** keeps non-text choices and asks for text again.
+
+A manifest contains data. Its steps use the supported artwork operations. It cannot execute a program, load a script or request network access. Inspect the manifest before granting permission. Supply the reviewed digest, even if the file changes between inspection and installation.
+
+These commands use a new local library in a clean directory. Python 3 reads the digest from the saved review. The example changes the fill and display name of an explicitly mapped shape.
+
+```sh
+printf '%s\n' '{"version":1,"id":"brush","name":"Brush marks","release":"1.0","permissions":["edit-artwork"],"commands":{"tint":{"label":"Tint a shape","parameters":{"paint":{"type":"color","default":"#193f56"},"caption":{"type":"text","default":"First wash"}},"steps":[{"op":"set","id":"mark","fill":{"$input":"paint"},"name":{"$input":"caption"}}]}}}' > brush.json
+liris draw inspect-extension brush.json > brush-review.json
+mkdir local-tools
+liris draw install-extension brush.json --library local-tools --registry-revision 0 --digest "$(python3 -c 'import json; print(json.load(open("brush-review.json"))["digest"])')" --allow-edit true
+liris draw list-extensions --library local-tools
+liris draw new wash.json --width 160 --height 120
+liris draw create wash.json rectangle canvas --x 20 --y 16 --width 120 --height 88 --fill '#1e475b'
+liris draw preview-extension wash.json brush tint --library local-tools --registry-revision 1 --digest "$(python3 -c 'import json; print(json.load(open("brush-review.json"))["digest"])')" --if-revision 1 --map '{"mark":"canvas"}' --params '{"paint":"#de7238","caption":"Ochre"}'
+liris draw run-extension wash.json brush tint --library local-tools --registry-revision 1 --digest "$(python3 -c 'import json; print(json.load(open("brush-review.json"))["digest"])')" --if-revision 1 --map '{"mark":"canvas"}' --params '{"paint":"#de7238","caption":"Ochre"}'
+liris draw inspect wash.json
 ```
 
 ### Give an external agent a local inspection task

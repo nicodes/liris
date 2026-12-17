@@ -3543,3 +3543,46 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 .inspection-actions input[type="number"] { width: 7rem; }
 
 #inspection-dialog li img { display: block; max-width: 100%; height: auto; }
+
+#asset-link-dialog{width:min(550px,calc(100% - 20px));max-height:calc(100dvh - 20px);overflow:auto;padding:clamp(12px,4vw,24px)}
+#asset-link-dialog :is(header,.asset-link-tabs,.asset-link-buttons){display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#asset-link-dialog :is(h2,p){margin:0;overflow-wrap:anywhere}
+#asset-link-dialog :is(section,form,#asset-link-existing){display:grid;gap:8px;margin-top:10px}
+#asset-link-dialog :is(input,select){display:block;width:100%;min-width:0;padding:6px;margin-top:4px;background:var(--input,#191a1f);border:1px solid var(--line);border-radius:6px;color:inherit;font:inherit}
+#asset-link-dialog .asset-link-tabs{justify-content:flex-start;margin-top:10px}
+#asset-link-dialog [aria-pressed=true]{background:var(--tint)}
+#asset-link-fallback{display:grid;grid-template-columns:80px minmax(0,1fr);gap:8px;align-items:center}
+#asset-link-fallback img{width:80px;height:58px;object-fit:contain;background:var(--canvas);border-radius:4px}
+#asset-link-dialog ul{margin:0;padding-inline-start:24px}
+#asset-link-dialog :is(#asset-link-error,#asset-link-status):not(:empty){margin-top:8px}
+#asset-link-error{color:#ffc1cd}
+
+#preferences-dialog { width: min(35rem, calc(100vw - 1.25rem)); max-height: calc(100dvh - 1.25rem); overflow: auto; }
+#preferences-dialog fieldset { display: grid; gap: .55rem; margin-bottom: .75rem; min-width: 0; }
+#preferences-dialog label { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+#preferences-dialog p { margin: .35rem 0; overflow-wrap: anywhere; }
+#preferences-dialog section { margin-bottom: .75rem; }
+.preferences-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
+html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::before, html[data-reduce-interface-motion] *::after {
+  animation-duration: .01ms !important; animation-iteration-count: 1 !important; animation-delay: 0ms !important;
+  transition-duration: .01ms !important; transition-delay: 0ms !important; scroll-behavior: auto !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  html *, html *::before, html *::after {
+    animation-duration: .01ms !important; animation-iteration-count: 1 !important; animation-delay: 0ms !important;
+    transition-duration: .01ms !important; transition-delay: 0ms !important; scroll-behavior: auto !important;
+  }
+}
+
+#local-extension-dialog{width:min(580px,calc(100% - 20px));max-height:calc(100dvh - 20px);overflow:auto;padding:clamp(12px,4vw,24px)}
+#local-extension-dialog :is(header,.local-extension-buttons){display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+#local-extension-dialog :is(h2,h3,p){margin:0;overflow-wrap:anywhere}
+#local-extension-dialog :is(section,form,#local-extension-review,#local-extension-parameters,#local-extension-targets){display:grid;gap:8px}
+#local-extension-dialog :is(section,form,.local-extension-buttons){margin-top:10px}
+#local-extension-dialog :is(select,input):not([type=checkbox]){display:block;width:100%;min-width:0;margin-top:4px;padding:6px;background:var(--input,#191a1f);color:inherit;font:inherit;border:1px solid var(--line);border-radius:6px}
+#local-extension-dialog [aria-pressed=true]{background:var(--tint)}
+#local-extension-dialog button{justify-self:start}
+.local-extension-check{display:flex;align-items:baseline;gap:7px}
+#local-extension-review-digest{font-family:var(--mono);overflow-wrap:anywhere}
+#local-extension-dialog :is(#local-extension-status,#local-extension-error):not(:empty){margin-top:8px}
+#local-extension-error{color:#ffc1cd}

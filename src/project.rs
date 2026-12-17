@@ -1423,7 +1423,9 @@ pub enum ProjectEdit {
     PlacePenpot(Box<crate::PreparedPenpot>, bool),
     RefreshPenpotLibrary(Box<crate::PreparedPenpot>, bool),
     Batch(EditBatch),
+    Preferences(crate::preferences::ProjectPreferences),
     PlacePng(Placement),
+    AssetLink(Box<crate::AssetLinkEdit>),
     PlaceSmart(PreparedSmart, String, f64, f64),
     ReplaceSmart(PreparedSmart, String),
     PlaceSequence(SequencePlacement),
@@ -2004,6 +2006,19 @@ impl ProjectFile {
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }
+            ProjectEdit::Preferences(prefs) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Project preferences require an expected revision".into(),
+                    ));
+                }
+                if project.document.project_preferences() == prefs {
+                    return Ok(project.into_snapshot());
+                }
+                let mut edited = project.document.clone();
+                edited.project_preferences = prefs;
+                project.commit_document(edited, revision);
+            }
             ProjectEdit::ReplaceDrawAnimation(document) => {
                 if expected_revision.is_none() {
                     return Err(ProjectError::InvalidEdit(
@@ -2071,6 +2086,18 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_raster(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::AssetLink(edit) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "asset link edits require an expected revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .edit_asset_link(*edit)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }
@@ -2255,7 +2282,7 @@ impl ProjectFile {
         project.load()
     }
 
-    fn lock(&self) -> Result<File, ProjectError> {
+    pub(crate) fn lock(&self) -> Result<File, ProjectError> {
         project_metadata(&self.path)?;
         let path = sibling(&self.path, ".liris-lock")?;
         lock_metadata(&path)?;

@@ -83,13 +83,19 @@ pub use openraster::ORA_MAX_BYTES;
 use openraster::OpenRasterInfo;
 pub use otio::OTIO_MAX_BYTES;
 mod action_recipe;
+mod extensions;
 mod jpeg_render;
 mod path;
 mod png_render;
+pub mod preferences;
 mod presentation;
 mod project;
 pub use action_recipe::{
     ACTION_MAX_BYTES, ActionPreview, ActionRecipe, ActionRecipeInfo, CapturedAction,
+};
+pub use extensions::{
+    EXTENSION_MAX_BYTES, ExtensionError, ExtensionInfo, ExtensionManifest, ExtensionRegistry,
+    ExtensionResult, ExtensionRun, RegistryView,
 };
 mod publication;
 pub use publication::{
@@ -113,6 +119,10 @@ pub use prototype::{
 use raster::depth::{DepthEdit, DepthPhoto};
 pub use raster::depth::{DepthExport, DepthFormat, PHOTO_DEPTH_MAX_BYTES};
 mod raster;
+pub use raster::{
+    ASSET_VARIANT_MAX_BYTES, AssetLinkEdit, AssetLinkReview, AssetVariant, LinkedAsset,
+    PreparedLinkedAsset, VariantPreview,
+};
 pub mod render_queue;
 pub use raster::{MASK_FEATHER_MAX, PHOTO_REPAIR_METHODS};
 pub use raster::{PreparedSmart, SMART_SOURCE_MAX_BYTES};
@@ -287,6 +297,7 @@ pub struct Document {
     font_collections: Vec<FontCollection>,
     photo_library: raster::PhotoLibrary,
     inspection: Option<Arc<inspection::Evidence>>,
+    project_preferences: preferences::ProjectPreferences,
 }
 
 #[derive(Deserialize)]
@@ -370,6 +381,8 @@ struct DocumentData {
     photo_library: raster::PhotoLibrary,
     #[serde(default)]
     inspection: Option<inspection::Evidence>,
+    #[serde(default)]
+    project_preferences: preferences::ProjectPreferences,
 }
 
 struct AssetStores<'a> {
@@ -509,6 +522,7 @@ impl DocumentData {
             font_collections: data.font_collections,
             photo_library: data.photo_library,
             inspection: data.inspection.map(Arc::new),
+            project_preferences: data.project_preferences,
         };
         document.refresh_loaded_compounds()?;
         if let Some(evidence) = document.inspection() {
@@ -604,6 +618,8 @@ struct DocumentView<'a> {
     photo_library: &'a raster::PhotoLibrary,
     #[serde(skip_serializing_if = "Option::is_none")]
     inspection: Option<&'a inspection::Evidence>,
+    #[serde(skip_serializing_if = "preferences::ProjectPreferences::is_default")]
+    project_preferences: preferences::ProjectPreferences,
 }
 
 impl Serialize for Document {
@@ -1828,6 +1844,7 @@ impl Document {
             font_collections: Vec::new(),
             photo_library: raster::PhotoLibrary::default(),
             inspection: None,
+            project_preferences: preferences::ProjectPreferences::default(),
         })
     }
 
@@ -2153,6 +2170,7 @@ impl Document {
             font_collections: &self.font_collections,
             photo_library: &self.photo_library,
             inspection: self.inspection(),
+            project_preferences: self.project_preferences,
         }
     }
 

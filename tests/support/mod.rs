@@ -439,3 +439,20 @@ pub fn sketch_design_fixture() -> Vec<u8> {
     }
     output.finish().unwrap().into_inner()
 }
+
+pub fn extension_manifest() -> serde_json::Value {
+    serde_json::json!({
+        "version":1,"id":"coastal","name":"Coastal marks","release":"1.0",
+        "permissions":["edit-artwork"],
+        "commands":{"decorate":{"label":"Decorate mark","parameters":{
+            "ink":{"type":"color","default":"#125678"},
+            "caption":{"type":"text","default":"Coastal mark"},
+            "place_x":{"type":"number","default":18},
+            "show":{"type":"boolean","default":true}
+        },"steps":[
+            {"op":"set","id":"subject","fill":{"$input":"ink"},"name":{"$input":"caption"},"visible":{"$input":"show"}},
+            {"op":"duplicate","id":"subject","new_id":"badge"},
+            {"op":"move","id":"badge","x":{"$input":"place_x"},"y":9}
+        ]}}
+    })
+}

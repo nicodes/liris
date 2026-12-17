@@ -12,6 +12,13 @@ use crate::{Blend, PhotoshopFormat, project};
 pub const SMART_SOURCE_MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SOURCES: usize = 24;
 const MAX_SOURCE_TOTAL: usize = 16 * 1024 * 1024;
+mod linked;
+use linked::LinkOrigin;
+pub use linked::{
+    ASSET_VARIANT_MAX_BYTES, AssetLinkEdit, AssetLinkReview, AssetVariant, LinkedAsset,
+    PreparedLinkedAsset, VariantPreview,
+};
+
 const MAX_SOURCE_LAYERS: usize = 128;
 pub(crate) const MAX_SMART_SOURCE_EDITS: usize = 64;
 const MAX_SMART_RENDER_PIXELS: u64 = 72_000_000;
@@ -21,6 +28,12 @@ const MAX_SMART_RENDER_PIXELS: u64 = 72_000_000;
 pub(super) struct SmartRef {
     pub(super) link: String,
     source: String,
+    #[serde(
+        default,
+        deserialize_with = "crate::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    origin: Option<LinkOrigin>,
 }
 
 #[derive(Clone)]
@@ -37,6 +50,9 @@ impl SmartRef {
     pub(super) fn validate(&self) -> Result<(), String> {
         if !super::valid_layer_id(&self.link) || !valid_digest(&self.source) {
             return Err("invalid Smart Object link or source digest".into());
+        }
+        if let Some(origin) = &self.origin {
+            origin.validate()?;
         }
         Ok(())
     }
@@ -186,6 +202,7 @@ impl SmartPool {
     pub(crate) fn referenced_by(&self, layers: &[Layer]) -> Result<Self, String> {
         let mut result = Self::default();
         let mut links = BTreeMap::new();
+        let mut origins = BTreeMap::new();
         for layer in layers {
             let Some(raster) = &layer.raster else {
                 continue;
@@ -194,10 +211,17 @@ impl SmartPool {
                 continue;
             };
             if links
-                .insert(&instance.link, &instance.source)
-                .is_some_and(|other| other != &instance.source)
+                .insert(&instance.link, (&instance.source, &instance.origin))
+                .is_some_and(|other| other != (&instance.source, &instance.origin))
             {
                 return Err("linked Smart Object instances disagree on their source".into());
+            }
+            if let Some(origin) = &instance.origin
+                && origins
+                    .insert(origin.source_id(), &instance.link)
+                    .is_some_and(|link| link != &instance.link)
+            {
+                return Err("portable asset source ID belongs to multiple links".into());
             }
             let source = self
                 .0
@@ -421,6 +445,7 @@ impl Document {
             smart: Some(SmartRef {
                 link,
                 source: source.id.clone(),
+                origin: None,
             }),
         };
         self.append(raster.into_layer(id.clone(), x, y))?;
@@ -434,6 +459,13 @@ impl Document {
         id: &str,
         source: PreparedSmart,
     ) -> Result<(), String> {
+        if self.smart_layer(id)?.origin.is_some() {
+            return Err("this source is linked; compare and refresh it, or embed it before editing its contents".into());
+        }
+        self.replace_smart_source(id, source)
+    }
+
+    fn replace_smart_source(&mut self, id: &str, source: PreparedSmart) -> Result<(), String> {
         let link = self.smart_layer(id)?.link.clone();
         self.require_unlocked_instances(&link)?;
         for layer in &self.layers {
@@ -547,6 +579,9 @@ impl Document {
             return Err("nested Smart Object operations are unsupported".into());
         }
         let instance = self.smart_layer(id)?;
+        if instance.origin.is_some() {
+            return Err("embed the linked asset before editing its fallback contents".into());
+        }
         self.require_unlocked_instances(&instance.link)?;
         let mut document = (*self.smart_source(id)?.document).clone();
         document.edit(changes)?;
