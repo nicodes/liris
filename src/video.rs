@@ -22,6 +22,7 @@ pub(super) const VERBS: &[&str] = &[
     "read-animation",
     "import-animation",
     "read-aaf",
+    "read-timeline",
     "read-aaf-export",
     "export-aaf",
     "import-aaf",

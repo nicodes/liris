@@ -712,18 +712,26 @@ function mount() {
   </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${idmlDialog()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
-    <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
+    <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP details">
       <p id="timeline-import-status" role="status" hidden></p>
-      <p>Open straight cuts as a new project. Include <code>timeline.fcpxml</code> (Final Cut Pro XML 1.10) or <code>timeline.otio</code> (OpenTimelineIO) at the ZIP root, with sources in <code>media/</code>.</p>
-      <ul class="timeline-import-sources">
-        <li><strong>Picture</strong> Motion JPEG MOV. Final Cut Pro XML supports gaps and connected clips.</li>
-        <li><strong>Sound</strong> Separate WAVs or stereo PCM16 from a MOV. Final Cut Pro XML includes the movie’s sound unless the clip is video-only. OpenTimelineIO preserves explicit picture–sound links.</li>
-      </ul>
-      <p>Up to 64 MiB. Decoded media must fit Liris project limits.</p>
+      <section id="timeline-import-review" hidden>
+        <p id="timeline-import-summary"></p>
+        <ul id="timeline-import-losses"></ul>
+        <label><input type="checkbox" id="timeline-import-approve"> Open nested timelines as individual cuts</label>
+      </section>
+      <div id="timeline-import-requirements">
+        <p>Open a new project with editable cuts. Include <code>timeline.fcpxml</code> (Final Cut Pro XML 1.10) or <code>timeline.otio</code> (OpenTimelineIO) at the ZIP root, with sources in <code>media/</code>.</p>
+        <ul class="timeline-import-sources">
+          <li><strong>Picture</strong> Motion JPEG MOV. Final Cut Pro XML supports gaps and connected clips.</li>
+          <li><strong>Sound</strong> Separate WAVs or stereo PCM16 from a MOV. Final Cut Pro XML includes the movie’s sound unless the clip is video-only. OpenTimelineIO preserves explicit picture–sound links.</li>
+        </ul>
+        <p>Up to 64 MiB. Decoded media must fit Liris project limits.</p>
+      </div>
     </div>
     <div class="line between timeline-import-actions">
       <button type="button" id="timeline-import-cancel">Cancel</button>
       <button class="cta" type="button" id="timeline-import-choose" autofocus>Choose ZIP…</button>
+      <button class="cta" type="button" id="timeline-import-confirm" hidden disabled>Open project</button>
     </div>
     <input id="open-timeline-file" type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden>
   </dialog></section>`
@@ -892,6 +900,11 @@ function mount() {
   setupType()
   setupSheets()
   setupSlides()
+  SlidePlayback.mount({
+    snapshot: () => doc, prefix: () => projectPrefix, slide: () => slideId, request,
+    reload: reloadState, apply,
+    history: (action, revision, report) => edit(action, undefined, revision, report),
+  })
   SlideMedia.mount({
     snapshot: () => doc, prefix: () => projectPrefix, slide: () => slideId, request,
     reload: reloadState, apply,
@@ -8754,7 +8767,7 @@ async function importMov(event) {
   }
 }
 
-let timelineImportOpener, timelineImportUploading = false
+let timelineImportOpener, timelineImportUploading = false, timelineImportPending = null
 
 function setupTimelineImport() {
   const dialog = $('#video-open-timeline-dialog')
@@ -8765,12 +8778,21 @@ function setupTimelineImport() {
     timelineImportStatus('')
     $('#open-timeline-file').click()
   })
+  $('#timeline-import-approve').addEventListener('change', event => {
+    $('#timeline-import-confirm').disabled = !event.target.checked
+  })
+  $('#timeline-import-confirm').addEventListener('click', () => {
+    if (!timelineImportPending || !$('#timeline-import-approve').checked ||
+      importing || busy || drag || warnTimelineImportDrafts()) return
+    openTimelineFile(timelineImportPending, true)
+  })
   dialog.addEventListener('cancel', event => {
     if (timelineImportUploading) event.preventDefault()
   })
   dialog.addEventListener('close', () => {
     const opener = timelineImportOpener
     timelineImportOpener = null
+    clearTimelineReview()
     if (!opener?.isConnected) return
     if (opener.id === 'project-open-timeline') {
       const menu = $('#project-menu')
@@ -8829,10 +8851,23 @@ function timelineImportError(problem) {
   return problem || 'Could not open this timeline ZIP.'
 }
 
-async function importTimelineZip(event) {
+function clearTimelineReview() {
+  timelineImportPending = null
+  $('#timeline-import-review').hidden = true
+  $('#timeline-import-requirements').hidden = false
+  $('#timeline-import-choose').classList.add('cta')
+  $('#timeline-import-confirm').hidden = true
+  $('#timeline-import-confirm').disabled = true
+  $('#timeline-import-approve').checked = false
+  $('#timeline-import-summary').textContent = ''
+  $('#timeline-import-losses').replaceChildren()
+}
+
+function importTimelineZip(event) {
   const input = event.currentTarget, file = input.files[0]
   input.value = ''
   if (!file || importing || busy || drag || warnTimelineImportDrafts()) return
+  clearTimelineReview()
   if (!/\.zip$/i.test(file.name)) {
     timelineImportStatus('Choose a Final Cut Pro XML or OpenTimelineIO ZIP.', true)
     return
@@ -8841,16 +8876,44 @@ async function importTimelineZip(event) {
     timelineImportStatus('Choose a nonempty ZIP file of at most 64 MiB.', true)
     return
   }
+  openTimelineFile(file, false)
+}
+
+async function openTimelineFile(file, approved) {
   importing = timelineImportUploading = true
   const dialog = $('#video-open-timeline-dialog')
   const controls = document.querySelectorAll('[data-action="video-open-timeline"], #timeline-import-choose, #timeline-import-cancel')
   dialog.setAttribute('aria-busy', 'true')
   for (const control of controls) control.disabled = true
-  timelineImportStatus('Opening timeline…')
+  timelineImportStatus(approved ? 'Opening timeline…' : 'Checking timeline and sources…')
+  const payload = {method:'POST', headers:{
+    'Content-Type':'application/zip', 'X-Liris-Filename':encodeURIComponent(file.name),
+  }, body:file}
+  const confirm = $('#timeline-import-confirm')
+  confirm.disabled = true
+  let focus = $('#timeline-import-choose')
   try {
-    const created = await request('/import-timeline', {method: 'POST', headers: {
-      'Content-Type': 'application/zip', 'X-Liris-Filename': encodeURIComponent(file.name),
-    }, body: file})
+    if (!approved) {
+      const report = await request('/read-timeline',payload)
+      if (report.losses.length) {
+        timelineImportPending = file
+        $('#timeline-import-summary').textContent =
+          `${report.width} × ${report.height} · ${report.frames} frames · ${report.picture_clips} picture cuts · ${report.audio_clips} sound cuts`
+        $('#timeline-import-losses').replaceChildren(...report.losses.map(loss => {
+          const item = document.createElement('li')
+          item.textContent = loss
+          return item
+        }))
+        $('#timeline-import-review').hidden = false
+        $('#timeline-import-requirements').hidden = true
+        $('#timeline-import-choose').classList.remove('cta')
+        confirm.hidden = false
+        timelineImportStatus('')
+        focus = $('#timeline-import-approve')
+        return
+      }
+    }
+    const created = await request('/import-timeline' + (approved ? '?allow_loss=true' : ''),payload)
     if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
     timelineImportStatus('')
     if (hasMediaImportDrafts()) {
@@ -8866,7 +8929,8 @@ async function importTimelineZip(event) {
     importing = timelineImportUploading = false
     dialog.removeAttribute('aria-busy')
     for (const control of controls) control.disabled = false
-    if (dialog.open) $('#timeline-import-choose').focus({preventScroll: true})
+    confirm.disabled = !timelineImportPending || !$('#timeline-import-approve').checked
+    if (dialog.open) focus.focus({preventScroll:true})
   }
 }
 
@@ -20247,7 +20311,7 @@ const slideLayouts={title:'Title',content:'Content',section:'Section', 'two-colu
 const slideThemes={paper:'Paper',midnight:'Midnight',citrus:'Citrus'}
 const slideDrafts=new Map()
 const slideTextLimits={title:1024,body:65536,secondary:65536,notes:65536}
-let slideId='', slideBusy=false, slideMessage='', slidePresentation, slideRemoval
+let slideId='', slideBusy=false, slideMessage='', slidePlayer, slideRemoval
 const deckSlides=()=>doc?.docs?.deck?.slides ?? []
 const deckTheme=()=>doc?.docs?.deck?.theme ?? 'paper'
 const savedSlide=()=>deckSlides().find(slide=>slide.id===slideId)
@@ -20325,6 +20389,7 @@ function slidesGifPanel() {
     <div class="slides-gif-settings">
       <label>Width (px)<input id="slides-gif-width" type="number" min="16" max="3840" step="1" value="960" list="slides-gif-sizes"></label>
       <datalist id="slides-gif-sizes"><option value="640" label="Small"><option value="960" label="Medium"><option value="1280" label="Large"><option value="1920" label="Extra large"></datalist>
+      <label>Sample effects (frames per second)<input id="slides-gif-sample" type="number" min="1" max="20" placeholder="Off"></label>
       <label>Seconds per slide<input id="slides-gif-seconds" type="number" min="0.1" max="600" step="any" value="5"></label>
     </div>
     <label class="slides-gif-range-label">Slides<input id="slides-gif-range" type="text" maxlength="8192" placeholder="All slides" aria-describedby="slides-gif-range-help"></label>
@@ -20595,6 +20660,8 @@ function slideExportSelection(range,includeHidden) {
 
 function slidesGifOptions() {
   const width=$('#slides-gif-width').valueAsNumber, seconds=$('#slides-gif-seconds').valueAsNumber
+  const samples=$('#slides-gif-sample').valueAsNumber
+  if ($('#slides-gif-sample').value && (!Number.isInteger(samples) || samples<1 || samples>20)) return {error:'Enter a frame rate from 1 to 20.'}
   const once=$('#slides-gif-once').checked, includeHidden=$('#slides-gif-include-hidden').checked
   const range=$('#slides-gif-range').value.trim().replace(/[–—]/g,'-')
   if (!Number.isInteger(width) || width<16 || width>3840) return {error:'Enter a whole width from 16 to 3840 pixels.'}
@@ -20603,7 +20670,7 @@ function slidesGifOptions() {
   if (selectionError) return {error:selectionError}
   const height=Math.round(width*9/16)
   const error=width*height*count>240_000_000?'Reduce the width or select fewer slides. GIF export is limited to 240 million total pixels.':''
-  return {width,height,seconds,once,includeHidden,range,count,error}
+  return {width,height,seconds,samples,once,includeHidden,range,count,error}
 }
 
 function clearSlidesGif() {
@@ -20621,8 +20688,10 @@ function syncSlidesGif() {
   }
   const options=slidesGifOptions(), working=slidesGif?.loading || slidesGif?.checking
   const message=slidesGifMessage || options.error
+  const timing=Number.isFinite(options.samples)?`${options.samples} fps`:
+    `${(options.count*Math.round(options.seconds*100)/100).toLocaleString()} s`
   $('#slides-gif-summary').textContent=options.count?
-    `${options.count} ${options.count===1?'slide':'slides'} · ${options.width} × ${options.height} px · ${(options.count*Math.round(options.seconds*100)/100).toLocaleString()} s · ${options.once?'plays once':'loops'}`:''
+    `${options.count} ${options.count===1?'slide':'slides'} · ${options.width} × ${options.height} px · ${timing} · ${options.once?'plays once':'loops'}`:''
   const status=$('#slides-gif-status')
   status.textContent=message ?? ''
   status.hidden=!message
@@ -20652,6 +20721,7 @@ async function previewSlidesGif() {
       return
     }
     const query=new URLSearchParams({revision:render.revision,width:options.width,seconds_per_slide:options.seconds})
+    if (Number.isFinite(options.samples)) query.set('sample_fps',options.samples)
     if (options.once) query.set('once','true')
     if (options.includeHidden) query.set('include_hidden','true')
     if (options.range) query.set('slides',options.range.replace(/\s/g,''))
@@ -21384,6 +21454,7 @@ function slidesStage() {
     <header class="slides-tools">
       <button id="slides-new" type="button">${icon('plus')}New slide</button>
       <button id="open-slide-masters" type="button" aria-haspopup="dialog">Masters</button>
+      <button id="open-slide-playback" type="button" aria-haspopup="dialog">Playback</button>
       <button id="open-slide-media" type="button" aria-haspopup="dialog">Pictures and charts</button>
       <button id="slides-outline-open" type="button" aria-haspopup="dialog">From outline…</button>
       <label for="slides-theme">Theme</label><select id="slides-theme">${Object.entries(slideThemes).map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select>
@@ -21401,11 +21472,16 @@ function slidesStage() {
   ${slidesExportDialog()}
   ${SlideMasters.markup()}
   ${SlideMedia.markup()}
+  ${SlidePlayback.markup()}
   ${slidesImportDialog()}
   ${slidesOutlineDialog()}
   <dialog id="slides-present-dialog" aria-label="Slide presentation">
     <div id="slides-present-artwork" aria-live="polite"></div>
+    <p id="slides-present-status" role="status"></p><div id="slides-present-clips"></div>
     <footer class="slides-present-tools">
+      <label><input id="slides-present-timed" type="checkbox"> Use saved timings</label>
+      <button id="slides-present-restart" type="button">Restart</button>
+      <button id="slides-present-skip" type="button">Skip slide</button>
       <button id="slides-present-prev" type="button" aria-label="Previous slide">${icon('chevron-left')}Previous</button>
       <output id="slides-present-count"></output>
       <button id="slides-present-next" type="button" aria-label="Next slide">Next${icon('chevron-right')}</button>
@@ -21568,20 +21644,20 @@ function saveSlideDraft() {
   applySlide({op:'set_slide',id:saved.id,...draft.fields},draft.revision,()=>slideDrafts.delete(saved.id))
 }
 
-function presentSlide(step=0) {
-  const session=slidePresentation
-  if (!session) return
-  session.index=Math.max(0,Math.min(session.slides.length-1,session.index+step))
-  $('#slides-present-artwork').innerHTML=slideArtwork(session.slides[session.index],session.theme,false,session.revision,session.prefix)
-  $('#slides-present-count').textContent=`${session.index+1} / ${session.slides.length}`
-  $('#slides-present-prev').disabled=session.index===0
-  $('#slides-present-next').disabled=session.index===session.slides.length-1
-}
-
 function setupSlides() {
   const stage=$('#slides-stage'), dialog=$('#slides-present-dialog'), remove=$('#slide-remove-dialog')
   stage.addEventListener('input',event=>recordSlideInput(event.target))
   stage.addEventListener('submit',event=>{if(event.target.matches('#slide-editor')) {event.preventDefault();saveSlideDraft()}})
+  slidePlayer=SlidePlayback.presentation({
+    prefix:()=>projectPrefix,request,
+    art:(slide,session)=>slideArtwork(slide,session.theme,false,session.revision,session.prefix),
+    count:(index,count)=>{
+      $('#slides-present-count').textContent=`${index+1} / ${count}`
+      $('#slides-present-prev').disabled=index===0
+      $('#slides-present-next').disabled=index===count-1
+      $('#slides-present-skip').disabled=index===count-1
+    }
+  })
   setupSlidesExport()
   setupSlidesImport()
   setupSlideOutline()
@@ -21626,9 +21702,8 @@ function setupSlides() {
       const visible=slides.filter(item=>!item.hidden)
       if (!visible.length) return
       const start=visible.findIndex(item=>item.id===slideId)
-      slidePresentation={slides:visible,theme:deckTheme(),revision:doc.revision,prefix:projectPrefix,index:Math.max(0,start)}
-      presentSlide()
       dialog.showModal()
+      slidePlayer.start({slides:visible,theme:deckTheme(),revision:doc.revision,prefix:projectPrefix,index:Math.max(0,start)})
       $('#slides-present-close').focus()
     } else if (saved && button.id==='slide-discard') {
       slideDrafts.delete(saved.id)
@@ -21667,20 +21742,21 @@ function setupSlides() {
     })
   })
   remove.addEventListener('close',()=>{slideRemoval=undefined})
-  $('#slides-present-prev').addEventListener('click',()=>presentSlide(-1))
-  $('#slides-present-next').addEventListener('click',()=>presentSlide(1))
+  $('#slides-present-prev').addEventListener('click',()=>slidePlayer.navigate(-1))
+  $('#slides-present-next').addEventListener('click',()=>slidePlayer.navigate(1))
+  $('#slides-present-restart').addEventListener('click',()=>slidePlayer.navigate(-512))
+  $('#slides-present-skip').addEventListener('click',()=>slidePlayer.navigate(1,true))
   $('#slides-present-close').addEventListener('click',()=>dialog.close())
   dialog.addEventListener('close',()=>{
-    slidePresentation=undefined
-    $('#slides-present-artwork').replaceChildren()
+    slidePlayer.stop()
     $('#slides-present')?.focus()
   })
   dialog.addEventListener('keydown',event=>{
-    if (event.target.tagName==='BUTTON' && event.key===' ') return
+    if (event.target.closest('audio,video,input') || (event.target.tagName==='BUTTON' && event.key===' ')) return
     const step={ArrowRight:1,ArrowDown:1,PageDown:1,' ':1,ArrowLeft:-1,ArrowUp:-1,PageUp:-1,Home:-512,End:512}[event.key]
     if (step) {
       event.preventDefault()
-      presentSlide(step)
+      slidePlayer.navigate(step)
     }
   })
 }

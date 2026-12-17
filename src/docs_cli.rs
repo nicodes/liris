@@ -70,6 +70,10 @@ pub(super) const VERBS: &[&str] = &[
     "render-slide",
     "read-slide-masters",
     "read-slide-media",
+    "read-slide-playback",
+    "set-slide-playback",
+    "place-slide-clip",
+    "remove-slide-clip",
     "place-slide-picture",
     "replace-slide-picture",
     "set-slide-chart",
@@ -907,15 +911,22 @@ pub(crate) fn slide_images_format(raw: &str, transparent: bool) -> Result<liris:
 
 pub(super) fn slide_gif_help() -> Value {
     json!({
-        "route":"GET [PROJECT_PREFIX]/slides.gif?revision=N[&width=N][&seconds_per_slide=S][&once=true][&slides=1-3,5][&include_hidden=true]",
+        "route":"GET [PROJECT_PREFIX]/slides.gif?revision=N[&width=N][&seconds_per_slide=S][&sample_fps=FPS][&once=true][&slides=1-3,5][&include_hidden=true]",
         "media_type":"image/gif",
         "defaults":{"width":960,"seconds_per_slide":5,"once":false,"include_hidden":false},
         "width":{"minimum":liris::SLIDE_GIF_MIN_WIDTH,"maximum":liris::SLIDE_GIF_MAX_WIDTH,"presets":{"small":640,"medium":960,"large":1280,"extra-large":1920}},
         "seconds_per_slide":{"minimum":liris::SLIDE_GIF_MIN_SECONDS,"maximum":liris::SLIDE_GIF_MAX_SECONDS,"rounding":"nearest centisecond"},
-        "scope":"Exports animated slide artwork without notes. Hidden slides are omitted unless requested. The GIF loops indefinitely unless --once is used.",
+        "scope":"Exports animated slide artwork without notes. Hidden slides are omitted unless requested. The GIF loops indefinitely unless --once is used. Set --sample-fps 1–20 to sample transitions and effects, using 250 ms between click groups. Media remains silent.",
         "selection":"Ranges are one-based and inclusive across the whole saved deck. Repeated slide indices keep their first occurrence.",
         "file_response":["revision","output","bytes","format","width","height","frames","delay_centiseconds","seconds_per_slide","once","include_hidden"]
     })
+}
+
+pub(crate) fn slide_sample_fps(raw: &str) -> Result<u8> {
+    raw.parse::<u8>()
+        .ok()
+        .filter(|fps| (1..=20).contains(fps))
+        .ok_or_else(|| "sample-fps requires an integer from 1 to 20".into())
 }
 
 pub(crate) fn slide_gif_width(raw: &str) -> Result<u32> {
@@ -1039,6 +1050,7 @@ pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Opti
             "--visible" => visible = true,
             "--width" => gif.width = slide_gif_width(argument()?)?,
             "--seconds-per-slide" => gif.seconds_per_slide = slide_gif_seconds(argument()?)?,
+            "--sample-fps" => gif.sample_fps = Some(slide_sample_fps(argument()?)?),
             "--once" => gif.once = true,
             "--slides" => {
                 gif.slides = Some(argument()?);
@@ -1077,7 +1089,7 @@ pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Opti
         }
         inferred
     };
-    let gif_options = ["--width", "--seconds-per-slide", "--once"]
+    let gif_options = ["--width", "--seconds-per-slide", "--sample-fps", "--once"]
         .iter()
         .any(|flag| seen.contains(flag));
     let paper_options = ["--paper", "--orientation", "--no-frame"]

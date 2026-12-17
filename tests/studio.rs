@@ -13539,3 +13539,173 @@ fn aaf_studio_export_checks_revision_and_matches_cli_linked_package() {
         String::from_utf8_lossy(&reopened.stderr)
     );
 }
+
+#[test]
+fn studio_nested_timeline_preview_requires_approval_and_matches_cli() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::io::Cursor;
+    let workspace = Workspace::new();
+    workspace.draw(&["new", "main.json", "--width", "2", "--height", "2"]);
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"set_timeline","fps":12,"frames":8}]}),
+        )
+        .assert_status(200);
+    let frames=(0..4).map(|frame|json!({"name":format!("take{frame}.png"),"png":STANDARD.encode(support::photo_png([frame*60,20,90,255]))})).collect::<Vec<_>>();
+    studio
+        .post(
+            "/place-sequence",
+            json!({"revision":1,"id":"take","start":2,"frames":frames}),
+        )
+        .assert_status(200);
+    let source = studio.get("/export.otio.zip?revision=2");
+    source.assert_status(200);
+    let mut original = zip::ZipArchive::new(Cursor::new(source.body)).unwrap();
+    let mut timeline = Vec::new();
+    original
+        .by_name("timeline.otio")
+        .unwrap()
+        .read_to_end(&mut timeline)
+        .unwrap();
+    let mut timeline: Value = serde_json::from_slice(&timeline).unwrap();
+    let child = timeline["tracks"]["children"].clone();
+    let time = |value| json!({"OTIO_SCHEMA":"RationalTime.1","value":value,"rate":12});
+    timeline["tracks"]["children"][0]["children"] = json!([{
+        "OTIO_SCHEMA":"Stack.1","name":"Child","children":child,
+        "source_range":{"OTIO_SCHEMA":"TimeRange.1","start_time":time(1),"duration":time(4)}
+    }]);
+    timeline["metadata"]["liris"] = Value::Null;
+    let mut mov = Vec::new();
+    original
+        .by_name("media/clip-1.mov")
+        .unwrap()
+        .read_to_end(&mut mov)
+        .unwrap();
+    let mut package = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    package.start_file("timeline.otio", options).unwrap();
+    serde_json::to_writer(&mut package, &timeline).unwrap();
+    package.start_file("media/clip-1.mov", options).unwrap();
+    package.write_all(&mov).unwrap();
+    let bytes = package.finish().unwrap().into_inner();
+    let upload = |path: &str, origin: &str| {
+        studio.raw(
+        &format!("POST {path} HTTP/1.1\r\nHost: {}\r\nOrigin: {origin}\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nX-Liris-Filename: Nested.otio.zip\r\n\r\n",studio.authority,bytes.len()),&bytes)
+    };
+    let origin = format!("http://{}", studio.authority);
+    let report = upload("/read-timeline", &origin);
+    report.assert_status(200);
+    let report = report.json();
+    assert_eq!(report["frames"], 4);
+    assert_eq!(report["flattened_nest_placements"], 1);
+    assert_eq!(report["losses"].as_array().unwrap().len(), 1);
+    upload("/import-timeline", &origin).assert_status(422);
+    upload("/import-timeline?allow_loss=true", "http://example.invalid").assert_status(403);
+    assert_eq!(studio.get("/projects").json().as_array().unwrap().len(), 1);
+    let imported = upload("/import-timeline?allow_loss=true", &origin);
+    imported.assert_status(201);
+    let state = studio
+        .get(&format!(
+            "{}state",
+            imported.json()["url"].as_str().unwrap()
+        ))
+        .json();
+    assert_eq!(state["layers"][0]["span"], json!({"start":1,"end":4}));
+    assert_eq!(studio.get("/state").json()["revision"], 2);
+
+    fs::write(workspace.0.join("source.zip"), &bytes).unwrap();
+    let run = |args: &[&str]| workspace.liris().arg("video").args(args).output().unwrap();
+    let inspected = run(&["read-timeline", "source.zip"]);
+    assert!(inspected.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&inspected.stdout).unwrap(),
+        report
+    );
+    assert!(
+        !run(&["import", "nested.json", "source.zip"])
+            .status
+            .success()
+    );
+    assert!(!workspace.0.join("nested.json").exists());
+    assert!(
+        run(&["import", "nested.json", "source.zip", "--allow-loss"])
+            .status
+            .success()
+    );
+    let saved = fs::read(workspace.0.join("nested.json")).unwrap();
+    assert!(
+        !run(&["import", "nested.json", "source.zip", "--allow-loss"])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(workspace.0.join("nested.json")).unwrap(), saved);
+}
+
+#[test]
+fn sculpt_dwg_upload_and_physical_png_plot_have_revision_guards() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--port", "0"]);
+    let mut source = liris::Document::new_sketch(liris::SketchUnit::Millimetres).unwrap();
+    source.edit(&[json!({"op":"edit_sketch","edit":{"action":"add_entity","id":"ring","layer":"drawing","geometry":{
+        "kind":"circle","center":[30,20],"radius":10
+    }}})]).unwrap();
+    let drawing = source.export_sketch_dwg(false).unwrap();
+    let upload = |path: &str, bytes: &[u8]| {
+        studio.raw(
+            &format!("POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/acad\r\nContent-Length: {1}\r\n\r\n",
+                studio.authority, bytes.len()),
+            bytes,
+        )
+    };
+    upload("/preview-sketch.dwg?revision=1", &drawing).assert_status(409);
+    upload("/import-sketch.dwg?revision=0", b"AC1018").assert_status(422);
+    let preview = upload("/preview-sketch.dwg?revision=0", &drawing);
+    preview.assert_status(200);
+    assert_eq!(preview.json()["version"], "AC1018");
+    assert_eq!(studio.get("/state").json()["revision"], 0);
+    upload("/import-sketch.dwg?revision=0&allow_loss=true", &drawing).assert_status(200);
+    upload("/import-sketch.dwg?revision=0&allow_loss=true", &drawing).assert_status(409);
+    studio.get("/sketch-dwg.json?revision=1").assert_status(200);
+    studio.get("/sketch.dwg?revision=0").assert_status(409);
+    let dwg = studio.get("/sketch.dwg?revision=1&allow_loss=true");
+    dwg.assert_status(200);
+    assert_eq!(
+        liris::SketchDxfImport::read_dwg(&dwg.body)
+            .unwrap()
+            .report()["entities"],
+        1
+    );
+    studio.post("/apply", json!({"revision":1,"changes":[{"op":"edit_sketch","edit":{"action":"detail","edit":{
+        "action":"set_plot","spec":{"paper":"a4","landscape":true,"scale":2,"title":"Measurement panel"}
+    }}}]})).assert_status(200);
+    assert_eq!(
+        studio.get("/sketch-dwg.json?revision=2").json()["requires_allow_loss"],
+        true
+    );
+    studio.get("/sketch.dwg?revision=2").assert_status(422);
+    studio
+        .get("/sketch.dwg?revision=2&allow_loss=true")
+        .assert_status(200);
+    studio.get("/sketch-plot.png?revision=1").assert_status(409);
+    let reply = studio.get("/sketch-plot.png?revision=2");
+    reply.assert_status(200);
+    let decoder = png::Decoder::new(std::io::Cursor::new(reply.body));
+    let reader = decoder.read_info().unwrap();
+    let info = reader.info();
+    assert_eq!((info.width, info.height), (3508, 2480));
+    let density = info.pixel_dims.unwrap();
+    assert_eq!(
+        (density.xppu, density.yppu, density.unit),
+        (11811, 11811, png::Unit::Meter)
+    );
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    assert!(studio.get("/state").json().get("sketch").is_none());
+}

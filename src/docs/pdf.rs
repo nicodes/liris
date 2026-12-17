@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 mod exchange;
 mod form;
-mod outline;
+pub(crate) mod outline;
 mod redaction;
 pub use form::{PDF_MAX_FIELD_BYTES, PDF_MAX_FIELD_WIDGETS, PDF_MAX_FIELDS, PdfFieldValue};
 pub use redaction::{PDF_MAX_REDACTIONS, PDF_REDACTION_DEFAULT_DPI};

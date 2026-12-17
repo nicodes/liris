@@ -285,6 +285,7 @@ pub(super) fn encode(
         if !slide.objects.is_empty() {
             media.add(&slide.objects, &mut body, &mut rels, &mut types, &mut write)?;
         }
+        super::playback::write_slide(&mut body, slide)?;
         write(&path, &body)?;
         if notes && !slide.notes.is_empty() {
             relation(

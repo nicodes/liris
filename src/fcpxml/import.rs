@@ -1,3 +1,5 @@
+mod nested;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use roxmltree::{Node, ParsingOptions};
@@ -6,7 +8,7 @@ use serde_json::Value;
 use crate::{
     Document,
     interchange::{
-        MAX_INTERCHANGE_CLIPS,
+        MAX_INTERCHANGE_CLIPS, PreparedTimeline,
         decode::{Edit, Item, Kind, SourceRange, Sources, Streams, matching_fps, near, whole},
         package::{Format, Package, media_path},
     },
@@ -16,10 +18,10 @@ use crate::{
 impl Document {
     /// Opens an FCPXML package as a new editable document with embedded media.
     pub fn from_fcpxml(bytes: &[u8]) -> Result<Self, String> {
-        Self::fcpxml_zip(Package::open(bytes)?)
+        Self::prepare_timeline_zip(bytes, Some("fcpxml"))?.into_document(false)
     }
 
-    pub(crate) fn fcpxml_zip(mut package: Package<'_>) -> Result<Self, String> {
+    pub(crate) fn fcpxml_zip(mut package: Package<'_>) -> Result<PreparedTimeline, String> {
         if package.format != Format::Fcpxml {
             return Err("ZIP does not contain a root timeline.fcpxml".into());
         }
@@ -40,7 +42,7 @@ impl Document {
         let layout = Layout::read(doc.root_element())?;
         let sources = Sources::load(&mut package, layout.references()?)?;
         let edit = layout.resolve(&sources)?;
-        sources.assemble(&edit)
+        PreparedTimeline::assemble(sources, &edit, "fcpxml")
     }
 }
 
@@ -64,7 +66,7 @@ struct Cut<'a> {
     at: f64,
     start: f64,
     length: f64,
-    lane: i32,
+    lane: Vec<i32>,
     name: &'a str,
     asset: Asset<'a>,
     enable: Enable,
@@ -76,6 +78,8 @@ struct Layout<'a> {
     frames: u32,
     rate: Option<u32>,
     cuts: Vec<Cut<'a>>,
+    sources: BTreeMap<&'a str, Streams>,
+    nests: usize,
 }
 
 impl<'a> Layout<'a> {
@@ -94,104 +98,13 @@ impl<'a> Layout<'a> {
         let project = only_child(event)?;
         tag(project, "project", &["name", "uid"])?;
         let sequence = only_child(project)?;
-        tag(
-            sequence,
-            "sequence",
-            &[
-                "format",
-                "duration",
-                "tcStart",
-                "tcFormat",
-                "audioLayout",
-                "audioRate",
-            ],
-        )?;
-        if optional_time(sequence, "tcStart", 0.0)? != 0.0
-            || sequence
-                .attribute("tcFormat")
-                .is_some_and(|value| value != "NDF")
-            || sequence
-                .attribute("audioLayout")
-                .is_some_and(|value| value != "stereo")
-        {
-            return Err("FCPXML requires zero timecode and a stereo sequence".into());
-        }
-
-        let (dimensions, fps, assets) = resources_for(resources, required(sequence, "format")?)?;
-        let frames = whole(time(required(sequence, "duration")?)? * fps)
-            .filter(|frames| (1..=MAX_TIMELINE_FRAMES).contains(frames))
-            .ok_or("FCPXML sequence duration must be a supported whole-frame interval")?;
-        let rate = sequence
-            .attribute("audioRate")
-            .map(audio_rate)
-            .transpose()?;
-        let spine = only_child(sequence)?;
-        tag(spine, "spine", &[])?;
-        let mut cuts = Vec::new();
-        let mut cursor = 0.0;
-        let mut used = BTreeSet::new();
-        let limit = f64::from(frames) / fps;
-        for node in elements(spine) {
-            let length = positive_time(node, "duration")?;
-            let at = optional_time(node, "offset", cursor)?;
-            let source = optional_time(node, "start", 0.0)?;
-            let end = at + length;
-            if !near(at, cursor)
-                || whole(at * fps).is_none()
-                || whole(end * fps).is_none()
-                || (end > limit && !near(end, limit))
-            {
-                return Err(
-                    "FCPXML primary spine must be contiguous and use whole-frame positions".into(),
-                );
-            }
-            if node.has_tag_name("gap") {
-                tag(node, "gap", &["name", "offset", "start", "duration"])?;
-            } else {
-                let (id, cut) = read_cut(node, &assets, at, 0)?;
-                used.insert(id);
-                cuts.push(cut);
-            }
-            for child in elements(node) {
-                if !child.has_tag_name("asset-clip") && !node.has_tag_name("gap") {
-                    adjustment(child)?;
-                    continue;
-                }
-                let offset = time(required(child, "offset")?)?;
-                let relative = offset - source;
-                if (relative < 0.0 && !near(relative, 0.0))
-                    || relative >= length
-                    || near(relative, length)
-                {
-                    return Err("FCPXML connected clip starts outside its parent".into());
-                }
-                let lane: i32 = required(child, "lane")?
-                    .parse()
-                    .map_err(|_| "invalid FCPXML connected lane")?;
-                if lane == 0 || lane.unsigned_abs() > MAX_INTERCHANGE_CLIPS as u32 {
-                    return Err("invalid FCPXML connected lane".into());
-                }
-                let (id, cut) = read_cut(child, &assets, at + relative.max(0.0), lane)?;
-                used.insert(id);
-                if cut.at + cut.length > limit && !near(cut.at + cut.length, limit) {
-                    return Err("FCPXML connected clip exceeds the declared timeline".into());
-                }
-                for adjustment_node in elements(child) {
-                    adjustment(adjustment_node)?;
-                }
-                cuts.push(cut);
-                if cuts.len() > MAX_INTERCHANGE_CLIPS {
-                    return Err("too many FCPXML clips".into());
-                }
-            }
-            if cuts.len() > MAX_INTERCHANGE_CLIPS {
-                return Err("too many FCPXML clips".into());
-            }
-            cursor = end;
-        }
-        if used.len() != assets.len() {
-            return Err("unused FCPXML asset definition".into());
-        }
+        let format = required(sequence, "format")?;
+        let resources = resources_for(resources, format)?;
+        let (dimensions, fps) = (resources.dimensions, resources.fps);
+        let header = nested::sequence_header(sequence, format, fps)?;
+        let frames = whole(header.length * fps).ok_or("invalid FCPXML frame count")?;
+        let rate = header.rate;
+        let (mut cuts, sources, nests, rate) = nested::read(sequence, &resources, format, rate)?;
         cuts.sort_by(|a, b| a.lane.cmp(&b.lane).then_with(|| a.at.total_cmp(&b.at)));
         for pair in cuts.windows(2) {
             if pair[0].lane == pair[1].lane {
@@ -207,24 +120,16 @@ impl<'a> Layout<'a> {
             frames,
             rate,
             cuts,
+            sources,
+            nests,
         })
     }
 
     fn references(&self) -> Result<BTreeMap<&str, Streams>, String> {
-        let mut refs = BTreeMap::<_, Streams>::new();
-        for cut in &self.cuts {
-            let entry = refs.entry(cut.asset.path).or_default();
-            if cut.enable == Enable::Audio {
-                entry.audio = true;
-            } else {
-                entry.picture = true;
-                entry.optional_audio |= cut.enable == Enable::All;
-            }
-        }
-        if !refs.values().any(|streams| streams.picture) {
+        if !self.cuts.iter().any(|cut| cut.enable != Enable::Audio) {
             return Err("FCPXML requires a picture clip".into());
         }
-        Ok(refs)
+        Ok(self.sources.clone())
     }
 
     fn resolve(&self, sources: &Sources<'_>) -> Result<Edit, String> {
@@ -324,11 +229,17 @@ impl<'a> Layout<'a> {
             rate,
             keep_audio_session: false,
             clips,
+            nests: self.nests,
         })
     }
 }
 
-type Resources<'a> = ((u32, u32), f64, BTreeMap<&'a str, Asset<'a>>);
+struct Resources<'a, 'input> {
+    dimensions: (u32, u32),
+    fps: f64,
+    assets: BTreeMap<&'a str, Asset<'a>>,
+    media: BTreeMap<&'a str, Node<'a, 'input>>,
+}
 
 fn root_children<'a, 'input>(
     root: Node<'a, 'input>,
@@ -343,12 +254,17 @@ fn root_children<'a, 'input>(
     Ok((resources, library))
 }
 
-fn resources_for<'a>(resources: Node<'a, '_>, selected: &str) -> Result<Resources<'a>, String> {
+fn resources_for<'a, 'input>(
+    resources: Node<'a, 'input>,
+    selected: &str,
+) -> Result<Resources<'a, 'input>, String> {
     let mut format = None;
+    let mut ids = BTreeSet::new();
     let mut assets = BTreeMap::new();
+    let mut media_defs = BTreeMap::new();
     for node in elements(resources) {
         let id = required(node, "id")?;
-        if id.is_empty() || id.len() > 128 {
+        if id.is_empty() || id.len() > 128 || !ids.insert(id) {
             return Err("invalid FCPXML resource ID".into());
         }
         if node.has_tag_name("format") {
@@ -367,6 +283,13 @@ fn resources_for<'a>(resources: Node<'a, '_>, selected: &str) -> Result<Resource
                 return Err("unsupported FCPXML frame rate".into());
             }
             format = Some(((number(node, "width")?, number(node, "height")?), fps));
+        } else if node.has_tag_name("media") {
+            tag(node, "media", &["id", "name", "uid"])?;
+            let sequence = only_child(node)?;
+            if !sequence.has_tag_name("sequence") {
+                return Err("FCPXML nested media requires a sequence".into());
+            }
+            media_defs.insert(id, sequence);
         } else {
             tag(
                 node,
@@ -429,7 +352,12 @@ fn resources_for<'a>(resources: Node<'a, '_>, selected: &str) -> Result<Resource
         }
     }
     let (dimensions, fps) = format.ok_or("FCPXML lacks its declared picture format")?;
-    Ok((dimensions, fps, assets))
+    Ok(Resources {
+        dimensions,
+        fps,
+        assets,
+        media: media_defs,
+    })
 }
 
 fn read_cut<'a>(
@@ -477,7 +405,7 @@ fn read_cut<'a>(
             at,
             start: optional_time(node, "start", 0.0)?,
             length: positive_time(node, "duration")?,
-            lane,
+            lane: vec![lane],
             name: node.attribute("name").unwrap_or_default(),
             asset,
             enable,

@@ -381,6 +381,11 @@ impl Document {
         detail::plot::pdf(self.sketch()?)
     }
 
+    /// Writes the saved Sketch sheet as a 300 DPI PNG.
+    pub fn export_sketch_plot_png(&self) -> Result<Vec<u8>, String> {
+        detail::plot::png(self.sketch()?)
+    }
+
     /// Renders the sketch as a physical-size SVG with editable geometry and layer groups.
     pub fn export_sketch_svg(&self) -> Result<String, String> {
         let sketch = self.sketch()?;

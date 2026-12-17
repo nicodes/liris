@@ -71,9 +71,9 @@ fn command(verb: &str) -> Option<Command> {
         ),
         "plot-sketch" => (
             &["output"][..],
-            &[("format", "svg|pdf", false)][..],
+            &[("format", "svg|pdf|png", false)][..],
             None,
-            "Write a single physical-size SVG or vector PDF from the saved sheet.",
+            "Write a single physical-size SVG, vector PDF or 300 DPI PNG from the saved sheet.",
             "bracket.pdf --if-revision 7",
         ),
         "new-sketch" => (
@@ -213,7 +213,7 @@ pub(super) fn help() -> Value {
             "measurement":["horizontal","vertical","aligned"],
             "blocks":"Definitions reference existing lines, rectangles or circles. Use a hidden layer for source templates to keep drawings clean. Instances follow source geometry and apply translation, uniform scaling and rotation.",
             "hatches":"Parallel lines clip to a rectangle or circle, with optional circular cutouts. Outline references are entity IDs or {instance,member}. Spacing uses the current sketch unit.",
-            "plot":"A4, A3 and Letter. SVG uses physical millimetres and PDF uses physical points. Scale is a saved denominator (2 for 1:2). If the drawing exceeds the sheet margins, fitting fails rather than changing scale.",
+            "plot":"A4, A3 and Letter. SVG uses physical millimetres and PDF uses physical points. PNG stores 300 DPI print density. Scale is a saved denominator (2 for 1:2). If the drawing exceeds the sheet margins, fitting fails rather than changing scale.",
             "limits":{"measurements":128,"blocks":64,"instances":128,"block_members":64,"expanded_block_primitives":1024,"hatches":32,"cutouts_per_hatch":64,"minimum_scale":1,"maximum_scale":1000},
             "edit_example":{"op":"edit_sketch","edit":{"action":"detail","edit":{"action":"set_plot","spec":{"paper":"a4","landscape":true,"scale":2}}}}
         },
@@ -227,7 +227,7 @@ fn syntax(command: &Command, verb: &str) -> String {
         .iter()
         .map(|name| match *name {
             "kind" if verb == "remove-sketch-detail" => "measurement|block|instance|hatch".into(),
-            "output" if verb == "plot-sketch" => "OUTPUT.pdf|OUTPUT.svg|-".into(),
+            "output" if verb == "plot-sketch" => "OUTPUT.pdf|OUTPUT.svg|OUTPUT.png|-".into(),
             "kind" => "entity|layer|dimension".into(),
             "output" => "OUTPUT.svg|-".into(),
             _ => name.to_ascii_uppercase(),
@@ -240,7 +240,7 @@ fn syntax(command: &Command, verb: &str) -> String {
             "layer-id" => "ID",
             "integer" | "number" | "positive-number" => "N",
             "boolean" => "true|false",
-            "svg|pdf" => "svg|pdf",
+            "svg|pdf|png" => "svg|pdf|png",
             "hex-rgb" => "COLOR",
             _ => "TEXT",
         };
@@ -260,7 +260,7 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         argument(
             name,
             match name {
-                "output" if verb == "plot-sketch" => "svg-pdf-file-or-stdout",
+                "output" if verb == "plot-sketch" => "svg-pdf-png-file-or-stdout",
                 "output" => "svg-file-or-stdout",
                 "kind" if verb == "remove-sketch-detail" => "measurement|block|instance|hatch",
                 "kind" => "entity|layer|dimension",
@@ -273,8 +273,8 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         .options
         .iter()
         .map(|&(name, kind, required)| {
-            if kind == "svg|pdf" {
-                json!({"name":"--format","type":"enum","values":["svg","pdf"],"required":required})
+            if kind == "svg|pdf|png" {
+                json!({"name":"--format","type":"enum","values":["svg","pdf","png"],"required":required})
             } else if kind == UNIT {
                 json!({"name":"--unit","type":"enum","values":["mm","cm","in"],"required":required})
             } else {
@@ -432,10 +432,23 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
                 .and_then(Value::as_str)
                 .or(ext.as_deref())
                 .unwrap_or("svg");
-            if !matches!(format, "svg" | "pdf") || ext.as_deref().is_some_and(|ext| ext != format) {
+            if !matches!(format, "svg" | "pdf" | "png")
+                || ext.as_deref().is_some_and(|ext| ext != format)
+            {
                 return Err(
-                    "plot-sketch requires an SVG or PDF output with matching --format".into(),
+                    "plot-sketch requires SVG, PDF or PNG output with matching --format".into(),
                 );
+            }
+            if format == "png" {
+                if target == "-" {
+                    return write_binary_stdout(&snapshot.document.export_sketch_plot_png()?);
+                }
+                let bytes = snapshot
+                    .write_sketch_plot_png(Path::new(target))
+                    .map_err(|error| error.to_string())?;
+                return Ok(Some(
+                    json!({"revision":snapshot.revision,"output":target,"format":format,"bytes":bytes,"dpi":300}),
+                ));
             }
             let pdf = format == "pdf";
             if target == "-" {

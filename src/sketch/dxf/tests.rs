@@ -147,3 +147,51 @@ fn exported_drivers_and_plot_have_explicit_loss_diagnostics() {
     assert!(doc.export_sketch_dxf(false).is_err());
     assert!(doc.export_sketch_dxf(true).is_ok());
 }
+
+#[test]
+fn dwg_round_trip_is_editable_and_preserves_model_units_and_detail_counts() {
+    let drawing = source();
+    let bytes = drawing.export_sketch_dwg(true).unwrap();
+    assert!(bytes.starts_with(b"AC1018"));
+    let checked = SketchDxfImport::read_dwg(&bytes).unwrap();
+    let report = checked.report();
+    assert_eq!(report["unit"], "cm");
+    assert_eq!(report["version"], "AC1018");
+    assert_eq!(report["blocks"], 1);
+    assert_eq!(report["instances"], 2);
+    assert_eq!(report["hatches"], 1);
+    assert_eq!(report["measurements"], 1);
+    let restored = checked.into_document(true).unwrap();
+    let marks = |doc: &Document, kind: &str| {
+        doc.sketch_state().unwrap()["resolved_details"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|mark| mark["kind"] == kind)
+            .map(|mark| mark["shapes"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        marks(&drawing, "measurement"),
+        marks(&restored, "measurement")
+    );
+    assert_eq!(marks(&drawing, "instance"), marks(&restored, "instance"));
+    let first = marks(&drawing, "hatch");
+    let second = marks(&restored, "hatch");
+    assert_eq!(first.len(), 1);
+    let [a, b] = [first[0].as_array().unwrap(), second[0].as_array().unwrap()];
+    assert_eq!(a.len(), b.len());
+    for (a, b) in a.iter().zip(b) {
+        for key in ["from", "to"] {
+            for axis in 0..2 {
+                assert!(close(
+                    a[key][axis].as_f64().unwrap(),
+                    b[key][axis].as_f64().unwrap()
+                ));
+            }
+        }
+    }
+    assert!(SketchDxfImport::read_dwg(&bytes[..100]).is_err());
+    assert!(SketchDxfImport::read_dwg(b"AC1021").is_err());
+    assert!(SketchDxfImport::read_dwg(&drawing.export_sketch_dxf(true).unwrap()).is_err());
+}

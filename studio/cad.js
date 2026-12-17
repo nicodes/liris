@@ -56,6 +56,8 @@ const Drafting = (() => {
         </form>
         <button type="button" id="cad-dxf-import">Import DXF</button>
         <input type="file" id="cad-dxf-input" accept=".dxf,application/dxf" hidden>
+        <button type="button" id="cad-dwg-import">Import DWG</button>
+        <input type="file" id="cad-dwg-input" accept=".dwg,application/acad" hidden>
       </div>
       <div id="cad-sheet" class="cad-sheet" hidden>
         <svg id="cad-board" tabindex="0" role="img" aria-label="Drafting board" aria-describedby="cad-instruction" viewBox="-10 -65 100 75">
@@ -261,7 +263,8 @@ const Drafting = (() => {
     right.innerHTML = `<div class="cad-inspector">${pendingMarkup()}
       <div class="cad-project-bar"><label>Units<select data-cad-select="unit">${unitOptions(unit())}</select></label>
         <button type="button" id="cad-download" data-cad-action="export" ${exportWorking ? 'disabled' : ''}>Export SVG</button>
-        <button type="button" id="cad-dxf-export">Export DXF</button></div>
+        <button type="button" id="cad-dxf-export">Export DXF</button>
+        <button type="button" id="cad-dwg-export">Export DWG</button></div>
       <details class="cad-mobile-layers"><summary>Sketch layers</summary>${layerList()}</details>
       ${dimensions()}${entities()}${DraftDetails.panel(layerId)}</div>`
     if (field && formKey) {

@@ -9,7 +9,7 @@ use skrifa::{
 
 const FACE: &[u8] = include_bytes!("../slides/fonts/DejaVuSans.ttf");
 
-pub(super) struct Outlines {
+pub(crate) struct Outlines {
     font: FontRef<'static>,
     units: f64,
     glyphs: BTreeMap<char, Glyph>,
@@ -21,7 +21,7 @@ struct Glyph {
 }
 
 impl Outlines {
-    pub(super) fn new() -> Result<Self, String> {
+    pub(crate) fn new() -> Result<Self, String> {
         let font = FontRef::new(FACE).map_err(|_| "cannot open the bundled PDF rendering font")?;
         let units = f64::from(
             font.metrics(Size::unscaled(), LocationRef::default())
@@ -34,7 +34,7 @@ impl Outlines {
         })
     }
 
-    pub(super) fn path(
+    pub(crate) fn path(
         &mut self,
         ch: char,
         transform: Affine,

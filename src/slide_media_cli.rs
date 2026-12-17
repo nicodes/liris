@@ -1,13 +1,19 @@
 use std::collections::BTreeMap;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use liris::{EditBatch, ProjectEdit, ProjectError, ProjectFile, SLIDE_PICTURE_MAX_BYTES};
+use liris::{
+    EditBatch, ProjectEdit, ProjectError, ProjectFile, SLIDE_AV_MAX_BYTES, SLIDE_PICTURE_MAX_BYTES,
+};
 use serde_json::{Value, json};
 
 use crate::{Result, argument, option, read_source};
 
 pub(super) const VERBS: &[&str] = &[
     "read-slide-media",
+    "read-slide-playback",
+    "set-slide-playback",
+    "place-slide-clip",
+    "remove-slide-clip",
     "place-slide-picture",
     "replace-slide-picture",
     "set-slide-chart",
@@ -21,6 +27,9 @@ pub(super) fn help() -> Value {
         "model":"Pictures and charts are placed in a slide-local back-to-front stack above the slide text. The original 8-bit RGB/RGBA PNG or JPEG and crop remain separate. Bounds are left, top, width and height in points on a 960 × 540 slide. Crop gives left, top, right and bottom as fractions of the original picture.",
         "charts":"Chart JSON accepts kind column, bar, line or area, title, categories, series of name and values, legend bottom|top|left|right|none, gridlines and data_labels. Use null for a gap. Each series has the same category count. New charts default to [144,81,672,378] points. Editing chart data keeps saved bounds unless new bounds are supplied.",
         "exchange":"PPTX, POTX and PPSX use native rectangular picture and chart parts. Export creates a fresh embedded XLSX with chart data. Import reads the saved chart caches and normalizes chart styling. Unsupported media, effects, links, rotated objects, advanced chart types and active content are outside this workflow.",
+        "playback":"Set a transition (none, fade, wipe-left or wipe-right) and ordered effects (appear, fade-in, fade-out or pulse). Timing uses integer milliseconds. Effects start on-click, with-previous or after-previous. The initial automatic group begins on entry. Each click releases the next group. Explicit timed advance requires enabling timings during presentation.",
+        "clips":"Local 16-bit PCM WAV and VP8/VP9 WebM are optional slide clips. Start each clip explicitly in presentation. The project embeds the data with no source paths. Static PDF, PNG and GIF render the slide artwork.",
+        "playback_example":{"transition":{"kind":"fade","duration_ms":450,"on_click":true,"advance_after_ms":1800},"effects":[{"object":"picture","kind":"fade-in","start":"on-click","delay_ms":0,"duration_ms":360}]},
         "limits":{"objects_per_slide":32,"objects_per_deck":512,"picture_bytes":SLIDE_PICTURE_MAX_BYTES,"picture_pixels":8388608,"combined_slide_pixels":16777216,"deck_picture_bytes":12582912,"deck_picture_pixels":134217728,"chart_categories":48,"chart_series":8},
         "batch_example":[{"op":"edit_slide_media","edit":{"kind":"set-chart","slide":"ridge","id":"visits","bounds":[398,85,490,330],"chart":{"kind":"column","title":"Visits","categories":["Mar","Apr","May"],"series":[{"name":"North","values":[12,18,-2]}]}}}],
     })
@@ -35,7 +44,30 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
     let bounds = || option("bounds", "left,top,width,height-points", false);
     let name = || option("name", "display-name", false);
     let (syntax, example) = match verb {
-        "read-slide-media" => ("FILE SLIDE", "field.json ridge"),
+        "read-slide-media" | "read-slide-playback" => ("FILE SLIDE", "field.json ridge"),
+        "place-slide-clip" => {
+            args.extend([
+                argument("id", "clip-id", true),
+                argument("source", "wav-webm-file-or-stdin", true),
+            ]);
+            opts.extend([bounds(), name()]);
+            (
+                "FILE SLIDE ID INPUT.wav|INPUT.webm|- [--name TEXT] [--bounds X,Y,W,H]",
+                "field.json ridge clip demo.webm",
+            )
+        }
+        "remove-slide-clip" => {
+            args.push(argument("id", "clip-id", true));
+            ("FILE SLIDE ID", "field.json ridge clip")
+        }
+        "set-slide-playback" => {
+            args.push(argument("source", "playback-json-file-or-stdin", true));
+            (
+                "FILE SLIDE PLAYBACK.json|-",
+                "field.json ridge playback.json --if-revision 4",
+            )
+        }
+
         "place-slide-picture" => {
             args.extend([
                 argument("id", "stable-object-id", true),
@@ -101,8 +133,9 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
 
 pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let count = match verb {
-        "read-slide-media" => 2,
-        "place-slide-picture"
+        "read-slide-media" | "read-slide-playback" => 2,
+        "place-slide-clip"
+        | "place-slide-picture"
         | "replace-slide-picture"
         | "set-slide-chart"
         | "move-slide-object" => 4,
@@ -133,10 +166,57 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         .to_string());
     }
     let slide = &args[1];
-    if verb == "read-slide-media" {
+    if verb == "read-slide-media" || verb == "read-slide-playback" {
         finish(&flags)?;
-        let mut result = snapshot.document.read_slide_media(slide)?;
+        let mut result = if verb == "read-slide-playback" {
+            snapshot.document.read_slide_playback(slide)?
+        } else {
+            snapshot.document.read_slide_media(slide)?
+        };
         result["revision"] = json!(snapshot.revision);
+        return Ok(Some(result));
+    }
+    if verb == "set-slide-playback" {
+        finish(&flags)?;
+        let bytes = read_source(&args[2], 64 * 1024, "slide playback JSON")?;
+        let playback: Value = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("Invalid slide playback JSON: {error}"))?;
+        let batch = EditBatch::try_from(vec![
+            json!({"op":"set_slide_playback","id":slide,"playback":playback}),
+        ])
+        .map_err(|error| error.to_string())?;
+        let saved = project
+            .update(Some(snapshot.revision), ProjectEdit::Batch(batch))
+            .map_err(|error| error.to_string())?;
+        let mut result = saved.document.read_slide_playback(slide)?;
+        result["revision"] = json!(saved.revision);
+        return Ok(Some(result));
+    }
+    if matches!(verb, "place-slide-clip" | "remove-slide-clip") {
+        let id = &args[2];
+        let edit = if verb == "place-slide-clip" {
+            let source = &args[3];
+            let basename = std::path::Path::new(source)
+                .file_name()
+                .and_then(|v| v.to_str())
+                .filter(|v| *v != "-")
+                .unwrap_or("Clip");
+            let name = flags.remove("--name").unwrap_or(basename);
+            let bounds = coordinates(flags.remove("--bounds"))?;
+            finish(&flags)?;
+            let data = read_source(source, SLIDE_AV_MAX_BYTES, "slide playback clip")?;
+            json!({"kind":"place","slide":slide,"id":id,"name":name,"bounds":bounds,"data":STANDARD.encode(data)})
+        } else {
+            finish(&flags)?;
+            json!({"kind":"remove","slide":slide,"id":id})
+        };
+        let batch = EditBatch::try_from(vec![json!({"op":"edit_slide_av","edit":edit})])
+            .map_err(|error| error.to_string())?;
+        let saved = project
+            .update(Some(snapshot.revision), ProjectEdit::Batch(batch))
+            .map_err(|error| error.to_string())?;
+        let mut result = saved.document.read_slide_playback(slide)?;
+        result["revision"] = json!(saved.revision);
         return Ok(Some(result));
     }
     let id = &args[2];

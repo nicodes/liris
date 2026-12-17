@@ -27,12 +27,19 @@ impl Document {
     pub fn from_pptx(bytes: &[u8]) -> Result<Self, String> {
         let mut package = Package::open(bytes)?;
         let main = package.main.clone();
-        let relations = package.relations(&main)?;
-        let legacy = if !package.has_media() && relations.count("slideMaster") == 1 {
-            let master = relations
-                .one("slideMaster")?
-                .expect("single slide master")
-                .to_owned();
+        let master = if package.has_media() {
+            None
+        } else {
+            let relations = package.relations(&main)?;
+            if relations.count("slideMaster") == 1 {
+                relations.one("slideMaster")?.map(str::to_owned)
+            } else {
+                None
+            }
+        };
+        let legacy = if let Some(master) = master
+            && !package.has_timing()?
+        {
             let relation = package.relations(&master)?;
             if master == "ppt/slideMasters/slideMaster1.xml" && relation.count("slideLayout") == 6 {
                 let theme = relation
@@ -445,7 +452,7 @@ fn push_text(output: &mut String, text: &str, limit: usize) -> Result<(), String
     Ok(())
 }
 
-fn is_p(node: Node<'_, '_>, name: &str) -> bool {
+pub(super) fn is_p(node: Node<'_, '_>, name: &str) -> bool {
     node.has_tag_name((PRESENTATION, name)) || node.has_tag_name((STRICT_P, name))
 }
 
@@ -656,7 +663,7 @@ mod tests {
             (
                 "ppt/slides/slide1.xml",
                 "</p:sld>",
-                "<p:transition/></p:sld>",
+                "<p:transition><p:push/></p:transition></p:sld>",
             ),
             (
                 "ppt/slides/slide1.xml",

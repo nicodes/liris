@@ -121,6 +121,16 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes an editable Sketch DWG without replacing an existing file.
+    pub fn write_sketch_dwg(&self, path: &Path, allow_loss: bool) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .export_sketch_dwg(allow_loss)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes one saved Sketch plot without replacing an existing file.
     pub fn write_sketch_plot(&self, path: &Path, pdf: bool) -> Result<usize, ProjectError> {
         let bytes = if pdf {
@@ -131,6 +141,16 @@ impl Snapshot {
                 .map(String::into_bytes)
         }
         .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes a 300 DPI Sketch plot without replacing an existing file.
+    pub fn write_sketch_plot_png(&self, path: &Path) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .export_sketch_plot_png()
+            .map_err(ProjectError::InvalidDocument)?;
         store(path, &bytes, false)?;
         Ok(bytes.len())
     }

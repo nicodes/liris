@@ -281,6 +281,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     {
         return Ok(description);
     }
+    if workspace == Workspace::Video && verb == "read-timeline" {
+        return Ok(video::movie_import::timeline_read_help());
+    }
     if workspace == Workspace::Video
         && let Some(description) = video::multicam::describe(verb)
             .or_else(|| video::motion_scene::describe(verb))
@@ -731,8 +734,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "export-slides" if workspace == Workspace::Docs => (
             vec![argument("output","pptx-potx-ppsx-gif-pdf-zip-file-or-stdout",true)],
             vec![
-                option("format","pptx|potx|ppsx|gif|pdf|zip",false), option("width","pixels-or-named-size",false),
-                option("seconds-per-slide","number-0.1-through-600",false),option("slides","one-based-ordinal-ranges",false),
+                option("format","pptx|potx|ppsx|gif|pdf|zip",false),option("width","pixels-or-named-size",false),
+                option("seconds-per-slide","number-0.1-through-600",false),option("sample-fps","integer-1-through-20",false),option("slides","one-based-ordinal-ranges",false),
                 option("layout","slides|handouts|notes",false),option("paper","letter|legal|a4|a3",false),
                 option("orientation","portrait|landscape",false),option("per-page","1|2|3|4|6|9",false),
                 json!({"name":"--no-frame","type":"switch","required":false,"format":"pdf"}),
@@ -744,7 +747,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 json!({"name":"--scale","type":"integer","minimum":1,"maximum":4,"default":1,"required":false,"format":"zip"}),
                 json!({"name":"--transparent","type":"switch","required":false,"format":"zip"}),
             ],
-            "OUTPUT.pptx|OUTPUT.potx|OUTPUT.ppsx|OUTPUT.gif|OUTPUT.pdf|OUTPUT.zip|- [--format pptx|potx|ppsx|gif|pdf|zip] [--visible] [--width WIDTH] [--seconds-per-slide S] [--once] [--slides RANGE] [--include-hidden] [--layout LAYOUT] [--paper PAPER] [--orientation ORIENTATION] [--per-page N] [--no-frame] [--no-text-layer] [--image-format png|jpeg] [--scale N] [--transparent]",
+            "OUTPUT.pptx|OUTPUT.potx|OUTPUT.ppsx|OUTPUT.gif|OUTPUT.pdf|OUTPUT.zip|- [--format pptx|potx|ppsx|gif|pdf|zip] [--visible] [--width WIDTH] [--seconds-per-slide S] [--sample-fps FPS] [--once] [--slides RANGE] [--include-hidden] [--layout LAYOUT] [--paper PAPER] [--orientation ORIENTATION] [--per-page N] [--no-frame] [--no-text-layer] [--image-format png|jpeg] [--scale N] [--transparent]",
             "story.json workshop.potx --if-revision 3".into(),
         ),
         "slides" => (
@@ -1001,6 +1004,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             vec![
                 json!({"name":"--format","type":"enum","values":["mov","otio","fcpxml","svg"],"required":false}),
                 json!({"name":"--id","type":"new-layer-id","required":false,"default":video::movie_import::DEFAULT_ID,"formats":["mov"]}),
+                json!({"name":"--allow-loss","type":"switch","required":false,"formats":["otio","fcpxml"]}),
             ],
             video::movie_import::SYNTAX,
             "scene.json footage.mov --id source".into(),
@@ -2795,6 +2799,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["examples"].as_array_mut().unwrap().extend([
                 json!("liris video import scene.json footage.otio.zip"),
                 json!("liris video import scene.json - --format otio"),
+                json!("liris video import scene.json nested.fcpxml.zip --allow-loss"),
                 json!("liris video import scene.json - --format fcpxml"),
             ]);
         }
@@ -3233,6 +3238,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "set_slide_theme",
                 "edit_slide_master",
                 "edit_slide_media",
+                "set_slide_playback",
+                "edit_slide_av",
                 "add_sheet",
                 "remove_workbook_macros",
                 "rename_sheet",
@@ -3518,6 +3525,7 @@ fn help(workspace: Workspace) -> Value {
         help["mesh_scope"] = json!(sculpt_cli::SCOPE);
         help["sketch"] = sketch_cli::help();
         help["dxf"] = sketch_dxf_cli::help();
+        help["dwg"] = sketch_dxf_cli::dwg_help();
         help["material"] = material_cli::help();
         help["sbs"] = material_sbs_cli::help();
         help["stencil"] = stencil_cli::help();
@@ -4549,6 +4557,9 @@ fn run() -> Result<Option<Value>> {
     {
         return aaf_cli::run(workspace.name(), &input[0], &input[1..]);
     }
+    if workspace == Workspace::Video && input[0] == "read-timeline" {
+        return video::movie_import::read_timeline(&input[1..]).map(Some);
+    }
     if workspace == Workspace::Video
         && video::animation_exchange::VERBS.contains(&input[0].as_str())
     {
@@ -4891,6 +4902,7 @@ fn run() -> Result<Option<Value>> {
         return Err("Revision checks require an existing project".into());
     }
     if creates_project {
+        let mut report = None;
         let document = if op == "new" && workspace == Workspace::Docs {
             docs_cli::new(args)?
         } else if op == "new" && workspace == Workspace::Audio && args.is_empty() {
@@ -4916,7 +4928,9 @@ fn run() -> Result<Option<Value>> {
         } else if workspace == Workspace::Docs {
             docs_cli::import(&project, args)?
         } else if workspace == Workspace::Video {
-            video::movie_import::import(&project, args)?
+            let (document, prepared) = video::movie_import::import(&project, args)?;
+            report = prepared;
+            document
         } else {
             let [source] = args else {
                 return Err(format!(
@@ -4927,7 +4941,11 @@ fn run() -> Result<Option<Value>> {
             import_svg(&project, source)?
         };
         let saved = project.create(document).map_err(|e| e.to_string())?;
-        return Ok(Some(json!({"revision":saved.revision,"action":op})));
+        let mut response = json!({"revision":saved.revision,"action":op});
+        if let Some(report) = report {
+            response["report"] = report;
+        }
+        return Ok(Some(response));
     }
     if read_only {
         let snapshot = project.read().map_err(|e| e.to_string())?;

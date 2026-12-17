@@ -335,7 +335,17 @@ fn read_slide(
     let xml = parse_xml(&source)?;
     let root = xml.root_element();
     require_p(root, "sld")?;
-    allow_children(root, &["cSld", "clrMapOvr"])?;
+    if root.children().filter(Node::is_element).any(|node| {
+        !["cSld", "clrMapOvr", "transition", "timing"]
+            .into_iter()
+            .any(|name| super::is_p(node, name))
+            && !node.has_tag_name((
+                "http://schemas.openxmlformats.org/markup-compatibility/2006",
+                "AlternateContent",
+            ))
+    }) {
+        return Err("unsupported PowerPoint slide element".into());
+    }
     let mut slide = Slide {
         hidden: matches!(root.attribute("show"), Some("0" | "false")),
         ..Slide::default()
@@ -346,15 +356,22 @@ fn read_slide(
         ..Local::default()
     };
     let mut keys = HashSet::new();
+    let mut shape_ids = BTreeMap::new();
     for shape in super::media::slide_shapes(root)? {
         if !super::is_p(shape, "sp") {
-            slide.objects.push(super::media::read_object(
-                package,
-                path,
-                shape,
-                scale,
-                media_budget,
-            )?);
+            let object = super::media::read_object(package, path, shape, scale, media_budget)?;
+            let properties = shape
+                .descendants()
+                .find(|node| super::is_p(*node, "cNvPr"))
+                .ok_or("missing slide shape ID")?;
+            let shape_id = properties.attribute("id").ok_or("missing slide shape ID")?;
+            if shape_ids
+                .insert(shape_id.to_owned(), object.id.clone())
+                .is_some()
+            {
+                return Err("duplicate PowerPoint shape ID".into());
+            }
+            slide.objects.push(object);
             continue;
         }
         super::media::reject_links(shape)?;
@@ -392,6 +409,7 @@ fn read_slide(
         }
     }
     slide.custom = Some(local);
+    slide.playback = super::super::playback::read(root, &shape_ids)?;
     Ok(slide)
 }
 

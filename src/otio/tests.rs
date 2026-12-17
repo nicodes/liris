@@ -374,3 +374,113 @@ fn otio_reads_movie_audio_only_when_referenced_and_infers_plain_settings() {
             .contains("dimensions conflict")
     );
 }
+
+fn nested_range(start: u32, duration: u32) -> Value {
+    let time = |value| json!({"OTIO_SCHEMA":"RationalTime.1","value":value,"rate":30000.0/1001.0});
+    json!({"OTIO_SCHEMA":"TimeRange.1","start_time":time(start),"duration":time(duration)})
+}
+
+#[test]
+fn nested_otio_projects_repeated_trimmed_instances_with_independent_sync() {
+    let (mut source, _) = scene(4, 255);
+    source
+        .apply_wav(WavPlacement::new(&sound(), "paired", 0).unwrap())
+        .unwrap();
+    source
+        .edit(&[json!({"op":"link","id":"shot","clip":"paired"})])
+        .unwrap();
+    let archive = rewrite_zip(source.export_otio().unwrap(), |timeline| {
+        let tracks = timeline["tracks"]["children"].as_array_mut().unwrap();
+        let children = tracks.clone();
+        for track in tracks {
+            let gap = json!({"OTIO_SCHEMA":"Gap.1","source_range":nested_range(0,2)});
+            let placement = json!({"OTIO_SCHEMA":"Stack.1","name":"Original child",
+                "source_range":nested_range(1,3),"children":children,
+                "metadata":{"filmcraft":{"clip":{"link":77}}}
+            });
+            track["children"] = json!([gap, placement, gap, placement]);
+        }
+        timeline["metadata"]["liris"] = Value::Null;
+    });
+    assert!(
+        Document::from_otio(&archive)
+            .unwrap_err()
+            .contains("approval")
+    );
+    let prepared = Document::prepare_timeline_zip(&archive, Some("otio")).unwrap();
+    assert_eq!(prepared.report()["flattened_nest_placements"], 4);
+    let doc = prepared.into_document(true).unwrap();
+    let lanes = doc.video_lanes().unwrap();
+    assert_eq!(lanes["frames"], 10);
+    let video = lanes["video"].as_array().unwrap();
+    let audio = lanes["audio"].as_array().unwrap();
+    assert_eq!(video.len(), 2);
+    assert_eq!(audio.len(), 2);
+    for (index, (picture, sound)) in video.iter().zip(audio).enumerate() {
+        assert_eq!(picture["start"], 2 + index * 5);
+        assert_eq!(picture["source_in"], 1);
+        assert_eq!(picture["source_out"], 4);
+        assert_eq!(sound["linked_layer"], picture["id"]);
+    }
+    let roundtrip = Document::from_otio(&doc.export_otio().unwrap()).unwrap();
+    assert_eq!(
+        doc.bounce_wav(None, None).unwrap(),
+        roundtrip.bounce_wav(None, None).unwrap()
+    );
+}
+
+#[test]
+fn nested_otio_rejects_excessive_depth_and_out_of_range_trim() {
+    let (source, _) = scene(4, 255);
+    let original = source.export_otio().unwrap();
+    let too_far = rewrite_zip(original.clone(), |timeline| {
+        let track = &mut timeline["tracks"]["children"][0];
+        let child = track.clone();
+        track["children"] = json!([{"OTIO_SCHEMA":"Stack.1","children":[child],"source_range":nested_range(10,10)}]);
+    });
+    assert!(
+        Document::prepare_timeline_zip(&too_far, None)
+            .err()
+            .unwrap()
+            .contains("trim exceeds")
+    );
+    let too_deep = rewrite_zip(original, |timeline| {
+        let mut child = timeline["tracks"]["children"][0].clone();
+        for _ in 0..10 {
+            child = json!({"OTIO_SCHEMA":"Track.1","kind":"Video","children":[
+                {"OTIO_SCHEMA":"Stack.1","children":[child],"source_range":nested_range(0,6)}
+            ]});
+        }
+        timeline["tracks"]["children"] = json!([child]);
+    });
+    assert!(
+        Document::prepare_timeline_zip(&too_deep, None)
+            .err()
+            .unwrap()
+            .contains("depth")
+    );
+}
+
+#[test]
+fn nested_otio_generic_stack_projects_its_picture_and_sound() {
+    let (mut source, _) = scene(4, 255);
+    source
+        .apply_wav(WavPlacement::new(&sound(), "paired", 0).unwrap())
+        .unwrap();
+    source
+        .edit(&[json!({"op":"link","id":"shot","clip":"paired"})])
+        .unwrap();
+    let archive = rewrite_zip(source.export_otio().unwrap(), |timeline| {
+        let children = timeline["tracks"]["children"].clone();
+        timeline["tracks"]["children"] = json!([{"OTIO_SCHEMA":"Track.1","kind":"Video","children":[
+            {"OTIO_SCHEMA":"Stack.1","children":children,"source_range":nested_range(1,3)}
+        ]}]);
+        timeline["metadata"]["liris"] = Value::Null;
+    });
+    let prepared = Document::prepare_timeline_zip(&archive, None).unwrap();
+    assert_eq!(prepared.report()["flattened_nest_placements"], 1);
+    let doc = prepared.into_document(true).unwrap();
+    let lanes = doc.video_lanes().unwrap();
+    assert_eq!(lanes["video"][0]["source_in"], 1);
+    assert_eq!(lanes["audio"][0]["linked_layer"], lanes["video"][0]["id"]);
+}

@@ -73,7 +73,7 @@ mod photoshop;
 pub use onion::{ONION_MAX_NEIGHBORS, OnionOptions, OnionRange};
 pub use photoshop::{PHOTOSHOP_MAX_BYTES, PhotoshopFormat};
 mod otio;
-pub use interchange::INTERCHANGE_MAX_BYTES;
+pub use interchange::{INTERCHANGE_MAX_BYTES, PreparedTimeline};
 pub use openraster::ORA_MAX_BYTES;
 use openraster::OpenRasterInfo;
 pub use otio::OTIO_MAX_BYTES;
@@ -161,8 +161,8 @@ pub use docs::{
     GRID_MAX_TOTAL_INPUT_BYTES, GRID_TABLE_STYLES, MAX_DECK_TEXT_BYTES, MAX_SLIDE_FIELD_BYTES,
     MAX_SLIDE_TITLE_BYTES, MAX_SLIDES, MergeFormat, OUTLINE_MAX_BYTES, PDF_MAX_BYTES,
     PPTX_IMPORT_MAX_BYTES, PPTX_MAX_BYTES, PhotoSlideLayout, PhotoSlidesOptions, PowerPointFormat,
-    SLIDE_GIF_MAX_SECONDS, SLIDE_GIF_MAX_WIDTH, SLIDE_GIF_MIN_SECONDS, SLIDE_GIF_MIN_WIDTH,
-    SLIDE_IMAGE_MAX_SCALE, SLIDE_IMAGES_MAX_BYTES, SLIDE_IMAGES_MAX_PIXELS,
+    SLIDE_AV_MAX_BYTES, SLIDE_GIF_MAX_SECONDS, SLIDE_GIF_MAX_WIDTH, SLIDE_GIF_MIN_SECONDS,
+    SLIDE_GIF_MIN_WIDTH, SLIDE_IMAGE_MAX_SCALE, SLIDE_IMAGES_MAX_BYTES, SLIDE_IMAGES_MAX_PIXELS,
     SLIDE_PICTURE_MAX_BYTES, SlideGifInfo, SlideGifOptions, SlideImageFormat, SlideImagesOptions,
     SlidePaper, SlidePdfInfo, SlidePdfLayout, SlidePdfOptions, TXT_IMPORT_MAX_BYTES,
     XLSX_IMPORT_MAX_BYTES,
@@ -1110,6 +1110,13 @@ enum Change {
     EditSlideMedia {
         edit: docs::MediaEdit,
     },
+    EditSlideAv {
+        edit: docs::SlideAvEdit,
+    },
+    SetSlidePlayback {
+        id: String,
+        playback: docs::Playback,
+    },
     SetSlideTheme {
         theme: docs::SlideTheme,
     },
@@ -1634,6 +1641,8 @@ impl Change {
             | Self::ImportOutline(..)
             | Self::EditSlideMaster { .. }
             | Self::EditSlideMedia { .. }
+            | Self::SetSlidePlayback { .. }
+            | Self::EditSlideAv { .. }
             | Self::SetSlideTheme { .. }
             | Self::SetMesh(..)
             | Self::RemoveMesh {}
@@ -2697,6 +2706,8 @@ impl Document {
             Change::RemoveSlide { id } => self.remove_slide(&id)?,
             Change::EditSlideMaster { edit } => self.edit_slide_master(edit)?,
             Change::EditSlideMedia { edit } => self.edit_slide_media(edit)?,
+            Change::EditSlideAv { edit } => self.edit_slide_av(edit)?,
+            Change::SetSlidePlayback { id, playback } => self.set_slide_playback(&id, playback)?,
             Change::SetSlideTheme { theme } => self.set_slide_theme(theme),
             Change::ImportOutline(import) => self.import_outline(import)?,
 

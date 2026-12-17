@@ -216,6 +216,7 @@ const DraftDetails = (() => {
       <div class="cad-form-actions cad-plot-actions">
         <button type="button" id="cad-plot-svg" data-cad-plot="svg" ${!state().sketch.details?.sheet || working?'disabled':''}>Plot SVG</button>
         <button type="button" id="cad-plot-pdf" data-cad-plot="pdf" ${!state().sketch.details?.sheet || working?'disabled':''}>Plot PDF</button>
+        <button type="button" id="cad-plot-png" data-cad-plot="png" ${!state().sketch.details?.sheet || working?'disabled':''}>Plot PNG (300 DPI)</button>
       </div>
       <p id="cad-plot-status" role="status">${html(plotStatus)}</p>
     </details>`

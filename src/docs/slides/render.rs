@@ -206,12 +206,27 @@ impl<'a> SlideRenderPlan<'a> {
         height: u32,
         transparent: bool,
     ) -> Result<Pixmap, String> {
+        self.render_selected(width, height, transparent, None, None)
+    }
+
+    pub(super) fn render_selected(
+        &self,
+        width: u32,
+        height: u32,
+        transparent: bool,
+        only: Option<&str>,
+        poses: Option<&std::collections::BTreeMap<&str, super::playback::Pose>>,
+    ) -> Result<Pixmap, String> {
         let mut pixels = Pixmap::new(width, height).ok_or("cannot allocate slide image surface")?;
         if !transparent {
             pixels.fill(self.background);
         }
         let scale = width as f32 / WIDTH as f32;
-        for ink in &self.ink {
+        for ink in self
+            .ink
+            .iter()
+            .filter(|_| only.is_none() || only == Some(""))
+        {
             let Some(path) = &ink.text.path else { continue };
             let mut paint = Paint::default();
             paint.set_color(ink.color);
@@ -219,8 +234,35 @@ impl<'a> SlideRenderPlan<'a> {
                 Transform::from_row(scale, 0.0, 0.0, scale, ink.x * scale, ink.y * scale);
             pixels.fill_path(path, &paint, FillRule::Winding, transform, None);
         }
-        for object in self.objects {
-            super::media::paint(object, &mut pixels, scale)?;
+        for object in self
+            .objects
+            .iter()
+            .filter(|object| only.is_none_or(|id| id == object.id))
+        {
+            let pose = poses
+                .and_then(|items| items.get(object.id.as_str()))
+                .copied()
+                .unwrap_or_default();
+            if pose.opacity <= 0.0 {
+                continue;
+            }
+            if pose.opacity == 1.0 && pose.scale == 1.0 {
+                super::media::paint(object, &mut pixels, scale)?;
+                continue;
+            }
+            let mut layer =
+                Pixmap::new(width, height).ok_or("cannot allocate slide effect surface")?;
+            super::media::paint(object, &mut layer, scale)?;
+            let [x, y, w, h] = object.bounds;
+            let move_x = (x + w * 0.5) * scale * (1.0 - pose.scale);
+            let move_y = (y + h * 0.5) * scale * (1.0 - pose.scale);
+            let transform = Transform::from_row(pose.scale, 0.0, 0.0, pose.scale, move_x, move_y);
+            let paint = resvg::tiny_skia::PixmapPaint {
+                opacity: pose.opacity,
+                quality: resvg::tiny_skia::FilterQuality::Bilinear,
+                ..Default::default()
+            };
+            pixels.draw_pixmap(0, 0, layer.as_ref(), &paint, transform, None);
         }
         Ok(pixels)
     }
@@ -323,6 +365,46 @@ pub(super) fn render_image(
         SlideImageFormat::Jpeg => {
             encode_jpeg(width, height, rgba, JPEG_DEFAULT_QUALITY, JPEG_MAX_BYTES)
         }
+    }
+}
+
+impl Document {
+    /// Renders the saved presentation base or one isolated slide object.
+    pub fn render_slide_playback_layer(
+        &self,
+        id: &str,
+        object: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
+        let deck = self
+            .docs
+            .as_ref()
+            .and_then(|docs| docs.deck.as_ref())
+            .ok_or("document has no slide deck")?;
+        let slide = &deck.slides[deck.index(id)?];
+        if let Some(key) = object
+            && !slide.objects.iter().any(|object| object.id == key)
+        {
+            return Err("unknown slide object".into());
+        }
+        let rendered = SlideRenderPlan::for_deck(slide, deck)?.render_selected(
+            WIDTH,
+            HEIGHT,
+            object.is_some(),
+            Some(object.unwrap_or("")),
+            None,
+        )?;
+        let mut data = rendered.take();
+        if object.is_some() {
+            for pixel in data.chunks_exact_mut(4) {
+                let alpha = u16::from(pixel[3]);
+                if (1..255).contains(&alpha) {
+                    for value in &mut pixel[..3] {
+                        *value = ((u16::from(*value) * 255 + alpha / 2) / alpha) as u8;
+                    }
+                }
+            }
+        }
+        encode_png(WIDTH, HEIGHT, data)
     }
 }
 

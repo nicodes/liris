@@ -10,6 +10,7 @@ resolver = "3"
 
 [dependencies]
 base64 = "=0.22.1"
+cadx = { version = "=0.1.0-rc.1", default-features = false }
 flate2 = "=1.1.11"
 gif = "=0.14.2"
 harfrust = "=0.16.2"

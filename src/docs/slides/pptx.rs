@@ -13,6 +13,7 @@ mod master;
 mod mastered;
 mod media;
 mod photo;
+mod playback;
 pub use photo::{PhotoSlideLayout, PhotoSlidesOptions};
 
 pub const PPTX_MAX_BYTES: usize = 32 * 1024 * 1024;
@@ -123,9 +124,14 @@ impl Document {
         if slides.is_empty() && format != PowerPointFormat::Template {
             return Err("PPTX export requires at least one selected slide".into());
         }
+        if slides.iter().any(|slide| !slide.clips.is_empty()) {
+            return Err("PowerPoint exchange supports slide transitions and object effects. Use the native project for decks with attached WAV or WebM clips.".into());
+        }
         let notes = !visible && slides.iter().any(|slide| !slide.notes.is_empty());
         if !deck.masters.is_empty()
-            || slides.iter().any(|slide| !slide.objects.is_empty())
+            || slides
+                .iter()
+                .any(|slide| !slide.objects.is_empty() || !slide.playback.is_default())
             || format != PowerPointFormat::Presentation
         {
             return mastered::encode(deck, &slides, notes, format);

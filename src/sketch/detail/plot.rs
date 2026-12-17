@@ -1,13 +1,24 @@
 use std::fmt::Write;
 
+use kurbo::Affine;
+use resvg::{
+    tiny_skia::{Pixmap, Transform as RasterTransform},
+    usvg,
+};
 use serde_json::{Value, json};
 
 use super::{Graphic, MarkKind, Point, Sheet, Sketch, scene::Transform};
-use crate::{pdf_file::File, sketch::svg::write_graphic};
+use crate::{docs::pdf::outline::Outlines, pdf_file::File, sketch::svg::write_graphic};
 
 const POINTS_PER_MM: f64 = 72.0 / 25.4;
 const PDF_LIMIT: u64 = 4 * 1024 * 1024;
 const FOOTER: f64 = 13.0;
+const PRINT_DPI: u32 = 300;
+const MAX_PRINT_PIXELS: u64 = 18_000_000;
+
+fn raster_size(paper_mm: Point) -> [u32; 2] {
+    paper_mm.map(|mm| (mm * f64::from(PRINT_DPI) / 25.4).round() as u32)
+}
 
 struct Item {
     graphic: Graphic,
@@ -183,12 +194,15 @@ fn project(shape: &Graphic, at: Point, scale: f64) -> Graphic {
 pub(in crate::sketch) fn info(sketch: &Sketch) -> Result<Value, String> {
     let plan = Plan::new(sketch)?;
     Ok(
-        json!({"sheet":plan.sheet,"paper_mm":plan.size,"model_bounds_mm":plan.bounds,"model_origin_on_paper_mm":plan.placement}),
+        json!({"sheet":plan.sheet,"paper_mm":plan.size,"model_bounds_mm":plan.bounds,"model_origin_on_paper_mm":plan.placement,"png":{"dpi":PRINT_DPI,"pixels":raster_size(plan.size)}}),
     )
 }
 
 pub(in crate::sketch) fn svg(sketch: &Sketch) -> Result<String, String> {
-    let plan = Plan::new(sketch)?;
+    write_svg(&Plan::new(sketch)?, None)
+}
+
+fn write_svg(plan: &Plan<'_>, mut outlines: Option<Outlines>) -> Result<String, String> {
     let [width, height] = plan.size;
     let mut out = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}mm\" height=\"{height}mm\" viewBox=\"0 0 {width} {height}\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n  <rect width=\"{width}\" height=\"{height}\" fill=\"white\"/>\n"
@@ -200,11 +214,71 @@ pub(in crate::sketch) fn svg(sketch: &Sketch) -> Result<String, String> {
             item.color, item.color, item.stroke
         )
         .unwrap();
-        write_graphic(&mut out, &item.graphic, height);
+        if let (
+            Graphic::Text {
+                at: [x, y],
+                text,
+                height: size,
+                rotation,
+            },
+            Some(font),
+        ) = (&item.graphic, outlines.as_mut())
+        {
+            let matrix = Affine::translate((*x, height - y))
+                * Affine::scale_non_uniform(1.0, -1.0)
+                * Affine::rotate(rotation.to_radians());
+            let advance = size * 0.52;
+            let left = -(text.chars().count() as f64 * advance) / 2.0;
+            for (index, letter) in text.chars().enumerate() {
+                let position = matrix * Affine::translate((left + advance * index as f64, 0.0));
+                let path = font.path(letter, position, *size, advance)?;
+                if !path.is_empty() {
+                    writeln!(
+                        out,
+                        "      <path d=\"{path}\" stroke=\"none\" fill=\"currentColor\"/>"
+                    )
+                    .unwrap();
+                }
+            }
+        } else {
+            write_graphic(&mut out, &item.graphic, height);
+        }
         out.push_str("  </g>\n");
     }
     out.push_str("</svg>\n");
     Ok(out)
+}
+
+pub(in crate::sketch) fn png(sketch: &Sketch) -> Result<Vec<u8>, String> {
+    let plan = Plan::new(sketch)?;
+    let [width, height] = raster_size(plan.size);
+    if u64::from(width) * u64::from(height) > MAX_PRINT_PIXELS {
+        return Err("sketch raster plot exceeds the print pixel budget".into());
+    }
+    let svg = write_svg(&plan, Some(Outlines::new()?))?;
+    let tree = usvg::Tree::from_str(&svg, &usvg::Options::default(), &usvg::Resolvers::default())
+        .map_err(|error| format!("cannot interpret sketch plot: {error}"))?;
+    let mut pixmap = Pixmap::new(width, height).ok_or("cannot allocate sketch plot raster")?;
+    let scale = RasterTransform::from_scale(
+        width as f32 / tree.size().width(),
+        height as f32 / tree.size().height(),
+    );
+    resvg::render(&tree, scale, &mut pixmap.as_mut());
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    let pixels_per_m = (f64::from(PRINT_DPI) / 0.0254).round() as u32;
+    encoder.set_pixel_dims(Some(png::PixelDimensions {
+        xppu: pixels_per_m,
+        yppu: pixels_per_m,
+        unit: png::Unit::Meter,
+    }));
+    let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
+    writer
+        .write_image_data(pixmap.data())
+        .map_err(|error| error.to_string())?;
+    writer.finish().map_err(|error| error.to_string())?;
+    Ok(bytes)
 }
 
 pub(in crate::sketch) fn pdf(sketch: &Sketch) -> Result<Vec<u8>, String> {

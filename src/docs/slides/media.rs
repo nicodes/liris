@@ -499,6 +499,7 @@ impl Document {
             MediaEdit::RemoveObject { id, .. } => {
                 let index = object_index(slide, &id)?;
                 slide.objects.remove(index);
+                slide.playback.effects.retain(|effect| effect.object != id);
             }
         }
         validate_slide(slide)?;

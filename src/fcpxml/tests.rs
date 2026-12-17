@@ -282,3 +282,104 @@ fn fcpxml_supports_nonzero_gap_origin_and_refuses_external_and_ambiguous_data() 
             .contains("exactly one")
     );
 }
+
+fn nested_scene(original: Vec<u8>, cycle: bool) -> Vec<u8> {
+    rewrite(
+        original,
+        |xml| {
+            let start = xml.find("<sequence ").unwrap();
+            let end = xml.find("</sequence>").unwrap() + "</sequence>".len();
+            let child = xml[start..end].to_owned();
+            let format = child
+                .split("format=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            let reference =
+                r#"<ref-clip ref="nest" offset="0s" start="1001/15000s" duration="1001/7500s"/>"#;
+            let parent = format!(
+                "<sequence format=\"{format}\" duration=\"1001/7500s\"><spine>{reference}</spine></sequence>"
+            );
+            let cyclic = format!(
+                "<sequence format=\"{format}\" duration=\"1001/5000s\"><spine><ref-clip ref=\"nest\" start=\"0s\" duration=\"1001/5000s\"/></spine></sequence>"
+            );
+            let child = if cycle { &cyclic } else { &child };
+            let xml = format!("{}{}{}", &xml[..start], parent, &xml[end..]);
+            xml.replace(
+                "</resources>",
+                &format!("<media id=\"nest\" name=\"Child\">{child}</media></resources>"),
+            )
+        },
+        false,
+    )
+}
+
+#[test]
+fn nested_fcpxml_preserves_compound_trim_and_movie_sync() {
+    let archive = nested_scene(scene().export_fcpxml().unwrap(), false);
+    assert!(
+        Document::from_fcpxml(&archive)
+            .unwrap_err()
+            .contains("approval")
+    );
+    let prepared = Document::prepare_timeline_zip(&archive, Some("fcpxml")).unwrap();
+    assert_eq!(prepared.report()["flattened_nest_placements"], 1);
+    let document = prepared.into_document(true).unwrap();
+    let lanes = document.video_lanes().unwrap();
+    assert_eq!(lanes["frames"], 4);
+    let video = lanes["video"].as_array().unwrap();
+    let audio = lanes["audio"].as_array().unwrap();
+    assert_eq!(video.len(), 2);
+    assert_eq!(audio.len(), 1);
+    let primary = video.iter().find(|clip| clip["start"] == 0).unwrap();
+    assert_eq!(primary["source_in"], 2);
+    assert_eq!(primary["source_out"], 6);
+    assert_eq!(audio[0]["linked_layer"], primary["id"]);
+    let roundtrip = Document::from_fcpxml(&document.export_fcpxml().unwrap()).unwrap();
+    assert_eq!(
+        document.bounce_wav(None, None).unwrap(),
+        roundtrip.bounce_wav(None, None).unwrap()
+    );
+}
+
+#[test]
+fn nested_fcpxml_rejects_cyclic_compound_media() {
+    let cyclic = nested_scene(scene().export_fcpxml().unwrap(), true);
+    let error = Document::prepare_timeline_zip(&cyclic, None).err().unwrap();
+    assert!(error.contains("cyclic"), "{error}");
+}
+
+#[test]
+fn nested_fcpxml_rejects_excessive_depth() {
+    let source = nested_scene(scene().export_fcpxml().unwrap(), false);
+    let archive = rewrite(
+        source,
+        |xml| {
+            let format = xml
+                .split("<sequence format=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            let mut media = String::new();
+            let mut child = String::from("nest");
+            for depth in 0..8 {
+                let parent = format!("depth{depth}");
+                media.push_str(&format!(
+                    "<media id=\"{parent}\"><sequence format=\"{format}\" duration=\"1001/5000s\"><spine><ref-clip ref=\"{child}\" duration=\"1001/5000s\"/></spine></sequence></media>"
+                ));
+                child = parent;
+            }
+            xml.replace("ref=\"nest\"", &format!("ref=\"{child}\""))
+                .replace("</resources>", &format!("{media}</resources>"))
+        },
+        false,
+    );
+    let error = Document::prepare_timeline_zip(&archive, None)
+        .err()
+        .unwrap();
+    assert!(error.contains("depth or expansion limit"), "{error}");
+}

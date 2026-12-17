@@ -1,4 +1,5 @@
 pub(crate) mod decode;
+pub(crate) mod nested;
 pub(crate) mod package;
 
 use std::{collections::HashSet, io::Write};
@@ -263,13 +264,74 @@ fn check_layer(layer: &Layer, viewport: (u32, u32), format: &str) -> Result<(), 
     Ok(())
 }
 
+/// Validated media and editable cuts from a portable timeline package.
+pub struct PreparedTimeline {
+    document: Document,
+    report: serde_json::Value,
+    nests: usize,
+}
+
+impl PreparedTimeline {
+    pub(crate) fn assemble(
+        sources: decode::Sources<'_>,
+        edit: &decode::Edit,
+        format: &str,
+    ) -> Result<Self, String> {
+        let document = sources.assemble(edit)?;
+        let picture = edit
+            .clips
+            .iter()
+            .filter(|clip| clip.kind == decode::Kind::Video)
+            .count();
+        let losses = if edit.nests == 0 {
+            vec![]
+        } else {
+            vec![
+                "Nested timelines become editable individual cuts. Nest hierarchy and outer container links are omitted.",
+            ]
+        };
+        let report = serde_json::json!({
+            "format":format,"width":edit.dimensions.0,"height":edit.dimensions.1,"fps":edit.timeline.fps,
+            "frames":edit.timeline.frames,"picture_clips":picture,"audio_clips":edit.clips.len()-picture,
+            "flattened_nest_placements":edit.nests,"losses":losses,
+        });
+        Ok(Self {
+            document,
+            report,
+            nests: edit.nests,
+        })
+    }
+
+    pub fn report(&self) -> &serde_json::Value {
+        &self.report
+    }
+
+    pub fn into_document(self, allow_loss: bool) -> Result<Document, String> {
+        if self.nests != 0 && !allow_loss {
+            return Err("Nested timelines require approval to open as individual editable cuts. Inspect the timeline and approve flattening before import.".into());
+        }
+        Ok(self.document)
+    }
+}
+
 impl Document {
-    /// Opens a portable timeline ZIP based on its single root timeline file.
+    /// Opens a portable timeline ZIP with its straight-cut editing structure intact.
     pub fn from_timeline_zip(bytes: &[u8]) -> Result<Self, String> {
+        Self::prepare_timeline_zip(bytes, None)?.into_document(false)
+    }
+
+    /// Validates the timeline and its supplied media for inspection or approved import.
+    pub fn prepare_timeline_zip(
+        bytes: &[u8],
+        expected: Option<&str>,
+    ) -> Result<PreparedTimeline, String> {
         let package = package::Package::open(bytes)?;
-        match package.format {
-            package::Format::Otio => Self::otio_zip(package),
-            package::Format::Fcpxml => Self::fcpxml_zip(package),
+        match (package.format, expected) {
+            (package::Format::Otio, None | Some("otio")) => Self::otio_zip(package),
+            (package::Format::Fcpxml, None | Some("fcpxml")) => Self::fcpxml_zip(package),
+            (_, Some("otio")) => Err("ZIP does not contain a root timeline.otio".into()),
+            (_, Some("fcpxml")) => Err("ZIP does not contain a root timeline.fcpxml".into()),
+            _ => Err("ZIP does not contain the requested root timeline format".into()),
         }
     }
 }

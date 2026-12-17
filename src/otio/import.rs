@@ -3,6 +3,7 @@ mod timeline;
 use crate::{
     Document,
     interchange::{
+        PreparedTimeline,
         decode::{Edit, Sources},
         package::{Format, Package},
     },
@@ -11,10 +12,10 @@ use crate::{
 impl Document {
     /// Opens an OTIO package as a new editable document with embedded media.
     pub fn from_otio(bytes: &[u8]) -> Result<Self, String> {
-        Self::otio_zip(Package::open(bytes)?)
+        Self::prepare_timeline_zip(bytes, Some("otio"))?.into_document(false)
     }
 
-    pub(crate) fn otio_zip(mut package: Package<'_>) -> Result<Self, String> {
+    pub(crate) fn otio_zip(mut package: Package<'_>) -> Result<PreparedTimeline, String> {
         if package.format != Format::Otio {
             return Err("ZIP does not contain a root timeline.otio".into());
         }
@@ -29,6 +30,6 @@ impl Document {
             sources.fps,
             sources.audio_rate,
         )?;
-        sources.assemble(&edit)
+        PreparedTimeline::assemble(sources, &edit, "otio")
     }
 }

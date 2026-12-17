@@ -9,9 +9,12 @@ use crate::present;
 mod artwork;
 mod masters;
 mod media;
+mod playback;
 pub(crate) use masters::MasterEdit;
 pub use media::IMAGE_MAX_BYTES as SLIDE_PICTURE_MAX_BYTES;
 pub(crate) use media::MediaEdit;
+pub use playback::SLIDE_AV_MAX_BYTES;
+pub(crate) use playback::{Playback, SlideAvEdit};
 mod gif;
 mod selection;
 pub use gif::{
@@ -87,6 +90,10 @@ struct Slide {
     custom: Option<masters::Local>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     objects: Vec<media::Object>,
+    #[serde(skip_serializing_if = "playback::Playback::is_default")]
+    playback: Playback,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    clips: Vec<playback::av::Clip>,
 }
 
 fn read_slides<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Slide>, D::Error> {
@@ -218,6 +225,8 @@ impl Slide {
                 ));
             }
         }
+        self.playback.validate(self)?;
+        playback::av::validate_slide(self)?;
         media::validate_slide(self)
     }
 
@@ -238,6 +247,9 @@ impl Slide {
 pub(crate) fn strip_media(deck: &mut Value) {
     if let Some(slides) = deck["slides"].as_array_mut() {
         for slide in slides {
+            if let Some(object) = slide.as_object_mut() {
+                object.remove("clips");
+            }
             if let Some(objects) = slide
                 .as_object_mut()
                 .and_then(|slide| slide.remove("objects"))
@@ -273,6 +285,7 @@ impl Deck {
         }
         self.masters.validate(&self.slides)?;
         self.validate_media()?;
+        playback::av::validate_deck(&self.slides)?;
         self.check_text_size(0, 0)
     }
 

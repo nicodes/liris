@@ -9,7 +9,40 @@ use serde_json::{Value, json};
 
 use crate::{Result, argument, option, write_binary_stdout};
 
-pub(super) const VERBS: &[&str] = &["read-dxf", "import-dxf", "read-sketch-dxf", "export-dxf"];
+pub(super) const VERBS: &[&str] = &[
+    "read-dxf",
+    "import-dxf",
+    "read-sketch-dxf",
+    "export-dxf",
+    "read-dwg",
+    "import-dwg",
+    "read-sketch-dwg",
+    "export-dwg",
+];
+
+fn binary(verb: &str) -> bool {
+    verb.ends_with("-dwg")
+}
+
+fn dxf_verb(verb: &str) -> &str {
+    match verb {
+        "read-dwg" => "read-dxf",
+        "import-dwg" => "import-dxf",
+        "read-sketch-dwg" => "read-sketch-dxf",
+        "export-dwg" => "export-dxf",
+        _ => verb,
+    }
+}
+
+pub(super) fn dwg_help() -> Value {
+    json!({
+        "input_versions":["AC1018","AC1024","AC1027","AC1032"],
+        "output_version":"AC1018",
+        "scope":"Editable planar model-space subset shared with DXF. Preflight every drawing for unsupported geometry or losses.",
+        "limits":{"bytes":MAX_DXF_BYTES,"objects":16000,"decompressed_sections_bytes":16777216},
+        "workflows":{"import":["read-dwg","import-dwg"],"export":["read-sketch-dwg","export-dwg"]}
+    })
+}
 
 pub(super) fn help() -> Value {
     json!({
@@ -32,6 +65,31 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
     let output = argument("output", "text-dxf-file-or-stdout", true);
     let revision = option("if-revision", "nonnegative-integer", false);
     let allow = option("allow-loss", "boolean", false);
+    if binary(verb) {
+        let mut spec = describe(dxf_verb(verb))?;
+        for key in ["syntax", "behavior"] {
+            let value = spec[key].as_str().expect("CLI string");
+            spec[key] = json!(
+                value
+                    .replace("dxf", "dwg")
+                    .replace("DXF", "DWG")
+                    .replace("text DWG", "binary DWG")
+            );
+        }
+        for arg in spec["arguments"].as_array_mut().expect("CLI arguments") {
+            if let Some(kind) = arg["type"].as_str() {
+                arg["type"] = json!(kind.replace("text-dxf", "binary-dwg"));
+            }
+        }
+        let example = spec["examples"][0]
+            .as_str()
+            .expect("CLI example")
+            .replace("dxf", "dwg");
+        spec["examples"][0] = json!(example);
+        spec["verb"] = json!(verb);
+        spec["dwg"] = dwg_help();
+        return Some(spec);
+    }
     let (syntax, args, options, behavior, example) = match verb {
         "read-dxf" => (
             "SOURCE.dxf|-",
@@ -68,7 +126,10 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
     )
 }
 
-pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
+pub(super) fn run(command: &str, args: &[String]) -> Result<Option<Value>> {
+    let dwg = binary(command);
+    let label = if dwg { "DWG" } else { "DXF" };
+    let verb = dxf_verb(command);
     let count = if matches!(verb, "export-dxf" | "import-dxf") {
         2
     } else {
@@ -76,12 +137,14 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     };
     if args.len() < count {
         return Err(format!(
-            "Missing arguments. Run liris sculpt describe {verb}"
+            "Missing arguments. Run liris sculpt describe {command}"
         ));
     }
     let (positionals, flags) = args.split_at(count);
     if !flags.len().is_multiple_of(2) || verb == "read-dxf" && !flags.is_empty() {
-        return Err(format!("Invalid options. Run liris sculpt describe {verb}"));
+        return Err(format!(
+            "Invalid options. Run liris sculpt describe {command}"
+        ));
     }
     let mut revision = None;
     let mut loss = None;
@@ -102,7 +165,7 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     }
     let allow_loss = loss.unwrap_or(false);
     if verb == "read-dxf" {
-        return Ok(Some(read(&positionals[0])?.report()));
+        return Ok(Some(read(&positionals[0], dwg)?.report()));
     }
     let project = ProjectFile::new(&positionals[0]);
     if verb == "import-dxf" {
@@ -111,12 +174,12 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                 .check_new_destination()
                 .map_err(|error| match error {
                     ProjectError::AlreadyExists(_) => {
-                        "An existing project requires --if-revision N for DXF import".into()
+                        format!("An existing project requires --if-revision N for {label} import")
                     }
                     _ => error.to_string(),
                 })?;
         }
-        let imported = read(&positionals[1])?;
+        let imported = read(&positionals[1], dwg)?;
         let mut report = imported.report();
         let applied = if let Some(revision) = revision {
             project.update(
@@ -128,7 +191,7 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         }
         .map_err(|error| error.to_string())?;
         report["revision"] = json!(applied.revision);
-        report["action"] = json!("import-dxf");
+        report["action"] = json!(command);
         return Ok(Some(report));
     }
     let snapshot = project.read().map_err(|error| error.to_string())?;
@@ -139,33 +202,52 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         .to_string());
     }
     if verb == "read-sketch-dxf" {
-        let mut report = snapshot.document.sketch_dxf_report()?;
+        let mut report = if dwg {
+            snapshot.document.sketch_dwg_report()?
+        } else {
+            snapshot.document.sketch_dxf_report()?
+        };
         report["revision"] = json!(snapshot.revision);
         return Ok(Some(report));
     }
     let target = &positionals[1];
     if target == "-" {
-        return write_binary_stdout(&snapshot.document.export_sketch_dxf(allow_loss)?);
+        let bytes = if dwg {
+            snapshot.document.export_sketch_dwg(allow_loss)?
+        } else {
+            snapshot.document.export_sketch_dxf(allow_loss)?
+        };
+        return write_binary_stdout(&bytes);
     }
     let path = Path::new(target);
     if !path
         .extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("dxf"))
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(if dwg { "dwg" } else { "dxf" }))
     {
-        return Err("DXF export requires a .dxf destination or - for stdout".into());
+        return Err(format!(
+            "{label} export requires a .{} destination or - for stdout",
+            label.to_ascii_lowercase()
+        ));
     }
-    let mut report = snapshot.document.sketch_dxf_report()?;
-    let bytes = snapshot
-        .write_sketch_dxf(path, allow_loss)
-        .map_err(|error| error.to_string())?;
+    let mut report = if dwg {
+        snapshot.document.sketch_dwg_report()?
+    } else {
+        snapshot.document.sketch_dxf_report()?
+    };
+    let bytes = if dwg {
+        snapshot.write_sketch_dwg(path, allow_loss)
+    } else {
+        snapshot.write_sketch_dxf(path, allow_loss)
+    }
+    .map_err(|error| error.to_string())?;
     report["revision"] = json!(snapshot.revision);
     report["bytes"] = json!(bytes);
     report["output"] = json!(target);
     Ok(Some(report))
 }
 
-fn read(path: &str) -> Result<SketchDxfImport> {
+fn read(path: &str, dwg: bool) -> Result<SketchDxfImport> {
     fn bytes(source: impl Read) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         source
@@ -179,5 +261,9 @@ fn read(path: &str) -> Result<SketchDxfImport> {
     } else {
         bytes(File::open(path).map_err(|error| format!("Cannot read {path}: {error}"))?)?
     };
-    SketchDxfImport::read(&payload)
+    if dwg {
+        SketchDxfImport::read_dwg(&payload)
+    } else {
+        SketchDxfImport::read(&payload)
+    }
 }

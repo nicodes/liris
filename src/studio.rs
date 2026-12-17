@@ -476,9 +476,18 @@ pub(super) fn help() -> Value {
             "export":"GET [PROJECT_PREFIX]/sketch.dxf?revision=N[&allow_loss=true]",
             "scope":"Editable text DXF model space. Import attaches one sketch to a project without a sketch and is undoable. Preview returns loss diagnostics without edits. Run liris sculpt describe import-dxf for supported entities."
         },
+        "dwg":{
+            "media_type":"application/acad",
+            "preview":"POST [PROJECT_PREFIX]/preview-sketch.dwg?revision=N",
+            "import":"POST [PROJECT_PREFIX]/import-sketch.dwg?revision=N[&allow_loss=true]",
+            "export_preflight":"GET [PROJECT_PREFIX]/sketch-dwg.json?revision=N",
+            "export":"GET [PROJECT_PREFIX]/sketch.dwg?revision=N[&allow_loss=true]",
+            "scope":crate::sketch_dxf_cli::dwg_help()
+        },
         "plot_info":"GET [PROJECT_PREFIX]/sketch-plot.json?revision=N",
         "plot_svg":"GET [PROJECT_PREFIX]/sketch-plot.svg?revision=N",
         "plot_pdf":"GET [PROJECT_PREFIX]/sketch-plot.pdf?revision=N",
+        "plot_png":"GET [PROJECT_PREFIX]/sketch-plot.png?revision=N",
         "scope":crate::sketch_cli::help()
     });
     help["sculpt_routes"]["stencil"] = json!({
@@ -681,6 +690,12 @@ pub(super) fn help() -> Value {
     help["timeline_lanes"] = json!({
         "route":"GET [PROJECT_PREFIX]/video-lanes[?revision=N]",
         "scope":crate::video::lanes_help()
+    });
+    help["timeline_import"] = json!({
+        "inspect":"POST /read-timeline with timeline ZIP bytes",
+        "open":"POST /import-timeline[?allow_loss=true] with timeline ZIP bytes",
+        "maximum_bytes":liris::INTERCHANGE_MAX_BYTES,
+        "scope":crate::video::movie_import::timeline_import_help(),
     });
     help["otio_export"] = json!({
         "route":"GET [PROJECT_PREFIX]/export.otio.zip?revision=N",
@@ -941,9 +956,12 @@ impl Studio {
                 | "stencil-dry-run"
                 | "sketch.dxf"
                 | "sketch-dxf.json"
+                | "sketch.dwg"
+                | "sketch-dwg.json"
                 | "sketch-plot.json"
                 | "sketch-plot.svg"
                 | "sketch-plot.pdf"
+                | "sketch-plot.png"
                 | "export.txt"
                 | "export.md"
                 | "export.docx"
@@ -951,6 +969,9 @@ impl Studio {
                 | "export.rtf"
                 | "slide-masters"
                 | "slide-media"
+                | "slide-playback"
+                | "slide-layer.png"
+                | "slide-clip"
                 | "report"
                 | "report-page.svg"
                 | "report.pdf"
@@ -1022,11 +1043,21 @@ impl Studio {
                     &export_filename(&info.filename, None, "-redacted.pdf"),
                 )
             }
-            "slide-media" => {
+            "slide-media" | "slide-playback" | "slide-layer.png" | "slide-clip" => {
                 let (revision, mut fields) = revision_query_fields(query, "Slide media")?;
                 let slide = fields
                     .remove("slide")
                     .ok_or_else(|| ApiError::invalid("Expected slide ID"))?;
+                let object = if endpoint == "slide-layer.png" {
+                    fields.remove("object")
+                } else {
+                    None
+                };
+                let clip = if endpoint == "slide-clip" {
+                    fields.remove("clip")
+                } else {
+                    None
+                };
                 if !fields.is_empty() {
                     return Err(ApiError::invalid("Unexpected slide media query options"));
                 }
@@ -1038,10 +1069,27 @@ impl Studio {
                         current_revision: snapshot.revision,
                     }));
                 }
-                let mut data = snapshot
-                    .document
-                    .read_slide_media(&slide)
-                    .map_err(render_error)?;
+                if endpoint == "slide-clip" {
+                    let clip = clip.ok_or_else(|| ApiError::invalid("Expected clip ID"))?;
+                    let (media, bytes) = snapshot
+                        .document
+                        .slide_clip(&slide, &clip)
+                        .map_err(render_error)?;
+                    return Ok(response(StatusCode::OK, media, bytes));
+                }
+                if endpoint == "slide-layer.png" {
+                    let bytes = snapshot
+                        .document
+                        .render_slide_playback_layer(&slide, object.as_deref())
+                        .map_err(render_error)?;
+                    return Ok(response(StatusCode::OK, PNG, bytes));
+                }
+                let mut data = if endpoint == "slide-playback" {
+                    snapshot.document.read_slide_playback(&slide)
+                } else {
+                    snapshot.document.read_slide_media(&slide)
+                }
+                .map_err(render_error)?;
                 data["revision"] = json!(revision);
                 Ok(json_reply(StatusCode::OK, data))
             }
@@ -1485,7 +1533,7 @@ impl Studio {
                 let filename = export_filename(&info.filename, None, extension);
                 attachment(media, body, &filename)
             }
-            "sketch-plot.json" | "sketch-plot.svg" | "sketch-plot.pdf" => {
+            "sketch-plot.json" | "sketch-plot.svg" | "sketch-plot.pdf" | "sketch-plot.png" => {
                 let revision = required_revision(query, "Sketch plot")?;
                 let snapshot = ProjectFile::new(path)
                     .read()
@@ -1498,6 +1546,17 @@ impl Studio {
                 if endpoint == "sketch-plot.json" {
                     let info = snapshot.document.sketch_plot_info().map_err(render_error)?;
                     return Ok(json_reply(StatusCode::OK, info));
+                }
+                if endpoint == "sketch-plot.png" {
+                    let bytes = snapshot
+                        .document
+                        .export_sketch_plot_png()
+                        .map_err(render_error)?;
+                    return attachment(
+                        "image/png",
+                        bytes,
+                        &export_filename(&info.filename, None, "-plot.png"),
+                    );
                 }
                 if endpoint == "sketch-plot.pdf" {
                     let bytes = snapshot
@@ -1521,8 +1580,11 @@ impl Studio {
                     )
                 }
             }
-            "sketch.dxf" | "sketch-dxf.json" => {
-                let (revision, allow_loss) = dxf_query(query, endpoint == "sketch.dxf")?;
+            "sketch.dxf" | "sketch-dxf.json" | "sketch.dwg" | "sketch-dwg.json" => {
+                let dwg = matches!(endpoint, "sketch.dwg" | "sketch-dwg.json");
+                let label = if dwg { "DWG exchange" } else { "DXF exchange" };
+                let preflight = endpoint.ends_with(".json");
+                let (revision, allow_loss) = dxf_query(query, !preflight, label)?;
                 let snapshot = ProjectFile::new(path)
                     .read()
                     .map_err(ApiError::unavailable)?;
@@ -1531,22 +1593,31 @@ impl Studio {
                         current_revision: snapshot.revision,
                     }));
                 }
-                if endpoint == "sketch-dxf.json" {
-                    let mut report = snapshot
-                        .document
-                        .sketch_dxf_report()
-                        .map_err(render_error)?;
+                if preflight {
+                    let mut report = if dwg {
+                        snapshot.document.sketch_dwg_report()
+                    } else {
+                        snapshot.document.sketch_dxf_report()
+                    }
+                    .map_err(render_error)?;
                     report["revision"] = json!(snapshot.revision);
                     return Ok(json_reply(StatusCode::OK, report));
                 }
-                let bytes = snapshot
-                    .document
-                    .export_sketch_dxf(allow_loss)
-                    .map_err(render_error)?;
+                let bytes = if dwg {
+                    snapshot.document.export_sketch_dwg(allow_loss)
+                } else {
+                    snapshot.document.export_sketch_dxf(allow_loss)
+                }
+                .map_err(render_error)?;
+                let ext = if dwg { "-sketch.dwg" } else { "-sketch.dxf" };
                 attachment(
-                    "application/dxf",
+                    if dwg {
+                        "application/acad"
+                    } else {
+                        "application/dxf"
+                    },
                     bytes,
-                    &export_filename(&info.filename, None, "-sketch.dxf"),
+                    &export_filename(&info.filename, None, ext),
                 )
             }
             "sketch.svg" => {
@@ -3090,6 +3161,7 @@ impl Studio {
                 ))
             }
             Post::SketchDxf {
+                dwg,
                 project,
                 revision,
                 preview,
@@ -3105,10 +3177,15 @@ impl Studio {
                 }
                 if current.document.has_sketch() {
                     return Err(ApiError::invalid(
-                        "Import DXF into a project without a Sculpt sketch.",
+                        "Import the drawing into a project without a Sculpt sketch.",
                     ));
                 }
-                let imported = liris::SketchDxfImport::read(&body).map_err(render_error)?;
+                let imported = if dwg {
+                    liris::SketchDxfImport::read_dwg(&body)
+                } else {
+                    liris::SketchDxfImport::read(&body)
+                }
+                .map_err(render_error)?;
                 let mut report = imported.report();
                 if preview {
                     report["revision"] = json!(revision);
@@ -3120,7 +3197,7 @@ impl Studio {
                         )
                         .map_err(ApiError::edit)?;
                     report["revision"] = json!(snapshot.revision);
-                    report["action"] = json!("import-dxf");
+                    report["action"] = json!(if dwg { "import-dwg" } else { "import-dxf" });
                 }
                 Ok(json_reply(StatusCode::OK, report))
             }
@@ -3149,8 +3226,13 @@ impl Studio {
                     json!({"revision":saved.revision,"action":"place"}),
                 ))
             }
-            Post::ImportTimeline => {
-                let document = Document::from_timeline_zip(&body).map_err(render_error)?;
+            Post::InspectTimeline => {
+                let timeline = Document::prepare_timeline_zip(&body, None).map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, timeline.report().clone()))
+            }
+            Post::ImportTimeline(allow_loss) => {
+                let timeline = Document::prepare_timeline_zip(&body, None).map_err(render_error)?;
+                let document = timeline.into_document(allow_loss).map_err(render_error)?;
                 let title =
                     imported_title_with_extensions(filename, &[".fcpxml.zip", ".otio.zip", ".zip"]);
                 let info = self.library.create(title, document)?;
@@ -3813,7 +3895,8 @@ enum Post {
     RecordAudio(Option<String>, audio_recording::RecordingRequest),
     ImportMov,
     ImportOtio,
-    ImportTimeline,
+    InspectTimeline,
+    ImportTimeline(bool),
     ImportTxt,
     ImportDocx,
     ImportOdt,
@@ -3843,6 +3926,7 @@ enum Post {
         loss: bool,
     },
     SketchDxf {
+        dwg: bool,
         project: Option<String>,
         revision: u64,
         preview: bool,
@@ -4006,7 +4090,14 @@ impl Post {
             "/import-flac" if query.is_none() => Ok(Self::ImportAudio(AudioFormat::Flac)),
             "/import-mov" if query.is_none() => Ok(Self::ImportMov),
             "/import-otio" if query.is_none() => Ok(Self::ImportOtio),
-            "/import-timeline" if query.is_none() => Ok(Self::ImportTimeline),
+            "/read-timeline" if query.is_none() => Ok(Self::InspectTimeline),
+            "/import-timeline" => match query {
+                None => Ok(Self::ImportTimeline(false)),
+                Some("allow_loss=true") => Ok(Self::ImportTimeline(true)),
+                _ => Err(ApiError::invalid(
+                    "Timeline import accepts only allow_loss=true",
+                )),
+            },
             "/import-wav" => Err(ApiError::invalid("WAV import does not take query options")),
             _ => {
                 let (id, operation) = project_route(path);
@@ -4044,10 +4135,19 @@ impl Post {
                         audio_recording::RecordingRequest::parse(operation, query)?,
                     ));
                 }
-                if matches!(operation, "preview-sketch.dxf" | "import-sketch.dxf") {
-                    let preview = operation == "preview-sketch.dxf";
-                    let (revision, allow_loss) = dxf_query(query, !preview)?;
+                if matches!(
+                    operation,
+                    "preview-sketch.dxf"
+                        | "import-sketch.dxf"
+                        | "preview-sketch.dwg"
+                        | "import-sketch.dwg"
+                ) {
+                    let dwg = operation.ends_with(".dwg");
+                    let preview = operation.starts_with("preview-");
+                    let label = if dwg { "DWG exchange" } else { "DXF exchange" };
+                    let (revision, allow_loss) = dxf_query(query, !preview, label)?;
                     return Ok(Self::SketchDxf {
+                        dwg,
                         project: id.map(str::to_owned),
                         revision,
                         preview,
@@ -4553,6 +4653,10 @@ fn parse_slide_gif(query: Option<&str>) -> ApiResult<SlideGifRequest> {
                 options.seconds_per_slide =
                     crate::docs_cli::slide_gif_seconds(&value).map_err(ApiError::invalid)?
             }
+            "sample_fps" => {
+                options.sample_fps =
+                    Some(crate::docs_cli::slide_sample_fps(&value).map_err(ApiError::invalid)?);
+            }
             "once" => {
                 options.once = value
                     .parse()
@@ -5008,18 +5112,21 @@ fn asset_request(name: &str) -> ApiResult<(&str, &'static str)> {
         .ok_or_else(|| ApiError::not_found("Project asset not found"))
 }
 
-fn dxf_query(query: Option<&str>, accepts_loss: bool) -> ApiResult<(u64, bool)> {
+fn dxf_query(query: Option<&str>, accepts_loss: bool, label: &str) -> ApiResult<(u64, bool)> {
     if !accepts_loss {
-        return required_revision(query, "DXF exchange").map(|revision| (revision, false));
+        return required_revision(query, label).map(|revision| (revision, false));
     }
-    let invalid =
-        || ApiError::invalid("DXF exchange requires revision=N and accepts allow_loss=true|false");
+    let invalid = || {
+        ApiError::invalid(format!(
+            "{label} requires revision=N and accepts allow_loss=true|false"
+        ))
+    };
     let mut revision = None;
     let mut allow_loss = None;
     for pair in query.ok_or_else(invalid)?.split('&') {
         let (key, value) = pair.split_once('=').ok_or_else(invalid)?;
-        let key = decode_form_query_field(key, "DXF exchange")?;
-        let value = decode_form_query_field(value, "DXF exchange")?;
+        let key = decode_form_query_field(key, label)?;
+        let value = decode_form_query_field(value, label)?;
         match key.as_str() {
             "revision" if revision.is_none() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
                 revision = Some(value.parse::<u64>().map_err(|_| invalid())?);
@@ -5847,6 +5954,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/stencil.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/slide-playback.js" => (
+            include_bytes!("../studio/slide-playback.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/slide-media.js" => (
             include_bytes!("../studio/slide-media.js"),
             "text/javascript; charset=utf-8",
@@ -6060,10 +6171,14 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             DELIMITED_IMPORT_MAX_BYTES,
             "Choose a UTF-8 CSV or TSV file of at most 4 MiB",
         ),
-        Post::SketchDxf { .. } => (
-            "application/dxf",
+        Post::SketchDxf { dwg, .. } => (
+            if *dwg {
+                "application/acad"
+            } else {
+                "application/dxf"
+            },
             liris::MAX_DXF_BYTES,
-            "Choose a text DXF file of at most 8 MiB",
+            "Choose a DWG or text DXF drawing of at most 8 MiB",
         ),
         Post::ImportMesh(MeshInput::Obj) | Post::PlaceMesh(MeshInput::Obj, ..) => (
             TXT,
@@ -6162,7 +6277,7 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             PNG_IMPORT_MAX_BYTES,
             "Choose a valid PNG upload within the input byte limit",
         ),
-        Post::ImportTimeline => (
+        Post::InspectTimeline | Post::ImportTimeline(_) => (
             crate::video::INTERCHANGE_MEDIA_TYPE,
             liris::INTERCHANGE_MAX_BYTES,
             "Choose a timeline ZIP package of at most 64 MiB",

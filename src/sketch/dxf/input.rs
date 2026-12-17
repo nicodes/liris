@@ -102,6 +102,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<SketchDxfImport, String> {
     Ok(SketchDxfImport {
         sketch: drawing.sketch,
         diagnostics: drawing.diagnostics,
+        version: None,
     })
 }
 

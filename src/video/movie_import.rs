@@ -16,7 +16,7 @@ pub(crate) const MEDIA_TYPE: &str = "video/quicktime";
 pub(crate) const PLACE_SYNTAX: &str =
     "ID SOURCE.mov|- [--start FRAME] [--from FRAME] [--to FRAME] [--silent]";
 pub(crate) const SYNTAX: &str =
-    "SOURCE.mov|SOURCE.zip|SOURCE.svg|- [--format mov|otio|fcpxml|svg] [--id ID]";
+    "SOURCE.mov|SOURCE.zip|SOURCE.svg|- [--format mov|otio|fcpxml|svg] [--id ID] [--allow-loss]";
 
 enum ImportFormat {
     Mov,
@@ -47,7 +47,7 @@ pub(crate) fn otio_import_help() -> Value {
         "maximum_input_bytes":OTIO_MAX_BYTES,
         "media_type":super::INTERCHANGE_MEDIA_TYPE,
         "behavior":"Open a new project from an OpenTimelineIO ZIP package. A .zip suffix selects a timeline package by its contents. Use --format otio for stdin. Existing files are protected.",
-        "scope":"Flat OpenTimelineIO straight cuts, with or without application metadata. Put timeline.otio at the archive root and relative Motion JPEG and WAV media under media/. To import stereo PCM16 from a movie, reference that MOV explicitly in an audio track. Picture and sound are linked only when declared. Decoded content must fit native project limits."
+        "scope":"OpenTimelineIO straight cuts and bounded nested Stack projections, with or without application metadata. Put timeline.otio at the archive root and relative Motion JPEG and WAV media under media/. To import stereo PCM16 from a movie, reference that MOV explicitly in an audio track. Picture and sound are linked only when declared. Decoded content must fit native project limits."
     })
 }
 
@@ -57,7 +57,7 @@ pub(crate) fn timeline_import_help() -> Value {
         "maximum_input_bytes":INTERCHANGE_MAX_BYTES,
         "media_type":super::INTERCHANGE_MEDIA_TYPE,
         "behavior":"Open a new project without overwriting existing files. A .zip filename selects the format from exactly one root timeline.otio or timeline.fcpxml. Use --format otio or --format fcpxml for ZIP bytes from stdin.",
-        "fcpxml_scope":"FCPXML 1.10 with a library, event, project and zero-timecode sequence. Supports gaps, primary and connected asset clips, paired movie sound and independent WAV. Uses relative media/ references and matching native picture dimensions and timing. Effects and transforms are unsupported."
+        "fcpxml_scope":"FCPXML 1.10 with a library, event, project and zero-timecode sequence. Supports gaps, primary and connected asset clips, paired movie sound and independent WAV. Uses relative media/ references and matching native picture dimensions and timing. Nested media references become individual cuts with approval. Effects and non-default transforms are unsupported."
     })
 }
 
@@ -70,63 +70,90 @@ pub(crate) fn help() -> Value {
     })
 }
 
-pub(crate) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
-    let Some((source, flags)) = args.split_first() else {
+pub(crate) fn timeline_read_help() -> Value {
+    json!({
+        "verb":"read-timeline","syntax":"liris video read-timeline SOURCE.zip|-",
+        "arguments":[crate::argument("source","timeline-zip-or-stdin",true)],
+        "options":[],"examples":["liris video read-timeline footage.otio.zip"],
+        "scope":"Validates the selected portable OTIO or FCPXML package and reports picture cuts, audio cuts, size, timing and flattening losses without creating a project.",
+    })
+}
+
+pub(crate) fn read_timeline(args: &[String]) -> Result<Value> {
+    let [source] = args else {
+        return Err("Expected liris video read-timeline SOURCE.zip|-".into());
+    };
+    let bytes = read_source(source, INTERCHANGE_MAX_BYTES, "Timeline ZIP")?;
+    Ok(Document::prepare_timeline_zip(&bytes, None)?
+        .report()
+        .clone())
+}
+
+pub(crate) fn import(project: &ProjectFile, args: &[String]) -> Result<(Document, Option<Value>)> {
+    let Some((source, mut flags)) = args.split_first() else {
         return Err(format!("Expected liris video import PROJECT {SYNTAX}"));
     };
-    if !flags.len().is_multiple_of(2) {
-        return Err("Expected a value for each import option".into());
-    }
     let mut format = None;
     let mut id = None;
-    for pair in flags.chunks_exact(2) {
-        let value = pair[1].as_str();
-        match pair[0].as_str() {
-            "--format" if format.is_none() => {
-                format = Some(match value {
+    let mut allow_loss = false;
+    while let Some((flag, rest)) = flags.split_first() {
+        match (flag.as_str(), rest) {
+            ("--format", [value, tail @ ..]) if format.is_none() => {
+                format = Some(match value.as_str() {
                     "mov" => ImportFormat::Mov,
                     "otio" => ImportFormat::Otio,
                     "fcpxml" => ImportFormat::Fcpxml,
                     "svg" => ImportFormat::Svg,
                     _ => return Err("Video import format must be mov, otio, fcpxml, or svg".into()),
                 });
+                flags = tail;
             }
-            "--id" if id.is_none() => id = Some(value),
-            option @ ("--format" | "--id") => {
-                return Err(format!("Repeated import option {option}"));
+            ("--id", [value, tail @ ..]) if id.is_none() => {
+                id = Some(value.as_str());
+                flags = tail;
             }
-            option => return Err(format!("Unknown import option {option}")),
+            ("--allow-loss", tail) if !allow_loss => {
+                allow_loss = true;
+                flags = tail;
+            }
+            _ => {
+                return Err(format!(
+                    "Unknown, repeated or incomplete video import option {flag}"
+                ));
+            }
         }
     }
-
     let format = format.unwrap_or_else(|| ImportFormat::infer(source));
     if !matches!(format, ImportFormat::Mov) && id.is_some() {
         return Err("--id is only available for QuickTime import".into());
     }
+    if allow_loss && matches!(format, ImportFormat::Mov | ImportFormat::Svg) {
+        return Err("--allow-loss is only available for timeline ZIP import".into());
+    }
     if matches!(format, ImportFormat::Svg) {
-        return import_svg(project, source);
+        return import_svg(project, source).map(|doc| (doc, None));
     }
     project
         .check_new_destination()
         .map_err(|error| error.to_string())?;
-    match format {
-        ImportFormat::Mov => Document::from_mov(
+    if matches!(format, ImportFormat::Mov) {
+        let document = Document::from_mov(
             &read_source(source, MOV_IMPORT_MAX_BYTES, "QuickTime")?,
             id.unwrap_or(DEFAULT_ID),
-        ),
-        ImportFormat::Otio => {
-            Document::from_otio(&read_source(source, OTIO_MAX_BYTES, "OpenTimelineIO")?)
-        }
-        ImportFormat::Fcpxml => {
-            Document::from_fcpxml(&read_source(source, INTERCHANGE_MAX_BYTES, "FCPXML")?)
-        }
-        ImportFormat::TimelineZip => Document::from_timeline_zip(&read_source(
-            source,
-            INTERCHANGE_MAX_BYTES,
-            "Timeline ZIP",
-        )?),
-        ImportFormat::Svg => unreachable!(),
+        )?;
+        return Ok((document, None));
     }
+    let expected = match format {
+        ImportFormat::Otio => Some("otio"),
+        ImportFormat::Fcpxml => Some("fcpxml"),
+        ImportFormat::TimelineZip => None,
+        _ => unreachable!(),
+    };
+    let bytes = read_source(source, INTERCHANGE_MAX_BYTES, "Timeline ZIP")?;
+    let prepared = Document::prepare_timeline_zip(&bytes, expected)?;
+    let report =
+        (prepared.report()["flattened_nest_placements"] != 0).then(|| prepared.report().clone());
+    Ok((prepared.into_document(allow_loss)?, report))
 }
 
 pub(crate) fn placement_help() -> Value {

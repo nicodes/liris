@@ -283,6 +283,29 @@ impl<'a> Package<'a> {
         Ok(data)
     }
 
+    pub(super) fn has_timing(&mut self) -> Result<bool, String> {
+        let root = self.relations(&self.main)?;
+        let parts: Vec<_> = root
+            .0
+            .values()
+            .filter(|link| link.kind == "slide")
+            .map(|link| link.path.clone())
+            .collect();
+        for path in parts {
+            let source = self.read(&path)?;
+            let xml = parse_xml(&source)?;
+            if xml.root_element().children().any(|node| {
+                matches!(
+                    node.tag_name().name(),
+                    "transition" | "timing" | "AlternateContent"
+                )
+            }) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(super) fn has_media(&self) -> bool {
         self.relationships
             .values()

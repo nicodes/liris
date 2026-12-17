@@ -22,13 +22,15 @@ pub(super) fn check_clip(
                 | "group"
                 | "label"
                 | "link"
+                | "markers"
                 | "muted"
                 | "scale_to_frame"
                 | "source_in_ticks"
         )
-    }) || vendor
-        .get("gain_db")
-        .is_some_and(|gain| gain.as_f64() != Some(0.0))
+    }) || !empty_array(vendor.get("markers"))
+        || vendor
+            .get("gain_db")
+            .is_some_and(|gain| gain.as_f64() != Some(0.0))
         || vendor
             .get("scale_to_frame")
             .is_some_and(|scale| scale.as_bool() != Some(false))

@@ -41,9 +41,10 @@ pub(crate) struct Edit {
     pub(crate) rate: u32,
     pub(crate) keep_audio_session: bool,
     pub(crate) clips: Vec<Item>,
+    pub(crate) nests: usize,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Streams {
     pub(crate) picture: bool,
     pub(crate) audio: bool,

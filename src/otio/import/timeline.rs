@@ -1,4 +1,5 @@
 mod filmcraft;
+mod nested;
 
 use std::collections::BTreeMap;
 
@@ -127,45 +128,25 @@ pub(super) fn media_references(root: &Value) -> Result<BTreeMap<&str, Streams>, 
     let mut media = BTreeMap::<&str, Streams>::new();
     let mut clips = 0;
     let mut audio = 0;
-    let mut item_count = 0;
-    for track in tracks(root)? {
-        let kind = track_kind(track)?;
-        for clip in children(track)? {
-            item_count += 1;
-            if item_count > MAX_OTIO_CLIPS * 3 {
-                return Err("too many OTIO timeline items".into());
-            }
-            match clip["OTIO_SCHEMA"].as_str() {
-                Some("Gap.1") => continue,
-                Some("Clip.2") => {}
-                _ => {
-                    return Err(
-                        "unsupported OTIO timeline item (nesting and transitions are unsupported)"
-                            .into(),
-                    );
-                }
-            }
-            clips += 1;
-            if clips > MAX_OTIO_CLIPS {
-                return Err("too many OTIO clips".into());
-            }
-            let (_, path) = reference(clip, kind)?;
-            let streams = media.entry(path).or_default();
-            match kind {
-                Kind::Video => streams.picture = true,
-                Kind::Audio => {
-                    streams.audio = true;
-                    audio += 1;
-                    if audio > crate::AUDIO_MAX_CLIPS {
-                        return Err(format!(
-                            "OTIO exceeds the {} audio clip limit",
-                            crate::AUDIO_MAX_CLIPS
-                        ));
-                    }
+    nested::visit_leaves(tracks(root)?, &mut |clip, kind| {
+        clips += 1;
+        if clips > MAX_OTIO_CLIPS * 2 {
+            return Err("too many OTIO source clips".into());
+        }
+        let (_, path) = reference(clip, kind)?;
+        let streams = media.entry(path).or_default();
+        match kind {
+            Kind::Video => streams.picture = true,
+            Kind::Audio => {
+                streams.audio = true;
+                audio += 1;
+                if audio > crate::AUDIO_MAX_CLIPS * 2 {
+                    return Err("too many OTIO audio source clips".into());
                 }
             }
         }
-    }
+        Ok(())
+    })?;
     if !media.values().any(|streams| streams.picture) {
         return Err("OTIO requires at least one picture clip".into());
     }
@@ -278,57 +259,7 @@ impl Edit {
             }
             fps
         };
-        let mut clips = Vec::new();
-        let mut end: f64 = 0.0;
-        let mut item_count = 0;
-        for track in tracks(root)? {
-            neutral(track)?;
-            let vendor = &track["metadata"]["filmcraft"];
-            check_vendor_mix(vendor, "track")?;
-            if !empty(&vendor["effects"]) || !track["source_range"].is_null() {
-                return Err("OTIO track effects and trims are unsupported".into());
-            }
-            let locked = vendor["locked"].as_bool().unwrap_or(false);
-            let kind = track_kind(track)?;
-            let children = children(track)?;
-            let mut cursor = 0.0;
-            let mut residual = 0.0;
-            for node in children {
-                item_count += 1;
-                if item_count > MAX_OTIO_CLIPS * 3 {
-                    return Err("too many OTIO timeline items".into());
-                }
-                neutral(node)?;
-                let range = read_range(&node["source_range"], media_fps)?;
-                match node["OTIO_SCHEMA"].as_str() {
-                    Some("Gap.1") if range.start == 0.0 => {}
-                    Some("Clip.2") => {
-                        if clips.len() >= MAX_OTIO_CLIPS {
-                            return Err("too many OTIO clips".into());
-                        }
-                        clips.push(read_clip(
-                            node, kind, cursor, range, media_fps, locked, dimensions,
-                        )?)
-                    }
-                    _ => return Err(
-                        "unsupported OTIO timeline item (nesting and transitions are unsupported)"
-                            .into(),
-                    ),
-                };
-                // Keep mixed frame/sample placements accurate across long tracks.
-                let corrected = range.length - residual;
-                let next = cursor + corrected;
-                residual = (next - cursor) - corrected;
-                cursor = next;
-                if cursor * media_fps > f64::from(MAX_TIMELINE_FRAMES) + 1e-8 {
-                    return Err("OTIO track exceeds timeline length limit".into());
-                }
-            }
-            if kind == Kind::Video && whole(cursor * media_fps).is_none() {
-                return Err("OTIO picture tracks must use whole-frame cuts and gaps".into());
-            }
-            end = end.max(cursor);
-        }
+        let (clips, end, nests) = nested::expand(tracks(root)?, media_fps, dimensions, rate)?;
         if clips.iter().all(|item| item.kind != Kind::Video) {
             return Err("OTIO requires at least one picture clip".into());
         }
@@ -345,6 +276,7 @@ impl Edit {
             rate,
             keep_audio_session,
             clips,
+            nests,
         })
     }
 }

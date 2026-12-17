@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: dfbef1d2875ed52277e949510e78245a492bb443061425e4046fb5f0d3b2f639 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: df16b2f362ce1edc4c028585f97acaceb0b83af96e0060b3fb1dccd41407abdf -->
 
 # Liris
 
@@ -1940,6 +1940,7 @@ Use visible, opaque image sequences that match the project size at the origin. S
 Choose **Open timeline ZIP** in Video and select a ZIP to start a new project. The project embeds the media, so you can move the ZIP after import. Try trimming or slipping a shot to reveal frames outside the original cut.
 
 ```sh
+liris video read-timeline edit.otio.zip
 liris video import reopened-edit.json edit.otio.zip
 liris video lanes reopened-edit.json
 liris video import streamed-edit.json - --format otio < edit.otio.zip
@@ -1949,7 +1950,7 @@ To bring a supported edit back from another editor, put `timeline.otio` and the 
 
 A video track uses the pictures from a Motion JPEG movie. An audio track can reference either a WAV file or the stereo PCM16 soundtrack inside a movie. A video reference alone keeps the shot silent. Keep the link metadata if you want timing edits to affect both clips. Without an explicit link the sound remains independent, even when both tracks use the same file.
 
-Liris reads the frame size, frame rate and sample rate from the referenced media. Any timeline settings must agree. Use the same size and frame rate for all picture sources and a single sample rate for sound, either 44.1 or 48 kHz. Liris reads a single flat timeline with straight cuts, gaps and linked or independent sound. Picture edits must land on whole frames. Enabled effects, transitions, markers, nested timelines and external files are unsupported.
+Liris reads the frame size, frame rate and sample rate from the referenced media. Any timeline settings must agree. Use the same size and frame rate for all picture sources and a single sample rate for sound, either 44.1 or 48 kHz. Liris reads straight cuts, gaps and linked or independent sound. Picture edits must land on whole frames. Enabled effects, transitions, markers and external files are unsupported.
 
 Liris embeds the full sources and rebuilds lanes from overlaps. Track names and empty tracks are omitted. A ZIP and its expanded contents can each be up to 64 MiB. The decoded media must fit the same limits as ordinary movie and WAV imports, including the 32 MiB saved project limit.
 
@@ -1970,6 +1971,7 @@ The first video lane in the compact export forms the primary storyline. Overlays
 Choose **Open timeline ZIP** in Video to create a project from the archive. You can trim, move and split the imported shots. The full sources travel with the project.
 
 ```sh
+liris video read-timeline edit.fcpxml.zip
 liris video import reopened-story.json edit.fcpxml.zip
 liris video lanes reopened-story.json
 liris video import streamed-story.json - --format fcpxml < edit.fcpxml.zip
@@ -1977,7 +1979,13 @@ liris video import streamed-story.json - --format fcpxml < edit.fcpxml.zip
 
 Use a ZIP with one `timeline.fcpxml` at the root and only the referenced MOV and WAV files in `media/`. Liris identifies the format of a ZIP file by the timeline inside. To bring an edit from another editor, change any absolute media references to relative paths such as `media/take.mov` before packing. Liris never opens files outside the ZIP to locate media.
 
-Use one FCPXML 1.10 sequence starting at zero with straight cuts, gaps and clips connected to the primary storyline. A movie with sound imports as a linked pair by default. Video-only cuts stay silent. Separate WAV clips keep their own timing. Picture must match the sequence dimensions and rate. The same media and size limits apply as for OpenTimelineIO. Nested edits, transitions, nontrivial transforms and effects are unsupported.
+Use one FCPXML 1.10 sequence starting at zero with straight cuts, gaps and clips connected to the primary storyline. A movie with sound imports as a linked pair by default. Video-only cuts stay silent. Separate WAV clips keep their own timing. Picture must match the sequence dimensions and rate. The same media and size limits apply as for OpenTimelineIO. Transitions, nontrivial transforms and effects are unsupported.
+
+### Review nested edits
+
+Run `liris video read-timeline` with an OpenTimelineIO or Final Cut Pro XML ZIP before import. Supported nested stacks and compound clips can become individual cuts. The report describes this change. To accept it, add `--allow-loss` to `liris video import` or check **Open nested timelines as individual cuts** in Studio.
+
+Liris uses the child source range and the parent cut to determine visible frames and audio samples. Links between matching clips survive. The new project keeps the source media for later trims. Export writes a flat sequence. Keep the original ZIP for the nested structure. Use matching formats and rates across the sequences. Import stops on reference cycles, mismatched rates or more than eight levels of nesting.
 
 ## Prepare a paper stencil in Sculpt
 
@@ -2061,7 +2069,22 @@ liris sculpt read-sketch copy-flange.json
 
 Here the width becomes a fixed 100 mm in DXF. Use `--allow-loss true` only after reviewing the conversion report. The native project keeps the dimension editable. To import into an existing project with no sketch, pass its current revision with `--if-revision`.
 
-The reader accepts a subset of planar ASCII DXF, including line segments, circles, rectangles, compatible block inserts, measurements and hatches. Unsupported drawings, DWG and binary DXF are rejected. Use a plotted SVG or PDF for sheet layout.
+The reader accepts a subset of planar ASCII DXF, including line segments, circles, rectangles, compatible block inserts, measurements and hatches. Unsupported geometry and binary DXF are rejected. Use a plotted SVG, PDF or PNG for sheet layout.
+
+### Exchange a DWG drawing and print to scale
+
+In Sculpt, select a DWG file or use **Export DWG**. Read the conversion report before accepting losses. The example uses the mounting plate above. The sheet and editable constraints stay in the native project. DWG can carry the geometry, block instances, measurement and hatch.
+
+```sh
+liris sculpt read-sketch-dwg mount.json --if-revision 11
+liris sculpt export-dwg mount.json mount.dwg --allow-loss true --if-revision 11
+liris sculpt read-dwg mount.dwg
+liris sculpt import-dwg imported-mount.json mount.dwg --allow-loss true
+liris sculpt read-sketch imported-mount.json
+liris sculpt plot-sketch mount.json mount.png --if-revision 11
+```
+
+Use an unencrypted 2004, 2010, 2013 or 2018 DWG up to 8 MiB with supported planar model space geometry. Liris writes the 2004 format. A PNG plot carries the sheet dimensions at 300 DPI. Use actual size when printing a scale drawing.
 
 ## Build a procedural material
 
@@ -2856,6 +2879,26 @@ liris docs read-slide-media harbor-return.json slide-1
 ```
 
 Bounds are left, top, width and height in points. Crop values are the left, top, right and bottom fractions to remove. The original image stays in the document. Pictures and charts stack above the text. Move them with `move-slide-object`, starting at index zero for the back object. Each chart holds up to 48 categories and eight series. The supported kinds are `column`, `bar`, `line` and `area`. PowerPoint export writes an embedded data sheet for each chart. Import uses saved chart values and can adjust styling.
+
+### Time a slide and add a sound cue
+
+In **Docs → Slides → Playback**, choose a transition, set a time to advance and add effects to pictures or charts. Here the chart fades in on click, pauses for 120 ms, then pulses. Times are in milliseconds. Use `with-previous` for simultaneous starts. Use `after-previous` to follow the prior effect.
+
+```sh
+printf '%s\n' '{"transition":{"kind":"fade","duration_ms":450,"on_click":true,"advance_after_ms":3200},"effects":[{"object":"chart","kind":"fade-in","duration_ms":360},{"object":"chart","kind":"pulse","start":"after-previous","delay_ms":120,"duration_ms":480}]}' > timing.json
+liris docs set-slide-playback harbor.json visits timing.json --if-revision 4
+liris docs read-slide-playback harbor.json visits
+liris docs export-slides harbor.json visits.gif --sample-fps 12 --seconds-per-slide 2 --width 320 --once
+liris docs export-slides harbor.json visits.pptx
+liris video bounce scene.json visit-cue.wav --from 0 --to 2 --bit-depth 16
+liris docs place-slide-clip harbor.json visits cue visit-cue.wav --if-revision 5
+liris docs read-slide-playback harbor.json visits
+liris docs remove-slide-clip harbor.json visits cue --if-revision 6
+```
+
+Slides support fades, left and right wipes, appearance, fade-in, fade-out and pulse. To include animation in a GIF, pass `--sample-fps` from 1 to 20. Without sampling the GIF holds each slide as a still. Supported PowerPoint transitions and object effects can be reopened and edited.
+
+Attach 16-bit PCM WAV (up to 120 seconds) or VP8/VP9 WebM up to 4 MiB per file and 12 MiB per presentation. In the slide show, use the media controls to play the clip. GIFs and PDFs omit live playback. Remove clips before exporting to PowerPoint.
 
 ### Export a PowerPoint presentation
 

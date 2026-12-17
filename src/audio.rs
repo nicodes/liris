@@ -1599,3 +1599,18 @@ mod fade_tests {
         assert!(serde_json::from_value::<Document>(inconsistent).is_err());
     }
 }
+
+pub(crate) fn slide_wave(bytes: Vec<u8>, normalized: bool) -> Result<Vec<u8>, String> {
+    let wave = if normalized {
+        wav::Wave::from_normalized(bytes)?
+    } else {
+        wav::Wave::normalize_with_bwf(&bytes)?.0
+    };
+    if wave.format.frames == 0
+        || wave.format.frames > 120 * wave.format.sample_rate
+        || !wave.format.depth.is_pcm16()
+    {
+        return Err("slide audio requires up to 120 seconds of 16-bit PCM WAV".into());
+    }
+    Ok(std::sync::Arc::unwrap_or_clone(wave.bytes))
+}
