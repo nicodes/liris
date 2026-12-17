@@ -5,8 +5,10 @@ mod audio_cli;
 mod canvas;
 mod compound_cli;
 mod docs_cli;
+mod draw_animation_import_cli;
 mod fonts_cli;
 mod jpeg_cli;
+mod master_cli;
 mod material_cli;
 mod material_sbs_cli;
 mod pdf_cli;
@@ -244,6 +246,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         && let Some(value) = pdf_cli::describe(verb)
             .or_else(|| report_cli::describe(verb))
             .or_else(|| workbook_cli::describe(verb))
+            .or_else(|| master_cli::describe(verb))
     {
         return Ok(value);
     }
@@ -251,6 +254,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         && let Some(description) = compound_cli::describe(verb)
             .or_else(|| appearance_cli::describe(verb))
             .or_else(|| vector_pdf_cli::describe(verb))
+            .or_else(|| draw_animation_import_cli::describe(verb))
     {
         return Ok(description);
     }
@@ -277,6 +281,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         && let Some(description) = video::multicam::describe(verb)
             .or_else(|| video::motion_scene::describe(verb))
             .or_else(|| video::expression::describe(verb))
+            .or_else(|| video::animation_exchange::describe(verb))
     {
         return Ok(description);
     }
@@ -498,7 +503,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 json!({"name":"--without-tables","type":"flag","required":false,"default":false}),
                 json!({"name":"--preserve-vba","type":"flag","required":false,"default":false}),
             ],
-            "SOURCE|- [--format txt|docx|odt|rtf|doc|csv|tsv|xlsx|xlsm|ods|pptx] [--without-charts] [--without-tables] [--preserve-vba]",
+            "SOURCE|- [--format txt|docx|odt|rtf|doc|csv|tsv|xlsx|xlsm|ods|pptx|potx|ppsx] [--without-charts] [--without-tables] [--preserve-vba]",
             "story.json draft.txt".into(),
         ),
         "inspect" if workspace == Workspace::Docs => (
@@ -720,23 +725,23 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "story.json intro slide.png --scale 2".into(),
         ),
         "export-slides" if workspace == Workspace::Docs => (
-            vec![argument("output","pptx-gif-pdf-zip-file-or-stdout",true)],
+            vec![argument("output","pptx-potx-ppsx-gif-pdf-zip-file-or-stdout",true)],
             vec![
-                option("format","pptx|gif|pdf|zip",false),option("width","pixels-or-named-size",false),
+                option("format","pptx|potx|ppsx|gif|pdf|zip",false), option("width","pixels-or-named-size",false),
                 option("seconds-per-slide","number-0.1-through-600",false),option("slides","one-based-ordinal-ranges",false),
                 option("layout","slides|handouts|notes",false),option("paper","letter|legal|a4|a3",false),
                 option("orientation","portrait|landscape",false),option("per-page","1|2|3|4|6|9",false),
                 json!({"name":"--no-frame","type":"switch","required":false,"format":"pdf"}),
                 json!({"name":"--no-text-layer","type":"switch","required":false,"format":"pdf"}),
-                json!({"name":"--visible","type":"switch","required":false,"format":"pptx"}),
+                json!({"name":"--visible","type":"switch","required":false,"formats":["pptx","potx","ppsx"]}),
                 json!({"name":"--once","type":"switch","required":false,"format":"gif"}),
                 json!({"name":"--include-hidden","type":"switch","required":false,"formats":["gif","pdf","zip"]}),
                 json!({"name":"--image-format","type":"enum","values":["png","jpeg"],"default":"png","required":false,"format":"zip"}),
                 json!({"name":"--scale","type":"integer","minimum":1,"maximum":4,"default":1,"required":false,"format":"zip"}),
                 json!({"name":"--transparent","type":"switch","required":false,"format":"zip"}),
             ],
-            "OUTPUT.pptx|OUTPUT.gif|OUTPUT.pdf|OUTPUT.zip|- [--format pptx|gif|pdf|zip] [--visible] [--width WIDTH] [--seconds-per-slide S] [--once] [--slides RANGE] [--include-hidden] [--layout LAYOUT] [--paper PAPER] [--orientation ORIENTATION] [--per-page N] [--no-frame] [--no-text-layer] [--image-format png|jpeg] [--scale N] [--transparent]",
-            "story.json slides.gif --width small --seconds-per-slide 2.5 --slides 1-3".into(),
+            "OUTPUT.pptx|OUTPUT.potx|OUTPUT.ppsx|OUTPUT.gif|OUTPUT.pdf|OUTPUT.zip|- [--format pptx|potx|ppsx|gif|pdf|zip] [--visible] [--width WIDTH] [--seconds-per-slide S] [--once] [--slides RANGE] [--include-hidden] [--layout LAYOUT] [--paper PAPER] [--orientation ORIENTATION] [--per-page N] [--no-frame] [--no-text-layer] [--image-format png|jpeg] [--scale N] [--transparent] [--if-revision N]",
+            "story.json workshop.potx --if-revision 3".into(),
         ),
         "slides" => (
             vec![],vec![json!({"name":"--visible","type":"switch","required":false})],
@@ -3216,6 +3221,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "move_slide",
                 "remove_slide",
                 "set_slide_theme",
+                "edit_slide_master",
                 "add_sheet",
                 "remove_workbook_macros",
                 "rename_sheet",
@@ -3380,6 +3386,7 @@ fn command_help(workspace: Workspace) -> serde_json::Map<String, Value> {
             compound_cli::verbs()
                 .chain(appearance_cli::verbs())
                 .chain(vector_pdf_cli::VERBS.iter().copied())
+                .chain(draw_animation_import_cli::VERBS.iter().copied())
                 .filter(|_| workspace == Workspace::Draw),
         )
         .map(|verb| {
@@ -3477,6 +3484,7 @@ fn help(workspace: Workspace) -> Value {
         help["compounds"] = compound_cli::help();
         help["appearance"] = appearance_cli::help();
         help["vector_pdf"] = vector_pdf_cli::help();
+        help["animation_import"] = draw_animation_import_cli::help();
         help["combine_options"] = json!(
             "Use liris draw combine to apply a Boolean operation to two top-level layers. Use liris draw describe combine for modes and a batch example."
         );
@@ -3519,6 +3527,7 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Docs {
         help["slides"] = docs_cli::slide_help();
+        help["slide_masters"] = master_cli::help();
         help["pdf"] = pdf_cli::help();
         help["report"] = report_cli::help();
         help["slide_export"] = docs_cli::slide_export_help();
@@ -4480,6 +4489,7 @@ fn run() -> Result<Option<Value>> {
                     && compound_cli::verbs()
                         .chain(appearance_cli::verbs())
                         .chain(vector_pdf_cli::VERBS.iter().copied())
+                        .chain(draw_animation_import_cli::VERBS.iter().copied())
                         .any(|value| value == verb)
                 || workspace == Workspace::Canvas
                     && canvas::publication::verbs().any(|value| value == verb)) =>
@@ -4487,6 +4497,10 @@ fn run() -> Result<Option<Value>> {
             return Err(workspace.unknown_verb(verb));
         }
         _ => {}
+    }
+    if workspace == Workspace::Draw && draw_animation_import_cli::VERBS.contains(&input[0].as_str())
+    {
+        return draw_animation_import_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Draw && vector_pdf_cli::VERBS.contains(&input[0].as_str()) {
         return vector_pdf_cli::run(&input[0], &input[1..]);
@@ -4499,6 +4513,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Canvas && fonts_cli::VERBS.contains(&input[0].as_str()) {
         return fonts_cli::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Docs && master_cli::VERBS.contains(&input[0].as_str()) {
+        return master_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Docs && workbook_cli::VERBS.contains(&input[0].as_str()) {
         return workbook_cli::run(&input[0], &input[1..]);
@@ -4513,6 +4530,11 @@ fn run() -> Result<Option<Value>> {
         && aaf_cli::VERBS.contains(&input[0].as_str())
     {
         return aaf_cli::run(workspace.name(), &input[0], &input[1..]);
+    }
+    if workspace == Workspace::Video
+        && video::animation_exchange::VERBS.contains(&input[0].as_str())
+    {
+        return video::animation_exchange::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Audio && input[0] == "midi-info" {
         return audio::midi_import::info(&input[1..]).map(Some);
@@ -4633,8 +4655,9 @@ fn run() -> Result<Option<Value>> {
         (3..input.len())
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
-    } else if op == "render-slide" {
-        (2..input.len()).find(|&i| input[i] == "--if-revision")
+    } else if op == "render-slide" || (workspace == Workspace::Docs && op == "export-slides") {
+        let start = if op == "render-slide" { 2 } else { 1 };
+        (start..input.len()).find(|&i| input[i] == "--if-revision")
     } else if matches!(
         op.as_str(),
         "set-cell"

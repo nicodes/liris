@@ -1,8 +1,10 @@
+mod draw_animation;
 mod vector_pdf;
 use crate::audio::{AudioFormat, beat_export::Format as BeatExport, midi_import};
 use crate::photo::{LayeredFormat, PHOTOSHOP_MEDIA, RasterInput};
 use crate::sculpt_cli::MeshInput;
 mod aaf;
+mod animation_exchange;
 mod audio_recording;
 mod library;
 mod material;
@@ -417,6 +419,11 @@ pub(super) fn help() -> Value {
         "GET [PROJECT_PREFIX]/export.png with optional revision, board, frame, scale and background query options. A supplied revision must match the current project revision."
     );
     help["slides"] = crate::docs_cli::slide_help();
+    help["slide_masters"] = crate::master_cli::help();
+    help["slide_masters"]["inspection"] =
+        json!("GET [PROJECT_PREFIX]/slide-masters?revision=N[&slide=ID]");
+    help["slide_masters"]["formats"] = json!({"import":"POST /import-pptx, /import-potx or /import-ppsx","export":"GET [PROJECT_PREFIX]/slides.pptx, slides.potx or slides.ppsx with revision=N&visible=true|false"});
+
     help["glb_export"] = crate::sculpt_cli::glb_help();
     help["mesh_import"] = crate::sculpt_cli::mesh_import_help();
     help["slide_export"] = crate::docs_cli::slide_export_help();
@@ -515,6 +522,13 @@ pub(super) fn help() -> Value {
         "inspect_export":"GET [PROJECT_PREFIX]/depth-export.json?revision=N&format=tiff&depth=32",
         "export":"GET [PROJECT_PREFIX]/depth-image?revision=N&format=tiff&depth=32",
         "edit":"POST [PROJECT_PREFIX]/apply with an edit_depth_photo change"
+    });
+    help["animation_exchange"] = json!({
+        "inspect":"POST /read-animation?format=aep|aepx|lottie",
+        "open":"POST /import-animation?format=aep|aepx|lottie[&composition=ID][&allow_loss=true]",
+        "media_type":"application/octet-stream",
+        "maximum_input_bytes":liris::ANIMATION_IMPORT_MAX_BYTES,
+        "supports":crate::video::animation_exchange::describe("import-animation"),
     });
     help["aaf"] = json!({
         "inspect":"POST /read-aaf[?composition=ID] with AAF bytes",
@@ -710,6 +724,7 @@ pub(super) fn help() -> Value {
     help["draw_compounds"] = crate::compound_cli::help();
     help["draw_appearance"] = crate::appearance_cli::help();
     help["draw_vector_pdf"] = crate::vector_pdf_cli::help();
+    help["draw_animation_import"] = crate::draw_animation_import_cli::help();
     help["canvas_components"] = crate::canvas::component_cli::help();
     help["publication_idml"] = crate::canvas::idml::help();
     help["publication_idml_routes"] = json!({
@@ -930,6 +945,7 @@ impl Studio {
                 | "export.docx"
                 | "export.odt"
                 | "export.rtf"
+                | "slide-masters"
                 | "report"
                 | "report-page.svg"
                 | "report.pdf"
@@ -1000,6 +1016,27 @@ impl Studio {
                     data,
                     &export_filename(&info.filename, None, "-redacted.pdf"),
                 )
+            }
+            "slide-masters" => {
+                let (revision, mut fields) = revision_query_fields(query, "Slide masters")?;
+                let slide = fields.remove("slide");
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected slide master query options"));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let mut data = snapshot
+                    .document
+                    .read_slide_masters(slide.as_deref())
+                    .map_err(render_error)?;
+                data["revision"] = json!(revision);
+                Ok(json_reply(StatusCode::OK, data))
             }
             "report" | "report-page.svg" | "report.pdf" => {
                 let (revision, mut fields) = revision_query_fields(query, "Report request")?;
@@ -2066,8 +2103,11 @@ impl Studio {
         project: Option<&str>,
         revision: u64,
         visible: bool,
+        extension: &str,
         slot: OwnedSemaphorePermit,
     ) -> ApiResult<Reply> {
+        let (format, media) = crate::docs_cli::power_point_format(extension)
+            .ok_or_else(|| ApiError::invalid("Invalid PowerPoint format"))?;
         let (info, path) = self.map_project(project)?;
         let snapshot = ProjectFile::new(path)
             .read()
@@ -2079,21 +2119,18 @@ impl Studio {
         }
         let bytes = snapshot
             .document
-            .export_pptx(visible)
+            .export_powerpoint(visible, format)
             .map_err(render_error)?;
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+        let suffix = if visible {
+            "visible-slides"
+        } else {
+            "full-deck"
+        };
         attachment(
-            crate::docs_cli::PPTX_MEDIA_TYPE,
+            media,
             body,
-            &export_filename(
-                &info.filename,
-                None,
-                if visible {
-                    "-visible-slides.pptx"
-                } else {
-                    "-full-deck.pptx"
-                },
-            ),
+            &export_filename(&info.filename, None, &format!("-{suffix}.{extension}")),
         )
     }
 
@@ -2747,6 +2784,7 @@ impl Studio {
                 ))
             }
             Post::VectorPdf(request) => vector_pdf::import(self, request, body, filename),
+            Post::DrawAnimation(request) => request.run(self, body, filename),
             Post::ImportSvg => {
                 let svg = std::str::from_utf8(&body).map_err(ApiError::invalid)?;
                 let document = Document::from_svg(svg)
@@ -2775,6 +2813,7 @@ impl Studio {
                     self.library.create(title, document)?,
                 ))
             }
+            Post::AnimationExchange(request) => request.handle(self, &body),
             Post::Aaf(request) => request.handle(self, &body, filename),
             Post::RenderQueue(project) => {
                 #[derive(serde::Deserialize)]
@@ -2962,7 +3001,9 @@ impl Studio {
             | Post::ImportXlsx { .. }
             | Post::ImportXlsm { .. }
             | Post::ImportOds
-            | Post::ImportPptx => {
+            | Post::ImportPptx
+            | Post::ImportPotx
+            | Post::ImportPpsx => {
                 let (document, suffix) = match action {
                     Post::ImportDocx => (Document::from_docx(&body), ".docx"),
                     Post::ImportOdt => (Document::from_odt(&body), ".odt"),
@@ -2985,6 +3026,8 @@ impl Studio {
                         ".xlsx",
                     ),
                     Post::ImportPptx => (Document::from_pptx(&body), ".pptx"),
+                    Post::ImportPotx => (Document::from_pptx(&body), ".potx"),
+                    Post::ImportPpsx => (Document::from_pptx(&body), ".ppsx"),
                     _ => (Document::from_txt(&body), ".txt"),
                 };
                 let info = self.library.create(
@@ -3692,6 +3735,7 @@ fn decode<T: serde::de::DeserializeOwned>(body: &[u8], message: &str) -> ApiResu
 enum Post {
     RenderQueue(Option<String>),
     Aaf(aaf::Request),
+    AnimationExchange(animation_exchange::Request),
     New,
     Font {
         preview: bool,
@@ -3700,6 +3744,7 @@ enum Post {
     },
     ImportSvg,
     VectorPdf(vector_pdf::Import),
+    DrawAnimation(draw_animation::Request),
     InspectIdml,
     InspectPenpot,
     ImportPenpot(bool),
@@ -3747,6 +3792,8 @@ enum Post {
     ImportRtf,
     ImportLegacyDoc,
     ImportPptx,
+    ImportPotx,
+    ImportPpsx,
     ImportOds,
     ImportXlsm {
         without_charts: bool,
@@ -3796,6 +3843,9 @@ impl Post {
             return Ok(Self::RenderQueue(project.map(str::to_owned)));
         }
 
+        if let Some(request) = animation_exchange::Request::from_route(path, query) {
+            return request.map(Self::AnimationExchange);
+        }
         if let Some(request) = aaf::Request::global(path, query) {
             return request.map(Self::Aaf);
         }
@@ -3810,6 +3860,9 @@ impl Post {
                 "Font endpoints take headers and no query options",
             )),
             "/import" => Ok(Self::ImportSvg),
+            "/inspect-draw-animation" | "/import-draw-animation" => {
+                draw_animation::Request::global(path, query).map(Self::DrawAnimation)
+            }
             "/inspect-vector-pdf" | "/import-vector-pdf" => {
                 vector_pdf::source(path, query).map(Self::VectorPdf)
             }
@@ -3890,7 +3943,11 @@ impl Post {
                 })
             }
             "/import-pptx" if query.is_none() => Ok(Self::ImportPptx),
-            "/import-pptx" => Err(ApiError::invalid("PPTX import does not take query options")),
+            "/import-potx" if query.is_none() => Ok(Self::ImportPotx),
+            "/import-ppsx" if query.is_none() => Ok(Self::ImportPpsx),
+            "/import-pptx" | "/import-potx" | "/import-ppsx" => Err(ApiError::invalid(
+                "PowerPoint import does not take query options",
+            )),
             "/import-docx" if query.is_none() => Ok(Self::ImportDocx),
             "/import-odt" if query.is_none() => Ok(Self::ImportOdt),
             "/import-rtf" if query.is_none() => Ok(Self::ImportRtf),
@@ -3925,6 +3982,9 @@ impl Post {
             "/import-wav" => Err(ApiError::invalid("WAV import does not take query options")),
             _ => {
                 let (id, operation) = project_route(path);
+                if operation == "replace-draw-animation" {
+                    return draw_animation::Request::replace(id, query).map(Self::DrawAnimation);
+                }
                 if operation == "place-vector-pdf" {
                     return vector_pdf::place(id, query).map(Self::VectorPdf);
                 }
@@ -5691,6 +5751,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/audio-beats.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/animation-exchange.js" => (
+            include_bytes!("../studio/animation-exchange.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/aaf.js" => (
             include_bytes!("../studio/aaf.js"),
             "text/javascript; charset=utf-8",
@@ -5713,6 +5777,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/penpot.js" => (
             include_bytes!("../studio/penpot.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/draw-animation-import.js" => (
+            include_bytes!("../studio/draw-animation-import.js"),
             "text/javascript; charset=utf-8",
         ),
         "/vector-pdf.js" => (
@@ -5749,6 +5817,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/stencil.js" => (
             include_bytes!("../studio/stencil.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/slide-masters.js" => (
+            include_bytes!("../studio/slide-masters.js"),
             "text/javascript; charset=utf-8",
         ),
         "/docs-report.js" => (
@@ -5930,6 +6002,7 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             "Choose a font file of at most 4 MiB as application/octet-stream",
         ),
         Post::ImportSvg => (SVG, IMPORT_LIMIT, "Choose an SVG file of at most 4 MiB"),
+        Post::DrawAnimation(request) => request.media(),
         Post::VectorPdf(..) => (
             "application/pdf",
             liris::PDF_IMPORT_MAX_BYTES,
@@ -5969,6 +6042,16 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             crate::sculpt_cli::GLB_MEDIA_TYPE,
             MeshInput::Glb.maximum(),
             "Choose a GLB file of at most 32 MiB",
+        ),
+        Post::ImportPotx => (
+            crate::docs_cli::POTX_MEDIA_TYPE,
+            liris::PPTX_IMPORT_MAX_BYTES,
+            "Choose a POTX file of at most 32 MiB",
+        ),
+        Post::ImportPpsx => (
+            crate::docs_cli::PPSX_MEDIA_TYPE,
+            liris::PPTX_IMPORT_MAX_BYTES,
+            "Choose a PPSX file of at most 32 MiB",
         ),
         Post::ImportPptx => (
             crate::docs_cli::PPTX_MEDIA_TYPE,
@@ -6068,6 +6151,7 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             "Choose a local WAV, AIFF or FLAC sample of at most 4 MiB",
         ),
         Post::Aaf(request) => request.media_limit(),
+        Post::AnimationExchange(_) => animation_exchange::Request::media_limit(),
         Post::ImportMidi(..) | Post::MidiInfo(..) | Post::PlaceMidi(..) => (
             midi_import::MIME,
             liris::MIDI_IMPORT_MAX_BYTES,
@@ -6429,7 +6513,8 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 })
                 .await;
             }
-            if endpoint == "slides.pptx" {
+            if matches!(endpoint, "slides.pptx" | "slides.potx" | "slides.ppsx") {
+                let extension = endpoint.trim_start_matches("slides.").to_owned();
                 let (revision, visible) =
                     parse_named_export(parts.uri.query(), "Slide export", "visible")?;
                 let visible = match visible.as_deref() {
@@ -6448,7 +6533,7 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                     })?;
                 let project = project.map(str::to_owned);
                 return blocking(move || {
-                    studio.export_slides(project.as_deref(), revision, visible, slot)
+                    studio.export_slides(project.as_deref(), revision, visible, &extension, slot)
                 })
                 .await;
             }

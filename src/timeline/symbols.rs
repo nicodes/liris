@@ -711,3 +711,58 @@ impl Document {
 
 #[cfg(test)]
 mod tests;
+
+impl Instance {
+    pub(crate) fn imported_graphic(
+        symbol: String,
+        offset: u32,
+        playback: &str,
+    ) -> Result<Self, String> {
+        let playback = match playback {
+            "loop" => Playback::Loop,
+            "once" => Playback::Once,
+            "hold" => Playback::Hold,
+            _ => return Err("unsupported graphic import playback".into()),
+        };
+        Ok(Self {
+            symbol,
+            offset,
+            playback,
+            source_origin: None,
+        })
+    }
+}
+
+impl Document {
+    pub(crate) fn attach_imported_graphics(
+        &mut self,
+        graphics: Vec<(String, String, f64, f64, Document)>,
+    ) -> Result<(), String> {
+        if graphics.is_empty() {
+            return Ok(());
+        }
+        let mut definitions = BTreeMap::new();
+        for (id, name, width, height, scope) in graphics {
+            let frames = scope.require_timeline()?.frames;
+            if definitions
+                .insert(
+                    id,
+                    Definition {
+                        name,
+                        composition: false,
+                        width,
+                        height,
+                        frames,
+                        layers: scope.layers,
+                        groups: scope.groups,
+                    },
+                )
+                .is_some()
+            {
+                return Err("duplicate imported graphic ID".into());
+            }
+        }
+        self.symbols = Some(Arc::new(SymbolLibrary { definitions }));
+        self.validate_symbols()
+    }
+}

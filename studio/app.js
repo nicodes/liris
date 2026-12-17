@@ -26,7 +26,7 @@ function title(layer) {
 }
 const projectPrefix = location.pathname.match(/^\/projects\/[0-9a-f]{32}\/?$/)?.[0].replace(/\/$/, '') || ''
 let project, importing = false
-let canvasComponentsPanel, canvasPenpotPanel, drawCompoundPanel, drawAppearancePanel, vectorPdfPanel
+let canvasComponentsPanel, canvasPenpotPanel, drawCompoundPanel, drawAppearancePanel, vectorPdfPanel, drawAnimationImportPanel
 let doc, busy = false, drag, preview, pen, toastTimer, polling = false, symbolStudio, compositionEditor
 let stateTag = null, stateReadEpoch = 0
 let tool = 'select', grid = true, bounds = true, zoom = 1, pan = [0, 0], tab = 'design'
@@ -93,6 +93,7 @@ function changeView(nextMode, nextId, method) {
     drawCompoundPanel?.leave()
     drawAppearancePanel?.leave()
     vectorPdfPanel?.leave()
+    drawAnimationImportPanel?.leave()
   }
   if (mode==='canvas' && nextMode!=='canvas') {
     canvasComponentsPanel?.leave()
@@ -382,6 +383,7 @@ function mount() {
         <button type="button" data-action="idml-place" aria-haspopup="dialog" hidden>${icon('plus')}Add IDML publication…</button>
         <button type="button" data-action="publication-wrap-menu" aria-haspopup="dialog" hidden>${icon('art-text')}Publication text wrap…</button>
         <button type="button" data-action="publication-tables-menu" aria-haspopup="dialog" hidden>${icon('grid-2x2')}Publication tables…</button>
+        <button type="button" data-draw-animation data-action="draw-animation-import" aria-haspopup="dialog" hidden>${icon('film')}Import Animate or SVG animation…</button>
         <button type="button" data-vector-pdf data-action="vector-pdf:open" aria-haspopup="dialog" hidden>${icon('folder-open')}Open editable PDF or AI…</button>
         <button type="button" data-vector-pdf data-action="vector-pdf:place" aria-haspopup="dialog" hidden>${icon('plus')}Place editable PDF or AI…</button>
         <button type="button" data-vector-pdf data-action="vector-pdf:export" aria-haspopup="dialog" hidden>${icon('download')}Export drawing PDF or AI…</button>
@@ -392,6 +394,7 @@ function mount() {
         <button type="button" data-action="place-png" title="JPEG or PNG">${icon('plus')}Place image…</button>
         <button type="button" data-action="place-smart" hidden>${icon('layers-3')}Place Smart Object…</button>
         <button type="button" id="project-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open MOV as project…</button>
+        <button type="button" id="studio-animation-open" data-action="import-animation" hidden>${icon('folder-open')}Import animation…</button>
         <button type="button" id="studio-aaf-open" data-action="import-aaf" hidden>${icon('folder-open')}Import AAF…</button>
         <button type="button" id="project-open-timeline" data-action="video-open-timeline">${icon('folder-open')}Open timeline ZIP as project…</button>
         <button type="button" data-action="audio-open-midi">${icon('folder-open')}Open MIDI as project…</button>
@@ -418,7 +421,7 @@ function mount() {
     <input id="sculpt-mesh-map-file" type="file" accept=".png,image/png" hidden>
     <input id="open-obj-file" type="file" accept=".obj,.glb,model/obj,model/gltf-binary" hidden>
     <input id="place-obj-file" type="file" accept=".obj,.glb,model/obj,model/gltf-binary" hidden>
-    <input id="open-pptx-file" type="file" accept=".pptx,${slidesPptxType}" hidden>
+    <input id="open-pptx-file" type="file" accept=".pptx,.potx,.ppsx,${slidesPptxType}" hidden>
     <input id="open-doc-file" type="file" accept=".txt,.docx,.odt,.rtf,.doc,text/plain,${docxMime}" hidden>
     <input id="open-delimited-file" type="file" accept=".csv,.tsv,.xlsx,.xlsm,.ods,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
     <div class="spacer"></div>
@@ -705,7 +708,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${canvasPenpotMarkup()}${idmlDialog()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${idmlDialog()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP requirements">
@@ -863,6 +866,20 @@ function mount() {
     filename:extension=>project.filename.replace(/\.svg$/i,'')+'.'+extension,
     openProject:url=>location.assign(url+'#workspace=draw'),
   })
+  drawAnimationImportPanel=setupDrawAnimationImport({
+    ready:()=>mode==='draw'&&!busy&&!drag&&!pen&&!importing,
+    revision:()=>doc?.revision,
+    prefix:projectPrefix,
+    beforeOpen:()=>{const menu=$('#project-menu'); if(menu.matches(':popover-open'))menu.hidePopover()},
+    focus:focusControl,
+    restoreFocus:()=>focusControl($('.project-name'))||focusControl($('#stage')),
+    hasDrafts:hasMediaImportDrafts,
+    post:(url,input)=>request(url,{method:'POST',body:input.body,
+      headers:{'Content-Type':input.media,'X-Liris-Filename':encodeURIComponent(input.filename)}}),
+    reload:reloadState,
+    announce:say,
+    openProject:url=>location.assign(url+'#workspace=draw'),
+  })
   setupIdml()
   setupStoryEditor()
   setupPrototypePreview()
@@ -874,6 +891,11 @@ function mount() {
   setupType()
   setupSheets()
   setupSlides()
+  SlideMasters.mount({
+    snapshot: () => doc, prefix: () => projectPrefix, slide: () => slideId, request,
+    reload: reloadState, apply,
+    history: (action, revision, report) => edit(action, undefined, revision, report),
+  })
   const menu = $('#project-menu')
   menu.addEventListener('beforetoggle', event => {
     if (event.newState === 'open') loadProjects()
@@ -884,6 +906,7 @@ function mount() {
   $('#open-png-file').addEventListener('change', importPhoto)
   setupPhotoLibrary()
   AafStudio.bind()
+  AnimationExchangeStudio.bind()
   $('#place-png-file').addEventListener('change', placePhoto)
   $('#open-mov-file').addEventListener('change', importMov)
   setupTimelineImport()
@@ -4327,7 +4350,7 @@ function syncWorkspace() {
   $('#project-menu [data-action="place-smart"]').hidden = !photo
   $('#project-menu [data-action="draw-compounds-open"]').hidden = mode !== 'draw'
   $('#project-menu [data-action="draw-appearance-open"]').hidden = mode !== 'draw'
-  for (const control of document.querySelectorAll('[data-vector-pdf]')) control.hidden=mode!=='draw'
+  for (const control of document.querySelectorAll('[data-vector-pdf], [data-draw-animation]')) control.hidden=mode!=='draw'
   for (const action of ['penpot-open','penpot-place','penpot-export']) {
     $(`[data-action="${action}"]`).hidden = mode !== 'canvas'
   }
@@ -20207,8 +20230,12 @@ window.addEventListener('beforeunload',event=>{
   event.returnValue=''
 })
 
-function slideArtwork(slide,theme,thumbnail=false) {
+function slideArtwork(slide,theme,thumbnail=false,revision=doc.revision,prefix=projectPrefix) {
   const {title,body,secondary}=slide
+  if (slide.custom) {
+    const query=new URLSearchParams({revision,id:slide.id})
+    return `<img class="mastered-slide-art" ${thumbnail?'loading="lazy"':''} src="${escape(prefix+'/slide.png?'+query)}" alt="${thumbnail?'':escape(title||'Slide preview')}">`
+  }
   const renderText=text=>escape(thumbnail?text.slice(0,160):text)
   const heading=slide.layout==='blank'?'':`<h2>${renderText(title)}</h2>`
   const content=['title','content','section','two-column'].includes(slide.layout)?
@@ -20217,6 +20244,8 @@ function slideArtwork(slide,theme,thumbnail=false) {
 }
 
 const slidesPptxType='application/vnd.openxmlformats-officedocument.presentationml.presentation'
+const slidesPowerPointTypes={pptx:slidesPptxType,potx:'application/vnd.openxmlformats-officedocument.presentationml.template',
+  ppsx:'application/vnd.openxmlformats-officedocument.presentationml.slideshow'}
 let slidesExportRequest, slidesExportMessage='', slidesExportView='pptx', slidesExportOpener
 let slideRender, slideRenderMessage=''
 let slidesGif, slidesGifMessage=''
@@ -20231,7 +20260,8 @@ function slidesExportDialog() {
       <button id="slides-export-images" type="button" aria-pressed="false">Images ZIP</button>
     </div>
     <div class="slides-export-body" id="slides-export-pptx-panel">
-      <p id="slides-export-help">Download an editable .pptx from the saved deck. The export uses the saved text fields for each slide’s layout.</p>
+      <label>PowerPoint format <select id="slides-powerpoint-format"><option value="pptx">Presentation (.pptx)</option><option value="potx">Template (.potx)</option><option value="ppsx">Slideshow (.ppsx)</option></select></label>
+      <p id="slides-export-help">Download an editable presentation, template or slideshow from the saved deck.</p>
       <section class="slides-export-option" aria-labelledby="slides-export-visible-title">
         <h3 id="slides-export-visible-title">Visible slides</h3>
         <p>For sharing. Leaves out hidden slides and all speaker notes.</p>
@@ -20938,13 +20968,14 @@ async function downloadSlidesPptx(visible) {
   if (!dialog.open || mode!=='docs' || docsView!=='slides' || busy || slideBusy || slidesExportRequest ||
       !deckSlides().some(slide=>!visible||!slide.hidden)) return
   const controller=new AbortController(), revision=doc.revision, prefix=projectPrefix
+  const format=$('#slides-powerpoint-format').value
   slidesExportRequest=controller
   slidesExportMessage='Preparing PowerPoint…'
   syncSlidesExport()
   let message=''
   try {
     const query=new URLSearchParams({revision,visible})
-    const response=await fetch(prefix+'/slides.pptx?'+query,{signal:controller.signal})
+    const response=await fetch(prefix+'/slides.'+format+'?'+query,{signal:controller.signal})
     if (!response.ok) {
       const data=await response.json().catch(()=>null)
       throw Error(response.status===409?'The deck changed. Download again from the latest revision.':
@@ -20952,12 +20983,12 @@ async function downloadSlidesPptx(visible) {
     }
     const blob=await response.blob()
     const disposition=response.headers.get('Content-Disposition') ?? ''
-    if (blob.type.split(';')[0]!==slidesPptxType || !blob.size || !/^attachment\b/i.test(disposition))
+    if (blob.type.split(';')[0]!==slidesPowerPointTypes[format] || !blob.size || !/^attachment\b/i.test(disposition))
       throw Error('Studio did not return a PowerPoint file.')
     if (controller.signal.aborted || !dialog.open || mode!=='docs' || docsView!=='slides' || projectPrefix!==prefix) return
-    if (doc.revision!==revision) throw Error('The deck changed. Download again from the latest revision.')
-    const name=/filename="([a-z0-9][a-z0-9._-]*[.]pptx)"/i.exec(disposition)?.[1]
-    saveDownload(blob,name || project.filename.replace(/\.[^.]+$/,'')+(visible?'-visible-slides.pptx':'-full-deck.pptx'))
+    if (!await downloadIsCurrent(revision, () => !controller.signal.aborted && dialog.open && mode==='docs' && docsView==='slides' && projectPrefix===prefix)) return
+    const name=/filename="([a-z0-9][a-z0-9._-]*)"/i.exec(disposition)?.[1]
+    saveDownload(blob, name || project.filename.replace(/\.[^.]+$/,'') + (visible?'-visible-slides.':'-full-deck.') + format)
     message='Download started.'
   } catch(error) {
     if (!controller.signal.aborted) message=error.message || 'Could not export PowerPoint.'
@@ -21003,14 +21034,14 @@ function slidesImportDialog() {
   return `<dialog id="slides-import-dialog" aria-labelledby="slides-import-title">
     <h2 id="slides-import-title">Open PowerPoint</h2>
     <div class="slides-import-body">
-      <p>Open a .pptx file as a new editable Slides project. Up to 32 MiB.</p>
-      <p>Supported content includes text in the six widescreen layouts, speaker notes and hidden slides. Liris themes are preserved. Other themes use Paper.</p>
-      <p>Use a deck with standard layout placeholders. Formatting, positioned objects, multimedia and transitions are outside the supported scope.</p>
+      <p>Open a .pptx, .potx or .ppsx file as a new editable Slides project. Up to 32 MiB.</p>
+      <p>Supported widescreen decks include text placeholders, themes, masters, layouts, speaker notes and hidden slides.</p>
+      <p>Use horizontal text layouts. Imported fonts use the bundled sans and serif families.</p>
       <p id="slides-import-status" role="status" hidden></p>
     </div>
     <footer class="slides-import-footer">
       <button id="slides-import-cancel" type="button">Cancel</button>
-      <button id="slides-import-choose" type="button" class="cta">${icon('folder-open')}Choose PPTX…</button>
+      <button id="slides-import-choose" type="button" class="cta">${icon('folder-open')}Choose PowerPoint…</button>
     </footer>
   </dialog>`
 }
@@ -21046,8 +21077,9 @@ async function importSlidesPptx(event) {
     syncSlidesImport('Finish the current edit and choose the file again.')
     return
   }
-  if (!/\.pptx$/i.test(file.name) || !file.size || file.size>slidesPptxMaxBytes) {
-    syncSlidesImport('Choose a nonempty .pptx file of at most 32 MiB.')
+  const format=file.name.match(/\.(pptx|potx|ppsx)$/i)?.[1].toLowerCase()
+  if (!format || !file.size || file.size>slidesPptxMaxBytes) {
+    syncSlidesImport('Choose a nonempty PowerPoint file of at most 32 MiB.')
     return
   }
   slidesOpening=true
@@ -21055,7 +21087,7 @@ async function importSlidesPptx(event) {
   syncSlidesImport('Opening '+file.name+'…')
   let message=''
   try {
-    const created=await request('/import-pptx',{method:'POST',headers:{'Content-Type':slidesPptxType,'X-Liris-Filename':encodeURIComponent(file.name)},body:file})
+    const created=await request('/import-'+format,{method:'POST',headers:{'Content-Type':slidesPowerPointTypes[format],'X-Liris-Filename':encodeURIComponent(file.name)},body:file})
     if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw Error('Studio did not return a valid project.')
     if (hasMediaImportDrafts()) {
       message='The presentation is in Projects. Save or discard your current drafts before switching.'
@@ -21063,7 +21095,7 @@ async function importSlidesPptx(event) {
     }
     location.assign(created.url+'#workspace=docs&view=slides')
   } catch(error) {
-    message=error.message || 'Could not open this PowerPoint file. Try opening another .pptx.'
+    message=error.message || 'Could not open this PowerPoint file.'
   } finally {
     slidesOpening=false
     importing=false
@@ -21320,6 +21352,7 @@ function slidesStage() {
   return `<div id="slides-stage" hidden>
     <header class="slides-tools">
       <button id="slides-new" type="button">${icon('plus')}New slide</button>
+      <button id="open-slide-masters" type="button" aria-haspopup="dialog">Masters</button>
       <button id="slides-outline-open" type="button" aria-haspopup="dialog">From outline…</button>
       <label for="slides-theme">Theme</label><select id="slides-theme">${Object.entries(slideThemes).map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select>
       <span class="spacer"></span>
@@ -21334,6 +21367,7 @@ function slidesStage() {
     </div>
   </div>
   ${slidesExportDialog()}
+  ${SlideMasters.markup()}
   ${slidesImportDialog()}
   ${slidesOutlineDialog()}
   <dialog id="slides-present-dialog" aria-label="Slide presentation">
@@ -21369,9 +21403,9 @@ function updateSlidesPreview() {
     return
   }
   const slide=draftSlide(saved), draft=slideDrafts.get(saved.id)
-  const hiddenCopy=slide.layout==='blank' && slide.title || ['blank','title-only'].includes(slide.layout) && slide.body || slide.layout!=='two-column' && slide.secondary
+  const hiddenCopy=!slide.custom&&(slide.layout==='blank' && slide.title || ['blank','title-only'].includes(slide.layout) && slide.body || slide.layout!=='two-column' && slide.secondary)
   target.innerHTML=`<div class="slides-preview-frame">${slideArtwork(slide,deckTheme())}</div>
-    <p class="slides-preview-caption">${slide.hidden?'Hidden in presentation':draft?'Unsaved preview':'Slide preview'}${hiddenCopy?' · Some text is hidden by this layout':''}</p>`
+    <p class="slides-preview-caption">${slide.hidden?'Hidden in presentation':draft?(slide.custom?'Saved preview · draft text pending':'Unsaved preview'):'Slide preview'}${hiddenCopy?' · Some text is hidden by this layout':''}</p>`
 }
 
 function slideEditor(saved,index,total) {
@@ -21379,10 +21413,10 @@ function slideEditor(saved,index,total) {
   const stale=draft && draft.revision!==doc.revision
   return `<form id="slide-editor">
     <h3>Slide ${index+1}</h3>
-    <label>Layout<select id="slide-layout" data-slide-field="layout">${Object.entries(slideLayouts).map(([value,label])=>`<option value="${value}" ${slide.layout===value?'selected':''}>${label}</option>`).join('')}</select></label>
+    <label ${slide.custom?'hidden':''}>Layout<select id="slide-layout" data-slide-field="layout">${Object.entries(slideLayouts).map(([value,label])=>`<option value="${value}" ${slide.layout===value?'selected':''}>${label}</option>`).join('')}</select></label>
     <label>Title<textarea id="slide-title" data-slide-field="title" rows="1">${'\n'+escape(slide.title)}</textarea></label>
     <label>Body<textarea id="slide-body" data-slide-field="body" rows="3">${'\n'+escape(slide.body)}</textarea></label>
-    <label ${slide.layout==='two-column'?'':'hidden'}>Right column<textarea id="slide-secondary" data-slide-field="secondary" rows="3">${'\n'+escape(slide.secondary)}</textarea></label>
+    <label ${slide.custom||slide.layout==='two-column'?'':'hidden'}>Right column<textarea id="slide-secondary" data-slide-field="secondary" rows="3">${'\n'+escape(slide.secondary)}</textarea></label>
     <label>Speaker notes<textarea id="slide-notes" data-slide-field="notes" rows="3">${'\n'+escape(slide.notes)}</textarea></label>
     <label class="slide-hidden-label"><input type="checkbox" id="slide-hidden" data-slide-field="hidden" ${slide.hidden?'checked':''}> Skip during presentation</label>
     <div class="slides-actions">
@@ -21505,7 +21539,7 @@ function presentSlide(step=0) {
   const session=slidePresentation
   if (!session) return
   session.index=Math.max(0,Math.min(session.slides.length-1,session.index+step))
-  $('#slides-present-artwork').innerHTML=slideArtwork(session.slides[session.index],session.theme)
+  $('#slides-present-artwork').innerHTML=slideArtwork(session.slides[session.index],session.theme,false,session.revision,session.prefix)
   $('#slides-present-count').textContent=`${session.index+1} / ${session.slides.length}`
   $('#slides-present-prev').disabled=session.index===0
   $('#slides-present-next').disabled=session.index===session.slides.length-1
@@ -21559,7 +21593,7 @@ function setupSlides() {
       const visible=slides.filter(item=>!item.hidden)
       if (!visible.length) return
       const start=visible.findIndex(item=>item.id===slideId)
-      slidePresentation={slides:visible,theme:deckTheme(),index:Math.max(0,start)}
+      slidePresentation={slides:visible,theme:deckTheme(),revision:doc.revision,prefix:projectPrefix,index:Math.max(0,start)}
       presentSlide()
       dialog.showModal()
       $('#slides-present-close').focus()
@@ -24785,6 +24819,7 @@ function setupStudioKeyboard() {
 
 function panels() {
   AafStudio.sync()
+  AnimationExchangeStudio.sync()
   MulticamStudio.sync()
   MotionStudio.sync()
   ExpressionStudio.sync()
@@ -26600,6 +26635,7 @@ function update(next) {
   drawCompoundPanel?.sync()
   drawAppearancePanel?.sync()
   vectorPdfPanel?.update()
+  drawAnimationImportPanel?.update()
 }
 
 function connection(label, offline = false) {
@@ -27470,6 +27506,11 @@ document.addEventListener('click', async event => {
     PhotoDepth.open(popover?.id === 'project-menu' ? $('.project-name') : control,
       action === 'photo-depth-export')
   }
+  else if (action === 'import-animation') {
+    const menu = $('#project-menu')
+    if (menu.matches(':popover-open')) menu.hidePopover()
+    AnimationExchangeStudio.open($('.project-name'))
+  }
   else if (action === 'import-aaf') {
     const menu = $('#project-menu')
     if (menu.matches(':popover-open')) menu.hidePopover()
@@ -27573,6 +27614,7 @@ document.addEventListener('click', async event => {
   else if (action === 'group-create') createGroup()
   else if (action === 'draw-compounds-open') drawCompoundPanel?.open(control,value)
   else if (action === 'vector-pdf') vectorPdfPanel?.open(value,control)
+  else if (action === 'draw-animation-import') drawAnimationImportPanel?.open(control)
   else if (action === 'draw-appearance-open') {
     const menu=$('#project-menu')
     if(menu.matches(':popover-open'))menu.hidePopover()

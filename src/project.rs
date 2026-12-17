@@ -489,9 +489,19 @@ impl Snapshot {
         if optional_metadata(path)?.is_some() {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
+        self.write_powerpoint(path, visible, crate::PowerPointFormat::Presentation)
+    }
+
+    /// Writes an editable PowerPoint presentation, template or slideshow.
+    pub fn write_powerpoint(
+        &self,
+        path: &Path,
+        visible: bool,
+        format: crate::PowerPointFormat,
+    ) -> Result<usize, ProjectError> {
         let bytes = self
             .document
-            .export_pptx(visible)
+            .export_powerpoint(visible, format)
             .map_err(ProjectError::InvalidDocument)?;
         store(path, &bytes, false)?;
         Ok(bytes.len())
@@ -1183,6 +1193,7 @@ impl TryFrom<Vec<Value>> for EditBatch {
 pub enum ProjectEdit {
     ImportPdf(crate::PdfInput, bool),
     PlaceVectorPdf(Box<crate::PreparedVectorPdf>, String, f64, f64, bool),
+    ReplaceDrawAnimation(Box<Document>),
     PlaceIdml(crate::PreparedIdml, bool),
     PlacePenpot(Box<crate::PreparedPenpot>, bool),
     Batch(EditBatch),
@@ -1713,6 +1724,18 @@ impl ProjectFile {
             });
         }
         match edit {
+            ProjectEdit::ReplaceDrawAnimation(document) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "animation replacement requires an expected revision".into(),
+                    ));
+                }
+                document.validate().map_err(ProjectError::InvalidDocument)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, *document));
+                project.future.clear();
+            }
             ProjectEdit::PlaceVectorPdf(input, id, x, y, allow_loss) => {
                 let mut edited = project.document.clone();
                 input

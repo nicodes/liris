@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ac48c4dad5b1bcc47d649ec883dad4eb7db7f03a65425270c13d8fd0bdbaa49f -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e8c621c4bf820dfd36c4337895dce92c28b676d2004dee626b45b2807f846dc4 -->
 
 # Liris
 
@@ -1396,6 +1396,42 @@ The sheet includes a full cell for every frame, including holds. Cells run left 
 
 The TexturePacker JSON frame map uses the filename stem with the original one-based frame number. Timeline frame 3 is `badge-run_0004` in the first example. Each entry includes an untrimmed rectangle and a duration in milliseconds. Durations use the same rounding and 50 fps playback limit as GIF. The metadata records the original frame rate.
 
+### Bring an animation into Draw
+
+In **Draw → Projects → Import Animate or SVG animation**, select a file or an XFL folder. Review the scene, frame count, editable channels and omissions. Open it as a new drawing or replace the current drawing in one undoable edit.
+
+```sh
+printf '%s\n' '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="80"><rect id="marker" x="8" y="25" width="30" height="30" fill="#cf6127"><animate attributeName="x" values="8;122;8" keyTimes="0;0.5;1" dur="2s" fill="freeze"/></rect></svg>' > marker.svg
+liris draw inspect-draw-animation marker.svg --fps 12
+liris draw import-draw-animation marker.json marker.svg --fps 12
+liris video render marker.json midpoint.png --frame 12 --format png
+liris draw new rehearsal.json --width 160 --height 80
+liris draw replace-draw-animation rehearsal.json marker.svg --fps 12 --if-revision 0
+liris draw undo rehearsal.json
+```
+
+Pass a ZIP-based FLA file or XFL project to the same commands. Use `--scene 2` for the second scene. These projects supply their own frame rate. Convert binary FLA files to XFL first. In SVG, supported one-shot opacity, rectangle position and translation animations become editable keys. Review any warnings before adding `--allow-loss true`. A replacement requires the saved revision and replaces the entire document. Keep a separate project for other work.
+
+### Import a composition or Lottie file
+
+In **Video → Projects → Import animation**, choose an AEP, AEPX or Lottie JSON file. Inspect the composition IDs and supported layers before opening a new Video project.
+
+```sh
+liris video new signal.json --width 160 --height 80
+liris video set-timeline signal.json --frames 12 --fps 12
+liris draw create signal.json ellipse light --x 8 --y 24 --width 32 --height 32 --fill '#22a488'
+liris video set-key signal.json light --frame 0 --x 8
+liris video set-key signal.json light --frame 11 --x 120
+liris video render signal.json signal-motion.json --format lottie
+liris video read-animation signal-motion.json
+liris video import-animation reopened-signal.json signal-motion.json --composition 1
+liris video render reopened-signal.json signal.png --format png --frame 11
+```
+
+Inspect with `read-animation`, then pass the selected ID to `import-animation`. Add `--allow-loss` only after checking the selected composition's omissions. With standard input, specify `--format aep`, `--format aepx` or `--format lottie`.
+
+AEP and AEPX import supports flat 2D solid layers with static anchor, scale and rotation and whole-frame position and opacity keys. Lottie imports supported flat vector shapes, static parent transforms and embedded PNGs. A PNG remains a raster layer. Linked footage, nested compositions, expressions, masks and effects are outside this importer.
+
 ### Export a Lottie animation
 
 In Draw or Video choose **Lottie JSON** in the export settings. **Editable vectors** keeps supported shapes and their motion editable. Choose **Rendered frames** to include raster images, masks or other unsupported artwork as composited PNG frames. Both produce a single self-contained, silent JSON file.
@@ -2743,6 +2779,28 @@ liris docs export-redacted-pdf passage.json route-copy.pdf --dpi 96 --if-revisio
 
 Inspect the separate copy before sharing. Flattening replaces marked pixels and removes searchable text, annotations and comments from every page. The supported resolution is 72–240 dpi. Documents with interactive form fields or unsupported source artwork cannot be flattened here.
 
+### Reuse slide masters and layouts
+
+Open **Docs → Slides → Masters**. Set the palette on a theme, define the default placeholders on a master and adjust their positions for each layout. Apply the layout by slide ID. A local position override stays on its slide when you edit the parent layout.
+
+```sh
+liris docs new watch.json
+liris docs add-slide watch.json opening --layout content --title 'Winter sky' --body 'Look to the east.' --notes 'Wait for the stars.'
+liris docs set-master-theme watch.json polar --name 'Polar night' --background '#102d40' --ink '#ffefce' --accent '#84d4bd'
+liris docs set-slide-master watch.json field --name 'Field notes' --theme polar
+liris docs set-master-layout watch.json guide --name 'Observation' --master field
+liris docs set-layout-placeholder watch.json guide title --bounds 72,72,816,95 --font serif --size 48
+liris docs apply-master-layout watch.json opening --layout guide
+liris docs set-slide-placeholder watch.json opening body --bounds 76,220,650,100 --size 28
+liris docs read-slide-masters watch.json --slide opening
+liris docs export-slides watch.json field.potx
+liris docs import observing.json field.potx
+liris docs read-slide-masters observing.json --slide slide-1
+liris docs export-slides observing.json observing.ppsx
+```
+
+Bounds are x, y, width and height in points. Use `reset-slide-placeholder` to clear a local override. Use `reset-layout-placeholder` to remove a layout override. Inspect the effective slide after changing an ancestor. The theme, master and layout commands share revision checks with Studio.
+
 ### Export a PowerPoint presentation
 
 In **Docs → Slides → Export**, choose **Visible slides** to share a copy that excludes hidden slides and speaker notes. **Full deck** includes both. Save drafts before exporting.
@@ -2752,7 +2810,7 @@ liris docs export-slides trails.json trails-public.pptx --visible --if-revision 
 liris docs export-slides trails.json trails-full.pptx --if-revision 9
 ```
 
-The CLI exports a full deck by default. Use `--visible` for a copy to present or share. The result must contain at least one slide. Pass `-` to stream PowerPoint bytes to standard output. A file destination must be a new `.pptx` file.
+The CLI exports a full deck by default. Use `--visible` for a copy to present or share. The result must contain at least one slide. Pass `-` to stream PowerPoint bytes to standard output. Choose a new `.pptx` presentation, `.potx` template or `.ppsx` slide show. When streaming, pass `--format potx` or `--format ppsx` for those package types.
 
 Each widescreen slide contains editable text from its current layout. A blank slide stays blank. A title-only slide omits the body, and only the two-column layout uses the second column. Text in other fields stays in the Liris project. Fonts and line wrapping may vary across viewers.
 
@@ -2767,9 +2825,9 @@ liris docs set-slide reopened-trails.json slide-1 --title 'Island trails in spri
 liris docs export-slides reopened-trails.json spring.pptx --visible --if-revision 1
 ```
 
-The importer reads simple widescreen PowerPoint files up to 32 MiB. Use `--format pptx` with standard input. Slide IDs follow the original presentation order, starting at `slide-1`. Reordering a slide in Liris keeps its ID.
+The importer reads supported widescreen PPTX, POTX and PPSX files up to 32 MiB. Use `--format pptx` with standard input. Slide IDs follow the original presentation order, starting at `slide-1`. Reordering a slide in Liris keeps its ID.
 
-The six supported layouts carry over placeholder text, hidden status and speaker notes. Liris themes are preserved. Other themes use Paper. List items become plain lines. Rich formatting and exact positions do not carry over. Files with unsupported content, including pictures, charts, animations, transitions or external resources, are refused. Keep the original PowerPoint file for its appearance and any content outside this scope.
+The six supported layouts carry over placeholder text, hidden status and speaker notes. Supported custom masters keep their palettes, placeholder bounds, layout choices and slide overrides. Simple decks can fall back to Paper. List items become plain lines. Rich formatting and unsupported layout details can change. Files with unsupported content, including pictures, charts, animations, transitions or external resources, are refused. Keep the original PowerPoint file for its appearance and any content outside this scope.
 
 ## Batch edits
 

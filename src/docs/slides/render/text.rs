@@ -40,6 +40,7 @@ pub(in crate::docs::slides) struct Text {
 
 pub(in crate::docs) struct TextLine {
     pub(in crate::docs) source: String,
+    pub(in crate::docs) x: f64,
     pub(in crate::docs) width: f64,
     pub(in crate::docs) baseline: f64,
 }
@@ -201,6 +202,7 @@ impl Typeface {
                 return Ok(None);
             }
             text_lines.push(TextLine {
+                x: 0.0,
                 source: line.source,
                 width: line.span * ratio,
                 baseline: ascender + index as f64 * step,

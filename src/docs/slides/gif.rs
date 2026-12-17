@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use gif::{DisposalMethod, Encoder, EncodingError, Frame, Repeat};
 
-use super::{Document, Slide, SlideTheme, artwork::WIDTH, render::SlideRenderPlan};
+use super::{Deck, Document, Slide, artwork::WIDTH, render::SlideRenderPlan};
 use crate::{
     ANIMATION_MAX_PIXELS, GIF_MAX_BYTES, animation_export::indexed_gif_palette,
     bounded_output::LimitedOutput,
@@ -44,7 +44,7 @@ pub struct SlideGifInfo {
 
 struct Plan<'a> {
     info: SlideGifInfo,
-    theme: SlideTheme,
+    deck: &'a Deck,
     slides: Vec<&'a Slide>,
 }
 
@@ -86,18 +86,14 @@ impl Document {
                 frames: slides.len(),
                 delay_centiseconds: delay,
             },
-            theme: deck.theme,
+            deck,
             slides,
         })
     }
 
     /// Exports ordered slides as a silent GIF, using one full opaque frame per selected slide.
     pub fn export_slides_gif(&self, options: SlideGifOptions<'_>) -> Result<Vec<u8>, String> {
-        let Plan {
-            info,
-            theme,
-            slides,
-        } = self.slide_gif_plan(options)?;
+        let Plan { info, deck, slides } = self.slide_gif_plan(options)?;
         let SlideGifInfo {
             width,
             height,
@@ -111,7 +107,7 @@ impl Document {
             encoder.set_repeat(Repeat::Infinite).map_err(encode_error)?;
         }
         for slide in slides {
-            let bitmap = SlideRenderPlan::new(slide, theme)
+            let bitmap = SlideRenderPlan::for_deck(slide, deck)
                 .and_then(|plan| plan.render_sized(width, height, false))
                 .map_err(|error| format!("slide {:?}: {error}", slide.id))?;
             let (palette, indices) = indexed_gif_palette(bitmap.data(), false);

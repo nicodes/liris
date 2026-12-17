@@ -4517,7 +4517,8 @@ fn docs_docx_interchange_supports_files_pipes_and_format_override() {
     assert_eq!(
         info["options"][0]["values"],
         json!([
-            "txt", "docx", "odt", "rtf", "doc", "csv", "tsv", "xlsx", "xlsm", "ods", "pptx"
+            "txt", "docx", "odt", "rtf", "doc", "csv", "tsv", "xlsx", "xlsm", "ods", "pptx",
+            "potx", "ppsx"
         ])
     );
     assert!(info["docx_scope"].as_str().unwrap().contains("direct bold"));
@@ -25056,4 +25057,138 @@ fn draw_vector_pdf_roundtrips_clipped_rgb_gradient_and_board_dimensions() {
     }
     workspace.fails(&["inspect-vector-pdf-export", PROJECT, "--board", "missing"]);
     workspace.fails(&["export-vector-pdf", PROJECT, "bad.svg"]);
+}
+
+#[path = "support/draw_animation.rs"]
+mod draw_animation_fixture;
+
+#[test]
+fn draw_animation_import_fla_xfl_retains_symbols_morphs_spans_and_pixels() {
+    use draw_animation_fixture::{CHIP, XFL, archive};
+    let workspace = Workspace::new();
+    fs::write(workspace.0.join("stage.fla"), archive(false)).unwrap();
+    fs::write(workspace.0.join("unsafe.fla"), archive(true)).unwrap();
+    fs::create_dir_all(workspace.0.join("Stage/LIBRARY")).unwrap();
+    fs::write(workspace.0.join("Stage/DOMDocument.xml"), XFL).unwrap();
+    fs::write(workspace.0.join("Stage/Stage.xfl"), "PROXY-CS5").unwrap();
+    fs::write(workspace.0.join("Stage/LIBRARY/Chip.xml"), CHIP).unwrap();
+    let report = workspace.ok(&["inspect-draw-animation", "stage.fla"]);
+    assert_eq!(report["fps"], 12.0);
+    assert_eq!(report["frames"], 7);
+    assert_eq!(report["symbol_count"], 1);
+    assert_eq!(report["layers"][0]["keyframes"][0]["tween"], "classic");
+    assert_eq!(report["layers"][1]["keyframes"][0]["tween"], "shape");
+    assert_eq!(report["layers"][1]["keyframes"][2]["objects"], 0);
+    assert!(report["warnings"].as_array().unwrap().is_empty());
+    workspace.ok(&["import-draw-animation", PROJECT, "stage.fla"]);
+    workspace.ok(&["import-draw-animation", "folder.json", "Stage/Stage.xfl"]);
+    workspace.fails(&["inspect-draw-animation", "unsafe.fla"]);
+    let project = workspace.ok(&["inspect", PROJECT]);
+    let layers = project["layers"].as_array().unwrap();
+    let classic = layers
+        .iter()
+        .find(|layer| layer["id"] == "xfl-1-0-1")
+        .unwrap();
+    assert_eq!(classic["keyframes"][1]["x"], 60.0);
+    assert_eq!(classic["instance"]["symbol"], "graphic-1");
+    assert_eq!(classic["span"], json!({"start":0,"end":4}));
+    let morph = layers
+        .iter()
+        .find(|layer| layer["id"] == "xfl-2-0-1")
+        .unwrap();
+    assert_eq!(morph["keyframes"][1]["shape"]["fill"], "#805040");
+    for frame in 0..7 {
+        let frame = frame.to_string();
+        let fla = workspace.run(&["render", PROJECT, "-", "--frame", &frame]);
+        let xfl = workspace.run(&["render", "folder.json", "-", "--frame", &frame]);
+        assert!(fla.status.success() && xfl.status.success());
+        assert_eq!(fla.stdout, xfl.stdout);
+    }
+    let snapshot = liris::ProjectFile::new(workspace.0.join(PROJECT))
+        .read()
+        .unwrap();
+    let frame = snapshot.document.at_frame(2).unwrap();
+    let svg = frame.svg().unwrap();
+    let reopened = liris::Document::from_svg(&svg).unwrap();
+    let image = frame.render_png(None, 2, None).unwrap();
+    assert_eq!(image, reopened.render_png(None, 2, None).unwrap());
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    workspace.fails(&[
+        "replace-draw-animation",
+        PROJECT,
+        "unsafe.fla",
+        "--if-revision",
+        "0",
+    ]);
+    workspace.fails(&[
+        "replace-draw-animation",
+        PROJECT,
+        "stage.fla",
+        "--if-revision",
+        "9",
+    ]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+}
+
+#[test]
+fn draw_animation_import_svg_transform_and_opacity_remain_editable() {
+    let workspace = Workspace::new();
+    fs::write(workspace.0.join("motion.svg"), draw_animation_fixture::SVG).unwrap();
+    let report = workspace.ok(&["inspect-draw-animation", "motion.svg", "--fps", "12"]);
+    assert_eq!(report["animated_channels"], 3);
+    assert_eq!(report["frames"], 13);
+    workspace.ok(&[
+        "import-draw-animation",
+        PROJECT,
+        "motion.svg",
+        "--fps",
+        "12",
+    ]);
+    let sample = workspace.ok(&["sample", PROJECT, "--frame", "6"]);
+    let badge = sample["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["id"] == "badge")
+        .unwrap();
+    assert_eq!(badge["x"], 57.5);
+    assert_eq!(badge["y"], 32.5);
+    assert_eq!(badge["opacity"], 0.4);
+    let risky =
+        draw_animation_fixture::SVG.replace("dur=\"1s\"", "dur=\"1s\" repeatCount=\"indefinite\"");
+    fs::write(workspace.0.join("warning.svg"), risky).unwrap();
+    let report = workspace.ok(&["inspect-draw-animation", "warning.svg"]);
+    assert!(!report["warnings"].as_array().unwrap().is_empty());
+    workspace.fails(&[
+        "replace-draw-animation",
+        PROJECT,
+        "warning.svg",
+        "--if-revision",
+        "0",
+    ]);
+    workspace.ok(&[
+        "replace-draw-animation",
+        PROJECT,
+        "warning.svg",
+        "--allow-loss",
+        "true",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(workspace.ok(&["inspect", PROJECT])["timeline"]["frames"], 1);
+    workspace.ok(&["undo", PROJECT, "--if-revision", "1"]);
+    assert_eq!(
+        workspace.ok(&["inspect", PROJECT])["timeline"]["frames"],
+        13
+    );
+    for verb in workspace.ok(&["help"])["animation_import"]["commands"]
+        .as_array()
+        .unwrap()
+    {
+        let verb = verb.as_str().unwrap();
+        assert_eq!(
+            workspace.ok(&["describe", verb]),
+            workspace.ok(&[verb, "--help"])
+        );
+    }
 }

@@ -7,6 +7,8 @@ use super::{Document, valid_layer_id};
 use crate::present;
 
 mod artwork;
+mod masters;
+pub(crate) use masters::MasterEdit;
 mod gif;
 mod selection;
 pub use gif::{
@@ -22,7 +24,9 @@ pub use pdf::{PDF_MAX_BYTES, SlidePaper, SlidePdfInfo, SlidePdfLayout, SlidePdfO
 pub(super) mod render;
 pub use outline::OUTLINE_MAX_BYTES;
 pub(crate) use outline::OutlineImport;
-pub use pptx::{PPTX_IMPORT_MAX_BYTES, PPTX_MAX_BYTES, PhotoSlideLayout, PhotoSlidesOptions};
+pub use pptx::{
+    PPTX_IMPORT_MAX_BYTES, PPTX_MAX_BYTES, PhotoSlideLayout, PhotoSlidesOptions, PowerPointFormat,
+};
 pub use render::{SLIDE_IMAGE_MAX_SCALE, SlideImageFormat};
 
 pub const MAX_SLIDES: usize = 512;
@@ -58,6 +62,8 @@ pub(super) struct Deck {
     theme: SlideTheme,
     #[serde(default, deserialize_with = "read_slides")]
     slides: Vec<Slide>,
+    #[serde(default, skip_serializing_if = "masters::Masters::is_empty")]
+    masters: masters::Masters,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -70,6 +76,12 @@ struct Slide {
     secondary: String,
     notes: String,
     hidden: bool,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    custom: Option<masters::Local>,
 }
 
 fn read_slides<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Slide>, D::Error> {
@@ -114,6 +126,8 @@ struct SlideView<'a> {
     body: &'a str,
     secondary: &'a str,
     hidden: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    custom: Option<&'a masters::Local>,
 }
 
 #[derive(Deserialize, Default)]
@@ -167,7 +181,14 @@ impl SlidePatch {
 
 impl Slide {
     fn size(&self) -> usize {
-        self.title.len() + self.body.len() + self.secondary.len() + self.notes.len()
+        self.title.len()
+            + self.body.len()
+            + self.secondary.len()
+            + self.notes.len()
+            + self
+                .custom
+                .as_ref()
+                .map_or(0, |local| local.text.values().map(String::len).sum())
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -201,6 +222,7 @@ impl Slide {
             body: &self.body,
             secondary: &self.secondary,
             hidden: self.hidden,
+            custom: self.custom.as_ref(),
         }
     }
 }
@@ -224,6 +246,7 @@ impl Deck {
                 return Err(format!("duplicate slide ID {:?}", slide.id));
             }
         }
+        self.masters.validate(&self.slides)?;
         self.check_text_size(0, 0)
     }
 

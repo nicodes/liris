@@ -8612,6 +8612,71 @@ fn studio_slide_pptx_is_revision_guarded_and_matches_cli() {
 }
 
 #[test]
+fn studio_slide_masters_guard_resolved_preview_and_editable_exchange() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"add_slide","id":"ridge","title":"Survey ridge","body":"Control point","notes":"Wind record"},
+        {"op":"edit_slide_master","edit":{"kind":"set-master","id":"field","name":"Field"}},
+        {"op":"edit_slide_master","edit":{"kind":"set-layout","id":"station","name":"Station","master":"field"}},
+        {"op":"edit_slide_master","edit":{"kind":"set-layout-placeholder","layout":"station","id":"body","patch":{"bounds":[132,192,450,112]}}},
+        {"op":"edit_slide_master","edit":{"kind":"use-layout","slide":"ridge","layout":"station"}}
+    ]})).assert_status(200);
+    studio
+        .get("/slide-masters?revision=0&slide=ridge")
+        .assert_status(409);
+    let response = studio.get("/slide-masters?revision=1&slide=ridge");
+    response.assert_status(200);
+    assert_eq!(
+        response.json()["selected"]["slots"]["body"]["bounds"],
+        json!([132.0, 192.0, 450.0, 112.0])
+    );
+    let stale = workspace
+        .liris()
+        .args([
+            "docs",
+            "read-slide-masters",
+            "main.json",
+            "--if-revision",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    assert!(!stale.status.success());
+    let png = studio.get("/slide.png?revision=1&id=ridge");
+    png.assert_status(200);
+    assert!(png.body.starts_with(b"\x89PNG"));
+    for format in ["pptx", "potx", "ppsx"] {
+        studio
+            .get(&format!("/slides.{format}?revision=0&visible=false"))
+            .assert_status(409);
+        let response = studio.get(&format!("/slides.{format}?revision=1&visible=false"));
+        response.assert_status(200);
+        let cli = workspace
+            .liris()
+            .args([
+                "docs",
+                "export-slides",
+                "main.json",
+                "-",
+                "--format",
+                format,
+                "--if-revision",
+                "1",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        assert_eq!(response.body, cli.stdout);
+    }
+}
+
+#[test]
 fn studio_import_pptx_creates_new_editable_project_and_rejects_bad_uploads() {
     let workspace = Workspace::new();
     workspace.new_project("main.json");
@@ -13186,4 +13251,159 @@ fn studio_draw_vector_pdf_preflights_and_places_using_guarded_history() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn video_animation_exchange_inspects_without_writes_and_opens_isolated_project() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let input = json!({"v":"5.12.0","nm":"Map card","ip":0,"op":12,"fr":12,"w":64,"h":32,
+        "layers":[
+            {"ty":1,"ind":1,"nm":"Amber","ip":0,"op":12,"sw":20,"sh":16,"sc":"#e28828","ks":{"p":{"a":0,"k":[5,5]}}},
+            {"ty":2,"ind":2,"nm":"External","ip":0,"op":12,"refId":"linked"}
+        ],
+        "assets":[{"id":"linked","w":1,"h":1,"u":"file:///","p":"private.png","e":0}]
+    });
+    let input = serde_json::to_vec(&input).unwrap();
+    let upload = |path: &str, origin: &str| {
+        studio.raw(
+        &format!("POST {path} HTTP/1.1\r\nHost: {}\r\nOrigin: {origin}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",studio.authority,input.len()), &input)
+    };
+    let origin = format!("http://{}", studio.authority);
+    let inspect = upload("/read-animation?format=lottie", &origin);
+    inspect.assert_status(200);
+    let comp = &inspect.json()["compositions"][0];
+    assert_eq!(comp["editable_layers"], 1);
+    assert!(
+        comp["losses"][0]
+            .as_str()
+            .unwrap()
+            .contains("external image")
+    );
+    upload("/import-animation?format=lottie", "http://example.invalid").assert_status(403);
+    upload("/import-animation?format=lottie", &origin).assert_status(422);
+    assert!(!studio.library.exists() || fs::read_dir(&studio.library).unwrap().next().is_none());
+    let saved = upload(
+        "/import-animation?format=lottie&composition=1&allow_loss=true",
+        &origin,
+    );
+    saved.assert_status(201);
+    let saved = saved.json();
+    assert_eq!(saved["project"]["name"], "Map card");
+    let project_url = saved["project"]["url"].as_str().unwrap();
+    let project = project_url.trim_end_matches('/');
+    let initial = studio.get(&format!("{project}/state")).json();
+    assert_eq!(initial["revision"], 0);
+    assert_eq!(initial["layers"][0]["name"], "Amber");
+    studio
+        .post(
+            &format!("{project}/apply"),
+            json!({"revision":0,"changes":[{"op":"set_key","id":"animation-1","frame":4,"x":27}]}),
+        )
+        .assert_status(200);
+    studio
+        .post(
+            &format!("{project}/apply"),
+            json!({"revision":0,"changes":[{"op":"set_key","id":"animation-1","frame":4,"x":22}]}),
+        )
+        .assert_status(409);
+    studio
+        .post(&format!("{project}/undo"), json!({"revision":1}))
+        .assert_status(200);
+    let reverted = studio.get(&format!("{project}/state")).json();
+    assert_eq!(reverted["layers"], initial["layers"]);
+    assert_eq!(studio.get("/state").json()["revision"], 0);
+
+    fs::write(workspace.0.join("exchange.json"), &input).unwrap();
+    let cli = |args: &[&str]| workspace.liris().arg("video").args(args).output().unwrap();
+    assert!(cli(&["read-animation", "exchange.json"]).status.success());
+    assert!(
+        !cli(&["import-animation", "native.json", "exchange.json"])
+            .status
+            .success()
+    );
+    assert!(!workspace.0.join("native.json").exists());
+    let imported = cli(&[
+        "import-animation",
+        "native.json",
+        "exchange.json",
+        "--allow-loss",
+    ]);
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let bytes = fs::read(workspace.0.join("native.json")).unwrap();
+    assert!(
+        !cli(&[
+            "import-animation",
+            "native.json",
+            "exchange.json",
+            "--allow-loss"
+        ])
+        .status
+        .success()
+    );
+    assert_eq!(fs::read(workspace.0.join("native.json")).unwrap(), bytes);
+}
+
+#[path = "support/draw_animation.rs"]
+mod draw_animation_fixture;
+
+#[test]
+fn studio_draw_animation_import_previews_and_replaces_with_revision_guard() {
+    use draw_animation_fixture::{CHIP, SVG, XFL, archive};
+    let workspace = Workspace::new();
+    workspace.new_project("stage.json");
+    let studio = workspace.serve(&["stage.json"]);
+    studio.get("/draw-animation-import.js").assert_status(200);
+    let post = |path: &str, media: &str, bytes: &[u8]| {
+        studio.raw(&format!(
+        "POST {path} HTTP/1.1\r\nHost: {}\r\nOrigin: http://{}\r\nContent-Type: {media}\r\nX-Liris-Filename: Stage.fla\r\nContent-Length: {}\r\n\r\n",
+        studio.authority,studio.authority,bytes.len()),bytes)
+    };
+    let fla = archive(false);
+    let preview = post(
+        "/inspect-draw-animation?format=fla&frame=2",
+        "application/octet-stream",
+        &fla,
+    );
+    preview.assert_status(200);
+    assert_eq!(preview.json()["report"]["symbol_count"], 1);
+    assert!(preview.json()["svg"].as_str().unwrap().contains("<path"));
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let files = json!({"files":[{"path":"DOMDocument.xml","base64":STANDARD.encode(XFL)},
+        {"path":"LIBRARY/Chip.xml","base64":STANDARD.encode(CHIP)}]});
+    post(
+        "/inspect-draw-animation?format=xfl&folder=true",
+        "application/json",
+        &serde_json::to_vec(&files).unwrap(),
+    )
+    .assert_status(200);
+    post(
+        "/replace-draw-animation?format=fla&revision=2",
+        "application/octet-stream",
+        &fla,
+    )
+    .assert_status(409);
+    post(
+        "/replace-draw-animation?format=fla&revision=0",
+        "application/octet-stream",
+        &fla,
+    )
+    .assert_status(200);
+    assert_eq!(studio.get("/state").json()["timeline"]["frames"], 7);
+    let svg = post(
+        "/inspect-draw-animation?format=svg&fps=12&frame=6",
+        "application/octet-stream",
+        SVG.as_bytes(),
+    );
+    svg.assert_status(200);
+    assert_eq!(svg.json()["report"]["animated_channels"], 3);
+    studio
+        .post("/undo", json!({"revision":1}))
+        .assert_status(200);
+    assert!(studio.get("/state").json()["timeline"].is_null());
 }

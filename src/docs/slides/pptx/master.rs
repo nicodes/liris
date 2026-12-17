@@ -89,16 +89,25 @@ fn notes_content(xml: &mut String, text: &str) -> Result<(), String> {
 }
 
 pub(super) fn theme(palette: &Palette) -> String {
+    theme_values(
+        palette.name,
+        palette.ink,
+        palette.background,
+        palette.accent,
+    )
+}
+
+pub(super) fn theme_values(name: &str, ink: &str, background: &str, accent: &str) -> String {
     let mut xml = format!(
         "{XML}<a:theme xmlns:a=\"{DRAWING}\" name=\"{}\"><a:themeElements><a:clrScheme name=\"{}\">",
-        palette.name, palette.name
+        name, name
     );
     for (name, value) in [
-        ("dk1", palette.ink),
-        ("lt1", palette.background),
+        ("dk1", ink),
+        ("lt1", background),
         ("dk2", "232B3D"),
         ("lt2", "EBEDF3"),
-        ("accent1", palette.accent),
+        ("accent1", accent),
         ("accent2", "597792"),
         ("accent3", "438068"),
         ("accent4", "8F5C83"),

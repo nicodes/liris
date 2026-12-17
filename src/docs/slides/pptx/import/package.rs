@@ -7,7 +7,7 @@ use roxmltree::{Document, Node, ParsingOptions};
 use zip::{CompressionMethod, ZipArchive};
 
 use super::{
-    super::{CONTENT, MAX_XML_BYTES, PACKAGE_RELS, RELATIONS},
+    super::{MAX_XML_BYTES, PACKAGE_RELS, PowerPointFormat, RELATIONS},
     PPTX_IMPORT_MAX_BYTES,
 };
 
@@ -183,9 +183,15 @@ impl<'a> Package<'a> {
             .relations("")?
             .one("officeDocument")?
             .ok_or("missing PPTX presentation entry point")?;
-        if overrides.get(main).copied() != Some(format!("{CONTENT}.presentation.main+xml").as_str())
+        if ![
+            PowerPointFormat::Presentation,
+            PowerPointFormat::Template,
+            PowerPointFormat::Show,
+        ]
+        .into_iter()
+        .any(|kind| overrides.get(main).copied() == Some(kind.mime().as_str()))
         {
-            return Err("PPTX presentation has an unsupported content type".into());
+            return Err("PowerPoint file has an unsupported presentation, template or slideshow content type".into());
         }
         package.main = main.to_owned();
         Ok(package)

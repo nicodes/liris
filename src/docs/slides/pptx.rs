@@ -10,6 +10,7 @@ mod art;
 mod import;
 pub use import::PPTX_IMPORT_MAX_BYTES;
 mod master;
+mod mastered;
 mod photo;
 pub use photo::{PhotoSlideLayout, PhotoSlidesOptions};
 
@@ -71,6 +72,26 @@ impl SlideLayout {
     }
 }
 
+/// Editable PowerPoint package kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PowerPointFormat {
+    #[default]
+    Presentation,
+    Template,
+    Show,
+}
+
+impl PowerPointFormat {
+    fn mime(self) -> String {
+        let kind = match self {
+            Self::Presentation => "presentation",
+            Self::Template => "template",
+            Self::Show => "slideshow",
+        };
+        format!("{CONTENT}.{kind}.main+xml")
+    }
+}
+
 enum SlidePart<'a> {
     Text(&'a super::Slide),
     Photos(&'a photo::Page<'a>),
@@ -79,6 +100,15 @@ enum SlidePart<'a> {
 impl Document {
     /// Exports editable slides as a self-contained PowerPoint presentation.
     pub fn export_pptx(&self, visible: bool) -> Result<Vec<u8>, String> {
+        self.export_powerpoint(visible, PowerPointFormat::Presentation)
+    }
+
+    /// Exports editable PowerPoint slides in the selected presentation, template or slideshow container.
+    pub fn export_powerpoint(
+        &self,
+        visible: bool,
+        format: PowerPointFormat,
+    ) -> Result<Vec<u8>, String> {
         let deck = self
             .docs
             .as_ref()
@@ -89,10 +119,13 @@ impl Document {
             .iter()
             .filter(|slide| !(visible && slide.hidden))
             .collect();
-        if slides.is_empty() {
+        if slides.is_empty() && format != PowerPointFormat::Template {
             return Err("PPTX export requires at least one selected slide".into());
         }
         let notes = !visible && slides.iter().any(|slide| !slide.notes.is_empty());
+        if !deck.masters.is_empty() || format != PowerPointFormat::Presentation {
+            return mastered::encode(deck, &slides, notes, format);
+        }
         Self::encode_deck(
             slides.into_iter().map(SlidePart::Text),
             &Palette::from(deck.theme),
@@ -122,7 +155,7 @@ impl Document {
                 .map_err(|error| format!("cannot write PPTX: {error}"))
         };
 
-        let mut types = content_types(notes, !media.is_empty());
+        let mut types = content_types(notes, !media.is_empty(), true);
         let mut presentation = open_xml("presentation", "");
         presentation.push_str(
             "<p:sldMasterIdLst><p:sldMasterId id=\"2147483648\" r:id=\"rId1\"/></p:sldMasterIdLst>",
@@ -313,7 +346,7 @@ fn open_xml(root: &str, attributes: &str) -> String {
     )
 }
 
-fn content_types(notes: bool, images: bool) -> String {
+fn content_types(notes: bool, images: bool, base_master: bool) -> String {
     let mut types = format!(
         "{XML}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/>"
     );
@@ -325,16 +358,20 @@ fn content_types(notes: bool, images: bool) -> String {
         "ppt/presentation.xml",
         &format!("{CONTENT}.presentation.main+xml"),
     );
-    part_type(
-        &mut types,
-        "ppt/slideMasters/slideMaster1.xml",
-        &format!("{CONTENT}.slideMaster+xml"),
-    );
-    part_type(
-        &mut types,
-        "ppt/theme/theme1.xml",
-        "application/vnd.openxmlformats-officedocument.theme+xml",
-    );
+    if base_master {
+        part_type(
+            &mut types,
+            "ppt/slideMasters/slideMaster1.xml",
+            &format!("{CONTENT}.slideMaster+xml"),
+        );
+    }
+    if base_master || notes {
+        part_type(
+            &mut types,
+            "ppt/theme/theme1.xml",
+            "application/vnd.openxmlformats-officedocument.theme+xml",
+        );
+    }
     if notes {
         part_type(
             &mut types,

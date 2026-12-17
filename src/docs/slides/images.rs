@@ -75,13 +75,8 @@ impl Document {
                 return Err("slide image export cancelled".into());
             }
             let number = index + 1;
-            let bytes = render_image(
-                &deck.slides[index],
-                deck.theme,
-                options.scale,
-                options.format,
-            )
-            .map_err(|err| format!("slide {number}: {err}"))?;
+            let bytes = render_image(&deck.slides[index], deck, options.scale, options.format)
+                .map_err(|err| format!("slide {number}: {err}"))?;
             if is_cancelled() {
                 return Err("slide image export cancelled".into());
             }

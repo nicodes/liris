@@ -6,11 +6,17 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 mod aaf;
+mod animation_import;
 pub use aaf::{
     AAF_MAX_BYTES, AAF_MAX_MEDIA_BYTES, AafDestination, AafImport, AafMediaRequirement, AafOptions,
     AafSelection, AafTrackKind, read_aaf,
 };
+pub use animation_import::{ANIMATION_IMPORT_MAX_BYTES, AnimationImport, AnimationImportFormat};
 mod animation_export;
+mod draw_animation_import;
+pub use draw_animation_import::{
+    DRAW_ANIMATION_MAX_BYTES, DrawAnimationFormat, PreparedDrawAnimation,
+};
 mod arrange;
 mod artboards;
 mod audio;
@@ -153,7 +159,7 @@ pub use docs::{
     GRID_MAX_TABLE_HEADER_BYTES, GRID_MAX_TABLE_NAME_BYTES, GRID_MAX_TABLES,
     GRID_MAX_TOTAL_INPUT_BYTES, GRID_TABLE_STYLES, MAX_DECK_TEXT_BYTES, MAX_SLIDE_FIELD_BYTES,
     MAX_SLIDE_TITLE_BYTES, MAX_SLIDES, MergeFormat, OUTLINE_MAX_BYTES, PDF_MAX_BYTES,
-    PPTX_IMPORT_MAX_BYTES, PPTX_MAX_BYTES, PhotoSlideLayout, PhotoSlidesOptions,
+    PPTX_IMPORT_MAX_BYTES, PPTX_MAX_BYTES, PhotoSlideLayout, PhotoSlidesOptions, PowerPointFormat,
     SLIDE_GIF_MAX_SECONDS, SLIDE_GIF_MAX_WIDTH, SLIDE_GIF_MIN_SECONDS, SLIDE_GIF_MIN_WIDTH,
     SLIDE_IMAGE_MAX_SCALE, SLIDE_IMAGES_MAX_BYTES, SLIDE_IMAGES_MAX_PIXELS, SlideGifInfo,
     SlideGifOptions, SlideImageFormat, SlideImagesOptions, SlidePaper, SlidePdfInfo,
@@ -1094,6 +1100,9 @@ enum Change {
         id: String,
     },
     ImportOutline(docs::OutlineImport),
+    EditSlideMaster {
+        edit: docs::MasterEdit,
+    },
     SetSlideTheme {
         theme: docs::SlideTheme,
     },
@@ -1606,6 +1615,7 @@ impl Change {
             | Self::MoveSlide { .. }
             | Self::RemoveSlide { .. }
             | Self::ImportOutline(..)
+            | Self::EditSlideMaster { .. }
             | Self::SetSlideTheme { .. }
             | Self::SetMesh(..)
             | Self::RemoveMesh {}
@@ -2662,6 +2672,7 @@ impl Document {
             Change::DuplicateSlide { id, new_id } => self.duplicate_slide(&id, new_id)?,
             Change::MoveSlide { id, index } => self.move_slide(&id, index)?,
             Change::RemoveSlide { id } => self.remove_slide(&id)?,
+            Change::EditSlideMaster { edit } => self.edit_slide_master(edit)?,
             Change::SetSlideTheme { theme } => self.set_slide_theme(theme),
             Change::ImportOutline(import) => self.import_outline(import)?,
 

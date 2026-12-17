@@ -1,3 +1,4 @@
+pub(crate) mod animation_exchange;
 pub(crate) mod captions;
 pub(crate) mod compositions;
 pub(crate) mod expression;
@@ -18,6 +19,8 @@ use serde_json::{Value, json};
 use crate::{Result, audio};
 
 pub(super) const VERBS: &[&str] = &[
+    "read-animation",
+    "import-animation",
     "read-aaf",
     "import-aaf",
     "place-aaf",

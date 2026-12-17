@@ -156,6 +156,7 @@ pub(super) fn pdf(report: &Report, pagination: &Pagination) -> Result<Vec<u8>, S
                     &mut out,
                     &mut fonts,
                     &TextLine {
+                        x: 0.0,
                         source: line.text.clone(),
                         width: f64::from(line.width),
                         baseline: 0.0,

@@ -10,6 +10,7 @@ use super::{
     DRAWING, PRESENTATION, RELATIONS,
 };
 
+mod mastered;
 mod package;
 
 use package::{Package, attribute, parse_xml};
@@ -24,6 +25,37 @@ impl Document {
     /// Reads a self-contained 16:9 PowerPoint deck as editable slide text, layout and notes.
     pub fn from_pptx(bytes: &[u8]) -> Result<Self, String> {
         let mut package = Package::open(bytes)?;
+        let main = package.main.clone();
+        let relations = package.relations(&main)?;
+        let legacy = if relations.count("slideMaster") == 1 {
+            let master = relations
+                .one("slideMaster")?
+                .expect("single slide master")
+                .to_owned();
+            let relation = package.relations(&master)?;
+            if master == "ppt/slideMasters/slideMaster1.xml" && relation.count("slideLayout") == 6 {
+                let theme = relation
+                    .one("theme")?
+                    .ok_or("PPTX master lacks a theme")?
+                    .to_owned();
+                let source = package.read(&theme)?;
+                let text = parse_xml(&source)?;
+                text.descendants()
+                    .any(|node| is_a(node, "fontScheme") && node.attribute("name") == Some("Liris"))
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if legacy {
+            Self::from_legacy_pptx(package)
+        } else {
+            mastered::read(package)
+        }
+    }
+
+    fn from_legacy_pptx(mut package: Package<'_>) -> Result<Self, String> {
         let story = package.read(&package.main.clone())?;
         let xml = parse_xml(&story)?;
         let root = xml.root_element();
@@ -104,6 +136,7 @@ impl Document {
         let mut deck = Deck {
             theme,
             slides: Vec::with_capacity(paths.len()),
+            ..Deck::default()
         };
         let mut layout_cache = HashMap::new();
         let mut notes_paths = HashSet::new();

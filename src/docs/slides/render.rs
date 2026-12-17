@@ -1,8 +1,9 @@
-use resvg::tiny_skia::{Color, FillRule, Paint, Pixmap, Transform};
+use resvg::tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
 
 use super::{
-    Document, Slide, SlideTheme,
+    Deck, Document, Slide, SlideTheme,
     artwork::{Artwork, BOTTOM, COLUMN_GAP, HEIGHT, Palette, SIDES, TEXT_GAP, TOP, WIDE, WIDTH},
+    masters::{Align, Font, Vertical},
 };
 use crate::{
     jpeg_render::{JPEG_DEFAULT_QUALITY, JPEG_MAX_BYTES, encode_jpeg},
@@ -127,6 +128,56 @@ impl SlideRenderPlan {
         Err("slide text does not fit at a readable font size".into())
     }
 
+    pub(super) fn for_deck(slide: &Slide, deck: &Deck) -> Result<Self, String> {
+        let Some(resolved) = deck.masters.resolve(deck, slide)? else {
+            return Self::new(slide, deck.theme);
+        };
+        let background = color(&resolved.background);
+        let mut ink = Vec::new();
+        let mut sans = Typeface::new(false)?;
+        let mut serif = Typeface::new(true)?;
+        let mut geometry = 1_000_000usize;
+        for (id, placeholder) in resolved.slots {
+            let slot = placeholder.slot;
+            if !slot.visible || placeholder.text.is_empty() {
+                continue;
+            }
+            let text = prepare_text(placeholder.text);
+            let [left, top, width, height] = slot.bounds;
+            let face = match slot.font {
+                Font::Sans => &mut sans,
+                Font::Serif => &mut serif,
+            };
+            let layout = (7..=20)
+                .rev()
+                .find_map(|step| {
+                    let size = f64::from(slot.size) * f64::from(step) / 20.0;
+                    if size < 6.0 {
+                        return None;
+                    }
+                    face.fit(&text, size, 1.2, f64::from(width), f64::from(height))
+                        .transpose()
+                })
+                .transpose()?
+                .ok_or_else(|| format!("text does not fit inside placeholder {id:?}"))?;
+            let layout = align_text(face, layout, slot.align, width, &mut geometry)?;
+            let free = (height - layout.height as f32).max(0.0);
+            let y = top
+                + match slot.vertical {
+                    Vertical::Top => 0.0,
+                    Vertical::Middle => free / 2.0,
+                    Vertical::Bottom => free,
+                };
+            ink.push(Ink {
+                text: layout,
+                x: left,
+                y,
+                color: color(&slot.color),
+            });
+        }
+        Ok(Self { background, ink })
+    }
+
     pub(super) fn render(&self, scale: u32, transparent: bool) -> Result<Pixmap, String> {
         if !(1..=SLIDE_IMAGE_MAX_SCALE).contains(&scale) {
             return Err(format!(
@@ -159,6 +210,42 @@ impl SlideRenderPlan {
     }
 }
 
+fn align_text(
+    face: &mut Typeface,
+    mut text: Text,
+    align: Align,
+    width: f32,
+    geometry: &mut usize,
+) -> Result<Text, String> {
+    if align == Align::Left {
+        if let Some(path) = &text.path {
+            *geometry = geometry
+                .checked_sub(path.points().len())
+                .ok_or("slide placeholder geometry exceeds its work limit")?;
+        }
+        return Ok(text);
+    }
+    let mut paths = PathBuilder::new();
+    for line in &mut text.lines {
+        let free = (f64::from(width) - line.width).max(0.0);
+        let x = if align == Align::Center {
+            free / 2.0
+        } else {
+            free
+        };
+        let (_, path) = face.glyph_run(&line.source, text.size as f32, false, geometry)?;
+        if let Some(path) = path {
+            let path = path
+                .transform(Transform::from_translate(x as f32, line.baseline as f32))
+                .ok_or("invalid aligned slide glyph positions")?;
+            paths.push_path(&path);
+        }
+        line.x = x;
+    }
+    text.path = paths.finish();
+    Ok(text)
+}
+
 pub(super) fn prepare_text(text: &str) -> String {
     text.replace("\r\n", "\n")
         .replace('\r', "\n")
@@ -166,7 +253,7 @@ pub(super) fn prepare_text(text: &str) -> String {
 }
 
 fn color(hex: &str) -> Color {
-    let rgb = u32::from_str_radix(hex, 16).expect("static slide palette");
+    let rgb = u32::from_str_radix(hex.trim_start_matches('#'), 16).expect("static slide palette");
     Color::from_rgba8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255)
 }
 
@@ -189,18 +276,18 @@ impl Document {
             .and_then(|docs| docs.deck.as_ref())
             .ok_or("document has no slide deck")?;
         let slide = &deck.slides[deck.index(id)?];
-        render_image(slide, deck.theme, scale, format)
+        render_image(slide, deck, scale, format)
     }
 }
 
 pub(super) fn render_image(
     slide: &Slide,
-    theme: SlideTheme,
+    deck: &Deck,
     scale: u32,
     format: SlideImageFormat,
 ) -> Result<Vec<u8>, String> {
     let transparent = format == SlideImageFormat::TransparentPng;
-    let pixels = SlideRenderPlan::new(slide, theme)?.render(scale, transparent)?;
+    let pixels = SlideRenderPlan::for_deck(slide, deck)?.render(scale, transparent)?;
     let width = pixels.width();
     let height = pixels.height();
     let mut rgba = pixels.take();

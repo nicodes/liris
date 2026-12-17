@@ -68,6 +68,21 @@ pub(super) const VERBS: &[&str] = &[
     "slides",
     "export-slides",
     "render-slide",
+    "read-slide-masters",
+    "set-master-theme",
+    "remove-master-theme",
+    "set-slide-master",
+    "remove-slide-master",
+    "set-master-placeholder",
+    "remove-master-placeholder",
+    "set-master-layout",
+    "remove-master-layout",
+    "set-layout-placeholder",
+    "reset-layout-placeholder",
+    "apply-master-layout",
+    "set-slide-placeholder",
+    "reset-slide-placeholder",
+    "set-slide-background",
     "preview-outline",
     "import-outline",
     "add-slide",
@@ -363,7 +378,7 @@ pub(super) fn new(args: &[String]) -> Result<Document> {
 }
 
 pub(super) const IMPORT_FORMATS: &[&str] = &[
-    "txt", "docx", "odt", "rtf", "doc", "csv", "tsv", "xlsx", "xlsm", "ods", "pptx",
+    "txt", "docx", "odt", "rtf", "doc", "csv", "tsv", "xlsx", "xlsm", "ods", "pptx", "potx", "ppsx",
 ];
 pub(super) const EXPORT_FORMATS: &[&str] = &[
     "txt", "md", "docx", "odt", "rtf", "pdf", "csv", "tsv", "xlsx", "xlsm",
@@ -386,7 +401,7 @@ fn extension(path: &str) -> Option<&'static str> {
     EXPORT_FORMATS
         .iter()
         .copied()
-        .chain(["pptx", "doc", "ods"])
+        .chain(["pptx", "potx", "ppsx", "doc", "ods"])
         .find(|format| ext.eq_ignore_ascii_case(format))
 }
 
@@ -395,10 +410,32 @@ fn check_structured_extension(path: &str, format: &str) -> Result<()> {
         && extension != format
         && (matches!(
             extension,
-            "csv" | "tsv" | "xlsx" | "xlsm" | "ods" | "pptx" | "odt" | "rtf" | "doc" | "pdf"
+            "csv"
+                | "tsv"
+                | "xlsx"
+                | "xlsm"
+                | "ods"
+                | "pptx"
+                | "potx"
+                | "ppsx"
+                | "odt"
+                | "rtf"
+                | "doc"
+                | "pdf"
         ) || matches!(
             format,
-            "csv" | "tsv" | "xlsx" | "xlsm" | "ods" | "pptx" | "odt" | "rtf" | "doc" | "pdf"
+            "csv"
+                | "tsv"
+                | "xlsx"
+                | "xlsm"
+                | "ods"
+                | "pptx"
+                | "potx"
+                | "ppsx"
+                | "odt"
+                | "rtf"
+                | "doc"
+                | "pdf"
         ))
     {
         return Err(format!(
@@ -409,7 +446,7 @@ fn check_structured_extension(path: &str, format: &str) -> Result<()> {
 }
 
 pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
-    const SYNTAX: &str = "Expected liris docs import PROJECT SOURCE|- [--format txt|docx|odt|rtf|doc|csv|tsv|xlsx|xlsm|ods|pptx] [--without-charts] [--without-tables] [--preserve-vba]";
+    const SYNTAX: &str = "Expected liris docs import PROJECT SOURCE|- [--format txt|docx|odt|rtf|doc|csv|tsv|xlsx|xlsm|ods|pptx|potx|ppsx] [--without-charts] [--without-tables] [--preserve-vba]";
     let [source, rest @ ..] = args else {
         return Err(SYNTAX.into());
     };
@@ -466,7 +503,7 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
     let limit = match format {
         "docx" | "odt" | "rtf" | "doc" => DOCX_IMPORT_MAX_BYTES,
         "xlsx" | "xlsm" | "ods" => XLSX_IMPORT_MAX_BYTES,
-        "pptx" => liris::PPTX_IMPORT_MAX_BYTES,
+        "pptx" | "potx" | "ppsx" => liris::PPTX_IMPORT_MAX_BYTES,
         "txt" => TXT_IMPORT_MAX_BYTES,
         _ => DELIMITED_IMPORT_MAX_BYTES,
     };
@@ -482,7 +519,7 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
             "xlsx" => Document::from_xlsx_with_options(&bytes, without_charts, without_tables),
             "xlsm" => Document::from_xlsm(&bytes, without_charts, without_tables, preserve_vba),
             "ods" => Document::from_ods(&bytes),
-            "pptx" => Document::from_pptx(&bytes),
+            "pptx" | "potx" | "ppsx" => Document::from_pptx(&bytes),
             _ => Document::from_txt(&bytes),
         }
     }
@@ -659,7 +696,7 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
     if extension(target) == Some("doc") {
         return Err("Binary DOC is import-only. Choose DOCX, ODT or RTF export.".into());
     }
-    if extension(target) == Some("pptx") {
+    if matches!(extension(target), Some("pptx" | "potx" | "ppsx")) {
         return Err("Use liris docs export-slides for PPTX output".into());
     }
     let format = format.or_else(|| extension(target)).ok_or(syntax)?;
@@ -799,20 +836,38 @@ pub(super) const PPTX_MEDIA_TYPE: &str =
 pub(super) fn slide_import_help() -> Value {
     json!({
         "route":"POST /import-pptx",
+        "additional_routes":["POST /import-potx","POST /import-ppsx"],
         "media_type":PPTX_MEDIA_TYPE,
         "maximum_input_bytes":liris::PPTX_IMPORT_MAX_BYTES,
-        "scope":"Opens a fresh Docs deck with editable text in six supported widescreen layouts, speaker notes, hidden flags, and Liris themes. Unknown themes use Paper. Formatting and positions are omitted. Unsupported slide objects, external resources, animations and media are refused.",
-        "stdin":"Use docs import PROJECT - --format pptx for stdin."
+        "scope":"Opens a fresh Docs deck with editable horizontal text placeholders, supported master and layout geometry, theme colors, speaker notes and hidden flags. Typeface and rich text formatting are simplified. Unsupported objects on used layouts, external resources, animations and media are refused.",
+        "stdin":"Use docs import PROJECT - --format pptx, potx, or ppsx for stdin."
     })
+}
+
+pub(super) const POTX_MEDIA_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.presentationml.template";
+pub(super) const PPSX_MEDIA_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.presentationml.slideshow";
+
+pub(super) fn power_point_format(
+    extension: &str,
+) -> Option<(liris::PowerPointFormat, &'static str)> {
+    match extension {
+        "pptx" => Some((liris::PowerPointFormat::Presentation, PPTX_MEDIA_TYPE)),
+        "potx" => Some((liris::PowerPointFormat::Template, POTX_MEDIA_TYPE)),
+        "ppsx" => Some((liris::PowerPointFormat::Show, PPSX_MEDIA_TYPE)),
+        _ => None,
+    }
 }
 
 pub(super) fn slide_export_help() -> Value {
     json!({
         "route":"GET [PROJECT_PREFIX]/slides.pptx?revision=N&visible=true|false",
+        "additional_routes":["GET [PROJECT_PREFIX]/slides.potx","GET [PROJECT_PREFIX]/slides.ppsx"],
         "media_type":PPTX_MEDIA_TYPE,
         "maximum_output_bytes":liris::PPTX_MAX_BYTES,
         "scope":"Exports editable text from the active layout of each slide. By default hidden slides and speaker notes are retained. Use --visible to omit hidden slides and speaker notes.",
-        "output":"Use .pptx, .gif, .pdf or .zip to infer format. Stdout defaults to PPTX. File export refuses existing destinations.",
+        "output":"Use .pptx, .potx, .ppsx, .gif, .pdf or .zip to infer format. Stdout defaults to PPTX. File export refuses existing destinations.",
         "file_response":["revision","output","bytes","format","visible"],
         "gif":slide_gif_help(),
         "pdf":slide_pdf_help(),
@@ -938,9 +993,7 @@ pub(crate) fn check_slide_pdf_options(
 
 pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
     let [target, flags @ ..] = args else {
-        return Err(
-            "Expected OUTPUT.pptx, OUTPUT.gif, OUTPUT.pdf, OUTPUT.zip or - for stdout".into(),
-        );
+        return Err("Expected PPTX, POTX, PPSX, GIF, PDF, ZIP or - for stdout".into());
     };
     let mut flags = flags.iter();
     let mut visible = false;
@@ -965,10 +1018,12 @@ pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Opti
             "--format" => {
                 explicit = Some(match argument()? {
                     "pptx" => "pptx",
+                    "potx" => "potx",
+                    "ppsx" => "ppsx",
                     "gif" => "gif",
                     "pdf" => "pdf",
                     "zip" => "zip",
-                    _ => return Err("--format requires gif, pdf, pptx or zip".into()),
+                    _ => return Err("--format requires pptx, potx, ppsx, gif, pdf or zip".into()),
                 })
             }
             "--image-format" => image_format = argument()?,
@@ -1003,10 +1058,12 @@ pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Opti
     } else {
         let inferred = match path.extension() {
             Some(ext) if ext.eq_ignore_ascii_case("pptx") => "pptx",
+            Some(ext) if ext.eq_ignore_ascii_case("potx") => "potx",
+            Some(ext) if ext.eq_ignore_ascii_case("ppsx") => "ppsx",
             Some(ext) if ext.eq_ignore_ascii_case("gif") => "gif",
             Some(ext) if ext.eq_ignore_ascii_case("pdf") => "pdf",
             Some(ext) if ext.eq_ignore_ascii_case("zip") => "zip",
-            _ => return Err("Expected a .pptx, .gif, .pdf or .zip output path".into()),
+            _ => return Err("Expected .pptx, .potx, .ppsx, .gif, .pdf or .zip output".into()),
         };
         if explicit.is_some_and(|format| format != inferred) {
             return Err("--format conflicts with the output extension".into());
@@ -1036,7 +1093,7 @@ pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Opti
     {
         return Err("Image format, transparency and scale require ZIP".into());
     }
-    if format == "pptx" {
+    if let Some((kind, _)) = power_point_format(format) {
         if seen
             .iter()
             .any(|flag| !matches!(*flag, "--format" | "--visible"))
@@ -1044,17 +1101,19 @@ pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Opti
             return Err("Slide selection requires GIF, PDF or ZIP".into());
         }
         if target == "-" {
-            return crate::write_binary_stdout(&snapshot.document.export_pptx(visible)?);
+            return crate::write_binary_stdout(
+                &snapshot.document.export_powerpoint(visible, kind)?,
+            );
         }
         let bytes = snapshot
-            .write_pptx(path, visible)
+            .write_powerpoint(path, visible, kind)
             .map_err(|error| error.to_string())?;
         return Ok(Some(
             json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":format,"visible":visible}),
         ));
     }
     if visible {
-        return Err("--visible is only available for PPTX".into());
+        return Err("--visible is only available for editable PowerPoint formats".into());
     }
     if format == "zip" {
         images.format = slide_images_format(image_format, transparent)?;

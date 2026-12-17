@@ -322,7 +322,7 @@ fn text_style(xml: &mut String, tag: &str, style: BoxStyle<'_>, size: u32, bold:
     );
 }
 
-fn escape(xml: &mut String, text: &str) -> Result<(), String> {
+pub(super) fn escape(xml: &mut String, text: &str) -> Result<(), String> {
     for character in text.chars() {
         match character {
             '&' => xml.push_str("&amp;"),

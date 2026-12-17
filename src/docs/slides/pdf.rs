@@ -7,7 +7,7 @@ use std::{
 use resvg::tiny_skia::{Color, Path, PathSegment, Point};
 
 use super::{
-    Document, Slide, SlideTheme,
+    Deck, Document, Slide,
     artwork::{HEIGHT, WIDTH},
     render::{SlideRenderPlan, Text, Typeface, prepare_text},
 };
@@ -74,7 +74,7 @@ pub struct SlidePdfInfo {
 struct Plan<'a> {
     info: SlidePdfInfo,
     slides: Vec<&'a Slide>,
-    theme: SlideTheme,
+    deck: &'a Deck,
     columns: usize,
     rows: usize,
 }
@@ -125,7 +125,7 @@ impl Document {
         Ok(Plan {
             info,
             slides,
-            theme: deck.theme,
+            deck,
             columns,
             rows,
         })
@@ -153,7 +153,7 @@ fn encode(plan: Plan<'_>, options: SlidePdfOptions<'_>) -> io::Result<Vec<u8>> {
         writeln!(stream, "1 0 0 -1 0 {h:.4} cm")?;
         for (index, slide) in slides.iter().enumerate() {
             let cell = page_cell(&plan, options.layout, index);
-            let art = SlideRenderPlan::new(slide, plan.theme)
+            let art = SlideRenderPlan::for_deck(slide, plan.deck)
                 .map_err(|error| io::Error::other(format!("slide {:?}: {error}", slide.id)))?;
             let bbox = cell.fit_slide();
             let factor = bbox.w / f64::from(WIDTH);
@@ -346,7 +346,7 @@ fn searchable_text(
             out,
             fonts,
             line,
-            [position[0], position[1] + line.baseline],
+            [position[0] + line.x, position[1] + line.baseline],
             text.size,
         )?;
     }
