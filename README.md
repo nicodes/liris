@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e8c621c4bf820dfd36c4337895dce92c28b676d2004dee626b45b2807f846dc4 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: dfbef1d2875ed52277e949510e78245a492bb443061425e4046fb5f0d3b2f639 -->
 
 # Liris
 
@@ -1256,6 +1256,25 @@ Use one continuous contour with absolute M, L, Q and C commands and an optional 
 
 Each path allows 128 segments and 16 KiB of path data. Each segment needs positive length. A document allows 8,192 motion segments and 65,536 path samples, counting both endpoints of each span.
 
+### Animate along an editable guide
+
+In Draw, select a path and choose **Use as motion guide**. Select the moving layer, choose **Edit motion path in Video** and pick the guide. Moving the guide changes the motion. The guide stays out of exported artwork. In **Symbols**, use **Motion guides** to set up a path inside a reusable symbol.
+
+```sh
+liris draw new glide.json --width 160 --height 96
+liris video set-timeline glide.json --frames 12 --fps 12
+liris draw create glide.json path route --x 0 --y 0 --width 160 --height 96 --d 'M15 58 Q68 2 145 61' --fill none --stroke '#226488'
+liris draw create glide.json ellipse glider --x 5 --y 52 --width 20 --height 12 --fill '#ec6632'
+liris draw set-guide glide.json route --guide true
+liris draw set-motion-path glide.json glider --from 0 --to 11 --guide route --orient true
+liris draw move glide.json route --x 0 --y 6
+liris draw inspect glide.json glider
+liris video detach-motion-guide glide.json glider --from 0
+liris draw render glide.json glide.gif --format gif
+```
+
+A guide must be a static top-level path. Set one of `--guide` and `--d` when defining the motion. Detaching copies the evaluated route to the moving layer and keeps its timing. Clearing a motion path removes the motion. Detach the followers before turning a guide back into ordinary artwork.
+
 ### Trim, move and split artwork
 
 Select a layer in Video and open **Layer timing**. **Start here** and **End here** keep the frame under the playhead. For a precise range, enter its first frame and the first frame to exclude. For example, start 5 and end 9 show frames 5 through 8. The end can equal the timeline length.
@@ -1885,6 +1904,24 @@ Choose **Projects → Import AAF** in Video or Audio. Pick a composition, select
 For a file named `editorial.aaf`, start with `liris video read-aaf editorial.aaf` or `liris audio read-aaf editorial.aaf`. Use the returned track IDs and source IDs. For example, if track 4 contains only embedded sound, run `liris audio import-aaf cue.json editorial.aaf --tracks 4`. To place it one second into a 48 kHz project at revision 6, run `liris audio place-aaf cut.json editorial.aaf --tracks 4 --offset-samples 48000 --if-revision 6`. For picture tracks, use `liris video place-aaf` and `--offset-frames`.
 
 Pass `--composition ID` when needed and repeat `--media SOURCE-ID=FILE` for every selected external source. Liris never opens embedded file paths or URLs. Supported inputs include flat cuts, 16-bit or 24-bit mono or stereo PCM at a common 44.1 or 48 kHz, and explicitly mapped Motion JPEG MOV pictures in Video. The AAF and the selected media each have a 24 MiB limit.
+
+### Send picture cuts and sound through AAF
+
+In Video or Audio open **Projects → Export AAF**. Review the saved tracks, source count and any settings that will be lost. Video writes a ZIP containing `timeline.aaf` and the accompanying MOV files. Sound is embedded PCM by default. Use **Link WAV files in the ZIP** for separate WAV sources. Keep the extracted media directory next to the AAF when opening it in a different editor.
+
+```sh
+liris video import take-aaf.json cut.mov --id shot
+liris video read-aaf-export take-aaf.json --linked-audio
+liris video export-aaf take-aaf.json take.aaf.zip --linked-audio --allow-loss
+liris video read-aaf take.aaf.zip
+liris video import-aaf reshoot.json take.aaf.zip --tracks 2,3
+liris audio read-aaf-export take-aaf.json
+liris audio export-aaf take-aaf.json soundtrack.aaf --allow-loss
+liris audio read-aaf soundtrack.aaf
+liris audio import-aaf return-audio.json soundtrack.aaf --tracks 2
+```
+
+In this example, `--allow-loss` permits the split between linked picture and sound edits. The sample offsets and trims remain. Check the report before enabling it for other projects. Use `--if-revision` to pin both inspection and export to the same revision. Only straight cuts from supported sources can be exported. Render unsupported layers or effects first. Video picture sources are re-encoded as opaque Motion JPEG.
 
 ### Send an editable timeline to another editor
 
@@ -2801,6 +2838,25 @@ liris docs export-slides observing.json observing.ppsx
 
 Bounds are x, y, width and height in points. Use `reset-slide-placeholder` to clear a local override. Use `reset-layout-placeholder` to remove a layout override. Inspect the effective slide after changing an ancestor. The theme, master and layout commands share revision checks with Studio.
 
+### Edit slide pictures and charts
+
+In **Docs → Slides → Pictures and charts**, select a PNG or JPEG. Adjust the picture bounds and crop, then save. Use **Chart data** to insert or update a chart. The first row supplies series names. Leave a measurement empty for a gap.
+
+```sh
+liris docs new harbor.json
+liris docs add-slide harbor.json visits --title 'Lake visits' --layout content
+liris docs place-slide-picture harbor.json visits lake lake.png --bounds 76,150,330,273
+liris docs set-slide-object harbor.json visits lake --crop 0.1,0,0.1,0
+printf '%s\n' '{"kind":"column","title":"Monthly visits","categories":["Apr","May","Jun"],"series":[{"name":"Pier","values":[20,31,28]},{"name":"Beach","values":[12,null,24]}]}' > counts.json
+liris docs set-slide-chart harbor.json visits chart counts.json --bounds 430,150,454,273
+liris docs read-slide-media harbor.json visits
+liris docs export-slides harbor.json harbor.pptx
+liris docs import harbor-return.json harbor.pptx
+liris docs read-slide-media harbor-return.json slide-1
+```
+
+Bounds are left, top, width and height in points. Crop values are the left, top, right and bottom fractions to remove. The original image stays in the document. Pictures and charts stack above the text. Move them with `move-slide-object`, starting at index zero for the back object. Each chart holds up to 48 categories and eight series. The supported kinds are `column`, `bar`, `line` and `area`. PowerPoint export writes an embedded data sheet for each chart. Import uses saved chart values and can adjust styling.
+
 ### Export a PowerPoint presentation
 
 In **Docs → Slides → Export**, choose **Visible slides** to share a copy that excludes hidden slides and speaker notes. **Full deck** includes both. Save drafts before exporting.
@@ -2827,7 +2883,7 @@ liris docs export-slides reopened-trails.json spring.pptx --visible --if-revisio
 
 The importer reads supported widescreen PPTX, POTX and PPSX files up to 32 MiB. Use `--format pptx` with standard input. Slide IDs follow the original presentation order, starting at `slide-1`. Reordering a slide in Liris keeps its ID.
 
-The six supported layouts carry over placeholder text, hidden status and speaker notes. Supported custom masters keep their palettes, placeholder bounds, layout choices and slide overrides. Simple decks can fall back to Paper. List items become plain lines. Rich formatting and unsupported layout details can change. Files with unsupported content, including pictures, charts, animations, transitions or external resources, are refused. Keep the original PowerPoint file for its appearance and any content outside this scope.
+The six supported layouts carry over placeholder text, hidden status and speaker notes. Supported custom masters keep their palettes, placeholder bounds, layout choices and slide overrides. Simple decks can fall back to Paper. List items become plain lines. Rich formatting and unsupported layout details can change. Unsupported picture effects, advanced charts, animations, transitions and external resources can prevent import. Keep the original PowerPoint file for its appearance and any content outside this scope.
 
 ## Batch edits
 

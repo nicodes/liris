@@ -437,7 +437,16 @@ mod tests {
             }
         }
         assert_eq!(images, 2);
-        assert!(Document::from_pptx(&encoded).is_err());
+        let reopened = Document::from_pptx(&encoded).unwrap();
+        let objects = reopened.read_slide_media("slide-1").unwrap();
+        assert_eq!(objects["objects"].as_array().unwrap().len(), 3);
+        assert!(
+            objects["objects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|object| object["content"]["kind"] == "image")
+        );
         let titles = document
             .export_photo_slides(&options(json!({"layout":"4title","captions":true})))
             .unwrap();

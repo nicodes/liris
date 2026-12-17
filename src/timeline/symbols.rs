@@ -319,6 +319,7 @@ impl Definition {
         scope.validate_hierarchy()?;
         scope.validate_symbol_masks()?;
         scope.validate_dash_work()?;
+        scope.validate_motion_guides()?;
         scope.validate_timeline()
     }
 }
@@ -612,6 +613,7 @@ impl Document {
             transform: None,
             onion: true,
             keep_area: false,
+            guide: false,
             locked: false,
             track_locked: false,
             shape_cache: Default::default(),
@@ -668,6 +670,8 @@ impl Document {
                     | Change::Reorder { .. }
                     | Change::SetKey { .. }
                     | Change::SetMotionPath(_)
+                    | Change::SetGuide { .. }
+                    | Change::DetachMotionGuide { .. }
                     | Change::ClearMotionPath { .. }
                     | Change::AddHint { .. }
                     | Change::MoveHint { .. }

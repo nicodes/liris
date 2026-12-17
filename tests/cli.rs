@@ -10361,6 +10361,36 @@ fn video_imports_quicktime_from_file_and_stream_and_preserves_svg() {
 }
 
 #[test]
+fn audio_only_aaf_from_linked_movie_requires_consent_and_keeps_samples() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    video(&["new", PROJECT, "--width", "24", "--height", "16"]);
+    video(&["set-timeline", PROJECT, "--fps", "12", "--frames", "3"]);
+    fs::write(workspace.0.join("tone.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    audio(&["place", PROJECT, "tone", "tone.wav", "--start", "0"]);
+    video(&["render", PROJECT, "source.mov"]);
+    video(&["import", "linked.json", "source.mov"]);
+    let project = workspace.0.join("linked.json");
+    let before = fs::read(&project).unwrap();
+    let plan = audio(&["read-aaf-export", "linked.json"]);
+    assert_eq!(plan["picture_sources"], 0);
+    assert_eq!(plan["embedded_pcm_sources"], 1);
+    assert_eq!(plan["losses"], json!(["picture and sound edit links"]));
+    workspace.workspace_fails("audio", &["export-aaf", "linked.json", "sound.aaf"]);
+    assert!(!workspace.0.join("sound.aaf").exists());
+    audio(&["export-aaf", "linked.json", "sound.aaf", "--allow-loss"]);
+    audio(&["import-aaf", "back.json", "sound.aaf", "--tracks", "2"]);
+    audio(&["bounce", "linked.json", "before.wav"]);
+    audio(&["bounce", "back.json", "after.wav"]);
+    assert_eq!(
+        fs::read(workspace.0.join("before.wav")).unwrap(),
+        fs::read(workspace.0.join("after.wav")).unwrap()
+    );
+    assert_eq!(before, fs::read(project).unwrap());
+}
+
+#[test]
 fn video_linked_clips_follow_edits_and_reject_independent_changes() {
     let workspace = Workspace::new();
     let video = |args: &[&str]| workspace.workspace_ok("video", args);
@@ -15058,6 +15088,64 @@ fn canvas_palette_import_previews_and_updates_bound_colors_from_stdin() {
     assert!(matches!(hex.as_str(), "#abc" | "#aabbcc"));
     canvas(&["undo", PROJECT]);
     assert_eq!(canvas(&["colors", PROJECT])["resolved"], before["resolved"]);
+}
+
+#[test]
+fn docs_slide_chart_defaults_match_reference_and_keep_explicit_geometry() {
+    let workspace = Workspace::new();
+    let run = |args: &[&str]| workspace.workspace_ok("docs", args);
+    run(&["new", "deck.json"]);
+    run(&["add-slide", "deck.json", "field"]);
+    fs::write(
+        workspace.0.join("chart.json"),
+        r#"{"categories":["Mar"],"series":[{"name":"North","values":[12]}]}"#,
+    )
+    .unwrap();
+    let created = run(&[
+        "set-slide-chart",
+        "deck.json",
+        "field",
+        "visits",
+        "chart.json",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(
+        created["objects"][0]["bounds"],
+        json!([144.0, 81.0, 672.0, 378.0])
+    );
+    run(&[
+        "set-slide-object",
+        "deck.json",
+        "field",
+        "visits",
+        "--bounds",
+        "398,85,490,330",
+        "--if-revision",
+        "2",
+    ]);
+    fs::write(
+        workspace.0.join("chart.json"),
+        r#"{"categories":["Mar"],"series":[{"name":"North","values":[20]}]}"#,
+    )
+    .unwrap();
+    let edited = run(&[
+        "set-slide-chart",
+        "deck.json",
+        "field",
+        "visits",
+        "chart.json",
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(
+        edited["objects"][0]["bounds"],
+        json!([398.0, 85.0, 490.0, 330.0])
+    );
+    assert_eq!(
+        edited["objects"][0]["content"]["chart"]["series"][0]["values"],
+        json!([20.0])
+    );
 }
 
 #[test]
@@ -25191,4 +25279,116 @@ fn draw_animation_import_svg_transform_and_opacity_remain_editable() {
             workspace.ok(&[verb, "--help"])
         );
     }
+}
+
+#[test]
+fn live_motion_guide_updates_atomically_and_detaches_without_changing_timing() {
+    let ws = Workspace::new();
+    let draw = |args: &[&str]| ws.workspace_ok("draw", args);
+    draw(&["new", PROJECT, "--width", "120", "--height", "80"]);
+    draw(&[
+        "apply",
+        PROJECT,
+        r##"[
+            {"op":"create","kind":"path","id":"curve","x":0,"y":0,"width":120,"height":80,"d":"M10 20 L90 20","fill":"#39a"},
+            {"op":"create","kind":"rectangle","id":"mark","x":0,"y":0,"width":20,"height":10,"fill":"#f30"},
+            {"op":"set_timeline","fps":12,"frames":11}
+        ]"##,
+    ]);
+    assert_eq!(
+        draw(&["describe", "set-guide"])["batch_example"][0]["op"],
+        "set_guide"
+    );
+    assert_eq!(
+        draw(&["describe", "detach-motion-guide"])["batch_example"][0]["op"],
+        "detach_motion_guide"
+    );
+    draw(&["set-guide", PROJECT, "curve", "--guide", "true"]);
+    draw(&[
+        "set-motion-path",
+        PROJECT,
+        "mark",
+        "--from",
+        "0",
+        "--to",
+        "10",
+        "--guide",
+        "curve",
+        "--orient",
+        "true",
+    ]);
+    let track = || draw(&["inspect", PROJECT, "mark"])["motion_paths"][0].clone();
+    let original = track();
+    assert_eq!(original["guide"], "curve");
+    assert_eq!(original["samples"][5], json!([50.0, 20.0, 0.0]));
+    let before = fs::read(ws.0.join(PROJECT)).unwrap();
+    for args in [
+        vec!["delete", PROJECT, "curve"],
+        vec!["set-guide", PROJECT, "curve", "--guide", "false"],
+        vec![
+            "move",
+            PROJECT,
+            "curve",
+            "--x",
+            "0",
+            "--y",
+            "20",
+            "--if-revision",
+            "0",
+        ],
+    ] {
+        ws.workspace_fails("draw", &args);
+        assert_eq!(fs::read(ws.0.join(PROJECT)).unwrap(), before);
+    }
+    draw(&["move", PROJECT, "curve", "--x", "0", "--y", "20"]);
+    assert_eq!(track()["samples"][5], json!([50.0, 40.0, 0.0]));
+    draw(&["undo", PROJECT]);
+    assert_eq!(track(), original);
+    draw(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"move","id":"curve","x":0,"y":10},{"op":"detach_motion_guide","id":"mark","from":0},{"op":"delete","id":"curve"}]"#,
+    ]);
+    let detached = track();
+    assert!(detached.get("guide").is_none());
+    assert_eq!(detached["samples"][5], json!([50.0, 30.0, 0.0]));
+    assert_eq!(detached["to"], original["to"]);
+    draw(&["undo", PROJECT]);
+    assert_eq!(track(), original);
+}
+
+#[test]
+fn xfl_import_preserves_static_motion_guide_and_nested_graphic_exposure() {
+    use draw_animation_fixture::{CHIP, XFL};
+    let ws = Workspace::new();
+    fs::create_dir_all(ws.0.join("Stage/LIBRARY")).unwrap();
+    fs::write(ws.0.join("Stage/Stage.xfl"), "PROXY-CS5").unwrap();
+    let xfl = XFL
+        .replace(r#"<Include href="Chip.xml"/>"#, r#"<Include href="Chip.xml"/><Include href="Outer.xml"/>"#)
+        .replace(r#"libraryItemName="Chip""#, r#"libraryItemName="Outer""#)
+        .replace(r#"<DOMLayer name="Graphic">"#, r##"<DOMLayer name="Curve" layerType="guide"><frames>
+          <DOMFrame index="0" duration="7"><elements><DOMShape><strokes><StrokeStyle index="1"><SolidStroke weight="1"><fill><SolidColor color="#ba5620"/></fill></SolidStroke></StrokeStyle></strokes><edges><Edge strokeStyle="1" edges="!240 360[720 100 1200 560"/></edges></DOMShape></elements></DOMFrame>
+          </frames></DOMLayer><DOMLayer name="Graphic" layerType="guided" parentLayerIndex="0">"##);
+    fs::write(ws.0.join("Stage/DOMDocument.xml"), xfl).unwrap();
+    fs::write(ws.0.join("Stage/LIBRARY/Chip.xml"), CHIP).unwrap();
+    fs::write(ws.0.join("Stage/LIBRARY/Outer.xml"), r#"<DOMSymbolItem name="Outer" symbolType="graphic">
+      <timeline><DOMTimeline name="Outer"><layers><DOMLayer name="Nested"><frames>
+      <DOMFrame index="0" duration="1"><elements/></DOMFrame>
+      <DOMFrame index="1" duration="2"><elements><DOMSymbolInstance libraryItemName="Chip" loop="single frame" firstFrame="1"><matrix><Matrix tx="4" ty="5"/></matrix></DOMSymbolInstance></elements></DOMFrame>
+      </frames></DOMLayer></layers></DOMTimeline></timeline></DOMSymbolItem>"#).unwrap();
+    let report = ws.ok(&["import-draw-animation", PROJECT, "Stage/Stage.xfl"]);
+    assert_eq!(report["import"]["warnings"], json!([]));
+    assert_eq!(report["import"]["symbol_count"], 2);
+    let marker = ws.ok(&["inspect", PROJECT, "xfl-2-0-1"]);
+    assert_eq!(marker["motion_paths"][0]["guide"], "xfl-1-0-1");
+    assert_eq!(
+        marker["motion_paths"][0]["samples"][4],
+        json!([60.0, 28.0, 0.0])
+    );
+    assert!(marker["motion_paths"][0]["samples"][2][1].as_f64().unwrap() < 18.0);
+    let snapshot = liris::ProjectFile::new(ws.0.join(PROJECT)).read().unwrap();
+    let frame = |number| snapshot.document.at_frame(number).unwrap().svg().unwrap();
+    assert!(!frame(0).contains("#4c8574"));
+    assert!(frame(2).contains("#4c8574"));
+    assert!(!frame(2).contains("xfl-1-0-1"));
 }

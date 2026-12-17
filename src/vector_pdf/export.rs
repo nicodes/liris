@@ -169,7 +169,7 @@ impl Writer {
         match hierarchy.nodes[id] {
             Node::Layer(index) => {
                 let layer = &document.layers[index];
-                if layer.visible && !layer.empty_path_text() {
+                if layer.visible && !layer.guide && !layer.empty_path_text() {
                     self.layer(layer, out, world, true, true)?;
                 }
             }

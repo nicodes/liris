@@ -74,7 +74,8 @@ impl<'a> Package<'a> {
         let mut paths = HashSet::new();
         let mut names = HashSet::new();
         let mut rels = Vec::new();
-        let mut bytes = 0_u64;
+        let mut xml_bytes = 0_u64;
+        let mut binary_bytes = 0_u64;
         for index in 0..archive.len() {
             let part = archive.by_index_raw(index).map_err(zip_error)?;
             let name = part.name().map_err(zip_error)?;
@@ -100,25 +101,46 @@ impl<'a> Package<'a> {
                 }
                 continue;
             }
-            if !(name.ends_with(".xml") || name.ends_with(".rels") || is_thumbnail(clean))
-                || clean.split('/').any(|part| {
-                    matches!(
-                        part.to_ascii_lowercase().as_str(),
-                        "media"
-                            | "embeddings"
-                            | "activex"
-                            | "charts"
-                            | "customxml"
-                            | "diagrams"
-                            | "comments"
-                    )
-                })
+            let image = media_path(clean);
+            let chart = chart_path(clean);
+            let workbook = workbook_path(clean);
+            let related_chart = clean
+                .strip_prefix("ppt/charts/_rels/")
+                .is_some_and(|name| !name.contains('/') && name.ends_with(".xml.rels"));
+            if !(image
+                || chart
+                || workbook
+                || related_chart
+                || is_thumbnail(clean)
+                || ((name.ends_with(".xml") || name.ends_with(".rels"))
+                    && !clean.split('/').any(|part| {
+                        matches!(
+                            part.to_ascii_lowercase().as_str(),
+                            "media"
+                                | "embeddings"
+                                | "activex"
+                                | "charts"
+                                | "customxml"
+                                | "diagrams"
+                                | "comments"
+                        )
+                    })))
             {
                 return Err(format!("unsupported PPTX package part {name:?}"));
             }
-            bytes = bytes.checked_add(part.size()).ok_or("oversized PPTX ZIP")?;
-            if bytes > MAX_XML_BYTES as u64 || part.size() > MAX_XML_PART as u64 {
-                return Err("PPTX import exceeds its expanded XML limit".into());
+            let (budget, used) = if image || workbook {
+                (16 * 1024 * 1024, &mut binary_bytes)
+            } else {
+                (MAX_XML_BYTES, &mut xml_bytes)
+            };
+            *used = used.checked_add(part.size()).ok_or("oversized PPTX ZIP")?;
+            let limit = if image {
+                crate::docs::SLIDE_PICTURE_MAX_BYTES
+            } else {
+                MAX_XML_PART
+            };
+            if *used > budget as u64 || part.size() > limit as u64 {
+                return Err("PPTX import exceeds its expanded part limit".into());
             }
             if name.ends_with(".rels") {
                 rels.push(name.to_string());
@@ -137,7 +159,7 @@ impl<'a> Package<'a> {
             return Err("invalid PPTX content types manifest".into());
         }
         let mut overrides = HashMap::new();
-        let mut defaults = HashSet::new();
+        let mut defaults = HashMap::new();
         for node in root.children().filter(Node::is_element) {
             let mime = attribute(node, "ContentType")?;
             if mime.to_ascii_lowercase().contains("macroenabled")
@@ -156,11 +178,41 @@ impl<'a> Package<'a> {
                 }
             } else if node.has_tag_name((TYPES_NS, "Default")) {
                 let extension = attribute(node, "Extension")?.to_ascii_lowercase();
-                if !defaults.insert(extension) {
+                if defaults.insert(extension, mime).is_some() {
                     return Err("duplicate PPTX content type default".into());
                 }
             } else {
                 return Err("unknown PPTX content type element".into());
+            }
+        }
+        for path in &paths {
+            let extension = path
+                .rsplit_once('.')
+                .map_or("", |(_, extension)| extension)
+                .to_ascii_lowercase();
+            let expected = if media_path(path) {
+                Some(if extension == "png" {
+                    "image/png"
+                } else {
+                    "image/jpeg"
+                })
+            } else if chart_path(path) {
+                Some("application/vnd.openxmlformats-officedocument.drawingml.chart+xml")
+            } else if workbook_path(path) {
+                Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            } else {
+                None
+            };
+            if expected.is_some()
+                && expected
+                    != overrides
+                        .get(path.as_str())
+                        .copied()
+                        .or_else(|| defaults.get(&extension).copied())
+            {
+                return Err(format!(
+                    "unsupported or missing PPTX content type for {path:?}"
+                ));
             }
         }
         let mut remaining = MAX_RELATIONSHIPS;
@@ -204,19 +256,71 @@ impl<'a> Package<'a> {
     }
 
     pub(super) fn read(&mut self, path: &str) -> Result<String, String> {
+        let data = self.read_bytes(path, MAX_XML_PART)?;
+        String::from_utf8(data).map_err(|_| format!("PPTX part {path:?} must be UTF-8 XML"))
+    }
+
+    pub(super) fn image(&mut self, path: &str) -> Result<Vec<u8>, String> {
+        if !media_path(path) {
+            return Err("unsupported PPTX image path".into());
+        }
+        self.read_bytes(path, crate::docs::SLIDE_PICTURE_MAX_BYTES)
+    }
+
+    fn read_bytes(&mut self, path: &str, limit: usize) -> Result<Vec<u8>, String> {
         let part = self
             .archive
             .by_name(path)
             .map_err(|error| format!("cannot read PPTX part {path:?}: {error}"))?;
         let declared = part.size();
         let mut data = Vec::new();
-        part.take(MAX_XML_PART as u64 + 1)
+        part.take(limit as u64 + 1)
             .read_to_end(&mut data)
             .map_err(|error| format!("invalid PPTX part {path:?}: {error}"))?;
-        if data.len() as u64 != declared || data.len() > MAX_XML_PART {
+        if data.len() as u64 != declared || data.len() > limit {
             return Err(format!("PPTX part {path:?} has an invalid expanded size"));
         }
-        String::from_utf8(data).map_err(|_| format!("PPTX part {path:?} must be UTF-8 XML"))
+        Ok(data)
+    }
+
+    pub(super) fn has_media(&self) -> bool {
+        self.relationships
+            .values()
+            .any(|rels| rels.count("image") != 0 || rels.count("chart") != 0)
+    }
+}
+
+fn media_path(path: &str) -> bool {
+    path.strip_prefix("ppt/media/").is_some_and(|name| {
+        !name.contains('/')
+            && matches!(
+                name.rsplit_once('.')
+                    .map(|(_, ext)| ext.to_ascii_lowercase())
+                    .as_deref(),
+                Some("png" | "jpg" | "jpeg")
+            )
+    })
+}
+
+fn chart_path(path: &str) -> bool {
+    path.strip_prefix("ppt/charts/")
+        .is_some_and(|name| !name.contains('/') && name.ends_with(".xml"))
+}
+
+fn workbook_path(path: &str) -> bool {
+    path.strip_prefix("ppt/embeddings/")
+        .is_some_and(|name| !name.contains('/') && name.ends_with(".xlsx"))
+}
+
+fn supported_media_relationship(kind: &str, owner: &str, path: &str) -> bool {
+    let slide = owner
+        .strip_prefix("ppt/slides/")
+        .is_some_and(|part| !part.contains('/') && part.ends_with(".xml"));
+    match kind {
+        "image" => slide && media_path(path),
+        "chart" => slide && chart_path(path),
+        "package" => chart_path(owner) && workbook_path(path),
+        _ => false,
     }
 }
 
@@ -325,7 +429,8 @@ fn read_relations(
                 | "viewProps"
                 | "tableStyles"
                 | "thumbnail"
-        ) || (kind == "thumbnail" && (!owner.is_empty() || !is_thumbnail(&path)))
+        ) && !supported_media_relationship(kind, owner, &path)
+            || (kind == "thumbnail" && (!owner.is_empty() || !is_thumbnail(&path)))
             || (kind != "thumbnail" && is_thumbnail(&path))
         {
             return Err(format!("unsupported PPTX relationship {kind:?}"));

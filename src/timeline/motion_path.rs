@@ -6,7 +6,8 @@ use kurbo::{CubicBez, Line, ParamCurve, ParamCurveDeriv, PathSeg, Point, QuadBez
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
 use super::{Keyframe, Timeline, TimingCurve};
-use crate::{Document, Layer, path::PathData, present};
+use crate::{Document, Layer, Matrix, Shape, groups::Hierarchy, path::PathData, present};
+use std::{collections::BTreeMap, fmt::Write};
 
 const MAX_PATH_BYTES: usize = 16 * 1024;
 const MAX_PATH_SEGMENTS: usize = 128;
@@ -29,11 +30,13 @@ struct RelativePin {
     offset: u32,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Wire {
     duration: u32,
     d: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guide: Option<String>,
     #[serde(default)]
     orient: bool,
     #[serde(
@@ -206,6 +209,8 @@ pub(crate) struct InspectedPath<'a> {
     from: u32,
     to: u32,
     samples: &'a [[f64; 3]],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guide: Option<&'a str>,
 }
 
 impl Layer {
@@ -218,6 +223,7 @@ impl Layer {
                     from: key.frame,
                     to: key.frame + path.duration(),
                     samples: path.samples().ok()?,
+                    guide: path.0.wire.guide.as_deref(),
                 })
             })
             .collect()
@@ -259,7 +265,10 @@ pub(crate) struct MotionPathEdit {
     pub(crate) id: String,
     from: u32,
     to: u32,
-    d: String,
+    #[serde(default, deserialize_with = "present")]
+    d: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    guide: Option<String>,
     #[serde(default)]
     orient: bool,
     #[serde(default, deserialize_with = "present")]
@@ -293,9 +302,15 @@ impl Document {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let d = match (&edit.guide, edit.d) {
+            (Some(id), None) => self.guide_geometry(id)?,
+            (None, Some(d)) => d,
+            _ => return Err("a motion path requires exactly one of d or guide".into()),
+        };
         let path = MotionPath::new(Wire {
             duration,
-            d: edit.d,
+            d,
+            guide: edit.guide,
             orient: edit.orient,
             ease: edit.ease,
             pins,
@@ -335,6 +350,172 @@ impl Document {
         layer.shape_cache.clear();
         Ok(())
     }
+}
+
+impl Document {
+    pub(crate) fn set_guide(&mut self, id: &str, guide: bool) -> Result<(), String> {
+        let index = self.unlocked_index(id)?;
+        self.layers[index].guide = guide;
+        Ok(())
+    }
+
+    pub(crate) fn detach_motion_guide(&mut self, id: &str, from: u32) -> Result<(), String> {
+        let index = self.unlocked_index(id)?;
+        let keys = &self.layers[index].keyframes;
+        let key = keys
+            .binary_search_by_key(&from, |key| key.frame)
+            .map_err(|_| "no linked motion guide starts at that frame")?;
+        let mut wire = keys[key]
+            .motion_path
+            .as_ref()
+            .filter(|path| path.0.wire.guide.is_some())
+            .ok_or("no linked motion guide starts at that frame")?
+            .0
+            .wire
+            .clone();
+        let guide = wire.guide.take().expect("linked motion guide");
+        wire.d = self.guide_geometry(&guide)?;
+        self.layers[index].keyframes[key].motion_path = Some(MotionPath::new(wire)?);
+        Ok(())
+    }
+
+    fn guide_geometry(&self, id: &str) -> Result<String, String> {
+        let layer = &self.layers[self.layer_index(id)?];
+        if !layer.guide {
+            return Err(format!("layer {id:?} is not a motion guide"));
+        }
+        guide_path(layer)
+    }
+
+    fn motion_guide_geometry(&self) -> Result<BTreeMap<String, String>, String> {
+        if !self.layers.iter().any(|layer| {
+            layer.guide
+                || layer.keyframes.iter().any(|key| {
+                    key.motion_path
+                        .as_ref()
+                        .is_some_and(|path| path.0.wire.guide.is_some())
+                })
+        }) {
+            return Ok(BTreeMap::new());
+        }
+        let hierarchy = Hierarchy::new(self)?;
+        let mut guides = BTreeMap::new();
+        for layer in &self.layers {
+            let follows = layer.keyframes.iter().any(|key| {
+                key.motion_path
+                    .as_ref()
+                    .is_some_and(|path| path.0.wire.guide.is_some())
+            });
+            if layer.guide || follows {
+                if hierarchy.parents.contains_key(layer.id.as_str()) {
+                    return Err("motion guides and their followers must be top-level layers within their timeline".into());
+                }
+                if follows
+                    && (layer.guide || self.symbol_frame.is_none() && layer.transform.is_some())
+                {
+                    return Err(
+                        "motion guides require a follower without a static affine transform".into(),
+                    );
+                }
+            }
+            if layer.guide {
+                let d = guide_path(layer)?;
+                let _ = MotionPath::new(Wire {
+                    duration: 1,
+                    d: d.clone(),
+                    guide: None,
+                    orient: false,
+                    ease: None,
+                    pins: vec![],
+                })?;
+                guides.insert(layer.id.clone(), d);
+                if guides.len() > 256 {
+                    return Err("a timeline supports at most 256 motion guides".into());
+                }
+            }
+        }
+        Ok(guides)
+    }
+
+    pub(crate) fn refresh_motion_guides(&mut self) -> Result<(), String> {
+        let guides = self.motion_guide_geometry()?;
+        for layer in &mut self.layers {
+            for key in &mut layer.keyframes {
+                if let Some(path) = &mut key.motion_path
+                    && let Some(guide) = &path.0.wire.guide
+                {
+                    let d = guides.get(guide).ok_or_else(|| {
+                        format!("motion guide {guide:?} is missing; detach its followers first")
+                    })?;
+                    if *d != path.0.wire.d {
+                        let mut wire = path.0.wire.clone();
+                        wire.d.clone_from(d);
+                        *path = MotionPath::new(wire)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_motion_guides(&self) -> Result<(), String> {
+        let guides = self.motion_guide_geometry()?;
+        for path in self
+            .layers
+            .iter()
+            .flat_map(|layer| &layer.keyframes)
+            .filter_map(|key| key.motion_path.as_ref())
+        {
+            if let Some(guide) = &path.0.wire.guide
+                && guides.get(guide) != Some(&path.0.wire.d)
+            {
+                return Err(format!(
+                    "motion guide {guide:?} is missing or its path is inconsistent"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn guide_path(layer: &Layer) -> Result<String, String> {
+    if !matches!(layer.kind, Shape::Path)
+        || !layer.keyframes.is_empty()
+        || layer.span.is_some()
+        || layer.typography.is_some()
+        || layer.instance.is_some()
+        || layer.gradient.is_some()
+        || layer.pattern.is_some()
+        || !layer.effects.is_empty()
+    {
+        return Err("a motion guide requires an ordinary static Draw path".into());
+    }
+    let transform = layer
+        .transform
+        .unwrap_or(Matrix::IDENTITY)
+        .compose(Matrix([
+            layer.width / layer.view_width.ok_or("missing guide view width")?,
+            0.0,
+            0.0,
+            layer.height / layer.view_height.ok_or("missing guide view height")?,
+            layer.x,
+            layer.y,
+        ]))?;
+    let [a, b, c, d, e, f] = transform.0;
+    let mut output = String::new();
+    for segment in layer
+        .d
+        .as_ref()
+        .ok_or("motion guide geometry is missing")?
+        .segments()
+    {
+        output.push(char::from(segment.command));
+        for xy in segment.coordinates.chunks_exact(2) {
+            let (x, y) = (xy[0].value, xy[1].value);
+            write!(output, "{} {} ", a * x + c * y + e, b * x + d * y + f).unwrap();
+        }
+    }
+    Ok(output)
 }
 
 pub(in crate::timeline) fn validate(layers: &[Layer], timeline: Timeline) -> Result<(), String> {

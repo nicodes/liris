@@ -9,6 +9,7 @@ const SOUND: [u8; 21] = [
 #[derive(Default)]
 pub struct Case {
     pub nested_second: bool,
+    pub valid_nest: bool,
     pub embedded_first: bool,
     pub stereo_24: bool,
     pub extreme_duration: bool,
@@ -72,17 +73,39 @@ pub fn file(case: Case) -> Vec<u8> {
             ),
         ],
     );
-    aaf.set_index(
-        content,
-        "Mobs",
-        0x4401,
-        &[
-            (0, uid(1)),
-            (1, uid(2)),
-            (10, uid(3)),
-            (11, uid(if case.duplicate_mob { 3 } else { 4 })),
-        ],
-    );
+    let mut mobs = vec![
+        (0, uid(1)),
+        (1, uid(2)),
+        (10, uid(3)),
+        (11, uid(if case.duplicate_mob { 3 } else { 4 })),
+    ];
+    if case.valid_nest {
+        let nest = aaf.storage(content, "Mobs{2}", 0x35);
+        mobs.push((2, uid(5)));
+        aaf.mob(nest, 5, "Original child", None, &[0]);
+        let slot = aaf.slot(nest, 0, 1, "Nested sound", 48_000);
+        let sequence = aaf.storage(slot, "Segment", 0x0f);
+        aaf.properties(
+            sequence,
+            &[
+                (0x0201, 2, SOUND.to_vec()),
+                data(0x0202, 1200i64.to_le_bytes()),
+                (0x1001, 0x32, text("Cuts")),
+            ],
+        );
+        let filler = aaf.storage(sequence, "Cuts{0}", 0x09);
+        aaf.properties(
+            filler,
+            &[
+                (0x0201, 2, SOUND.to_vec()),
+                data(0x0202, 300i64.to_le_bytes()),
+            ],
+        );
+        let child = aaf.storage(sequence, "Cuts{1}", 0x11);
+        aaf.source_clip(child, 900, 4, 1, 700);
+        aaf.vector_index(sequence, "Cuts", &[0, 1]);
+    }
+    aaf.set_index(content, "Mobs", 0x4401, &mobs);
     aaf.mob(comp, 1, "Original two-track cut", None, &[0, 4]);
     aaf.mob(master, 2, "Master", None, &[0]);
     aaf.mob(
@@ -135,7 +158,19 @@ pub fn file(case: Case) -> Vec<u8> {
 
     for (key, id, name, target, offset) in [
         (0, 7, "Rain", 2, 1250),
-        (4, 8, "Bridge", if case.nested_second { 1 } else { 4 }, 240),
+        (
+            4,
+            8,
+            "Bridge",
+            if case.nested_second {
+                1
+            } else if case.valid_nest {
+                5
+            } else {
+                4
+            },
+            240,
+        ),
     ] {
         let slot = aaf.slot(comp, key, id, name, 48_000);
         let sequence = aaf.storage(slot, "Segment", 0x0f);

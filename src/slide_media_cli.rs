@@ -1,0 +1,221 @@
+use std::collections::BTreeMap;
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use liris::{EditBatch, ProjectEdit, ProjectError, ProjectFile, SLIDE_PICTURE_MAX_BYTES};
+use serde_json::{Value, json};
+
+use crate::{Result, argument, option, read_source};
+
+pub(super) const VERBS: &[&str] = &[
+    "read-slide-media",
+    "place-slide-picture",
+    "replace-slide-picture",
+    "set-slide-chart",
+    "set-slide-object",
+    "move-slide-object",
+    "remove-slide-object",
+];
+
+pub(super) fn help() -> Value {
+    json!({
+        "model":"Pictures and charts are placed in a slide-local back-to-front stack above the slide text. The original 8-bit RGB/RGBA PNG or JPEG and crop remain separate. Bounds are left, top, width and height in points on a 960 × 540 slide. Crop gives left, top, right and bottom as fractions of the original picture.",
+        "charts":"Chart JSON accepts kind column, bar, line or area, title, categories, series of name and values, legend bottom|top|left|right|none, gridlines and data_labels. Use null for a gap. Each series has the same category count. New charts default to [144,81,672,378] points. Editing chart data keeps saved bounds unless new bounds are supplied.",
+        "exchange":"PPTX, POTX and PPSX use native rectangular picture and chart parts. Export creates a fresh embedded XLSX with chart data. Import reads the saved chart caches and normalizes chart styling. Unsupported media, effects, links, rotated objects, advanced chart types and active content are outside this workflow.",
+        "limits":{"objects_per_slide":32,"objects_per_deck":512,"picture_bytes":SLIDE_PICTURE_MAX_BYTES,"picture_pixels":8388608,"combined_slide_pixels":16777216,"deck_picture_bytes":12582912,"deck_picture_pixels":134217728,"chart_categories":48,"chart_series":8},
+        "batch_example":[{"op":"edit_slide_media","edit":{"kind":"set-chart","slide":"ridge","id":"visits","bounds":[398,85,490,330],"chart":{"kind":"column","title":"Visits","categories":["Mar","Apr","May"],"series":[{"name":"North","values":[12,18,-2]}]}}}],
+    })
+}
+
+pub(super) fn describe(verb: &str) -> Option<Value> {
+    let mut args = vec![
+        argument("file", "project-file", true),
+        argument("slide", "slide-id", true),
+    ];
+    let mut opts = vec![option("if-revision", "nonnegative-integer", false)];
+    let bounds = || option("bounds", "left,top,width,height-points", false);
+    let name = || option("name", "display-name", false);
+    let (syntax, example) = match verb {
+        "read-slide-media" => ("FILE SLIDE", "field.json ridge"),
+        "place-slide-picture" => {
+            args.extend([
+                argument("id", "stable-object-id", true),
+                argument("source", "png-jpeg-file-or-stdin", true),
+            ]);
+            opts.extend([bounds(), name()]);
+            (
+                "FILE SLIDE ID PICTURE.png|PICTURE.jpg|- [--bounds X,Y,W,H] [--name TEXT]",
+                "field.json ridge view ridge.jpg --bounds 48,92,330,260",
+            )
+        }
+        "replace-slide-picture" => {
+            args.extend([
+                argument("id", "object-id", true),
+                argument("source", "png-jpeg-file-or-stdin", true),
+            ]);
+            (
+                "FILE SLIDE ID PICTURE.png|PICTURE.jpg|-",
+                "field.json ridge view ridge-sunset.png",
+            )
+        }
+        "set-slide-chart" => {
+            args.extend([
+                argument("id", "stable-object-id", true),
+                argument("source", "chart-json-file-or-stdin", true),
+            ]);
+            opts.extend([bounds(), name()]);
+            (
+                "FILE SLIDE ID CHART.json|- [--bounds X,Y,W,H] [--name TEXT]",
+                "field.json ridge visits readings.json --bounds 398,85,490,330",
+            )
+        }
+        "set-slide-object" => {
+            args.push(argument("id", "object-id", true));
+            opts.extend([
+                bounds(),
+                name(),
+                option("crop", "left,top,right,bottom-fractions", false),
+            ]);
+            (
+                "FILE SLIDE ID [--bounds X,Y,W,H] [--name TEXT] [--crop L,T,R,B]",
+                "field.json ridge view --crop 0.125,0.1,0.2,0.05",
+            )
+        }
+        "move-slide-object" => {
+            args.extend([
+                argument("id", "object-id", true),
+                argument("index", "zero-based-stack-index", true),
+            ]);
+            ("FILE SLIDE ID INDEX", "field.json ridge view 0")
+        }
+        "remove-slide-object" => {
+            args.push(argument("id", "object-id", true));
+            ("FILE SLIDE ID", "field.json ridge view")
+        }
+        _ => return None,
+    };
+    Some(
+        json!({"verb":verb,"syntax":format!("liris docs {verb} {syntax} [--if-revision N]"),
+        "arguments":args,"options":opts,"examples":[format!("liris docs {verb} {example}")],"slide_media":help()}),
+    )
+}
+
+pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
+    let count = match verb {
+        "read-slide-media" => 2,
+        "place-slide-picture"
+        | "replace-slide-picture"
+        | "set-slide-chart"
+        | "move-slide-object" => 4,
+        _ => 3,
+    };
+    if args.len() < count || !(args.len() - count).is_multiple_of(2) {
+        return Err(format!(
+            "Incomplete slide media command. Run liris docs describe {verb}"
+        ));
+    }
+    let mut flags = BTreeMap::new();
+    for pair in args[count..].chunks_exact(2) {
+        if flags.insert(pair[0].as_str(), pair[1].as_str()).is_some() {
+            return Err(format!("Repeated option {}", pair[0]));
+        }
+    }
+    let revision = flags
+        .remove("--if-revision")
+        .map(str::parse::<u64>)
+        .transpose()
+        .map_err(|_| "Invalid revision")?;
+    let project = ProjectFile::new(&args[0]);
+    let snapshot = project.read().map_err(|e| e.to_string())?;
+    if revision.is_some_and(|saved| saved != snapshot.revision) {
+        return Err(ProjectError::Conflict {
+            current_revision: snapshot.revision,
+        }
+        .to_string());
+    }
+    let slide = &args[1];
+    if verb == "read-slide-media" {
+        finish(&flags)?;
+        let mut result = snapshot.document.read_slide_media(slide)?;
+        result["revision"] = json!(snapshot.revision);
+        return Ok(Some(result));
+    }
+    let id = &args[2];
+    let edit = match verb {
+        "place-slide-picture" | "replace-slide-picture" => {
+            let mut result = if verb == "place-slide-picture" {
+                let source = &args[3];
+                let basename = std::path::Path::new(source)
+                    .file_name()
+                    .and_then(|v| v.to_str())
+                    .filter(|v| *v != "-")
+                    .unwrap_or("Picture");
+                json!({"kind":"place-image","slide":slide,"id":id,"name":flags.remove("--name").unwrap_or(basename),"bounds":coordinates(flags.remove("--bounds"))?})
+            } else {
+                json!({"kind":"replace-image","slide":slide,"id":id})
+            };
+            finish(&flags)?;
+            result["data"] = json!(STANDARD.encode(read_source(
+                &args[3],
+                SLIDE_PICTURE_MAX_BYTES,
+                "slide picture"
+            )?));
+            result
+        }
+        "set-slide-chart" => {
+            let name = flags.remove("--name");
+            let bounds = coordinates(flags.remove("--bounds"))?;
+            finish(&flags)?;
+            let bytes = read_source(&args[3], 128 * 1024, "slide chart JSON")?;
+            let chart: Value = serde_json::from_slice(&bytes)
+                .map_err(|error| format!("Invalid slide chart JSON: {error}"))?;
+            json!({"kind":"set-chart","slide":slide,"id":id,"name":name,"bounds":bounds,"chart":chart})
+        }
+        "set-slide-object" => {
+            let name = flags.remove("--name");
+            let bounds = coordinates(flags.remove("--bounds"))?;
+            let crop = coordinates(flags.remove("--crop"))?;
+            if name.is_none() && bounds.is_none() && crop.is_none() {
+                return Err("Expected --name, --bounds or --crop".into());
+            }
+            json!({"kind":"set-object","slide":slide,"id":id,"name":name,"bounds":bounds,"crop":crop})
+        }
+        "move-slide-object" => json!({"kind":"move-object","slide":slide,"id":id,
+            "index":args[3].parse::<usize>().map_err(|_|"Expected a zero-based stack index")?}),
+        "remove-slide-object" => json!({"kind":"remove-object","slide":slide,"id":id}),
+        _ => return Err("Unknown slide media command".into()),
+    };
+    finish(&flags)?;
+    let batch = EditBatch::try_from(vec![json!({"op":"edit_slide_media","edit":edit})])
+        .map_err(|error| error.to_string())?;
+    let saved = project
+        .update(Some(snapshot.revision), ProjectEdit::Batch(batch))
+        .map_err(|error| error.to_string())?;
+    let mut result = saved.document.read_slide_media(slide)?;
+    result["revision"] = json!(saved.revision);
+    Ok(Some(result))
+}
+
+fn coordinates(raw: Option<&str>) -> Result<Option<[f32; 4]>> {
+    raw.map(|raw| {
+        let values = raw
+            .split(',')
+            .map(|value| value.trim().parse::<f32>())
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|_| "Expected four finite comma-separated coordinates")?;
+        let values: [f32; 4] = values
+            .try_into()
+            .map_err(|_| "Expected four comma-separated coordinates")?;
+        if !values.iter().all(|v| v.is_finite()) {
+            return Err("Expected four finite coordinates".into());
+        }
+        Ok(values)
+    })
+    .transpose()
+}
+
+fn finish(flags: &BTreeMap<&str, &str>) -> Result<()> {
+    if let Some((flag, _)) = flags.first_key_value() {
+        return Err(format!("Unknown slide media option {flag}"));
+    }
+    Ok(())
+}

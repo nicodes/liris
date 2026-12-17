@@ -3,11 +3,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
+mod author;
 mod cfb;
+mod export;
 mod import;
 pub use import::{
     AAF_MAX_MEDIA_BYTES, AafDestination, AafImport, AafMediaRequirement, AafOptions, AafSelection,
 };
+mod package;
+pub use package::{AAF_EXCHANGE_MAX_BYTES, read_aaf_exchange, resolve_aaf_exchange};
 mod props;
 mod time;
 
@@ -87,6 +91,8 @@ struct Source {
     embedded: bool,
     #[serde(skip)]
     stream: Option<usize>,
+    #[serde(skip)]
+    local_locator: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -106,6 +112,8 @@ struct Track {
     edit_rate: Rate,
     duration: Time,
     clips: Vec<Cut>,
+    #[serde(skip_serializing_if = "is_zero")]
+    flattened_nests: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     unsupported: Option<String>,
 }
@@ -126,6 +134,16 @@ struct Plan {
     #[serde(skip_serializing_if = "Option::is_none")]
     timecode: Option<Timecode>,
     warnings: Vec<&'static str>,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
+struct Expansion {
+    stack: BTreeSet<(MobId, u32)>,
+    remaining: usize,
+    flattened: usize,
 }
 
 struct Slot {
@@ -245,6 +263,11 @@ impl<'a> Aaf<'a> {
         };
         let mut ids = BTreeSet::new();
         let mut total_clips = 0;
+        let mut expansion = Expansion {
+            stack: BTreeSet::new(),
+            remaining: MAX_COMPONENTS * MAX_REF_DEPTH,
+            flattened: 0,
+        };
         for object in slots {
             let slot = Slot::read(&self.file, object)?;
             if !ids.insert(slot.id) {
@@ -278,21 +301,33 @@ impl<'a> Aaf<'a> {
                 edit_rate: slot.rate,
                 duration,
                 clips: Vec::new(),
+                flattened_nests: 0,
                 unsupported: None,
             };
             let mut track_sources = BTreeMap::new();
-            match self.track_cuts(&slot, kind, duration, &mut track_sources) {
+            expansion.stack.clear();
+            expansion.flattened = 0;
+            match self.track_cuts(&slot, kind, duration, &mut track_sources, &mut expansion) {
                 Ok(clips) => {
                     total_clips += clips.len();
                     if total_clips > MAX_COMPONENTS {
                         return Err(format!("AAF composition exceeds {MAX_COMPONENTS} clips"));
                     }
+                    let used = clips
+                        .iter()
+                        .map(|clip| clip.source.as_str())
+                        .collect::<BTreeSet<_>>();
+                    track_sources.retain(|source, _| used.contains(source.as_str()));
                     track.clips = clips;
+                    track.flattened_nests = expansion.flattened;
                     plan.sources.extend(track_sources);
                 }
                 Err(reason) => track.unsupported = Some(reason),
             }
             plan.tracks.push(track);
+        }
+        if plan.tracks.iter().any(|track| track.flattened_nests != 0) {
+            plan.warnings.push("Compatible nested AAF track references expand into editable cuts. Nest containers and cross-track links are omitted.");
         }
         Ok(plan)
     }
@@ -303,6 +338,7 @@ impl<'a> Aaf<'a> {
         kind: AafTrackKind,
         duration: Time,
         sources: &mut BTreeMap<String, Source>,
+        expansion: &mut Expansion,
     ) -> Result<Vec<Cut>, String> {
         if slot.origin != 0 {
             return Err(
@@ -321,6 +357,10 @@ impl<'a> Aaf<'a> {
         let mut cursor = Time::ZERO;
         let mut cuts = Vec::new();
         for node in nodes {
+            expansion.remaining = expansion
+                .remaining
+                .checked_sub(1)
+                .ok_or("AAF nested expansion exceeds the component budget")?;
             let editorial = class(&self.file, node);
             if !matches!(editorial, FILLER | SOURCE_CLIP) {
                 return Err(format!(
@@ -336,15 +376,74 @@ impl<'a> Aaf<'a> {
                 if length == Time::ZERO {
                     return Err("AAF source clip needs positive length".into());
                 }
-                let (source, source_start) = self.resolve(&props, kind, length)?;
-                cuts.push(Cut {
-                    name: source.name.clone(),
-                    source: source.id.clone(),
-                    start: cursor,
-                    duration: length,
-                    source_start,
-                });
-                sources.entry(source.id.clone()).or_insert(source);
+                let target: MobId = props.data(0x1101)?;
+                let nested = self
+                    .mobs
+                    .get(&target)
+                    .copied()
+                    .filter(|&object| class(&self.file, object) == COMPOSITION);
+                if let Some(object) = nested {
+                    let slot_id = props.number(0x1102)?;
+                    let offset = props.integer(0x1201)?;
+                    let (slot, available) = self.nested_slot(object, slot_id)?;
+                    let child_start = Time::units(offset, slot.rate)?;
+                    let child_end = child_start.add(length)?;
+                    if child_end.compare(available).is_gt() {
+                        return Err(
+                            "nested compositions cannot trim beyond their child timeline".into(),
+                        );
+                    }
+                    let record = Properties::read(&self.file, slot.segment)?;
+                    if data_kind(&record)? != kind {
+                        return Err(
+                            "AAF nested track data definition differs from the parent edit".into(),
+                        );
+                    }
+                    let child_length = Time::units(record.integer(0x0202)?, slot.rate)?;
+                    let key = (target, slot_id);
+                    if expansion.stack.len() >= MAX_REF_DEPTH || !expansion.stack.insert(key) {
+                        return Err(
+                            "nested compositions exceed the nesting limit or contain a cycle"
+                                .into(),
+                        );
+                    }
+                    let child = self.track_cuts(&slot, kind, child_length, sources, expansion)?;
+                    expansion.stack.remove(&key);
+                    expansion.flattened += 1;
+                    for mut cut in child {
+                        let cut_end = cut.start.add(cut.duration)?;
+                        let start = if cut.start.compare(child_start).is_lt() {
+                            child_start
+                        } else {
+                            cut.start
+                        };
+                        let end = if cut_end.compare(child_end).is_gt() {
+                            child_end
+                        } else {
+                            cut_end
+                        };
+                        if !start.compare(end).is_lt() {
+                            continue;
+                        }
+                        cut.source_start = cut.source_start.add(start.subtract(cut.start)?)?;
+                        cut.start = cursor.add(start.subtract(child_start)?)?;
+                        cut.duration = end.subtract(start)?;
+                        cuts.push(cut);
+                    }
+                } else {
+                    let (source, source_start) = self.resolve(&props, kind, length)?;
+                    cuts.push(Cut {
+                        name: source.name.clone(),
+                        source: source.id.clone(),
+                        start: cursor,
+                        duration: length,
+                        source_start,
+                    });
+                    sources.entry(source.id.clone()).or_insert(source);
+                }
+                if cuts.len() > MAX_COMPONENTS {
+                    return Err("AAF nested expansion exceeds the editable cut limit".into());
+                }
             }
             cursor = cursor.add(length)?;
         }
@@ -352,6 +451,31 @@ impl<'a> Aaf<'a> {
             return Err("AAF sequence components do not match the declared track length".into());
         }
         Ok(cuts)
+    }
+
+    fn nested_slot(&self, object: usize, id: u32) -> Result<(Slot, Time), String> {
+        let mob = Properties::read(&self.file, object)?;
+        let mut duration = Time::ZERO;
+        let mut selected = None;
+        let mut seen = BTreeSet::new();
+        for node in mob.vector(&self.file, object, 0x4403, MAX_TRACKS)? {
+            let slot = Slot::read(&self.file, node)?;
+            if !seen.insert(slot.id) {
+                return Err("duplicate AAF nested slot ID".into());
+            }
+            let record = Properties::read(&self.file, slot.segment)?;
+            let length = Time::units(record.integer(0x0202)?, slot.rate)?;
+            if duration.compare(length).is_lt() {
+                duration = length;
+            }
+            if slot.id == id {
+                selected = Some(slot);
+            }
+        }
+        Ok((
+            selected.ok_or("nested compositions reference a missing child track")?,
+            duration,
+        ))
     }
 
     fn resolve(
@@ -391,7 +515,9 @@ impl<'a> Aaf<'a> {
             let slot = slots
                 .get(&slot_id)
                 .ok_or("AAF SourceClip references a missing source slot")?;
-            if slot.origin != 0 || slot.physical.is_some_and(|physical| physical > 1) {
+            if slot.origin != 0
+                || (mob_class == SOURCE && slot.physical.is_some_and(|physical| physical > 1))
+            {
                 return Err(
                     "physical channel selection or nonzero AAF source origin is unsupported".into(),
                 );
@@ -517,7 +643,32 @@ impl<'a> Aaf<'a> {
             format,
             embedded: stream.is_some(),
             stream,
+            local_locator: self.local_locator(descriptor, &props, kind).ok().flatten(),
         })
+    }
+    fn local_locator(
+        &self,
+        descriptor: usize,
+        props: &Properties,
+        kind: AafTrackKind,
+    ) -> Result<Option<String>, String> {
+        if !props.has(0x2f01) {
+            return Ok(None);
+        }
+        let slots = props.vector(&self.file, descriptor, 0x2f01, 1)?;
+        let [locator] = slots.as_slice() else {
+            return Ok(None);
+        };
+        if class(&self.file, *locator) != 0x32 {
+            return Ok(None);
+        }
+        let path = Properties::read(&self.file, *locator)?.text(0x4001)?;
+        let matching_kind = match kind {
+            AafTrackKind::Picture => path.ends_with(".mov"),
+            AafTrackKind::Audio => path.ends_with(".wav"),
+            AafTrackKind::Other => false,
+        };
+        Ok((matching_kind && package::media_limit(&path).is_some()).then_some(path))
     }
 }
 

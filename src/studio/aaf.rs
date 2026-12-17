@@ -2,8 +2,8 @@
 use std::collections::BTreeMap;
 
 use liris::{
-    AAF_MAX_BYTES, AAF_MAX_MEDIA_BYTES, AafOptions, AafSelection, ProjectEdit, ProjectFile,
-    read_aaf,
+    AAF_EXCHANGE_MAX_BYTES, AAF_MAX_MEDIA_BYTES, AafOptions, ProjectEdit, ProjectFile,
+    read_aaf_exchange, resolve_aaf_exchange,
 };
 use serde::Deserialize;
 
@@ -14,7 +14,7 @@ use super::{
 
 const MAX_HEADER: usize = 64 * 1024;
 const MAX_MEDIA: usize = 64;
-pub(super) const MAX_UPLOAD: usize = 4 + MAX_HEADER + AAF_MAX_BYTES + AAF_MAX_MEDIA_BYTES;
+pub(super) const MAX_UPLOAD: usize = 4 + MAX_HEADER + AAF_EXCHANGE_MAX_BYTES + AAF_MAX_MEDIA_BYTES;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,7 +65,7 @@ impl Request {
 
     pub(super) fn media_limit(&self) -> (&'static str, usize, &'static str) {
         let limit = if matches!(self, Self::Inspect(_)) {
-            AAF_MAX_BYTES
+            AAF_EXCHANGE_MAX_BYTES
         } else {
             MAX_UPLOAD
         };
@@ -78,21 +78,19 @@ impl Request {
 
     pub(super) fn handle(self, studio: &Studio, body: &[u8], filename: &str) -> ApiResult<Reply> {
         if let Self::Inspect(composition) = self {
-            let report = read_aaf(body, composition.as_deref()).map_err(render_error)?;
+            let report = read_aaf_exchange(body, composition.as_deref()).map_err(render_error)?;
             return Ok(json_reply(StatusCode::OK, report));
         }
         let (manifest, aaf, media) = unpack(body)?;
-        let selected = AafSelection::new(aaf, manifest.options).map_err(render_error)?;
         let ids = media.keys().cloned().collect::<Vec<_>>();
-        let import = selected
-            .resolve(&ids, |source| {
-                let bytes = media[source.id.as_str()];
-                if bytes.len() > source.maximum_bytes {
-                    return Err("AAF mapped media exceeds its source byte limit".into());
-                }
-                Ok(bytes.to_vec())
-            })
-            .map_err(render_error)?;
+        let import = resolve_aaf_exchange(aaf, manifest.options, &ids, |source| {
+            let bytes = media[source.id.as_str()];
+            if bytes.len() > source.maximum_bytes {
+                return Err("AAF mapped media exceeds its source byte limit".into());
+            }
+            Ok(bytes.to_vec())
+        })
+        .map_err(render_error)?;
         match self {
             Self::Open => {
                 let (document, report) = import.new_document().map_err(render_error)?;
@@ -140,7 +138,9 @@ fn unpack(body: &[u8]) -> ApiResult<Payload<'_>> {
     }
     let (header, remaining) = rest.split_at_checked(length).ok_or_else(invalid)?;
     let manifest: Envelope = decode(header, "Invalid AAF upload metadata")?;
-    if manifest.media.len() > MAX_MEDIA || !(1..=AAF_MAX_BYTES).contains(&manifest.aaf_bytes) {
+    if manifest.media.len() > MAX_MEDIA
+        || !(1..=AAF_EXCHANGE_MAX_BYTES).contains(&manifest.aaf_bytes)
+    {
         return Err(invalid());
     }
     let (aaf, mut remaining) = remaining
@@ -166,4 +166,90 @@ fn unpack(body: &[u8]) -> ApiResult<Payload<'_>> {
         return Err(invalid());
     }
     Ok((manifest, aaf, media))
+}
+
+pub(super) struct ExportRequest {
+    revision: u64,
+    destination: liris::AafDestination,
+    linked_audio: bool,
+    allow_loss: bool,
+}
+
+impl ExportRequest {
+    pub(super) fn parse(query: Option<&str>, download: bool) -> ApiResult<Self> {
+        let invalid = || {
+            ApiError::invalid(
+                "Provide AAF revision, destination and optional linked_audio=true or allow_loss=true",
+            )
+        };
+        let mut revision = None;
+        let mut destination = None;
+        let mut linked_audio = false;
+        let mut allow_loss = false;
+        for field in query.unwrap_or_default().split('&') {
+            let (key, value) = field.split_once('=').ok_or_else(invalid)?;
+            match (key, value) {
+                ("revision", value) if revision.is_none() => {
+                    revision = Some(value.parse().map_err(|_| invalid())?)
+                }
+                ("destination", "video") if destination.is_none() => {
+                    destination = Some(liris::AafDestination::Video)
+                }
+                ("destination", "audio") if destination.is_none() => {
+                    destination = Some(liris::AafDestination::Audio)
+                }
+                ("linked_audio", "true") if !linked_audio => linked_audio = true,
+                ("allow_loss", "true") if download && !allow_loss => allow_loss = true,
+                _ => return Err(invalid()),
+            }
+        }
+        Ok(Self {
+            revision: revision.ok_or_else(invalid)?,
+            destination: destination.ok_or_else(invalid)?,
+            linked_audio,
+            allow_loss,
+        })
+    }
+
+    pub(super) fn handle(
+        self,
+        studio: &Studio,
+        project: Option<&str>,
+        download: Option<(super::OwnedSemaphorePermit, &std::sync::atomic::AtomicBool)>,
+    ) -> ApiResult<Reply> {
+        let (info, path) = studio.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if self.revision != snapshot.revision {
+            return Err(ApiError::edit(liris::ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        if let Some((slot, cancelled)) = download {
+            let (bytes, _) = snapshot
+                .document
+                .export_aaf(self.destination, self.allow_loss, self.linked_audio, || {
+                    cancelled.load(std::sync::atomic::Ordering::Relaxed)
+                })
+                .map_err(render_error)?;
+            let (media, extension) =
+                if self.destination == liris::AafDestination::Audio && !self.linked_audio {
+                    ("application/octet-stream", ".aaf")
+                } else {
+                    ("application/zip", ".aaf.zip")
+                };
+            return super::attachment(
+                media,
+                super::Bytes::from_owner(super::SlottedBody { bytes, _slot: slot }),
+                &super::export_filename(&info.filename, None, extension),
+            );
+        }
+        let mut report = snapshot
+            .document
+            .read_aaf_export(self.destination, self.linked_audio)
+            .map_err(render_error)?;
+        report["revision"] = json!(snapshot.revision);
+        Ok(json_reply(StatusCode::OK, report))
+    }
 }

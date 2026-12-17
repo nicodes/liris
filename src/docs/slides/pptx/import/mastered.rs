@@ -180,6 +180,7 @@ pub(super) fn read(mut package: Package<'_>) -> Result<Document, String> {
     }
     let mut text_size = 0usize;
     let mut notes_paths = HashSet::new();
+    let mut media_budget = super::media::ReadBudget::default();
     for (index, path) in slides.iter().enumerate() {
         let rels = package.relations(path)?;
         let layout_path = rels
@@ -191,7 +192,15 @@ pub(super) fn read(mut package: Package<'_>) -> Result<Document, String> {
         let note_path = rels.one("notesSlide")?.map(str::to_owned);
         let layout = &deck.masters.layouts[layout_id];
         let (_, slots) = deck.masters.layout_slots(layout)?;
-        let mut slide = read_slide(&mut package, path, layout_id, &slots, scale)?;
+        media_budget.next_slide();
+        let mut slide = read_slide(
+            &mut package,
+            path,
+            layout_id,
+            &slots,
+            scale,
+            &mut media_budget,
+        )?;
         slide.id = format!("slide-{}", index + 1);
         if let Some(note) = note_path {
             if !notes_paths.insert(note.clone()) {
@@ -320,6 +329,7 @@ fn read_slide(
     layout: &str,
     slots: &BTreeMap<String, Slot>,
     scale: [f64; 2],
+    media_budget: &mut super::media::ReadBudget,
 ) -> Result<Slide, String> {
     let source = package.read(path)?;
     let xml = parse_xml(&source)?;
@@ -336,7 +346,18 @@ fn read_slide(
         ..Local::default()
     };
     let mut keys = HashSet::new();
-    for shape in shapes(root)? {
+    for shape in super::media::slide_shapes(root)? {
+        if !super::is_p(shape, "sp") {
+            slide.objects.push(super::media::read_object(
+                package,
+                path,
+                shape,
+                scale,
+                media_budget,
+            )?);
+            continue;
+        }
+        super::media::reject_links(shape)?;
         let Some((key, _)) = placeholder_kind(shape)? else {
             return Err("editable PowerPoint slides support text placeholders only".into());
         };

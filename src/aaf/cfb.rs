@@ -2,6 +2,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use super::AAF_MAX_BYTES;
+pub(super) mod write;
 
 const MAGIC: &[u8; 8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
 const FREE: u32 = u32::MAX;

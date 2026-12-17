@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{bounded_output::LimitedOutput, pdf_file::File};
 
+mod media;
 mod search;
 
 pub(in crate::docs) use search::Search;
@@ -143,11 +144,13 @@ fn encode(plan: Plan<'_>, options: SlidePdfOptions<'_>) -> io::Result<Vec<u8>> {
     let catalog = file.reserve();
     let pages = file.reserve();
     let mut search = Search::default();
+    let mut media = media::Media::default();
     let mut page_ids = String::new();
     for (number, slides) in plan.slides.chunks(plan.columns * plan.rows).enumerate() {
         let page = file.reserve();
         let content = file.reserve();
         let mut fonts = BTreeSet::new();
+        let mut images = BTreeSet::new();
         let mut stream = LimitedOutput::new(PDF_MAX_BYTES as u64, "slide PDF page");
         let (w, h) = (plan.info.width, plan.info.height);
         writeln!(stream, "1 0 0 -1 0 {h:.4} cm")?;
@@ -177,6 +180,15 @@ fn encode(plan: Plan<'_>, options: SlidePdfOptions<'_>) -> io::Result<Vec<u8>> {
                         position,
                     )?;
                 }
+            }
+            let mut page = media::Page {
+                file: &mut file,
+                search: options.text_layer.then_some(&mut search),
+                images: &mut images,
+                fonts: &mut fonts,
+            };
+            for object in art.objects {
+                media.paint(object, &mut page, &mut stream)?;
             }
             writeln!(stream, "Q")?;
             if options.frame && options.layout != SlidePdfLayout::Slides {
@@ -257,7 +269,15 @@ fn encode(plan: Plan<'_>, options: SlidePdfOptions<'_>) -> io::Result<Vec<u8>> {
         for font in fonts {
             let _ = write!(resources, "/F{font} {font} 0 R ");
         }
-        file.object(page,format_args!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 {w:.2} {h:.2}] /Resources << /Font <<{resources}>> >> /Contents {content} 0 R >>"))?;
+        let mut xobjects = String::new();
+        if !images.is_empty() {
+            xobjects.push_str(" /XObject <<");
+            for id in images {
+                let _ = write!(xobjects, "/I{id} {id} 0 R ");
+            }
+            xobjects.push_str(">>");
+        }
+        file.object(page,format_args!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 {w:.2} {h:.2}] /Resources << /Font <<{resources}>>{xobjects} >> /Contents {content} 0 R >>"))?;
         file.stream(content, &stream.bytes)?;
         let _ = write!(page_ids, "{page} 0 R ");
     }

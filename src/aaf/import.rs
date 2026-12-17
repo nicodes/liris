@@ -125,7 +125,7 @@ impl<'a> AafSelection<'a> {
             .filter(|source| !source.embedded)
             .map(|source| {
                 let (kind, maximum_bytes) = match source.format {
-                    Format::Pcm { .. } => (AafTrackKind::Audio, WAV_IMPORT_MAX_BYTES),
+                    Format::Pcm { .. } => (AafTrackKind::Audio, MOV_IMPORT_MAX_BYTES),
                     Format::Picture { .. } => (AafTrackKind::Picture, MOV_IMPORT_MAX_BYTES),
                 };
                 AafMediaRequirement {
@@ -142,6 +142,28 @@ impl<'a> AafSelection<'a> {
             options,
             media,
         })
+    }
+
+    pub(super) fn package_locators(&self) -> Result<BTreeMap<String, String>, String> {
+        let mut paths = BTreeSet::new();
+        self.media
+            .iter()
+            .map(|requirement| {
+                let path = self.plan.sources[&requirement.id]
+                    .local_locator
+                    .as_ref()
+                    .ok_or_else(|| {
+                        format!(
+                            "AAF package source {:?} needs a portable local locator",
+                            requirement.name
+                        )
+                    })?;
+                if !paths.insert(path) {
+                    return Err("AAF package references aliased media entries".into());
+                }
+                Ok((requirement.id.clone(), path.clone()))
+            })
+            .collect()
     }
 
     pub fn media(&self) -> &[AafMediaRequirement] {
@@ -438,6 +460,16 @@ fn normalize(
             }
             let doc = if source.embedded {
                 Document::from_aaf_pcm(bytes, sample_rate, channels, bits, frames)?
+            } else if bytes
+                .get(4..8)
+                .is_some_and(|tag| matches!(tag, b"ftyp" | b"moov" | b"mdat" | b"wide"))
+            {
+                Document::read_otio_mov(bytes, false, true, |_, _, _, _, rate| {
+                    if rate != Some(sample_rate) {
+                        return Err("mapped MOV lacks the declared PCM soundtrack rate".into());
+                    }
+                    Ok(())
+                })?
             } else {
                 Document::from_audio(bytes, "source")?
             };

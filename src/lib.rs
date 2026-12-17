@@ -8,8 +8,9 @@ use serde_json::Value;
 mod aaf;
 mod animation_import;
 pub use aaf::{
-    AAF_MAX_BYTES, AAF_MAX_MEDIA_BYTES, AafDestination, AafImport, AafMediaRequirement, AafOptions,
-    AafSelection, AafTrackKind, read_aaf,
+    AAF_EXCHANGE_MAX_BYTES, AAF_MAX_BYTES, AAF_MAX_MEDIA_BYTES, AafDestination, AafImport,
+    AafMediaRequirement, AafOptions, AafSelection, AafTrackKind, read_aaf, read_aaf_exchange,
+    resolve_aaf_exchange,
 };
 pub use animation_import::{ANIMATION_IMPORT_MAX_BYTES, AnimationImport, AnimationImportFormat};
 mod animation_export;
@@ -161,9 +162,10 @@ pub use docs::{
     MAX_SLIDE_TITLE_BYTES, MAX_SLIDES, MergeFormat, OUTLINE_MAX_BYTES, PDF_MAX_BYTES,
     PPTX_IMPORT_MAX_BYTES, PPTX_MAX_BYTES, PhotoSlideLayout, PhotoSlidesOptions, PowerPointFormat,
     SLIDE_GIF_MAX_SECONDS, SLIDE_GIF_MAX_WIDTH, SLIDE_GIF_MIN_SECONDS, SLIDE_GIF_MIN_WIDTH,
-    SLIDE_IMAGE_MAX_SCALE, SLIDE_IMAGES_MAX_BYTES, SLIDE_IMAGES_MAX_PIXELS, SlideGifInfo,
-    SlideGifOptions, SlideImageFormat, SlideImagesOptions, SlidePaper, SlidePdfInfo,
-    SlidePdfLayout, SlidePdfOptions, TXT_IMPORT_MAX_BYTES, XLSX_IMPORT_MAX_BYTES,
+    SLIDE_IMAGE_MAX_SCALE, SLIDE_IMAGES_MAX_BYTES, SLIDE_IMAGES_MAX_PIXELS,
+    SLIDE_PICTURE_MAX_BYTES, SlideGifInfo, SlideGifOptions, SlideImageFormat, SlideImagesOptions,
+    SlidePaper, SlidePdfInfo, SlidePdfLayout, SlidePdfOptions, TXT_IMPORT_MAX_BYTES,
+    XLSX_IMPORT_MAX_BYTES,
 };
 use docs::{Docs, GridInput, Marks, ParagraphStyle, Run};
 use groups::{Group, Matrix};
@@ -668,6 +670,8 @@ struct Layer {
     onion: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     keep_area: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    guide: bool,
     locked: bool,
     #[serde(skip)]
     track_locked: bool,
@@ -1103,6 +1107,9 @@ enum Change {
     EditSlideMaster {
         edit: docs::MasterEdit,
     },
+    EditSlideMedia {
+        edit: docs::MediaEdit,
+    },
     SetSlideTheme {
         theme: docs::SlideTheme,
     },
@@ -1192,6 +1199,14 @@ enum Change {
         property: Option<KeyProperty>,
     },
     SetMotionPath(timeline::MotionPathEdit),
+    SetGuide {
+        id: String,
+        guide: bool,
+    },
+    DetachMotionGuide {
+        id: String,
+        from: u32,
+    },
     ClearMotionPath {
         id: String,
         from: u32,
@@ -1506,6 +1521,8 @@ impl Change {
             | Self::SetKey { id, .. }
             | Self::RemoveKey { id, .. }
             | Self::SetMotionPath(timeline::MotionPathEdit { id, .. })
+            | Self::SetGuide { id, .. }
+            | Self::DetachMotionGuide { id, .. }
             | Self::ClearMotionPath { id, .. }
             | Self::AddHint { id, .. }
             | Self::MoveHint { id, .. }
@@ -1616,6 +1633,7 @@ impl Change {
             | Self::RemoveSlide { .. }
             | Self::ImportOutline(..)
             | Self::EditSlideMaster { .. }
+            | Self::EditSlideMedia { .. }
             | Self::SetSlideTheme { .. }
             | Self::SetMesh(..)
             | Self::RemoveMesh {}
@@ -1965,6 +1983,7 @@ impl Document {
         if let Some(layout) = &candidate.publication {
             layout.validate(&candidate)?;
         }
+        candidate.refresh_motion_guides()?;
         candidate.validate_timeline()?;
         candidate.validate_captions()?;
         candidate.validate_multicam()?;
@@ -2125,6 +2144,9 @@ impl Document {
         if let Some(tiles) = self.sculpt.as_ref().and_then(Sculpt::material_tiles) {
             state["sculpt"]["material_tiles"] =
                 serde_json::to_value(tiles).expect("Sculpt tiles are JSON serializable");
+        }
+        if let Some(deck) = state.get_mut("docs").and_then(|docs| docs.get_mut("deck")) {
+            docs::strip_slide_media(deck);
         }
         if let Some(info) = self.docs.as_ref().and_then(Docs::workbook_macros_info) {
             state["docs"]["workbook_macros"] = info;
@@ -2395,6 +2417,7 @@ impl Document {
                     visible,
                     onion: true,
                     keep_area: false,
+                    guide: false,
                     locked,
                     track_locked: false,
                 })?;
@@ -2673,6 +2696,7 @@ impl Document {
             Change::MoveSlide { id, index } => self.move_slide(&id, index)?,
             Change::RemoveSlide { id } => self.remove_slide(&id)?,
             Change::EditSlideMaster { edit } => self.edit_slide_master(edit)?,
+            Change::EditSlideMedia { edit } => self.edit_slide_media(edit)?,
             Change::SetSlideTheme { theme } => self.set_slide_theme(theme),
             Change::ImportOutline(import) => self.import_outline(import)?,
 
@@ -2789,6 +2813,8 @@ impl Document {
                 property,
             } => self.remove_key(&id, frame, property)?,
             Change::SetMotionPath(edit) => self.set_motion_path(edit)?,
+            Change::SetGuide { id, guide } => self.set_guide(&id, guide)?,
+            Change::DetachMotionGuide { id, from } => self.detach_motion_guide(&id, from)?,
             Change::ClearMotionPath { id, from } => self.clear_motion_path(&id, from)?,
             Change::AddHint {
                 id,
@@ -3023,6 +3049,7 @@ impl Document {
         if let Some(info) = &self.openraster {
             info.validate()?;
         }
+        self.validate_motion_guides()?;
         self.validate_timeline()?;
         if let Some(audio) = &self.audio {
             audio.validate()?;

@@ -158,7 +158,7 @@ fn write_shape(
 ) -> Result<(), String> {
     check(cancelled)?;
     let range = range.intersect(layer);
-    if range.start >= range.end || !layer.visible {
+    if range.start >= range.end || !layer.visible || layer.guide {
         return Ok(());
     }
     if layer.opacity == 0.0

@@ -69,6 +69,13 @@ pub(super) const VERBS: &[&str] = &[
     "export-slides",
     "render-slide",
     "read-slide-masters",
+    "read-slide-media",
+    "place-slide-picture",
+    "replace-slide-picture",
+    "set-slide-chart",
+    "set-slide-object",
+    "move-slide-object",
+    "remove-slide-object",
     "set-master-theme",
     "remove-master-theme",
     "set-slide-master",
@@ -839,7 +846,7 @@ pub(super) fn slide_import_help() -> Value {
         "additional_routes":["POST /import-potx","POST /import-ppsx"],
         "media_type":PPTX_MEDIA_TYPE,
         "maximum_input_bytes":liris::PPTX_IMPORT_MAX_BYTES,
-        "scope":"Opens a fresh Docs deck with editable horizontal text placeholders, supported master and layout geometry, theme colors, speaker notes and hidden flags. Typeface and rich text formatting are simplified. Unsupported objects on used layouts, external resources, animations and media are refused.",
+        "scope":"Opens a fresh Docs deck with editable horizontal text placeholders, supported master and layout geometry, theme colors, speaker notes and hidden flags. Supported rectangular PNG/JPEG pictures and column, bar, line or area charts remain editable. Typeface, rich text and chart formatting are simplified. Unsupported objects on used layouts, external resources, animations and other media are refused.",
         "stdin":"Use docs import PROJECT - --format pptx, potx, or ppsx for stdin."
     })
 }

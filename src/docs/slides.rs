@@ -8,7 +8,10 @@ use crate::present;
 
 mod artwork;
 mod masters;
+mod media;
 pub(crate) use masters::MasterEdit;
+pub use media::IMAGE_MAX_BYTES as SLIDE_PICTURE_MAX_BYTES;
+pub(crate) use media::MediaEdit;
 mod gif;
 mod selection;
 pub use gif::{
@@ -82,6 +85,8 @@ struct Slide {
         skip_serializing_if = "Option::is_none"
     )]
     custom: Option<masters::Local>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    objects: Vec<media::Object>,
 }
 
 fn read_slides<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Slide>, D::Error> {
@@ -128,6 +133,8 @@ struct SlideView<'a> {
     hidden: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     custom: Option<&'a masters::Local>,
+    #[serde(skip_serializing_if = "is_zero")]
+    object_count: usize,
 }
 
 #[derive(Deserialize, Default)]
@@ -211,7 +218,7 @@ impl Slide {
                 ));
             }
         }
-        Ok(())
+        media::validate_slide(self)
     }
 
     fn presentation(&self) -> SlideView<'_> {
@@ -223,8 +230,26 @@ impl Slide {
             secondary: &self.secondary,
             hidden: self.hidden,
             custom: self.custom.as_ref(),
+            object_count: self.objects.len(),
         }
     }
+}
+
+pub(crate) fn strip_media(deck: &mut Value) {
+    if let Some(slides) = deck["slides"].as_array_mut() {
+        for slide in slides {
+            if let Some(objects) = slide
+                .as_object_mut()
+                .and_then(|slide| slide.remove("objects"))
+            {
+                slide["object_count"] = json!(objects.as_array().map_or(0, Vec::len));
+            }
+        }
+    }
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 fn validate_id(id: &str) -> Result<(), String> {
@@ -247,6 +272,7 @@ impl Deck {
             }
         }
         self.masters.validate(&self.slides)?;
+        self.validate_media()?;
         self.check_text_size(0, 0)
     }
 
@@ -303,7 +329,9 @@ impl Document {
                 .collect();
             json!({"theme":deck.theme,"slides":slides})
         } else {
-            json!(deck)
+            let mut result = json!(deck);
+            strip_media(&mut result);
+            result
         }
     }
 

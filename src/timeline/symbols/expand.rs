@@ -54,7 +54,8 @@ impl Expander<'_> {
             if !self.poses.contains_key(&(id, local)) {
                 let mut scope = definition.scope(self.fps)?;
                 scope.assets = self.assets.clone();
-                let sampled = scope.at_frame(local)?;
+                let mut sampled = scope.at_frame(local)?;
+                sampled.layers.retain(|layer| !layer.guide);
                 self.poses.insert((id, local), sampled);
             }
             let mut source = self.poses[&(id, local)].clone();

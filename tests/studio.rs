@@ -8677,6 +8677,61 @@ fn studio_slide_masters_guard_resolved_preview_and_editable_exchange() {
 }
 
 #[test]
+fn studio_slide_media_guards_layout_and_chart_edits_and_shared_exports() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"add_slide","id":"ridge","layout":"blank"},
+        {"op":"edit_slide_media","edit":{"kind":"set-chart","slide":"ridge","id":"visits","chart":{"kind":"bar","title":"Visits","categories":["Mar","Apr"],"series":[{"name":"North","values":[12,null]}]}}}
+    ]})).assert_status(200);
+    let listing = studio.get("/slide-media?revision=1&slide=ridge");
+    listing.assert_status(200);
+    assert_eq!(
+        listing.json()["objects"][0]["bounds"],
+        json!([144.0, 81.0, 672.0, 378.0])
+    );
+    assert_eq!(
+        listing.json()["objects"][0]["content"]["chart"]["series"][0]["values"],
+        json!([12.0, null])
+    );
+    studio
+        .get("/slide-media?revision=0&slide=ridge")
+        .assert_status(409);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"edit_slide_media","edit":{"kind":"remove-object","slide":"ridge","id":"visits"}}
+    ]})).assert_status(409);
+    let preview = studio.get("/slide.png?revision=1&id=ridge");
+    preview.assert_status(200);
+    assert!(preview.body.starts_with(b"\x89PNG"));
+    for ext in ["pdf", "pptx"] {
+        let options = if ext == "pptx" { "&visible=false" } else { "" };
+        let response = studio.get(&format!("/slides.{ext}?revision=1{options}"));
+        response.assert_status(200);
+        let cli = workspace
+            .liris()
+            .args([
+                "docs",
+                "export-slides",
+                "main.json",
+                "-",
+                "--format",
+                ext,
+                "--if-revision",
+                "1",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        assert_eq!(response.body, cli.stdout);
+    }
+}
+
+#[test]
 fn studio_import_pptx_creates_new_editable_project_and_rejects_bad_uploads() {
     let workspace = Workspace::new();
     workspace.new_project("main.json");
@@ -13406,4 +13461,81 @@ fn studio_draw_animation_import_previews_and_replaces_with_revision_guard() {
         .post("/undo", json!({"revision":1}))
         .assert_status(200);
     assert!(studio.get("/state").json()["timeline"].is_null());
+}
+
+#[test]
+fn aaf_studio_export_checks_revision_and_matches_cli_linked_package() {
+    let workspace = Workspace::new();
+    let bytes = support::aaf::file(support::aaf::Case {
+        embedded_first: true,
+        ..Default::default()
+    });
+    fs::write(workspace.0.join("source.aaf"), bytes).unwrap();
+    let run = |args: &[&str]| workspace.liris().arg("audio").args(args).output().unwrap();
+    let help = run(&["describe", "export-aaf"]);
+    assert!(help.status.success());
+    let description: serde_json::Value = serde_json::from_slice(&help.stdout).unwrap();
+    assert_eq!(
+        description["examples"][1],
+        "liris audio export-aaf scene.json exchange.aaf.zip --linked-audio"
+    );
+    let import = run(&["import-aaf", "main.json", "source.aaf", "--tracks", "7"]);
+    assert!(
+        import.status.success(),
+        "{}",
+        String::from_utf8_lossy(&import.stderr)
+    );
+    let studio = workspace.serve(&["main.json", "--port", "0"]);
+    let request = "/read-aaf-export?revision=0&destination=audio&linked_audio=true";
+    let preflight = studio.get(request);
+    preflight.assert_status(200);
+    assert_eq!(preflight.json()["linked_wav_sources"], 1);
+    studio
+        .get("/export-aaf?revision=1&destination=audio")
+        .assert_status(409);
+    studio
+        .get("/export-aaf?revision=0&destination=audio&destination=audio")
+        .assert_status(400);
+    let downloadable = studio.get("/export-aaf?revision=0&destination=audio&linked_audio=true");
+    downloadable.assert_status(200);
+    assert!(downloadable.headers.contains(".aaf.zip"));
+    assert_eq!(studio.get("/state").json()["revision"], 0);
+    let exported = run(&[
+        "export-aaf",
+        "main.json",
+        "export.aaf.zip",
+        "--linked-audio",
+        "--if-revision",
+        "0",
+    ]);
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let output = workspace.0.join("export.aaf.zip");
+    assert_eq!(fs::read(&output).unwrap(), downloadable.body);
+    assert!(
+        !run(&[
+            "export-aaf",
+            "main.json",
+            "export.aaf.zip",
+            "--linked-audio"
+        ])
+        .status
+        .success()
+    );
+    assert_eq!(fs::read(&output).unwrap(), downloadable.body);
+    let reopened = run(&[
+        "import-aaf",
+        "reopened.json",
+        "export.aaf.zip",
+        "--tracks",
+        "2",
+    ]);
+    assert!(
+        reopened.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reopened.stderr)
+    );
 }

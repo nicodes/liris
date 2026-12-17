@@ -916,6 +916,27 @@ impl Snapshot {
         Ok(summary)
     }
 
+    /// Writes a raw audio AAF or Video AAF ZIP for the immutable snapshot.
+    pub fn write_aaf(
+        &self,
+        path: &Path,
+        destination: crate::AafDestination,
+        allow_loss: bool,
+        linked_audio: bool,
+    ) -> Result<serde_json::Value, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let (bytes, mut report) = self
+            .document
+            .export_aaf(destination, allow_loss, linked_audio, || false)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        report["bytes"] = serde_json::json!(bytes.len());
+        report["revision"] = serde_json::json!(self.revision);
+        Ok(report)
+    }
+
     /// Writes a portable OpenTimelineIO ZIP without replacing an existing file.
     pub fn write_otio(&self, path: &Path) -> Result<usize, ProjectError> {
         if optional_metadata(path)?.is_some() {

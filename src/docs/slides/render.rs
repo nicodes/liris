@@ -30,18 +30,23 @@ pub(super) struct Ink {
     pub(super) color: Color,
 }
 
-pub(super) struct SlideRenderPlan {
+pub(super) struct SlideRenderPlan<'a> {
+    pub(super) objects: &'a [super::media::Object],
     pub(super) background: Color,
     pub(super) ink: Vec<Ink>,
 }
 
-impl SlideRenderPlan {
-    pub(super) fn new(slide: &Slide, theme: SlideTheme) -> Result<Self, String> {
+impl<'a> SlideRenderPlan<'a> {
+    pub(super) fn new(slide: &'a Slide, theme: SlideTheme) -> Result<Self, String> {
         let artwork = Artwork::new(slide.layout, &Palette::from(theme));
         let background = color(artwork.background);
         let mut ink = Vec::new();
         if artwork.blank {
-            return Ok(Self { background, ink });
+            return Ok(Self {
+                background,
+                ink,
+                objects: &slide.objects,
+            });
         }
 
         let title = prepare_text(&slide.title);
@@ -123,12 +128,16 @@ impl SlideRenderPlan {
                     });
                 }
             }
-            return Ok(Self { background, ink });
+            return Ok(Self {
+                background,
+                ink,
+                objects: &slide.objects,
+            });
         }
         Err("slide text does not fit at a readable font size".into())
     }
 
-    pub(super) fn for_deck(slide: &Slide, deck: &Deck) -> Result<Self, String> {
+    pub(super) fn for_deck(slide: &'a Slide, deck: &Deck) -> Result<Self, String> {
         let Some(resolved) = deck.masters.resolve(deck, slide)? else {
             return Self::new(slide, deck.theme);
         };
@@ -175,7 +184,11 @@ impl SlideRenderPlan {
                 color: color(&slot.color),
             });
         }
-        Ok(Self { background, ink })
+        Ok(Self {
+            background,
+            ink,
+            objects: &slide.objects,
+        })
     }
 
     pub(super) fn render(&self, scale: u32, transparent: bool) -> Result<Pixmap, String> {
@@ -205,6 +218,9 @@ impl SlideRenderPlan {
             let transform =
                 Transform::from_row(scale, 0.0, 0.0, scale, ink.x * scale, ink.y * scale);
             pixels.fill_path(path, &paint, FillRule::Winding, transform, None);
+        }
+        for object in self.objects {
+            super::media::paint(object, &mut pixels, scale)?;
         }
         Ok(pixels)
     }

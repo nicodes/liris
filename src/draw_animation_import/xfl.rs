@@ -103,7 +103,7 @@ pub(super) fn read(
     for (name, graphic) in &symbols {
         sizes.insert(name.clone(), (graphic.frames, graphic.bounds()));
     }
-    let mut document = build(&scene, &settings, &ids, &sizes)?;
+    let mut document = build(&scene, &mut settings, &ids, &sizes)?;
     let color = root.attribute("backgroundColor").unwrap_or("#ffffff");
     if !crate::valid_hex_paint(color) {
         return Err("invalid XFL stage background".into());
@@ -117,7 +117,7 @@ pub(super) fn read(
     document.layers.insert(0, layer);
     let mut graphics = Vec::new();
     for (name, graphic) in &symbols {
-        let definition = build(graphic, &settings, &ids, &sizes)?;
+        let definition = build(graphic, &mut settings, &ids, &sizes)?;
         let (_, bounds) = sizes[name];
         graphics.push((
             ids[name].clone(),
@@ -134,7 +134,7 @@ pub(super) fn read(
             json!({"start":frame.start,"duration":frame.duration,"objects":frame.elements.len(),
                 "tween":frame.tween.name(),"editable_tween":applied.name()})
         }).collect::<Vec<_>>();
-        json!({"name":layer.name,"visible":layer.visible,"locked":layer.locked,"keyframes":frames})
+        json!({"name":layer.name,"visible":layer.visible,"locked":layer.locked,"guide":layer.guide,"keyframes":frames})
     }).collect::<Vec<_>>();
     let report = json!({"scene":ordinal,"scene_count":scenes.len(),"scene_name":scene.name,"width":width,"height":height,
        "fps":fps,"frames":scene.frames,"layers":stats,"symbol_count":symbols.len(),"warnings":settings.warnings});
@@ -177,6 +177,9 @@ impl Scene {
     }
 }
 struct Row {
+    source_index: usize,
+    guide: bool,
+    guide_parent: Option<usize>,
     name: String,
     visible: bool,
     locked: bool,
@@ -186,6 +189,7 @@ struct Frame {
     start: u32,
     duration: u32,
     tween: Tween,
+    orient: bool,
     elements: Vec<Object>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -224,7 +228,7 @@ fn parse_timeline(item: Node<'_, '_>, settings: &mut Settings) -> Result<Scene, 
     let rows = child(item, "layers").ok_or("XFL timeline has no layer list")?;
     let mut frames = 1;
     let mut layers = Vec::new();
-    for row in rows.children().filter(Node::is_element) {
+    for (source_index, row) in rows.children().filter(Node::is_element).enumerate() {
         required_tag(row, "DOMLayer")?;
         if layers.len() >= MAX_LAYERS {
             return Err("XFL timeline has too many layers".into());
@@ -239,14 +243,7 @@ fn parse_timeline(item: Node<'_, '_>, settings: &mut Settings) -> Result<Scene, 
                     .insert("XFL folders are flattened into the native layer stack.");
                 continue;
             }
-            "guide" | "guided" => {
-                settings
-                    .warnings
-                    .insert("XFL guide layers or guide-based tween paths are omitted.");
-                if kind == "guide" {
-                    continue;
-                }
-            }
+            "guide" | "guided" => {}
             _ => {
                 return Err(format!(
                     "XFL layer type {kind:?} is outside the editable import subset"
@@ -324,13 +321,22 @@ fn parse_timeline(item: Node<'_, '_>, settings: &mut Settings) -> Result<Scene, 
                     start,
                     duration,
                     tween,
+                    orient: key.attribute("motionTweenOrientToPath") == Some("true"),
                     elements,
                 });
             }
         }
         let visible = !matches!(row.attribute("visible"), Some("false" | "0"));
         let locked = matches!(row.attribute("locked"), Some("true" | "1"));
+        let guide_parent = if kind == "guided" {
+            Some(integer(row, "parentLayerIndex", u32::MAX)? as usize)
+        } else {
+            None
+        };
         layers.push(Row {
+            source_index,
+            guide: kind == "guide",
+            guide_parent,
             name,
             visible,
             locked,
@@ -467,14 +473,37 @@ fn alpha(element: Node<'_, '_>, settings: &mut Settings) -> Result<f64, String> 
 
 fn build(
     scene: &Scene,
-    settings: &Settings,
+    settings: &mut Settings,
     names: &BTreeMap<String, String>,
     sizes: &Sizes,
 ) -> Result<Document, String> {
     let mut document = Document::new_sized(settings.width, settings.height)?;
     let clock = timeline(settings.fps, scene.frames)?;
     document.timeline = Some(clock);
-    for (row_index, row) in scene.layers.iter().enumerate().rev() {
+    let mut guides = BTreeMap::new();
+    for (index, row) in scene.layers.iter().enumerate().filter(|(_, row)| row.guide) {
+        if let Some(item) = static_guide(row) {
+            let id = format!("xfl-{}-0-1", index + 1);
+            let mut layer = make_layer(&id, item, settings, names, sizes)?;
+            layer.name = Some(row.name.clone());
+            layer.guide = true;
+            layer.visible = row.visible;
+            layer.locked = row.locked;
+            document.append(layer)?;
+            guides.insert(row.source_index, (id, item, row.frames[0].duration));
+        } else {
+            settings
+                .warnings
+                .insert("Only static, single-path XFL motion guides are imported.");
+        }
+    }
+    for (row_index, row) in scene
+        .layers
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, row)| !row.guide)
+    {
         for (index, frame) in row.frames.iter().enumerate() {
             let next = row.frames.get(index + 1);
             let interpolate = compatible(frame, next, settings.width, settings.height);
@@ -488,7 +517,8 @@ fn build(
                 let mut layer = make_layer(&id, item, settings, names, sizes)?;
                 layer.name = Some(display_name(&format!("{} · {}", row.name, frame.start + 1)));
                 layer.visible = row.visible;
-                layer.locked = row.locked;
+                layer.locked = false;
+                let mut bind = None;
                 layer.span = Some(LayerSpan {
                     start: frame.start,
                     end: frame.start + frame.duration,
@@ -507,6 +537,16 @@ fn build(
                             let distance = (last - first + 180.0).rem_euclid(360.0) - 180.0;
                             finish.rotation = Some(first + distance);
                             layer.keyframes = vec![start, finish];
+                            if let Some(parent) = row.guide_parent {
+                                if let Some((guide, source, duration)) = guides.get(&parent)
+                                    && next.start <= *duration
+                                    && guide_endpoints_match(source, item, end)
+                                {
+                                    bind = Some((guide, next.start));
+                                } else {
+                                    settings.warnings.insert("XFL guides with unmatched motion endpoints use an editable straight tween.");
+                                }
+                            }
                         }
                         Tween::Shape => {
                             let start =
@@ -525,10 +565,63 @@ fn build(
                     }
                 }
                 document.append(layer)?;
+                if let Some((guide, end)) = bind {
+                    let edit=serde_json::from_value(json!({"id":id,"guide":guide,"from":frame.start,"to":end,"orient":frame.orient}))
+                        .map_err(|error|error.to_string())?;
+                    document.set_motion_path(edit)?;
+                }
+                document
+                    .layers
+                    .last_mut()
+                    .expect("appended XFL layer")
+                    .locked = row.locked;
             }
         }
     }
     Ok(document)
+}
+
+fn static_guide(row: &Row) -> Option<&Object> {
+    let [frame] = row.frames.as_slice() else {
+        return None;
+    };
+    let [item] = frame.elements.as_slice() else {
+        return None;
+    };
+    let Item::Art(art) = &item.kind else {
+        return None;
+    };
+    let starts = art
+        .path
+        .elements()
+        .iter()
+        .filter(|segment| matches!(segment, kurbo::PathEl::MoveTo(_)))
+        .count();
+    (frame.start == 0 && starts == 1 && art.path.elements().len() <= 128).then_some(item)
+}
+
+fn guide_endpoints_match(guide: &Object, from: &Object, to: &Object) -> bool {
+    use kurbo::PathEl;
+    let Item::Art(art) = &guide.kind else {
+        return false;
+    };
+    let Some(PathEl::MoveTo(first)) = art.path.elements().first() else {
+        return false;
+    };
+    let last = match art.path.elements().last() {
+        Some(PathEl::LineTo(point) | PathEl::QuadTo(_, point) | PathEl::CurveTo(_, _, point)) => {
+            *point
+        }
+        Some(PathEl::ClosePath) => *first,
+        _ => return false,
+    };
+    let matrix = Affine::new(guide.matrix.0);
+    [matrix * *first, matrix * last]
+        .iter()
+        .zip([from, to])
+        .all(|(point, item)| {
+            (point.x - item.matrix.0[4]).abs() < 1e-6 && (point.y - item.matrix.0[5]).abs() < 1e-6
+        })
 }
 
 fn make_layer(

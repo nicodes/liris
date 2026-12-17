@@ -507,6 +507,7 @@ impl Raster {
             visible: true,
             onion: true,
             keep_area: false,
+            guide: false,
             locked: false,
             track_locked: false,
         }

@@ -180,3 +180,112 @@ fn aaf_rejects_cyclic_regular_and_mini_chains_dir_aliases_and_truncated_input() 
         assert!(read_aaf(&bytes[..size], None).is_err());
     }
 }
+
+#[test]
+fn aaf_nested_windows_preserve_child_gaps_trims_and_source_handles() {
+    let fixture = original::file(original::Case {
+        valid_nest: true,
+        ..Default::default()
+    });
+    let list = read_aaf(&fixture, None).unwrap();
+    let composition = list["compositions"][0]["id"].as_str().unwrap();
+    let info = read_aaf(&fixture, Some(composition)).unwrap();
+    assert_eq!(info["tracks"][1]["flattened_nests"], 1);
+    let cut = &info["tracks"][1]["clips"][0];
+    assert_eq!(
+        cut["start"],
+        serde_json::json!({"numerator":1,"denominator":160})
+    );
+    let mut selection = options(vec![8]);
+    selection.composition = Some(composition.into());
+    let select = AafSelection::new(&fixture, selection).unwrap();
+    let sources = select
+        .media()
+        .iter()
+        .map(|source| source.id.clone())
+        .collect::<Vec<_>>();
+    let (document, report) = select
+        .resolve(&sources, |_| Ok(original::mono_wav()))
+        .unwrap()
+        .new_document()
+        .unwrap();
+    let inspect = document.inspect();
+    let clip = &inspect["audio"]["clips"][0];
+    assert_eq!(clip["start"], 621);
+    assert_eq!(clip["offset"], 700);
+    assert_eq!(clip["length"], 780);
+    assert_eq!(clip["source_frames"], 4800);
+    assert!(report["warnings"].to_string().contains("Nest containers"));
+}
+
+#[test]
+fn aaf_native_exports_reopen_losslessly_for_embedded_and_linked_audio() {
+    let fixture = original::file(original::Case {
+        embedded_first: true,
+        stereo_24: true,
+        ..Default::default()
+    });
+    let imported = AafSelection::new(&fixture, options(vec![7]))
+        .unwrap()
+        .resolve(&[], |_| panic!("embedded source"))
+        .unwrap()
+        .new_document()
+        .unwrap()
+        .0;
+    for linked in [false, true] {
+        let (output, report) = imported
+            .export_aaf(AafDestination::Audio, false, linked, || false)
+            .unwrap();
+        assert_eq!(report["losses"], serde_json::json!([]));
+        let inspected = read_aaf_exchange(&output, None).unwrap();
+        assert_eq!(inspected["tracks"][0]["name"], "Rain");
+        let id = inspected["tracks"][0]["id"].as_u64().unwrap() as u32;
+        let mut selection = options(vec![id]);
+        selection.offset = 0;
+        let reopened = resolve_aaf_exchange(&output, selection, &[], |_| {
+            panic!("packages never open a requested sidecar path")
+        })
+        .unwrap()
+        .new_document()
+        .unwrap()
+        .0;
+        assert_eq!(
+            imported.bounce_wav(None, None).unwrap(),
+            reopened.bounce_wav(None, None).unwrap()
+        );
+        let inspect = reopened.inspect();
+        let clip = &inspect["audio"]["clips"][0];
+        let wav = reopened.asset_wav(clip["asset"].as_str().unwrap()).unwrap();
+        assert!(wav.ends_with(&original::stereo_pcm_24()));
+        assert_eq!(clip["offset"], 1250);
+        assert_eq!(clip["source_frames"], 4800);
+    }
+}
+
+#[test]
+fn aaf_package_rejects_parent_paths_and_refuses_external_mapping_overrides() {
+    use crate::interchange::PackageWriter;
+    let mut zip = PackageWriter::new("AAF test");
+    zip.file("timeline.aaf", &original::file(original::Case::default()))
+        .unwrap();
+    zip.file("../unrequested.wav", &original::mono_wav())
+        .unwrap();
+    let bytes = zip.finish().unwrap();
+    assert!(
+        read_aaf_exchange(&bytes, None)
+            .unwrap_err()
+            .contains("unexpected")
+    );
+    let mut zip = PackageWriter::new("AAF test");
+    zip.file("timeline.aaf", &original::file(original::Case::default()))
+        .unwrap();
+    let bytes = zip.finish().unwrap();
+    let read = resolve_aaf_exchange(&bytes, options(vec![7]), &[], |_| {
+        panic!("must not externally read")
+    });
+    assert!(read.err().unwrap().contains("portable local locator"));
+    let veto = resolve_aaf_exchange(&bytes, options(vec![7]), &["external".into()], |_| {
+        panic!("must not override")
+    });
+    assert!(veto.err().unwrap().contains("raw AAF"));
+}

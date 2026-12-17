@@ -17,6 +17,7 @@ mod report_cli;
 mod sculpt_cli;
 mod sketch_cli;
 mod sketch_dxf_cli;
+mod slide_media_cli;
 mod stencil_cli;
 mod studio;
 mod typography_cli;
@@ -128,6 +129,8 @@ const DRAW_VERBS: &[&str] = &[
     "clear-hints",
     "set-motion-path",
     "clear-motion-path",
+    "set-guide",
+    "detach-motion-guide",
     "sample",
     "apply",
     "undo",
@@ -247,6 +250,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| report_cli::describe(verb))
             .or_else(|| workbook_cli::describe(verb))
             .or_else(|| master_cli::describe(verb))
+            .or_else(|| slide_media_cli::describe(verb))
     {
         return Ok(value);
     }
@@ -740,7 +744,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 json!({"name":"--scale","type":"integer","minimum":1,"maximum":4,"default":1,"required":false,"format":"zip"}),
                 json!({"name":"--transparent","type":"switch","required":false,"format":"zip"}),
             ],
-            "OUTPUT.pptx|OUTPUT.potx|OUTPUT.ppsx|OUTPUT.gif|OUTPUT.pdf|OUTPUT.zip|- [--format pptx|potx|ppsx|gif|pdf|zip] [--visible] [--width WIDTH] [--seconds-per-slide S] [--once] [--slides RANGE] [--include-hidden] [--layout LAYOUT] [--paper PAPER] [--orientation ORIENTATION] [--per-page N] [--no-frame] [--no-text-layer] [--image-format png|jpeg] [--scale N] [--transparent] [--if-revision N]",
+            "OUTPUT.pptx|OUTPUT.potx|OUTPUT.ppsx|OUTPUT.gif|OUTPUT.pdf|OUTPUT.zip|- [--format pptx|potx|ppsx|gif|pdf|zip] [--visible] [--width WIDTH] [--seconds-per-slide S] [--once] [--slides RANGE] [--include-hidden] [--layout LAYOUT] [--paper PAPER] [--orientation ORIENTATION] [--per-page N] [--no-frame] [--no-text-layer] [--image-format png|jpeg] [--scale N] [--transparent]",
             "story.json workshop.potx --if-revision 3".into(),
         ),
         "slides" => (
@@ -1693,13 +1697,19 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             vec![layer()],
             vec![
                 option("from","zero-based-frame",true),option("to","inclusive-end-frame",true),
-                option("d","absolute-svg-contour",true),option("orient","boolean",false),
+                option("d","absolute-svg-contour",false),option("guide","guide-layer-id",false),option("orient","boolean",false),
                 option("ease","preset-or-cubic-bezier",false),option("pins","motion-path-pin-array",false),
             ],
-            "ID --from N --to N --d PATH [--orient true|false] [--ease CURVE] [--pins JSON]",
+            "ID --from N --to N (--d PATH | --guide ID) [--orient true|false] [--ease CURVE] [--pins JSON]",
             "scene.json badge --from 2 --to 10 --d 'M2 4 L10 4 L10 12' --orient true".into(),
         ),
-        "clear-motion-path" => (
+        "set-guide" => (
+            vec![layer()],
+            vec![option("guide","boolean",true)],
+            "ID --guide true|false",
+            "scene.json curve --guide true".into(),
+        ),
+        "clear-motion-path" | "detach-motion-guide" => (
             vec![layer()],
             vec![option("from","zero-based-frame",true)],
             "ID --from N",
@@ -2973,7 +2983,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 video::shape_key_help()["remove_example"]
             ]);
         }
-        "set-motion-path" | "clear-motion-path" => {
+        "set-motion-path" | "clear-motion-path" | "set-guide" | "detach-motion-guide" => {
             let help = video::motion_path_help();
             let operation = verb.replace('-', "_");
             description["batch_example"] = json!([help[operation]]);
@@ -3222,6 +3232,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "remove_slide",
                 "set_slide_theme",
                 "edit_slide_master",
+                "edit_slide_media",
                 "add_sheet",
                 "remove_workbook_macros",
                 "rename_sheet",
@@ -3528,6 +3539,7 @@ fn help(workspace: Workspace) -> Value {
     } else if workspace == Workspace::Docs {
         help["slides"] = docs_cli::slide_help();
         help["slide_masters"] = master_cli::help();
+        help["slide_media"] = slide_media_cli::help();
         help["pdf"] = pdf_cli::help();
         help["report"] = report_cli::help();
         help["slide_export"] = docs_cli::slide_export_help();
@@ -3946,7 +3958,10 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("slip" | "roll" | "slide", _) => video::cut_edit(op, a)?,
         ("ripple", _) => video::ripple_edit(a)?,
         ("link" | "unlink", _) => video::link_edit(op, a)?,
-        ("set-motion-path" | "clear-motion-path", [id, flags @ ..]) => {
+        ("set-guide", [id, flag, state]) if flag == "--guide" => {
+            json!({"id":id,"guide":state.parse::<bool>().map_err(|_|"--guide expects true or false")?})
+        }
+        ("set-motion-path" | "clear-motion-path" | "detach-motion-guide", [id, flags @ ..]) => {
             video::motion_path_edit(op, id, flags)?
         }
         ("add-hint" | "move-hint" | "remove-hint" | "clear-hints", [id, flags @ ..]) => {
@@ -4514,6 +4529,9 @@ fn run() -> Result<Option<Value>> {
     if workspace == Workspace::Canvas && fonts_cli::VERBS.contains(&input[0].as_str()) {
         return fonts_cli::run(&input[0], &input[1..]);
     }
+    if workspace == Workspace::Docs && slide_media_cli::VERBS.contains(&input[0].as_str()) {
+        return slide_media_cli::run(&input[0], &input[1..]);
+    }
     if workspace == Workspace::Docs && master_cli::VERBS.contains(&input[0].as_str()) {
         return master_cli::run(&input[0], &input[1..]);
     }
@@ -4734,6 +4752,8 @@ fn run() -> Result<Option<Value>> {
             | "remove-font-collection"
             | "set-motion-path"
             | "clear-motion-path"
+            | "detach-motion-guide"
+            | "set-guide"
             | "set-texture"
             | "export-texture"
             | "export-texture-mask"

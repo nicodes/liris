@@ -189,7 +189,7 @@ impl SavedTracks {
             .position(|track| track.members.iter().any(|member| member == id))
     }
 
-    pub(super) fn membership(&self, kind: TrackKind) -> Result<HashMap<&str, usize>, String> {
+    pub(crate) fn membership(&self, kind: TrackKind) -> Result<HashMap<&str, usize>, String> {
         let mut membership = HashMap::new();
         for (index, track) in self.tracks(kind).iter().enumerate() {
             for member in &track.members {

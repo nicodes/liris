@@ -123,6 +123,7 @@ impl Document {
             visible: true,
             onion: paint.onion,
             keep_area: false,
+            guide: false,
             locked: false,
             track_locked: false,
         };

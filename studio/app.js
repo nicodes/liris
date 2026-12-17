@@ -395,6 +395,7 @@ function mount() {
         <button type="button" data-action="place-smart" hidden>${icon('layers-3')}Place Smart Object…</button>
         <button type="button" id="project-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open MOV as project…</button>
         <button type="button" id="studio-animation-open" data-action="import-animation" hidden>${icon('folder-open')}Import animation…</button>
+        <button type="button" id="studio-aaf-export-open" data-action="export-aaf" hidden>${icon('download')}Export AAF…</button>
         <button type="button" id="studio-aaf-open" data-action="import-aaf" hidden>${icon('folder-open')}Import AAF…</button>
         <button type="button" id="project-open-timeline" data-action="video-open-timeline">${icon('folder-open')}Open timeline ZIP as project…</button>
         <button type="button" data-action="audio-open-midi">${icon('folder-open')}Open MIDI as project…</button>
@@ -891,6 +892,11 @@ function mount() {
   setupType()
   setupSheets()
   setupSlides()
+  SlideMedia.mount({
+    snapshot: () => doc, prefix: () => projectPrefix, slide: () => slideId, request,
+    reload: reloadState, apply,
+    history: (action, revision, report) => edit(action, undefined, revision, report),
+  })
   SlideMasters.mount({
     snapshot: () => doc, prefix: () => projectPrefix, slide: () => slideId, request,
     reload: reloadState, apply,
@@ -906,6 +912,7 @@ function mount() {
   $('#open-png-file').addEventListener('change', importPhoto)
   setupPhotoLibrary()
   AafStudio.bind()
+  AafExportStudio.bind()
   AnimationExchangeStudio.bind()
   $('#place-png-file').addEventListener('change', placePhoto)
   $('#open-mov-file').addEventListener('change', importMov)
@@ -4288,7 +4295,11 @@ function properties(layer) {
   const raster = layer.kind === 'raster'
   return `<div class="block obj line"><div class="thumb">${icon(glyph(layer))}</div><div><strong>${escape(title(layer))}</strong><small>${raster ? (layer.raster.smart ? 'Smart Object · ' : 'Image · ') + layer.raster.width + ' × ' + layer.raster.height : layer.typography ? 'Editable text' : layer.kind}</small></div><span class="spacer"></span>
     ${toggle(layer, 'locked')}${toggle(layer, 'visible')}</div>
-    ${mode === 'draw' && doc.timeline ? `<div class="block"><button type="button" id="draw-open-motion-path" data-action="open-motion-path">${icon('spline')}Edit motion path in Video</button></div>` : ''}
+    ${mode==='draw' && layer.kind==='path' && !layer.typography && !parents.has(layer.id)
+      ? `<div class="block"><button type="button" id="draw-motion-guide-toggle" data-action="draw-motion-guide:${escape(layer.id)}" aria-pressed="${Boolean(layer.guide)}" ${itemLocked(layer)?'disabled':''}>
+        ${layer.guide?'Use as artwork':'Use as motion guide'}</button>
+        ${layer.guide?'<small>Editable guide. Hidden from exports.</small>':''}</div>` : ''}
+    ${mode === 'draw' && doc.timeline && !layer.guide ? `<div class="block"><button type="button" id="draw-open-motion-path" data-action="open-motion-path">${icon('spline')}Edit motion path in Video</button></div>` : ''}
     ${mode === 'draw' && videoHintSpan(layer) ? `<div class="block"><button type="button" class="draw-shape-hints"
       id="draw-open-shape-hints" data-action="open-shape-hints">${icon('spline')}Edit shape hints in Video</button></div>` : ''}
     ${mode === 'draw' && typePanelLayer(layer) ? (layer.typography ? typeInspector(layer) : ordinaryPathTypeInspector(layer)) : ''}
@@ -11553,7 +11564,7 @@ function videoPathState(layer) {
     ?? gaps.find(([start]) => start > videoFrame) ?? gaps.at(-1)
   const from = key?.frame ?? (available ? Math.min(available[1] - 1, Math.max(available[0], videoFrame)) : 0)
   const to = path ? from + path.duration : Math.min(from + 12, available?.[1] ?? frames - 1)
-  const values = draft?.values ?? {from, to, d: path?.d ?? '', orient: path?.orient ?? false,
+  const values = draft?.values ?? {from, to, d: path?.d ?? '', guide:path?.guide ?? '', orient: path?.orient ?? false,
     ease: Array.isArray(path?.ease) ? path.ease.join(', ') : path?.ease ?? 'linear',
     pins: (path?.pins || []).map(pin => `${pin.anchor}: ${from + pin.offset}`).join('\n')}
   return {paths, choice, key, draft, values, available}
@@ -11654,6 +11665,8 @@ function videoPathInspector(layer) {
   const stale = draft && draft.revision !== doc.revision
   const changed = stale && draft.snapshot !== videoPathSnapshot(paths)
   const frames = doc.timeline.frames
+  const guides=[...layers.values()].filter(item=>item.guide && item.id!==layer.id)
+  const linked=Boolean(values.guide)
   return `<details class="video-path-panel" ${videoPathOpen ? 'open' : ''}>
     <summary>Motion path ${paths.length ? `<span>${paths.length} saved</span>` : ''}</summary>
     <form data-video-path="${escape(layer.id)}" data-revision="${draft?.revision ?? doc.revision}">
@@ -11667,16 +11680,21 @@ function videoPathInspector(layer) {
           <label class="field">Start frame<input id="video-path-from" name="from" type="number" min="0" max="${frames - 1}" step="1" required value="${escape(values.from)}" ${key ? 'readonly' : ''}></label>
           <label class="field">End frame <span class="muted">(inclusive)</span><input id="video-path-to" name="to" type="number" min="0" max="${frames - 1}" step="1" required value="${escape(values.to)}"></label>
         </div>
-        <div class="video-path-preview" id="video-path-preview">${motionPathPreview(values.d, videoPathPointSelection.get(layer.id), values.pins, !itemLocked(layer) && !playback,
+        <label class="field">Guide<select id="video-path-guide" name="guide">
+          <option value="">Embedded path</option>
+          ${guides.map(item=>`<option value="${escape(item.id)}" ${item.id===values.guide?'selected':''}>${escape(title(item))}</option>`).join('')}
+        </select></label>
+        ${linked ? '<p class="muted">The linked guide supplies the curve. Edit its shape in Draw.</p>' : ''}
+        <div class="video-path-preview" id="video-path-preview">${motionPathPreview(values.d, videoPathPointSelection.get(layer.id), values.pins, !linked && !itemLocked(layer) && !playback,
           !draft && key && layer.motion_paths?.find(path => path.from === key.frame)?.samples?.[videoFrame - key.frame])}</div>
-        <div class="video-path-buttons">
+        <div class="video-path-buttons" ${linked?'hidden':''}>
           <button type="button" id="video-path-line" data-action="video-path-line">Line preset</button>
           <button type="button" id="video-path-arc" data-action="video-path-arc">Arc preset</button>
         </div>
-        ${videoPathPointFields(layer, state)}
+        ${linked?'':videoPathPointFields(layer, state)}
         <details class="video-path-advanced" ${videoPathAdvancedOpen ? 'open' : ''}><summary>Path data and pin list</summary>
         <label class="field">Path (absolute SVG)
-          <textarea id="video-path-d" name="d" maxlength="16384" rows="2" required>${escape(values.d)}</textarea></label>
+          <textarea id="video-path-d" name="d" maxlength="16384" rows="2" ${linked?'readonly':'required'}>${escape(values.d)}</textarea></label>
         <label class="field">Anchor timing <span class="muted">(optional)</span>
           <textarea id="video-path-pins" name="pins" rows="2" placeholder="1: 12">${escape(values.pins)}</textarea></label>
         <p class="muted">Enter one interior anchor per line. <code>1: 12</code> reaches anchor 1 on frame 12.</p>
@@ -11714,7 +11732,7 @@ function writeVideoPathDraft(form, layer) {
   if (!state.draft) videoPathDrafts.set(layer.id, {id: layer.id, revision: Number(form.dataset.revision),
     choice: state.choice, snapshot: videoPathSnapshot(state.paths), values: {...state.values}})
   const draft = videoPathDrafts.get(layer.id)
-  for (const name of ['from', 'to', 'd', 'pins']) draft.values[name] = form.elements[name].value
+  for (const name of ['from', 'to', 'd', 'pins', 'guide']) draft.values[name] = form.elements[name].value
   draft.values.orient = form.elements.orient.checked
   draft.values.ease = form.elements.preset.value === 'custom' ? form.elements.ease?.value ?? 'custom' : form.elements.preset.value
   form.elements.choice.disabled = true
@@ -11760,7 +11778,20 @@ function rememberVideoPath(input) {
       const frame = form.elements['pin-frame']
       if (frame) { frame.min = Number(draft.values.from) + 1; frame.max = Number(draft.values.to) - 1 }
     }
-    if (input.name === 'preset') renderVideoKeys()
+    if (input.name==='guide' && draft.values.guide) {
+      const guide=layers.get(draft.values.guide), geometry=motionPathGeometry(guide?.d)
+      if (geometry) {
+        const matrix=new DOMMatrix(guide.transform||undefined).translate(guide.x,guide.y)
+          .scale(guide.width/guide.view_width,guide.height/guide.view_height)
+        for (const point of geometry.points) {
+          const placed=matrix.transformPoint(point)
+          geometry.tokens[point.index]=String(placed.x)
+          geometry.tokens[point.index+1]=String(placed.y)
+        }
+        draft.values.d=geometry.tokens.join(' ')
+      }
+    }
+    if (input.name === 'preset' || input.name==='guide') renderVideoKeys()
   }
   return true
 }
@@ -11793,7 +11824,7 @@ function saveVideoPath(form) {
   const layer = videoPathFormLayer(form)
   if (!layer || Number(form.dataset.revision) !== doc.revision) return
   const {key, paths} = videoPathState(layer), draft = writeVideoPathDraft(form, layer)
-  const {d, orient, ease} = draft.values
+  const {d, guide, orient, ease} = draft.values
   const from = form.elements.from.valueAsNumber, to = form.elements.to.valueAsNumber
   try {
     if (!(from < to)) throw Error('End frame must follow start frame.')
@@ -11809,7 +11840,7 @@ function saveVideoPath(form) {
       i && (pin.anchor <= pins[i - 1].anchor || pin.frame <= pins[i - 1].frame))) {
       throw Error('Pins must be interior and in ascending anchor and frame order.')
     }
-    commitVideoPath(form, layer, {op: 'set_motion_path', id: layer.id, from, to, d, orient, ease: parseVideoPathEase(ease), pins})
+    commitVideoPath(form, layer, {op: 'set_motion_path', id: layer.id, from, to, ...(guide?{guide}:{d}), orient, ease: parseVideoPathEase(ease), pins})
   } catch (error) {
     $('#video-path-error').textContent = error.message
   }
@@ -20232,7 +20263,7 @@ window.addEventListener('beforeunload',event=>{
 
 function slideArtwork(slide,theme,thumbnail=false,revision=doc.revision,prefix=projectPrefix) {
   const {title,body,secondary}=slide
-  if (slide.custom) {
+  if (slide.custom || slide.object_count) {
     const query=new URLSearchParams({revision,id:slide.id})
     return `<img class="mastered-slide-art" ${thumbnail?'loading="lazy"':''} src="${escape(prefix+'/slide.png?'+query)}" alt="${thumbnail?'':escape(title||'Slide preview')}">`
   }
@@ -21353,6 +21384,7 @@ function slidesStage() {
     <header class="slides-tools">
       <button id="slides-new" type="button">${icon('plus')}New slide</button>
       <button id="open-slide-masters" type="button" aria-haspopup="dialog">Masters</button>
+      <button id="open-slide-media" type="button" aria-haspopup="dialog">Pictures and charts</button>
       <button id="slides-outline-open" type="button" aria-haspopup="dialog">From outline…</button>
       <label for="slides-theme">Theme</label><select id="slides-theme">${Object.entries(slideThemes).map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select>
       <span class="spacer"></span>
@@ -21368,6 +21400,7 @@ function slidesStage() {
   </div>
   ${slidesExportDialog()}
   ${SlideMasters.markup()}
+  ${SlideMedia.markup()}
   ${slidesImportDialog()}
   ${slidesOutlineDialog()}
   <dialog id="slides-present-dialog" aria-label="Slide presentation">
@@ -21405,7 +21438,7 @@ function updateSlidesPreview() {
   const slide=draftSlide(saved), draft=slideDrafts.get(saved.id)
   const hiddenCopy=!slide.custom&&(slide.layout==='blank' && slide.title || ['blank','title-only'].includes(slide.layout) && slide.body || slide.layout!=='two-column' && slide.secondary)
   target.innerHTML=`<div class="slides-preview-frame">${slideArtwork(slide,deckTheme())}</div>
-    <p class="slides-preview-caption">${slide.hidden?'Hidden in presentation':draft?(slide.custom?'Saved preview · draft text pending':'Unsaved preview'):'Slide preview'}${hiddenCopy?' · Some text is hidden by this layout':''}</p>`
+    <p class="slides-preview-caption">${slide.hidden?'Hidden in presentation':draft?(slide.custom||slide.object_count?'Saved preview · draft text pending':'Unsaved preview'):'Slide preview'}${hiddenCopy?' · Some text is hidden by this layout':''}</p>`
 }
 
 function slideEditor(saved,index,total) {
@@ -24819,6 +24852,7 @@ function setupStudioKeyboard() {
 
 function panels() {
   AafStudio.sync()
+  AafExportStudio.sync()
   AnimationExchangeStudio.sync()
   MulticamStudio.sync()
   MotionStudio.sync()
@@ -25248,7 +25282,10 @@ function scene(art, draft) {
     if (!group) {
       const layer = layerAtFrame(id)
       if (!layer.visible || layer.typography?.empty) return null
-      const shape = filled(layer)
+      if (layer.guide && (playback || !['draw','video'].includes(mode))) return null
+      const shape = layer.guide ? artwork(layer,{fill:'none',stroke:'#ab8bff',opacity:1,
+        'stroke-width':1.5,'stroke-dasharray':'5 3','vector-effect':'non-scaling-stroke',
+        'pointer-events':'stroke','data-motion-guide':''}) : filled(layer)
       targets.set(id, shape)
       const element=place(shape, transformFor(layer))
       return composite(drawLiveFilter(defs,layer.effects,doc.draw_appearance?.filters?.[id],element), layer)
@@ -27486,6 +27523,10 @@ document.addEventListener('click', async event => {
     setInspectorOpen(true)
     $('.video-shape-hints > summary')?.focus()
   }
+  else if (action==='draw-motion-guide' && mode==='draw' && !busy && !drag) {
+    const layer=layers.get(value)
+    if (layer && !itemLocked(layer)) await apply([{op:'set_guide',id:value,guide:!layer.guide}],doc.revision)
+  }
   else if (action === 'open-motion-path' && mode === 'draw' && doc.timeline && !busy && !drag) {
     videoPathOpen = true
     tab = 'design'
@@ -27510,6 +27551,11 @@ document.addEventListener('click', async event => {
     const menu = $('#project-menu')
     if (menu.matches(':popover-open')) menu.hidePopover()
     AnimationExchangeStudio.open($('.project-name'))
+  }
+  else if (action === 'export-aaf') {
+    const menu = $('#project-menu')
+    if (menu.matches(':popover-open')) menu.hidePopover()
+    AafExportStudio.open($('.project-name'))
   }
   else if (action === 'import-aaf') {
     const menu = $('#project-menu')

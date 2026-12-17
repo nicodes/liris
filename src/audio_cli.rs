@@ -20,6 +20,8 @@ use crate::Result;
 
 pub(super) const VERBS: &[&str] = &[
     "read-aaf",
+    "read-aaf-export",
+    "export-aaf",
     "import-aaf",
     "place-aaf",
     "new",

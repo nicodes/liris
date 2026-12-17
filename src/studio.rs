@@ -422,6 +422,8 @@ pub(super) fn help() -> Value {
     help["slide_masters"] = crate::master_cli::help();
     help["slide_masters"]["inspection"] =
         json!("GET [PROJECT_PREFIX]/slide-masters?revision=N[&slide=ID]");
+    help["slide_media"] = crate::slide_media_cli::help();
+    help["slide_media"]["read"] = json!("GET [PROJECT_PREFIX]/slide-media?revision=N&slide=ID");
     help["slide_masters"]["formats"] = json!({"import":"POST /import-pptx, /import-potx or /import-ppsx","export":"GET [PROJECT_PREFIX]/slides.pptx, slides.potx or slides.ppsx with revision=N&visible=true|false"});
 
     help["glb_export"] = crate::sculpt_cli::glb_help();
@@ -534,6 +536,8 @@ pub(super) fn help() -> Value {
         "inspect":"POST /read-aaf[?composition=ID] with AAF bytes",
         "open":"POST /import-aaf",
         "place":"POST [PROJECT_PREFIX]/place-aaf?revision=N",
+        "read_export":"GET [PROJECT_PREFIX]/read-aaf-export?revision=N&destination=video|audio[&linked_audio=true]",
+        "export":"GET [PROJECT_PREFIX]/export-aaf?revision=N&destination=video|audio[&linked_audio=true][&allow_loss=true]",
         "media_type":"application/octet-stream",
         "envelope":"4-byte little-endian JSON length, UTF-8 JSON {options,aaf_bytes,media:[{id,bytes}]}, AAF bytes, then media bytes in manifest order",
         "maximum_aaf_bytes":liris::AAF_MAX_BYTES,
@@ -946,6 +950,7 @@ impl Studio {
                 | "export.odt"
                 | "export.rtf"
                 | "slide-masters"
+                | "slide-media"
                 | "report"
                 | "report-page.svg"
                 | "report.pdf"
@@ -1016,6 +1021,29 @@ impl Studio {
                     data,
                     &export_filename(&info.filename, None, "-redacted.pdf"),
                 )
+            }
+            "slide-media" => {
+                let (revision, mut fields) = revision_query_fields(query, "Slide media")?;
+                let slide = fields
+                    .remove("slide")
+                    .ok_or_else(|| ApiError::invalid("Expected slide ID"))?;
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected slide media query options"));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let mut data = snapshot
+                    .document
+                    .read_slide_media(&slide)
+                    .map_err(render_error)?;
+                data["revision"] = json!(revision);
+                Ok(json_reply(StatusCode::OK, data))
             }
             "slide-masters" => {
                 let (revision, mut fields) = revision_query_fields(query, "Slide masters")?;
@@ -5819,6 +5847,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/stencil.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/slide-media.js" => (
+            include_bytes!("../studio/slide-media.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/slide-masters.js" => (
             include_bytes!("../studio/slide-masters.js"),
             "text/javascript; charset=utf-8",
@@ -6577,6 +6609,26 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                         start.as_deref(),
                         slot,
                     )
+                })
+                .await;
+            }
+            if matches!(endpoint, "read-aaf-export" | "export-aaf") {
+                let download = endpoint == "export-aaf";
+                let request = aaf::ExportRequest::parse(parts.uri.query(), download)?;
+                let project = project.map(str::to_owned);
+                if !download {
+                    return blocking(move || request.handle(&studio, project.as_deref(), None))
+                        .await;
+                }
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
+                return blocking(move || {
+                    request.handle(&studio, project.as_deref(), Some((slot, &cancelled)))
                 })
                 .await;
             }

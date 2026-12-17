@@ -11,6 +11,7 @@ mod import;
 pub use import::PPTX_IMPORT_MAX_BYTES;
 mod master;
 mod mastered;
+mod media;
 mod photo;
 pub use photo::{PhotoSlideLayout, PhotoSlidesOptions};
 
@@ -123,7 +124,10 @@ impl Document {
             return Err("PPTX export requires at least one selected slide".into());
         }
         let notes = !visible && slides.iter().any(|slide| !slide.notes.is_empty());
-        if !deck.masters.is_empty() || format != PowerPointFormat::Presentation {
+        if !deck.masters.is_empty()
+            || slides.iter().any(|slide| !slide.objects.is_empty())
+            || format != PowerPointFormat::Presentation
+        {
             return mastered::encode(deck, &slides, notes, format);
         }
         Self::encode_deck(

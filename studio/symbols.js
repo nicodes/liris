@@ -18,7 +18,10 @@ function symbolLibraryMarkup() {
       <button id="symbols-save" type="submit">Save definition</button>
     </form>
     <section id="symbols-scope" aria-label="Symbol timeline" hidden>
-      <img id="symbols-preview" alt="Sampled symbol artwork">
+      <div class="symbol-preview">
+        <img id="symbols-preview" alt="Sampled symbol artwork">
+        <svg id="symbols-guide-preview" aria-hidden="true"></svg>
+      </div>
       <label class="symbol-time">Symbol frame<input id="symbols-frame" type="range" min="0" max="0" step="1" value="0"><output id="symbols-frame-value">0</output></label>
       <details open>
         <summary>Artwork and keyframes</summary>
@@ -46,6 +49,23 @@ function symbolLibraryMarkup() {
             <button id="symbols-key" type="button">Set motion key here</button>
             <button id="symbols-layer-delete" type="button">Delete layer</button>
           </div>
+        </form>
+      </details>
+      <details>
+        <summary>Motion guides</summary>
+        <form id="symbols-guide-form">
+          <button id="symbols-guide-add" type="button">Add curved guide</button>
+          <button id="symbols-guide-role" type="button">Use selected path as guide</button>
+          <label id="symbols-guide-path-row" hidden>Guide path<input name="guide_d" maxlength="16384"></label>
+          <button id="symbols-guide-save" type="button" hidden>Save guide path</button>
+          <div class="symbol-fields">
+            <label>Guide<select id="symbols-guide-target" name="guide"></select></label>
+            <label>Start frame<input name="from" type="number" min="0" step="1" value="0"></label>
+            <label>End frame<input name="to" type="number" min="1" step="1"></label>
+          </div>
+          <label class="symbol-check"><input name="orient" type="checkbox">Turn with the guide</label>
+          <button id="symbols-guide-bind" type="submit">Link selected layer</button>
+          <button id="symbols-guide-detach" type="button">Detach and keep path</button>
         </form>
       </details>
     </section>
@@ -83,10 +103,12 @@ function createSymbolStudio(hooks) {
   const node=key=>document.getElementById('symbols-'+key)
   const dialog=document.getElementById('symbol-library')
   const definition=node('definition'), artwork=node('artwork'), placement=node('placement'), stage=node('stage-preview')
-  const picker=node('select'), layerPicker=node('layer'), target=node('target')
+  const picker=node('select'), layerPicker=node('layer'), target=node('target'), guideForm=node('guide-form')
   let id='', layerId='', scope=null, revision, project, busy=false, loading=false, readFailed=false, creating=false, stageFrame=0, loadTicket=0
   const model=()=>Object.fromEntries(Object.entries(hooks.state().symbols?.definitions||{}).filter(([,definition])=>!definition.composition))
   const picked=()=>scope?.layers.find(layer=>layer.id===layerId)
+  const placementLayer=()=>placement.elements.destination.value==='definition'?picked():hooks.selected()
+  const boundGuide=()=>picked()?.keyframes?.find(key=>key.motion_path?.guide)
   const report=message=>{node('status').textContent=message}
   const nextId=(prefix, ids)=>{
     let n=1
@@ -118,6 +140,21 @@ function createSymbolStudio(hooks) {
     node('frame-value').value=frame
     if (scope) node('preview').src=hooks.url({revision,frame,symbol:id})
   }
+  function paintGuides() {
+    const preview=node('guide-preview')
+    preview.replaceChildren()
+    if (!scope) return
+    preview.setAttribute('viewBox',`0 0 ${scope.width} ${scope.height}`)
+    for (const layer of scope.layers.filter(item=>item.guide && item.visible)) {
+      const transform=new DOMMatrix(layer.transform||undefined).translate(layer.x,layer.y)
+        .scale(layer.width/layer.view_width,layer.height/layer.view_height)
+      const path=document.createElementNS(preview.namespaceURI,'path')
+      path.setAttribute('d', layer.d)
+      path.setAttribute('transform', transform.toString())
+      if (layer.id===layerId) path.classList.add('selected')
+      preview.append(path)
+    }
+  }
   function paintLayer() {
     const layer=picked()
     const defaults={kind:'rectangle',x:0,y:0,width:Math.max(1,Math.round((scope?.width||100)*0.5)),
@@ -126,13 +163,23 @@ function createSymbolStudio(hooks) {
       fill:layer.fill,opacity:layer.opacity*100,kind:layer.kind==='ellipse'?'ellipse':'rectangle',
       start:layer.span?.start??'',end:layer.span?.end??''}:defaults)
     layerPicker.value=layer?.id || ''
+    const bound=boundGuide()
+    node('guide-target').replaceChildren(new Option('Select a guide',''),
+      ...(scope?.layers||[]).filter(item=>item.guide).map(item=>new Option(item.name||item.id,item.id)))
+    set(guideForm,{guide:bound?.motion_path.guide||'',from:bound?.frame??0,
+      to:bound?bound.frame+bound.motion_path.duration:Math.max(0,(scope?.timeline.frames||1)-1),
+      orient:bound?.motion_path.orient??false,guide_d:layer?.guide?layer.d:''})
+    node('guide-path-row').hidden=!layer?.guide
+    node('guide-save').hidden=!layer?.guide
+    node('guide-role').textContent=layer?.guide?'Use path as artwork':'Use selected path as guide'
+    paintGuides()
     sync()
   }
-  function paintPlacement() {
-    const selected=hooks.selected()
+  function paintPlacement(destination=picked()?.instance?'definition':'stage') {
+    const selected=destination==='definition'?picked():hooks.selected()
     const layer=selected?.instance?.source_origin!=null ? null : selected, instance=layer?.instance
     set(placement,{symbol:instance?.symbol || id || Object.keys(model())[0] || '',
-      x:layer?.x ?? 12,y:layer?.y ?? 12,offset:instance?.offset||0,playback:instance?.playback||'loop',destination:'stage',
+      x:layer?.x ?? 12,y:layer?.y ?? 12,offset:instance?.offset||0,playback:instance?.playback||'loop',destination,
       start:layer?.span?.start??'',end:layer?.span?.end??''})
     node('instance-save').hidden=!instance
   }
@@ -187,13 +234,19 @@ function createSymbolStudio(hooks) {
     node('reload').hidden=loading||(!stale&&!readFailed)
     for (const key of ['new','save','place','instance-save','artwork-save','layer-delete','key','delete'])	node(key).disabled=disabled
     picker.disabled=disabled
-    const layer=picked()
+    const layer=picked(), instance=placementLayer()
+    node('guide-add').disabled=disabled||!scope
+    node('guide-role').disabled=disabled||layer?.kind!=='path'||layer.locked
+    node('guide-save').disabled=disabled||!layer?.guide||layer.locked
+    node('guide-bind').disabled=disabled||!layer||layer.guide||layer.locked||!node('guide-target').value
+    node('guide-detach').disabled=disabled||!boundGuide()||Boolean(layer?.locked)
+    node('instance-save').hidden=!instance?.instance || instance.instance.source_origin!=null
     node('delete').disabled ||= !scope || creating
     node('artwork-save').disabled ||= Boolean(layer?.locked)
     node('layer-delete').disabled ||= !layer || layer.locked
     node('key').disabled ||= !layer || layer.locked
     node('place').disabled ||= !target.value
-    node('instance-save').disabled ||= !target.value || Boolean(hooks.selected()?.locked || hooks.selected()?.track_locked)
+    node('instance-save').disabled ||= !target.value || Boolean(instance?.locked || instance?.track_locked)
     artwork.elements.kind.disabled=Boolean(layer)
     artwork.elements.fill.disabled=Boolean(layer?.instance)
     const before=hooks.selected()
@@ -223,7 +276,8 @@ function createSymbolStudio(hooks) {
   node('close').addEventListener('click',()=>dialog.close())
   node('reload').addEventListener('click',()=>{report('');load()})
   picker.addEventListener('change',()=>{node('frame').value=0;layerId='';load(picker.value)})
-  layerPicker.addEventListener('change',()=>{layerId=layerPicker.value;paintLayer()})
+  layerPicker.addEventListener('change',()=>{layerId=layerPicker.value;paintPlacement();paintLayer()})
+  placement.elements.destination.addEventListener('change',()=>{paintPlacement(placement.elements.destination.value);sync()})
   node('frame').addEventListener('input',paintFrame)
   target.addEventListener('change',sync)
   node('new').addEventListener('click',()=>{loadTicket++;creating=true;scope=null;id='';paint();definition.elements.name.focus()})
@@ -269,15 +323,45 @@ function createSymbolStudio(hooks) {
     apply([local?scoped(change):change])
   })
   node('instance-save').addEventListener('click',()=>{
-    const layer=hooks.selected()
+    const layer=placementLayer()
+    const local=placement.elements.destination.value==='definition'
     if (!layer?.instance || layer.instance.source_origin!=null || !placement.reportValidity()) return
     const {symbol,x,y,offset,playback}=read(placement,['symbol','x','y','offset','playback'])
-    const span=spanFor(placement,hooks.state().timeline)
+    const span=spanFor(placement,local?scope.timeline:hooks.state().timeline)
     if (!span) return
     const changes=[{op:'set_symbol_instance',id:layer.id,symbol,offset,playback},{op:'move',id:layer.id,x,y}]
     if (span.start!==undefined) changes.push({op:'set_span',id:layer.id,...span})
     else if (layer.span) changes.push({op:'clear_span',id:layer.id})
-    apply(changes)
+    apply(local?[scoped(changes)]:changes)
+  })
+  node('guide-target').addEventListener('change',sync)
+  node('guide-add').addEventListener('click',()=>{
+    if(!scope) return
+    const id=nextId('guide-',[...scope.layers,...(scope.groups||[])].map(item=>item.id))
+    const {width,height}=scope
+    const d=`M ${width*.15} ${height*.6} Q ${width*.5} ${height*.15} ${width*.85} ${height*.6}`
+    layerId=id
+    apply([scoped([{op:'create',kind:'path',id,x:0,y:0,width,height,d,fill:'none',stroke:'#ab8bff'},
+      {op:'set_guide',id,guide:true}])])
+  })
+  node('guide-role').addEventListener('click',()=>{
+    const layer=picked()
+    if(layer?.kind==='path') apply([scoped({op:'set_guide',id:layer.id,guide:!layer.guide})])
+  })
+  node('guide-save').addEventListener('click',()=>{
+    if(picked()?.guide) apply([scoped({op:'set',id:layerId,d:guideForm.elements.guide_d.value})])
+  })
+  guideForm.addEventListener('submit',event=>{
+    event.preventDefault()
+    const {guide,from,to,orient}=read(guideForm,['guide','from','to','orient'])
+    if (!picked() || !guide || !Number.isInteger(from) || !Number.isInteger(to) || from>=to || to>=scope.timeline.frames) {
+      report('Choose a guide and a valid start and end frame.');return
+    }
+    apply([scoped({op:'set_motion_path',id:layerId,guide,from,to,orient})])
+  })
+  node('guide-detach').addEventListener('click',()=>{
+    const key=boundGuide()
+    if(key) apply([scoped({op:'detach_motion_guide',id:layerId,from:key.frame})])
   })
   stage.addEventListener('submit',event=>{
     event.preventDefault()

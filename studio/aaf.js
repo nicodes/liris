@@ -15,7 +15,7 @@ const AafStudio = (() => {
 
   function requiredMedia() {
     const ids = new Set(selectedTracks().flatMap(track => track.clips.map(clip => clip.source)))
-    return [...ids].map(id => session.plan.sources[id]).filter(source => !source.embedded)
+    return [...ids].map(id => session.plan.sources[id]).filter(source => !source.embedded && !source.packaged)
   }
 
   function sync() {
@@ -52,7 +52,7 @@ const AafStudio = (() => {
       name.textContent = counts.get(source.name) > 1 ? `${source.name} · …${source.id.slice(-8)}` : source.name
       const input = document.createElement('input')
       input.type = 'file'
-      input.accept = source.format.kind === 'picture' ? '.mov' : '.wav,.aif,.aiff,.aifc,.flac'
+      input.accept = source.format.kind === 'picture' ? '.mov' : '.wav,.aif,.aiff,.aifc,.flac,.mov'
       input.dataset.source = source.id
       const chosen = document.createElement('small')
       chosen.textContent = session.files.get(source.id)?.name || 'Choose a local file'
@@ -214,7 +214,7 @@ const AafStudio = (() => {
         <p id="studio-aaf-error" role="alert"></p>
         <form id="studio-aaf-form">
           <fieldset id="studio-aaf-fields">
-            <label>AAF file <input id="studio-aaf-file" type="file" accept=".aaf"></label>
+            <label>AAF file <input id="studio-aaf-file" type="file" accept=".aaf,.zip"></label>
             <small id="studio-aaf-file-label"></small>
             <label id="studio-aaf-compositions" hidden>Composition <select id="studio-aaf-composition"></select></label>
             <section id="studio-aaf-plan" hidden>
@@ -235,12 +235,12 @@ const AafStudio = (() => {
     el('file').addEventListener('change', event => {
       const file = event.target.files[0]
       if (!file) return
-      if (!file.size || file.size > 24 * MB) {
+      if (!file.size || file.size > (/\.zip$/i.test(file.name) ? 64 : 24) * MB) {
         session.file = session.plan = null
         session.files.clear()
         el('plan').hidden = el('compositions').hidden = el('media').hidden = true
         el('file-label').textContent = ''
-        report('Choose an AAF file of at most 24 MiB.')
+        report('Choose an AAF file up to 24 MiB or an AAF ZIP up to 64 MiB.')
         sync()
         return
       }
@@ -275,4 +275,132 @@ const AafStudio = (() => {
   }
 
   return {bind, open, sync}
+})()
+
+/* global downloadIsCurrent, saveDownload, jsonReply */
+const AafExportStudio = (() => {
+  const el = id => $('#studio-aaf-export-' + id)
+  let session
+  const allowed = () => mode === 'video' || mode === 'audio'
+  const query = state => {
+    const values = new URLSearchParams({revision:state.revision,destination:state.workspace})
+    if (state.linked) values.set('linked_audio','true')
+    return values
+  }
+  const stale = () => session && (session.revision !== doc.revision || session.workspace !== mode)
+
+  function sync() {
+    if (el('open')) el('open').hidden = !allowed()
+    if (!session || !el('dialog').open) return
+    const outdated = stale()
+    el('review').hidden = !outdated
+    el('status').textContent = outdated ? `Project changed to revision ${doc.revision}. Review the latest edit.` : session.message || ''
+    el('linked').disabled = session.working
+    el('approve').disabled = session.working
+    el('submit').disabled = Boolean(!session.plan || outdated || session.working || busy ||
+      (session.plan.losses.length && !el('approve').checked))
+  }
+
+  async function inspect() {
+    if (!session) return
+    const next = {...session,revision:doc.revision,workspace:mode,linked:el('linked').checked,plan:null,working:true,message:'Checking sources and cuts…'}
+    session = next
+    el('approve').checked = false
+    el('approval').hidden = true
+    el('tracks').replaceChildren()
+    el('losses').replaceChildren()
+    el('error').textContent = ''
+    sync()
+    try {
+      const plan = await request(projectPrefix + '/read-aaf-export?' + query(next))
+      if (session !== next) return
+      next.plan = plan
+      next.message = `${plan.picture_sources} picture sources · ${plan.embedded_pcm_sources} embedded PCM · ${plan.linked_wav_sources} linked WAV`
+      const text = value => Object.assign(document.createElement('li'),{textContent:value})
+      el('tracks').replaceChildren(...plan.tracks.map(track => text(`${track.name} · ${track.edits} cuts`)))
+      el('losses').replaceChildren(...plan.losses.map(text))
+      el('approval').hidden = plan.losses.length === 0
+    } catch(error) {
+      if (session === next) {
+        next.message = ''
+        el('error').textContent = error.message
+        await reloadState().catch(() => {})
+      }
+    } finally {
+      next.working = false
+      sync()
+    }
+  }
+
+  async function download(event) {
+    event.preventDefault()
+    if (!session?.plan || el('submit').disabled) return
+    const current = session
+    const values = query(current)
+    if (el('approve').checked) values.set('allow_loss','true')
+    const controller = new AbortController()
+    current.controller = controller
+    current.working = true
+    current.message = 'Packaging AAF…'
+    sync()
+    try {
+      const reply = await fetch(projectPrefix + '/export-aaf?' + values,{signal:controller.signal})
+      if (!reply.ok) await jsonReply(reply)
+      const blob = await reply.blob()
+      if (session !== current || !await downloadIsCurrent(current.revision,() => session === current)) return
+      const fallback = current.workspace === 'audio' && !current.linked ? 'sequence.aaf' : 'sequence.aaf.zip'
+      const filename = /filename="([^"]+)"/.exec(reply.headers.get('Content-Disposition') || '')?.[1] || fallback
+      saveDownload(blob,filename)
+      current.message = 'AAF downloaded.'
+    } catch(error) {
+      if (session === current && error.name !== 'AbortError') {
+        current.message = ''
+        el('error').textContent = error.message
+        await reloadState().catch(() => {})
+      }
+    } finally {
+      current.working = false
+      sync()
+    }
+  }
+
+  function bind() {
+    document.body.insertAdjacentHTML('beforeend',`
+      <dialog id="studio-aaf-export-dialog" aria-labelledby="studio-aaf-export-title">
+        <header><h2 id="studio-aaf-export-title">Export AAF</h2><button type="button" id="studio-aaf-export-cancel">Close</button></header>
+        <form id="studio-aaf-export-form">
+          <label><input id="studio-aaf-export-linked" type="checkbox"> Link WAV files in the ZIP</label>
+          <p id="studio-aaf-export-status" role="status"></p>
+          <p id="studio-aaf-export-error" role="alert"></p>
+          <button type="button" id="studio-aaf-export-review" hidden>Review latest revision</button>
+          <ul id="studio-aaf-export-tracks"></ul>
+          <ul id="studio-aaf-export-losses"></ul>
+          <label id="studio-aaf-export-approval" hidden><input id="studio-aaf-export-approve" type="checkbox"> Export with these omissions</label>
+          <button id="studio-aaf-export-submit" class="cta" type="submit" disabled>Download AAF</button>
+        </form>
+      </dialog>`)
+    el('linked').addEventListener('change',inspect)
+    el('review').addEventListener('click',inspect)
+    el('approve').addEventListener('change',sync)
+    el('form').addEventListener('submit',download)
+    el('cancel').addEventListener('click',() => el('dialog').close())
+    el('dialog').addEventListener('close',() => {
+      const current = session
+      session = null
+      current?.controller?.abort()
+      focusControl(current?.opener)
+    })
+    sync()
+  }
+
+  function open(opener) {
+    if (!allowed() || busy || el('dialog').open) return
+    session = {opener}
+    el('form').reset()
+    el('dialog').showModal()
+    inspect()
+    el('linked').focus()
+  }
+
+  return { bind, open, sync }
 })()

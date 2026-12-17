@@ -1041,6 +1041,7 @@ fn to_layer(
         visible: paint.visible && paint.displayed,
         onion: true,
         keep_area: false,
+        guide: false,
         locked: false,
         track_locked: false,
     })

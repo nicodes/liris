@@ -2873,6 +2873,10 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 }
 #symbol-library :is(input,select,button):focus-visible { outline: 2px solid #a58ae8; outline-offset: 1px }
 #symbol-library #symbols-preview { display: block; width: 100%; height: min(23vh, 12rem); object-fit: contain; background: #f3eff7; border-radius: .4rem }
+#symbol-library .symbol-preview { position: relative }
+#symbols-guide-preview { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
+#symbols-guide-preview path { fill: none; stroke: #6945ad; stroke-width: 1.5; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke }
+#symbols-guide-preview path.selected { stroke-width: 2.5 }
 #symbol-library .symbol-check, #symbol-library .symbol-time { display: flex; align-items: center; gap: .5rem }
 #symbol-library .symbol-time { margin-block: .5rem }
 #symbol-library input[type="range"] { flex: 1; min-width: 2rem }
@@ -3444,3 +3448,15 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #draw-animation-consent{width:auto!important}
 #draw-animation-import button{min-height:36px;white-space:normal}
 #draw-animation-error{color:#ffc1cd}
+
+#slide-media-dialog { width:min(1000px,calc(100vw - 2rem)); max-height:calc(100dvh - 2rem); overflow:auto; }
+#slide-media-dialog [hidden] { display:none !important; }
+#slide-media-dialog input:not([type="checkbox"]),#slide-media-dialog select,#slide-media-dialog textarea { width:100%; min-width:0; }
+#slide-media-dialog label:has([type="checkbox"]) { display:flex; align-items:center; }
+#slide-media-preview { width:100%; aspect-ratio:16/9; object-fit:contain; }
+#slide-media-error { color:#ffa08f; }
+#studio-aaf-export-dialog{inline-size:min(37rem,calc(100vw - 1.5rem));max-block-size:calc(100dvh - 1.5rem);overflow:auto;overflow-wrap:anywhere}
+#studio-aaf-export-dialog header{display:flex;align-items:center;justify-content:space-between;gap:.5rem}
+#studio-aaf-export-dialog label:not([hidden]){display:flex;align-items:center;gap:.4rem;margin-block:.7rem}
+#studio-aaf-export-dialog p:empty,#studio-aaf-export-dialog ul:empty{display:none}
+#studio-aaf-export-dialog ul{padding-inline-start:1.25rem}

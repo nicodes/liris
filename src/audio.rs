@@ -467,6 +467,35 @@ impl Document {
             .map(|wave| wave.bytes.as_slice())
     }
 
+    pub(crate) fn has_aaf_mixer_edits(&self) -> bool {
+        self.audio
+            .as_ref()
+            .is_some_and(|audio| !audio.mixer.is_default())
+    }
+
+    pub(crate) fn aaf_pcm_asset(&self, asset: &str) -> Result<(u32, u16, u16, u32, &[u8]), String> {
+        let wave = self
+            .audio_assets
+            .0
+            .get(asset)
+            .ok_or("missing AAF sound asset")?;
+        let Format {
+            sample_rate,
+            channels,
+            frames,
+            depth,
+        } = wave.format;
+        let bits = match depth {
+            WavDepth::Pcm16 => 16,
+            WavDepth::Pcm24 => 24,
+            _ => return Err("AAF requires 16-bit or 24-bit integer PCM sound".into()),
+        };
+        if !matches!(sample_rate, 44_100 | 48_000) || !matches!(channels, 1 | 2) {
+            return Err("AAF sound requires mono or stereo at 44.1 or 48 kHz".into());
+        }
+        Ok((sample_rate, channels, bits, frames, wave.samples(0, frames)))
+    }
+
     pub(crate) fn from_aaf_pcm(
         bytes: &[u8],
         sample_rate: u32,

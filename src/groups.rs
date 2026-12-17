@@ -616,7 +616,7 @@ impl Document {
             return Ok(self
                 .layers
                 .iter()
-                .filter(|layer| layer.visible && !layer.empty_path_text())
+                .filter(|layer| layer.visible && !layer.guide && !layer.empty_path_text())
                 .map(|layer| layer.id.as_str())
                 .collect());
         }
@@ -636,7 +636,9 @@ impl Document {
     ) -> bool {
         let exports = match hierarchy.nodes[id] {
             Node::Layer(index) => {
-                self.layers[index].visible && !self.layers[index].empty_path_text()
+                self.layers[index].visible
+                    && !self.layers[index].guide
+                    && !self.layers[index].empty_path_text()
             }
             Node::Group(index) => {
                 let group = &self.groups[index];
@@ -715,7 +717,7 @@ impl Document {
             for layer in self
                 .layers
                 .iter()
-                .filter(|layer| layer.visible && !layer.empty_path_text())
+                .filter(|layer| layer.visible && !layer.guide && !layer.empty_path_text())
             {
                 let blurred = self.start_expression_blur(layer, output, &blur_prefix);
                 if let Some(motion) = &motion {

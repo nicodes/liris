@@ -11,6 +11,7 @@ use super::{
 };
 
 mod mastered;
+mod media;
 mod package;
 
 use package::{Package, attribute, parse_xml};
@@ -27,7 +28,7 @@ impl Document {
         let mut package = Package::open(bytes)?;
         let main = package.main.clone();
         let relations = package.relations(&main)?;
-        let legacy = if relations.count("slideMaster") == 1 {
+        let legacy = if !package.has_media() && relations.count("slideMaster") == 1 {
             let master = relations
                 .one("slideMaster")?
                 .expect("single slide master")

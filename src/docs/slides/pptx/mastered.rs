@@ -79,6 +79,7 @@ pub(super) fn encode(
         write("ppt/slideMasters/_rels/slideMaster1.xml.rels", &base_rels)?;
     }
 
+    let mut media = super::media::Parts::default();
     let mut presentation = open_xml("presentation", "");
     let mut main_rels = relationships();
     presentation.push_str("<p:sldMasterIdLst>");
@@ -245,7 +246,7 @@ pub(super) fn encode(
             "slide",
             &format!("slides/slide{slide_number}.xml"),
         );
-        let (layout_number, body) = if let Some(local) = &slide.custom {
+        let (layout_number, mut body) = if let Some(local) = &slide.custom {
             let (number, indices) = &layout_parts[local.layout.as_str()];
             let mut xml = open_xml("sld", if slide.hidden { r#" show="0""# } else { "" });
             open_common(&mut xml, "", local.background.as_deref())?;
@@ -274,7 +275,6 @@ pub(super) fn encode(
         };
         let path = format!("ppt/slides/slide{slide_number}.xml");
         part_type(&mut types, &path, &format!("{CONTENT}.slide+xml"));
-        write(&path, &body)?;
         let mut rels = relationships();
         relation(
             &mut rels,
@@ -282,6 +282,10 @@ pub(super) fn encode(
             "slideLayout",
             &format!("../slideLayouts/slideLayout{layout_number}.xml"),
         );
+        if !slide.objects.is_empty() {
+            media.add(&slide.objects, &mut body, &mut rels, &mut types, &mut write)?;
+        }
+        write(&path, &body)?;
         if notes && !slide.notes.is_empty() {
             relation(
                 &mut rels,
@@ -330,6 +334,7 @@ pub(super) fn encode(
     relation(&mut root, 1, "officeDocument", "ppt/presentation.xml");
     root.push_str("</Relationships>");
     write("_rels/.rels", &root)?;
+    media.finish(&mut archive, options)?;
     Ok(archive.finish().map_err(zip_error)?.into_inner().bytes)
 }
 

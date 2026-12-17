@@ -22,6 +22,8 @@ pub(super) const VERBS: &[&str] = &[
     "read-animation",
     "import-animation",
     "read-aaf",
+    "read-aaf-export",
+    "export-aaf",
     "import-aaf",
     "place-aaf",
     "read-expressions",
@@ -127,6 +129,8 @@ pub(super) const VERBS: &[&str] = &[
     "clear-hints",
     "set-motion-path",
     "clear-motion-path",
+    "set-guide",
+    "detach-motion-guide",
     "sample",
     "apply",
     "undo",
@@ -355,6 +359,9 @@ pub(crate) fn motion_path_help() -> Value {
     json!({
         "range":"Use an inclusive zero-based frame range with from less than to. Setting a path with the same start replaces it. Multiple disjoint paths can coexist. Outside the path range the original X and Y keys are used.",
         "coordinates":"Use one absolute SVG contour in parent coordinates, before the layer base transform. The evaluated layer pivot follows the contour. Supported commands are M, L, Q and C, optionally closed with Z.",
+        "guides":"Mark a static top-level path as a guide, then use --guide in place of --d. A linked follower uses the current guide geometry. Guides are visible only in editing views. Detaching preserves the current curve and timing.",
+        "set_guide":{"op":"set_guide","id":"curve","guide":true},
+        "detach_motion_guide":{"op":"detach_motion_guide","id":"badge","from":2},
         "orientation":"With orient enabled, the tangent change relative to the first sample is added to keyed rotation.",
         "pins":"Pins attach interior anchors to specific absolute frames. Anchor numbering starts at 1 after M. Pin anchors and frame positions must be strictly increasing. Easing applies separately between pins.",
         "inspection":{"keyframe":"motion_path contains duration, d, orient, ease and pin offsets relative to from","layer":"motion_paths reports each from/to range and its frame samples [pivotX,pivotY,rotationDelta]"},
@@ -375,7 +382,7 @@ pub(super) fn motion_path_edit(verb: &str, id: &str, flags: &[String]) -> Result
         let value = match flag {
             "--from" => json!(frame_number(text)?),
             "--to" if setting => json!(frame_number(text)?),
-            "--d" if setting => json!(text),
+            "--d" | "--guide" if setting => json!(text),
             "--orient" if setting => json!(
                 text.parse::<bool>()
                     .map_err(|_| "Expected --orient true or false")?
@@ -398,7 +405,7 @@ pub(super) fn motion_path_edit(verb: &str, id: &str, flags: &[String]) -> Result
         change[key] = value;
     }
     let required = if setting {
-        &["from", "to", "d"][..]
+        &["from", "to"][..]
     } else {
         &["from"][..]
     };
@@ -406,6 +413,9 @@ pub(super) fn motion_path_edit(verb: &str, id: &str, flags: &[String]) -> Result
         if change.get(key).is_none() {
             return Err(format!("{verb} requires --{key}"));
         }
+    }
+    if setting && (change.get("d").is_some() == change.get("guide").is_some()) {
+        return Err("set-motion-path requires exactly one of --d or --guide".into());
     }
     Ok(change)
 }
