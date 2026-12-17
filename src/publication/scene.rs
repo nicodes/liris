@@ -272,6 +272,21 @@ impl<'a> PublicationScene<'a> {
         board_id: &str,
         parent_only: bool,
     ) -> Result<Document, String> {
+        self.project_page(layout, board_id, parent_only, !parent_only, true)
+    }
+
+    pub(super) fn artwork(&self, layout: &Publication, board: &str) -> Result<Document, String> {
+        self.project_page(layout, board, false, false, false)
+    }
+
+    fn project_page(
+        &self,
+        layout: &Publication,
+        board_id: &str,
+        parent_only: bool,
+        stories: bool,
+        folios: bool,
+    ) -> Result<Document, String> {
         let board = self.board(board_id)?;
         let mut result = self.projected_base(board);
         let names = BTreeMap::new();
@@ -284,7 +299,7 @@ impl<'a> PublicationScene<'a> {
                 let inherited: Vec<_> = self.inherited_roots(page).map(|(id, _)| id).collect();
                 self.copy_roots(&inherited, [-parent.x, -parent.y], &names, &mut result)?;
             }
-            if let Some(number) = layout.folio(index) {
+            if let Some(number) = layout.folio(index).filter(|_| folios) {
                 let margin = page.margins.unwrap_or(layout.margins);
                 result.add_publication_folio(
                     number,
@@ -302,6 +317,8 @@ impl<'a> PublicationScene<'a> {
                     &names,
                     &mut result,
                 )?;
+            }
+            if stories {
                 self.story_flow(layout)?.paint(board_id, &mut result)?;
             }
         } else {

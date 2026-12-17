@@ -202,6 +202,7 @@ impl Document {
             &Palette::from(crate::docs::SlideTheme::Paper),
             false,
             &media,
+            None,
         )
     }
 }

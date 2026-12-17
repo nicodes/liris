@@ -378,11 +378,14 @@ function mount() {
         <button type="button" data-action="canvas-components-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Components…</button>
         <button type="button" data-action="penpot-open" aria-haspopup="dialog" hidden>${icon('folder-open')}Open Penpot as project…</button>
         <button type="button" data-action="penpot-place" aria-haspopup="dialog" hidden>${icon('plus')}Add Penpot design or library…</button>
+        <button type="button" data-action="penpot-refresh" aria-haspopup="dialog" hidden>${icon('rotate-ccw')}Refresh Penpot library…</button>
         <button type="button" data-action="penpot-export" aria-haspopup="dialog" hidden>${icon('download')}Export Penpot…</button>
         <button type="button" data-action="idml-open" aria-haspopup="dialog" hidden>${icon('book-open')}Open IDML as project…</button>
         <button type="button" data-action="idml-place" aria-haspopup="dialog" hidden>${icon('plus')}Add IDML publication…</button>
         <button type="button" data-action="publication-wrap-menu" aria-haspopup="dialog" hidden>${icon('art-text')}Publication text wrap…</button>
         <button type="button" data-action="publication-tables-menu" aria-haspopup="dialog" hidden>${icon('grid-2x2')}Publication tables…</button>
+        <button type="button" data-action="publication-edition-menu" aria-haspopup="dialog" hidden>${icon('download')}Export publication…</button>
+        <button type="button" data-action="publication-press-menu" aria-haspopup="dialog" hidden>${icon('download')}CMYK press PDF…</button>
         <button type="button" data-draw-animation data-action="draw-animation-import" aria-haspopup="dialog" hidden>${icon('film')}Import Animate or SVG animation…</button>
         <button type="button" data-vector-pdf data-action="vector-pdf:open" aria-haspopup="dialog" hidden>${icon('folder-open')}Open editable PDF or AI…</button>
         <button type="button" data-vector-pdf data-action="vector-pdf:place" aria-haspopup="dialog" hidden>${icon('plus')}Place editable PDF or AI…</button>
@@ -4379,7 +4382,7 @@ function syncWorkspace() {
   $('#project-menu [data-action="draw-compounds-open"]').hidden = mode !== 'draw'
   $('#project-menu [data-action="draw-appearance-open"]').hidden = mode !== 'draw'
   for (const control of document.querySelectorAll('[data-vector-pdf], [data-draw-animation]')) control.hidden=mode!=='draw'
-  for (const action of ['penpot-open','penpot-place','penpot-export']) {
+  for (const action of ['penpot-open','penpot-place','penpot-refresh','penpot-export']) {
     $(`[data-action="${action}"]`).hidden = mode !== 'canvas'
   }
   $('[data-action="idml-open"]').hidden = mode !== 'canvas'
@@ -4803,6 +4806,7 @@ function publicationNavigator(board) {
     <div class="publication-nav-actions">
       <button type="button" data-action="publication-add-page" aria-haspopup="dialog">${icon('plus')}Add page</button>
       <button type="button" data-action="publication-preview" aria-haspopup="dialog">${icon('monitor')}Proof…</button>
+      <button type="button" data-action="publication-edition" aria-haspopup="dialog">${icon('download')}EPUB or PowerPoint…</button>
       <button type="button" data-action="idml-export" aria-haspopup="dialog">${icon('download')}Export IDML…</button>
       <button type="button" data-action="publication-story-edit" aria-haspopup="dialog">Manuscripts…</button>
       <button type="button" data-action="publication-text-wrap" aria-haspopup="dialog">Text wrap…</button>
@@ -5802,7 +5806,253 @@ function publicationDialogs() {
     </form>
     <p id="publication-proof-status" role="status" hidden></p>
     <p id="publication-proof-error" role="alert" hidden></p>
+  </dialog>
+  <dialog id="publication-edition-dialog" aria-labelledby="publication-edition-title">
+    <header class="line between"><h2 id="publication-edition-title">Publication export</h2>
+      <button id="publication-edition-close" type="button">Close</button></header>
+    <form id="publication-edition-form">
+      <label>Format<select name="format"><option value="epub">Reflowable EPUB</option><option value="fixed-epub">Fixed-layout EPUB</option><option value="pptx">Editable PowerPoint</option></select></label>
+      <label>Title<input name="title" maxlength="160" required></label>
+      <label>Author<input name="author" maxlength="160"></label>
+      <label>Language<input name="language" maxlength="35" value="en" required></label>
+      <label id="publication-edition-pages" hidden>Pages<input name="pages" placeholder="All pages" maxlength="1024"></label>
+      <ul id="publication-edition-findings" hidden></ul>
+      <label id="publication-edition-confirm" hidden><span><input type="checkbox" id="publication-edition-allow"> Accept the listed changes</span></label>
+      <p id="publication-edition-status" role="status"></p>
+      <div class="line publication-actions">
+        <button type="button" id="publication-edition-review">Review export</button>
+        <button type="submit" class="cta" id="publication-edition-download" disabled>${icon('download')}Download</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="publication-press-dialog" aria-labelledby="publication-press-title">
+    <header class="line between"><h2 id="publication-press-title">CMYK press PDF</h2>
+      <button id="publication-press-close" type="button">Close</button></header>
+    <form id="publication-press-form">
+      <label class="publication-full">Printer ICC profile <input name="profile" type="file" accept=".icc,.icm,application/vnd.iccprofile" required></label>
+      <label>Title <input name="title" maxlength="160" required></label>
+      <label>Output condition <input name="condition" maxlength="160" placeholder="From profile fingerprint"></label>
+      <label>Bleed (mm) <input name="bleed_mm" value="0" maxlength="48"></label>
+      <label>Resolution <select name="scale"><option value="1">96 ppi</option><option value="2">192 ppi</option><option value="3" selected>288 ppi</option></select></label>
+      <label><span><input name="crop_marks" type="checkbox"> Crop marks</span></label>
+      <label><span><input name="bleed_marks" type="checkbox"> Bleed marks</span></label>
+      <p class="publication-full">Converts raster artwork to the supplied CMYK printing condition. Use a profile approved by your printer.</p>
+      <label class="publication-full" id="publication-press-confirm" hidden><span><input type="checkbox" name="allow_overset"> Omit the overset text and table content listed below</span></label>
+      <p id="publication-press-status" role="status"></p>
+      <div class="line publication-actions">
+        <button type="button" id="publication-press-review">Check press settings</button>
+        <button type="submit" class="cta" id="publication-press-download" disabled>${icon('download')}Download press PDF</button>
+      </div>
+    </form>
   </dialog>`
+}
+
+let openPublicationEdition
+let openPublicationPress
+
+function setupPublicationPress() {
+  const dialog=$('#publication-press-dialog'), form=$('#publication-press-form')
+  const review=$('#publication-press-review'), download=$('#publication-press-download')
+  const consent=form.elements.allow_overset, consentLabel=$('#publication-press-confirm')
+  const status=message=>announce('publication-press-status',message)
+  let session
+  function query() {
+    const fields=new FormData(form), options=new URLSearchParams({revision:doc.revision})
+    for(const key of ['title','condition','bleed_mm','scale'])options.set(key,fields.get(key))
+    for(const key of ['crop_marks','bleed_marks'])if(fields.has(key))options.set(key,'true')
+    return options
+  }
+  function sync() {
+    const valid=session?.checked?.key===query().toString()
+    review.disabled=Boolean(session?.controller)
+    download.disabled=!valid||Boolean(session?.controller)||!consentLabel.hidden&&!consent.checked
+  }
+  function invalidate() {
+    session?.controller?.abort()
+    if(session){session.controller=undefined;session.checked=undefined}
+    consent.checked=false
+    consentLabel.hidden=true
+    status('')
+    sync()
+  }
+  openPublicationPress=control=>{
+    if(!doc?.publication||dialog.open)return
+    const menu=$('#project-menu')
+    if(menu.matches(':popover-open'))menu.hidePopover()
+    session={prefix:projectPrefix,control}
+    form.reset()
+    form.elements.title.value=project.title||project.filename.replace(/\.[^.]+$/,'')||'Publication'
+    invalidate()
+    dialog.showModal()
+    focusControl(form.elements.profile)
+  }
+  form.addEventListener('input',event=>event.target===consent?sync():invalidate())
+  review.addEventListener('click',async()=>{
+    if(!session||session.controller||!form.reportValidity())return
+    const file=form.elements.profile.files[0]
+    if(!file||file.size>4*1024*1024){status('Choose a CMYK printer profile of at most 4 MiB.');return}
+    const current=session, controller=new AbortController(), options=query()
+    current.controller=controller
+    status('Checking saved pages and printer profile…')
+    sync()
+    try{
+      const result=await request(`${current.prefix}/publication-press?${options}`,{
+        method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file,signal:controller.signal
+      })
+      if(session!==current||controller.signal.aborted)return
+      if(result.revision!==doc.revision||options.toString()!==query().toString())throw Error('The publication changed. Check the settings again.')
+      const {report}=result
+      current.checked={key:options.toString(),revision:result.revision,file}
+      consent.checked=false
+      consentLabel.hidden=!report.requires_overset_consent
+      const {characters,table_rows,table_cells}=report.overset
+      const overset=report.requires_overset_consent?` · Overset: ${characters} characters, ${table_rows} rows, ${table_cells} cells`:''
+      status(`${report.pages} pages · CMYK · ${report.dpi} ppi · ${report.output_condition}${overset}`)
+    }catch(error){
+      if(!controller.signal.aborted){current.checked=undefined;status(error.message)}
+    }finally{
+      if(session===current&&current.controller===controller){current.controller=undefined;sync()}
+    }
+  })
+  form.addEventListener('submit',async event=>{
+    event.preventDefault()
+    sync()
+    if(download.disabled)return
+    const current=session, controller=new AbortController(), options=query()
+    const {revision,file}=current.checked
+    current.controller=controller
+    if(consent.checked)options.set('allow_overset','true')
+    status('Preparing CMYK press PDF…')
+    sync()
+    try{
+      const response=await fetch(`${current.prefix}/publication-press.pdf?${options}`,{
+        method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file,signal:controller.signal
+      })
+      if(!response.ok)await jsonReply(response)
+      const blob=await response.blob()
+      if(await blob.slice(0,8).text()!=='%PDF-1.6')throw Error('The press PDF was incomplete.')
+      if(!await downloadIsCurrent(revision,()=>session===current&&!controller.signal.aborted&&mode==='canvas'&&projectPrefix===current.prefix))return
+      saveDownload(blob,project.filename.replace(/\.[^.]+$/,'')+'-press.pdf')
+      status('Press PDF downloaded.')
+    }catch(error){
+      if(!controller.signal.aborted)status(error.message)
+    }finally{
+      if(session===current&&current.controller===controller){current.controller=undefined;sync()}
+    }
+  })
+  $('#publication-press-close').addEventListener('click',()=>dialog.close())
+  dialog.addEventListener('close',()=>{
+    session?.controller?.abort()
+    session=undefined
+    focusControl($('.project-name'))
+  })
+}
+
+function setupPublicationEdition() {
+  const dialog=$('#publication-edition-dialog'), form=$('#publication-edition-form')
+  const review=$('#publication-edition-review'), download=$('#publication-edition-download')
+  const findings=$('#publication-edition-findings'), confirm=$('#publication-edition-confirm')
+  const consent=$('#publication-edition-allow'), pages=$('#publication-edition-pages')
+  const status=message=>announce('publication-edition-status',message)
+  let session
+  function settings() {
+    const values=new FormData(form)
+    const format=values.get('format')
+    const query=new URLSearchParams({revision:doc.revision,format,title:values.get('title'),author:values.get('author'),language:values.get('language')})
+    const selected=values.get('pages').trim()
+    if(format!=='epub'&&selected)query.set('pages',selected)
+    return query
+  }
+  function sync() {
+    pages.hidden=form.elements.format.value==='epub'
+    const current=session?.reviewed && session.reviewed.query===settings().toString()
+    review.disabled=Boolean(session?.controller)
+    download.disabled=Boolean(!current||session.controller||!confirm.hidden&&!consent.checked)
+  }
+  function invalidate() {
+    session?.controller?.abort()
+    if(session){session.controller=undefined;session.reviewed=undefined}
+    findings.replaceChildren()
+    findings.hidden=true
+    confirm.hidden=true
+    consent.checked=false
+    status('')
+    sync()
+  }
+  openPublicationEdition=control=>{
+    if(!doc?.publication||dialog.open)return
+    const menu=$('#project-menu')
+    if(menu.matches(':popover-open'))menu.hidePopover()
+    session={prefix:projectPrefix,control}
+    form.reset()
+    form.elements.title.value=project.title||project.filename.replace(/\.[^.]+$/,'')||'Publication'
+    invalidate()
+    dialog.showModal()
+    focusControl(form.elements.format)
+  }
+  form.addEventListener('input',event=>{
+    if(event.target!==consent)invalidate()
+    else sync()
+  })
+  review.addEventListener('click',async()=>{
+    if(!session||session.controller||!form.reportValidity())return
+    const current=session, controller=new AbortController(), query=settings()
+    current.controller=controller
+    status('Checking saved publication…')
+    sync()
+    try{
+      const result=await request(`${current.prefix}/publication-edition?${query}`,{signal:controller.signal})
+      if(session!==current||controller.signal.aborted)return
+      if(result.revision!==doc.revision||query.toString()!==settings().toString())throw Error('The publication changed. Review again.')
+      const {warnings,losses,pages:selected}=result.report
+      current.reviewed={revision:result.revision,query:query.toString()}
+      findings.replaceChildren(...[...losses,...warnings].map(message=>{
+        const item=document.createElement('li')
+        item.textContent=message
+        return item
+      }))
+      findings.hidden=!findings.children.length
+      confirm.hidden=!losses.length
+      consent.checked=false
+      status(`${selected.length} ${selected.length===1?'page':'pages'} · Revision ${result.revision}`)
+    }catch(error){
+      if(!controller.signal.aborted){current.reviewed=undefined;status(error.message)}
+    }finally{
+      if(session===current&&current.controller===controller){current.controller=undefined;sync()}
+    }
+  })
+  form.addEventListener('submit',async event=>{
+    event.preventDefault()
+    sync()
+    if(download.disabled)return
+    const current=session, controller=new AbortController(), query=settings()
+    const {revision}=current.reviewed, extension=query.get('format')==='pptx'?'pptx':'epub'
+    current.controller=controller
+    if(consent.checked)query.set('allow_loss','true')
+    status('Preparing edition…')
+    sync()
+    try{
+      const response=await fetch(`${current.prefix}/publication-edition.${extension}?${query}`,{signal:controller.signal})
+      if(!response.ok)await jsonReply(response)
+      const blob=await response.blob()
+      if(await blob.slice(0,4).text()!=='PK\u0003\u0004')throw Error('The publication package was incomplete.')
+      if(!await downloadIsCurrent(revision,()=>session===current&&!controller.signal.aborted&&mode==='canvas'&&projectPrefix===current.prefix))return
+      saveDownload(blob,project.filename.replace(/\.[^.]+$/,'')+'.'+extension)
+      status('Publication downloaded.')
+    }catch(error){
+      if(!controller.signal.aborted)status(error.message)
+    }finally{
+      if(session===current&&current.controller===controller){current.controller=undefined;sync()}
+    }
+  })
+  $('#publication-edition-close').addEventListener('click',()=>dialog.close())
+  dialog.addEventListener('close',()=>{
+    const control=session?.control
+    session?.controller?.abort()
+    session=undefined
+    if(control?.closest('#project-menu')&&focusControl($('.project-name')))return
+    focusControl(control)||focusControl($('[data-action=publication-edition]'))
+  })
 }
 
 function publicationInput(name, label, value, options = '') {
@@ -6169,6 +6419,8 @@ async function publicationAction(action,value,control) {
   if(verb==='story-frame') return openStoryEditor('frames',value,control)
   if (Object.hasOwn(publicationFormTitles,verb)) return openPublicationForm(verb,control,value)
   if (verb === 'preview') return openPublicationProof(control)
+  if (verb === 'edition' || verb === 'edition-menu') return openPublicationEdition(control)
+  if (verb === 'press-menu') return openPublicationPress(control)
   if (verb === 'guides') {
     publicationGuides = !publicationGuides
     control.setAttribute('aria-pressed',String(publicationGuides))
@@ -6190,6 +6442,8 @@ async function publicationAction(action,value,control) {
 }
 
 function setupPublication() {
+  setupPublicationEdition()
+  setupPublicationPress()
   const dialog = $('#publication-dialog'), proof = $('#publication-proof-dialog')
   $('#publication-form').addEventListener('submit',submitPublicationForm)
   $('#publication-form').addEventListener('change',syncPublicationForm)
@@ -24970,6 +25224,8 @@ function panels() {
   $('[data-action="idml-place"]').hidden = mode !== 'canvas' || Boolean(doc.publication)
   $('[data-action="publication-wrap-menu"]').hidden = mode !== 'canvas' || !doc.publication
   $('[data-action="publication-tables-menu"]').hidden = mode !== 'canvas' || !doc.publication
+  $('[data-action="publication-edition-menu"]').hidden = mode !== 'canvas' || !doc.publication
+  $('[data-action="publication-press-menu"]').hidden = mode !== 'canvas' || !doc.publication
   syncPaletteImport()
   rememberVideoDetails()
   const left = $('#layers'), right = $('#inspector')
@@ -27677,7 +27933,7 @@ document.addEventListener('click', async event => {
     AafStudio.open($('.project-name'))
   }
   else if (action === 'open-png' || action === 'place-png') choosePhotoFile(action)
-  else if (['penpot-open','penpot-place','penpot-export'].includes(action)) canvasPenpotPanel?.open(action.slice(7),control)
+  else if (['penpot-open','penpot-place','penpot-refresh','penpot-export'].includes(action)) canvasPenpotPanel?.open(action.slice(7),control)
   else if (action==='canvas-components-open') canvasComponentsPanel?.open(control)
   else if (['idml-open','idml-place','idml-export'].includes(action)) openIdmlDialog(action.slice(5),control)
   else if (action === 'place-smart') chooseSmartSource(control)

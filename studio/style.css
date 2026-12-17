@@ -2797,6 +2797,14 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #publication-proof-spread img{display:block;max-width:100%;max-height:min(44dvh,330px);height:auto;object-fit:contain;background:#fff;box-shadow:0 2px 7px #0005}
 #publication-proof-spread figcaption{font-size:11px;color:var(--muted);overflow-wrap:anywhere}
 #publication-proof-form{display:flex;flex-wrap:wrap;gap:6px;align-items:end}
+:is(#publication-edition-dialog,#publication-press-dialog){width:min(510px,calc(100vw - 20px));max-height:calc(100dvh - 20px);overflow:auto;padding:clamp(10px,3vw,20px)}
+:is(#publication-edition-dialog,#publication-press-dialog) h2{margin:0}
+:is(#publication-edition-form,#publication-press-form){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-top:10px}
+:is(#publication-edition-form,#publication-press-form) label{display:grid;gap:4px;min-width:0;font-size:12px}
+:is(#publication-edition-form,#publication-press-form) :is(input:not([type=checkbox]),select){min-width:0;width:100%;padding:6px;border:1px solid var(--line);border-radius:5px;background:var(--input);color:var(--ink);font:inherit}
+:is(#publication-edition-form,#publication-press-form) :is(.publication-actions,p,ul,#publication-edition-confirm){grid-column:1/-1}
+:is(#publication-edition-form,#publication-press-form) :is(p,ul){margin:0;overflow-wrap:anywhere}
+:is(#publication-edition-form,#publication-press-form) [hidden]{display:none}
 #publication-form-error,#publication-proof-error{color:#ffc1cd;overflow-wrap:anywhere}
 #video-caption-tools { display: grid; gap: 0.45rem; min-width: 0 }
 #video-caption-tools[hidden] { display: none }

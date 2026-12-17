@@ -1,6 +1,9 @@
 use std::{collections::BTreeMap, path::Path};
 
-use liris::{EditBatch, ProjectEdit, ProjectFile, PublicationProofOptions};
+use liris::{
+    EditBatch, PRESS_PROFILE_MAX_BYTES, ProjectEdit, ProjectFile, PublicationEditionFormat,
+    PublicationEditionOptions, PublicationPressOptions, PublicationProofOptions,
+};
 use serde_json::{Value, json};
 
 use crate::Result;
@@ -22,6 +25,29 @@ const ID: Argument = ("id", "publication-id");
 const PAGE: Argument = ("page", "publication-page-id");
 const ROOT: Argument = ("root", "inherited-layer-or-group-id");
 const WIDTH: Flag = ("width-mm", "millimeters", true, &[]);
+const EDITION_FLAGS: &[Flag] = &[
+    ("format", "enum", false, &["epub", "fixed-epub", "pptx"]),
+    ("title", "text", false, &[]),
+    ("author", "text", false, &[]),
+    ("language", "language-tag", false, &[]),
+    ("pages", "one-based-positions", false, &[]),
+    ("allow-loss", "boolean", false, &["true", "false"]),
+];
+const PRESS_FLAGS: &[Flag] = &[
+    ("profile", "cmyk-icc-file", true, &[]),
+    ("condition", "text", false, &[]),
+    ("title", "text", false, &[]),
+    (
+        "bleed-mm",
+        "uniform-or-top-right-bottom-left-mm",
+        false,
+        &[],
+    ),
+    ("scale", "integer", false, &["1", "2", "3"]),
+    ("crop-marks", "boolean", false, &["true", "false"]),
+    ("bleed-marks", "boolean", false, &["true", "false"]),
+    ("allow-overset", "boolean", false, &["true", "false"]),
+];
 const HEIGHT: Flag = ("height-mm", "millimeters", true, &[]);
 const SIDES: Flag = ("start-side", "enum", false, &["left", "right"]);
 const LAYOUT: Flag = ("layout", "enum", false, &["facing", "single"]);
@@ -192,6 +218,34 @@ const COMMANDS: &[Command] = &[
         ],
         example: "document.json proof.pdf --layout spreads --scale 2",
     },
+    Command {
+        verb: "inspect-publication-export",
+        action: "edition-report",
+        arguments: &[],
+        flags: EDITION_FLAGS,
+        example: "document.json --format pptx --pages 1-3 --if-revision 4",
+    },
+    Command {
+        verb: "export-publication",
+        action: "edition",
+        arguments: &[("output", "epub-pptx-file-or-stdout")],
+        flags: EDITION_FLAGS,
+        example: "document.json harbor.epub --format fixed-epub --title Harbor --if-revision 4",
+    },
+    Command {
+        verb: "inspect-press-pdf",
+        action: "press-report",
+        arguments: &[],
+        flags: PRESS_FLAGS,
+        example: "document.json --profile printer.icc --bleed-mm 3 --crop-marks true --if-revision 4",
+    },
+    Command {
+        verb: "export-press-pdf",
+        action: "press",
+        arguments: &[("output", "pdf-file-or-stdout")],
+        flags: PRESS_FLAGS,
+        example: "document.json harbor.pdf --profile printer.icc --bleed-mm 3 --crop-marks true --if-revision 4",
+    },
 ];
 
 pub(crate) fn verbs() -> impl Iterator<Item = &'static str> {
@@ -249,7 +303,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             [(
                 "if-revision",
                 "nonnegative-integer",
-                verb == "place-penpot",
+                matches!(verb, "place-penpot" | "refresh-penpot-library"),
                 &[][..],
             )]
             .into_iter()
@@ -288,6 +342,8 @@ pub(crate) fn help() -> Value {
         "behavior":"Parent artwork on a parent board appears below page artwork. Override a top-level inherited item to edit a local copy while inheriting siblings. Detach a page to copy all parent artwork. Revert removes only generated copies. The default parent has automatic outside-edge folios.",
         "text_wrap":"Set live wrap on top-level publication artwork. Parent rules affect local overrides by default. Use --apply-to-inherited true to wrap on all pages that inherit a parent item. Bounds wrap keeps available line segments; jump skips intersecting rows. Off disables the parent rule on a local override. Clear restores the inherited rule or removes the explicit rule. Signed offsets use millimeters and apply in top, left, bottom and right order. IDML export requires consent to omit wrap rules.",
         "proof":"PDF proof exports single trim pages or facing spreads at actual size with lossless RGB artwork. Scale controls raster resolution at 96, 192 or 288 pixels per inch. Proofs refuse overset stories unless --allow-overset true is given. Native SVG and PNG render artwork by explicit page board ID.",
+        "edition":"EPUB 3 reflows entire stories, including unplaced text. Fixed EPUB renders pages with readable text. PowerPoint uses physical page dimensions, editable shapes and composed text boxes. Inspect before export to see any overset or artwork changes requiring explicit consent.",
+        "press":"Press PDF uses PDF/X-4 output intent metadata and the supplied CMYK printer ICC to convert raster artwork. Use a profile approved by the print provider. Preflight checks profile conversion, trim, bleed, marks and overset. It does not validate every PDF/X rule.",
         "batch":{"op":"publication","edit":{"action":"add_page","id":"page-2","name":"Page 2","parent":"parent-a"}}
     })
 }
@@ -350,7 +406,16 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
         }
         return super::stories::run(project, command, positionals, options, revision);
     }
-    if matches!(action, "inspect" | "inspect-wrap" | "proof") {
+    if matches!(
+        action,
+        "inspect"
+            | "inspect-wrap"
+            | "proof"
+            | "edition-report"
+            | "edition"
+            | "press-report"
+            | "press"
+    ) {
         let snapshot = project.read().map_err(|error| error.to_string())?;
         if revision.is_some_and(|revision| revision != snapshot.revision) {
             return Err(liris::ProjectError::Conflict {
@@ -367,6 +432,112 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
             };
             output["revision"] = json!(snapshot.revision);
             return Ok(Some(output));
+        }
+        if matches!(action, "press-report" | "press") {
+            let profile_path = options
+                .remove("--profile")
+                .ok_or("missing --profile CMYK printer ICC file")?;
+            let parse_boolean = |options: &mut Options<'_>, name: &str| -> Result<bool> {
+                Ok(options
+                    .remove(name)
+                    .map(boolean)
+                    .transpose()?
+                    .unwrap_or(false))
+            };
+            let settings = PublicationPressOptions {
+                title: options.remove("--title").unwrap_or("Publication").into(),
+                condition: options.remove("--condition").unwrap_or("").into(),
+                bleed_mm: PublicationPressOptions::parse_bleed(
+                    options.remove("--bleed-mm").unwrap_or("0"),
+                )?,
+                scale: optional_number(&mut options, "--scale")?.unwrap_or(3),
+                crop_marks: parse_boolean(&mut options, "--crop-marks")?,
+                bleed_marks: parse_boolean(&mut options, "--bleed-marks")?,
+                allow_overset: parse_boolean(&mut options, "--allow-overset")?,
+            };
+            no_extra_options(&options)?;
+            let profile =
+                crate::read_source(profile_path, PRESS_PROFILE_MAX_BYTES, "ICC printer profile")?;
+            let Some(target) = positionals.first() else {
+                let report = snapshot
+                    .document
+                    .publication_press_report(&settings, &profile)?;
+                return Ok(Some(json!({"revision":snapshot.revision,"report":report})));
+            };
+            if target == "-" {
+                let (pdf, _) =
+                    snapshot
+                        .document
+                        .export_publication_press(&settings, &profile, || false)?;
+                return crate::write_binary_stdout(&pdf);
+            }
+            if !Path::new(target)
+                .extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|value| value.eq_ignore_ascii_case("pdf"))
+            {
+                return Err("press output requires a .pdf extension".into());
+            }
+            let (bytes, report) = snapshot
+                .write_publication_press(Path::new(target), &settings, &profile)
+                .map_err(|error| error.to_string())?;
+            return Ok(Some(
+                json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"report":report}),
+            ));
+        }
+        if matches!(action, "edition-report" | "edition") {
+            let target = positionals.first().map(String::as_str);
+            let extension = target.filter(|name| *name != "-").map(|name| {
+                Path::new(name)
+                    .extension()
+                    .and_then(|part| part.to_str())
+                    .unwrap_or_default()
+            });
+            let format =
+                PublicationEditionFormat::parse(options.remove("--format").unwrap_or_else(|| {
+                    if extension.is_some_and(|value| value.eq_ignore_ascii_case("pptx")) {
+                        "pptx"
+                    } else {
+                        "epub"
+                    }
+                }))?;
+            if extension.is_some_and(|value| !value.eq_ignore_ascii_case(format.extension())) {
+                return Err(format!(
+                    "publication output requires a .{} extension",
+                    format.extension()
+                ));
+            }
+            let settings = PublicationEditionOptions {
+                format,
+                title: options.remove("--title").unwrap_or("Publication").into(),
+                author: options.remove("--author").unwrap_or("").into(),
+                language: options.remove("--language").unwrap_or("en").into(),
+                pages: options.remove("--pages").map(str::to_owned),
+                allow_loss: options
+                    .remove("--allow-loss")
+                    .map(boolean)
+                    .transpose()?
+                    .unwrap_or(false),
+            };
+            no_extra_options(&options)?;
+            let Some(target) = target else {
+                return Ok(Some(
+                    json!({"revision": snapshot.revision, "report": snapshot.document.publication_edition_report(&settings)?}),
+                ));
+            };
+            if target == "-" {
+                let (bytes, report) = snapshot.document.export_publication(&settings, || false)?;
+                if !report.losses.is_empty() {
+                    crate::diagnostic(json!({"losses":report.losses}));
+                }
+                return crate::write_binary_stdout(&bytes);
+            }
+            let (bytes, report) = snapshot
+                .write_publication_edition(Path::new(target), &settings)
+                .map_err(|error| error.to_string())?;
+            return Ok(Some(
+                json!({"revision":snapshot.revision, "output": target, "bytes":bytes, "report":report}),
+            ));
         }
         let proof_options = PublicationProofOptions {
             spreads: match options.remove("--layout").unwrap_or("pages") {

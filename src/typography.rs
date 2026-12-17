@@ -85,6 +85,12 @@ pub(super) struct Typography {
     work: usize,
 }
 
+impl Typography {
+    pub(crate) fn editable_presentation_text(&self) -> bool {
+        self.baseline.is_none() && self.tracking == 0.0 && self.axes.is_empty()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AddText {

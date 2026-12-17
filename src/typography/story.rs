@@ -33,6 +33,10 @@ pub(crate) struct StoryFont<'a> {
 }
 
 impl<'a> StoryFont<'a> {
+    pub(crate) fn family(&self) -> &str {
+        &self.font.family
+    }
+
     pub(crate) fn new(fonts: &'a FontPool, id: Option<&str>, size: f64) -> Result<Self, String> {
         static DEFAULT: OnceLock<Result<EmbeddedFont, String>> = OnceLock::new();
         let font = match id {

@@ -9,8 +9,17 @@ pub(crate) struct File {
 
 impl File {
     pub(crate) fn new(max_bytes: u64, label: &'static str) -> io::Result<Self> {
+        Self::with_version(max_bytes, label, "1.7")
+    }
+
+    pub(crate) fn with_version(
+        max_bytes: u64,
+        label: &'static str,
+        version: &str,
+    ) -> io::Result<Self> {
         let mut out = LimitedOutput::new(max_bytes, label);
-        out.write_all(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n")?;
+        writeln!(out, "%PDF-{version}")?;
+        out.write_all(b"%\xE2\xE3\xCF\xD3\n")?;
         Ok(Self {
             out,
             offsets: vec![0],
@@ -40,13 +49,34 @@ impl File {
     }
 
     pub(crate) fn stream(&mut self, id: usize, contents: &[u8]) -> io::Result<()> {
+        self.named_stream(id, "", contents)
+    }
+
+    pub(crate) fn named_stream(
+        &mut self,
+        id: usize,
+        attributes: impl std::fmt::Display,
+        contents: &[u8],
+    ) -> io::Result<()> {
         self.begin(id)?;
-        writeln!(self.out, "<< /Length {} >>\nstream", contents.len())?;
+        writeln!(
+            self.out,
+            "<< /Length {}{attributes} >>\nstream",
+            contents.len()
+        )?;
         self.out.write_all(contents)?;
         self.out.write_all(b"\nendstream\nendobj\n")
     }
 
-    pub(crate) fn finish(mut self, root: usize) -> io::Result<Vec<u8>> {
+    pub(crate) fn finish(self, root: usize) -> io::Result<Vec<u8>> {
+        self.finish_with_info(root, None)
+    }
+
+    pub(crate) fn finish_with_info(
+        mut self,
+        root: usize,
+        info: Option<usize>,
+    ) -> io::Result<Vec<u8>> {
         let xref = self.out.bytes.len();
         writeln!(
             self.out,
@@ -59,9 +89,15 @@ impl File {
             }
             writeln!(self.out, "{offset:010} 00000 n ")?;
         }
+        let extra = info.map_or_else(String::new, |info| {
+            use sha2::{Digest, Sha256};
+            let id = format!("{:x}", Sha256::digest(&self.out.bytes));
+            let id = &id[..32];
+            format!(" /Info {info} 0 R /ID [<{id}> <{id}>]")
+        });
         writeln!(
             self.out,
-            "trailer\n<< /Size {} /Root {root} 0 R >>\nstartxref\n{xref}\n%%EOF",
+            "trailer\n<< /Size {} /Root {root} 0 R{extra} >>\nstartxref\n{xref}\n%%EOF",
             self.offsets.len()
         )?;
         Ok(self.out.bytes)

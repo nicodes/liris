@@ -100,6 +100,70 @@ impl Default for StoryBook {
     }
 }
 
+impl StoryBook {
+    pub(super) fn has_edition_tables(&self) -> bool {
+        !self.tables.is_empty()
+    }
+
+    pub(super) fn edition_stories<'a>(
+        &'a self,
+        pages: &[super::Page],
+    ) -> Vec<super::edition::BookStory<'a>> {
+        let mut stories = self
+            .stories
+            .iter()
+            .map(|story| {
+                let first = story
+                    .frames
+                    .first()
+                    .and_then(|id| self.frames.iter().find(|frame| frame.id == *id));
+                let page =
+                    first.and_then(|frame| pages.iter().position(|page| page.id == frame.page));
+                let point = first.map_or([0.0; 2], |frame| [frame.rect.y_mm, frame.rect.x_mm]);
+                let mut tables = self
+                    .tables
+                    .iter()
+                    .filter(|table| table.story == story.id)
+                    .map(|table| super::edition::BookTable {
+                        name: &table.name,
+                        anchor: table.anchor,
+                        header: table.header_rows,
+                        rows: table
+                            .rows
+                            .iter()
+                            .map(|row| row.cells.iter().map(|cell| cell.text.as_str()).collect())
+                            .collect(),
+                        merges: table
+                            .merges
+                            .iter()
+                            .map(|range| (range.from, range.to))
+                            .collect(),
+                    })
+                    .collect::<Vec<_>>();
+                tables.sort_by_key(|table| table.anchor);
+                (
+                    point,
+                    super::edition::BookStory {
+                        page,
+                        name: &story.name,
+                        text: &story.text,
+                        tables,
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        stories.sort_by(|(a, first), (b, second)| {
+            first
+                .page
+                .unwrap_or(usize::MAX)
+                .cmp(&second.page.unwrap_or(usize::MAX))
+                .then_with(|| a[0].total_cmp(&b[0]))
+                .then_with(|| a[1].total_cmp(&b[1]))
+        });
+        stories.into_iter().map(|(_, story)| story).collect()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum StoryEdit {

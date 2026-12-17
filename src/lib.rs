@@ -86,13 +86,15 @@ mod presentation;
 mod project;
 mod publication;
 pub use publication::{
-    IDML_MAX_BYTES, IdmlReport, PreparedIdml, PublicationOverset, PublicationProof,
-    PublicationProofOptions,
+    IDML_MAX_BYTES, IdmlReport, PRESS_PROFILE_MAX_BYTES, PreparedIdml, PublicationEditionFormat,
+    PublicationEditionOptions, PublicationEditionReport, PublicationOverset,
+    PublicationPressOptions, PublicationPressReport, PublicationProof, PublicationProofOptions,
 };
 use publication::{Publication, PublicationEdit, StoryEdit};
 mod penpot;
 mod prototype;
-pub use penpot::{PENPOT_MAX_BYTES, PenpotReport, PreparedPenpot};
+use penpot::LibraryOrigins;
+pub use penpot::{LibraryRefreshReport, PENPOT_MAX_BYTES, PenpotReport, PreparedPenpot};
 use prototype::Interaction;
 pub use prototype::{
     PROTOTYPE_HTML_MAX_BOARDS, PROTOTYPE_HTML_MAX_BYTES, PROTOTYPE_HTML_MAX_PIXELS,
@@ -232,6 +234,7 @@ pub struct Document {
     layers: Vec<Layer>,
     groups: Vec<Group>,
     components: ComponentLibrary,
+    penpot_libraries: LibraryOrigins,
     compounds: std::collections::BTreeMap<String, Compound>,
     patterns: std::collections::BTreeMap<String, PatternTile>,
     artboards: Option<Vec<Artboard>>,
@@ -282,6 +285,8 @@ struct DocumentData {
     groups: Vec<Group>,
     #[serde(default)]
     components: ComponentLibrary,
+    #[serde(default)]
+    penpot_libraries: LibraryOrigins,
     #[serde(default)]
     compounds: std::collections::BTreeMap<String, Compound>,
     #[serde(default)]
@@ -448,6 +453,7 @@ impl DocumentData {
             layers: data.layers,
             groups: data.groups,
             components: data.components,
+            penpot_libraries: data.penpot_libraries,
             compounds: data.compounds,
             patterns: data.patterns,
             artboards: data.artboards,
@@ -507,6 +513,8 @@ struct DocumentView<'a> {
     groups: &'a [Group],
     #[serde(skip_serializing_if = "ComponentLibrary::is_empty")]
     components: &'a ComponentLibrary,
+    #[serde(skip_serializing_if = "LibraryOrigins::is_empty")]
+    penpot_libraries: &'a LibraryOrigins,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     compounds: &'a std::collections::BTreeMap<String, Compound>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1753,6 +1761,7 @@ impl Document {
             layers: Vec::new(),
             groups: Vec::new(),
             components: ComponentLibrary::default(),
+            penpot_libraries: LibraryOrigins::default(),
             compounds: Default::default(),
             patterns: Default::default(),
             artboards: None,
@@ -2072,6 +2081,7 @@ impl Document {
             layers: &self.layers,
             groups: &self.groups,
             components: &self.components,
+            penpot_libraries: &self.penpot_libraries,
             compounds: &self.compounds,
             patterns: &self.patterns,
             artboards: self.artboards.as_deref(),
@@ -3051,6 +3061,7 @@ impl Document {
         }
         self.validate_dash_work()?;
         self.components.validate(self)?;
+        self.penpot_libraries.validate()?;
         self.validate_compound_structure()?;
         self.validate_draw_appearance()?;
         self.validate_artboards()?;

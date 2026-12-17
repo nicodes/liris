@@ -11,7 +11,8 @@ function canvasPenpotMarkup() {
       <section id="penpot-report" aria-labelledby="penpot-report-title" hidden>
         <h3 id="penpot-report-title">Preflight</h3>
         <p id="penpot-counts"></p>
-        <div id="penpot-collisions" hidden><p>Resolve these conflicts in the destination before placing this design.</p><ul></ul></div>
+        <ul id="penpot-changes" hidden></ul>
+        <div id="penpot-collisions" hidden><p>Resolve these conflicts before applying the file.</p><ul></ul></div>
         <ul id="penpot-warnings" hidden></ul>
         <label id="penpot-consent-label" hidden><input id="penpot-consent" type="checkbox">I accept the listed changes.</label>
       </section>
@@ -34,10 +35,11 @@ function setupCanvasPenpot(context) {
   function sync() {
     if (!session) return
     const stale = session.action !== 'open' && (context.revision() !== session.revision || session.stale)
-    const collisions = Boolean(session.result?.collisions?.length)
-    const needsConsent = Boolean(session.result?.report?.warnings.length)
+    const refresh = session.result?.refresh
+    const collisions = Boolean((refresh?.conflicts ?? session.result?.collisions)?.length)
+    const needsConsent = Boolean((refresh ?? session.result?.report)?.warnings.length)
     element('commit').disabled = !session.result || session.working || stale || collisions ||
-      needsConsent && !element('consent').checked
+      refresh?.changed === false || needsConsent && !element('consent').checked
     const canRetry = !session.result && !session.working && (session.action === 'export' || session.file)
     element('review').hidden = !stale && !canRetry
     element('review').textContent = stale ? 'Review current revision' : 'Run preflight again'
@@ -56,13 +58,9 @@ function setupCanvasPenpot(context) {
     element('report').hidden = !result
     element('consent').checked = false
     if (!result) return
-    const report = result.report
-    element('counts').textContent = [
-      [report.boards, 'screen'], [report.shapes, 'shape'], [report.components, 'component'],
-      [report.variants, 'variant'], [report.instances, 'linked instance'],
-      [report.tokens, 'color token'], [report.bindings, 'paint binding'],
-      [report.interactions, 'prototype link']
-    ].map(([count, label]) => `${count} ${label}${count === 1 ? '' : 's'}`).join(' · ')
+    const refresh = result.refresh
+    const report = refresh ?? result.report
+    const changes = element('changes')
     function list(container, messages) {
       container.replaceChildren(...messages.map(message => {
         const item = document.createElement('li')
@@ -70,9 +68,31 @@ function setupCanvasPenpot(context) {
         return item
       }))
     }
+    if (refresh) {
+      const {added, updated, retained, instances, tracking, changed, conflicts} = refresh
+      const summary = [
+        [added.length, 'added'], [updated.length, 'updated'],
+        [instances, instances === 1 ? 'instance refreshed' : 'instances refreshed']
+      ].filter(([count]) => count).map(([count,label]) => `${count} ${label}`).join(' · ')
+      element('counts').textContent = conflicts.length ? refresh.name : tracking ?
+        `Track the existing copy of ${refresh.name} for future refreshes.` :
+        changed ? summary || 'Library metadata updated.'  :
+        'The supplied library has no new changes to apply.'
+      element('commit').textContent = tracking ? 'Track library' : 'Apply library refresh'
+      list(changes, [...added.map(item => 'Add ' + item), ...updated.map(item => 'Update ' + item), ...retained])
+      changes.hidden = !changes.children.length
+    } else {
+      element('counts').textContent = [
+        [report.boards, 'screen'], [report.shapes, 'shape'], [report.components, 'component'],
+        [report.variants, 'variant'], [report.instances, 'linked instance'],
+        [report.tokens, 'color token'], [report.bindings, 'paint binding'],
+        [report.interactions, 'prototype link']
+      ].map(([count, label]) => `${count} ${label}${count === 1 ? '' : 's'}`).join(' · ')
+      changes.hidden = true
+    }
     list(element('warnings'), report.warnings)
     element('warnings').hidden = element('consent-label').hidden = !report.warnings.length
-    const collisions = result.collisions || []
+    const collisions = refresh?.conflicts ?? result.collisions ?? []
     list(element('collisions').querySelector('ul'), collisions)
     element('collisions').hidden = !collisions.length
   }
@@ -113,14 +133,16 @@ function setupCanvasPenpot(context) {
         return
       }
     }
-    const query = new URLSearchParams({revision:active.revision, library_only:element('library').checked})
+    const query = new URLSearchParams({revision:active.revision})
+    if (action === 'place') query.set('library_only', element('library').checked)
     active.working = true
     element('status').textContent = 'Checking Penpot package…'
     sync()
     try {
       const result = action === 'export'
         ? await request(`${context.prefix}/penpot-info?revision=${active.revision}`, {signal:controller.signal})
-        : await request(action === 'open' ? '/inspect-penpot' : `${context.prefix}/inspect-penpot-place?${query}`, upload(file, controller.signal))
+        : await request(action === 'open' ? '/inspect-penpot' :
+          `${context.prefix}/inspect-penpot-${action}?${query}`, upload(file, controller.signal))
       if (session !== active || controller.signal.aborted) return
       render(result)
       element('status').textContent = 'Preflight complete.'
@@ -156,7 +178,8 @@ function setupCanvasPenpot(context) {
     active.mutating = !exporting
     active.error = ''
     if (!exporting) context.importing(true)
-    element('status').textContent = exporting ? 'Preparing download…' : 'Importing editable design…'
+    element('status').textContent = exporting ? 'Preparing download…' :
+      action === 'refresh' ? 'Saving library update…' : 'Importing editable design…'
     sync()
     try {
       if (exporting) {
@@ -177,13 +200,16 @@ function setupCanvasPenpot(context) {
         if (!/^\/projects\/[a-f0-9]{32}\/$/.test(url)) throw Error('Studio did not return a valid project.')
         context.openProject(url)
       } else {
-        query.set('library_only', element('library').checked)
-        await request(`${context.prefix}/place-penpot?${query}`, upload(file, controller.signal))
-        await context.reload()
+        const refreshing = action === 'refresh'
         const libraryOnly = element('library').checked
+        if (!refreshing) query.set('library_only', libraryOnly)
+        const endpoint = refreshing ? 'refresh-penpot-library' : 'place-penpot'
+        const result = await request(`${context.prefix}/${endpoint}?${query}`, upload(file, controller.signal))
+        await context.reload()
         active.mutating = false
         dialog.close()
-        context.announce(libraryOnly ? 'Component library imported.' : 'Penpot design added.')
+        context.announce(refreshing ? result.refresh.tracking ? 'Penpot library tracked.' : 'Penpot library refreshed.' :
+          libraryOnly ? 'Component library imported.' : 'Penpot design added.')
       }
     } catch (error) {
       if (session !== active || controller.signal.aborted) return
@@ -203,13 +229,14 @@ function setupCanvasPenpot(context) {
     if (!context.ready() || dialog.open) return
     context.beforeOpen()
     session = {action, opener, revision:context.revision()}
-    element('title').textContent = {open:'Open Penpot',place:'Add Penpot design or library',export:'Export Penpot'}[action]
+    element('title').textContent = {open:'Open Penpot',place:'Add Penpot design or library',refresh:'Refresh Penpot library',export:'Export Penpot'}[action]
     element('scope').textContent = {
       open:'Open a Penpot 2.x archive as a new editable Canvas project.',
       place:'Add design artwork or copy just its local component library into this project.',
+      refresh:'Choose a newer archive from the same Penpot file. For an older imported copy, track its original archive first.',
       export:'Download a Penpot 2.x archive for editable design exchange.'
     }[action]
-    element('commit').textContent = {open:'Open project',place:'Add to project',export:'Download Penpot'}[action]
+    element('commit').textContent = {open:'Open project',place:'Add to project',refresh:'Apply library refresh',export:'Download Penpot'}[action]
     element('file').value = ''
     element('library').checked = false
     element('file-label').hidden = action === 'export'

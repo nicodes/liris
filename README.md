@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5fc650924ab1bd9f51e8c0063fd0b7d60f4cb6c27302e8187a9715600f3d0432 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6747b08657f1a7ed64b47312a3fd8fe3fae1d8c2f29f6c34ff0e3dd0f928281c -->
 
 # Liris
 
@@ -558,6 +558,33 @@ The imported manuscript stays editable across two linked frames. The PDF shows t
 
 The IDML subset covers uniform page sizes, facing pages, simple parent artwork, basic paragraph styles, text threads, rectangles and ellipses. A manuscript has one style. Font substitution and omitted artwork appear in the report. Other editors can rename stories or supply default styles. Linked media, broken frame threads and binary INDD files are unsupported.
 
+### Publish a book or a slide deck
+
+Choose **Projects → Export publication** in Canvas. A reflowable EPUB follows the stories, including text without a frame. Fixed-layout EPUB keeps each page at its original size. The PowerPoint export turns supported shapes and composed text boxes into editable slide elements. Check the conversion report for omissions before you export.
+
+Use the almanac from the previous example. Select a page by its one-based position in the publication, even if the printed folio starts on a different number.
+
+```sh
+liris canvas inspect-publication-export almanac.json --format epub
+liris canvas export-publication almanac.json tides.epub --title 'A walk at low tide' --language en
+liris canvas export-publication almanac.json plates.epub --format fixed-epub --title 'A walk at low tide'
+liris canvas inspect-publication-export almanac.json --format pptx --pages 1-2
+liris canvas export-publication almanac.json tides.pptx --pages 1-2 --if-revision 8
+```
+
+If the report lists losses you can accept, repeat the export with `--allow-loss true`. The source stays editable.
+
+### Prepare a CMYK print file
+
+Get a CMYK output profile from your print provider and save it as `printer.icc`. Use **Projects → CMYK press PDF** to choose the profile, check trim and bleed, and add marks. Extend the artwork beyond the trim if it should reach the edge.
+
+```sh
+liris canvas inspect-press-pdf almanac.json --profile printer.icc --bleed-mm 3 --crop-marks true
+liris canvas export-press-pdf almanac.json press.pdf --profile printer.icc --bleed-mm 3 --crop-marks true --scale 3 --if-revision 8
+```
+
+Press export converts flattened pages to CMYK and embeds the output profile with PDF/X-4 intent metadata. Scale 3 renders at 288 pixels per inch. Review the result with your printer’s preflight tool for full conformance. Use `export-proof` for an RGB proof without a printer profile.
+
 ## Reuse artwork with Canvas components
 
 Open **Projects → Components** in Canvas. Choose a top-level group or shape and name its first variant. To make a second variant, prepare artwork with matching layer types and group structure. Place a linked instance on the artboard or in an existing layout frame.
@@ -603,6 +630,20 @@ liris canvas read-components signs.json
 ```
 
 Use Penpot 2.x archives up to 16 MiB. The exchange covers basic shapes, screens, flex frames, point text, local components, color modes, linked paints and simple click actions. Check the reported changes before choosing `--allow-loss true`. On overlapping screens, shared artwork appears once. If a paint and its token disagree, the visible color takes priority. Resolve component, layer and token conflicts before placing a library. Use a fresh project to inspect a conflicting package separately.
+
+### Refresh an imported library
+
+Use **Projects → Refresh Penpot library** to preview a newer archive from the same file. Inspect the changed components, colors, conflicts and links before applying the update. This example repaints the day ticket in the source project and refreshes the separate library in `signs.json`.
+
+```sh
+liris draw set tickets.json sea --fill '#dc6947'
+liris canvas export-penpot tickets.json updated.penpot --if-revision 11
+liris canvas inspect-penpot-refresh signs.json updated.penpot --if-revision 1
+liris canvas refresh-penpot-library signs.json updated.penpot --if-revision 1
+liris canvas read-components signs.json
+```
+
+A refresh is one undoable edit. Compatible instances retain their IDs and local overrides. Locally changed color values stay in place. Resolve conflicting component changes before retrying. If the project predates library tracking, supply the original archive once to establish its source, then inspect the replacement.
 
 ## Link artboards and preview a prototype
 

@@ -769,6 +769,8 @@ pub(super) fn help() -> Value {
         "open":"POST /import-penpot[?allow_loss=true]",
         "inspect_place":"POST [PROJECT_PREFIX]/inspect-penpot-place?revision=N[&library_only=true]",
         "place":"POST [PROJECT_PREFIX]/place-penpot?revision=N[&library_only=true][&allow_loss=true]",
+        "inspect_refresh":"POST [PROJECT_PREFIX]/inspect-penpot-refresh?revision=N",
+        "refresh_library":"POST [PROJECT_PREFIX]/refresh-penpot-library?revision=N[&allow_loss=true]",
         "inspect_export":"GET [PROJECT_PREFIX]/penpot-info?revision=N",
         "export":"GET [PROJECT_PREFIX]/export.penpot?revision=N[&allow_loss=true]",
         "upload_media": PENPOT_MEDIA
@@ -776,6 +778,10 @@ pub(super) fn help() -> Value {
     help["publication_routes"] = json!({
         "overlay":"GET [PROJECT_PREFIX]/publication-overlay.svg?revision=N&board=ID",
         "proof":"GET [PROJECT_PREFIX]/publication-proof.pdf?revision=N[&layout=pages|spreads&scale=1|2|3&allow_overset=true]",
+        "edition_report":"GET [PROJECT_PREFIX]/publication-edition?revision=N&format=epub|fixed-epub|pptx[&title=TEXT&author=TEXT&language=TAG&pages=1-3]",
+        "edition":"GET [PROJECT_PREFIX]/publication-edition.epub or publication-edition.pptx with the same options and optional allow_loss=true",
+        "press_report":"POST [PROJECT_PREFIX]/publication-press?revision=N with the CMYK printer ICC as application/octet-stream",
+        "press_pdf":"POST [PROJECT_PREFIX]/publication-press.pdf?revision=N[&title=TEXT&condition=TEXT&bleed_mm=MM&scale=1|2|3&crop_marks=true&bleed_marks=true&allow_overset=true] with the same ICC profile",
         "story":"GET [PROJECT_PREFIX]/publication-story.svg?revision=N&board=ID",
         "preview":"GET [PROJECT_PREFIX]/publication-page.png?revision=N&board=ID",
         "edits":"POST [PROJECT_PREFIX]/apply",
@@ -2166,6 +2172,32 @@ impl Studio {
                     &export_filename(&info.filename, None, "-proof.pdf"),
                 )
             }
+            PublicationOutput::Edition { options, download } => {
+                if !download {
+                    let report = snapshot
+                        .document
+                        .publication_edition_report(&options)
+                        .map_err(render_error)?;
+                    return Ok(json_reply(
+                        StatusCode::OK,
+                        json!({"revision":request.revision, "report":report}),
+                    ));
+                }
+                let (bytes, _) = snapshot
+                    .document
+                    .export_publication(&options, || cancelled.load(Ordering::Relaxed))
+                    .map_err(render_error)?;
+                let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                attachment(
+                    options.format.mime(),
+                    body,
+                    &export_filename(
+                        &info.filename,
+                        None,
+                        &format!(".{}", options.format.extension()),
+                    ),
+                )
+            }
         }
     }
 
@@ -2816,6 +2848,46 @@ impl Studio {
         cancelled: &AtomicBool,
     ) -> ApiResult<Reply> {
         match action {
+            Post::PublicationPress {
+                project,
+                revision,
+                options,
+                download,
+            } => {
+                let (info, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let slot = Arc::clone(&self.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is preparing other artwork. Try again.")
+                    })?;
+                if !download {
+                    let report = snapshot
+                        .document
+                        .publication_press_report(&options, &body)
+                        .map_err(render_error)?;
+                    return Ok(json_reply(
+                        StatusCode::OK,
+                        json!({"revision":revision,"report":report}),
+                    ));
+                }
+                let (bytes, _) = snapshot
+                    .document
+                    .export_publication_press(&options, &body, || cancelled.load(Ordering::Relaxed))
+                    .map_err(render_error)?;
+                attachment(
+                    "application/pdf",
+                    Bytes::from_owner(SlottedBody { bytes, _slot: slot }),
+                    &export_filename(&info.filename, None, "-press.pdf"),
+                )
+            }
             Post::RecordAudio(project, recording) => {
                 let (_, path) = self.map_project(project.as_deref())?;
                 recording.finish(ProjectFile::new(path), body, cancelled)
@@ -2870,6 +2942,28 @@ impl Studio {
                     StatusCode::CREATED,
                     json!({"project":project,"report":report}),
                 ))
+            }
+            Post::RefreshPenpotLibrary(project, revision, allow_loss) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let file = ProjectFile::new(path);
+                let current = file.read().map_err(ApiError::unavailable)?;
+                check_penpot_revision(current.revision, revision)?;
+                let source = liris::PreparedPenpot::read(&body, true).map_err(render_error)?;
+                let report = source
+                    .preview_library_refresh(&current.document)
+                    .map_err(render_error)?;
+                let mut result = json!({"revision":current.revision,"refresh":report});
+                if let Some(allow_loss) = allow_loss {
+                    let saved = file
+                        .update(
+                            Some(revision),
+                            ProjectEdit::RefreshPenpotLibrary(Box::new(source), allow_loss),
+                        )
+                        .map_err(ApiError::edit)?;
+                    result["revision"] = json!(saved.revision);
+                    result["action"] = json!("refresh-penpot-library");
+                }
+                Ok(json_reply(StatusCode::OK, result))
             }
             Post::PlacePenpot(project, revision, library_only, allow_loss) => {
                 let (_, path) = self.map_project(project.as_deref())?;
@@ -3956,6 +4050,12 @@ fn decode<T: serde::de::DeserializeOwned>(body: &[u8], message: &str) -> ApiResu
 }
 
 enum Post {
+    PublicationPress {
+        project: Option<String>,
+        revision: u64,
+        options: liris::PublicationPressOptions,
+        download: bool,
+    },
     RenderQueue(Option<String>),
     Aaf(aaf::Request),
     AnimationExchange(animation_exchange::Request),
@@ -3972,6 +4072,7 @@ enum Post {
     InspectPenpot,
     ImportPenpot(bool),
     PlacePenpot(Option<String>, u64, bool, Option<bool>),
+    RefreshPenpotLibrary(Option<String>, u64, Option<bool>),
     ImportIdml(bool),
     PlaceIdml(Option<String>, u64, bool),
     ImportLayeredPhoto(LayeredFormat),
@@ -4217,11 +4318,33 @@ impl Post {
             "/import-wav" => Err(ApiError::invalid("WAV import does not take query options")),
             _ => {
                 let (id, operation) = project_route(path);
+                if matches!(operation, "publication-press" | "publication-press.pdf") {
+                    let (revision, options) = parse_publication_press(query)?;
+                    return Ok(Self::PublicationPress {
+                        project: id.map(str::to_owned),
+                        revision,
+                        options,
+                        download: operation == "publication-press.pdf",
+                    });
+                }
                 if operation == "replace-draw-animation" {
                     return draw_animation::Request::replace(id, query).map(Self::DrawAnimation);
                 }
                 if operation == "place-vector-pdf" {
                     return vector_pdf::place(id, query).map(Self::VectorPdf);
+                }
+                if matches!(
+                    operation,
+                    "refresh-penpot-library" | "inspect-penpot-refresh"
+                ) {
+                    let (revision, fields) =
+                        revision_query_fields(query, "Penpot library refresh")?;
+                    let allow_loss = penpot_loss(fields, operation == "refresh-penpot-library")?;
+                    return Ok(Self::RefreshPenpotLibrary(
+                        id.map(str::to_owned),
+                        revision,
+                        allow_loss,
+                    ));
                 }
                 if matches!(operation, "place-penpot" | "inspect-penpot-place") {
                     let (revision, mut fields) = revision_query_fields(query, "Penpot placement")?;
@@ -4817,6 +4940,10 @@ enum PublicationOutput {
     },
     Page(String),
     Proof(liris::PublicationProofOptions),
+    Edition {
+        options: liris::PublicationEditionOptions,
+        download: bool,
+    },
 }
 
 struct PublicationRequest {
@@ -4827,7 +4954,38 @@ struct PublicationRequest {
 fn publication_query(query: Option<&str>, endpoint: &str) -> ApiResult<PublicationRequest> {
     let (revision, mut fields) = revision_query_fields(query, "Publication export")?;
     let invalid = || ApiError::invalid("invalid publication export options");
-    let output = if endpoint != "publication-proof.pdf" {
+    let output = if endpoint.starts_with("publication-edition") {
+        let download = endpoint != "publication-edition";
+        let format = liris::PublicationEditionFormat::parse(
+            fields.remove("format").as_deref().unwrap_or("epub"),
+        )
+        .map_err(ApiError::invalid)?;
+        if download
+            && endpoint.rsplit_once('.').map(|(_, extension)| extension) != Some(format.extension())
+        {
+            return Err(ApiError::invalid(
+                "publication format does not match the route",
+            ));
+        }
+        let allow_loss = match fields.remove("allow_loss").as_deref() {
+            None | Some("false") => false,
+            Some("true") if download => true,
+            _ => return Err(invalid()),
+        };
+        PublicationOutput::Edition {
+            options: liris::PublicationEditionOptions {
+                format,
+                title: fields
+                    .remove("title")
+                    .unwrap_or_else(|| "Publication".into()),
+                author: fields.remove("author").unwrap_or_default(),
+                language: fields.remove("language").unwrap_or_else(|| "en".into()),
+                pages: fields.remove("pages"),
+                allow_loss,
+            },
+            download,
+        }
+    } else if endpoint != "publication-proof.pdf" {
         let board = fields
             .remove("board")
             .filter(|value| Artboard::is_valid_id(value))
@@ -4870,6 +5028,41 @@ fn publication_query(query: Option<&str>, endpoint: &str) -> ApiResult<Publicati
         return Err(invalid());
     }
     Ok(PublicationRequest { revision, output })
+}
+
+fn parse_publication_press(
+    query: Option<&str>,
+) -> ApiResult<(u64, liris::PublicationPressOptions)> {
+    let (revision, mut fields) = revision_query_fields(query, "Publication press export")?;
+    let boolean = |value: Option<String>| match value.as_deref() {
+        None | Some("false") => Ok(false),
+        Some("true") => Ok(true),
+        _ => Err(ApiError::invalid(
+            "press marks and consent require true or false",
+        )),
+    };
+    let scale = fields
+        .remove("scale")
+        .map_or(Ok(3), |value| value.parse::<u32>())
+        .map_err(|_| ApiError::invalid("press scale must be 1, 2 or 3"))?;
+    let options = liris::PublicationPressOptions {
+        title: fields
+            .remove("title")
+            .unwrap_or_else(|| "Publication".into()),
+        condition: fields.remove("condition").unwrap_or_default(),
+        bleed_mm: liris::PublicationPressOptions::parse_bleed(
+            fields.remove("bleed_mm").as_deref().unwrap_or("0"),
+        )
+        .map_err(ApiError::invalid)?,
+        scale,
+        crop_marks: boolean(fields.remove("crop_marks"))?,
+        bleed_marks: boolean(fields.remove("bleed_marks"))?,
+        allow_overset: boolean(fields.remove("allow_overset"))?,
+    };
+    if !fields.is_empty() {
+        return Err(ApiError::invalid("unexpected publication press option"));
+    }
+    Ok((revision, options))
 }
 
 fn parse_slide_pdf(query: Option<&str>) -> ApiResult<SlidePdfRequest> {
@@ -6262,6 +6455,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
         Post::ImportTxt | Post::ImportDelimited(_) | Post::ImportSheet(..)
     ));
     let (media, limit, error) = match action {
+        Post::PublicationPress { .. } => (
+            "application/octet-stream",
+            liris::PRESS_PROFILE_MAX_BYTES,
+            "Choose a CMYK printer ICC profile of at most 4 MiB",
+        ),
         Post::New => (JSON, NEW_LIMIT, "Expected new project details"),
         Post::RenderQueue(_) => (JSON, 4096, "Expected a render queue action"),
         Post::MaterialSbs { .. } => (
@@ -6282,7 +6480,10 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             liris::PDF_IMPORT_MAX_BYTES,
             "Choose an editable PDF or PDF-compatible AI file of at most 8 MiB",
         ),
-        Post::InspectPenpot | Post::ImportPenpot(_) | Post::PlacePenpot(..) => (
+        Post::InspectPenpot
+        | Post::ImportPenpot(_)
+        | Post::PlacePenpot(..)
+        | Post::RefreshPenpotLibrary(..) => (
             PENPOT_MEDIA,
             liris::PENPOT_MAX_BYTES,
             "Choose a Penpot package of at most 16 MiB",
@@ -6760,8 +6961,16 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                     | "publication-story.svg"
                     | "publication-page.png"
                     | "publication-proof.pdf"
+                    | "publication-edition"
+                    | "publication-edition.epub"
+                    | "publication-edition.pptx"
             ) {
-                let overlay = endpoint != "publication-proof.pdf";
+                let overlay = !matches!(
+                    endpoint,
+                    "publication-proof.pdf"
+                        | "publication-edition.epub"
+                        | "publication-edition.pptx"
+                );
                 let request = publication_query(parts.uri.query(), endpoint)?;
                 let semaphore = if overlay {
                     &studio.asset_reads

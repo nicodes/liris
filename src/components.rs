@@ -227,6 +227,15 @@ impl Fields {
 }
 
 impl Definition {
+    pub(crate) fn accepts_library_refresh(&self, next: &Self) -> bool {
+        self.roles == next.roles
+            && self.variants.iter().all(|(id, current)| {
+                next.variants.get(id).is_some_and(|variant| {
+                    variant.nodes == current.nodes && variant.root == current.root
+                })
+            })
+    }
+
     fn variant(&self, id: &str) -> Result<&Variant, String> {
         self.variants
             .get(id)

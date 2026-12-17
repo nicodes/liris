@@ -597,6 +597,7 @@ dependencies = [
  "libc",
  "linesweeper",
  "md-5",
+ "moxcms",
  "percent-encoding",
  "png",
  "resvg",

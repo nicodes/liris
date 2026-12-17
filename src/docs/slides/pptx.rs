@@ -100,6 +100,7 @@ impl PowerPointFormat {
 enum SlidePart<'a> {
     Text(&'a super::Slide),
     Photos(&'a photo::Page<'a>),
+    Publication(&'a (String, Option<usize>)),
 }
 
 impl Document {
@@ -141,6 +142,23 @@ impl Document {
             &Palette::from(deck.theme),
             notes,
             &[],
+            None,
+        )
+    }
+
+    pub(crate) fn encode_publication_slides(
+        slides: &[(String, Option<usize>)],
+        media: &[&[u8]],
+        size: [u32; 2],
+        title: &str,
+        author: &str,
+    ) -> Result<Vec<u8>, String> {
+        Self::encode_deck(
+            slides.iter().map(SlidePart::Publication),
+            &Palette::from(crate::docs::SlideTheme::Paper),
+            false,
+            media,
+            Some((size, title, author)),
         )
     }
 
@@ -149,6 +167,7 @@ impl Document {
         palette: &Palette,
         notes: bool,
         media: &[&[u8]],
+        publication: Option<([u32; 2], &str, &str)>,
     ) -> Result<Vec<u8>, String> {
         let output = LimitedOutput::new(PPTX_MAX_BYTES as u64, "PPTX");
         let mut zip = ZipWriter::new_stream(output);
@@ -228,6 +247,18 @@ impl Document {
                     }
                     (SlideLayout::Blank, None)
                 }
+                SlidePart::Publication((xml, poster)) => {
+                    write(&part, xml)?;
+                    if let Some(number) = poster {
+                        relation(
+                            &mut rels,
+                            2,
+                            "image",
+                            &format!("../media/image{number}.png"),
+                        );
+                    }
+                    (SlideLayout::Blank, None)
+                }
             };
             relation(
                 &mut rels,
@@ -268,9 +299,10 @@ impl Document {
             write(&format!("ppt/slides/_rels/slide{number}.xml.rels"), &rels)?;
         }
 
+        let [width, height] = publication.map_or([WIDTH, HEIGHT], |item| item.0);
         let _ = write!(
             presentation,
-            "</p:sldIdLst><p:sldSz cx=\"{WIDTH}\" cy=\"{HEIGHT}\"/><p:notesSz cx=\"{NOTES_WIDTH}\" cy=\"{NOTES_HEIGHT}\"/></p:presentation>"
+            "</p:sldIdLst><p:sldSz cx=\"{width}\" cy=\"{height}\"/><p:notesSz cx=\"{NOTES_WIDTH}\" cy=\"{NOTES_HEIGHT}\"/></p:presentation>"
         );
         presentation_rels.push_str("</Relationships>");
         write("ppt/presentation.xml", &presentation)?;
@@ -318,10 +350,31 @@ impl Document {
             rels.push_str("</Relationships>");
             write("ppt/notesMasters/_rels/notesMaster1.xml.rels", &rels)?;
         }
+        if let Some((_, title, author)) = publication {
+            let mut metadata = format!(
+                r#"{XML}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>"#
+            );
+            art::escape(&mut metadata, title)?;
+            metadata.push_str("</dc:title><dc:creator>");
+            art::escape(&mut metadata, author)?;
+            metadata.push_str("</dc:creator></cp:coreProperties>");
+            part_type(
+                &mut types,
+                "docProps/core.xml",
+                "application/vnd.openxmlformats-package.core-properties+xml",
+            );
+            write("docProps/core.xml", &metadata)?;
+        }
         types.push_str("</Types>");
         write("[Content_Types].xml", &types)?;
         let mut root = relationships();
         relation(&mut root, 1, "officeDocument", "ppt/presentation.xml");
+        if publication.is_some() {
+            let _ = write!(
+                root,
+                r#"<Relationship Id="rId2" Type="{PACKAGE_RELS}/metadata/core-properties" Target="docProps/core.xml"/>"#
+            );
+        }
         root.push_str("</Relationships>");
         write("_rels/.rels", &root)?;
         let image_options = options.compression_method(CompressionMethod::Stored);

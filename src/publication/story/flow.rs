@@ -56,6 +56,39 @@ impl PublicationOverset {
 }
 
 impl Flow {
+    pub(in crate::publication) fn edition_text<'a>(
+        &'a self,
+        page: &'a str,
+    ) -> impl Iterator<Item = crate::publication::edition::Text<'a>> {
+        self.ink
+            .iter()
+            .filter(move |ink| ink.page == page)
+            .map(|ink| crate::publication::edition::Text {
+                text: &ink.text,
+                bounds: [ink.x, ink.y, ink.width, ink.height],
+                color: &ink.fill,
+                size: ink.size,
+                family: &ink.family,
+            })
+    }
+
+    pub(in crate::publication) fn edition_cells<'a>(
+        &'a self,
+        page: &'a str,
+    ) -> impl Iterator<Item = ([f64; 4], &'a str, &'a str, f64)> {
+        self.boxes
+            .iter()
+            .filter(move |cell| cell.page == page)
+            .map(|cell| {
+                (
+                    cell.rect,
+                    cell.fill.as_str(),
+                    cell.border.as_str(),
+                    cell.border_width,
+                )
+            })
+    }
+
     pub(crate) fn overset(&self) -> PublicationOverset {
         self.stories
             .values()
@@ -205,6 +238,9 @@ pub(super) struct FrameFlow {
 #[derive(Debug)]
 struct Ink {
     page: String,
+    text: String,
+    family: String,
+    size: f64,
     path: PathData,
     fill: String,
     x: f64,
@@ -426,6 +462,9 @@ impl FrameWriter<'_, '_> {
                         };
                     self.ink.push(Ink {
                         page: frame.page.clone(),
+                        text: line.visible.to_owned(),
+                        family: self.font.family().to_owned(),
+                        size: self.style.size,
                         path: ink.path,
                         fill: self.style.fill.clone(),
                         x: left + delta,

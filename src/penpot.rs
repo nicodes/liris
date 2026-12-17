@@ -12,7 +12,10 @@ mod export;
 mod import;
 mod package;
 mod place;
+mod refresh;
 pub use place::PreparedPenpot;
+pub(super) use refresh::LibraryOrigins;
+pub use refresh::LibraryRefreshReport;
 mod tokens;
 
 pub const PENPOT_MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -24,6 +27,8 @@ const MAX_PAGES: usize = 24;
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PenpotReport {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_file: Option<String>,
     pub pages: usize,
     pub boards: usize,
     pub shapes: usize,

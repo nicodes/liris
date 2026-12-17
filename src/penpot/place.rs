@@ -6,8 +6,9 @@ use super::PenpotReport;
 
 /// A validated, self-contained design snapshot with its preflight report.
 pub struct PreparedPenpot {
-    document: Document,
-    report: PenpotReport,
+    pub(super) document: Document,
+    pub(super) report: PenpotReport,
+    pub(super) library_only: bool,
 }
 
 impl PreparedPenpot {
@@ -37,7 +38,11 @@ impl PreparedPenpot {
             report.instances = 0;
             document.validate()?;
         }
-        Ok(Self { document, report })
+        Ok(Self {
+            document,
+            report,
+            library_only,
+        })
     }
 
     pub fn report(&self) -> &PenpotReport {
@@ -53,6 +58,11 @@ impl PreparedPenpot {
     pub fn collisions(&self, target: &Document) -> BTreeSet<String> {
         let incoming = &self.document;
         let mut collisions = BTreeSet::new();
+        if self.already_tracked(target) {
+            collisions.insert(
+                "This Penpot library is already tracked. Use Refresh Penpot library.".into(),
+            );
+        }
         let shapes = target
             .layers
             .iter()
@@ -130,6 +140,9 @@ impl PreparedPenpot {
             ));
         }
 
+        if self.library_only {
+            self.track_import(target)?;
+        }
         let source = self.document;
         let rooted = Hierarchy::new(&source)?
             .roots(&source)?

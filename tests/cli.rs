@@ -20165,6 +20165,266 @@ fn canvas_publication_overrides_inherit_siblings_and_proofs_use_physical_page_si
 }
 
 #[test]
+fn canvas_publication_editions_keep_text_order_and_require_loss_consent() {
+    use std::io::{Cursor, Read};
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.create_project();
+    canvas(&[
+        "start-publication",
+        PROJECT,
+        "--width-mm",
+        "101.6",
+        "--height-mm",
+        "152.4",
+    ]);
+    canvas(&["add-page", PROJECT, "page-2", "--name", "Second"]);
+    canvas(&[
+        "add-story",
+        PROJECT,
+        "intro",
+        "--name",
+        "Introduction",
+        "--text",
+        "Harbor & currents\n\nCafé Δ",
+    ]);
+    canvas(&[
+        "add-story-frame",
+        PROJECT,
+        "first",
+        "--page",
+        "page-1",
+        "--name",
+        "First",
+        "--rect-mm",
+        "10,10,80,60",
+        "--story",
+        "intro",
+    ]);
+    canvas(&[
+        "add-story",
+        PROJECT,
+        "end",
+        "--name",
+        "End",
+        "--text",
+        "Second page",
+    ]);
+    canvas(&[
+        "add-story-frame",
+        PROJECT,
+        "second",
+        "--page",
+        "page-2",
+        "--name",
+        "Second",
+        "--rect-mm",
+        "10,10,80,60",
+        "--story",
+        "end",
+    ]);
+    let saved = fs::read(workspace.0.join(PROJECT)).unwrap();
+    canvas(&[
+        "export-publication",
+        PROJECT,
+        "book.epub",
+        "--title",
+        "Harbor & survey",
+        "--language",
+        "fr-CA",
+    ]);
+    canvas(&[
+        "export-publication",
+        PROJECT,
+        "again.epub",
+        "--title",
+        "Harbor & survey",
+        "--language",
+        "fr-CA",
+    ]);
+    let epub = fs::read(workspace.0.join("book.epub")).unwrap();
+    assert_eq!(fs::read(workspace.0.join("again.epub")).unwrap(), epub);
+    let mut archive = zip::ZipArchive::new(Cursor::new(epub)).unwrap();
+    let mut mime = String::new();
+    let mut member = archive.by_index(0).unwrap();
+    assert_eq!(member.name().unwrap(), "mimetype");
+    assert_eq!(member.compression(), zip::CompressionMethod::Stored);
+    member.read_to_string(&mut mime).unwrap();
+    drop(member);
+    assert_eq!(mime, "application/epub+zip");
+    let mut xhtml = String::new();
+    archive
+        .by_name("EPUB/book.xhtml")
+        .unwrap()
+        .read_to_string(&mut xhtml)
+        .unwrap();
+    assert!(xhtml.contains("Harbor &amp; currents"));
+    assert!(xhtml.contains("<p>&#160;</p>"));
+    assert!(xhtml.find("Café Δ").unwrap() < xhtml.find("Second page").unwrap());
+    canvas(&[
+        "export-publication",
+        PROJECT,
+        "fixed.epub",
+        "--format",
+        "fixed-epub",
+        "--pages",
+        "2,2",
+    ]);
+    let archive = fs::read(workspace.0.join("fixed.epub")).unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(archive)).unwrap();
+    assert!(archive.by_name("EPUB/page-2.png").is_ok());
+    assert!(archive.by_name("EPUB/page-1.png").is_err());
+    let report = canvas(&[
+        "inspect-publication-export",
+        PROJECT,
+        "--format",
+        "pptx",
+        "--pages",
+        "2,1,2",
+    ]);
+    assert_eq!(report["report"]["pages"], json!([2, 1]));
+    assert_eq!(report["report"]["losses"], json!([]));
+    canvas(&["export-publication", PROJECT, "editable.pptx"]);
+    let deck = fs::read(workspace.0.join("editable.pptx")).unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(deck)).unwrap();
+    let mut slide = String::new();
+    archive
+        .by_name("ppt/slides/slide1.xml")
+        .unwrap()
+        .read_to_string(&mut slide)
+        .unwrap();
+    assert!(slide.contains("txBox=\"1\""));
+    assert!(slide.contains("Harbor &amp; currents"));
+    assert!(slide.contains("Café Δ"));
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), saved);
+    canvas(&[
+        "add-story",
+        PROJECT,
+        "overset",
+        "--name",
+        "Unplaced",
+        "--text",
+        "Still present in reflow",
+    ]);
+    workspace.workspace_fails(
+        "canvas",
+        &["export-publication", PROJECT, "unapproved.pptx"],
+    );
+    assert!(!workspace.0.join("unapproved.pptx").exists());
+    canvas(&[
+        "export-publication",
+        PROJECT,
+        "approved.pptx",
+        "--allow-loss",
+        "true",
+    ]);
+    canvas(&["export-publication", PROJECT, "includes-unplaced.epub"]);
+    let epub = fs::read(workspace.0.join("includes-unplaced.epub")).unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(epub)).unwrap();
+    let mut text = String::new();
+    archive
+        .by_name("EPUB/book.xhtml")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert!(text.contains("Still present in reflow"));
+}
+
+#[test]
+fn canvas_publication_press_preserves_print_geometry_and_embeds_the_supplied_profile() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.create_project();
+    canvas(&[
+        "start-publication",
+        PROJECT,
+        "--width-mm",
+        "101.6",
+        "--height-mm",
+        "152.4",
+    ]);
+    let profile = include_bytes!("support/publication-press.icc");
+    fs::write(workspace.0.join("fixture.icc"), profile).unwrap();
+    fs::write(workspace.0.join("invalid.icc"), b"bad profile").unwrap();
+    let report = canvas(&[
+        "inspect-press-pdf",
+        PROJECT,
+        "--profile",
+        "fixture.icc",
+        "--bleed-mm",
+        "3.175",
+        "--crop-marks",
+        "true",
+        "--scale",
+        "1",
+    ]);
+    let reported = &report["report"];
+    assert_eq!(reported["output_color"], "CMYK");
+    assert_eq!(reported["max_ink_percent"], Value::Null);
+    let trim = reported["trim_box_pt"].as_array().unwrap();
+    for (observed, expected) in trim.iter().zip([33.0, 33.0, 321.0, 465.0]) {
+        assert!((observed.as_f64().unwrap() - expected).abs() < 1e-6);
+    }
+    let original = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let result = canvas(&[
+        "export-press-pdf",
+        PROJECT,
+        "press.pdf",
+        "--profile",
+        "fixture.icc",
+        "--bleed-mm",
+        "3.175",
+        "--crop-marks",
+        "true",
+        "--scale",
+        "1",
+        "--if-revision",
+        "1",
+    ]);
+    assert!(result["report"]["max_ink_percent"].is_number());
+    let pdf = fs::read(workspace.0.join("press.pdf")).unwrap();
+    assert!(pdf.starts_with(b"%PDF-1.6"));
+    assert!(pdf.windows(profile.len()).any(|bytes| bytes == profile));
+    let bodies = String::from_utf8_lossy(&pdf);
+    assert!(bodies.contains("/ColorSpace /DeviceCMYK"));
+    assert!(bodies.contains("/GTS_PDFXVersion (PDF/X-4)"));
+    assert!(bodies.contains("/TrimBox [33.00000000 33.00000000 321.00000000 465.00000000]"));
+    assert!(bodies.contains("0 0 0 1 K"));
+    for (output, profile, tail) in [
+        ("invalid.pdf", "invalid.icc", vec![]),
+        (
+            "missing-bleed.pdf",
+            "fixture.icc",
+            vec!["--bleed-marks", "true"],
+        ),
+        ("stale.pdf", "fixture.icc", vec!["--if-revision", "0"]),
+    ] {
+        let mut args = vec!["export-press-pdf", PROJECT, output, "--profile", profile];
+        args.extend(tail);
+        workspace.workspace_fails("canvas", &args);
+        assert!(!workspace.0.join(output).exists());
+    }
+    workspace.workspace_fails(
+        "canvas",
+        &[
+            "export-press-pdf",
+            PROJECT,
+            "press.pdf",
+            "--profile",
+            "fixture.icc",
+        ],
+    );
+    assert_eq!(fs::read(workspace.0.join("press.pdf")).unwrap(), pdf);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), original);
+    canvas(&["export-proof", PROJECT, "rgb.pdf", "--scale", "1"]);
+    assert!(
+        fs::read(workspace.0.join("rgb.pdf"))
+            .unwrap()
+            .starts_with(b"%PDF-1.7")
+    );
+}
+
+#[test]
 fn canvas_publication_commands_are_verb_first_and_discoverable() {
     let workspace = Workspace::new();
     let help = workspace.workspace_ok("canvas", &["help"]);
@@ -25604,4 +25864,145 @@ fn sculpt_standalone_usd_preserves_assets_and_refuses_unsafe_outputs() {
     assert!(!stdout.status.success());
     assert!(stdout.stdout.is_empty());
     assert_eq!(fs::read(path).unwrap(), native);
+}
+
+#[test]
+fn canvas_penpot_refresh_keeps_link_ids_and_local_overrides() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let apply = |file: &str, changes: Value| canvas(&["apply", file, &changes.to_string()]);
+    let source = "source.json";
+    canvas(&["new", source, "--width", "240", "--height", "160"]);
+    apply(
+        source,
+        json!([
+            {"op":"create","id":"tile","kind":"rectangle","x":0,"y":0,"width":42,"height":26,"fill":"#287e9b"},
+            {"op":"component","edit":{"action":"create","id":"ticket","root":"tile","name":"Ticket","variant":"default"}},
+            {"op":"add_color","id":"accent","name":"Palette.Accent","value":"#287e9b"},
+            {"op":"add_color_mode","id":"night","name":"Night"},
+            {"op":"set_color","id":"accent","mode":"night","value":"#305050"}
+        ]),
+    );
+    canvas(&["export-penpot", source, "first.penpot"]);
+    apply(
+        source,
+        json!([
+            {"op":"set","id":"tile","width":63},
+            {"op":"set_color","id":"accent","mode":"base","value":"#336633"},
+            {"op":"set_color","id":"accent","mode":"night","value":"#665599"}
+        ]),
+    );
+    canvas(&["export-penpot", source, "next.penpot"]);
+
+    canvas(&["new", PROJECT, "--width", "240", "--height", "160"]);
+    canvas(&[
+        "place-penpot",
+        PROJECT,
+        "first.penpot",
+        "--library-only",
+        "true",
+        "--if-revision",
+        "0",
+    ]);
+    let state = canvas(&["inspect", PROJECT]);
+    let component = state["components"]["definitions"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap();
+    let token = state["color_tokens"][0]["id"].as_str().unwrap();
+    let night = state["color_modes"][0]["id"].as_str().unwrap();
+    apply(
+        PROJECT,
+        json!([
+            {"op":"component","edit":{"action":"place","id":"instance","component":component,"x":50,"y":8}},
+            {"op":"create","id":"chip","kind":"rectangle","x":0,"y":0,"width":10,"height":10,"fill":"#101010"},
+            {"op":"bind_color","id":"chip","field":"fill","token":token},
+            {"op":"set_color","id":token,"mode":night,"value":"#999933"}
+        ]),
+    );
+    let state = canvas(&["read-components", PROJECT]);
+    let first = &state["instances"][0];
+    let role = first["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["effective_values"]["fill"] == "#287e9b")
+        .unwrap();
+    apply(
+        PROJECT,
+        json!([
+            {"op":"component","edit":{"action":"set_override","id":"instance","role":role["role"],"fields":{"fill":"#112233"}}}
+        ]),
+    );
+    let revision = canvas(&["inspect", PROJECT])["revision"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let preview = canvas(&[
+        "inspect-penpot-refresh",
+        PROJECT,
+        "next.penpot",
+        "--if-revision",
+        &revision,
+    ]);
+    assert_eq!(preview["refresh"]["conflicts"], json!([]));
+    assert_eq!(preview["refresh"]["instances"], 1);
+    assert_eq!(preview["refresh"]["retained"].as_array().unwrap().len(), 1);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    for args in [
+        vec!["refresh-penpot-library", PROJECT, "next.penpot"],
+        vec![
+            "refresh-penpot-library",
+            PROJECT,
+            "next.penpot",
+            "--if-revision",
+            "0",
+        ],
+    ] {
+        workspace.workspace_fails("canvas", &args);
+    }
+    canvas(&[
+        "refresh-penpot-library",
+        PROJECT,
+        "next.penpot",
+        "--if-revision",
+        &revision,
+    ]);
+    let state = canvas(&["inspect", PROJECT]);
+    let instance = &state["components"]["instances"][0];
+    let effective = instance["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|updated| updated["node"] == role["node"])
+        .unwrap();
+    assert_eq!(instance["id"], first["id"]);
+    assert_eq!(effective["role"], role["role"]);
+    assert_eq!(effective["effective_values"]["fill"], "#112233");
+    let chip = state["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["id"] == "chip")
+        .unwrap();
+    assert_eq!(chip["fill"], "#336633");
+    assert_eq!(state["color_modes"][0]["values"][token], "#999933");
+    assert_eq!(instance["bounds"]["width"], 63.0);
+    assert_eq!(
+        canvas(&["inspect-penpot-refresh", PROJECT, "next.penpot"])["refresh"]["changed"],
+        false
+    );
+    workspace.ok(&["undo", PROJECT]);
+    let undone = canvas(&["inspect", PROJECT]);
+    assert_eq!(
+        undone["components"]["instances"][0]["bounds"]["width"],
+        42.0
+    );
+    workspace.ok(&["redo", PROJECT]);
+    let redone = canvas(&["inspect", PROJECT]);
+    assert_eq!(redone["components"], state["components"]);
+    assert_eq!(redone["penpot_libraries"], state["penpot_libraries"]);
 }

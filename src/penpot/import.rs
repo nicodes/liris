@@ -126,6 +126,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<(Document, PenpotReport), String> {
 
     let mut report = PenpotReport {
         name: label(&file.name)?,
+        source_file: Some(file.id.clone()),
         ..Default::default()
     };
     if !manifest.relations.is_empty() {

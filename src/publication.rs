@@ -5,7 +5,10 @@ use serde_json::{Value, json};
 
 use crate::{Artboard, Document, presentation};
 
+pub(crate) mod edition;
 mod idml;
+mod press;
+pub use edition::{PublicationEditionFormat, PublicationEditionOptions, PublicationEditionReport};
 mod proof;
 pub use idml::{IDML_MAX_BYTES, IdmlReport, PreparedIdml};
 mod scene;
@@ -15,6 +18,7 @@ use story::StoryBook;
 pub(super) use story::StoryEdit;
 use wrap::WrapRule;
 
+pub use press::{PRESS_PROFILE_MAX_BYTES, PublicationPressOptions, PublicationPressReport};
 pub use proof::{PublicationProof, PublicationProofOptions};
 pub use story::PublicationOverset;
 

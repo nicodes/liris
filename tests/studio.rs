@@ -11592,6 +11592,120 @@ fn studio_canvas_story_overlay_and_overset_proof_are_revision_guarded() {
 }
 
 #[test]
+fn studio_canvas_publication_editions_share_revision_guards_and_cli_bytes() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"publication","edit":{"action":"start","width_mm":100,"height_mm":120}},
+        {"op":"story","edit":{"action":"add_story","id":"harbor","name":"Harbor","text":"Café tide & current."}},
+        {"op":"story","edit":{"action":"add_frame","id":"first","name":"First","page":"page-1","rect":{"x_mm":9,"y_mm":11,"width_mm":82,"height_mm":54},"story":"harbor"}}
+    ]})).assert_status(200);
+    for (format, extension) in [("epub", "epub"), ("fixed-epub", "epub"), ("pptx", "pptx")] {
+        let report = studio.get(&format!(
+            "/publication-edition?revision=1&format={format}&title=Harbor"
+        ));
+        report.assert_status(200);
+        assert_eq!(report.json()["report"]["losses"], json!([]));
+        let response = studio.get(&format!(
+            "/publication-edition.{extension}?revision=1&format={format}&title=Harbor"
+        ));
+        response.assert_status(200);
+        let cli = workspace
+            .liris()
+            .args([
+                "canvas",
+                "export-publication",
+                "main.json",
+                "-",
+                "--format",
+                format,
+                "--title",
+                "Harbor",
+                "--if-revision",
+                "1",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            cli.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        assert_eq!(response.body, cli.stdout);
+    }
+    studio
+        .get("/publication-edition?revision=0&format=epub")
+        .assert_status(409);
+    studio
+        .get("/publication-edition.epub?revision=1&format=pptx")
+        .assert_status(400);
+    assert_eq!(studio.get("/state").json()["revision"], 1);
+}
+
+#[test]
+fn studio_canvas_publication_press_uses_the_uploaded_profile_and_pinned_revision() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"publication","edit":{"action":"start","width_mm":101.6,"height_mm":152.4}}
+            ]}),
+        )
+        .assert_status(200);
+    let profile = include_bytes!("support/publication-press.icc");
+    fs::write(workspace.0.join("fixture.icc"), profile).unwrap();
+    let post = |target: &str, body: &[u8]| {
+        studio.raw(
+        &format!("POST {target} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/octet-stream\r\nContent-Length: {1}\r\n\r\n",studio.authority,body.len()), body)
+    };
+    post("/publication-press?revision=0", profile).assert_status(409);
+    post("/publication-press?revision=1", b"bad profile").assert_status(422);
+    let review = post(
+        "/publication-press?revision=1&bleed_mm=3.175&crop_marks=true&scale=1",
+        profile,
+    );
+    review.assert_status(200);
+    assert_eq!(review.json()["report"]["dpi"], 96);
+    let pdf = post(
+        "/publication-press.pdf?revision=1&bleed_mm=3.175&crop_marks=true&scale=1",
+        profile,
+    );
+    pdf.assert_status(200);
+    assert!(pdf.headers.contains("content-type: application/pdf"));
+    let cli = workspace
+        .liris()
+        .args([
+            "canvas",
+            "export-press-pdf",
+            "main.json",
+            "-",
+            "--profile",
+            "fixture.icc",
+            "--bleed-mm",
+            "3.175",
+            "--crop-marks",
+            "true",
+            "--scale",
+            "1",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(pdf.body, cli.stdout);
+    assert_eq!(studio.get("/state").json()["revision"], 1);
+}
+
+#[test]
 fn studio_canvas_story_publication_preview_renders_smart_objects_without_unblocking_svg() {
     let workspace = Workspace::new();
     workspace.new_project("main.json");
@@ -13810,4 +13924,89 @@ fn studio_standalone_usd_download_contains_the_cli_scene_and_companions() {
         );
     }
     assert_eq!(studio.get("/state").json()["revision"], 1);
+}
+
+#[test]
+fn studio_penpot_library_refresh_matches_cli_review_and_guards_revision() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    workspace.draw(&["new", "source.json", "--width", "240", "--height", "160"]);
+    workspace.draw(&["apply","source.json",r##"[
+        {"op":"create","id":"tile","kind":"rectangle","x":12,"y":12,"width":42,"height":26,"fill":"#287e9b"},
+        {"op":"component","edit":{"action":"create","id":"ticket","root":"tile","name":"Ticket","variant":"default"}}
+    ]"##]);
+    let export = |name: &str| {
+        let out = workspace
+            .liris()
+            .args(["canvas", "export-penpot", "source.json", name])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        fs::read(workspace.0.join(name)).unwrap()
+    };
+    let first = export("first.penpot");
+    workspace.draw(&[
+        "apply",
+        "source.json",
+        r##"[{"op":"set","id":"tile","width":62,"fill":"#658352"}]"##,
+    ]);
+    let next = export("next.penpot");
+    let studio = workspace.serve(&["main.json"]);
+    let upload = |path: &str, body: &[u8]| {
+        studio.raw(
+        &format!("POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/vnd.penpot\r\nX-Liris-Filename: library.penpot\r\nContent-Length: {1}\r\n\r\n", studio.authority, body.len()), body)
+    };
+    upload("/place-penpot?revision=0&library_only=true", &first).assert_status(200);
+    let review = upload("/inspect-penpot-refresh?revision=1", &next);
+    review.assert_status(200);
+    let output = workspace
+        .liris()
+        .args([
+            "canvas",
+            "inspect-penpot-refresh",
+            "main.json",
+            "next.penpot",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        review.json(),
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    );
+    assert_eq!(review.json()["refresh"]["changed"], true);
+
+    studio.post("/apply", json!({"revision":1,"changes":[{"op":"create","id":"local","kind":"rectangle","x":0,"y":0,"width":4,"height":4,"fill":"#113355"}]})).assert_status(200);
+    upload("/refresh-penpot-library?revision=1", &next).assert_status(409);
+    upload("/refresh-penpot-library?revision=2", b"broken").assert_status(422);
+    upload("/refresh-penpot-library?revision=2", &next).assert_status(200);
+    let updated = studio.get("/state").json();
+    let layer = updated["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["fill"] == "#658352")
+        .unwrap();
+    assert_eq!(layer["width"], 62.0);
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    let prior = studio.get("/state").json();
+    let layer = prior["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["fill"] == "#287e9b")
+        .unwrap();
+    assert_eq!(layer["width"], 42.0);
 }

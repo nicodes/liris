@@ -291,6 +291,9 @@ impl FrameWriter<'_, '_> {
                     if let Some(ink) = self.font.outline(&tab_display(content), self.work)? {
                         self.ink.push(Ink {
                             page: frame.page.clone(),
+                            text: content.to_owned(),
+                            family: self.font.family().to_owned(),
+                            size: self.style.size,
                             path: ink.path,
                             fill: cell.color.clone(),
                             x: left

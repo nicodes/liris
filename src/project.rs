@@ -50,6 +50,35 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Writes a CMYK press PDF without replacing an existing file.
+    pub fn write_publication_press(
+        &self,
+        path: &Path,
+        options: &crate::PublicationPressOptions,
+        profile: &[u8],
+    ) -> Result<(usize, crate::PublicationPressReport), ProjectError> {
+        let (data, report) = self
+            .document
+            .export_publication_press(options, profile, || false)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &data, false)?;
+        Ok((data.len(), report))
+    }
+
+    /// Writes a publication edition without replacing an existing file.
+    pub fn write_publication_edition(
+        &self,
+        path: &Path,
+        options: &crate::PublicationEditionOptions,
+    ) -> Result<(usize, crate::PublicationEditionReport), ProjectError> {
+        let (data, report) = self
+            .document
+            .export_publication(options, || false)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &data, false)?;
+        Ok((data.len(), report))
+    }
+
     /// Writes an IDML publication package without replacing an existing file.
     pub fn write_idml(
         &self,
@@ -1324,6 +1353,7 @@ pub enum ProjectEdit {
     ReplaceDrawAnimation(Box<Document>),
     PlaceIdml(crate::PreparedIdml, bool),
     PlacePenpot(Box<crate::PreparedPenpot>, bool),
+    RefreshPenpotLibrary(Box<crate::PreparedPenpot>, bool),
     Batch(EditBatch),
     PlacePng(Placement),
     PlaceSmart(PreparedSmart, String, f64, f64),
@@ -1906,6 +1936,16 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 source
                     .apply(&mut edited, allow_loss)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project
+                    .past
+                    .push_back(std::mem::replace(&mut project.document, edited));
+                project.future.clear();
+            }
+            ProjectEdit::RefreshPenpotLibrary(source, allow_loss) => {
+                let mut edited = project.document.clone();
+                source
+                    .refresh_library(&mut edited, allow_loss)
                     .map_err(ProjectError::InvalidEdit)?;
                 project
                     .past

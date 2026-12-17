@@ -46,6 +46,20 @@ pub(super) const COMMANDS: &[Command] = &[
         example: "design.json library.penpot --library-only true --if-revision 2",
     },
     Command {
+        verb: "inspect-penpot-refresh",
+        action: "refresh-report",
+        arguments: &[SOURCE],
+        flags: &[],
+        example: "design.json library-v2.penpot --if-revision 3",
+    },
+    Command {
+        verb: "refresh-penpot-library",
+        action: "refresh",
+        arguments: &[SOURCE],
+        flags: &[LOSS],
+        example: "design.json library-v2.penpot --if-revision 3",
+    },
+    Command {
         verb: "inspect-penpot-export",
         action: "preflight",
         arguments: &[],
@@ -67,7 +81,8 @@ pub(crate) fn help() -> Value {
         "maximum_bytes":PENPOT_MAX_BYTES,
         "media_type":MEDIA,
         "scope":"Editable Penpot 2.x ZIP with geometry, named screens, basic flex layout, local components and compatible variants, color token modes and paint bindings, point text and simple prototype links.",
-        "library_only":"Place editable local component sources and color tokens from an explicitly supplied Penpot archive. The project never reads that path again. Collisions require resolution before placement.",
+        "library_only":"Place editable local component sources and color tokens from a Penpot archive and remember their source for an explicit refresh. Collisions require resolution before placement.",
+        "refresh":"Preview a newer archive from that same Penpot file with inspect-penpot-refresh. Save with refresh-penpot-library and a matching revision. Existing roles and links must remain compatible. Local instance overrides and locally changed color values are kept. To track an older imported copy, supply its original archive once before supplying the replacement.",
         "losses":"Inspect first. Penpot exchange with warnings requires --allow-loss true.",
         "revision":"Placement requires --if-revision and commits one undoable edit. Exports accept --if-revision. Import creates a fresh project and never replaces an existing file."
     })
@@ -174,6 +189,26 @@ pub(super) fn run(
                 .map_err(|error| error.to_string())?;
             Ok(Some(
                 json!({"revision":saved.revision,"action":command.verb,"report":report}),
+            ))
+        }
+        "refresh-report" | "refresh" => {
+            if command.action == "refresh" && revision.is_none() {
+                return Err("Penpot library refresh requires --if-revision".into());
+            }
+            let snapshot = current(project, revision)?;
+            let source = load(&args[0], true)?;
+            let report = source.preview_library_refresh(&snapshot.document)?;
+            if command.action == "refresh-report" {
+                return Ok(Some(json!({"revision":snapshot.revision,"refresh":report})));
+            }
+            let saved = project
+                .update(
+                    revision,
+                    ProjectEdit::RefreshPenpotLibrary(Box::new(source), allow_loss),
+                )
+                .map_err(|error| error.to_string())?;
+            Ok(Some(
+                json!({"revision":saved.revision,"action":command.verb,"refresh":report}),
             ))
         }
         "preflight" | "export" => {
