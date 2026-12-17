@@ -1,4 +1,4 @@
-use crate::{Result, finite_number, write_binary_stdout};
+use crate::{Result, argument, finite_number, option, write_binary_stdout};
 use liris::{
     EditBatch, ProjectEdit, ProjectFile,
     render_queue::{RenderQueue, RenderSpec},
@@ -20,59 +20,107 @@ pub(crate) const VERBS: &[&str] = &[
 ];
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
-    let (syntax, example, detail) = match verb {
+    let revision = |required| option("if-revision", "nonnegative-integer", required);
+    let layer = || argument("layer", "layer-id", true);
+    let property = || {
+        json!({
+            "name":"property","type":"enum","required":true,"values":["x","y","opacity","blur"],
+        })
+    };
+    let job = || {
+        json!({
+            "name":"job","type":"render-job-id","required":true,
+            "pattern":"^[0-9a-f]{32}$","source":"id from queue-render or list-renders",
+        })
+    };
+    let (syntax, example, detail, args, options) = match verb {
         "read-expressions" => (
             "[FRAME] [--if-revision N]",
             "6",
-            "Inspect saved formulas and optional evaluated artwork.",
+            "Inspect saved expressions and their evaluated values at an optional frame.",
+            vec![argument("frame", "zero-based-frame", false)],
+            vec![revision(false)],
         ),
         "set-expression" => (
             "LAYER PROPERTY FORMULA [--if-revision N]",
             "lamp opacity 'value + 0.15*sin(time*pi)'",
-            "Properties are x, y, opacity and blur. Set Gaussian blur before binding its radius.",
+            "Set Gaussian blur before binding its radius.",
+            vec![layer(), property(), argument("formula", "expression", true)],
+            vec![revision(false)],
         ),
         "remove-expression" => (
             "LAYER PROPERTY [--if-revision N]",
             "lamp opacity",
             "Restore the native keyed or base value of the property.",
+            vec![layer(), property()],
+            vec![revision(false)],
         ),
         "set-blur" => (
             "LAYER RADIUS|none [--if-revision N]",
             "lamp 4",
-            "Set Gaussian standard deviation from 0 to 32 pixels, or remove the effect and its expression.",
+            "Set Gaussian standard deviation in pixels. Use none to remove the effect and its expression.",
+            vec![
+                layer(),
+                json!({
+                    "name":"radius","type":"number-or-none","required":true,
+                    "minimum":0,"maximum":32,"special_value":"none",
+                }),
+            ],
+            vec![revision(false)],
         ),
         "queue-render" => (
             "png|apng FROM TO --if-revision N",
             "apng 0 11 --if-revision 7",
-            "Capture the specified revision into an explicit project-adjacent queue. Ranges are inclusive, up to 96 frames.",
+            "Capture a project revision in the local queue. Ranges are inclusive and limited to the timeline. PNG requires FROM = TO. APNG supports up to 96 frames.",
+            vec![
+                json!({"name":"format","type":"enum","required":true,"values":["png","apng"]}),
+                argument("from", "zero-based-frame", true),
+                argument("to", "inclusive-zero-based-frame", true),
+            ],
+            vec![revision(true)],
         ),
-        "list-renders" => ("", "", "Read saved render statuses for this local project."),
+        "list-renders" => (
+            "",
+            "",
+            "Read saved render statuses for this local project.",
+            vec![],
+            vec![],
+        ),
         "run-render" => (
             "JOB",
-            "JOB",
+            r#""$JOB""#,
             "Start one job and wait. Use a second CLI invocation or Studio to request cancellation.",
+            vec![job()],
+            vec![],
         ),
         "cancel-render" => (
             "JOB",
-            "JOB",
+            r#""$JOB""#,
             "Cancel a pending job or signal an active worker.",
+            vec![job()],
+            vec![],
         ),
         "export-render" => (
-            "JOB OUTPUT.png|-",
-            "JOB preview.png",
-            "Copy a completed result to a new file or stdout.",
+            "JOB OUTPUT|-",
+            r#""$JOB" preview.png"#,
+            "Copy a completed PNG or APNG to a new file or stdout.",
+            vec![job(), argument("output", "new-image-file-or-stdout", true)],
+            vec![],
         ),
         "remove-render" => (
             "JOB",
-            "JOB",
+            r#""$JOB""#,
             "Remove a terminal job and its local snapshot and output.",
+            vec![job()],
+            vec![],
         ),
         _ => return None,
     };
+    let arguments = [vec![argument("project", "project-file", true)], args].concat();
     Some(json!({
         "verb":verb,"syntax":format!("liris video {verb} PROJECT {syntax}").trim_end(),
         "examples":[format!("liris video {verb} lamp.json {example}").trim_end()],
-        "behavior":detail,
+        "arguments":arguments,"options":options,"behavior":detail,
         "formula":"Ascii decimal numbers, frame, time in seconds, value in native units, pi, + - * /, parentheses, sin, cos, abs, min, max and clamp. Opacity uses 0 to 1. Nonfinite evaluations fail the frame.",
         "queue":"Jobs are outside portable history. Source changes after enqueue have no effect on a captured snapshot."
     }))

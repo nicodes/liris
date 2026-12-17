@@ -311,6 +311,10 @@ fn worksheet<'a>(
         xml.push_str("</row>");
     }
     xml.push_str("</sheetData>");
+    for (index, rule) in sheet.highlight_rules.iter().enumerate() {
+        let style = style_table.add_differential(&rule.colors);
+        super::conditional::write_rule(&mut xml, rule, index + 1, style);
+    }
     super::validation::write(&mut xml, &sheet.list_validation)?;
     if has_drawing {
         xml.push_str(r#"<drawing r:id="rId1"/>"#);

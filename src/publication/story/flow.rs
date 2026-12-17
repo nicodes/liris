@@ -12,7 +12,7 @@ use crate::{
 };
 
 use super::{
-    Frame, StoryBook, StoryStyle,
+    Frame, LineSpacing, StoryBook, StoryStyle,
     runs::{self, Appearance},
     tables::text_anchor,
 };
@@ -440,7 +440,7 @@ impl FrameWriter<'_, '_> {
     }
 
     fn line_step(&self) -> f64 {
-        (self.style.size * self.style.leading).max(self.font.height)
+        self.style.leading_at(1.0).max(self.font.height)
     }
 
     fn count_fragment(&mut self) -> Result<(), String> {
@@ -466,6 +466,8 @@ impl FrameWriter<'_, '_> {
         let bottom = (rect.y_mm + rect.height_mm - rect.padding_mm) * CSS_PX_PER_MM;
         let mut y = top;
         let mut first_baseline = frame.first_baseline;
+        let style_spacing = frame.line_spacing == LineSpacing::Leading;
+        let mut previous_baseline: Option<f64> = None;
         let mut report = FrameFlow {
             start: cursor.offset,
             end: cursor.offset,
@@ -516,6 +518,7 @@ impl FrameWriter<'_, '_> {
                     cursor.next_table += usize::from(table.done());
                     cursor.reason = Reason::Capacity;
                     first_baseline = None;
+                    previous_baseline = None;
                     y += height;
                 } else {
                     report.blocked_rows += 1;
@@ -536,18 +539,29 @@ impl FrameWriter<'_, '_> {
                     .find('\n')
                     .unwrap_or(limit - cursor.offset);
             let mixed = formatter.intersects(cursor.offset, paragraph_end);
-            let baseline_shift =
-                |scale| first_baseline.map_or(0.0, |baseline| baseline.offset(self.font, scale));
+            let line_top = |scale| {
+                let leading = self.style.leading_at(scale);
+                if let Some(previous) = previous_baseline {
+                    previous + leading - self.font.baseline() * scale
+                } else {
+                    y + first_baseline
+                        .map_or(0.0, |baseline| baseline.offset(self.font, scale, leading))
+                }
+            };
+            let line_band = |scale| {
+                let start = line_top(scale);
+                [start.max(top), start + self.font.height * scale]
+            };
             let mut estimate = 1.0;
+            let mut band = [f64::INFINITY, f64::NEG_INFINITY];
             let scale = loop {
-                let line_top = y + baseline_shift(estimate);
-                row_intervals(
-                    obstacles,
-                    horizontal,
-                    [line_top.max(top), line_top + self.font.height * estimate],
-                    &mut blocked,
-                    &mut available,
-                );
+                let proposed = line_band(estimate);
+                band = if style_spacing {
+                    [band[0].min(proposed[0]), band[1].max(proposed[1])]
+                } else {
+                    proposed
+                };
+                row_intervals(obstacles, horizontal, band, &mut blocked, &mut available);
                 if !mixed {
                     break 1.0;
                 }
@@ -568,13 +582,19 @@ impl FrameWriter<'_, '_> {
                     offset = next;
                 }
                 let tallest = tallest.unwrap_or(1.0);
-                if tallest <= estimate || obstacles.is_empty() {
+                let settled = if style_spacing {
+                    let fitted = line_band(tallest);
+                    fitted[0] >= band[0] && fitted[1] <= band[1]
+                } else {
+                    tallest <= estimate
+                };
+                if settled || obstacles.is_empty() {
                     break tallest;
                 }
                 estimate = tallest;
             };
             let line_height = self.font.height * scale;
-            let line_top = y + baseline_shift(scale);
+            let line_top = line_top(scale);
             if line_top + line_height > bottom + 1e-7 {
                 break;
             }
@@ -663,12 +683,23 @@ impl FrameWriter<'_, '_> {
                     break;
                 }
             }
+            let row_step = if self.style.fixed_leading.is_some() {
+                self.style.leading_at(scale).max(line_height)
+            } else {
+                base_step * scale
+            };
             if report.fragments != fragments_before {
                 report.lines += 1;
                 y = line_top;
                 first_baseline = None;
+                if style_spacing {
+                    previous_baseline = Some(line_top + self.font.baseline() * scale);
+                }
+            } else if let Some(baseline) = &mut previous_baseline {
+                // Skip an obstructed row without consuming text or changing its style.
+                *baseline += row_step;
             }
-            y += base_step * scale;
+            y += row_step;
         }
         Ok(report)
     }

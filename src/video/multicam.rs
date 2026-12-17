@@ -140,8 +140,13 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         syntax.push_str(&if required { text } else { format!("[{text}]") });
         if name == "angle" && command.action == "create" {
             syntax.push_str("...");
+            flags.push(json!({
+                "name":"--angle","type":"layer-id[:signed-frame-offset]","required":true,
+                "repeatable":true,"minimum_count":2,"maximum_count":MULTICAM_MAX_ANGLES,
+            }));
+        } else {
+            flags.push(option(name, kind, required));
         }
-        flags.push(option(name, kind, required));
     }
     syntax.push_str(" [--if-revision N]");
     Some(json!({

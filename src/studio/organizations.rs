@@ -124,7 +124,7 @@ impl Request {
                 if !request.allow_history {
                     return Err(ApiError::new(
                         StatusCode::UNPROCESSABLE_ENTITY,
-                        "Approve sharing the full project, embedded assets and Undo/Redo history",
+                        "Approve sharing current artwork, Undo/Redo history and their embedded assets. Named versions, revision comments and sync checkpoints stay local.",
                     ));
                 }
                 let (_, path) = studio.map_project(self.project.as_deref())?;

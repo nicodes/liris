@@ -33,6 +33,7 @@ mod studio;
 mod sync_cli;
 mod typography_cli;
 mod vector_pdf_cli;
+mod versions_cli;
 mod video;
 mod workbook_cli;
 
@@ -292,6 +293,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if let Some(description) = revision_cli::describe(workspace.name(), verb) {
         return Ok(description);
     }
+    if let Some(description) = versions_cli::describe(workspace.name(), verb) {
+        return Ok(description);
+    }
     if workspace == Workspace::Docs
         && let Some(value) = pdf_cli::describe(verb)
             .or_else(|| report_cli::describe(verb))
@@ -471,7 +475,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 }
                 "paint-texture-channel" => {
                     options.extend(photo::stamp_options(verb));
-                    options.push(json!({"name":"--value","type":"number-0-through-1","required_unless":"--mode erase"}));
+                    options.push(json!({"name":"--value","type":"number-0-through-1","required":false,"required_unless":"--mode erase"}));
                     ("--material NAME --tile UDIM --layer ID --channel NAME --points JSON [--value N] [--mode normal|erase] [BRUSH_OPTIONS]"," --layer base --points '[[4.5,4.5]]' --value 0.5")
                 }
                 "export-texture-channel" => ("OUTPUT.png|- --material NAME --tile UDIM --channel NAME [--layer ID]",""),
@@ -624,7 +628,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "SHEET RANGE [--bold BOOL] [--italic BOOL] [--underline BOOL] [--strike BOOL] [--color COLOR] [--fill COLOR] [--align ALIGN] [--number-format FORMAT] [--decimals N] [--clear true]",
             "story.json budget B2:B4 --number-format currency --bold true".into(),
         ),
-        "read-list-validation" => (
+        "read-list-validation" | "read-highlight-rules" => (
             vec![argument("sheet", "sheet-id", true), argument("range", "cell-range", false)],
             vec![],
             "SHEET [RANGE]",
@@ -642,7 +646,15 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "SHEET RANGE --values JSON [--policy stop|warn] [--allow-blank BOOL]",
             r#"story.json orders C2:C12 --values '["Ready","Hold"]' --if-revision 2"#.into(),
         ),
-        "clear-range" | "read-range" | "clear-list-validation" => (
+        "add-highlight-rule" => (
+            vec![argument("sheet", "sheet-id", true), argument("range", "cell-range", true)],
+            vec![option("comparison", "comparison", true), option("threshold", "finite-number", true),
+                option("upper", "finite-number", false), option("fill", "rgb-color", false),
+                option("color", "rgb-color", false), option("stop-if-true", "boolean", false)],
+            "SHEET RANGE --comparison OP --threshold N [--upper N] [--fill COLOR] [--color COLOR] [--stop-if-true BOOL]",
+            "story.json budget B2:B8 --comparison greater_than --threshold 12 --if-revision 2".into(),
+        ),
+        "clear-range" | "read-range" | "clear-list-validation" | "clear-highlight-rules" => (
             vec![argument("sheet", "sheet-id", true), argument("range", "cell-range", true)],
             vec![],
             "SHEET RANGE",
@@ -2691,8 +2703,33 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                         json!([{"op":"clear_range","sheet":"budget","range":"A1:D4"}]);
                 }
                 _ => {
-                    description["response"] = json!({"revision":"integer","sheet":"sheet-id","range":"cell-range","rows":[["cell-object-or-null"]],"styles":"optional-sparse-map-by-cell-address"});
+                    description["response"] = json!({"revision":"integer","sheet":"sheet-id","range":"cell-range","rows":[["cell-object-or-null"]],"styles":"optional-sparse-map-by-cell-address","highlights":"optional-sparse-conditional-colors-by-cell-address"});
                 }
+            }
+        }
+        "read-highlight-rules" | "add-highlight-rule" | "clear-highlight-rules" => {
+            description["comparisons"] = json!([
+                "greater_than",
+                "greater_than_or_equal",
+                "less_than",
+                "less_than_or_equal",
+                "equal",
+                "not_equal",
+                "between",
+                "not_between"
+            ]);
+            description["behavior"] = json!(
+                "Highlight rules compare calculated cells with numeric thresholds. Blanks compare as zero, text and booleans sort above numbers, and cell errors are skipped. Each rule covers one rectangular range. New rules have first priority. Clear removes every intersecting rule. Literal cell styles remain independently editable."
+            );
+            description["defaults"] = json!({"fill":"#FFC7CE","color":"#9C0006"});
+            description["upper"] = json!(
+                "Required and inclusive for between. Required for not_between, where both boundaries are excluded."
+            );
+            if verb == "add-highlight-rule" {
+                description["batch_example"] = json!([{"op":"add_highlight_rule","sheet":"budget","rule":{"range":"B2:B8","comparison":"greater_than","threshold":12}}]);
+            } else if verb == "clear-highlight-rules" {
+                description["batch_example"] =
+                    json!([{"op":"clear_highlight_rules","sheet":"budget","range":"B2:B8"}]);
             }
         }
         "read-list-validation"
@@ -3599,6 +3636,7 @@ fn command_help(workspace: Workspace) -> serde_json::Map<String, Value> {
         .iter()
         .copied()
         .chain(revision_cli::VERBS.iter().copied())
+        .chain(versions_cli::VERBS.iter().copied())
         .chain(sync_cli::VERBS.iter().copied())
         .chain(
             extensions_cli::VERBS
@@ -4130,7 +4168,9 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             | "clear-range"
             | "format-range"
             | "set-list-validation"
-            | "clear-list-validation",
+            | "clear-list-validation"
+            | "add-highlight-rule"
+            | "clear-highlight-rules",
             _,
         ) => docs_cli::sheet_change(op, a)?,
         ("add-chart" | "set-chart" | "remove-chart", _) => {
@@ -4884,6 +4924,7 @@ fn run() -> Result<Option<Value>> {
         [verb, ..]
             if !(workspace.verbs().contains(&verb.as_str())
                 || revision_cli::VERBS.contains(&verb.as_str())
+                || versions_cli::VERBS.contains(&verb.as_str())
                 || sync_cli::VERBS.contains(&verb.as_str())
                 || matches!(workspace, Workspace::Draw | Workspace::Canvas)
                     && extensions_cli::VERBS.contains(&verb.as_str())
@@ -5030,6 +5071,9 @@ fn run() -> Result<Option<Value>> {
     if revision_cli::VERBS.contains(&op.as_str()) {
         return revision_cli::run(&project, &op, &input);
     }
+    if versions_cli::VERBS.contains(&op.as_str()) {
+        return versions_cli::run(&project, &op, &input);
+    }
     if workspace == Workspace::Audio && audio::instruments::VERBS.contains(&op.as_str()) {
         return audio::instruments::run(&op, &project, &input);
     }
@@ -5153,6 +5197,7 @@ fn run() -> Result<Option<Value>> {
         "set-cell"
             | "set-range"
             | "format-range"
+            | "add-highlight-rule"
             | "set-list-validation"
             | "check-list-validation"
             | "add-chart"
@@ -5365,6 +5410,7 @@ fn run() -> Result<Option<Value>> {
             | "boards"
             | "read-range"
             | "read-list-validation"
+            | "read-highlight-rules"
             | "check-list-validation"
     );
     let creates_project = matches!(op.as_str(), "new" | "import");
@@ -5468,6 +5514,7 @@ fn run() -> Result<Option<Value>> {
             "read-list-validation" | "check-list-validation" => {
                 docs_cli::read_list_validation(&snapshot, &op, args).map(Some)
             }
+            "read-highlight-rules" => docs_cli::read_highlight_rules(&snapshot, args).map(Some),
             "read-pivot" => docs_cli::pivot::read(&snapshot, args).map(Some),
             "read-table" => docs_cli::table::read(&snapshot, args).map(Some),
             "read-mixer" if args.is_empty() => {

@@ -1,5 +1,6 @@
 //! Data and formula interchange for Office Open XML workbooks.
 
+mod conditional;
 mod export;
 mod import;
 mod validation;

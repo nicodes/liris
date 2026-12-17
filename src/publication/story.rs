@@ -19,6 +19,7 @@ const MAX_STORIES: usize = 32;
 const MAX_FRAMES: usize = 96;
 pub(super) const MAX_STYLES: usize = 32;
 pub(super) const MAX_STORY_CHARS: usize = 8192;
+pub(super) const MAX_FIXED_LEADING: f64 = 432.0;
 const MAX_BOOK_BYTES: usize = 96 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -29,6 +30,8 @@ pub(super) struct StoryStyle {
     font: Option<String>,
     size: f64,
     leading: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fixed_leading: Option<f64>,
     align: StoryAlign,
     fill: String,
 }
@@ -41,9 +44,15 @@ impl StoryStyle {
             font: None,
             size: 14.0,
             leading: 1.3,
+            fixed_leading: None,
             align: StoryAlign::Left,
             fill: "#24292e".into(),
         }
+    }
+
+    fn leading_at(&self, scale: f64) -> f64 {
+        self.fixed_leading
+            .unwrap_or(self.size * self.leading * scale)
     }
 }
 
@@ -67,6 +76,22 @@ struct Frame {
     rect: StoryRect,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     first_baseline: Option<FirstBaseline>,
+    #[serde(default, skip_serializing_if = "LineSpacing::is_legacy")]
+    line_spacing: LineSpacing,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum LineSpacing {
+    #[default]
+    Legacy,
+    Leading,
+}
+
+impl LineSpacing {
+    fn is_legacy(&self) -> bool {
+        *self == Self::Legacy
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -84,17 +109,19 @@ pub(super) enum BaselineMode {
     CapHeight,
     XHeight,
     Fixed,
+    Leading,
 }
 
 impl FirstBaseline {
-    fn offset(self, font: &crate::typography::StoryFont<'_>, scale: f64) -> f64 {
-        let metric = match self.mode {
-            BaselineMode::Ascent => font.typographic_ascent(),
-            BaselineMode::CapHeight => font.cap_height(),
-            BaselineMode::XHeight => font.x_height(),
+    fn offset(self, font: &crate::typography::StoryFont<'_>, scale: f64, leading: f64) -> f64 {
+        let distance = match self.mode {
+            BaselineMode::Ascent => font.typographic_ascent() * scale,
+            BaselineMode::CapHeight => font.cap_height() * scale,
+            BaselineMode::XHeight => font.x_height() * scale,
             BaselineMode::Fixed => 0.0,
+            BaselineMode::Leading => leading,
         };
-        (metric * scale).max(self.minimum_mm * CSS_PX_PER_MM) - font.baseline() * scale
+        distance.max(self.minimum_mm * CSS_PX_PER_MM) - font.baseline() * scale
     }
 }
 
@@ -245,6 +272,8 @@ pub(crate) enum StoryEdit {
         #[serde(default, deserialize_with = "crate::present")]
         leading: Option<f64>,
         #[serde(default, deserialize_with = "crate::present")]
+        fixed_leading: Option<f64>,
+        #[serde(default, deserialize_with = "crate::present")]
         align: Option<StoryAlign>,
         #[serde(default, deserialize_with = "crate::present")]
         fill: Option<String>,
@@ -261,6 +290,8 @@ pub(crate) enum StoryEdit {
         size: Option<f64>,
         #[serde(default, deserialize_with = "crate::present")]
         leading: Option<f64>,
+        #[serde(default, deserialize_with = "crate::present")]
+        fixed_leading: Option<f64>,
         #[serde(default, deserialize_with = "crate::present")]
         align: Option<StoryAlign>,
         #[serde(default, deserialize_with = "crate::present")]
@@ -320,6 +351,8 @@ pub(crate) enum StoryEdit {
         story: Option<String>,
         #[serde(default, deserialize_with = "crate::present")]
         first_baseline: Option<FirstBaseline>,
+        #[serde(default)]
+        line_spacing: LineSpacing,
     },
     SetFrame {
         id: String,
@@ -333,6 +366,8 @@ pub(crate) enum StoryEdit {
         first_baseline: Option<FirstBaseline>,
         #[serde(default)]
         clear_first_baseline: bool,
+        #[serde(default, deserialize_with = "crate::present")]
+        line_spacing: Option<LineSpacing>,
     },
     RemoveFrame {
         id: String,
@@ -440,6 +475,11 @@ impl StoryBook {
             if let Some(font) = &style.font {
                 fonts.require_font(font)?;
             }
+            if let Some(leading) = style.fixed_leading
+                && !(0.0..=MAX_FIXED_LEADING).contains(&leading)
+            {
+                return Err("fixed story leading must be between 0 and 432 px".into());
+            }
         }
         let mut ids = BTreeSet::new();
         for frame in &self.frames {
@@ -523,6 +563,7 @@ impl StoryBook {
                 font,
                 size,
                 leading,
+                fixed_leading,
                 align,
                 fill,
             } => {
@@ -533,6 +574,7 @@ impl StoryBook {
                     font,
                     size: size.unwrap_or(base.size),
                     leading: leading.unwrap_or(base.leading),
+                    fixed_leading,
                     align: align.unwrap_or(base.align),
                     fill: fill.unwrap_or(base.fill),
                 });
@@ -544,6 +586,7 @@ impl StoryBook {
                 use_bundled_font,
                 size,
                 leading,
+                fixed_leading,
                 align,
                 fill,
             } => {
@@ -563,6 +606,9 @@ impl StoryBook {
                 }
                 if let Some(leading) = leading {
                     style.leading = leading;
+                }
+                if leading.is_some() || fixed_leading.is_some() {
+                    style.fixed_leading = fixed_leading;
                 }
                 if let Some(align) = align {
                     style.align = align;
@@ -683,6 +729,7 @@ impl StoryBook {
                 rect,
                 story,
                 first_baseline,
+                line_spacing,
             } => {
                 if let Some(story) = story {
                     let pos = self.story_index(&story)?;
@@ -694,6 +741,7 @@ impl StoryBook {
                     page,
                     rect,
                     first_baseline,
+                    line_spacing,
                 });
             }
             StoryEdit::SetFrame {
@@ -703,6 +751,7 @@ impl StoryBook {
                 rect,
                 first_baseline,
                 clear_first_baseline,
+                line_spacing,
             } => {
                 if clear_first_baseline && first_baseline.is_some() {
                     return Err("choose a first baseline mode or clear the frame setting".into());
@@ -720,6 +769,9 @@ impl StoryBook {
                 }
                 if clear_first_baseline || first_baseline.is_some() {
                     frame.first_baseline = first_baseline;
+                }
+                if let Some(spacing) = line_spacing {
+                    frame.line_spacing = spacing;
                 }
             }
             StoryEdit::RemoveFrame { id } => {

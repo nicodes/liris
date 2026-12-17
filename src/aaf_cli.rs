@@ -85,7 +85,7 @@ pub(crate) fn describe(workspace: &str, verb: &str) -> Option<Value> {
             args.insert(0, argument("project", "project-file", true));
             flags.extend([
                 option("tracks", "comma-separated-track-ids", true),
-                option("media", "source-id=local-file (repeatable)", false),
+                json!({"name":"--media","type":"source-id=local-file","required":false,"repeatable":true}),
                 option("prefix", "project-id", false),
                 option(&format!("offset-{unit}"), "signed-integer", false),
             ]);

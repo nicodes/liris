@@ -99,7 +99,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     }
     match command.action {
         "create" | "divide" | "trim" | "crop" => arguments.push(json!({
-            "name":"members","type":"layer-id","required":true,"repeatable":true,"minimum":2,"maximum":8
+            "name":"members","type":"layer-id","required":true,"variadic":true,"repeatable":true,"minimum":2,"maximum":8
         })),
         "move_member" => {
             arguments.push(crate::argument("member","layer-id",true));

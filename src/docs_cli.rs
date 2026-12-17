@@ -124,6 +124,9 @@ pub(super) const VERBS: &[&str] = &[
     "format-range",
     "read-range",
     "read-list-validation",
+    "read-highlight-rules",
+    "add-highlight-rule",
+    "clear-highlight-rules",
     "check-list-validation",
     "set-list-validation",
     "clear-list-validation",
@@ -200,6 +203,7 @@ pub(super) fn spreadsheet_help() -> Value {
         "functions":["SUM","AVERAGE","MIN","MAX","COUNT","IF","IFERROR","SEQUENCE"],
         "references":"Use A1 or absolute $ references on the current sheet. Refer to another sheet by its name, for example Source!A1 or 'Mira''s Café'!$B$2. Quote names with spaces or dashes and double apostrophes within quoted names. Plain names with underscores can remain unquoted. Sheet qualification also works for ranges and A1# spill references.",
         "formatting":sheet_format_help(),
+        "highlights":"Add numeric conditional colors with add-highlight-rule. Inspect priority with read-highlight-rules and effective colors with read-range. Clear intersecting rules with clear-highlight-rules.",
         "list_validation":"Use set-list-validation with a JSON array of literal choices, read-list-validation to inspect rules and saved violations, check-list-validation to test proposed input, and clear-list-validation to remove rules from a range. Stop is the default. Use Warn to retain invalid input for review.",
         "computed_values":"Inspect docs.sheets to find sheets and their sparse cell maps. Use read-range for rectangular rows with null for blank cells. The range limit counts every cell in the rectangle, including blanks. Computed errors have null value and an error code. Spill children have spill_from and omit input."
     })
@@ -304,7 +308,8 @@ pub(super) fn sheet_change(verb: &str, args: &[String]) -> Result<Value> {
             Ok(json!({"sheet":sheet,"start":start,"values":values}))
         }
         ("format-range", [sheet, range, flags @ ..]) => format_range(sheet, range, flags),
-        ("clear-range" | "clear-list-validation", [sheet, range]) => {
+        ("add-highlight-rule", [sheet, range, flags @ ..]) => highlight_change(sheet, range, flags),
+        ("clear-range" | "clear-list-validation" | "clear-highlight-rules", [sheet, range]) => {
             Ok(json!({"sheet":sheet,"range":range}))
         }
         ("set-list-validation", [sheet, range, flags @ ..]) => {
@@ -346,6 +351,51 @@ pub(super) fn sheet_change(verb: &str, args: &[String]) -> Result<Value> {
         }
         _ => Err(format!("Invalid arguments. Run liris docs {verb} --help")),
     }
+}
+
+fn highlight_change(sheet: &str, range: &str, flags: &[String]) -> Result<Value> {
+    if !flags.len().is_multiple_of(2) {
+        return Err("Provide a value for each highlight rule option".into());
+    }
+    let mut rule = json!({"range":range,"colors":{}});
+    for pair in flags.chunks_exact(2) {
+        let flag = pair[0].as_str();
+        let text = pair[1].as_str();
+        let key = flag.strip_prefix("--").unwrap_or(flag).replace('-', "_");
+        let (target, value) = match flag {
+            "--comparison" => (&mut rule, json!(text)),
+            "--threshold" | "--upper" => (&mut rule, json!(crate::finite_number(text, flag)?)),
+            "--stop-if-true" => (
+                &mut rule,
+                json!(
+                    text.parse::<bool>()
+                        .map_err(|_| "--stop-if-true requires true or false")?
+                ),
+            ),
+            "--fill" | "--color" => (&mut rule["colors"], json!(text)),
+            _ => return Err(format!("Unknown highlight option {flag}")),
+        };
+        if target.get(&key).is_some() {
+            return Err(format!("Duplicate highlight option {flag}"));
+        }
+        target[key] = value;
+    }
+    if rule.get("comparison").is_none() || rule.get("threshold").is_none() {
+        return Err("Provide --comparison and --threshold for the highlight rule".into());
+    }
+    Ok(json!({"sheet":sheet,"rule":rule}))
+}
+
+pub(super) fn read_highlight_rules(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
+    let mut result = match args {
+        [sheet] => snapshot.document.sheet_highlight_rules(sheet, None)?,
+        [sheet, range] => snapshot
+            .document
+            .sheet_highlight_rules(sheet, Some(range))?,
+        _ => return Err("Expected liris docs read-highlight-rules PROJECT SHEET [RANGE]".into()),
+    };
+    result["revision"] = json!(snapshot.revision);
+    Ok(result)
 }
 
 pub(super) fn read_range(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
@@ -471,7 +521,7 @@ pub(super) const IMPORT_FORMATS: &[&str] = &[
 pub(super) const EXPORT_FORMATS: &[&str] = &[
     "txt", "md", "docx", "odt", "rtf", "pdf", "csv", "tsv", "xlsx", "xlsm",
 ];
-pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Export preserves direct bold, italic, single underline, strikethrough, RGB text and fill colors, horizontal alignment, and number, percent and dollar currency formatting. Supported live column, bar, line and area charts exchange as editable definitions. Chart styling and position are omitted. Pivot reports export as saved cells. Supported named tables retain ranges, styles, banding and emphasis. Import with --without-charts or --without-tables to skip either feature. Both options may be combined. Inline list validation with a dropdown and Stop or Warning behavior round-trips. Import refuses unsupported validation rules. Macros and external workbook resources are outside XLSX interchange.";
+pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Export preserves direct bold, italic, single underline, strikethrough, RGB text and fill colors, horizontal alignment, and number, percent and dollar currency formatting. Supported live column, bar, line and area charts exchange as editable definitions. Chart styling and position are omitted. Pivot reports export as saved cells. Supported named tables retain ranges, styles, banding and emphasis. Import with --without-charts or --without-tables to skip either feature. Both options may be combined. Inline list validation with a dropdown and Stop or Warning behavior round-trips. Numeric conditional colors exchange as one rectangular range per rule, with explicit refusal of unsupported conditional formatting. Import refuses unsupported validation rules. Macros and external workbook resources are outside XLSX interchange.";
 pub(super) const IMPORT_SHEET_SCOPE: &str = "Adds a new sheet to an existing project as one undoable edit. The name defaults to its ID. Use a .csv or .tsv extension or specify --format, required for stdin. --as-text preserves fields such as 0012, 5.00, TRUE and leading apostrophes as literal text.";
 pub(super) const FIRST_SHEET_NAME: &str = "Sheet 1";
 pub(super) const DELIMITED_SCOPE: &str = "CSV and TSV import creates one editable sheet named Sheet 1 (sheet-1) and treats fields beginning with = or an apostrophe as literal text. CSV auto-detects comma, semicolon or tab and accepts a first-line sep= directive. CSV export retains the sheet’s separator. TSV always uses tab. Export writes only calculated values and errors as CRLF-terminated UTF-8 from A1 through the last used row and column. The rectangle is limited to 16,384 cells, including blanks. Export defaults to the first sheet. Use --sheet ID to select another sheet.";

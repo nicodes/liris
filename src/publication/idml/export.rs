@@ -87,7 +87,9 @@ pub(super) fn model(document: &Document) -> Result<Layout, String> {
                 name: string(style, "name"),
                 size: decimal(style, "size") / PX_PER_PT,
                 leading: decimal(style, "leading"),
-                fixed_leading: None,
+                fixed_leading: style["fixed_leading"]
+                    .as_f64()
+                    .map(|value| value / PX_PER_PT),
                 automatic_leading: decimal(style, "leading"),
                 align: string(style, "align"),
                 fill: string(style, "fill"),
@@ -367,7 +369,18 @@ impl<'a> Writer<'a> {
                 "right" => "RightAlign",
                 _ => "LeftAlign",
             };
-            writeln!(styles,"<ParagraphStyle Self=\"{id}\" Name=\"{}\" PointSize=\"{}\" AutoLeading=\"{}\" Justification=\"{align}\" FontStyle=\"Regular\" FillColor=\"{}\" Hyphenation=\"false\"><Properties><AppliedFont type=\"string\">DejaVu Sans</AppliedFont></Properties></ParagraphStyle>",esc(&style.name),style.size,style.leading*100.0,self.paint(&style.fill)).unwrap();
+            write!(
+                styles,
+                "<ParagraphStyle Self=\"{id}\" Name=\"{}\" PointSize=\"{}\" AutoLeading=\"{}\"",
+                esc(&style.name),
+                style.size,
+                style.automatic_leading * 100.0
+            )
+            .unwrap();
+            if let Some(leading) = style.fixed_leading {
+                write!(styles, " Leading=\"{leading}\"").unwrap();
+            }
+            writeln!(styles," Justification=\"{align}\" FontStyle=\"Regular\" FillColor=\"{}\" Hyphenation=\"false\"><Properties><AppliedFont type=\"string\">DejaVu Sans</AppliedFont></Properties></ParagraphStyle>",self.paint(&style.fill)).unwrap();
         }
         styles.push_str("</RootParagraphStyleGroup><RootObjectStyleGroup Self=\"u6\"><ObjectStyle Self=\"ObjectStyle/$ID/[None]\" Name=\"$ID/[None]\" EnableFill=\"false\" EnableStroke=\"false\"/><ObjectStyle Self=\"ObjectStyle/$ID/[Normal Text Frame]\" Name=\"$ID/[Normal Text Frame]\" EnableFill=\"false\" EnableStroke=\"false\" EnableParagraphStyle=\"false\"/></RootObjectStyleGroup></idPkg:Styles>");
         self.add("Styles", "Resources/Styles.xml".into(), styles);
@@ -515,6 +528,7 @@ impl<'a> Writer<'a> {
             Some(BaselineMode::CapHeight) => "CapHeight",
             Some(BaselineMode::XHeight) => "XHeight",
             Some(BaselineMode::Fixed) => "FixedHeight",
+            Some(BaselineMode::Leading) => "LeadingOffset",
         };
         write!(xml, "<TextFramePreference TextColumnCount=\"1\" VerticalJustification=\"TopAlign\" FirstBaselineOffset=\"{baseline}\"").unwrap();
         if let Some(baseline) = frame.first_baseline {

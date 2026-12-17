@@ -18,6 +18,7 @@ const NAME: (&str, &str, bool, &[&str]) = ("name", "text", true, &[]);
 const FONT: (&str, &str, bool, &[&str]) = ("font", "embedded-font-id-or-bundled", false, &[]);
 const SIZE: (&str, &str, bool, &[&str]) = ("size", "pixels", false, &[]);
 const LEADING: (&str, &str, bool, &[&str]) = ("leading", "line-height-multiplier", false, &[]);
+const FIXED_LEADING: (&str, &str, bool, &[&str]) = ("fixed-leading", "pixels", false, &[]);
 const ALIGN: (&str, &str, bool, &[&str]) = ("align", "enum", false, &["left", "center", "right"]);
 const FILL: (&str, &str, bool, &[&str]) = ("fill", "hex-color", false, &[]);
 const STYLE_FLAG: (&str, &str, bool, &[&str]) = ("style", "story-style-id", false, &[]);
@@ -29,8 +30,17 @@ const FIRST_BASELINE: (&str, &str, bool, &[&str]) = (
     "first-baseline",
     "enum",
     false,
-    &["legacy", "ascent", "cap-height", "x-height", "fixed"],
+    &[
+        "legacy",
+        "ascent",
+        "cap-height",
+        "x-height",
+        "fixed",
+        "leading",
+    ],
 );
+const LINE_SPACING: (&str, &str, bool, &[&str]) =
+    ("line-spacing", "enum", false, &["legacy", "leading"]);
 const BASELINE_MINIMUM: (&str, &str, bool, &[&str]) =
     ("baseline-minimum-mm", "millimeters", false, &[]);
 
@@ -90,14 +100,14 @@ pub(super) const COMMANDS: &[Command] = &[
         verb: "add-story-style",
         action: "add_style",
         arguments: &[STYLE],
-        flags: &[NAME, FONT, SIZE, LEADING, ALIGN, FILL],
+        flags: &[NAME, FONT, SIZE, LEADING, FIXED_LEADING, ALIGN, FILL],
         example: "document.json feature --name 'Feature body' --font bundled --size 14 --leading 1.35",
     },
     Command {
         verb: "set-story-style",
         action: "set_style",
         arguments: &[STYLE],
-        flags: &[LABEL, FONT, SIZE, LEADING, ALIGN, FILL],
+        flags: &[LABEL, FONT, SIZE, LEADING, FIXED_LEADING, ALIGN, FILL],
         example: "document.json feature --align center",
     },
     Command {
@@ -118,6 +128,7 @@ pub(super) const COMMANDS: &[Command] = &[
             ("story", "story-id", false, &[]),
             FIRST_BASELINE,
             BASELINE_MINIMUM,
+            LINE_SPACING,
         ],
         example: "document.json first --name 'Opening column' --page page-1 --rect-mm 15,20,80,110,2 --story article",
     },
@@ -125,7 +136,14 @@ pub(super) const COMMANDS: &[Command] = &[
         verb: "set-story-frame",
         action: "set_frame",
         arguments: &[FRAME],
-        flags: &[LABEL, PAGE, RECT, FIRST_BASELINE, BASELINE_MINIMUM],
+        flags: &[
+            LABEL,
+            PAGE,
+            RECT,
+            FIRST_BASELINE,
+            BASELINE_MINIMUM,
+            LINE_SPACING,
+        ],
         example: "document.json first --rect-mm 15,20,80,120,2",
     },
     Command {
@@ -177,6 +195,7 @@ pub(crate) fn help() -> Value {
         "paragraph_styles":"Assign a named style to a one-based paragraph. Omit --style to use the manuscript's default style.",
         "character_formatting":"Set fill and size independently on half-open Unicode scalar ranges. Use --clear-size true or --clear-fill true to inherit the paragraph value. Text replacements inherit formatting from the adjacent saved character.",
         "first_baseline":"Set the first line's baseline relative to the frame's top inset. An optional minimum uses millimeters. Fixed uses that distance directly. Legacy restores the Canvas default.",
+        "line_spacing":"Leading advances each baseline by the incoming line's effective leading. Legacy advances by Canvas line boxes. Set --fixed-leading in CSS pixels or use --leading for a type-size multiplier.",
         "batch":{"op":"story","edit":{"action":"link_frame","from":"first","to":"continuation"}},
     })
 }
@@ -252,6 +271,12 @@ pub(super) fn run(
         if let Some(value) = options.remove(format!("--{name}").as_str()) {
             edit[name] = json!(number(value)?);
         }
+    }
+    if let Some(leading) = options.remove("--fixed-leading") {
+        edit["fixed_leading"] = json!(number(leading)?);
+    }
+    if let Some(spacing) = options.remove("--line-spacing") {
+        edit["line_spacing"] = json!(spacing);
     }
     if let Some(font) = options.remove("--font") {
         if font == "bundled" {

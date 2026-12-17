@@ -20,22 +20,22 @@ pub(super) fn options(verb: &str) -> Vec<Value> {
         json!({"name":"--font-file","type":"truetype-file-or-stdin","required":false,"maximum_bytes":FONT_IMPORT_MAX_BYTES}),
         option("font", "embedded-font-id", false),
         option("axes", "font-axis-overrides-json-object", false),
-        json!({"name":"--size","type":"number","minimum":0.1,"maximum":1296,"default_for_add":32}),
-        json!({"name":"--tracking","type":"number","minimum":-500,"maximum":5000,"default_for_add":0,"unit":"thousandths of an em"}),
-        json!({"name":"--align","type":"enum","values":["left","center","right"],"default_for_add":"left"}),
+        json!({"name":"--size","required":false,"type":"number","minimum":0.1,"maximum":1296,"default_for_add":32}),
+        json!({"name":"--tracking","required":false,"type":"number","minimum":-500,"maximum":5000,"default_for_add":0,"unit":"thousandths of an em"}),
+        json!({"name":"--align","required":false,"type":"enum","values":["left","center","right"],"default_for_add":"left"}),
     ];
     if point || path {
         options.push(json!({"name":"--fill","type":"paint","required":false,"default":"#000000"}));
     }
     if !path {
-        options.push(json!({"name":"--leading","type":"number","minimum":0.5,"maximum":10,"default_for_add":1.2,"unit":"multiple of font size"}));
+        options.push(json!({"name":"--leading","required":false,"type":"number","minimum":0.5,"maximum":10,"default_for_add":1.2,"unit":"multiple of font size"}));
     }
     match verb {
         "add-text" => options.extend([option("x", "number", true), option("y", "number", true)]),
         "text-on-path" => options.extend([
-            json!({"name":"--start","type":"number","minimum":0,"maximum":1,"default":0}),
-            json!({"name":"--end","type":"number","minimum":0,"maximum":1,"default":1}),
-            json!({"name":"--offset","type":"number","default":0,"unit":"local pixels"}),
+            json!({"name":"--start","required":false,"type":"number","minimum":0,"maximum":1,"default":0}),
+            json!({"name":"--end","required":false,"type":"number","minimum":0,"maximum":1,"default":1}),
+            json!({"name":"--offset","required":false,"type":"number","default":0,"unit":"local pixels"}),
         ]),
         _ => options.push(option("baseline", "json-object", false)),
     }

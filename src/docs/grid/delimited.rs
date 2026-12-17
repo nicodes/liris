@@ -256,6 +256,7 @@ impl SheetImport {
             tables: Vec::new(),
             pivots: Vec::new(),
             list_validation: Vec::new(),
+            highlight_rules: Vec::new(),
             id: id.to_owned(),
             name: name.to_owned(),
             cells,

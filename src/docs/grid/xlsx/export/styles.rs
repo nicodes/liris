@@ -9,7 +9,10 @@ const MAX_CELL_FORMATS: usize = 4096;
 const DEFAULT_FILL_COUNT: usize = 2;
 const MAX_CUSTOM_FILLS: usize = MAX_CELL_FORMATS - DEFAULT_FILL_COUNT;
 
-use super::super::super::format::{Alignment, CellStyle, NumberFormat};
+use super::super::super::{
+    format::{Alignment, CellStyle, NumberFormat},
+    highlight::Colors,
+};
 
 #[derive(Default)]
 pub(super) struct Styles<'a> {
@@ -17,6 +20,7 @@ pub(super) struct Styles<'a> {
     fills: BTreeMap<&'a str, usize>,
     numbers: BTreeMap<(&'a str, u8), usize>,
     formats: BTreeMap<(usize, usize, usize, Option<&'a str>), usize>,
+    differential: Vec<&'a Colors>,
 }
 
 impl<'a> Styles<'a> {
@@ -83,8 +87,14 @@ impl<'a> Styles<'a> {
         Ok(index)
     }
 
+    pub(super) fn add_differential(&mut self, colors: &'a Colors) -> usize {
+        let index = self.differential.len();
+        self.differential.push(colors);
+        index
+    }
+
     pub(super) fn xml(&self) -> Option<String> {
-        if self.formats.is_empty() {
+        if self.formats.is_empty() && self.differential.is_empty() {
             return None;
         }
         let mut xml = format!(r#"{XML}<styleSheet xmlns="{MAIN}">"#);
@@ -157,7 +167,9 @@ impl<'a> Styles<'a> {
                 xml.push_str("/>");
             }
         }
-        xml.push_str(r#"</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#);
+        xml.push_str(r#"</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>"#);
+        super::super::conditional::write_styles(&mut xml, &self.differential);
+        xml.push_str("</styleSheet>");
         Some(xml)
     }
 }

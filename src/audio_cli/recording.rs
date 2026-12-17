@@ -334,7 +334,7 @@ pub(crate) fn run(
 pub(crate) fn describe(verb: &str) -> (Vec<Value>, Vec<Value>, &'static str, String) {
     let common = [
         option("start", "absolute-project-sample-frame", true),
-        json!({"name":"--timeout","type":"integer","unit":"wall-clock seconds","minimum":1,"maximum":MAX_TIMEOUT,"default":DEFAULT_TIMEOUT}),
+        json!({"name":"--timeout","required":false,"type":"integer","unit":"wall-clock seconds","minimum":1,"maximum":MAX_TIMEOUT,"default":DEFAULT_TIMEOUT}),
     ];
     if verb == "record-pcm" {
         (
@@ -360,7 +360,7 @@ pub(crate) fn describe(verb: &str) -> (Vec<Value>, Vec<Value>, &'static str, Str
             [
                 common.to_vec(),
                 vec![
-                    json!({"name":"--track","type":"integer","minimum":0,"maximum":15,"default":0}),
+                    json!({"name":"--track","required":false,"type":"integer","minimum":0,"maximum":15,"default":0}),
                 ],
             ]
             .concat(),

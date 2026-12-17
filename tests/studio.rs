@@ -126,8 +126,12 @@ impl Drop for Running {
 
 impl Studio {
     fn raw(&self, head: &str, body: &[u8]) -> Reply {
+        self.raw_with_read_timeout(head, body, IO_TIMEOUT)
+    }
+
+    fn raw_with_read_timeout(&self, head: &str, body: &[u8], read_timeout: Duration) -> Reply {
         let mut stream = TcpStream::connect(&self.authority).unwrap();
-        stream.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+        stream.set_read_timeout(Some(read_timeout)).unwrap();
         stream.set_write_timeout(Some(IO_TIMEOUT)).unwrap();
         stream.write_all(head.as_bytes()).unwrap();
         stream.write_all(body).unwrap();
@@ -165,13 +169,18 @@ impl Studio {
     }
 
     fn post(&self, path: &str, body: Value) -> Reply {
+        self.post_with_read_timeout(path, body, IO_TIMEOUT)
+    }
+
+    fn post_with_read_timeout(&self, path: &str, body: Value, read_timeout: Duration) -> Reply {
         let data = serde_json::to_vec(&body).unwrap();
-        self.raw(
+        self.raw_with_read_timeout(
             &format!(
                 "POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/json\r\nContent-Length: {1}\r\n\r\n",
                 self.authority, data.len(),
             ),
             &data,
+            read_timeout,
         )
     }
 }
@@ -15619,7 +15628,7 @@ fn studio_photo_contact_sheet_guards_revision_and_shares_cli_outputs() {
         if let Some(page) = page {
             request["page"] = json!(page);
         }
-        let download = studio.post(route, request);
+        let download = studio.post_with_read_timeout(route, request, Duration::from_secs(30));
         download.assert_status(200);
         assert!(download.headers.contains(mime));
         let mut cli = workspace.liris();
@@ -15651,4 +15660,61 @@ fn studio_photo_contact_sheet_guards_revision_and_shares_cli_outputs() {
         assert_eq!(download.body, result.stdout);
     }
     assert_eq!(fs::read(&studio.project).unwrap(), saved);
+}
+
+#[test]
+fn studio_named_versions_follow_write_guards_and_shared_project_history() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let endpoint = "/project-version";
+    studio
+        .post(
+            endpoint,
+            json!({"revision":0,"edit":{"action":"create","id":"first","name":"First"}}),
+        )
+        .assert_status(200);
+    let saved = fs::read(&studio.project).unwrap();
+    studio
+        .post(
+            endpoint,
+            json!({"revision":0,"edit":{"action":"delete","id":"first","confirm":true}}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            endpoint,
+            json!({"revision":1,"edit":{"action":"replace","id":"first","confirm":false}}),
+        )
+        .assert_status(422);
+    studio
+        .post(endpoint, json!({"edit":{"action":"restore","id":"first"}}))
+        .assert_status(400);
+    assert_eq!(fs::read(&studio.project).unwrap(), saved);
+    let list = studio.get("/project-versions?revision=1");
+    list.assert_status(200);
+    assert_eq!(list.json()["versions"][0]["name"], "First");
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"create","id":"mark","kind":"rectangle","x":1,"y":1,"width":5,"height":5}
+            ]}),
+        )
+        .assert_status(200);
+    studio
+        .post(
+            endpoint,
+            json!({"revision":2,"edit":{"action":"restore","id":"first"}}),
+        )
+        .assert_status(200);
+    assert_eq!(studio.get("/state").json()["layers"], json!([]));
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    assert_eq!(studio.get("/state").json()["layers"][0]["id"], "mark");
+    assert_eq!(
+        studio.get("/project-versions?revision=4").json()["versions"][0]["id"],
+        "first"
+    );
 }

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use liris::{ProjectEdit, ProjectError, ProjectFile, strip_silence::StripSilenceOptions};
 use serde_json::{Value, json};
 
-use crate::Result;
+use crate::{Result, argument, option};
 
 pub(crate) const VERBS: &[&str] = &[
     "strip-silence-tracks",
@@ -23,21 +23,22 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     } else {
         " --track audio-1 --threshold-db -42 --min-length-ms 80"
     };
-    let mut options = vec![json!({"name":"--if-revision","type":"integer","required":true})];
+    let mut options = vec![option("if-revision", "nonnegative-integer", true)];
     if !is_tracks {
         options.extend([
             json!({"name":"--track","type":"track-id","required":true}),
-            json!({"name":"--from","type":"sample-frame","requires":"--to"}),
-            json!({"name":"--to","type":"sample-frame","requires":"--from","exclusive":true}),
-            json!({"name":"--threshold-db","type":"number","minimum":-144,"maximum":0,"default":-48}),
-            json!({"name":"--min-length-ms","type":"number","minimum":0,"maximum":60000,"default":50}),
-            json!({"name":"--pad-before-ms","type":"number","minimum":0,"maximum":60000,"default":5}),
-            json!({"name":"--pad-after-ms","type":"number","minimum":0,"maximum":60000,"default":20}),
+            json!({"name":"--from","type":"sample-frame","required":false,"requires":"--to"}),
+            json!({"name":"--to","type":"sample-frame","required":false,"requires":"--from","exclusive":true}),
+            json!({"name":"--threshold-db","type":"number","required":false,"minimum":-144,"maximum":0,"default":-48}),
+            json!({"name":"--min-length-ms","type":"number","required":false,"minimum":0,"maximum":60000,"default":50}),
+            json!({"name":"--pad-before-ms","type":"number","required":false,"minimum":0,"maximum":60000,"default":5}),
+            json!({"name":"--pad-after-ms","type":"number","required":false,"minimum":0,"maximum":60000,"default":20}),
         ]);
     }
     Some(json!({
         "verb":verb, "syntax":format!("{prefix} PROJECT{} --if-revision N",if is_tracks { "" } else { range }),
-        "examples":[format!("{prefix} session.json{example} --if-revision 1")], "options":options,
+        "examples":[format!("{prefix} session.json{example} --if-revision 1")],
+        "arguments":[argument("project", "project-file", true)], "options":options,
         "range":"Integer project sample frames. Start inclusive, end exclusive. With both omitted, use the selected track’s clip extent.",
         "detector":"Absolute peak of either channel, with clip gain and fades before the mixer. Muted clips have no signal. Join interior quiet gaps shorter than the minimum, then round and add padding in samples.",
         "edit":"Retained clips keep their source offsets and timeline positions. Track automation and effects stay in place. Edits that would change retained fade samples or change locked or linked clips are refused. An applied change has one Undo."

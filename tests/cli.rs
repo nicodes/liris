@@ -22457,6 +22457,146 @@ fn canvas_story_first_baseline_round_trips_and_keeps_guarded_history() {
 }
 
 #[test]
+fn canvas_story_incoming_leading_survives_idml_and_preserves_history() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("canvas", args);
+    canvas(&["new", PROJECT, "--width", "300", "--height", "300"]);
+    canvas(&[
+        "start-publication",
+        PROJECT,
+        "--width-mm",
+        "80",
+        "--height-mm",
+        "80",
+    ]);
+    canvas(&["set-page", PROJECT, "page-1", "--folio", "hidden"]);
+    canvas(&[
+        "set-story-style",
+        PROJECT,
+        "body",
+        "--size",
+        "24",
+        "--leading",
+        "1",
+        "--fill",
+        "#12623f",
+    ]);
+    canvas(&[
+        "add-story-style",
+        PROJECT,
+        "second",
+        "--name",
+        "Fixed line",
+        "--size",
+        "16",
+        "--fixed-leading",
+        "20",
+        "--fill",
+        "#782455",
+    ]);
+    canvas(&[
+        "add-story",
+        PROJECT,
+        "article",
+        "--name",
+        "Article",
+        "--text",
+        "HI\nHI\nHI",
+    ]);
+    canvas(&[
+        "set-story-paragraph-style",
+        PROJECT,
+        "article",
+        "2",
+        "--style",
+        "second",
+    ]);
+    canvas(&[
+        "add-story-frame",
+        PROJECT,
+        "text",
+        "--name",
+        "Text",
+        "--page",
+        "page-1",
+        "--rect-mm",
+        "10,10,50,40",
+        "--story",
+        "article",
+    ]);
+    let render = |project: &str, file: &str| {
+        canvas(&["render", project, file, "--board", "page-1", "--scale", "2"]);
+        fs::read(workspace.0.join(file)).unwrap()
+    };
+    let original = render(PROJECT, "legacy-leading.png");
+    let initial = canvas(&["read-stories", PROJECT]);
+    let revision = initial["revision"].as_u64().unwrap();
+    assert!(initial["frames"][0].get("line_spacing").is_none());
+    let before = revision.to_string();
+    let after = (revision + 1).to_string();
+    canvas(&[
+        "set-story-frame",
+        PROJECT,
+        "text",
+        "--line-spacing",
+        "leading",
+        "--first-baseline",
+        "leading",
+        "--if-revision",
+        &before,
+    ]);
+    let changed = render(PROJECT, "leading.png");
+    let (width, _, rgba) = decode_rgba_png(&changed);
+    let last_ink = |color: [u8; 4], first_row_only: bool| {
+        let mut rows = rgba
+            .chunks_exact(4)
+            .enumerate()
+            .filter_map(|(index, pixel)| (pixel == color).then_some(index / width as usize));
+        let top = rows.next().expect("colored text row");
+        rows.filter(|&row| !first_row_only || row < top + 38)
+            .max()
+            .unwrap_or(top)
+    };
+    let first = last_ink([18, 98, 63, 255], true);
+    let second = last_ink([120, 36, 85, 255], false);
+    assert!((second - first).abs_diff(40) <= 1);
+    assert_ne!(original, changed);
+    fails(&[
+        "set-story-frame",
+        PROJECT,
+        "text",
+        "--line-spacing",
+        "legacy",
+        "--if-revision",
+        &before,
+    ]);
+    canvas(&[
+        "export-idml",
+        PROJECT,
+        "leading.idml",
+        "--if-revision",
+        &after,
+    ]);
+    canvas(&["import-idml", "roundtrip.json", "leading.idml"]);
+    let roundtrip = canvas(&["read-stories", "roundtrip.json"]);
+    assert_eq!(roundtrip["frames"][0]["line_spacing"], "leading");
+    assert_eq!(roundtrip["frames"][0]["first_baseline"]["mode"], "leading");
+    assert_eq!(
+        roundtrip["styles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|style| style["name"] == "Fixed line")
+            .unwrap()["fixed_leading"],
+        20.0
+    );
+    assert_eq!(render("roundtrip.json", "roundtrip-leading.png"), changed);
+    canvas(&["undo", PROJECT, "--if-revision", &after]);
+    assert_eq!(render(PROJECT, "undo-leading.png"), original);
+}
+
+#[test]
 fn canvas_indd_preflights_bounded_native_metadata_and_guards_existing_projects() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 
@@ -29573,6 +29713,179 @@ fn photo_dimensions_reject_lossy_layered_resize_without_writes() {
 }
 
 #[test]
+fn cli_descriptions_cover_advertised_commands_in_every_workspace_without_project_io() {
+    let workspace = Workspace::new();
+    for (namespace, detailed_aliases) in [
+        ("draw", &["apply-gradient-preset"][..]),
+        ("canvas", &["apply-gradient-preset"]),
+        ("photo", &["render"]),
+        (
+            "video",
+            &[
+                "read-expressions",
+                "set-expression",
+                "remove-expression",
+                "set-blur",
+                "queue-render",
+                "list-renders",
+                "run-render",
+                "cancel-render",
+                "export-render",
+                "remove-render",
+            ],
+        ),
+        (
+            "audio",
+            &[
+                "strip-silence-tracks",
+                "preview-strip-silence",
+                "strip-silence",
+                "plugin-bounce-tracks",
+                "export-plugin-bounce",
+                "inspect-plugin-bounce",
+                "import-plugin-bounce",
+                "process-plugin-bounce",
+            ],
+        ),
+        ("sculpt", &["inspect"]),
+        ("docs", &["read-range"]),
+    ] {
+        let help = workspace.workspace_ok(namespace, &["help"]);
+        let advertised = help["commands"].as_object().expect("workspace commands");
+        assert!(!advertised.is_empty(), "{namespace}");
+        for (command, syntax) in advertised {
+            let description = workspace.workspace_ok(namespace, &["describe", command]);
+            assert_eq!(
+                description["verb"],
+                command.as_str(),
+                "{namespace} {command}"
+            );
+            assert_eq!(&description["syntax"], syntax, "{namespace} {command}");
+            for field in ["arguments", "options"] {
+                let entries = description[field]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{namespace} {command} has no {field} array"));
+                for entry in entries {
+                    assert!(
+                        entry["name"].as_str().is_some_and(|name| !name.is_empty())
+                            && entry["type"].as_str().is_some_and(|kind| !kind.is_empty())
+                            && entry["required"].is_boolean(),
+                        "{namespace} {command} has incomplete {field}: {entry}"
+                    );
+                }
+            }
+            assert!(
+                description["examples"].as_array().is_some_and(|examples| {
+                    !examples.is_empty()
+                        && examples.iter().all(|example| {
+                            example.as_str().is_some_and(|line| !line.trim().is_empty())
+                        })
+                }),
+                "{namespace} {command} has no usable examples"
+            );
+        }
+        for command in detailed_aliases {
+            assert!(advertised.contains_key(*command), "{namespace} {command}");
+            let description = workspace.workspace_ok(namespace, &["describe", command]);
+            assert_eq!(
+                workspace.workspace_ok(namespace, &[command, "--help"]),
+                description,
+                "{namespace} {command}"
+            );
+        }
+    }
+
+    for (namespace, verb, expected_arguments, required_flags) in [
+        (
+            "video",
+            "read-expressions",
+            &[("project", true), ("frame", false)][..],
+            &[][..],
+        ),
+        (
+            "video",
+            "queue-render",
+            &[
+                ("project", true),
+                ("format", true),
+                ("from", true),
+                ("to", true),
+            ],
+            &["--if-revision"],
+        ),
+        (
+            "video",
+            "export-render",
+            &[("project", true), ("job", true), ("output", true)],
+            &[],
+        ),
+        (
+            "audio",
+            "preview-strip-silence",
+            &[("project", true)],
+            &["--if-revision", "--track"],
+        ),
+        (
+            "audio",
+            "export-plugin-bounce",
+            &[("project", true), ("output", true)],
+            &["--track", "--from", "--to", "--if-revision"],
+        ),
+        (
+            "audio",
+            "inspect-plugin-bounce",
+            &[("project", true), ("request", true), ("take", true)],
+            &["--id", "--plugin", "--if-revision"],
+        ),
+        (
+            "audio",
+            "import-plugin-bounce",
+            &[("project", true), ("request", true), ("take", true)],
+            &["--id", "--plugin", "--approve", "--if-revision"],
+        ),
+        (
+            "audio",
+            "process-plugin-bounce",
+            &[("project", true), ("request", true), ("output", true)],
+            &[
+                "--clap",
+                "--sha256",
+                "--effect",
+                "--execute",
+                "--if-revision",
+            ],
+        ),
+    ] {
+        let description = workspace.workspace_ok(namespace, &["describe", verb]);
+        let arguments = description["arguments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|argument| {
+                (
+                    argument["name"].as_str().unwrap(),
+                    argument["required"].as_bool().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let flags = description["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|option| option["required"] == true)
+            .map(|option| option["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            arguments.as_slice(),
+            expected_arguments,
+            "{namespace} {verb}"
+        );
+        assert_eq!(flags.as_slice(), required_flags, "{namespace} {verb}");
+    }
+    assert!(fs::read_dir(&workspace.0).unwrap().next().is_none());
+}
+
+#[test]
 fn gradient_presets_transfer_editable_stops_and_fit_the_target_without_repositioning() {
     let workspace = Workspace::new();
     for namespace in ["draw", "canvas"] {
@@ -30480,4 +30793,174 @@ fn photo_contact_sheet_plans_and_exports_saved_images_without_mutating() {
     assert_eq!(fs::read(workspace.0.join("sheet.pdf")).unwrap(), pdf);
     assert_eq!(fs::read(workspace.0.join("page.png")).unwrap(), png);
     assert_eq!(fs::read(&project).unwrap(), before);
+}
+
+#[test]
+fn docs_highlight_rules_round_trip_priority_and_direct_styles() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r##"[
+          {"op":"add_sheet","id":"sales","name":"Sales"},
+          {"op":"set_range","sheet":"sales","start":"A1","values":[[2],[5],["=A2+1"]]},
+          {"op":"format_range","sheet":"sales","range":"A3","bold":true,"fill":"#00BB00"}
+        ]"##,
+    ]);
+    let file = workspace.0.join(PROJECT);
+    let before = fs::read(&file).unwrap();
+    workspace.workspace_fails(
+        "docs",
+        &[
+            "add-highlight-rule",
+            PROJECT,
+            "sales",
+            "A1:A3",
+            "--comparison",
+            "between",
+            "--threshold",
+            "1",
+        ],
+    );
+    assert_eq!(fs::read(&file).unwrap(), before);
+    docs(&[
+        "add-highlight-rule",
+        PROJECT,
+        "sales",
+        "A2:A4",
+        "--comparison",
+        "greater_than",
+        "--threshold",
+        "5",
+        "--if-revision",
+        "1",
+    ]);
+    docs(&[
+        "add-highlight-rule",
+        PROJECT,
+        "sales",
+        "A2:A4",
+        "--comparison",
+        "equal",
+        "--threshold",
+        "0",
+        "--color",
+        "#2563EB",
+        "--if-revision",
+        "2",
+    ]);
+    let rules = docs(&[
+        "read-highlight-rules",
+        PROJECT,
+        "sales",
+        "--if-revision",
+        "3",
+    ])["rules"]
+        .clone();
+    assert_eq!(rules[0]["rule"]["comparison"], "equal");
+    let view = docs(&["read-range", PROJECT, "sales", "A1:A4"]);
+    assert_eq!(view["rows"][2][0]["input"], "=A2+1");
+    assert_eq!(view["rows"][3][0], Value::Null);
+    assert_eq!(view["styles"]["A3"], json!({"fill":"#00BB00","bold":true}));
+    assert_eq!(
+        view["highlights"],
+        json!({
+            "A3":{"fill":"#FFC7CE","color":"#9C0006"},"A4":{"color":"#2563EB"}
+        })
+    );
+    docs(&["export", PROJECT, "rules.xlsx"]);
+    docs(&["import", "reopened.json", "rules.xlsx"]);
+    let reopened = docs(&["read-range", "reopened.json", "sheet-1", "A1:A4"]);
+    assert_eq!(reopened["styles"], view["styles"]);
+    assert_eq!(reopened["highlights"], view["highlights"]);
+    assert_eq!(reopened["rows"], view["rows"]);
+    assert_eq!(
+        docs(&["read-highlight-rules", "reopened.json", "sheet-1"])["rules"],
+        rules
+    );
+    docs(&[
+        "clear-highlight-rules",
+        PROJECT,
+        "sales",
+        "A3",
+        "--if-revision",
+        "3",
+    ]);
+    assert!(
+        docs(&["read-range", PROJECT, "sales", "A1:A4"])
+            .get("highlights")
+            .is_none()
+    );
+    docs(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(
+        docs(&["read-range", PROJECT, "sales", "A1:A4"])["highlights"],
+        view["highlights"]
+    );
+}
+
+#[test]
+fn named_versions_are_discoverable_in_every_workspace_and_guard_mutations() {
+    let workspace = Workspace::new();
+    workspace.ok(&["new", PROJECT, "--width", "24", "--height", "16"]);
+    for name in [
+        "draw", "canvas", "photo", "video", "audio", "docs", "sculpt",
+    ] {
+        let info = workspace.workspace_ok(name, &["describe", "create-version"]);
+        assert_eq!(info["verb"], "create-version");
+        assert_eq!(
+            workspace.workspace_ok(name, &["list-versions", PROJECT])["versions"],
+            json!([])
+        );
+    }
+    workspace.workspace_fails("photo", &["create-version", PROJECT, "proof", "Proof"]);
+    let created = workspace.workspace_ok(
+        "docs",
+        &[
+            "create-version",
+            PROJECT,
+            "proof",
+            "Proof",
+            "--if-revision",
+            "0",
+        ],
+    );
+    assert_eq!(created["revision"], 1);
+    assert_eq!(
+        workspace.workspace_ok("sculpt", &["list-versions", PROJECT, "--if-revision", "1"])["versions"]
+            [0]["id"],
+        "proof"
+    );
+    workspace.workspace_fails(
+        "canvas",
+        &["delete-version", PROJECT, "proof", "--if-revision", "1"],
+    );
+    workspace.workspace_fails(
+        "audio",
+        &[
+            "replace-version",
+            PROJECT,
+            "proof",
+            "--confirm",
+            "--if-revision",
+            "0",
+        ],
+    );
+    let removed = workspace.workspace_ok(
+        "video",
+        &[
+            "delete-version",
+            PROJECT,
+            "proof",
+            "--confirm",
+            "--if-revision",
+            "1",
+        ],
+    );
+    assert_eq!(removed["revision"], 2);
+    assert_eq!(
+        workspace.ok(&["list-versions", PROJECT])["versions"],
+        json!([])
+    );
 }

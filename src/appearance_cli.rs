@@ -100,7 +100,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         arguments.push(argument("layer", "layer-id", *action != "read"));
     }
     if syntax.contains("MEMBER...") {
-        arguments.push(json!({"name":"members","type":"layer-or-group-id","required":true,"repeatable":true,"maximum":24}));
+        arguments.push(json!({"name":"members","type":"layer-or-group-id","required":true,"variadic":true,"repeatable":true,"maximum":24}));
     }
     match *action {
         "place_pattern_art" => arguments.push(argument("group", "new-group-id", true)),

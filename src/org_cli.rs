@@ -64,6 +64,8 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("audit", " ORG [--after N]", " ORG --after 0"),
 ];
 
+const PUBLICATION: &str = "The service retains immutable native snapshots of current artwork, Undo/Redo history and their embedded assets. Named versions, revision comments and sync checkpoints stay local.";
+
 fn describe(verb: &str) -> Result<Value> {
     let (_, arguments, example) = COMMANDS
         .iter()
@@ -80,14 +82,18 @@ fn describe(verb: &str) -> Result<Value> {
             json!({"name":"--service-uid","type":"numeric-os-uid","required":true}),
         ]
     };
-    Ok(json!({
+    let mut description = json!({
         "verb":verb,
         "available":liris::org::AVAILABLE,
         "usage":format!("liris org {verb}{arguments}{client}"),
         "required_client_options":options,
         "examples":[format!("liris org {verb}{example}{example_client}")],
         "trust":"Use a private service-owned root and distinct client UIDs. Same-UID demo mode provides policy verification only."
-    }))
+    });
+    if verb == "publish" {
+        description["publication"] = json!(PUBLICATION);
+    }
+    Ok(description)
 }
 
 pub(crate) fn help() -> Value {
@@ -112,7 +118,7 @@ pub(crate) fn help() -> Value {
         "client_options":CLIENT_OPTIONS.trim(),
         "commands":commands,
         "describe":"liris org describe VERB",
-        "publication":"The service retains immutable native snapshots including embedded assets and Undo/Redo. Local checkpoints and revision comments are excluded.",
+        "publication":PUBLICATION,
         "checkout":"Creates a fresh native project with the published history. Existing files are refused.",
         "discovery":"Run liris org list with the selected socket and service UID to discover allowed organizations and projects.",
         "trust":"Production requires service-owned private storage and distinct client UIDs. Same-UID demo mode is policy validation only."
@@ -235,7 +241,7 @@ mod linux {
             ("publish", [project, source]) => {
                 let approve = flags.boolean("--allow-history")?;
                 if !approve {
-                    return Err("Use --allow-history true to approve sharing the full project, embedded assets and Undo/Redo history".into());
+                    return Err("Use --allow-history true to approve sharing current artwork, Undo/Redo history and their embedded assets. Named versions, revision comments and sync checkpoints stay local.".into());
                 }
                 file = Some((source, flags.number("--if-revision")?));
                 Command::Publish {

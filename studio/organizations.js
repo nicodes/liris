@@ -16,7 +16,7 @@ const OrganizationStudio = (() => {
       <section id="organization-review" hidden>
         <p id="organization-summary"></p>
         <label id="organization-consent" hidden><input type="checkbox" id="organization-allow">
-          Share the full project, embedded assets and Undo/Redo history. Local revision comments and sync checkpoints stay private.
+          Share current artwork, Undo/Redo history and their embedded assets. Named versions, revision comments and sync checkpoints stay local.
         </label>
         <div class="organization-actions">
           <button id="organization-publish" type="button">Publish</button>

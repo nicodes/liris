@@ -7,31 +7,34 @@ use liris::{
 use serde_json::{Value, json};
 
 use super::plugin_bounce::{no_leftover, read, required};
-use crate::Result;
+use crate::{Result, argument, option};
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 pub(super) mod linux;
 
 pub(super) fn describe() -> Value {
+    let arguments = [
+        argument("project", "project-file", true),
+        argument("request", "external-bounce-request-zip", true),
+        argument("output", "new-wav-file", true),
+    ];
     let options = [
-        "--clap",
-        "--sha256",
-        "--effect",
-        "--execute",
-        "--if-revision",
-        "--bypass",
-    ]
-    .into_iter()
-    .map(|name| json!({"name":name,"required":name!="--bypass"}))
-    .collect::<Vec<_>>();
+        option("clap", "local-regular-clap-file", true),
+        json!({"name":"--sha256","type":"sha256-hex","required":true,"pattern":"^[0-9a-f]{64}$"}),
+        json!({"name":"--effect","type":"clap-effect-id","required":true,"min_length":1,"max_length":128}),
+        json!({"name":"--execute","type":"boolean","required":true,"values":[true]}),
+        option("if-revision", "nonnegative-integer", true),
+        json!({"name":"--bypass","type":"boolean","required":false,"default":false}),
+    ];
     json!({
         "verb":"process-plugin-bounce",
         "syntax":"liris audio process-plugin-bounce PROJECT REQUEST.zip OUTPUT.wav --clap FILE --sha256 HEX --effect ID --execute true --if-revision N [--bypass BOOL]",
         "examples":["liris audio process-plugin-bounce session.json request.zip wet.wav --clap ./gain.clap --sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --effect org.example.gain --execute true --if-revision 2"],
-        "options":options,
+        "arguments":arguments,"options":options,
         "platform":"x86-64 GNU/Linux with the supported Bubblewrap and glibc runtime paths",
         "scope":"One trusted local stereo CLAP effect at default settings, with fixed-length 44.1 or 48 kHz output. No latency compensation, post-roll, editor, control automation or plug-in scanning. Choose --bypass true for the exact input WAV.",
         "limits":{"plugin_bytes":32 * 1024 * 1024,"frames":1_000_000,"worker_seconds":12},
+        "plugin_identity":"Supply the exact SHA-256 of the selected CLAP file and the plug-in's explicit effect ID.",
         "review":"Use inspect-plugin-bounce and import-plugin-bounce or return the WAV to Studio. Processing leaves the saved project intact."
     })
 }

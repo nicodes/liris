@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use roxmltree::Node;
 
-use crate::publication::story::{MAX_STORY_CHARS, MAX_STYLES, runs};
+use crate::publication::story::{MAX_FIXED_LEADING, MAX_STORY_CHARS, MAX_STYLES, runs};
 
 use super::{
     Artwork, BASE_STYLE, BaselineMode, FirstBaseline, Frame, LIRIS_BODY, Layout, Margins, NONE, NS,
@@ -864,6 +864,7 @@ fn read_frame(
             Some("CapHeight") => Some(BaselineMode::CapHeight),
             Some("XHeight") => Some(BaselineMode::XHeight),
             Some("FixedHeight") => Some(BaselineMode::Fixed),
+            Some("LeadingOffset") => Some(BaselineMode::Leading),
             None if minimum > 0.0 => Some(BaselineMode::Ascent),
             None => None,
             Some(_) => {
@@ -913,6 +914,18 @@ fn read_frame(
             next: reference("NextTextFrame"),
         },
     ))
+}
+
+fn fixed_leading(raw: &str, warnings: &mut BTreeSet<String>) -> Result<Option<f64>, String> {
+    if raw == "Auto" {
+        return Ok(None);
+    }
+    let leading = num(raw)?;
+    let range = 0.0..=MAX_FIXED_LEADING / super::PX_PER_PT;
+    if !range.contains(&leading) {
+        warnings.insert("Unsupported fixed leading is clamped to the Liris story range.".into());
+    }
+    Ok(Some(leading.clamp(*range.start(), *range.end())))
 }
 
 fn local_story_style(
@@ -972,12 +985,12 @@ fn local_story_style(
         style.automatic_leading = num(raw)? / 100.0;
     }
     if let Some(raw) = value("Leading") {
-        style.fixed_leading = (raw != "Auto").then(|| num(raw)).transpose()?;
+        style.fixed_leading = fixed_leading(raw, warnings)?;
     }
     let leading = style
         .fixed_leading
         .map_or(style.automatic_leading, |fixed| fixed / style.size);
-    if !(0.8..=3.0).contains(&leading) {
+    if style.fixed_leading.is_none() && !(0.8..=3.0).contains(&leading) {
         warnings.insert("Unsupported leading is clamped to the Liris story range.".into());
     }
     style.leading = leading.clamp(0.8, 3.0);
@@ -1363,10 +1376,7 @@ fn read_styles(
             return Err("IDML text size is outside 4.5–108 points".into());
         }
         let automatic = value("AutoLeading").map(num).transpose()?.unwrap_or(120.0) / 100.0;
-        let fixed_leading = value("Leading")
-            .filter(|value| *value != "Auto")
-            .map(num)
-            .transpose()?;
+        let fixed_leading = fixed_leading(value("Leading").unwrap_or("Auto"), warnings)?;
         let leading = fixed_leading.map_or(automatic, |leading| leading / size);
         let align = paragraph_alignment(value("Justification").unwrap_or("LeftAlign"), warnings);
         if value("AppliedFont").is_some_and(|face| !face.eq_ignore_ascii_case("DejaVu Sans"))
@@ -1375,7 +1385,7 @@ fn read_styles(
             warnings
                 .insert("Unavailable IDML font faces are replaced by bundled DejaVu Sans.".into());
         }
-        if !(0.8..=3.0).contains(&leading) {
+        if fixed_leading.is_none() && !(0.8..=3.0).contains(&leading) {
             warnings.insert("Unsupported leading is clamped to the Liris story range.".into());
         }
         for option in [

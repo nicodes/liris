@@ -3,13 +3,19 @@
 use std::collections::BTreeMap;
 
 use super::{Node, child, parse_xml};
-use crate::docs::grid::format::{Alignment, CellStyle, NumberFormat};
+use crate::docs::grid::{
+    format::{Alignment, CellStyle, NumberFormat},
+    highlight::Colors,
+};
 
 const MAX_STYLE_RECORDS: usize = 4096;
 const MAX_NODES: u32 = 160_000;
 
 #[derive(Default)]
-pub(super) struct Styles(Vec<CellStyle>);
+pub(super) struct Styles {
+    cells: Vec<CellStyle>,
+    pub(super) differential: Vec<Result<Colors, String>>,
+}
 
 #[derive(Clone, Default)]
 struct Font {
@@ -76,14 +82,17 @@ impl Styles {
             };
             styles.push(tables.cell_style(node, ns, base)?);
         }
-        Ok(Self(styles))
+        Ok(Self {
+            cells: styles,
+            differential: super::super::conditional::read_styles(root, ns)?,
+        })
     }
 
     pub(super) fn cell(&self, cell: Node<'_, '_>) -> Result<Option<&CellStyle>, String> {
         let Some(index) = number_attribute(cell, "s")? else {
             return Ok(None);
         };
-        Ok(record_at(&self.0, index, "cell format")?
+        Ok(record_at(&self.cells, index, "cell format")?
             .filter(|style| **style != CellStyle::default()))
     }
 }

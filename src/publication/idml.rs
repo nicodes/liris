@@ -7,7 +7,7 @@ use crate::Document;
 
 use super::{
     Margins, Side,
-    story::{BaselineMode, FirstBaseline, StoryEdit},
+    story::{BaselineMode, FirstBaseline, LineSpacing, StoryEdit},
 };
 
 mod export;
@@ -85,6 +85,7 @@ impl Style {
     fn same_appearance(&self, other: &Self) -> bool {
         self.size == other.size
             && self.leading == other.leading
+            && self.fixed_leading == other.fixed_leading
             && self.align == other.align
             && self.fill == other.fill
     }
@@ -272,10 +273,14 @@ impl PreparedIdml {
                 format!("idml-style-{}", index + 1)
             };
             style_map.insert(style.id.clone(), id.clone());
-            edits.push(story_edit(json!({
+            let mut edit = json!({
                 "action":if native_body {"set_style"} else {"add_style"},"id":id,"name":style.name,"size":style.size*PX_PER_PT,
                 "leading":style.leading,"align":style.align,"fill":style.fill
-            })));
+            });
+            if let Some(leading) = style.fixed_leading {
+                edit["fixed_leading"] = json!(leading * PX_PER_PT);
+            }
+            edits.push(story_edit(edit));
         }
         let mut frames = std::collections::BTreeMap::new();
         for (index, frame) in model.frames.iter().enumerate() {
@@ -284,6 +289,7 @@ impl PreparedIdml {
             frames.insert(frame.id.clone(), id.clone());
             let mut edit = json!({"action":"add_frame","id":id,"name":frame.name,
                 "page":board_map[&frame.page],
+                "line_spacing":LineSpacing::Leading,
                 "rect":{"x_mm":r.x/PT_PER_MM,"y_mm":r.y/PT_PER_MM,"width_mm":r.w/PT_PER_MM,"height_mm":r.h/PT_PER_MM,"padding_mm":frame.padding/PT_PER_MM}
             });
             if let Some(baseline) = frame.first_baseline {

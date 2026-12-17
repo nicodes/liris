@@ -396,6 +396,7 @@ function mount() {
         <button type="button" data-action="preferences-open">Preferences…</button>
         <button type="button" id="open-new-project">${icon('plus')}New project…</button>
         <button type="button" id="revision-review-open" aria-haspopup="dialog">${icon('undo-2')}Revision history…</button>
+        <button type="button" id="project-versions-open" aria-haspopup="dialog">${icon('bookmark')}Named versions…</button>
         <button type="button" id="action-recipe-open" aria-haspopup="dialog" hidden>${icon('book-open')}Editing actions…</button>
         <button type="button" id="asset-link-open" aria-haspopup="dialog" hidden>${icon('image')}Linked assets…</button>
         <button type="button" id="organization-open" aria-haspopup="dialog" hidden>Organization projects…</button>
@@ -763,7 +764,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP details">
@@ -971,6 +972,8 @@ function mount() {
   ProjectSyncStudio.mount()
   OrganizationStudio.mount()
   RevisionReviewStudio.mount()
+  ProjectVersionsStudio.mount()
+  $('#project-versions-open').addEventListener('click',ProjectVersionsStudio.open)
   $('#revision-review-open').addEventListener('click',RevisionReviewStudio.open)
   ActionRecipesStudio.mount()
   setupStoryEditor()
@@ -4752,9 +4755,11 @@ function storyFrameFields(frame) {
     ${frameField('width_mm','Width (mm)',1)}${frameField('height_mm','Height (mm)',1)}
     ${frameField('padding_mm','Inset (mm)')}
     ${storySelect('first_baseline','First baseline',frame?.first_baseline?.mode ?? 'legacy',
-      [['legacy','Canvas default'],['ascent','Ascent'],['cap-height','Cap height'],['x-height','x-height'],['fixed','Fixed']])}
+      [['legacy','Canvas default'],['ascent','Ascent'],['cap-height','Cap height'],['x-height','x-height'],['fixed','Fixed'],['leading','Leading']])}
     ${storyInput('minimum_baseline','Minimum baseline offset (mm)',frame?.first_baseline?.minimum_mm ?? 0,
       `type="number" step="any" min="0" max="3048" required ${frame?.first_baseline ? '' : 'disabled'}`)}
+    ${storySelect('line_spacing','Line spacing',frame?.line_spacing ?? 'legacy',
+      [['legacy','Canvas line boxes'],['leading','Style leading']])}
     ${frame ? '' : storySelect('story','Manuscript','',[['','Unlinked'],...stories])}
   </div>
   ${story ? `<p class="muted">${escape(story.name)} · frame ${story.frames.indexOf(frame.id)+1} of ${story.frames.length} · ${frame.lines} lines</p>
@@ -4776,12 +4781,15 @@ function storyStyleFields(style) {
   const unique=new Map((doc.font_collections ?? []).flatMap(collection=>collection.fonts.map(face=>[face.font,`${face.family} · ${face.style}`])))
   if (style?.font && !unique.has(style.font)) unique.set(style.font,'Current embedded face')
   let fill=style?.fill ?? '#24292e'
+  const fixed=style?.fixed_leading != null
   if (/^#[0-9a-f]{3}$/i.test(fill)) fill='#'+[...fill.slice(1)].map(char=>char+char).join('')
   return `<div class="story-field-grid">
     ${storyInput('label','Style name',style?.name ?? 'New style','maxlength="150" required')}
     ${storySelect('font','Typeface',style?.font ?? '',[['','Bundled DejaVu Sans'],...unique])}
     ${storyInput('size','Type size (px)',style?.size ?? 14,'type="number" step="any" min="6" max="144" required')}
-    ${storyInput('leading','Line height multiplier',style?.leading ?? 1.3,'type="number" step="any" min="0.8" max="3" required')}
+    ${storySelect('leading_mode','Leading',fixed?'fixed':'automatic',[['automatic','Automatic'],['fixed','Fixed']])}
+    ${storyInput('leading','Line height multiplier',style?.leading ?? 1.3,`type="number" step="any" min="0.8" max="3" required ${fixed?'disabled':''}`)}
+    ${storyInput('fixed_leading','Fixed leading (px)',style?.fixed_leading ?? style?.size ?? 14,`type="number" step="any" min="0" max="432" required ${fixed?'':'disabled'}`)}
     ${storySelect('align','Alignment',style?.align ?? 'left',[['left','Left'],['center','Center'],['right','Right']])}
     ${storyInput('fill','Text color',fill,'type="color"')}
     </div>`
@@ -4867,6 +4875,11 @@ function syncStoryEditor() {
   if(form) {
     if(form.elements.first_baseline)
       form.elements.minimum_baseline.disabled=form.elements.first_baseline.value==='legacy'
+    if(form.elements.leading_mode) {
+      const fixed=form.elements.leading_mode.value==='fixed'
+      form.elements.leading.disabled=fixed
+      form.elements.fixed_leading.disabled=!fixed
+    }
     for(const button of form.querySelectorAll('[data-story-command]'))
       button.setAttribute('aria-disabled',String(stale||session.working||button.disabled))
   }
@@ -4896,15 +4909,18 @@ function storyFormEdit(session, form) {
   if(section==='stories') return {action:verb+'_story',...common,style:values.get('style'),text:values.get('manuscript')}
   if(section==='styles') {
     const font=values.get('font')
+    const leading=values.get('leading_mode')==='fixed' ? {fixed_leading:Number(values.get('fixed_leading'))} :
+      {leading:Number(values.get('leading'))}
     return {action:verb+'_style',...common, ...(font ? {font} : id ? {use_bundled_font:true} : {}),
-      size:Number(values.get('size')),leading:Number(values.get('leading')),align:values.get('align'),fill:values.get('fill')}
+      size:Number(values.get('size')),...leading,align:values.get('align'),fill:values.get('fill')}
   }
   const story=values.get('story')
   const rect=Object.fromEntries(['x_mm','y_mm','width_mm','height_mm','padding_mm'].map(key=>[key,Number(values.get(key))]))
   const mode=values.get('first_baseline')
   const baseline=mode==='legacy' ? (id ? {clear_first_baseline:true} : {}) :
     {first_baseline:{mode,minimum_mm:Number(values.get('minimum_baseline'))}}
-  return {action:verb+'_frame',...common,page:values.get('page'),rect,...baseline,...(story ? {story} : {})}
+  return {action:verb+'_frame',...common,page:values.get('page'),rect,line_spacing:values.get('line_spacing'),
+    ...baseline,...(story ? {story} : {})}
 }
 
 async function commitStoryEditor(edit,notice) {
@@ -5007,7 +5023,7 @@ function setupStoryEditor() {
   })
   dialog.addEventListener('input',event=>{
     if(event.target.name==='paragraph') showStoryParagraph()
-    if(event.target.name==='first_baseline') syncStoryEditor()
+    if(['first_baseline','leading_mode'].includes(event.target.name)) syncStoryEditor()
     if(event.target.closest('#story-form') && !['destination','after'].includes(event.target.name)) storySession.dirty=true
   })
   dialog.addEventListener('change',event=>{
@@ -20505,6 +20521,143 @@ function setupSheetValidation() {
   })
 }
 
+const sheetHighlightComparisons = {
+  greater_than: 'Greater than', greater_than_or_equal: 'At least',
+  less_than: 'Less than', less_than_or_equal: 'At most',
+  equal: 'Equal to', not_equal: 'Not equal to', between: 'Between', not_between: 'Outside',
+}
+
+let sheetHighlightTarget
+
+function sheetHighlightDialog() {
+  return `<dialog id="sheet-highlight-dialog" aria-labelledby="sheet-highlight-heading">
+    <header class="sheet-chart-heading"><h2 id="sheet-highlight-heading">Conditional colors</h2>
+      <button id="sheet-highlight-close" type="button">Close</button>
+    </header>
+    <form id="sheet-highlight-form">
+      <label id="sheet-highlight-saved-label">Saved rules in priority order<select id="sheet-highlight-saved"></select></label>
+      <label>Range<input id="sheet-highlight-range" required spellcheck="false" autocapitalize="characters"></label>
+      <label>Comparison<select id="sheet-highlight-comparison">${Object.entries(sheetHighlightComparisons)
+        .map(([key, label]) => `<option value="${key}">${label}</option>`).join('')}</select></label>
+      <label>Threshold<input type="number" id="sheet-highlight-threshold" step="any" required></label>
+      <label id="sheet-highlight-upper-label" hidden>Upper bound<input type="number" id="sheet-highlight-upper" step="any"></label>
+      <div class="sheet-highlight-colors">
+        <label><input type="checkbox" id="sheet-highlight-use-fill" checked>Fill</label>
+        <input type="color" id="sheet-highlight-fill" value="#ffc7ce" aria-label="Fill color">
+        <label><input type="checkbox" id="sheet-highlight-use-color" checked>Text</label>
+        <input type="color" id="sheet-highlight-color" value="#9c0006" aria-label="Text color">
+      </div>
+      <label class="sheet-highlight-stop"><input type="checkbox" id="sheet-highlight-stop">Stop after this match</label>
+      <p id="sheet-highlight-error" role="alert" hidden></p>
+      <div class="sheet-dialog-actions">
+        <button id="sheet-highlight-reload" type="button" hidden>Reload saved rules</button>
+        <button id="sheet-highlight-clear" type="button">Clear intersecting rules</button>
+        <button id="sheet-highlight-add" type="submit" class="cta">Add rule</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function setSheetHighlightFields(rule) {
+  $('#sheet-highlight-range').value = rule?.range ?? selectedSheetRange()
+  $('#sheet-highlight-comparison').value = rule?.comparison ?? 'greater_than'
+  $('#sheet-highlight-threshold').value = rule?.threshold ?? ''
+  $('#sheet-highlight-upper').value = rule?.upper ?? ''
+  $('#sheet-highlight-use-fill').checked = !rule || Boolean(rule.colors.fill)
+  $('#sheet-highlight-fill').value = rule?.colors.fill ?? '#ffc7ce'
+  $('#sheet-highlight-use-color').checked = !rule || Boolean(rule.colors.color)
+  $('#sheet-highlight-color').value = rule?.colors.color ?? '#9c0006'
+  $('#sheet-highlight-stop').checked = rule?.stop_if_true ?? false
+  syncSheetHighlight()
+}
+
+function loadSheetHighlights() {
+  const sheet = currentSheet()
+  if (!sheet) return
+  const rules = sheet.highlight_rules ?? []
+  sheetHighlightTarget = {prefix: projectPrefix, sheet: sheet.id, revision: doc.revision, rules}
+  const choices = rules.map((rule, index) => new Option(
+    `${rule.range} · ${sheetHighlightComparisons[rule.comparison]} ${rule.threshold}${rule.upper === undefined ? '' : ' to ' + rule.upper}`,
+    String(index),
+  ))
+  $('#sheet-highlight-saved').replaceChildren(new Option('New rule', ''), ...choices)
+  $('#sheet-highlight-saved-label').hidden = !rules.length
+  setSheetHighlightFields()
+}
+
+function syncSheetHighlight() {
+  const target = sheetHighlightTarget
+  if (!target || !$('#sheet-highlight-dialog').open) return
+  const available = target.prefix === projectPrefix && target.sheet === currentSheet()?.id
+  const stale = !available || target.revision !== doc.revision
+  const between = ['between', 'not_between'].includes($('#sheet-highlight-comparison').value)
+  $('#sheet-highlight-upper-label').hidden = !between
+  $('#sheet-highlight-upper').required = between
+  const fill = $('#sheet-highlight-use-fill').checked, color = $('#sheet-highlight-use-color').checked
+  $('#sheet-highlight-fill').disabled = !fill
+  $('#sheet-highlight-color').disabled = !color
+  $('#sheet-highlight-reload').hidden = !available || !stale
+  $('#sheet-highlight-add').disabled = stale || target.saving || (!fill && !color)
+  $('#sheet-highlight-clear').disabled = stale || target.saving || !target.rules.length
+  const error = $('#sheet-highlight-error')
+  error.textContent = !available ? 'This sheet is no longer open.'
+    : stale ? 'The workbook changed. Reload saved rules before editing.' : target.error ?? ''
+  error.hidden = !error.textContent
+}
+
+async function changeSheetHighlight(clear) {
+  const target = sheetHighlightTarget
+  if (!target || target.saving || busy || target.prefix !== projectPrefix ||
+      target.sheet !== currentSheet()?.id || target.revision !== doc.revision) return
+  const range = $('#sheet-highlight-range').value.trim()
+  const rule = {range, comparison: $('#sheet-highlight-comparison').value,
+    threshold: $('#sheet-highlight-threshold').valueAsNumber, colors: {},
+    stop_if_true: $('#sheet-highlight-stop').checked}
+  if ($('#sheet-highlight-upper').required) rule.upper = $('#sheet-highlight-upper').valueAsNumber
+  if ($('#sheet-highlight-use-fill').checked) rule.colors.fill = $('#sheet-highlight-fill').value
+  if ($('#sheet-highlight-use-color').checked) rule.colors.color = $('#sheet-highlight-color').value
+  target.saving = true
+  target.error = ''
+  syncSheetHighlight()
+  const change = clear ? {op: 'clear_highlight_rules', sheet: target.sheet, range}
+    : {op: 'add_highlight_rule', sheet: target.sheet, rule}
+  const saved = await apply([change], target.revision, error => { target.error = error })
+  if (target !== sheetHighlightTarget) return
+  target.saving = false
+  if (saved) $('#sheet-highlight-dialog').close()
+  else syncSheetHighlight()
+}
+
+function setupSheetHighlight() {
+  const dialog = $('#sheet-highlight-dialog'), open = $('#sheet-highlight-open')
+  open.addEventListener('click', () => {
+    if (!currentSheet() || sheetWorking || busy) return
+    dialog.showModal()
+    loadSheetHighlights()
+    $('#sheet-highlight-range').focus()
+  })
+  $('#sheet-highlight-close').addEventListener('click', () => {
+    if (!sheetHighlightTarget?.saving) dialog.close()
+  })
+  dialog.addEventListener('cancel', event => {
+    if (sheetHighlightTarget?.saving) event.preventDefault()
+  })
+  dialog.addEventListener('close', () => {
+    sheetHighlightTarget = undefined
+    open.focus({preventScroll: true})
+  })
+  $('#sheet-highlight-form').addEventListener('input', syncSheetHighlight)
+  $('#sheet-highlight-form').addEventListener('submit', event => {
+    event.preventDefault()
+    changeSheetHighlight(false)
+  })
+  $('#sheet-highlight-clear').addEventListener('click', () => changeSheetHighlight(true))
+  $('#sheet-highlight-reload').addEventListener('click', loadSheetHighlights)
+  $('#sheet-highlight-saved').addEventListener('change', event => {
+    setSheetHighlightFields(sheetHighlightTarget?.rules[event.target.value])
+  })
+}
+
 function sheetStage() {
   return `<div id="sheets-stage" aria-label="Workbook" hidden>
     <div id="sheet-toolbar">
@@ -20519,6 +20672,7 @@ function sheetStage() {
       <button type="button" id="sheet-charts-open" aria-label="Sheet charts" aria-haspopup="dialog"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M8 16v-4m5 4V8m5 8V5"/></svg><span>Charts</span></button>
       <button type="button" id="sheet-tables-open" aria-label="Sheet tables" aria-haspopup="dialog"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3zM3 10h18M9 10v9m6-9v9"/></svg><span>Tables</span></button>
       <button type="button" id="sheet-pivots-open" aria-label="Pivot reports" aria-haspopup="dialog"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 9h16m-11 0v11m4-7h4m-2-2v4"/></svg><span>Pivot</span></button>
+      <button type="button" id="sheet-highlight-open" aria-label="Conditional colors" aria-haspopup="dialog"><span>Highlight</span></button>
       <button type="button" id="sheet-validation-open" aria-label="List validation" aria-haspopup="dialog"><span>Validation</span></button>
       <button type="button" id="sheet-open-paste" data-action="sheet-paste" title="Paste cells" aria-label="Paste cells">${icon('clipboard')}</button>
       </div>
@@ -20567,6 +20721,7 @@ function sheetStage() {
   </div>
   ${sheetFormatDialog()}
   ${sheetValidationDialog()}
+  ${sheetHighlightDialog()}
   <dialog id="sheet-dialog" aria-labelledby="sheet-dialog-heading">
     <form id="sheet-dialog-form">
       <h2 id="sheet-dialog-heading">New sheet</h2>
@@ -20670,7 +20825,9 @@ function renderSheetGrid() {
       const selected = col >= left && col <= right && row >= top && row <= bottom
       const active = col === sheetActive[0] && row === sheetActive[1]
       const draft = sheetDrafts.has(sheetDraftKey(sheet.id, address))
-      const style = sheet.styles?.[address]
+      const highlight = sheet.highlights?.[address]
+      const direct = sheet.styles?.[address]
+      const style = highlight ? {...direct, ...highlight} : direct
       const styled = sheetStyleDisplay(style)
       const display = escape(sheetCellDisplay(cell))
       const outsideList = invalid.has(address)
@@ -20678,7 +20835,7 @@ function renderSheetGrid() {
         : cell?.spill_from ? `Spilled from ${cell.spill_from}` : cell?.spill_range ? `Spills into ${cell.spill_range}` : ''
       cells.push(`<div class="sheet-cell${outsideList ? ' sheet-invalid-list' : ''}${tableClass}${pivotClass}${selected ? ' sheet-selected' : ''}${active ? ' sheet-active' : ''}${draft ? ' sheet-dirty' : ''}${cell?.error ? ' sheet-error' : ''}${sheetColor.test(style?.fill) ? ' sheet-custom-fill' : ''}
         ${typeof cell?.value === 'number' ? ' sheet-number' : ''}" id="sheet-cell-${address}" data-cell="${address}"
-        role="gridcell" aria-colindex="${col + 2}" aria-selected="${selected}" aria-label="${address}${display ? ' ' + display : ''}${outsideList ? ', outside list choices' : ''}"
+        role="gridcell" aria-colindex="${col + 2}" aria-selected="${selected}" aria-label="${address}${display ? ' ' + display : ''}${outsideList ? ', outside list choices' : ''}${highlight ? ', conditional color' : ''}"
         ${title ? `title="${escape(title)}"` : ''} style="left:${sheetRowHead + col * sheetCellWidth}px;${styled}">${display}${cell?.spill_from || cell?.spill_range ? '<i class="sheet-spill" aria-hidden="true"></i>' : ''}</div>`)
     }
     rows.push(`<div class="sheet-data-row" role="row" aria-rowindex="${row + 2}" style="top:${y}px">${cells.join('')}</div>`)
@@ -20790,6 +20947,7 @@ function renderSheets() {
     $('#sheet-validation-bar').hidden = true
   }
   syncSheetValidationDialog()
+  syncSheetHighlight()
   paintSheetFormatDialog()
 }
 
@@ -21177,6 +21335,7 @@ function setupSheets() {
   setupSheetTables()
   setupSheetPivots()
   setupSheetValidation()
+  setupSheetHighlight()
   setupXlsxChartRetry()
   const grid = $('#sheet-grid'), formula = $('#sheet-formula'), address = $('#sheet-address')
   grid.addEventListener('scroll', queueSheetGrid, {passive: true})
@@ -28116,6 +28275,7 @@ function update(next) {
   applyGridPreference()
   preferencesPanel?.sync()
   RevisionReviewStudio.sync()
+  ProjectVersionsStudio.sync()
   ProjectSyncStudio.sync()
   OrganizationStudio.sync()
   photoLibraryChanged()

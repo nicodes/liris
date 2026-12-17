@@ -213,10 +213,10 @@ pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_S
 use presentation::Blend;
 pub use presentation::{BLEND_MODES, MAX_DISPLAY_NAME_BYTES};
 pub use project::{
-    EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, RevisionComparison,
-    RevisionHistory, RevisionLayer, SharedSnapshotInfo, Snapshot, SyncComparison, SyncError,
-    SyncFolder, SyncGuard, SyncHead, SyncResolution, SyncResult, SyncState,
-    inspect_shared_snapshot,
+    EditBatch, MAX_FILE_BYTES, MAX_PROJECT_VERSIONS, ProjectEdit, ProjectError, ProjectFile,
+    ProjectVersion, ProjectVersionEdit, ProjectVersions, RevisionComparison, RevisionHistory,
+    RevisionLayer, SharedSnapshotInfo, Snapshot, SyncComparison, SyncError, SyncFolder, SyncGuard,
+    SyncHead, SyncResolution, SyncResult, SyncState, inspect_shared_snapshot,
 };
 use raster::{
     Adjustment, AssetRecord, Assets, BlankRaster, CloneStroke, MaskOrigin, Raster, RepairStroke,
@@ -1113,6 +1113,11 @@ enum Change {
         id: String,
     },
     FormatRange(docs::FormatRange),
+    AddHighlightRule(docs::AddHighlightRule),
+    ClearHighlightRules {
+        sheet: String,
+        range: String,
+    },
     SetListValidation(docs::SetListValidation),
     ClearListValidation {
         sheet: String,
@@ -1736,6 +1741,8 @@ impl Change {
             | Self::RefreshPivot { .. }
             | Self::RemovePivot { .. }
             | Self::FormatRange(_)
+            | Self::AddHighlightRule(_)
+            | Self::ClearHighlightRules { .. }
             | Self::SetListValidation(_)
             | Self::ClearListValidation { .. }
             | Self::AddParagraph { .. }
@@ -2801,6 +2808,10 @@ impl Document {
             }
             Change::RemovePivot { sheet, id } => self.remove_pivot(&sheet, &id)?,
             Change::FormatRange(edit) => self.format_range(edit, format_work)?,
+            Change::AddHighlightRule(edit) => self.add_highlight_rule(edit)?,
+            Change::ClearHighlightRules { sheet, range } => {
+                self.clear_highlight_rules(&sheet, &range)?
+            }
             Change::SetListValidation(edit) => self.set_list_validation(edit)?,
             Change::ClearListValidation { sheet, range } => {
                 self.clear_list_validation(&sheet, &range)?

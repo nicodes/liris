@@ -34,6 +34,7 @@ use crate::{
 
 mod revision;
 mod sync;
+mod versions;
 use revision::RevisionReview;
 pub use revision::{RevisionComparison, RevisionHistory, RevisionLayer};
 use sync::SyncMark;
@@ -41,6 +42,8 @@ pub use sync::{
     SharedSnapshotInfo, SyncComparison, SyncError, SyncFolder, SyncGuard, SyncHead, SyncResolution,
     SyncResult, SyncState, inspect_shared_snapshot,
 };
+pub use versions::{MAX_PROJECT_VERSIONS, ProjectVersion, ProjectVersionEdit, ProjectVersions};
+use versions::{SavedVersion, SavedVersionData, SavedVersionView, check_version_metadata};
 
 /// Maximum input or persisted project size, including undo and redo history.
 pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
@@ -1558,6 +1561,7 @@ pub enum ProjectEdit {
     ImportMaterialSbs(crate::MaterialSbsImport, bool),
     CommentRevision(RevisionLayer, String),
     RevertRevisionLayer(RevisionLayer),
+    NamedVersion(ProjectVersionEdit),
     Undo,
     Redo,
 }
@@ -1852,6 +1856,7 @@ pub(crate) fn write_embedded_photo(document: &Document) -> Result<Vec<u8>, Strin
         format: FORMAT,
         revision: 0,
         document: document.clone(),
+        versions: Vec::new(),
         past: VecDeque::new(),
         future: VecDeque::new(),
     }
@@ -1865,6 +1870,7 @@ struct StoredProject {
     format: u32,
     revision: u64,
     document: Document,
+    versions: Vec<SavedVersion>,
     past: VecDeque<Document>,
     future: VecDeque<Document>,
 }
@@ -1879,6 +1885,8 @@ struct StoredProjectData {
     format: u32,
     revision: u64,
     document: DocumentData,
+    #[serde(default)]
+    versions: Vec<SavedVersionData>,
     past: VecDeque<DocumentData>,
     future: VecDeque<DocumentData>,
     #[serde(default)]
@@ -1906,6 +1914,8 @@ struct StoredProjectView<'a> {
     format: u32,
     revision: u64,
     document: DocumentView<'a>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    versions: Vec<SavedVersionView<'a>>,
     past: Vec<DocumentView<'a>>,
     future: Vec<DocumentView<'a>>,
     #[serde(skip_serializing_if = "Assets::is_empty")]
@@ -1932,6 +1942,7 @@ impl StoredProjectData {
         if let Some(mark) = &self.sync {
             mark.validate(self.revision)?;
         }
+        check_version_metadata(&self.versions, self.revision)?;
         let assets = Assets::from_records(self.assets).map_err(ProjectError::InvalidDocument)?;
         let audio_assets =
             WavePool::from_records(self.audio_assets).map_err(ProjectError::InvalidDocument)?;
@@ -1969,6 +1980,16 @@ impl StoredProjectData {
             format: self.format,
             revision: self.revision,
             document: load_document(self.document)?,
+            versions: self
+                .versions
+                .into_iter()
+                .map(|version| {
+                    Ok(SavedVersion {
+                        info: version.info,
+                        document: load_document(version.document)?,
+                    })
+                })
+                .collect::<Result<_, ProjectError>>()?,
             past: self
                 .past
                 .into_iter()
@@ -2067,6 +2088,7 @@ impl ProjectFile {
             format: FORMAT,
             revision: 0,
             document,
+            versions: Vec::new(),
             past: VecDeque::new(),
             future: VecDeque::new(),
         };
@@ -2118,6 +2140,11 @@ impl ProjectFile {
             .checked_add(1)
             .ok_or(ProjectError::RevisionOverflow)?;
         let adding_comment = matches!(edit, ProjectEdit::CommentRevision(..));
+        let editing_version = matches!(edit, ProjectEdit::NamedVersion(..));
+        let restoring_version = matches!(
+            edit,
+            ProjectEdit::NamedVersion(ProjectVersionEdit::Restore { .. })
+        );
         match edit {
             ProjectEdit::CaptureInspection(evidence, mode, approved) => {
                 if !approved {
@@ -2427,6 +2454,14 @@ impl ProjectFile {
                 let edited = project.revert_revision_layer(&target)?;
                 project.commit_document(edited, revision);
             }
+            ProjectEdit::NamedVersion(edit) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Named version edits require an expected revision".into(),
+                    ));
+                }
+                project.edit_version(edit, revision)?;
+            }
             ProjectEdit::Undo => project.navigate_history(true, revision)?,
             ProjectEdit::Redo => project.navigate_history(false, revision)?,
         }
@@ -2435,7 +2470,20 @@ impl ProjectFile {
             .document
             .validate()
             .map_err(ProjectError::InvalidDocument)?;
+        let versions_history = editing_version.then(|| {
+            let past = if restoring_version {
+                project.past.len().min(HISTORY)
+            } else {
+                project.past.len()
+            };
+            (past, project.future.len())
+        });
         let bytes = project.encode(limit)?;
+        if let Some((past, future)) = versions_history
+            && (project.past.len() != past || project.future.len() != future)
+        {
+            return Err(ProjectError::OutputTooLarge);
+        }
         if adding_comment
             && !project
                 .review
@@ -2491,9 +2539,16 @@ impl StoredProject {
         }
     }
 
+    fn saved_documents(&self) -> impl Iterator<Item = &Document> {
+        self.past
+            .iter()
+            .chain(&self.future)
+            .chain(self.versions.iter().map(|version| &version.document))
+    }
+
     fn collect_assets(&self) -> Assets {
         let mut assets = self.document.assets.clone();
-        for snapshot in self.past.iter().chain(&self.future) {
+        for snapshot in self.saved_documents() {
             assets.merge(&snapshot.assets);
         }
         assets
@@ -2501,7 +2556,7 @@ impl StoredProject {
 
     fn collect_audio_assets(&self) -> WavePool {
         let mut assets = self.document.audio_assets.clone();
-        for snapshot in self.past.iter().chain(&self.future) {
+        for snapshot in self.saved_documents() {
             assets.merge(&snapshot.audio_assets);
         }
         assets
@@ -2509,7 +2564,7 @@ impl StoredProject {
 
     fn collect_mesh_assets(&self) -> MeshPool {
         let mut assets = self.document.mesh_assets.clone();
-        for snapshot in self.past.iter().chain(&self.future) {
+        for snapshot in self.saved_documents() {
             assets.merge(&snapshot.mesh_assets);
         }
         assets
@@ -2517,7 +2572,7 @@ impl StoredProject {
 
     fn collect_font_assets(&self) -> FontPool {
         let mut assets = self.document.font_assets.clone();
-        for snapshot in self.past.iter().chain(&self.future) {
+        for snapshot in self.saved_documents() {
             assets.merge(&snapshot.font_assets);
         }
         assets
@@ -2525,7 +2580,7 @@ impl StoredProject {
 
     fn collect_raw_assets(&self) -> crate::raster::RawPool {
         let mut assets = self.document.raw_assets.clone();
-        for snapshot in self.past.iter().chain(&self.future) {
+        for snapshot in self.saved_documents() {
             assets.merge(&snapshot.raw_assets);
         }
         assets
@@ -2533,7 +2588,7 @@ impl StoredProject {
 
     fn collect_smart_assets(&self) -> SmartPool {
         let mut assets = self.document.smart_assets.clone();
-        for snapshot in self.past.iter().chain(&self.future) {
+        for snapshot in self.saved_documents() {
             assets.merge(&snapshot.smart_assets);
         }
         assets
@@ -2541,7 +2596,7 @@ impl StoredProject {
 
     fn collect_pdf_assets(&self) -> crate::PdfPool {
         let mut assets = self.document.pdf_assets.clone();
-        for snapshot in self.past.iter().chain(&self.future) {
+        for snapshot in self.saved_documents() {
             assets.merge(&snapshot.pdf_assets);
         }
         assets
@@ -2554,6 +2609,14 @@ impl StoredProject {
             format: self.format,
             revision: self.revision,
             document: self.document.view(false),
+            versions: self
+                .versions
+                .iter()
+                .map(|version| SavedVersionView {
+                    info: &version.info,
+                    document: version.document.view(false),
+                })
+                .collect(),
             past: self
                 .past
                 .iter()
@@ -2627,9 +2690,7 @@ impl StoredProject {
                 && pdf_assets.within_limits()
                 && self.document.typography_work()
                     + self
-                        .past
-                        .iter()
-                        .chain(&self.future)
+                        .saved_documents()
                         .map(Document::typography_work)
                         .sum::<usize>()
                     <= MAX_LAYOUT_WORK
@@ -4771,6 +4832,7 @@ pub(crate) mod tests {
             format: FORMAT,
             revision: 1,
             document: empty,
+            versions: Vec::new(),
             past: VecDeque::new(),
             future: VecDeque::new(),
         };
@@ -4820,6 +4882,7 @@ pub(crate) mod tests {
             format: FORMAT,
             revision: 1,
             document: Document::new(2, 1).unwrap(),
+            versions: Vec::new(),
             past: VecDeque::new(),
             future: VecDeque::new(),
         };
@@ -4872,6 +4935,7 @@ pub(crate) mod tests {
             format: FORMAT,
             revision: 2,
             document: project.document,
+            versions: Vec::new(),
             past: VecDeque::new(),
             future: VecDeque::new(),
         };
@@ -4977,6 +5041,7 @@ pub(crate) mod tests {
             format: FORMAT,
             revision: 3,
             document: document(20),
+            versions: Vec::new(),
             past: VecDeque::from([document(10)]),
             future: VecDeque::from([document(40), document(30)]),
         };
@@ -5046,5 +5111,288 @@ pub(crate) mod tests {
         }
         assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
         assert_eq!(file.read().unwrap().revision, 0);
+    }
+
+    #[test]
+    fn named_versions_keep_linked_picture_and_audio_after_history_eviction_and_pull() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("local.json");
+        let file = ProjectFile::new(&path);
+        let mut doc = Document::new(16, 12).unwrap();
+        doc.edit(&[
+            json!({"op":"set_timeline","fps":24,"frames":2}),
+            json!({"op":"create","id":"counter","kind":"rectangle","x":4,"y":4,"width":8,"height":6}),
+        ])
+        .unwrap();
+        file.create(doc).unwrap();
+        let png = raster_png();
+        let frames = [
+            ("take01.png".into(), png.clone()),
+            ("take02.png".into(), png),
+        ];
+        file.update(
+            Some(0),
+            ProjectEdit::place_sequence(&frames, "video", 0, 0.0, 0.0).unwrap(),
+        )
+        .unwrap();
+        let wav = crate::audio::tests::tone(2, 48_000, 4_000);
+        file.update(Some(1), ProjectEdit::place_wav(&wav, "cue", 0).unwrap())
+            .unwrap();
+        let original = file
+            .update(
+                Some(2),
+                batch(vec![json!({"op":"link","id":"video","clip":"cue"})]),
+            )
+            .unwrap();
+        file.update(
+            Some(3),
+            ProjectEdit::NamedVersion(ProjectVersionEdit::Create {
+                id: "stage".into(),
+                name: "Private local scene".into(),
+            }),
+        )
+        .unwrap();
+        assert_eq!(file.revision_history(Some(4)).unwrap().current, 3);
+        assert_eq!(
+            file.named_versions(Some(4)).unwrap().versions[0].captured_revision,
+            3
+        );
+        file.update(
+            Some(4),
+            batch(vec![
+                json!({"op":"unlink","id":"video"}),
+                json!({"op":"remove_clip","id":"cue"}),
+                json!({"op":"delete","id":"video"}),
+            ]),
+        )
+        .unwrap();
+        let mut revision = 5;
+        for index in 0..=HISTORY {
+            file.update(
+                Some(revision),
+                batch(vec![json!({
+                    "op":"set","id":"counter","opacity":if index%2==0 {0.6} else {0.8}
+                })]),
+            )
+            .unwrap();
+            revision += 1;
+        }
+        let reopened = ProjectFile::new(&path);
+        let persisted: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            persisted["versions"][0]["info"]["name"],
+            "Private local scene"
+        );
+        let raster = persisted["assets"][0]["png"].as_str().unwrap();
+        let audio = persisted["audio_assets"][0]["wav"].as_str().unwrap();
+        let shared = reopened.export_shared_snapshot(revision).unwrap();
+        let text = std::str::from_utf8(&shared).unwrap();
+        assert!(!text.contains("Private local scene"));
+        assert!(!text.contains(raster));
+        assert!(!text.contains(audio));
+        let shared_json: Value = serde_json::from_slice(&shared).unwrap();
+        for key in ["versions", "assets", "audio_assets"] {
+            assert!(shared_json.get(key).is_none(), "{key}");
+        }
+        let incoming = workspace.0.join("invalid-shared.json");
+        assert!(
+            ProjectFile::new(&incoming)
+                .checkout_shared_snapshot(&fs::read(&path).unwrap())
+                .is_err()
+        );
+        assert!(!incoming.exists());
+        let copy = ProjectFile::new(workspace.0.join("checkout.json"));
+        copy.checkout_shared_snapshot(&shared).unwrap();
+        assert!(copy.named_versions(None).unwrap().versions.is_empty());
+        let native_copy = workspace.0.join("native-copy.json");
+        fs::copy(&path, &native_copy).unwrap();
+        assert_eq!(
+            ProjectFile::new(native_copy)
+                .named_versions(None)
+                .unwrap()
+                .versions[0]
+                .id,
+            "stage"
+        );
+
+        let remote = ProjectFile::new(workspace.0.join("remote.json"));
+        remote.create(Document::new(20, 20).unwrap()).unwrap();
+        let directory = workspace.0.join("shared");
+        fs::create_dir(&directory).unwrap();
+        let sync = SyncFolder::open(&directory).unwrap();
+        let published = sync
+            .publish(
+                &remote,
+                "draft",
+                SyncGuard {
+                    if_revision: 0,
+                    if_head: "empty".into(),
+                    resolve: None,
+                    allow_history: true,
+                },
+            )
+            .unwrap();
+        let head = published.comparison.head.unwrap();
+        let pulled = sync
+            .pull(
+                &reopened,
+                "draft",
+                SyncGuard {
+                    if_revision: revision,
+                    if_head: head.token,
+                    resolve: Some(SyncResolution::UseShared),
+                    allow_history: false,
+                },
+            )
+            .unwrap();
+        revision = pulled.comparison.revision;
+        assert_eq!(
+            reopened.named_versions(Some(revision)).unwrap().versions[0].id,
+            "stage"
+        );
+        let after_pull = reopened.read().unwrap().document.inspect();
+        let restored = reopened
+            .update(
+                Some(revision),
+                ProjectEdit::NamedVersion(ProjectVersionEdit::Restore { id: "stage".into() }),
+            )
+            .unwrap();
+        assert_eq!(restored.document.inspect(), original.document.inspect());
+        let undone = reopened
+            .update(Some(restored.revision), ProjectEdit::Undo)
+            .unwrap();
+        assert_eq!(undone.document.inspect(), after_pull);
+        assert_eq!(
+            reopened.named_versions(None).unwrap().versions[0].name,
+            "Private local scene"
+        );
+
+        let mut corrupt = persisted;
+        corrupt["audio_assets"] = json!([]);
+        let invalid = workspace.0.join("missing-audio.json");
+        fs::write(&invalid, serde_json::to_vec(&corrupt).unwrap()).unwrap();
+        assert!(ProjectFile::new(invalid).read().is_err());
+    }
+
+    #[test]
+    fn named_version_writes_are_guarded_bounded_and_never_compact_unrelated_history() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("versions.json");
+        let file = ProjectFile::new(&path);
+        file.create(Document::new(16, 12).unwrap()).unwrap();
+        file.update(
+            Some(0),
+            batch(vec![
+                json!({"op":"create","id":"mark","kind":"rectangle","x":0,"y":0,"width":8,"height":8}),
+            ]),
+        )
+        .unwrap();
+        file.update(Some(1), ProjectEdit::Undo).unwrap();
+        let version = || {
+            ProjectEdit::NamedVersion(ProjectVersionEdit::Create {
+                id: "draft".into(),
+                name: "Draft".into(),
+            })
+        };
+        let before = fs::read(&path).unwrap();
+        assert!(matches!(
+            file.update(None, version()),
+            Err(ProjectError::InvalidEdit(_))
+        ));
+        assert!(matches!(
+            file.update(Some(1), version()),
+            Err(ProjectError::Conflict { .. })
+        ));
+        assert!(matches!(
+            file.update_with_limit(Some(2), version(), before.len()),
+            Err(ProjectError::OutputTooLarge)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        file.update(Some(2), version()).unwrap();
+        assert!(file.update(Some(3), version()).is_err());
+        let redone = file.update(Some(3), ProjectEdit::Redo).unwrap();
+        assert_eq!(redone.document.inspect()["layers"][0]["id"], "mark");
+        let declined = fs::read(&path).unwrap();
+        for edit in [
+            ProjectVersionEdit::Delete {
+                id: "draft".into(),
+                confirm: false,
+            },
+            ProjectVersionEdit::Replace {
+                id: "draft".into(),
+                confirm: false,
+            },
+            ProjectVersionEdit::Rename {
+                id: "draft".into(),
+                name: "a".repeat(81),
+            },
+        ] {
+            assert!(
+                file.update(Some(4), ProjectEdit::NamedVersion(edit))
+                    .is_err()
+            );
+            assert_eq!(fs::read(&path).unwrap(), declined);
+        }
+        file.update(
+            Some(4),
+            ProjectEdit::NamedVersion(ProjectVersionEdit::Rename {
+                id: "draft".into(),
+                name: "Retained".into(),
+            }),
+        )
+        .unwrap();
+        file.update(
+            Some(5),
+            ProjectEdit::NamedVersion(ProjectVersionEdit::Replace {
+                id: "draft".into(),
+                confirm: true,
+            }),
+        )
+        .unwrap();
+        let retained = file.named_versions(Some(6)).unwrap().versions.remove(0);
+        assert_eq!(
+            (
+                retained.id.as_str(),
+                retained.name.as_str(),
+                retained.created_revision,
+                retained.captured_revision
+            ),
+            ("draft", "Retained", 3, 5)
+        );
+        let restored = file
+            .update(
+                Some(6),
+                ProjectEdit::NamedVersion(ProjectVersionEdit::Restore { id: "draft".into() }),
+            )
+            .unwrap();
+        assert_eq!(restored.document.inspect()["layers"][0]["id"], "mark");
+        file.update(
+            Some(7),
+            ProjectEdit::NamedVersion(ProjectVersionEdit::Delete {
+                id: "draft".into(),
+                confirm: true,
+            }),
+        )
+        .unwrap();
+        assert!(file.named_versions(Some(8)).unwrap().versions.is_empty());
+        let mut revision = 8;
+        for index in 0..MAX_PROJECT_VERSIONS {
+            file.update(
+                Some(revision),
+                ProjectEdit::NamedVersion(ProjectVersionEdit::Create {
+                    id: format!("kept-{index}"),
+                    name: format!("Kept {index}"),
+                }),
+            )
+            .unwrap();
+            revision += 1;
+        }
+        let full = fs::read(&path).unwrap();
+        assert!(file.update(Some(revision), version()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), full);
+        assert_eq!(
+            file.named_versions(Some(revision)).unwrap().versions.len(),
+            MAX_PROJECT_VERSIONS
+        );
     }
 }

@@ -102,7 +102,7 @@ impl CellStyle {
     }
 }
 
-fn is_rgb(text: &str) -> bool {
+pub(super) fn is_rgb(text: &str) -> bool {
     text.strip_prefix('#')
         .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }

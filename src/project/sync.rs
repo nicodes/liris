@@ -550,7 +550,7 @@ fn authorize_change(
     }
     if publish && state != SyncState::Matched && !guard.allow_history {
         return Err(SyncError::Invalid(
-            "Publishing shares the native project including Undo/Redo history and embedded assets. Local checkpoints and revision comments stay local. Explicit approval is required.",
+            "Publishing shares current artwork, Undo/Redo history and their embedded assets. Named versions, checkpoints and revision comments stay local. Explicit approval is required.",
         ));
     }
     Ok(())
@@ -632,13 +632,14 @@ fn open_shared_snapshot(bytes: &[u8]) -> Result<StoredProject, SyncError> {
     let data: StoredProjectData = serde_json::from_slice(bytes)
         .map_err(|_| SyncError::Corrupt("The shared snapshot is invalid"))?;
     if data.sync.is_some()
+        || !data.versions.is_empty()
         || data
             .review
             .as_ref()
             .is_some_and(|review| !review.comments.is_empty())
     {
         return Err(SyncError::Corrupt(
-            "The shared snapshot contains local sync or review data",
+            "The shared snapshot contains local sync, review or version data",
         ));
     }
     let project = data
@@ -646,7 +647,7 @@ fn open_shared_snapshot(bytes: &[u8]) -> Result<StoredProject, SyncError> {
         .map_err(|_| SyncError::Corrupt("The shared snapshot is invalid"))?;
     if project.collect_smart_assets().contains_local_sync_data() {
         return Err(SyncError::Corrupt(
-            "A shared Smart Object contains a local checkpoint or revision comment",
+            "A shared Smart Object contains a local checkpoint, revision comment or named version",
         ));
     }
     Ok(project)
@@ -706,16 +707,24 @@ impl ProjectFile {
 }
 
 fn checked_shared_bytes(local: &mut StoredProject) -> Result<Vec<u8>, SyncError> {
-    if local.collect_smart_assets().contains_local_sync_data() {
-        return Err(SyncError::Invalid(
-            "An embedded Smart Object contains a local checkpoint or revision comment",
-        ));
-    }
-    let bytes = shared_bytes(local)?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(ProjectError::OutputTooLarge.into());
-    }
-    Ok(bytes)
+    let versions = std::mem::take(&mut local.versions);
+    let result = if local.collect_smart_assets().contains_local_sync_data() {
+        Err(SyncError::Invalid(
+            "An embedded Smart Object contains a local checkpoint, revision comment or named version",
+        ))
+    } else {
+        shared_bytes(local)
+            .map_err(SyncError::from)
+            .and_then(|bytes| {
+                if bytes.len() as u64 > MAX_FILE_BYTES {
+                    Err(ProjectError::OutputTooLarge.into())
+                } else {
+                    Ok(bytes)
+                }
+            })
+    };
+    local.versions = versions;
+    result
 }
 
 fn shared_bytes(local: &mut StoredProject) -> Result<Vec<u8>, ProjectError> {

@@ -1,4 +1,4 @@
-use liris::RevisionLayer;
+use liris::{ProjectVersionEdit, RevisionLayer};
 
 use super::{
     ApiError, ApiResult, Bytes, PNG, ProjectEdit, ProjectFile, Reply, SlottedBody, StatusCode,
@@ -8,7 +8,7 @@ use super::{
 pub(super) fn matches(endpoint: &str) -> bool {
     matches!(
         endpoint,
-        "revision-history" | "revision-diff" | "revision-preview.png"
+        "revision-history" | "revision-diff" | "revision-preview.png" | "project-versions"
     )
 }
 
@@ -29,6 +29,15 @@ pub(super) fn get(
             .ok_or_else(|| ApiError::invalid(format!("Expected a saved revision ID for {key}")))
     };
     let output = match endpoint {
+        "project-versions" => {
+            if !fields.is_empty() {
+                return Err(ApiError::invalid("Unexpected project version options"));
+            }
+            json!(
+                file.named_versions(Some(revision))
+                    .map_err(ApiError::edit)?
+            )
+        }
         "revision-history" => {
             if !fields.is_empty() {
                 return Err(ApiError::invalid("Unexpected revision history options"));
@@ -107,5 +116,33 @@ pub(super) fn update(
     Ok(json_reply(
         StatusCode::OK,
         json!({"revision":saved.revision,"action":action}),
+    ))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditVersion {
+    revision: u64,
+    edit: ProjectVersionEdit,
+}
+
+pub(super) fn update_version(
+    studio: &Studio,
+    project: Option<&str>,
+    body: &[u8],
+) -> ApiResult<Reply> {
+    let request: EditVersion = decode(body, "Invalid named version edit")?;
+    let (_, path) = studio.map_project(project)?;
+    let action = request.edit.action();
+    let id = request.edit.id().to_owned();
+    let saved = ProjectFile::new(path)
+        .update(
+            Some(request.revision),
+            ProjectEdit::NamedVersion(request.edit),
+        )
+        .map_err(ApiError::edit)?;
+    Ok(json_reply(
+        StatusCode::OK,
+        json!({"revision":saved.revision,"action":action,"id":id}),
     ))
 }

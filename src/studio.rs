@@ -795,6 +795,13 @@ pub(super) fn help() -> Value {
         "upload_media":SMART_UPLOAD
     });
     help["publication"] = crate::canvas::publication::help();
+    help["project_versions"] = json!({
+        "list":"GET [PROJECT_PREFIX]/project-versions?revision=N",
+        "edit":"POST [PROJECT_PREFIX]/project-version",
+        "request":{"revision":3,"edit":{"action":"create","id":"proof-a","name":"Proof A"}},
+        "max_versions":liris::MAX_PROJECT_VERSIONS,
+        "scope":"Stored in local native project files. Shared sync and transfer exclude named versions and their private assets."
+    });
     help["revision_review"] = json!({
         "history":"GET [PROJECT_PREFIX]/revision-history?revision=N",
         "compare":"GET [PROJECT_PREFIX]/revision-diff?revision=N&from=ID&to=ID",
@@ -3318,6 +3325,9 @@ impl Studio {
             Post::RevisionReview(project, comment) => {
                 revisions::update(self, project.as_deref(), comment, &body)
             }
+            Post::NamedVersion(project) => {
+                revisions::update_version(self, project.as_deref(), &body)
+            }
             Post::Extension(request) => request.run(self, &body),
             Post::ProjectSync(request) => request.run(self, &body),
             Post::Organizations(request) => request.run(self, &body),
@@ -4748,6 +4758,7 @@ enum Post {
     Organizations(organizations::Request),
     PdfRecognize(Option<String>),
     RevisionReview(Option<String>, bool),
+    NamedVersion(Option<String>),
     ActionRecipe(action_recipes::Request),
     PdfUnlock(Option<String>),
     PdfProtect(Option<String>),
@@ -4929,6 +4940,14 @@ impl Post {
                 ));
             }
             return Ok(Self::PdfRecognize(project.map(str::to_owned)));
+        }
+        if endpoint == "project-version" {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Named version edits take a guarded JSON body",
+                ));
+            }
+            return Ok(Self::NamedVersion(project.map(str::to_owned)));
         }
         if matches!(endpoint, "revision-comment" | "revert-revision-layer") {
             if query.is_some() {
@@ -7722,7 +7741,7 @@ where
             "Expected slide image options of at most 8 KiB",
         ),
         Post::AssetLink(request) => request.limits(),
-        Post::RevisionReview(..) => (
+        Post::RevisionReview(..) | Post::NamedVersion(..) => (
             JSON,
             8 * 1024,
             "Expected a revision edit JSON body of at most 8 KiB",

@@ -595,11 +595,11 @@ pub(super) fn stamp_options(verb: &str) -> Vec<Value> {
     let mut options = vec![
         json!({"name":"--points","type":"json-array","required":true,"minimum_items":1,"maximum_items":8192,
          "item":"[x,y] or [x,y,pressure]","pressure_minimum":0,"pressure_maximum":1,"pressure_default":1}),
-        json!({"name":"--size","type":"number","minimum":0.5,"maximum":5000,"default":20}),
-        json!({"name":"--hardness","type":"number","minimum":0,"maximum":1,"default":1}),
-        json!({"name":"--opacity","type":"number","minimum":0,"maximum":1,"default":1}),
-        json!({"name":"--flow","type":"number","minimum":0,"maximum":1,"default":1}),
-        json!({"name":"--spacing","type":"number","minimum":0,"maximum":10,"default":0.1}),
+        json!({"name":"--size","required":false,"type":"number","minimum":0.5,"maximum":5000,"default":20}),
+        json!({"name":"--hardness","required":false,"type":"number","minimum":0,"maximum":1,"default":1}),
+        json!({"name":"--opacity","required":false,"type":"number","minimum":0,"maximum":1,"default":1}),
+        json!({"name":"--flow","required":false,"type":"number","minimum":0,"maximum":1,"default":1}),
+        json!({"name":"--spacing","required":false,"type":"number","minimum":0,"maximum":10,"default":0.1}),
     ];
     if matches!(verb, "clone" | "heal") {
         options.extend([
@@ -608,23 +608,25 @@ pub(super) fn stamp_options(verb: &str) -> Vec<Value> {
             json!({"name":"--source-layer","type":"raster-layer-id","required":false,"default":"target layer"}),
         ]);
     } else if matches!(verb, "repair" | "preview-repair") {
-        options.push(json!({"name":"--method","type":"enum","values":PHOTO_REPAIR_METHODS,"default":PHOTO_REPAIR_METHODS[0]}));
-        options.push(json!({"name":"--preserve-edges","type":"boolean","default":false,"requires":{"--method":"texture"}}));
+        options.push(json!({"name":"--method","required":false,"type":"enum","values":PHOTO_REPAIR_METHODS,"default":PHOTO_REPAIR_METHODS[0]}));
+        options.push(json!({"name":"--preserve-edges","required":false,"type":"boolean","default":false,"requires":{"--method":"texture"}}));
     } else if matches!(
         verb,
         "paint" | "paint-texture" | "paint-texture-mask" | "paint-texture-channel"
     ) {
         if verb == "paint" {
-            options.push(json!({"name":"--target","type":"enum","values":["pixels","mask"],"default":"pixels"}));
+            options.push(json!({"name":"--target","required":false,"type":"enum","values":["pixels","mask"],"default":"pixels"}));
         }
         if matches!(verb, "paint" | "paint-texture") {
-            options.push(json!({"name":"--color","type":"hex-rgb","default":"#000000"}));
+            options.push(
+                json!({"name":"--color","required":false,"type":"hex-rgb","default":"#000000"}),
+            );
         }
         options.push(
-            json!({"name":"--mode","type":"enum","values":["normal","erase"],"default":"normal"}),
+            json!({"name":"--mode","required":false,"type":"enum","values":["normal","erase"],"default":"normal"}),
         );
     }
-    options.push(json!({"name":"--pressure","type":"enum","values":["none","size","opacity","both"],"default":"none"}));
+    options.push(json!({"name":"--pressure","required":false,"type":"enum","values":["none","size","opacity","both"],"default":"none"}));
     options
 }
 

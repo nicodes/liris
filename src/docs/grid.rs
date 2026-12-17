@@ -36,8 +36,10 @@ pub use pivot::GRID_MAX_PIVOTS;
 pub(crate) use pivot::PivotEdit;
 mod merge;
 pub use merge::MergeFormat;
+mod highlight;
 mod macros;
 mod ods;
+pub(crate) use highlight::AddHighlightRule;
 mod validation;
 pub(crate) use validation::SetListValidation;
 mod xlsx;
@@ -273,6 +275,8 @@ pub(super) struct Sheet {
     pivots: Vec<pivot::Pivot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     list_validation: Vec<validation::ListRule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    highlight_rules: Vec<highlight::Rule>,
 }
 
 #[derive(Deserialize)]
@@ -345,6 +349,7 @@ fn validate_sheets(sheets: &[Sheet]) -> Result<(), String> {
     chart::validate(sheets)?;
     table::validate(sheets)?;
     pivot::validate(sheets)?;
+    highlight::validate_sheets(sheets)?;
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
     let mut input_count = 0;
@@ -534,6 +539,11 @@ impl Docs {
                                 .collect::<Vec<_>>()
                         );
                     }
+                    if !sheet.highlight_rules.is_empty() {
+                        info["highlight_rules"] = json!(sheet.highlight_rules);
+                        info["highlights"] =
+                            json!(highlight::project(&sheet.highlight_rules, cells, None));
+                    }
                     if !sheet.list_validation.is_empty() {
                         info["list_validation"] = json!(sheet.list_validation);
                         info["list_validation_invalid"] = json!(sheet.invalid_list_cells(None));
@@ -598,6 +608,7 @@ impl Document {
                 tables: Vec::new(),
                 pivots: Vec::new(),
                 list_validation: Vec::new(),
+                highlight_rules: Vec::new(),
             })
     }
 
@@ -721,6 +732,11 @@ impl Document {
             .collect::<BTreeMap<_, _>>();
         if !styles.is_empty() {
             output["styles"] = json!(styles);
+        }
+        let highlights =
+            highlight::project(&sheet.highlight_rules, &calculated[index], Some(range));
+        if !highlights.is_empty() {
+            output["highlights"] = json!(highlights);
         }
         Ok(output)
     }

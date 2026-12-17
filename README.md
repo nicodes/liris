@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 9953585e3e2c85041bd4de7b5e95e8f998a6024da4323e616e08ca587e0b0c41 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 78cd340af59a90d59e895a3e03e3ad5d571e1b7ee24ac404a8224b770d39a79c -->
 
 # Liris
 
@@ -160,6 +160,27 @@ liris draw render panel-review.json review-after.png --if-revision 6
 ```
 
 Use `revision` as the current write guard and entries from `list-revisions` as the comparison IDs. A comment advances the write guard without adding an artwork snapshot. Comments travel in the project file for as long as the compared snapshots are retained. Older files can include unidentified steps. A selective revert creates one undoable edit for an existing top-level vector layer. It refuses conflicting changes, locked or removed layers, unsupported structure and asset-backed edits.
+
+### Keep a named version
+
+In **Project → Named versions**, save the current document under a name. Each workspace reads the same collection. An agent can recheck the revision and version ID before restoring a previous design.
+
+```sh
+liris draw new orchard.json --width 360 --height 240
+liris draw create orchard.json ellipse fruit --x 100 --y 40 --width 160 --height 160 --fill '#d96c3c'
+liris draw create-version orchard.json apricot 'First color' --if-revision 1
+liris canvas list-versions orchard.json --if-revision 2
+liris draw set orchard.json fruit --fill '#618966' --if-revision 2
+liris photo rename-version orchard.json apricot 'Apricot' --if-revision 3
+liris draw restore-version orchard.json apricot --if-revision 4
+liris draw undo orchard.json --if-revision 5
+liris draw replace-version orchard.json apricot --confirm --if-revision 6
+liris draw delete-version orchard.json apricot --confirm --if-revision 7
+```
+
+The ID stays the same when a version is renamed or replaced. Restoring adds an Undo step and clears Redo. Saving, renaming, replacing and deleting versions change the project revision while keeping its artwork history. Replace and delete both require confirmation. A project holds up to 16 named versions with names up to 80 characters. These versions survive ordinary history trimming. A save can fail when the project has no space for another snapshot.
+
+A copy of the native file includes its named versions. Older readers may reject files that contain them. Shared sync omits version metadata and assets used only in those versions. A pull preserves local versions. Once you restore a version, its artwork can be shared through the current document or approved history.
 
 ### Refresh linked artwork
 
@@ -752,6 +773,24 @@ liris canvas render headline-copy.json typeset.png --board page-1 --scale 2
 ```
 
 The `legacy` setting preserves the previous native layout. The baseline is set separately in each continuation frame. Review any import warnings, the resulting line breaks and overset before printing.
+
+### Set the distance between baselines
+
+Choose **Style leading** on a story frame to set the distance to each new baseline from the incoming line. Fixed leading uses a distance in CSS pixels. Automatic leading multiplies the largest visible type size on that row. **Leading** as a first baseline uses the same spacing at the top of the frame, subject to the saved minimum.
+
+```sh
+liris canvas new timetable.json --width 480 --height 320
+liris canvas start-publication timetable.json --width-mm 120 --height-mm 80 --layout single
+liris canvas set-parent timetable.json parent-a --folios false
+liris canvas add-story-style timetable.json times --name Times --size 18 --fixed-leading 30
+liris canvas add-story timetable.json board --name Departures --style times --text 'Early departures on the coast line run every twenty minutes from North Pier to Ferry Square.'
+liris canvas add-story-frame timetable.json west --name West --page page-1 --rect-mm 8,10,100,60,3 --story board --line-spacing leading --first-baseline leading --if-revision 4
+liris canvas read-stories timetable.json
+liris canvas set-story-style timetable.json times --leading 1.4 --if-revision 5
+liris canvas export-idml timetable.json timetable.idml --if-revision 6
+```
+
+IDML import uses style leading. Fixed distances convert to points for interchange. Use `--line-spacing legacy` on a frame to return to native line boxes. Other saved frames retain their spacing.
 
 ### Flow a table across pages and wrap text around art
 
@@ -3025,6 +3064,28 @@ liris docs import catalog-cells.json catalog.xlsx --without-tables
 ```
 
 On import, each sheet gets new table IDs starting at `table-1`. Find them with `liris docs inspect catalog-copy.json`. The table above keeps its name `Inventory`.
+
+### Highlight cells by value
+
+In **Docs → Sheets → Conditional colors**, choose a rectangular range, a comparison and a number. Set the background, the text color or both. This example turns low stock red and marks the reorder window in yellow.
+
+```sh
+liris docs new inventory.json
+liris docs add-sheet inventory.json stock --name Stock
+liris docs set-range inventory.json stock A1 --values '[["Item","Boxes","Units"],["Tea",3,"=B2*4"],["Cocoa",1,"=B3*4"],["Mint",2,"=B4*4"]]'
+liris docs add-highlight-rule inventory.json stock C2:C4 --comparison less_than --threshold 6 --if-revision 2
+liris docs add-highlight-rule inventory.json stock C2:C4 --comparison between --threshold 6 --upper 10 --fill '#FFE299' --if-revision 3
+liris docs read-highlight-rules inventory.json stock C2:C4 --if-revision 4
+liris docs read-range inventory.json stock A1:C4 --if-revision 4
+liris docs export inventory.json inventory.xlsx
+liris docs import stock.json inventory.xlsx
+liris docs clear-highlight-rules inventory.json stock C3 --if-revision 4
+liris docs undo inventory.json --if-revision 5
+```
+
+New rules have first priority. Each color comes from its first matching rule. Use `--stop-if-true true` to skip lower rules on a match. Clearing a range removes each entire rule that intersects it. The calculated colors stay separate from the cell's direct style and update as formulas change.
+
+The eight comparisons are `greater_than`, `greater_than_or_equal`, `less_than`, `less_than_or_equal`, `equal`, `not_equal`, `between` and `not_between`. Blanks compare as zero, text and booleans sort above numbers, and errors do not match. Between comparisons take ordered inclusive bounds. A sheet holds up to 64 rules, covering at most 65,536 cell positions across the workbook in total. XLSX import rejects unsupported rule types, multi-area rules, formula thresholds and unsupported styles.
 
 ### Summarize a range with a pivot report
 

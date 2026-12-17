@@ -22,9 +22,9 @@ const ProjectSyncStudio = (() => {
       <section id="project-sync-review" hidden>
         <p id="project-sync-counts"></p>
         <p id="project-sync-publish-info" hidden>Publishing advances the shared head. Earlier shared snapshots remain available in the folder.</p>
-        <p id="project-sync-pull-info" hidden>Pulling applies shared artwork as one local Undo step and clears local Redo. Shared history stays in the shared snapshot.</p>
+        <p id="project-sync-pull-info" hidden>Pulling applies shared artwork as one local Undo step and clears local Redo. Shared history stays in the shared snapshot. Local named versions stay in this project.</p>
         <label id="project-sync-consent" hidden><input id="project-sync-allow" type="checkbox">
-          Share the full project, including embedded assets and Undo/Redo history. Local revision comments and sync checkpoints stay private.
+          Share current artwork, Undo/Redo history and their embedded assets. Named versions, revision comments and sync checkpoints stay local.
         </label>
         <div class="project-sync-actions">
           <button type="button" id="project-sync-publish">Publish</button>

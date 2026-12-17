@@ -290,3 +290,187 @@ const RevisionReviewStudio = (() => {
 
   return {markup,mount,open,sync}
 })()
+
+const ProjectVersionsStudio = (() => {
+  const element = name => $('#project-version-' + name)
+  let active
+
+  function markup() {
+    return `<dialog id="project-version-dialog" aria-labelledby="project-version-heading">
+      <header><h2 id="project-version-heading" tabindex="-1">Named versions</h2>
+        <button id="project-version-close" type="button">Close</button></header>
+      <p class="muted">Copies of this project file include its named versions. Sync and shared transfer keep named versions local.</p>
+      <form id="project-version-create">
+        <label for="project-version-new-name">New version name</label>
+        <input id="project-version-new-name" type="text" maxlength="160" required>
+        <button id="project-version-add" type="submit">Save current version</button>
+      </form>
+      <section id="project-version-saved" hidden>
+        <label for="project-version-list">Saved version</label>
+        <select id="project-version-list"></select>
+        <p id="project-version-info" class="muted"></p>
+        <form id="project-version-rename">
+          <label for="project-version-name">Version name</label>
+          <input id="project-version-name" type="text" maxlength="160" required>
+          <button id="project-version-rename-button" type="submit">Rename</button>
+        </form>
+        <div class="project-version-actions">
+          <button id="project-version-restore" type="button">Restore…</button>
+          <button id="project-version-replace" type="button">Replace with current…</button>
+          <button id="project-version-delete" type="button">Delete…</button>
+        </div>
+      </section>
+      <div class="project-version-actions">
+        <button id="project-version-refresh" type="button">Refresh versions</button>
+        <p id="project-version-status" role="status"></p>
+      </div>
+      <p id="project-version-error" role="alert"></p>
+    </dialog>`
+  }
+
+  function surface() {
+    return active && active.prefix === projectPrefix && active.dialog.open
+  }
+
+  function selected() {
+    return active?.versions.find(version => version.id === element('list').value)
+  }
+
+  function sync() {
+    if (!active) return
+    const stale = active.prefix !== projectPrefix || active.revision !== doc.revision
+    const enabled = !stale && !active.work && !busy && !importing && !drag
+    const version = selected()
+    element('add').disabled = !enabled || active.versions.length >= active.limit
+    element('list').disabled = Boolean(active.work)
+    element('close').disabled = active.work === 'write'
+    element('refresh').disabled = Boolean(active.work) || active.prefix !== projectPrefix
+    for (const id of ['rename-button','restore','replace','delete']) {
+      element(id).disabled = !enabled || !version
+    }
+    element('status').textContent = stale && !active.work
+      ? 'The project changed. Refresh versions before editing.'
+      : active.message
+  }
+
+  function selectVersion() {
+    const version = selected()
+    element('name').value = version?.name ?? ''
+    element('info').textContent = version ? `Captured at revision ${version.captured_revision} · ID ${version.id}` : ''
+    sync()
+  }
+
+  async function refresh(preferred, message) {
+    const session = active
+    if (!surface() || session.work) return
+    const revision = doc.revision
+    const controller = new AbortController()
+    session.controller = controller
+    session.work = 'read'
+    session.message = 'Loading versions…'
+    element('error').textContent = ''
+    sync()
+    try {
+      const data = await request(session.prefix + '/project-versions?' + new URLSearchParams({revision}), {signal:controller.signal})
+      if (active !== session || !surface() || doc.revision !== revision) return
+      session.revision = revision
+      session.versions = data.versions
+      session.limit = data.limit
+      element('saved').hidden = !data.versions.length
+      element('list').replaceChildren(...data.versions.map(version => new Option(version.name, version.id)))
+      if (data.versions.some(version => version.id === preferred)) element('list').value = preferred
+      selectVersion()
+      session.message = message ?? (data.versions.length
+        ? `${data.versions.length} of ${data.limit} version slots used`
+        : 'No named versions yet.')
+    } catch (error) {
+      if (active === session && !controller.signal.aborted) element('error').textContent = error.message
+    } finally {
+      if (active === session) {
+        session.work = undefined
+        if (session.message === 'Loading versions…') session.message = ''
+        sync()
+      }
+    }
+  }
+
+  function open() {
+    if (!doc || active || busy || importing || drag) return
+    const dialog = element('dialog')
+    active = {dialog,prefix:projectPrefix,revision:doc.revision,versions:[],limit:0,message:''}
+    element('saved').hidden = true
+    element('new-name').value = ''
+    $('#project-menu').hidePopover()
+    dialog.showModal()
+    element('heading').focus()
+    refresh()
+  }
+
+  async function save(action) {
+    const session = active, version = selected()
+    if (!surface() || session.work || session.revision !== doc.revision || busy || importing || drag) return
+    if (action !== 'create' && !version) return
+    const id = action === 'create' ? 'v-' + crypto.randomUUID() : version.id
+    const edit = {action,id}
+    if (action === 'create' || action === 'rename') {
+      edit.name = element(action === 'create' ? 'new-name' : 'name').value.trim()
+      if (!edit.name) return
+    }
+    const questions = {
+      restore: 'Restore this version as a new edit and clear Redo? Undo will return to the current artwork.',
+      replace: 'Replace the saved contents of this named version with the current artwork?',
+      delete: 'Delete this named version from the project file?'
+    }
+    if (questions[action] && !window.confirm(questions[action])) return
+    if (action === 'replace' || action === 'delete') edit.confirm = true
+    session.work = 'write'
+    session.message = 'Saving…'
+    element('error').textContent = ''
+    sync()
+    let saved = false
+    try {
+      await request(session.prefix + '/project-version', {
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({revision:session.revision,edit})
+      })
+      saved = true
+      if (action === 'create') element('new-name').value = ''
+    } catch (error) {
+      if (active === session) element('error').textContent = error.message
+    }
+    try {
+      await reloadState()
+    } catch (error) {
+      if (active === session) element('error').textContent = error.message
+    }
+    if (active !== session) return
+    session.work = undefined
+    session.message = ''
+    if (saved) {
+      const status = {create:'Version saved.',rename:'Version renamed.',replace:'Version replaced.',
+        delete:'Version deleted.',restore:'Version restored. Undo returns to the previous artwork.'}
+      await refresh(id,status[action])
+    }
+    sync()
+  }
+
+  function mount() {
+    const dialog = element('dialog')
+    element('close').addEventListener('click', () => dialog.close())
+    dialog.addEventListener('cancel', event => { if (active?.work === 'write') event.preventDefault() })
+    dialog.addEventListener('close', () => {
+      active?.controller?.abort()
+      active = undefined
+      focusControl($('.project-name'))
+    })
+    element('list').addEventListener('change', selectVersion)
+    element('refresh').addEventListener('click', () => refresh(selected()?.id))
+    for (const action of ['delete','replace','restore']) element(action).addEventListener('click', () => save(action))
+    for (const action of ['create','rename']) element(action).addEventListener('submit', event => {
+      event.preventDefault()
+      save(action)
+    })
+  }
+
+  return {markup,mount,open,sync}
+})()

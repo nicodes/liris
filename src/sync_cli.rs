@@ -14,11 +14,11 @@ pub(crate) fn describe(workspace: &str, verb: &str) -> Option<Value> {
             "",
         ),
         "sync-publish" => (
-            "Publishes an immutable native snapshot to an explicitly chosen local folder. Publication includes embedded assets and Undo/Redo history. The local checkpoint has its own monotonic write revision.",
+            "Publishes an immutable native snapshot to an explicitly chosen local folder. Publication includes current artwork, Undo/Redo history and their embedded assets. Named versions stay local. The local checkpoint has its own monotonic write revision.",
             " --if-revision N --if-head TOKEN|empty --allow-history true [--resolve keep-local]",
         ),
         "sync-pull" => (
-            "Applies reviewed shared content to the local project as one Undo step. Shared history stays in its immutable snapshot. Use --resolve use-shared after reviewing an unpaired copy or conflict.",
+            "Applies reviewed shared content to the local project as one Undo step. Shared history stays in its immutable snapshot. Local named versions are retained. Use --resolve use-shared after reviewing an unpaired copy or conflict.",
             " --if-revision N --if-head TOKEN [--resolve use-shared]",
         ),
         _ => return None,
