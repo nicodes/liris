@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 080579cfe50c176c08201f549002f76fac58583279262d6e3d7ae816c8d91fd7 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3b185493d019b257877b9ef74ba97e1dea49b89fa991978700174a4c7ca3db34 -->
 
 # Liris
 
@@ -1048,6 +1048,24 @@ The CLI recognizes `.jpg` and `.jpeg` regardless of case. Use `--format jpeg` wi
 
 JPEG uses lossy compression and flattens visible layers onto the background. Keep the project file for editing or choose PNG for transparency. The same scale and pixel limits apply to PNG and JPEG. JPEG output is limited to 32 MiB. For images you plan to reopen in Photo, the separate 16 MiB import and normalized asset limits also apply.
 
+## Keep the print size of a PNG
+
+Choose **Image dimensions** from the Photo project menu to inspect the pixel dimensions and print size. Changing print density leaves the pixels intact. **Keep print size** resamples the pixels for a new density. Crop and Resize use nearest-neighbor sampling and require one unlocked, unmasked 8-bit image covering the canvas with no transformation. Density-only edits can also be made in layered projects.
+
+```sh
+liris photo new stamp.json --width 320 --height 240 --background '#617848'
+liris photo set-density stamp.json --ppi 300 --if-revision 0
+liris photo read-dimensions stamp.json
+liris photo set-density stamp.json --ppi 150 --keep-print-size true --if-revision 1
+liris photo crop stamp.json --rect 20,10,100,80 --if-revision 2
+liris photo resize stamp.json --width 200 --height 160 --ppi 300 --if-revision 3
+liris photo render stamp.json stamp.png
+liris photo import label-proof.json stamp.png
+liris photo read-dimensions label-proof.json
+```
+
+A PNG stores density as whole pixels per metre. Converting to pixels per inch can introduce a small rounding difference. A unitless ratio describes pixel aspect only. Missing or zero density leaves the print size unknown. Valid unequal axes are retained.
+
 ## Keep highlight detail in Photo
 
 Choose **Open high-depth** to keep a single source as linear floating-point RGBA. **Exposure and crop** edits that source. The 8-bit layer shown in Studio is a preview. **Convert to 8-bit** keeps the visible result for ordinary layer editing. Undo can recover the source.
@@ -1910,6 +1928,24 @@ A stereo audio export can contain up to 32 MiB. FLAC uses the same sample frame 
 | 24-bit PCM | `24` | 5,592,398 | 5,592,396 |
 | 32-bit float | `32f` | 4,194,297 | 4,194,293 |
 
+### Remove quiet sections without shifting the take
+
+Choose **Strip silence** from the Audio project menu. Select a track, set the sample range and choose **Preview**. Check the retained regions before applying. Trimming a quiet passage leaves its space on the timeline. The remaining clips keep their original positions and source offsets.
+
+This Python 3 example records two short tones separated by a quiet interval. The range includes the start and excludes the end.
+
+```sh
+liris audio new room.json
+python3 -c 'import math,struct,sys; sys.stdout.buffer.write(b"".join(struct.pack("<h",round(6000*math.sin(2*math.pi*440*i/48000)) if 2000<=i<6000 or 10000<=i<14000 else 0) for i in range(16000)))' | liris audio record-pcm room.json call - --start 0 --sample-rate 48000 --channels 1 --format s16le --frames 16000
+liris audio strip-silence-tracks room.json --if-revision 1
+liris audio preview-strip-silence room.json --track audio-1 --from 0 --to 16000 --threshold-db -36 --min-length-ms 50 --pad-before-ms 5 --pad-after-ms 10 --if-revision 1
+liris audio strip-silence room.json --track audio-1 --from 0 --to 16000 --threshold-db -36 --min-length-ms 50 --pad-before-ms 5 --pad-after-ms 10 --if-revision 1
+liris audio inspect room.json
+liris audio undo room.json --if-revision 2
+```
+
+The detector uses the peak of either channel after clip gain and fades, before the track mixer. It joins interior quiet gaps shorter than the minimum, then adds padding. Trimming refuses locked or linked clips and cuts that would alter retained fade samples.
+
 ### Split clips and create fades
 
 With the trimmed voice clip above, fade in for 25 ms and out for 50 ms. Split it at 150 ms to edit the tail separately. Both clips share the embedded recording.
@@ -2102,6 +2138,20 @@ liris video import picture.json - --format mov < silent.mov
 The image layer defaults to `video`. For a movie on standard input, specify `--format mov`. Standard input otherwise expects SVG.
 
 Use a self-contained, fixed-rate QuickTime file with one Motion JPEG video track and optional stereo 16-bit little-endian PCM at 44.1 or 48 kHz. This built-in reader rejects edit lists, rotated footage and external media references. For H.264 and AAC see the optional media tools below. Import accepts 1 to 128 frames, 72 million decoded pixels in total and files up to 32 MiB. Unique normalized images and the WAV asset each have a 16 MiB limit. The saved project must also fit in 32 MiB. For larger projects, export a shorter range or use a smaller artboard.
+
+### Set the speed of a clip
+
+In Video, select a movie clip and open **Speed and duration**. Enter a percentage and optionally enable reverse playback. Linked audio follows the picture and changes pitch. Other clips and keyframes stay in place. The operation refuses a collision on the same track.
+
+```sh
+liris video import speed-study.json cut.mov --id shot
+liris video retime-clip speed-study.json shot --rate 50 --reverse true --if-revision 0
+liris video lanes speed-study.json
+liris video render speed-study.json slow-reverse.mov --from 0 --to 5 --if-revision 1
+liris video undo speed-study.json --if-revision 1
+```
+
+This command samples the trimmed source at a constant rate from 1 to 1,000 percent, with up to two decimal places. The timeline supports up to 128 frames. Variable speed, pitch preservation, ripple editing and retiming linked Broadcast Wave clocks are unsupported.
 
 ### Exchange H.264 video and AAC audio
 

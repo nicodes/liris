@@ -1454,6 +1454,7 @@ pub enum ProjectEdit {
     PlaceMov(Box<MovPlacement>),
     PlaceWav(WavPlacement),
     ImportPluginBounce(Box<crate::plugin_bounce::PreparedPluginBounce>, bool),
+    StripSilence(crate::strip_silence::StripSilenceOptions),
     SetBeatSample(crate::BeatSample),
     PlaceAaf(Box<crate::AafImport>),
     PlaceMidi(MidiImport, String, u32),
@@ -2194,6 +2195,25 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 import
                     .attach(&mut edited)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::StripSilence(options) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Strip silence requires the expected revision".into(),
+                    ));
+                }
+                let plan = project
+                    .document
+                    .preview_strip_silence(&options)
+                    .map_err(ProjectError::InvalidEdit)?;
+                if !plan.changed() {
+                    return Ok(project.into_snapshot());
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .apply_strip_silence(plan)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }

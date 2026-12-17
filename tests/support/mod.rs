@@ -456,3 +456,28 @@ pub fn extension_manifest() -> serde_json::Value {
         ]}}
     })
 }
+
+pub fn density_png(density: Option<png::PixelDimensions>, depth: png::BitDepth) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, 8, 6);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(depth);
+        encoder.set_pixel_dims(density);
+        let mut writer = encoder.write_header().unwrap();
+        let pixels = (0..6)
+            .flat_map(|y| (0..8).flat_map(move |x| [x * 21, y * 34, (x + y) * 12, 255]))
+            .collect::<Vec<u8>>();
+        if depth == png::BitDepth::Sixteen {
+            let sixteen = pixels
+                .iter()
+                .flat_map(|&value| [value, value])
+                .collect::<Vec<_>>();
+            writer.write_image_data(&sixteen).unwrap();
+        } else {
+            writer.write_image_data(&pixels).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    bytes
+}

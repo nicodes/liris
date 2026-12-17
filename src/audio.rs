@@ -25,6 +25,7 @@ pub mod plugin_bounce;
 mod pool;
 mod sequence;
 mod stems;
+pub mod strip_silence;
 use sequence::Sequence;
 pub(crate) use sequence::SequenceEdit;
 pub use sequence::{
@@ -111,6 +112,8 @@ struct Clip {
     )]
     name: Option<String>,
     asset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retime_source: Option<String>,
     channels: u16,
     #[serde(default, skip_serializing_if = "WavDepth::is_pcm16")]
     bit_depth: WavDepth,
@@ -162,6 +165,13 @@ impl Clip {
         }
         if !valid_digest(&self.asset) || !matches!(self.channels, 1 | 2) {
             return Err(format!("invalid WAV asset metadata on clip {:?}", self.id));
+        }
+        if self
+            .retime_source
+            .as_deref()
+            .is_some_and(|asset| !valid_digest(asset))
+        {
+            return Err("invalid original soundtrack digest".into());
         }
         if self.length == 0
             || self
@@ -407,6 +417,7 @@ impl WavPlacement {
             id: id.into(),
             name: None,
             asset: digest(&wave.bytes),
+            retime_source: None,
             channels: wave.format.channels,
             bit_depth: wave.format.depth,
             source_frames: wave.format.frames,
@@ -759,6 +770,7 @@ impl Document {
                 id: "source".to_owned(),
                 name: None,
                 asset: asset.to_owned(),
+                retime_source: None,
                 channels: format.channels,
                 bit_depth: format.depth,
                 source_frames: format.frames,

@@ -12,6 +12,11 @@ const {setTimeout: delay} = require('node:timers/promises')
 const run = process.env.LIRIS_DESKTOP_SMOKE_RUN
 const round = process.env.LIRIS_DESKTOP_SMOKE_ROUND
 if (!run || !['edit', 'reopen'].includes(round)) throw new Error('Missing desktop smoke fixture')
+// Hosted Xvfb has no hardware compositor. Use software rendering only in
+// its instrumented copy and still require every screenshot and sandbox check.
+if (process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true') {
+  app.disableHardwareAcceleration()
+}
 const project = path.join(run, 'project.json')
 const engine = path.join(process.resourcesPath, 'engine', process.platform === 'win32' ? 'liris.exe' : 'liris')
 const report = path.join(run, round+'.json')
@@ -30,7 +35,7 @@ function command(file, args, accepted = [0]) {
   const result = spawnSync(file, args, {
     cwd:run,
     encoding:'utf8',
-    timeout:15_000,
+    timeout:file === 'powershell.exe' ? 60_000 : 15_000,
     maxBuffer:2*1024*1024,
     windowsHide:true,
     shell:false,
@@ -59,14 +64,19 @@ function descendants(rows, roots) {
 function noListeners() {
   const known = [process.pid, ...app.getAppMetrics().map(entry => entry.pid)]
   if (process.platform === 'win32') {
-    const rows = JSON.parse(command('powershell.exe', ['-NoProfile','-NonInteractive','-Command',
-      'ConvertTo-Json -InputObject @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId) -Compress']))
-      .map(row => [row.ProcessId,row.ParentProcessId])
-    const pids = descendants(rows,known).join(',')
-    const script = "$ErrorActionPreference='Stop'; Get-Command Get-NetTCPConnection -ErrorAction Stop | Out-Null; " +
-      `$ids=@(${pids}); ConvertTo-Json -InputObject @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ` +
-      'Where-Object { $ids -contains $_.OwningProcess } | Select-Object LocalAddress,LocalPort) -Compress'
-    const sockets = JSON.parse(command('powershell.exe',['-NoProfile','-NonInteractive','-Command',script]))
+    // One PowerShell startup per observation. Fail on either missing result,
+    // including a failed listener query on a machine with no open sockets.
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      '$processes = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId | Select-Object ProcessId,ParentProcessId)',
+      "$listeners = @(Get-NetTCPConnection | Where-Object { $_.State -eq 'Listen' } | Select-Object -ExpandProperty OwningProcess)",
+      'ConvertTo-Json -InputObject @{processes=$processes; listeners=$listeners} -Compress -Depth 3',
+    ].join('\n')
+    const snapshot = JSON.parse(command('powershell.exe', ['-NoProfile','-NonInteractive','-Command',script]))
+    const rows = snapshot.processes.map(row => [row.ProcessId,row.ParentProcessId])
+    assert(rows.some(([pid]) => pid === process.pid), 'process list includes the editor')
+    const pids = new Set(descendants(rows,known))
+    const sockets = snapshot.listeners.filter(pid => pids.has(pid))
     assert.deepEqual(sockets,[], 'packaged editor has no TCP listener')
   } else {
     const rows = command('ps',['-axo','pid=,ppid=']).trim().split('\n')
@@ -165,8 +175,11 @@ async function editorReady(window, expectedCount) {
 }
 
 async function screenshot(contents, filename) {
-  const image = await contents.capturePage()
-  assert(!image.isEmpty(),'editor screenshot has pixels')
+  // A visible window can still be waiting for its first compositor frame.
+  const image = await until('painted '+filename, async () => {
+    const frame = await contents.capturePage()
+    return !frame.isEmpty() && frame
+  })
   await fs.writeFile(path.join(run,filename),image.toPNG())
 }
 
@@ -246,7 +259,7 @@ const watchdog = setTimeout(() => {
   console.error('Desktop smoke renderer did not finish in time')
   if (knownWindow && !knownWindow.isDestroyed()) knownWindow.destroy()
   app.exit(1)
-}, 55_000)
+}, process.platform === 'win32' ? 165_000 : 55_000)
 
 app.once('browser-window-created', (_event,window) => {
   knownWindow = window

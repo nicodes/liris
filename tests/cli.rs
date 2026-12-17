@@ -9782,6 +9782,71 @@ fn video_span_verbs_resample_keys_and_split_shared_layer_history() {
 }
 
 #[test]
+fn video_retime_clip_keeps_playback_offsets_and_history() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let footage = workspace.0.join("retime");
+    fs::create_dir(&footage).unwrap();
+    for index in 0..8 {
+        fs::write(
+            footage.join(format!("shot-{index:02}.png")),
+            support::photo_png([10 + index * 20, 31, 63, 255]),
+        )
+        .unwrap();
+    }
+    video(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    video(&["set-timeline", PROJECT, "--fps", "24", "--frames", "12"]);
+    video(&["place-sequence", PROJECT, "shot", "retime", "--start", "3"]);
+    video(&["set-span", PROJECT, "shot", "--start", "4", "--end", "9"]);
+    assert_eq!(
+        video(&["help"])["commands"]["retime-clip"],
+        video(&["describe", "retime-clip"])["syntax"]
+    );
+    video(&[
+        "retime-clip",
+        PROJECT,
+        "shot",
+        "--rate",
+        "200",
+        "--if-revision",
+        "3",
+    ]);
+    let after = video(&["lanes", PROJECT]);
+    assert_eq!(
+        after["video"][0]["playback"],
+        json!({"rate":200.0,"reverse":false,"source_in":1.0,"source_out":6.0})
+    );
+    assert_eq!(after["video"][0]["end"], 7);
+    workspace.workspace_fails(
+        "video",
+        &[
+            "retime-clip",
+            PROJECT,
+            "shot",
+            "--rate",
+            "50",
+            "--if-revision",
+            "3",
+        ],
+    );
+    video(&["set-span", PROJECT, "shot", "--start", "5", "--end", "7"]);
+    assert_eq!(
+        video(&["lanes", PROJECT])["video"][0]["playback"]["source_in"],
+        3.0
+    );
+    video(&["undo", PROJECT, "--if-revision", "5"]);
+    video(&["undo", PROJECT, "--if-revision", "6"]);
+    let undone = video(&["lanes", PROJECT]);
+    assert_eq!(undone["video"][0]["end"], 9);
+    assert!(undone["video"][0].get("playback").is_none());
+    video(&["redo", PROJECT, "--if-revision", "7"]);
+    assert_eq!(
+        video(&["lanes", PROJECT])["video"][0]["playback"],
+        after["video"][0]["playback"]
+    );
+}
+
+#[test]
 fn video_places_numbered_png_sequence_and_keeps_source_mapping_through_span_edits() {
     let workspace = Workspace::new();
     let video = |args: &[&str]| workspace.workspace_ok("video", args);
@@ -28531,4 +28596,367 @@ fn organization_access_local_service_guards_archives_agents_and_audit() {
         head
     );
     assert_eq!(fs::read(blob).unwrap(), archive);
+}
+
+#[test]
+fn audio_strip_silence_previews_exact_gaps_preserves_assets_and_is_undoable() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    let mut source = support::pulse_wav(2, 48_000);
+    let frame = |sample: i16| [sample.to_le_bytes(), (-sample).to_le_bytes()].concat();
+    let original: Vec<_> = (0..9000)
+        .flat_map(|i| {
+            frame(
+                if (801..1501).contains(&i)
+                    || (2501..3803).contains(&i)
+                    || (6203..8300).contains(&i)
+                {
+                    5000
+                } else {
+                    23
+                },
+            )
+        })
+        .collect();
+    source.truncate(44);
+    source.extend_from_slice(&original);
+    let riff_size = (source.len() - 8) as u32;
+    source[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    source[40..44].copy_from_slice(&(original.len() as u32).to_le_bytes());
+    fs::write(workspace.0.join("strip.wav"), &source).unwrap();
+    audio(&["import", PROJECT, "strip.wav", "--id", "signal"]);
+    audio(&["move-clip", PROJECT, "signal", "--start", "101"]);
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let selection = [
+        PROJECT,
+        "--track",
+        "audio-1",
+        "--from",
+        "503",
+        "--to",
+        "8701",
+        "--threshold-db",
+        "-40",
+        "--min-length-ms",
+        "50",
+        "--pad-before-ms",
+        "1",
+        "--pad-after-ms",
+        "2",
+        "--if-revision",
+        "1",
+    ];
+    let preview = audio(&[&["preview-strip-silence"][..], &selection].concat());
+    assert_eq!(
+        preview["plan"]["kept"],
+        json!([{"start":854,"end":4000},{"start":6256,"end":8497}])
+    );
+    let fragments = &preview["plan"]["clips"][0]["fragments"];
+    assert_eq!(
+        fragments[0],
+        json!({"id":"signal","start":101,"end":503,"offset":0})
+    );
+    assert_eq!(
+        fragments[2],
+        json!({"id":"signal-strip-3","start":6256,"end":8497,"offset":6155})
+    );
+    assert_eq!(preview["plan"]["saves_tracks"], true);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    assert_eq!(
+        audio(&[&["strip-silence"][..], &selection].concat()),
+        json!({"revision":2,"changed":true})
+    );
+    workspace.workspace_fails("audio", &[&["strip-silence"][..], &selection].concat());
+    let trimmed = audio(&["inspect", PROJECT, "signal-strip-3"]);
+    assert_eq!(trimmed["offset"], 6155);
+    assert_eq!(
+        trimmed["asset"],
+        audio(&["inspect", PROJECT, "signal"])["asset"]
+    );
+    let pin = audio(&["list-revisions", PROJECT, "--if-revision", "2"]);
+    assert_eq!(pin["revision"], 2);
+    audio(&["undo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(audio(&["inspect", PROJECT, "signal"])["length"], 9000);
+}
+
+fn png_density_tuple(value: Option<png::PixelDimensions>) -> Option<(u32, u32, png::Unit)> {
+    value.map(|density| (density.xppu, density.yppu, density.unit))
+}
+
+#[test]
+fn photo_dimensions_round_trip_anisotropic_density_crop_resize_undo_and_scale() {
+    use png::{BitDepth, Decoder, PixelDimensions, Unit};
+    use std::io::Cursor;
+
+    let ws = Workspace::new();
+    let photo = |args: &[&str]| ws.workspace_ok("photo", args);
+    let fail = |args: &[&str]| ws.workspace_fails("photo", args);
+    let density = PixelDimensions {
+        xppu: 11811,
+        yppu: 5906,
+        unit: Unit::Meter,
+    };
+    fs::write(
+        ws.0.join("photo.png"),
+        support::density_png(Some(density), BitDepth::Eight),
+    )
+    .unwrap();
+    photo(&["import", PROJECT, "photo.png"]);
+    let read = || photo(&["read-dimensions", PROJECT]);
+    let render = |output: &str| {
+        photo(&["render", PROJECT, output]);
+        let bytes = fs::read(ws.0.join(output)).unwrap();
+        let mut decoder = Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+        let (width, height, density) = (
+            decoder.info().width,
+            decoder.info().height,
+            decoder.info().pixel_dims,
+        );
+        let mut pixels = vec![0; decoder.output_buffer_size().unwrap()];
+        decoder.next_frame(&mut pixels).unwrap();
+        (width, height, density, pixels)
+    };
+    let original = read();
+    assert_eq!(
+        original["density"],
+        json!({"x_ppu":11811,"y_ppu":5906,"unit":"meter"})
+    );
+    let original_print = original["print_mm"].as_array().unwrap();
+    assert!((original_print[0].as_f64().unwrap() - 8000.0 / 11811.0).abs() < 1e-9);
+    assert!((original_print[1].as_f64().unwrap() - 6000.0 / 5906.0).abs() < 1e-9);
+    let raw = render("before.png");
+    photo(&["set-density", PROJECT, "--ppi", "240", "--if-revision", "0"]);
+    let edited = render("density-only.png");
+    assert_eq!(edited.2.unwrap().xppu, 9449);
+    assert_eq!(raw.3, edited.3);
+    photo(&["undo", PROJECT, "--if-revision", "1"]);
+    assert_eq!(read()["density"], original["density"]);
+    fail(&["crop", PROJECT, "--rect", "1,1,4,2", "--if-revision", "1"]);
+    let cropped = photo(&["crop", PROJECT, "--rect", "1,1,4,2", "--if-revision", "2"]);
+    assert_eq!(cropped["revision"], 3);
+    assert_eq!(cropped["density"], original["density"]);
+    let crop_png = render("crop.png");
+    assert_eq!((crop_png.0, crop_png.1), (4, 2));
+    assert_eq!(
+        png_density_tuple(crop_png.2),
+        Some((11811, 5906, Unit::Meter))
+    );
+    assert_eq!(&crop_png.3[..4], &[21, 34, 24, 255]);
+    let resized = photo(&[
+        "set-density",
+        PROJECT,
+        "--x-ppi",
+        "600",
+        "--y-ppi",
+        "300",
+        "--keep-print-size",
+        "true",
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(
+        (resized["width"].as_f64(), resized["height"].as_f64()),
+        (Some(8.0), Some(4.0))
+    );
+    for (before, after) in cropped["print_mm"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(resized["print_mm"].as_array().unwrap())
+    {
+        assert!((before.as_f64().unwrap() - after.as_f64().unwrap()).abs() < 0.0001);
+    }
+    let resized_png = render("resized.png");
+    assert_eq!(&resized_png.3[..8], &[21, 34, 24, 255, 21, 34, 24, 255]);
+    photo(&["render", PROJECT, "twice.png", "--scale", "2"]);
+    let double = fs::read(ws.0.join("twice.png")).unwrap();
+    let format = Decoder::new(Cursor::new(&double)).read_info().unwrap();
+    assert_eq!((format.info().width, format.info().height), (16, 8));
+    assert_eq!(
+        png_density_tuple(format.info().pixel_dims),
+        Some((47244, 23622, Unit::Meter))
+    );
+    photo(&["import", "reopened.json", "twice.png"]);
+    assert_eq!(
+        photo(&["read-dimensions", "reopened.json"])["print_mm"],
+        resized["print_mm"]
+    );
+    photo(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(read()["print_mm"], cropped["print_mm"]);
+    photo(&["redo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(read()["print_mm"], resized["print_mm"]);
+    fail(&[
+        "resize",
+        PROJECT,
+        "--width",
+        "16384",
+        "--height",
+        "16384",
+        "--if-revision",
+        "6",
+    ]);
+    assert_eq!(read()["revision"], 6);
+}
+
+#[test]
+fn photo_dimensions_preserve_unknown_units_legacy_and_sixteen_bit_crops() {
+    use png::{BitDepth, Decoder, PixelDimensions, Unit};
+    use std::io::Cursor;
+
+    let ws = Workspace::new();
+    let photo = |args: &[&str]| ws.workspace_ok("photo", args);
+    let fail = |args: &[&str]| ws.workspace_fails("photo", args);
+    let unknown = PixelDimensions {
+        xppu: 4,
+        yppu: 3,
+        unit: Unit::Unspecified,
+    };
+    let extreme = PixelDimensions {
+        xppu: u32::MAX,
+        yppu: u32::MAX,
+        unit: Unit::Meter,
+    };
+    let zero = PixelDimensions {
+        xppu: 0,
+        yppu: 900,
+        unit: Unit::Meter,
+    };
+    for (name, value) in [
+        ("absent", None),
+        ("unknown", Some(unknown)),
+        ("extreme", Some(extreme)),
+        ("zero", Some(zero)),
+    ] {
+        let png = format!("{name}.png");
+        let project = format!("{name}.json");
+        let output = format!("{name}-out.png");
+        fs::write(
+            ws.0.join(&png),
+            support::density_png(value, BitDepth::Eight),
+        )
+        .unwrap();
+        photo(&["import", &project, &png]);
+        photo(&["render", &project, &output]);
+        let bytes = fs::read(ws.0.join(output)).unwrap();
+        let info = Decoder::new(Cursor::new(&bytes)).read_info().unwrap();
+        assert_eq!(
+            png_density_tuple(info.info().pixel_dims),
+            png_density_tuple(if name == "zero" { None } else { value })
+        );
+        let dimensions = photo(&["read-dimensions", &project]);
+        if name != "extreme" {
+            assert!(dimensions["print_mm"].is_null());
+        }
+    }
+    let unknown_dimensions = photo(&["read-dimensions", "unknown.json"]);
+    assert_eq!(unknown_dimensions["pixel_aspect_ratio"], json!([3, 4]));
+    fail(&[
+        "set-density",
+        "unknown.json",
+        "--ppi",
+        "300",
+        "--keep-print-size",
+        "true",
+        "--if-revision",
+        "0",
+    ]);
+    fail(&[
+        "set-density",
+        "unknown.json",
+        "--ppi",
+        "10001",
+        "--if-revision",
+        "0",
+    ]);
+    fail(&["render", "extreme.json", "exceeds.png", "--scale", "2"]);
+    let native =
+        |name| serde_json::from_slice::<Value>(&fs::read(ws.0.join(name)).unwrap()).unwrap();
+    assert!(
+        native("absent.json")["document"]
+            .get("print_density")
+            .is_none()
+    );
+    assert_eq!(
+        native("absent.json")["assets"],
+        native("unknown.json")["assets"]
+    );
+    photo(&[
+        "set-density",
+        "unknown.json",
+        "--clear",
+        "true",
+        "--if-revision",
+        "0",
+    ]);
+    assert!(photo(&["read-dimensions", "unknown.json"])["density"].is_null());
+
+    let metric = PixelDimensions {
+        xppu: 11811,
+        yppu: 11811,
+        unit: Unit::Meter,
+    };
+    fs::write(
+        ws.0.join("linear.png"),
+        support::density_png(Some(metric), BitDepth::Sixteen),
+    )
+    .unwrap();
+    photo(&["import-depth", "linear.json", "linear.png"]);
+    photo(&[
+        "set-depth",
+        "linear.json",
+        "--crop",
+        "1,1,4,2",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(
+        photo(&["read-dimensions", "linear.json"])["density"]["x_ppu"],
+        11811
+    );
+    photo(&[
+        "export-depth",
+        "linear.json",
+        "linear-out.png",
+        "--format",
+        "png",
+        "--depth",
+        "16",
+        "--if-revision",
+        "1",
+    ]);
+    let bytes = fs::read(ws.0.join("linear-out.png")).unwrap();
+    let info = Decoder::new(Cursor::new(&bytes)).read_info().unwrap();
+    assert_eq!(
+        (info.info().width, info.info().height, info.info().bit_depth),
+        (4, 2, BitDepth::Sixteen)
+    );
+    assert_eq!(
+        png_density_tuple(info.info().pixel_dims),
+        Some((11811, 11811, Unit::Meter))
+    );
+}
+
+#[test]
+fn photo_dimensions_reject_lossy_layered_resize_without_writes() {
+    let ws = Workspace::new();
+    ws.create_project();
+    ws.create_dot();
+    let photo = |args: &[&str]| ws.workspace_ok("photo", args);
+    let current = photo(&["set-density", PROJECT, "--ppi", "300", "--if-revision", "1"]);
+    assert_eq!(current["can_edit_pixels"], false);
+    let original = fs::read(ws.0.join(PROJECT)).unwrap();
+    ws.workspace_fails(
+        "photo",
+        &[
+            "resize",
+            PROJECT,
+            "--width",
+            "80",
+            "--height",
+            "48",
+            "--if-revision",
+            "2",
+        ],
+    );
+    assert_eq!(fs::read(ws.0.join(PROJECT)).unwrap(), original);
 }

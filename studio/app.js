@@ -29,6 +29,7 @@ const projectPrefix = location.pathname.match(/^\/projects\/[0-9a-f]{32}\/?$/)?.
 let project, importing = false
 let openInspection
 let openPluginBounce
+let openStripSilence
 let canvasComponentsPanel, canvasPenpotPanel, drawCompoundPanel, drawAppearancePanel, vectorPdfPanel, drawAnimationImportPanel
 let doc, busy = false, drag, preview, pen, toastTimer, polling = false, symbolStudio, compositionEditor
 let stateTag = null, stateReadEpoch = 0
@@ -387,6 +388,7 @@ function mount() {
       <div id="project-list" role="group" aria-label="Local projects"></div>
       <p id="project-list-status" role="status" hidden></p>
       <div class="project-actions">
+        <button type="button" data-action="strip-silence-open" hidden>Strip silence…</button>
         <button type="button" data-action="plugin-bounce-open" hidden>External plug-in bounce…</button>
         <button type="button" data-action="inspection-open">Inspect app…</button>
         <button type="button" data-action="preferences-open">Preferences…</button>
@@ -419,6 +421,7 @@ function mount() {
         <button type="button" data-vector-pdf data-action="vector-pdf:export" aria-haspopup="dialog" hidden>${icon('download')}Export drawing PDF or AI…</button>
         <button type="button" id="import-svg">${icon('folder-open')}Import SVG…</button>
         <button type="button" data-action="open-depth-photo">Open high-depth Photo…</button>
+        <button type="button" id="photo-dimensions-open" aria-haspopup="dialog" hidden>Image dimensions…</button>
         <button type="button" id="photo-depth-edit-menu" data-action="photo-depth-edit" hidden>Exposure and crop…</button>
         <button type="button" data-action="open-png" title="JPEG, PNG, OpenRaster, PSD or PSB">${icon('image')}Open image as project…</button>
         <button type="button" data-action="place-png" title="JPEG or PNG">${icon('plus')}Place image…</button>
@@ -743,7 +746,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP details">
@@ -794,6 +797,10 @@ function mount() {
     prefix:projectPrefix, reply:jsonReply, reload:reloadState, applyHost:applyHostPreferences,
     session:()=>({grid,overridden:sessionGridOverride!==null}),
     sessionGrid:value=>{sessionGridOverride=value;applyGridPreference();draw()},
+    focus:()=>focusControl($('.project-name')),
+  })
+  openStripSilence=setupStripSilence({
+    prefix:projectPrefix,revision:()=>doc?.revision,reply:jsonReply,reload:reloadState,
     focus:()=>focusControl($('.project-name')),
   })
   openPluginBounce=setupPluginBounce({
@@ -951,6 +958,7 @@ function mount() {
   setupPhotoBrush()
   setupPhotoSmartObjects()
   PhotoDepth.bind()
+  PhotoDimensions.bind()
   setupNewRaster()
   setupType()
   setupSheets()
@@ -1078,6 +1086,7 @@ function mount() {
   })
   setupPngExport()
   setupVideoCut()
+  setupVideoSpeed()
   setupMoviePlacement()
   setupVideoLanes()
   setupVideoCaptions()
@@ -4421,6 +4430,7 @@ function syncWorkspace() {
   $('#video-export').hidden = !video
   const photo = mode === 'photo', imageExport = $('#png-settings')
   $('#photo-library-open').hidden=!photo
+  PhotoDimensions.sync()
   imageExport.hidden = video || audio || docs || sculpt
   imageExport.setAttribute('popovertarget', photo ? 'photo-export-menu' : 'png-export')
   imageExport.setAttribute('aria-label', photo ? 'Export image' : 'Image export settings')
@@ -4428,6 +4438,7 @@ function syncWorkspace() {
   imageExport.classList.toggle('photo-export-primary', photo)
   imageExport.innerHTML = photo ? icon('download') + 'Export image' : icon('chevron-down')
   $('.export-actions > [data-board-export]').hidden = photo || video || audio || docs || sculpt
+  $('#project-menu [data-action="strip-silence-open"]').hidden = mode !== 'audio'
   $('#project-menu [data-action="plugin-bounce-open"]').hidden = mode !== 'audio'
   $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
   $('#project-menu [data-action="place-smart"]').hidden = !photo
@@ -8277,6 +8288,7 @@ function videoTransport() {
     ${videoSequenceDialog()}
     ${moviePlacementDialog()}
     ${videoCutDialog()}
+    ${videoSpeedDialog()}
     <div id="video-span-row" hidden>
       <button type="button" id="video-span-shortcut" data-action="video-span-controls" aria-label="Edit selected layer timing">
         ${icon('clock-3')}Layer timing <strong id="video-span-details"></strong>
@@ -10816,6 +10828,7 @@ function videoAction(action, value, control, event) {
   if (mode !== 'video') return
   if (action.startsWith('video-place-mov-')) moviePlacementAction(action)
   else if (action.startsWith('video-cut-')) videoCutAction(action, value)
+  else if (action==='video-speed-open') openVideoSpeed()
   else if (action === 'video-sequence-open') openVideoSequence()
   else if (action === 'video-sequence-cancel' && !sequencePlacing) $('#video-sequence-dialog').close()
   else if (action === 'video-sequence-review') reviewVideoSequence()
@@ -10998,6 +11011,109 @@ async function videoLinkAction(action) {
 }
 
 
+let videoSpeed
+
+function videoSpeedDialog() {
+  return `<dialog id="video-speed-dialog" aria-labelledby="video-speed-title">
+    <form id="video-speed-form">
+      <h2 id="video-speed-title">Speed and duration</h2>
+      <p id="video-speed-trim" class="muted"></p>
+      <label class="field">Speed (%)<input id="video-speed-rate" type="number" min="1" max="1000" step=".01" required autofocus></label>
+      <label><input id="video-speed-reverse" type="checkbox"> Reverse playback</label>
+      <p class="muted">Uses frame sampling. Linked audio follows the speed and changes pitch. Other clips stay in place.</p>
+      <output id="video-speed-duration" role="status"></output>
+      <p id="video-speed-error" class="png-warning" role="alert" hidden></p>
+      <div class="png-actions">
+        <button id="video-speed-close" type="button">Close</button>
+        <button id="video-speed-review" type="button" hidden>Review latest revision</button>
+        <button id="video-speed-apply" class="cta" type="submit">Apply speed</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function speedSourceWindow(layer) {
+  const sequence = layer?.raster?.sequence
+  const span = layer?.span
+  if (!sequence || !span) return null
+  const playback = sequence.retime
+  const from = span.start - sequence.start, to = span.end - sequence.start
+  if (!playback) return [from, to]
+  const width = playback.source_out - playback.source_in
+  const first = Math.min(width, from * playback.rate)
+  const last = Math.min(width, to * playback.rate)
+  const range = playback.reverse ? [playback.source_out - last, playback.source_out - first]
+    : [playback.source_in + first, playback.source_in + last]
+  return range.map(frame => frame / 10000)
+}
+
+function syncVideoSpeed() {
+  const session = videoSpeed
+  if (!session) return
+  const layer = layers.get(session.id), source = speedSourceWindow(layer)
+  const rate = $('#video-speed-rate')
+  const stale = session.revision !== doc.revision
+  $('#video-speed-review').hidden = !stale || !source
+  $('#video-speed-review').disabled = session.working
+  $('#video-speed-close').disabled = session.working
+  $('#video-speed-apply').disabled = !source || stale || session.working || !rate.validity.valid ||
+    itemLocked(layer) || itemLocked(linkedAudioForLayer(session.id))
+  $('#video-speed-trim').textContent = source ? `Source frames ${source[0]} to ${source[1]} (exclusive)` : 'This footage is no longer available.'
+  const length = source && rate.validity.valid ? Math.ceil((source[1] - source[0]) * 100 / rate.valueAsNumber - 1e-9) : 0
+  announce('video-speed-duration', length ? `${length} ${length===1?'frame':'frames'} at this speed` : '')
+  const error = stale ? 'The project changed. Review the latest revision before applying.' : session.error
+  $('#video-speed-error').textContent = error
+  $('#video-speed-error').hidden = !error
+}
+
+function openVideoSpeed() {
+  const layer = videoLayer()
+  if (!speedSourceWindow(layer) || busy || videoSpeed || itemLocked(layer)) return
+  if (videoSpanDrafts.has(layer.id) || videoSpanHasKeyDraft(layer)) return say('Apply or discard the current timing or keyframe draft first.', true)
+  const playback = layer.raster.sequence.retime
+  videoSpeed = {id:layer.id, revision:doc.revision, working:false, error:''}
+  $('#video-speed-rate').value = playback ? playback.rate / 100 : 100
+  $('#video-speed-reverse').checked = playback?.reverse ?? false
+  syncVideoSpeed()
+  $('#video-speed-dialog').showModal()
+}
+
+function setupVideoSpeed() {
+  const dialog = $('#video-speed-dialog')
+  const close = () => dialog.close()
+  $('#video-speed-close').addEventListener('click', close)
+  dialog.addEventListener('cancel', event => { if (videoSpeed?.working) event.preventDefault() })
+  dialog.addEventListener('close', () => { videoSpeed = null })
+  $('#video-speed-review').addEventListener('click', () => {
+    if (!videoSpeed || videoSpeed.working) return
+    videoSpeed.revision = doc.revision
+    videoSpeed.error = ''
+    syncVideoSpeed()
+    focusControl($('#video-speed-rate'), false)
+  })
+  dialog.addEventListener('input', () => {
+    if (videoSpeed) videoSpeed.error = ''
+    syncVideoSpeed()
+  })
+  $('#video-speed-form').addEventListener('submit', async event => {
+    event.preventDefault()
+    const session = videoSpeed
+    syncVideoSpeed()
+    if (!session || $('#video-speed-apply').disabled || busy) return
+    const rate = $('#video-speed-rate').valueAsNumber
+    const reverse = $('#video-speed-reverse').checked
+    session.working = true
+    syncVideoSpeed()
+    const saved = await apply([{op:'retime_clip',id:session.id,rate,reverse}], session.revision, message => {session.error=message})
+    session.working = false
+    if (session !== videoSpeed) return
+    if (saved) {
+      close()
+      say('Clip speed saved.')
+    } else syncVideoSpeed()
+  })
+}
+
 function videoSpanInspector() {
   const layer = videoLayer()
   if (!layer || !doc.timeline) return ''
@@ -11008,6 +11124,8 @@ function videoSpanInspector() {
       ${source ? `<button type="button" data-action="video-cut-open" title="Slip, roll, slide, or ripple"
         ${lockedNodes.has(layer.id)||itemLocked(linkedAudioForLayer(layer.id))?'disabled':''}>Footage edits…</button>` : ''}
     </div>
+    ${source ? `<button type="button" id="video-speed-open" data-action="video-speed-open" aria-haspopup="dialog"
+      ${itemLocked(layer)||itemLocked(linkedAudioForLayer(layer.id))?'disabled':''}>Speed and duration…</button>` : ''}
     ${source ? `<p id="video-sequence-info" class="muted">Image sequence · ${source.frames.length} source frames · ${layer.raster.width} × ${layer.raster.height} px</p>` : ''}
     <p id="video-span-summary" class="muted"></p>
     ${source ? videoLinkInspector(layer) : ''}
@@ -25475,6 +25593,7 @@ function setupStudioKeyboard() {
 }
 
 function panels() {
+  syncVideoSpeed()
   AafStudio.sync()
   AafExportStudio.sync()
   AnimationExchangeStudio.sync()
@@ -27073,6 +27192,7 @@ async function importPhoto(event) {
 
 function syncLayeredPhotoButtons() {
   PhotoDepth.sync()
+  PhotoDimensions.sync()
   const masked = doc.layers.some(layer => Boolean(layer.raster?.mask))
   const smart = doc.layers.some(layer => Boolean(layer.raster?.smart))
   $('#photo-mask-export-note').hidden = !masked || smart
@@ -28165,6 +28285,9 @@ document.addEventListener('click', async event => {
   } else if (action === 'preferences-open') {
     $('#project-menu').hidePopover()
     preferencesPanel.open()
+  } else if (action === 'strip-silence-open') {
+    $('#project-menu').hidePopover()
+    openStripSilence()
   } else if (action === 'plugin-bounce-open') {
     $('#project-menu').hidePopover()
     openPluginBounce()

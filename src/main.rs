@@ -254,7 +254,8 @@ fn stroke_style_help() -> Value {
 
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if workspace == Workspace::Audio
-        && let Some(description) = audio::plugin_bounce::describe(verb)
+        && let Some(description) =
+            audio::strip_silence::describe(verb).or_else(|| audio::plugin_bounce::describe(verb))
     {
         return Ok(description);
     }
@@ -350,7 +351,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         return Ok(description);
     }
     if workspace == Workspace::Photo
-        && let Some(description) = photo::depth::describe(verb)
+        && let Some(description) =
+            photo::dimensions::describe(verb).or_else(|| photo::depth::describe(verb))
     {
         return Ok(description);
     }
@@ -1706,6 +1708,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "ID --start N --end N",
             "scene.json badge --start 2 --end 9".into(),
         ),
+        "retime-clip" => (
+            vec![layer()],
+            vec![option("rate","percent",true),option("reverse","boolean",false)],
+            "ID --rate PERCENT [--reverse BOOL]",
+            "scene.json shot --rate 50 --if-revision 3".into(),
+        ),
         "clear-span" => (
             vec![layer()],
             vec![],
@@ -3026,6 +3034,20 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["selection_alias"] = json!("@selection");
             description["batch_example"] = json!([timing[example]]);
         }
+        "retime-clip" => {
+            description["behavior"] = json!(
+                "Changes constant clip speed with frame sampling. The current source trim becomes the retimed window. Linked sound follows speed and changes pitch. Other clips and keyframes keep their positions. The timeline grows if needed."
+            );
+            description["limits"] = json!({"minimum_percent":1,"maximum_percent":1000,"decimal_places":2,"maximum_frames":liris::SEQUENCE_MAX_FRAMES});
+            description["audio"] = json!(
+                "Linked PCM is resampled with linear interpolation and follows reverse. Broadcast Wave time references, pitch maintenance, variable rate, and retime ripple are unsupported."
+            );
+            description["interchange"] = json!(
+                "Timeline interchange contains sampled picture frames and rendered linked PCM. Speed remains editable in the native project."
+            );
+            description["batch_example"] =
+                json!([{"op":"retime_clip","id":"shot","rate":50,"reverse":false}]);
+        }
         "set-key" => {
             description["minimum_edit_options"] = json!(1);
             description["mutually_exclusive"] = json!(["--ease", "--easing"]);
@@ -3380,6 +3402,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 | "set-span"
                 | "clear-span"
                 | "move-span"
+                | "retime-clip"
                 | "split-layer"
                 | "slip"
                 | "ripple"
@@ -4063,6 +4086,20 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("set-onion", [id, flags @ ..]) => video::onion::edit(id, flags)?,
         ("set-keep-area", [id, flags @ ..]) => video::keep_area(id, flags)?,
         ("set-span" | "clear-span" | "move-span" | "split-layer", _) => video::span_edit(op, a)?,
+        ("retime-clip", [id, rate_flag, rate]) if rate_flag == "--rate" => {
+            json!({"id":id,"rate":finite_number(rate, "--rate")?})
+        }
+        ("retime-clip", [id, rate_flag, rate, reverse_flag, reverse])
+            if rate_flag == "--rate" && reverse_flag == "--reverse" =>
+        {
+            json!({"id":id,"rate":finite_number(rate, "--rate")?,"reverse":reverse.parse::<bool>().map_err(|_|"--reverse expects true or false")?})
+        }
+        ("retime-clip", _) => {
+            return Err(
+                "Expected liris video retime-clip PROJECT ID --rate PERCENT [--reverse BOOL]"
+                    .into(),
+            );
+        }
         ("save-tracks", []) if workspace == Workspace::Audio => {
             return Ok(vec![json!({"op":"save_audio_tracks"})]);
         }
@@ -4748,6 +4785,9 @@ fn run() -> Result<Option<Value>> {
         return Ok(Some(liris::CodecTools::availability()));
     }
 
+    if workspace == Workspace::Audio && audio::strip_silence::VERBS.contains(&input[0].as_str()) {
+        return audio::strip_silence::run(&input);
+    }
     if workspace == Workspace::Audio && audio::plugin_bounce::VERBS.contains(&input[0].as_str()) {
         return audio::plugin_bounce::run(&input);
     }
@@ -4774,6 +4814,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Sculpt && material_sbs_cli::VERBS.contains(&input[0].as_str()) {
         return material_sbs_cli::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Photo && photo::dimensions::VERBS.contains(&input[0].as_str()) {
+        return photo::dimensions::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Photo && photo::depth::VERBS.contains(&input[0].as_str()) {
         return photo::depth::run(&input[0], &input[1..]);

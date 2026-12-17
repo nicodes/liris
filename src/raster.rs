@@ -54,6 +54,7 @@ pub(crate) use brush::{
 };
 pub(crate) use clone_stamp::{CloneStroke, SampleMode};
 pub(crate) mod depth;
+pub(super) mod dimensions;
 mod dng;
 mod raw_pool;
 pub(crate) use raw_pool::{RawPool, RawRecord, deserialize_raw_records};
@@ -61,10 +62,10 @@ mod jpeg;
 mod sequence;
 pub(crate) use adjust::Adjustment;
 pub use jpeg::JPEG_IMPORT_MAX_BYTES;
+pub(crate) use sequence::{Retime, Sequence, SequencePlacement};
 pub use sequence::{
     SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
 };
-pub(crate) use sequence::{Sequence, SequencePlacement};
 
 /// Maximum compressed size for a PNG accepted by Photo.
 pub const PNG_IMPORT_MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -463,8 +464,8 @@ impl Raster {
             }
         }
         if let Some(sequence) = &self.sequence {
-            if !(SEQUENCE_MIN_FRAMES..=SEQUENCE_MAX_FRAMES).contains(&sequence.frames.len())
-                || sequence.frames.first() != Some(&self.asset)
+            sequence.validate_map()?;
+            if sequence.frames.first() != Some(&self.asset)
                 || self.original.is_some()
                 || self.mask.is_some()
                 || self.pixels() * sequence.frames.len() as u64 > SEQUENCE_MAX_PIXELS
@@ -520,11 +521,7 @@ impl Raster {
         std::iter::once(self.asset.as_str())
             .chain(self.original.as_deref())
             .chain(self.mask.as_ref().map(|mask| mask.asset.as_str()))
-            .chain(
-                self.sequence
-                    .iter()
-                    .flat_map(|sequence| sequence.frames.iter().map(String::as_str)),
-            )
+            .chain(self.sequence.iter().flat_map(Sequence::references))
     }
 
     pub(crate) fn is_smart(&self) -> bool {
@@ -923,7 +920,19 @@ impl Document {
 
     /// Creates a native-size document containing one selected raster layer.
     pub fn from_png(bytes: &[u8], id: &str) -> Result<Self, String> {
-        Self::from_raster(Placement::new(bytes, id, 0.0, 0.0)?)
+        let mut density = None;
+        let placement = Placement::from_encoded(bytes, id, 0.0, 0.0, "PNG", |bytes| {
+            let reader = open_png(bytes, false)?;
+            density = reader
+                .info()
+                .pixel_dims
+                .and_then(dimensions::PrintDensity::from_png);
+            let (width, height, pixels) = decode_pixels(reader)?;
+            encode_image(width, height, pixels)
+        })?;
+        let mut document = Self::from_raster(placement)?;
+        document.print_density = density;
+        Ok(document)
     }
 
     /// Imports a native-size JPEG as one selected raster layer with normalized orientation.

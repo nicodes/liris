@@ -3,7 +3,10 @@ use std::collections::HashMap;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{AUDIO_MAX_CLIPS, AUDIO_MAX_END, Audio, Clip, WavePool, validate_id};
+use super::{
+    AUDIO_MAX_CLIPS, AUDIO_MAX_END, Audio, Clip, WAV_IMPORT_MAX_BYTES, WavePool, pool::digest,
+    validate_id, wav::Wave,
+};
 use crate::{Document, Layer, timeline::LayerSpan};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -45,6 +48,49 @@ impl Audio {
 }
 
 impl Document {
+    pub(crate) fn conform_linked_clip_audio(&mut self, layer_index: usize) -> Result<(), String> {
+        let layer = &self.layers[layer_index];
+        let Some(audio) = &self.audio else {
+            return Ok(());
+        };
+        let Some(index) = audio.linked_index(&layer.id) else {
+            return Ok(());
+        };
+        let clip = &audio.clips[index];
+        clip.require_unlocked()?;
+        if clip.bwf.is_some() {
+            return Err("clip speed cannot preserve linked Broadcast Wave time references".into());
+        }
+        let sequence = layer
+            .raster
+            .as_ref()
+            .and_then(|raster| raster.sequence.as_ref())
+            .ok_or("retimed source is missing")?;
+        let retime = sequence.retime.as_ref().ok_or("clip speed is missing")?;
+        let fps = self.require_timeline()?.fps;
+        let source = clip.retime_source.as_ref().unwrap_or(&clip.asset);
+        let wave = self
+            .audio_assets
+            .0
+            .get(source)
+            .ok_or("missing original soundtrack")?;
+        let frames =
+            crate::timeline::frame_sample(sequence.frames.len() as i64, audio.sample_rate, fps)
+                .ceil() as u32;
+        let conformed = retime_wave(wave, retime, frames, fps)?;
+        let asset = digest(&conformed.bytes);
+        let mut updated = clip.clone();
+        updated.retime_source = Some(source.clone());
+        updated.asset.clone_from(&asset);
+        updated.source_frames = frames;
+        let span = layer.span.ok_or("retimed picture has no span")?;
+        project(&updated, layer, span, None, fps, audio.sample_rate)?.apply(&mut updated);
+        updated.validate()?;
+        self.audio_assets.0.insert(asset, conformed);
+        self.audio_mut()?.clips[index] = updated;
+        Ok(())
+    }
+
     pub(crate) fn has_linked_audio(&self, id: &str) -> bool {
         self.audio
             .as_ref()
@@ -68,6 +114,14 @@ impl Document {
         let index = audio.clip_index(clip_id)?;
         let clip = &audio.clips[index];
         clip.require_unlocked()?;
+        if layer
+            .raster
+            .as_ref()
+            .and_then(|raster| raster.sequence.as_ref())
+            .is_some_and(|sequence| sequence.retime.is_some())
+        {
+            return Err("link an original soundtrack before changing picture speed".into());
+        }
         if clip.linked_layer.is_some() || audio.linked_index(id).is_some() {
             return Err("picture or audio clip already has a link; unlink it first".into());
         }
@@ -433,6 +487,63 @@ enum Projection {
     Strict,
     Linked,
     Legacy,
+}
+
+fn retime_wave(
+    source: &Wave,
+    retime: &crate::raster::Retime,
+    frames: u32,
+    fps: f64,
+) -> Result<Wave, String> {
+    let format = source.format;
+    let sample_bytes = format.depth.sample_bytes();
+    let stride = sample_bytes * usize::from(format.channels);
+    let bytes = frames as usize * stride;
+    if bytes + format.depth.header_bytes() > WAV_IMPORT_MAX_BYTES {
+        return Err("retimed soundtrack exceeds the 16 MiB audio budget".into());
+    }
+    let samples_per_frame = f64::from(format.sample_rate) / fps;
+    let (first, last) = retime.source_range();
+    let first = first * samples_per_frame;
+    let last = last * samples_per_frame;
+    if last > f64::from(format.frames) + 1.0 {
+        return Err("retimed clip exceeds original soundtrack bounds".into());
+    }
+    let mut samples = Vec::new();
+    samples
+        .try_reserve_exact(bytes)
+        .map_err(|_| "could not allocate retimed soundtrack")?;
+    let decode = format.depth.decoder();
+    let ratio = retime.playback_ratio();
+    for frame in 0..frames {
+        let elapsed = f64::from(frame) * ratio;
+        let position = if retime.reverse {
+            last - 1.0 - elapsed
+        } else {
+            first + elapsed
+        };
+        if position < first || position >= last || position >= f64::from(format.frames) {
+            samples.resize(samples.len() + stride, 0);
+            continue;
+        }
+        let index = position.floor() as u32;
+        let fraction = position - f64::from(index);
+        let next = (index + 1).min(format.frames - 1);
+        let a = source.samples(index, 1);
+        let b = source.samples(next, 1);
+        for (a, b) in a
+            .chunks_exact(sample_bytes)
+            .zip(b.chunks_exact(sample_bytes))
+        {
+            let before = decode(a);
+            format.depth.encode(
+                before + (decode(b) - before) * fraction,
+                &mut samples,
+                "retimed WAV",
+            )?;
+        }
+    }
+    Wave::from_samples(super::wav::Format { frames, ..format }, &samples, true)
 }
 
 fn project(

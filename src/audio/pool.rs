@@ -100,6 +100,20 @@ impl WavePool {
                 if !referenced.contains_key(&clip.asset) {
                     referenced.insert(clip.asset.clone(), wave.clone());
                 }
+                if let Some(source) = &clip.retime_source {
+                    let original = self.0.get(source).ok_or("missing original soundtrack")?;
+                    if original.format.sample_rate != audio.sample_rate
+                        || original.format.channels != clip.channels
+                        || original.format.depth != clip.bit_depth
+                    {
+                        return Err(
+                            "original soundtrack format does not match the retimed clip".into()
+                        );
+                    }
+                    referenced
+                        .entry(source.clone())
+                        .or_insert_with(|| original.clone());
+                }
             }
             if let Some(sequence) = &audio.sequence {
                 for sample in sequence.sample_sources() {

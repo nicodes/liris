@@ -21,7 +21,7 @@ pub use draw_animation_import::{
 mod arrange;
 mod artboards;
 mod audio;
-pub use audio::plugin_bounce;
+pub use audio::{plugin_bounce, strip_silence};
 mod boolean;
 mod bounded_output;
 mod bounds;
@@ -122,6 +122,10 @@ pub use prototype::{
 use raster::depth::{DepthEdit, DepthPhoto};
 pub use raster::depth::{DepthExport, DepthFormat, PHOTO_DEPTH_MAX_BYTES};
 mod raster;
+pub use raster::dimensions::{
+    DensityUnit, PHOTO_MAX_PPI, PHOTO_MIN_PPI, PhotoDimensionEdit, PhotoDimensions,
+    PhotoResolution, PrintDensity,
+};
 pub use raster::{
     ASSET_VARIANT_MAX_BYTES, AssetLinkEdit, AssetLinkReview, AssetVariant, LinkedAsset,
     PreparedLinkedAsset, VariantPreview,
@@ -298,6 +302,7 @@ pub struct Document {
     font_assets: FontPool,
     raw_assets: raster::RawPool,
     depth_photo: Option<DepthPhoto>,
+    print_density: Option<PrintDensity>,
     smart_assets: raster::SmartPool,
     font_collections: Vec<FontCollection>,
     photo_library: raster::PhotoLibrary,
@@ -378,6 +383,8 @@ struct DocumentData {
     raw_assets: Vec<raster::RawRecord>,
     #[serde(default, deserialize_with = "present")]
     depth_photo: Option<DepthPhoto>,
+    #[serde(default, deserialize_with = "present")]
+    print_density: Option<PrintDensity>,
     #[serde(default)]
     smart_assets: Vec<raster::SmartRecord>,
     #[serde(default, deserialize_with = "typography::deserialize_collections")]
@@ -523,6 +530,7 @@ impl DocumentData {
             font_assets,
             raw_assets,
             depth_photo: data.depth_photo,
+            print_density: data.print_density,
             smart_assets,
             font_collections: data.font_collections,
             photo_library: data.photo_library,
@@ -615,6 +623,8 @@ struct DocumentView<'a> {
     raw_assets: Option<&'a raster::RawPool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     depth_photo: Option<&'a DepthPhoto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    print_density: Option<PrintDensity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     smart_assets: Option<&'a raster::SmartPool>,
     #[serde(skip_serializing_if = "<[FontCollection]>::is_empty")]
@@ -817,6 +827,9 @@ enum Change {
     },
     EditDepthPhoto {
         edit: DepthEdit,
+    },
+    EditPhotoDimensions {
+        edit: PhotoDimensionEdit,
     },
     EditMulticam {
         edit: timeline::multicam::MulticamEdit,
@@ -1327,6 +1340,12 @@ enum Change {
         id: String,
         start: u32,
     },
+    RetimeClip {
+        id: String,
+        rate: f64,
+        #[serde(default)]
+        reverse: bool,
+    },
     SetKeepArea {
         id: String,
         enabled: bool,
@@ -1598,6 +1617,7 @@ impl Change {
             | Self::SetSpan { id, .. }
             | Self::ClearSpan { id }
             | Self::MoveSpan { id, .. }
+            | Self::RetimeClip { id, .. }
             | Self::SplitLayer { id, .. }
             | Self::SetKeepArea { id, .. }
             | Self::SetOnion { id, .. }
@@ -1764,6 +1784,7 @@ impl Change {
             | Self::EditMulticam { .. }
             | Self::EditMaterial { .. }
             | Self::EditDepthPhoto { .. }
+            | Self::EditPhotoDimensions { .. }
             | Self::EditMotion { .. }
             | Self::EditExpression { .. } => None,
         }
@@ -1845,6 +1866,7 @@ impl Document {
             font_assets: Vec::new(),
             raw_assets: Vec::new(),
             depth_photo: None,
+            print_density: None,
             smart_assets: Vec::new(),
             font_collections: Vec::new(),
             photo_library: raster::PhotoLibrary::default(),
@@ -1984,6 +2006,7 @@ impl Document {
                         | Change::Appearance { .. }
                         | Change::SetSpan { .. }
                         | Change::MoveSpan { .. }
+                        | Change::RetimeClip { .. }
                         | Change::ClearSpan { .. }
                         | Change::SplitLayer { .. }
                         | Change::Link { .. }
@@ -2172,6 +2195,7 @@ impl Document {
                 .then_some(&self.smart_assets),
             raw_assets: (include_assets && !self.raw_assets.is_empty()).then_some(&self.raw_assets),
             depth_photo: self.depth_photo.as_ref(),
+            print_density: self.print_density,
             font_collections: &self.font_collections,
             photo_library: &self.photo_library,
             inspection: self.inspection(),
@@ -2385,6 +2409,9 @@ impl Document {
             Change::EditSketch { edit } => self.edit_sketch(edit)?,
             Change::EditMaterial { edit } => self.edit_material(edit)?,
             Change::EditDepthPhoto { edit } => self.edit_depth_photo(edit, processed_pixels)?,
+            Change::EditPhotoDimensions { edit } => {
+                self.edit_photo_dimensions(edit, processed_pixels)?
+            }
             Change::ImportStencil { svg, replace } => self.import_stencil(&svg, replace)?,
             Change::TraceStencil {
                 image_data,
@@ -2978,6 +3005,7 @@ impl Document {
             }
             Change::ClearSpan { id } => self.clear_span(&id)?,
             Change::MoveSpan { id, start } => self.move_span(&id, start)?,
+            Change::RetimeClip { id, rate, reverse } => self.retime_clip(&id, rate, reverse)?,
             Change::SetKeepArea { id, enabled } => self.set_keep_area(&id, enabled)?,
             Change::SetOnion { id, enabled, solo } => self.set_onion(&id, enabled, solo)?,
             Change::SplitLayer { id, new_id, frame } => self.split_layer(&id, new_id, frame)?,
@@ -3108,6 +3136,9 @@ impl Document {
                 "document dimensions must be between 1 and {}",
                 u32::MAX
             ));
+        }
+        if let Some(density) = self.print_density {
+            density.validate()?;
         }
         let mut ids = HashSet::new();
         for layer in &self.layers {

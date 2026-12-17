@@ -202,7 +202,16 @@ impl Document {
             return document.render_png(board, scale, background);
         }
         let plan = PngPlan::new(self, board, scale, background)?;
-        encode_png(plan.width, plan.height, plan.render_pixels(self, None)?)
+        let density = self
+            .print_density
+            .map(|density| density.png(scale))
+            .transpose()?;
+        encode_png_with_density(
+            plan.width,
+            plan.height,
+            plan.render_pixels(self, None)?,
+            density,
+        )
     }
 }
 
@@ -252,11 +261,21 @@ fn scratch_mask(mask: &usvg::Mask) -> u64 {
 }
 
 pub(super) fn encode_png(width: u32, height: u32, rgba: Vec<u8>) -> Result<Vec<u8>, String> {
+    encode_png_with_density(width, height, rgba, None)
+}
+
+fn encode_png_with_density(
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    density: Option<png::PixelDimensions>,
+) -> Result<Vec<u8>, String> {
     let mut data = Vec::new();
     let mut encoder = png::Encoder::new(&mut data, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+    encoder.set_pixel_dims(density);
     let encode = || -> Result<(), png::EncodingError> {
         let mut writer = encoder.write_header()?;
         writer.write_image_data(&rgba)?;

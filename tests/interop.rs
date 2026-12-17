@@ -359,6 +359,67 @@ fn sculpt_print_scale_and_color_survive_docs_pdf_review_and_reopen() {
         (11_811, 11_811, png::Unit::Meter)
     );
 
+    files.json(&["photo", "import", "photo.json", "sheet.png"]);
+    let photo = files.json(&[
+        "photo",
+        "read-dimensions",
+        "photo.json",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(
+        photo["density"],
+        json!({"x_ppu":11811,"y_ppu":11811,"unit":"meter"})
+    );
+    let physical = photo["print_mm"].as_array().unwrap();
+    assert!((physical[0].as_f64().unwrap() - 297.0).abs() < 0.05);
+    assert!((physical[1].as_f64().unwrap() - 210.0).abs() < 0.05);
+    files.json(&[
+        "photo",
+        "adjust",
+        "photo.json",
+        "image-1",
+        "--invert",
+        "--if-revision",
+        "0",
+    ]);
+    files.json(&[
+        "photo",
+        "render",
+        "photo.json",
+        "photo-a4.png",
+        "--if-revision",
+        "1",
+    ]);
+    let photo_png = files.read("photo-a4.png");
+    let rendered = png::Decoder::new(Cursor::new(&photo_png))
+        .read_info()
+        .unwrap();
+    assert_eq!(
+        (rendered.info().width, rendered.info().height),
+        (3508, 2480)
+    );
+    let rendered_density = rendered.info().pixel_dims.unwrap();
+    assert_eq!(
+        (
+            rendered_density.xppu,
+            rendered_density.yppu,
+            rendered_density.unit
+        ),
+        (density.xppu, density.yppu, density.unit)
+    );
+    assert_ne!(photo_png, plot);
+    files.json(&["photo", "import", "photo-reopen.json", "photo-a4.png"]);
+    let reopened = files.json(&[
+        "photo",
+        "read-dimensions",
+        "photo-reopen.json",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(reopened["print_mm"], photo["print_mm"]);
+    assert_eq!(files.read("sheet.png"), plot);
+
     files.reject(
         &[
             "sculpt",

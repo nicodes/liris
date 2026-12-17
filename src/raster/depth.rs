@@ -151,6 +151,7 @@ struct Original {
     depth: u8,
     color: SourceColor,
     pixels: Vec<Pixel>,
+    print_density: Option<crate::PrintDensity>,
 }
 
 impl Original {
@@ -331,6 +332,7 @@ impl Document {
             image,
         };
         let mut document = Document::from_raster(placement)?;
+        document.print_density = source.print_density;
         document
             .raw_assets
             .insert_depth(id.clone(), data, (width, height));
@@ -521,6 +523,7 @@ impl Document {
             source.cropped(state.crop, state.exposure),
             depth,
             options,
+            self.print_density,
         )
     }
 

@@ -1,5 +1,6 @@
 pub(crate) mod depth;
 pub(crate) mod development;
+pub(crate) mod dimensions;
 pub(crate) mod library;
 pub(crate) mod sidecar;
 pub(crate) mod slides;
@@ -20,6 +21,10 @@ use serde_json::{Value, json};
 use crate::{Result, finite_number, numbers, props};
 
 pub(super) const VERBS: &[&str] = &[
+    "read-dimensions",
+    "set-density",
+    "crop",
+    "resize",
     "read-depth-source",
     "import-depth",
     "read-depth",

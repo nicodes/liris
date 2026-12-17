@@ -46,10 +46,11 @@ pub(super) fn write(
     pixels: impl Iterator<Item = Pixel>,
     depth: u8,
     options: &DepthExport,
+    print_density: Option<crate::PrintDensity>,
 ) -> Result<Vec<u8>, String> {
     let pixels = pixels.collect::<Vec<_>>();
     let encoded = match options.format {
-        DepthFormat::Png => write_png(width, height, &pixels, depth),
+        DepthFormat::Png => write_png(width, height, &pixels, depth, print_density),
         DepthFormat::Tiff => tiff::write(width, height, &pixels, depth),
         DepthFormat::Jpeg => write_jpeg(width, height, &pixels, options.quality),
         DepthFormat::Hdr => rgbe::write(width, height, &pixels),
@@ -87,6 +88,10 @@ fn read_png(bytes: &[u8]) -> Result<Original, String> {
     };
     let mut reader = decoder.read_info().map_err(png_error)?;
     let color = png_color(reader.info(), declared_icc)?;
+    let print_density = reader
+        .info()
+        .pixel_dims
+        .and_then(crate::PrintDensity::from_png);
     let mut buffer = vec![0; count * channels * (depth / 8) as usize];
     let decoded = reader.next_frame(&mut buffer).map_err(png_error)?;
     if decoded.buffer_size() != buffer.len() {
@@ -125,6 +130,7 @@ fn read_png(bytes: &[u8]) -> Result<Original, String> {
         width,
         height,
         format: DepthFormat::Png,
+        print_density,
         depth,
         color,
         pixels,
@@ -226,7 +232,13 @@ fn png_error(error: png::DecodingError) -> String {
     format!("invalid high-depth PNG: {error}")
 }
 
-fn write_png(width: u32, height: u32, pixels: &[Pixel], depth: u8) -> Result<Vec<u8>, String> {
+fn write_png(
+    width: u32,
+    height: u32,
+    pixels: &[Pixel],
+    depth: u8,
+    print_density: Option<crate::PrintDensity>,
+) -> Result<Vec<u8>, String> {
     let opaque = pixels.iter().all(|pixel| pixel[3] == 1.0);
     let channels = if opaque { 3 } else { 4 };
     let mut raw = Vec::with_capacity(pixels.len() * channels * (depth / 8) as usize);
@@ -254,6 +266,7 @@ fn write_png(width: u32, height: u32, pixels: &[Pixel], depth: u8) -> Result<Vec
             png::BitDepth::Sixteen
         });
         encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+        encoder.set_pixel_dims(print_density.map(|density| density.png(1)).transpose()?);
         let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
         writer
             .write_image_data(&raw)
@@ -291,6 +304,7 @@ fn read_jpeg(bytes: &[u8]) -> Result<Original, String> {
         width,
         height,
         format: DepthFormat::Jpeg,
+        print_density: None,
         depth: 8,
         color,
         pixels,

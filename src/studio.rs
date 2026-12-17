@@ -20,6 +20,7 @@ mod plugin_bounce;
 mod preferences;
 mod project_sync;
 mod sbs;
+mod strip_silence;
 
 use std::{
     borrow::Cow,
@@ -786,6 +787,11 @@ pub(super) fn help() -> Value {
         "target":{"from":1,"to":2,"layer":"mark"}
     });
     help["project_sync"] = json!({"discovery":"GET /project-sync","setup":"--sync-root DIR"});
+    help["photo_dimensions"] = json!({
+        "read":"GET [PROJECT_PREFIX]/photo-dimensions?revision=N",
+        "edit":"POST [PROJECT_PREFIX]/apply with edit_photo_dimensions",
+        "example":{"op":"edit_photo_dimensions","edit":{"action":"set_density","resolution":{"x_ppi":300,"y_ppi":300}}}
+    });
     help["local_extensions"] = json!({
         "registry":"GET /extensions",
         "inspect":"POST /extensions/inspect",
@@ -846,6 +852,12 @@ pub(super) fn help() -> Value {
         "write":"Provide revision and either a changes object or reset:true."
     });
 
+    help["strip_silence"] = json!({
+        "tracks":"GET [PROJECT_PREFIX]/strip-silence-tracks?revision=N",
+        "preview":"POST [PROJECT_PREFIX]/preview-strip-silence with revision and options",
+        "apply":"POST [PROJECT_PREFIX]/strip-silence with the reviewed revision and options",
+        "cli_describe":"liris audio describe preview-strip-silence"
+    });
     help["plugin_bounce_routes"] = json!({
         "tracks":"GET [PROJECT_PREFIX]/plugin-bounce-tracks?revision=N",
         "prepare":"GET [PROJECT_PREFIX]/plugin-bounce.zip?revision=N&track=ID&from=START&to=END",
@@ -1094,6 +1106,23 @@ impl Studio {
             ));
         }
         let (id, endpoint) = project_route(path);
+        if endpoint == "photo-dimensions" {
+            let (revision, fields) = revision_query_fields(query, "Photo dimensions")?;
+            if !fields.is_empty() {
+                return Err(ApiError::invalid("Photo dimensions take only a revision"));
+            }
+            let (_, path) = self.map_project(id)?;
+            let snapshot = ProjectFile::new(path).read().map_err(ApiError::edit)?;
+            if snapshot.revision != revision {
+                return Err(ApiError::edit(ProjectError::Conflict {
+                    current_revision: snapshot.revision,
+                }));
+            }
+            return Ok(json_reply(
+                StatusCode::OK,
+                crate::photo::dimensions::view(&snapshot),
+            ));
+        }
         if endpoint == "asset-links" {
             return asset_links::list(self, id, query);
         }
@@ -1102,6 +1131,9 @@ impl Studio {
         }
         if endpoint == "extensions" {
             return extensions::list(self, query);
+        }
+        if endpoint == "strip-silence-tracks" {
+            return strip_silence::tracks(self, id, query);
         }
         if matches!(endpoint, "plugin-bounce-tracks" | "plugin-bounce.zip") {
             return plugin_bounce::get(self, id, endpoint, query);
@@ -3052,6 +3084,7 @@ impl Studio {
     ) -> ApiResult<Reply> {
         match action {
             Post::PluginBounce(request) => request.execute(self, &body),
+            Post::StripSilence(request) => request.execute(self, &body),
             Post::PdfVerify(project) => {
                 self.map_project(project.as_deref())?;
                 let _slot = self.png_exports.try_acquire().map_err(|_| {
@@ -4547,6 +4580,7 @@ enum Post {
     Preferences(preferences::Request),
     Extension(extensions::Request),
     PluginBounce(plugin_bounce::Import),
+    StripSilence(strip_silence::Request),
     ProjectSync(project_sync::Request),
     Organizations(organizations::Request),
     PdfRecognize(Option<String>),
@@ -4680,6 +4714,9 @@ impl Post {
         }
         if let Some(request) = extensions::Request::parse(project, endpoint, query) {
             return request.map(Self::Extension);
+        }
+        if matches!(endpoint, "preview-strip-silence" | "strip-silence") {
+            return strip_silence::Request::parse(project, endpoint, query).map(Self::StripSilence);
         }
         if matches!(endpoint, "plugin-bounce-preview" | "plugin-bounce-import") {
             return plugin_bounce::Import::parse(project, endpoint, query).map(Self::PluginBounce);
@@ -6855,6 +6892,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/inspection.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/strip-silence.js" => (
+            include_bytes!("../studio/strip-silence.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/plugin-bounce.js" => (
             include_bytes!("../studio/plugin-bounce.js"),
             "text/javascript; charset=utf-8",
@@ -6889,6 +6930,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/video-captions.js" => (
             include_bytes!("../studio/video-captions.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/photo-dimensions.js" => (
+            include_bytes!("../studio/photo-dimensions.js"),
             "text/javascript; charset=utf-8",
         ),
         "/photo-depth.js" => (
@@ -7084,6 +7129,11 @@ where
         Post::ImportTxt | Post::ImportDelimited(_) | Post::ImportSheet(..)
     ));
     let (media, limit, error) = match action {
+        Post::StripSilence(_) => (
+            JSON,
+            strip_silence::MAX_BODY,
+            "Expected strip silence options and revision",
+        ),
         Post::PluginBounce(_) => (
             JSON,
             plugin_bounce::MAX_BODY,

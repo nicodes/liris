@@ -123,6 +123,7 @@ pub(super) const VERBS: &[&str] = &[
     "set-span",
     "clear-span",
     "move-span",
+    "retime-clip",
     "split-layer",
     "remove-key",
     "add-hint",
@@ -619,6 +620,7 @@ pub(super) fn lanes_help() -> Value {
         "behavior":"Read a compact timeline projection from one saved revision. Requires a timeline. Only layers with explicit spans appear. Lane numbers are automatic by default. After save-tracks, lane numbers index the saved tracks and empty tracks remain visible.",
         "response":{"revision":"integer","frames":"integer","fps":"number","sample_rate":"integer-or-null","video":"array","audio":"array","tracks":"optional saved video/audio tracks"},
         "ranges":"Timeline ranges are zero-based with inclusive start and exclusive end. Only sequences have source_in and source_out. Audio sample_start, sample_end and offset are in sample frames.",
+        "retime":"Playback reports rate percent, direction and the selected endpoints in original source frames. Top-level source_in and source_out remain offsets into the sampled footage used by timeline exchange.",
         "video":"Lane 1 is the lowest paint lane. Automatic placement gives a higher lane to later overlapping layers.",
         "audio":"Automatic placement puts clips in the lowest available lane in time order. Linked audio uses its layer span. Independent audio is rounded outward to display frames and can extend past the timeline."
     })

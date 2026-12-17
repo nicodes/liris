@@ -97,6 +97,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Original, String> {
         width,
         height,
         format: DepthFormat::Hdr,
+        print_density: None,
         depth: 32,
         color: SourceColor {
             transfer: Transfer::LinearSrgb,

@@ -117,7 +117,10 @@ for round in edit reopen; do
   LIRIS_DESKTOP_SMOKE_RUN="$native_output" LIRIS_DESKTOP_SMOKE_ROUND="$round" \
     "$output/package/$executable" "$native_project" --library "$native_library" > "$output/$round.log" 2>&1 &
   app_pid=$!
-  deadline=$((SECONDS + 70))
+  # The two Windows listener checks can each take a minute on a cold host.
+  limit=70
+  if [[ "$target" == win32-x64 ]]; then limit=180; fi
+  deadline=$((SECONDS + limit))
   while kill -0 "$app_pid" 2>/dev/null; do
     if (( SECONDS >= deadline )); then
       printf 'Timed out in desktop %s\n' "$round" >&2

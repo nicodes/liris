@@ -15232,3 +15232,66 @@ fn organization_desktop_only_routes_share_cli_guards_assets_and_audit() {
             .any(|event| event["operation"] == "revoke-read")
     );
 }
+
+#[test]
+fn studio_photo_dimensions_share_revision_guards_and_png_bytes() {
+    use png::{BitDepth, PixelDimensions, Unit};
+    let ws = Workspace::new();
+    ws.new_project("main.json");
+    let studio = ws.serve(&["main.json"]);
+    let density = PixelDimensions {
+        xppu: 11811,
+        yppu: 5906,
+        unit: Unit::Meter,
+    };
+    let png = support::density_png(Some(density), BitDepth::Eight);
+    let image = studio.post_png("/import-png", "print-study.png", &png);
+    image.assert_status(201);
+    let data = image.json();
+    let base = data["url"].as_str().unwrap().trim_end_matches('/');
+    let inspect = |rev| studio.get(&format!("{base}/photo-dimensions?revision={rev}"));
+    let read = inspect(0).json();
+    assert_eq!(read["density"]["x_ppu"], 11811);
+    assert_eq!(read["density"]["y_ppu"], 5906);
+    assert_eq!(read["can_edit_pixels"], true);
+    let change = |revision| {
+        json!({"revision":revision,"changes":[{"op":"edit_photo_dimensions",
+        "edit":{"action":"crop","x":1,"y":1,"width":4,"height":2}}]})
+    };
+    let apply = format!("{base}/apply");
+    studio.post(&apply, change(1)).assert_status(409);
+    studio.post(&apply, change(0)).assert_status(200);
+    inspect(0).assert_status(409);
+    let edited = inspect(1).json();
+    assert_eq!(edited["density"], read["density"]);
+    assert_eq!(edited["width"], 4.0);
+    assert_eq!(edited["height"], 2.0);
+    let actual = studio.get(&format!("{base}/export.png?revision=1"));
+    actual.assert_status(200);
+    let file = studio
+        .library
+        .join(data["id"].as_str().unwrap())
+        .join("project.json");
+    let output = ws
+        .liris()
+        .args([
+            "photo",
+            "render",
+            file.to_str().unwrap(),
+            "-",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(actual.body, output.stdout);
+    studio
+        .post(&format!("{base}/undo"), json!({"revision":1}))
+        .assert_status(200);
+    assert_eq!(inspect(2).json()["print_mm"], read["print_mm"]);
+}

@@ -321,6 +321,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Original, String> {
         width,
         height,
         format: DepthFormat::Tiff,
+        print_density: None,
         depth,
         color,
         pixels,

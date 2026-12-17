@@ -4,6 +4,7 @@ pub(crate) mod midi_import;
 pub(crate) mod mixer;
 pub(crate) mod plugin_bounce;
 pub(crate) mod recording;
+pub(crate) mod strip_silence;
 
 use std::{
     fs::File,
@@ -70,6 +71,9 @@ pub(super) const VERBS: &[&str] = &[
     "bounce",
     "export-midi",
     "export-stems",
+    "strip-silence-tracks",
+    "preview-strip-silence",
+    "strip-silence",
     "plugin-bounce-tracks",
     "export-plugin-bounce",
     "inspect-plugin-bounce",

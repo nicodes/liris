@@ -16,6 +16,8 @@ pub(crate) struct VideoLane<'a> {
     pub(crate) source_in: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) source_out: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) playback: Option<Value>,
     pub(crate) locked: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) track_locked: bool,
@@ -89,6 +91,10 @@ impl Document {
                 end: span.end,
                 source_in,
                 source_out,
+                playback: layer_sequence(layer)
+                    .map(|sequence| sequence.playback_info(span))
+                    .transpose()?
+                    .flatten(),
                 locked: layer.locked,
                 track_locked: layer.track_locked,
                 visible: layer.visible,

@@ -17,6 +17,8 @@ pub const SEQUENCE_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum decoded pixels across every input frame, including repeated frames.
 pub const SEQUENCE_MAX_PIXELS: u64 = 72_000_000;
 const MAX_NAME_BYTES: usize = 512;
+mod retime;
+pub(crate) use retime::Retime;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +29,8 @@ pub(crate) struct Sequence {
         deserialize_with = "deserialize_frames"
     )]
     pub(crate) frames: Arc<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) retime: Option<Retime>,
 }
 
 fn serialize_frames<S: Serializer>(frames: &[String], serializer: S) -> Result<S::Ok, S::Error> {
@@ -62,6 +66,24 @@ fn deserialize_frames<'de, D: Deserializer<'de>>(
 }
 
 impl Sequence {
+    pub(super) fn validate_map(&self) -> Result<(), String> {
+        let limits = usize::from(self.retime.is_none()) + 1..=SEQUENCE_MAX_FRAMES;
+        if !limits.contains(&self.frames.len()) {
+            return Err("invalid PNG sequence frame count".into());
+        }
+        if let Some(retime) = &self.retime {
+            retime.validate(&self.frames)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn references(&self) -> impl Iterator<Item = &str> {
+        self.frames
+            .iter()
+            .map(String::as_str)
+            .chain(self.retime.iter().flat_map(Retime::references))
+    }
+
     pub(crate) fn bounds(&self) -> Result<(i64, i64), String> {
         let end = self
             .start
@@ -252,6 +274,7 @@ impl SequencePlacement {
             sequence: (digests.len() > 1).then(|| Sequence {
                 start: i64::from(start),
                 frames: Arc::new(digests),
+                retime: None,
             }),
             sampled_frame: None,
             smart: None,
