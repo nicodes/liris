@@ -526,6 +526,18 @@ fn retime_wave(
         .map_err(|_| "could not allocate retimed soundtrack")?;
     let decode = format.depth.decoder();
     let ratio = retime.playback_ratio();
+    if retime.preserve_pitch && retime.rate() != 100.0 && begin_sample < end_sample {
+        let active_frames = frames.min(((last - first) / ratio).ceil() as u32);
+        let source = super::pitch::Source::new(source, begin_sample, end_sample, retime.reverse);
+        super::pitch::stretch(&source, active_frames, |sample| {
+            for value in &sample[..usize::from(format.channels)] {
+                format.depth.encode(*value, &mut samples, "retimed WAV")?;
+            }
+            Ok(())
+        })?;
+        samples.resize(bytes, 0);
+        return Wave::from_samples(super::wav::Format { frames, ..format }, &samples, true);
+    }
     for frame in 0..frames {
         let elapsed = f64::from(frame) * ratio;
         let position = if retime.reverse {
@@ -744,7 +756,7 @@ mod tests {
             (50.0, true, 4_000, 2_999, 1_000),
             (50.0, false, 4_000, 1_000, 2_999),
         ] {
-            let source = sequence.retimed(span, rate, reverse).unwrap();
+            let source = sequence.retimed(span, rate, reverse, false).unwrap();
             let output = retime_wave(&wav, source.retime.as_ref().unwrap(), count, 24.0).unwrap();
             let stereo = output
                 .samples(0, count)
@@ -764,6 +776,97 @@ mod tests {
                     .all(|&(left, right)| (1_000..=2_999).contains(&left) && right == -left)
             );
         }
+    }
+
+    #[test]
+    fn retime_pitch_preserves_tone_stereo_phase_trim_edges_and_rounded_silence() {
+        let sequence = crate::raster::Sequence {
+            start: 0,
+            frames: std::sync::Arc::new((0..20).map(|i| i.to_string()).collect()),
+            retime: None,
+        };
+        let format = Format {
+            channels: 2,
+            sample_rate: 48_000,
+            frames: 40_000,
+            depth: WavDepth::Pcm16,
+        };
+        let tone = |frame: u32| {
+            let phase = f64::from(frame) * std::f64::consts::TAU * 610.0 / 48_000.0;
+            (11_000.0 * phase.sin()).round() as i16
+        };
+        let samples = (0..format.frames)
+            .flat_map(|frame| {
+                let value = if (8_000..32_000).contains(&frame) {
+                    tone(frame)
+                } else {
+                    28_000
+                };
+                [value, -value].into_iter().flat_map(i16::to_le_bytes)
+            })
+            .collect::<Vec<_>>();
+        let wav = Wave::from_samples(format, &samples, true).unwrap();
+        let span = LayerSpan { start: 4, end: 16 };
+        for (rate, reverse) in [
+            (50.0, false),
+            (50.0, true),
+            (100.0, true),
+            (137.5, false),
+            (200.0, false),
+            (200.0, true),
+        ] {
+            let sequence = sequence.retimed(span, rate, reverse, true).unwrap();
+            let frames = sequence.frames.len() as u32 * 2_000;
+            let active = (2_400_000.0_f64 / rate).ceil() as usize;
+            let retime = sequence.retime.as_ref().unwrap();
+            let output = retime_wave(&wav, retime, frames, 24.0).unwrap();
+            let data = output.samples(0, frames);
+            assert_eq!(
+                data,
+                retime_wave(&wav, retime, frames, 24.0)
+                    .unwrap()
+                    .samples(0, frames)
+            );
+            let left = data
+                .chunks_exact(4)
+                .map(|pair| {
+                    let left = i16::from_le_bytes([pair[0], pair[1]]);
+                    let right = i16::from_le_bytes([pair[2], pair[3]]);
+                    assert_eq!(left, -right);
+                    assert!(left.abs() <= 11_000);
+                    left
+                })
+                .collect::<Vec<_>>();
+            let (first, last) = if reverse {
+                (31_999, 8_000)
+            } else {
+                (8_000, 31_999)
+            };
+            assert_eq!(left[0], tone(first));
+            assert_eq!(left[active - 1], tone(last));
+            assert!(left[active..].iter().all(|sample| *sample == 0));
+            let power = |frequency: f64| {
+                let (real, imag) =
+                    left[..active]
+                        .iter()
+                        .enumerate()
+                        .fold((0.0, 0.0), |sum, (i, &sample)| {
+                            let angle = std::f64::consts::TAU * frequency * i as f64 / 48_000.0;
+                            let (sin, cos) = angle.sin_cos();
+                            (
+                                sum.0 + f64::from(sample) * cos,
+                                sum.1 + f64::from(sample) * sin,
+                            )
+                        });
+                real.hypot(imag)
+            };
+            assert!(
+                power(610.0) > active as f64 * 2_500.0,
+                "{rate}% reverse={reverse}"
+            );
+            assert!(power(610.0) > power(610.0 * rate / 100.0 + 30.0) * 6.0);
+        }
+        assert_eq!(wav.samples(0, format.frames), samples);
     }
 
     fn place(doc: &mut Document, id: &str, start: u32, frames: u32) {

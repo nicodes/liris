@@ -693,12 +693,24 @@ impl Snapshot {
         visible: bool,
         format: crate::PowerPointFormat,
     ) -> Result<usize, ProjectError> {
-        let bytes = self
+        self.write_powerpoint_selection(path, visible, format, None)
+            .map(|(bytes, _)| bytes)
+    }
+
+    /// Writes a selected PowerPoint deck and reports omitted slide jumps.
+    pub fn write_powerpoint_selection(
+        &self,
+        path: &Path,
+        visible: bool,
+        format: crate::PowerPointFormat,
+        selection: Option<&str>,
+    ) -> Result<(usize, usize), ProjectError> {
+        let (bytes, omitted) = self
             .document
-            .export_powerpoint(visible, format)
+            .export_powerpoint_selection(visible, format, selection)
             .map_err(ProjectError::InvalidDocument)?;
         store(path, &bytes, false)?;
-        Ok(bytes.len())
+        Ok((bytes.len(), omitted))
     }
 
     /// Writes a DOCX export without replacing an existing file.

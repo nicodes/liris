@@ -3,14 +3,14 @@ mod styles;
 mod tables;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fmt::Write as _,
     io::{Cursor, Write as _},
 };
 
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-use super::super::{Address, CalculatedCells, Cell, Error, Scalar, format::CellStyle};
+use super::super::{CalculatedCells, Cell, Error, Scalar, Sheet};
 use crate::{Document, MAX_FILE_BYTES};
 use styles::Styles;
 
@@ -88,11 +88,8 @@ impl Document {
             let has_drawing = !sheet.charts.is_empty();
             let (worksheet, dynamic) = worksheet(
                 cells,
-                &sheet.name,
-                &sheet.styles,
+                sheet,
                 &mut styles,
-                has_drawing,
-                sheet.tables.len(),
                 macros.and_then(|macros| macros.sheet_code(index)),
             )?;
             has_dynamic |= dynamic;
@@ -233,13 +230,14 @@ fn array_metadata() -> String {
 
 fn worksheet<'a>(
     cells: &CalculatedCells,
-    sheet_name: &str,
-    styles: &'a BTreeMap<Address, CellStyle>,
+    sheet: &'a Sheet,
     style_table: &mut Styles<'a>,
-    has_drawing: bool,
-    tables: usize,
     code_name: Option<&str>,
 ) -> Result<(String, bool), String> {
+    let sheet_name = &sheet.name;
+    let styles = &sheet.styles;
+    let has_drawing = !sheet.charts.is_empty();
+    let tables = sheet.tables.len();
     let mut xml = if has_drawing || tables > 0 {
         format!(r#"{XML}<worksheet xmlns="{MAIN}" xmlns:r="{REL}">"#)
     } else {
@@ -313,6 +311,7 @@ fn worksheet<'a>(
         xml.push_str("</row>");
     }
     xml.push_str("</sheetData>");
+    super::validation::write(&mut xml, &sheet.list_validation)?;
     if has_drawing {
         xml.push_str(r#"<drawing r:id="rId1"/>"#);
     }
@@ -388,7 +387,7 @@ fn xml_character(xml: &mut String, ch: char) {
 }
 
 // Workbook names and formula source use XML escaping without ST_Xstring rewriting.
-fn plain_xml(xml: &mut String, text: &str) {
+pub(super) fn plain_xml(xml: &mut String, text: &str) {
     for ch in text.chars() {
         xml_character(xml, ch);
     }

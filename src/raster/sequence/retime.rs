@@ -19,6 +19,8 @@ pub(crate) struct Retime {
     pub(crate) source_out: u32,
     rate: u32,
     pub(crate) reverse: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) preserve_pitch: bool,
     #[serde(
         serialize_with = "serialize_frames",
         deserialize_with = "deserialize_frames"
@@ -62,6 +64,7 @@ impl Retime {
 
     pub(super) fn validate(&self, conformed: &[String]) -> Result<(), String> {
         if !(100..=100_000).contains(&self.rate)
+            || (self.preserve_pitch && !(UNITS / 2..=UNITS * 2).contains(&self.rate))
             || !(SEQUENCE_MIN_FRAMES..=SEQUENCE_MAX_FRAMES).contains(&self.source.len())
             || self.source_in >= self.source_out
             || self.source_out > self.source.len() as u32 * UNITS
@@ -103,9 +106,13 @@ impl Sequence {
             .as_ref()
             .map(|retime| {
                 let (source_in, source_out) = retime.selected_range(self, span)?;
-                Ok(json!({"rate":retime.rate(),"reverse":retime.reverse,
-                "source_in": f64::from(source_in)/f64::from(UNITS),
-                "source_out": f64::from(source_out)/f64::from(UNITS)}))
+                let mut info = json!({"rate":retime.rate(),"reverse":retime.reverse,
+                    "source_in": f64::from(source_in)/f64::from(UNITS),
+                    "source_out": f64::from(source_out)/f64::from(UNITS)});
+                if retime.preserve_pitch {
+                    info["preserve_pitch"] = json!(true);
+                }
+                Ok(info)
             })
             .transpose()
     }
@@ -115,12 +122,16 @@ impl Sequence {
         span: LayerSpan,
         rate: f64,
         reverse: bool,
+        preserve_pitch: bool,
     ) -> Result<Self, String> {
         if !rate.is_finite()
             || !(1.0..=1000.0).contains(&rate)
             || (rate * 100.0 - (rate * 100.0).round()).abs() > 1e-7
         {
             return Err("clip speed must be 1–1000 percent with at most two decimal places".into());
+        }
+        if preserve_pitch && !(50.0..=200.0).contains(&rate) {
+            return Err("preserving pitch requires a clip speed of 50–200 percent".into());
         }
         let (source_in, source_out, source) = if let Some(prior) = &self.retime {
             let (source_in, source_out) = prior.selected_range(self, span)?;
@@ -138,6 +149,7 @@ impl Sequence {
             source_out,
             source,
             reverse,
+            preserve_pitch,
             rate: (rate * 100.0).round() as u32,
         };
         let count = retime.count();
@@ -170,14 +182,14 @@ mod tests {
             retime: None,
         };
         let span = LayerSpan { start: 3, end: 15 };
-        let fast = source.retimed(span, 125.0, false).unwrap();
+        let fast = source.retimed(span, 125.0, false, false).unwrap();
         assert_eq!(
             &*fast.frames,
             &["4", "5", "6", "7", "9", "10", "11", "12", "14", "15"]
         );
         fast.validate_map().unwrap();
         let reduced = LayerSpan { start: 4, end: 12 };
-        let back = fast.retimed(reduced, 100.0, true).unwrap();
+        let back = fast.retimed(reduced, 100.0, true, false).unwrap();
         assert_eq!(
             &*back.frames,
             &["15", "14", "13", "12", "11", "10", "9", "8", "7", "6"]
@@ -188,7 +200,7 @@ mod tests {
                 .unwrap(),
             json!({"rate":100.0,"reverse":true,"source_in":5.25,"source_out":15.25})
         );
-        assert!(source.retimed(span, 1.0, false).is_err());
-        assert!(source.retimed(span, 125.001, false).is_err());
+        assert!(source.retimed(span, 1.0, false, false).is_err());
+        assert!(source.retimed(span, 125.001, false, false).is_err());
     }
 }

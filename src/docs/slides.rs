@@ -291,6 +291,19 @@ impl Deck {
                 return Err(format!("duplicate slide ID {:?}", slide.id));
             }
         }
+        for slide in &self.slides {
+            for destination in slide
+                .links
+                .iter()
+                .filter_map(|link| link.slide_id.as_deref())
+            {
+                if !ids.contains(destination) {
+                    return Err(format!(
+                        "Slide link refers to unknown destination {destination:?}"
+                    ));
+                }
+            }
+        }
         self.masters.validate(&self.slides)?;
         self.validate_media()?;
         playback::av::validate_deck(&self.slides)?;
@@ -435,6 +448,11 @@ impl Document {
         let deck = self.deck_mut()?;
         let index = deck.index(id)?;
         deck.slides.remove(index);
+        for slide in &mut deck.slides {
+            slide
+                .links
+                .retain(|link| link.slide_id.as_deref() != Some(id));
+        }
         Ok(())
     }
 

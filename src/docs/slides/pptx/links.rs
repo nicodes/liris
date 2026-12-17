@@ -1,19 +1,34 @@
-use std::fmt::Write as _;
+use std::{collections::BTreeMap, fmt::Write as _};
 
 use super::{RELATIONS, art};
 use crate::docs::slides::links::{Link, Target, text_range};
 
 const FIRST_ID: usize = 1000;
 
-pub(super) fn relationships(xml: &mut String, links: &[Link]) -> Result<(), String> {
+pub(super) fn relationships(
+    xml: &mut String,
+    links: &[Link],
+    slides: &BTreeMap<&str, usize>,
+) -> Result<(), String> {
     for (index, link) in links.iter().enumerate() {
         let id = FIRST_ID + index;
-        let _ = write!(
-            xml,
-            r#"<Relationship Id="rId{id}" Type="{RELATIONS}/hyperlink" TargetMode="External" Target=""#
-        );
-        art::escape(xml, &link.url)?;
-        xml.push_str(r#""/>"#);
+        if let Some(destination) = &link.slide_id {
+            let number = slides
+                .get(destination.as_str())
+                .ok_or("Missing exported slide link target")?;
+            let _ = write!(
+                xml,
+                r#"<Relationship Id="rId{id}" Type="{RELATIONS}/slide" Target="slide{number}.xml"/>"#
+            );
+        } else {
+            let url = link.url.as_deref().ok_or("Missing slide link URL")?;
+            let _ = write!(
+                xml,
+                r#"<Relationship Id="rId{id}" Type="{RELATIONS}/hyperlink" TargetMode="External" Target=""#
+            );
+            art::escape(xml, url)?;
+            xml.push_str(r#""/>"#);
+        }
     }
     Ok(())
 }
@@ -21,6 +36,9 @@ pub(super) fn relationships(xml: &mut String, links: &[Link]) -> Result<(), Stri
 fn click(xml: &mut String, index: usize, link: &Link) -> Result<(), String> {
     let id = FIRST_ID + index;
     let _ = write!(xml, r#"<a:hlinkClick r:id="rId{id}""#);
+    if link.slide_id.is_some() {
+        xml.push_str(r#" action="ppaction://hlinksldjump""#);
+    }
     if !link.tooltip.is_empty() {
         xml.push_str(r#" tooltip=""#);
         art::escape(xml, &link.tooltip)?;

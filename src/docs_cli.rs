@@ -123,6 +123,10 @@ pub(super) const VERBS: &[&str] = &[
     "clear-range",
     "format-range",
     "read-range",
+    "read-list-validation",
+    "check-list-validation",
+    "set-list-validation",
+    "clear-list-validation",
     "add-chart",
     "set-chart",
     "remove-chart",
@@ -196,6 +200,7 @@ pub(super) fn spreadsheet_help() -> Value {
         "functions":["SUM","AVERAGE","MIN","MAX","COUNT","IF","IFERROR","SEQUENCE"],
         "references":"Use A1 or absolute $ references on the current sheet. Refer to another sheet by its name, for example Source!A1 or 'Mira''s Café'!$B$2. Quote names with spaces or dashes and double apostrophes within quoted names. Plain names with underscores can remain unquoted. Sheet qualification also works for ranges and A1# spill references.",
         "formatting":sheet_format_help(),
+        "list_validation":"Use set-list-validation with a JSON array of literal choices, read-list-validation to inspect rules and saved violations, check-list-validation to test proposed input, and clear-list-validation to remove rules from a range. Stop is the default. Use Warn to retain invalid input for review.",
         "computed_values":"Inspect docs.sheets to find sheets and their sparse cell maps. Use read-range for rectangular rows with null for blank cells. The range limit counts every cell in the rectangle, including blanks. Computed errors have null value and an error code. Spill children have spill_from and omit input."
     })
 }
@@ -299,7 +304,46 @@ pub(super) fn sheet_change(verb: &str, args: &[String]) -> Result<Value> {
             Ok(json!({"sheet":sheet,"start":start,"values":values}))
         }
         ("format-range", [sheet, range, flags @ ..]) => format_range(sheet, range, flags),
-        ("clear-range", [sheet, range]) => Ok(json!({"sheet":sheet,"range":range})),
+        ("clear-range" | "clear-list-validation", [sheet, range]) => {
+            Ok(json!({"sheet":sheet,"range":range}))
+        }
+        ("set-list-validation", [sheet, range, flags @ ..]) => {
+            let mut args = flags.chunks_exact(2);
+            if !args.remainder().is_empty() {
+                return Err("Provide a value for each list validation option".into());
+            }
+            let mut data = json!({"sheet":sheet,"range":range});
+            let mut seen = std::collections::HashSet::new();
+            for pair in &mut args {
+                let (key, value) = (pair[0].as_str(), pair[1].as_str());
+                if !seen.insert(key) {
+                    return Err(format!("Duplicate option {key}"));
+                }
+                let (name, parsed) = match key {
+                    "--values" => (
+                        "values",
+                        serde_json::from_str::<Vec<String>>(value)
+                            .map(|values| json!(values))
+                            .map_err(|error| format!("Invalid list validation choices: {error}"))?,
+                    ),
+                    "--policy" if matches!(value, "stop" | "warn") => ("policy", json!(value)),
+                    "--allow-blank" => (
+                        "allow_blank",
+                        json!(
+                            value
+                                .parse::<bool>()
+                                .map_err(|_| "--allow-blank requires true or false")?
+                        ),
+                    ),
+                    _ => return Err(format!("Invalid option or value for {key}")),
+                };
+                data[name] = parsed;
+            }
+            if data.get("values").is_none() {
+                return Err("Provide the list choices with --values JSON".into());
+            }
+            Ok(data)
+        }
         _ => Err(format!("Invalid arguments. Run liris docs {verb} --help")),
     }
 }
@@ -309,6 +353,26 @@ pub(super) fn read_range(snapshot: &Snapshot, args: &[String]) -> Result<Value> 
         return Err("Expected liris docs read-range PROJECT SHEET RANGE".into());
     };
     let mut result = snapshot.document.sheet_range(sheet, range)?;
+    result["revision"] = json!(snapshot.revision);
+    Ok(result)
+}
+
+pub(super) fn read_list_validation(
+    snapshot: &Snapshot,
+    op: &str,
+    args: &[String],
+) -> Result<Value> {
+    let doc = &snapshot.document;
+    let mut result = match (op, args) {
+        ("read-list-validation", [sheet]) => doc.sheet_list_validation(sheet, None)?,
+        ("read-list-validation", [sheet, range]) => {
+            doc.sheet_list_validation(sheet, Some(range))?
+        }
+        ("check-list-validation", [sheet, cell, flag, input]) if flag == "--input" => {
+            doc.check_list_validation(sheet, cell, input)?
+        }
+        _ => return Err(format!("Invalid arguments. Run liris docs {op} --help")),
+    };
     result["revision"] = json!(snapshot.revision);
     Ok(result)
 }
@@ -407,10 +471,10 @@ pub(super) const IMPORT_FORMATS: &[&str] = &[
 pub(super) const EXPORT_FORMATS: &[&str] = &[
     "txt", "md", "docx", "odt", "rtf", "pdf", "csv", "tsv", "xlsx", "xlsm",
 ];
-pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Export preserves direct bold, italic, single underline, strikethrough, RGB text and fill colors, horizontal alignment, and number, percent and dollar currency formatting. Supported live column, bar, line and area charts exchange as editable definitions. Chart styling and position are omitted. Pivot reports export as saved cells. Supported named tables retain ranges, styles, banding and emphasis. Import with --without-charts or --without-tables to skip either feature. Both options may be combined. Macros and external workbook resources are outside XLSX interchange.";
+pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Export preserves direct bold, italic, single underline, strikethrough, RGB text and fill colors, horizontal alignment, and number, percent and dollar currency formatting. Supported live column, bar, line and area charts exchange as editable definitions. Chart styling and position are omitted. Pivot reports export as saved cells. Supported named tables retain ranges, styles, banding and emphasis. Import with --without-charts or --without-tables to skip either feature. Both options may be combined. Inline list validation with a dropdown and Stop or Warning behavior round-trips. Import refuses unsupported validation rules. Macros and external workbook resources are outside XLSX interchange.";
 pub(super) const IMPORT_SHEET_SCOPE: &str = "Adds a new sheet to an existing project as one undoable edit. The name defaults to its ID. Use a .csv or .tsv extension or specify --format, required for stdin. --as-text preserves fields such as 0012, 5.00, TRUE and leading apostrophes as literal text.";
 pub(super) const FIRST_SHEET_NAME: &str = "Sheet 1";
-pub(super) const DELIMITED_SCOPE: &str = "CSV and TSV import creates one editable sheet named Sheet 1 (sheet-1) and treats fields beginning with = or an apostrophe as literal text. CSV auto-detects comma, semicolon or tab and accepts a first-line sep= directive. CSV export retains the sheet’s separator. TSV always uses tab. Export writes calculated values and errors as CRLF-terminated UTF-8 from A1 through the last used row and column. The rectangle is limited to 16,384 cells, including blanks. Export defaults to the first sheet. Use --sheet ID to select another sheet.";
+pub(super) const DELIMITED_SCOPE: &str = "CSV and TSV import creates one editable sheet named Sheet 1 (sheet-1) and treats fields beginning with = or an apostrophe as literal text. CSV auto-detects comma, semicolon or tab and accepts a first-line sep= directive. CSV export retains the sheet’s separator. TSV always uses tab. Export writes only calculated values and errors as CRLF-terminated UTF-8 from A1 through the last used row and column. The rectangle is limited to 16,384 cells, including blanks. Export defaults to the first sheet. Use --sheet ID to select another sheet.";
 
 fn delimiter(format: &str) -> Option<Delimiter> {
     match format {
@@ -886,13 +950,14 @@ pub(super) fn power_point_format(
 
 pub(super) fn slide_export_help() -> Value {
     json!({
-        "route":"GET [PROJECT_PREFIX]/slides.pptx?revision=N&visible=true|false",
+        "route":"GET [PROJECT_PREFIX]/slides.pptx?revision=N&visible=true|false[&slides=RANGE]",
         "additional_routes":["GET [PROJECT_PREFIX]/slides.potx","GET [PROJECT_PREFIX]/slides.ppsx"],
         "media_type":PPTX_MEDIA_TYPE,
         "maximum_output_bytes":liris::PPTX_MAX_BYTES,
-        "scope":"Exports editable text from the active layout of each slide. By default hidden slides and speaker notes are retained. Use --visible to omit hidden slides and speaker notes.",
+        "scope":"Exports editable text and slide links. Use --slides for one-based slide numbers or ranges and --visible to omit hidden slides and speaker notes. Jumps to excluded destinations are omitted and counted.",
         "output":"Use .pptx, .potx, .ppsx, .gif, .pdf or .zip to infer format. Stdout defaults to PPTX. File export refuses existing destinations.",
         "file_response":["revision","output","bytes","format","visible"],
+        "omitted_slide_links":"Reported when a retained slide links to a destination excluded from the exported PowerPoint deck.",
         "gif":slide_gif_help(),
         "pdf":slide_pdf_help(),
         "images_zip":slide_images_help()
@@ -1126,24 +1191,30 @@ pub(super) fn export_slides(snapshot: &Snapshot, args: &[String]) -> Result<Opti
         return Err("Image format, transparency and scale require ZIP".into());
     }
     if let Some((kind, _)) = power_point_format(format) {
-        if seen
-            .iter()
-            .any(|flag| !matches!(*flag, "--format" | "--visible"))
-        {
-            return Err("Slide selection requires GIF, PDF or ZIP".into());
+        if seen.contains("--include-hidden") {
+            return Err("Editable PowerPoint includes hidden slides by default. Use --visible to exclude them.".into());
         }
         if target == "-" {
-            return crate::write_binary_stdout(
-                &snapshot.document.export_powerpoint(visible, kind)?,
-            );
+            let (bytes, omitted) = snapshot
+                .document
+                .export_powerpoint_selection(visible, kind, gif.slides)?;
+            if omitted > 0 {
+                crate::diagnostic(
+                    json!({"warning":"Some slide jumps pointed outside the exported selection and were omitted","omitted_slide_links":omitted}),
+                );
+            }
+            return crate::write_binary_stdout(&bytes);
         }
-        let bytes = snapshot
-            .write_powerpoint(path, visible, kind)
+        let (bytes, omitted) = snapshot
+            .write_powerpoint_selection(path, visible, kind, gif.slides)
             .map_err(|error| error.to_string())?;
-        return Ok(Some(
-            json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":format,"visible":visible}),
-        ));
+        let mut result = json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":format,"visible":visible});
+        if omitted > 0 {
+            result["omitted_slide_links"] = json!(omitted);
+        }
+        return Ok(Some(result));
     }
+
     if visible {
         return Err("--visible is only available for editable PowerPoint formats".into());
     }

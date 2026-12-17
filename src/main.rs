@@ -624,7 +624,25 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "SHEET RANGE [--bold BOOL] [--italic BOOL] [--underline BOOL] [--strike BOOL] [--color COLOR] [--fill COLOR] [--align ALIGN] [--number-format FORMAT] [--decimals N] [--clear true]",
             "story.json budget B2:B4 --number-format currency --bold true".into(),
         ),
-        "clear-range" | "read-range" => (
+        "read-list-validation" => (
+            vec![argument("sheet", "sheet-id", true), argument("range", "cell-range", false)],
+            vec![],
+            "SHEET [RANGE]",
+            "story.json orders C2:C12".into(),
+        ),
+        "check-list-validation" => (
+            vec![argument("sheet", "sheet-id", true), argument("cell", "cell-address", true)],
+            vec![option("input", "cell-input-string", true)],
+            "SHEET CELL --input TEXT",
+            "story.json orders C2 --input Ready".into(),
+        ),
+        "set-list-validation" => (
+            vec![argument("sheet", "sheet-id", true), argument("range", "cell-range", true)],
+            vec![option("values", "literal-strings-json", true), option("policy", "stop|warn", false), option("allow-blank", "true|false", false)],
+            "SHEET RANGE --values JSON [--policy stop|warn] [--allow-blank BOOL]",
+            r#"story.json orders C2:C12 --values '["Ready","Hold"]' --if-revision 2"#.into(),
+        ),
+        "clear-range" | "read-range" | "clear-list-validation" => (
             vec![argument("sheet", "sheet-id", true), argument("range", "cell-range", true)],
             vec![],
             "SHEET RANGE",
@@ -1725,9 +1743,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "retime-clip" => (
             vec![layer()],
-            vec![option("rate","percent",true),option("reverse","boolean",false),option("ripple","boolean",false)],
-            "ID --rate PERCENT [--reverse BOOL] [--ripple BOOL]",
-            "scene.json shot --rate 50 --ripple true --if-revision 3".into(),
+            vec![option("rate","percent",true),option("reverse","boolean",false),option("ripple","boolean",false),option("preserve-pitch","boolean",false)],
+            "ID --rate PERCENT [--reverse BOOL] [--ripple BOOL] [--preserve-pitch BOOL]",
+            "scene.json shot --rate 50 --ripple true --preserve-pitch true --if-revision 3".into(),
         ),
         "clear-span" => (
             vec![layer()],
@@ -2657,6 +2675,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 }
             }
         }
+        "read-list-validation"
+        | "check-list-validation"
+        | "set-list-validation"
+        | "clear-list-validation" => {
+            description["behavior"] = json!(
+                "Inline list choices match literal cell values without ASCII case sensitivity. Stop rejects an invalid edit. Warn allows the edit and reports saved violations. Changing rules leaves values, formulas and styles intact."
+            );
+        }
         "add-pivot" | "set-pivot" | "refresh-pivot" | "remove-pivot" | "read-pivot" => {
             description["pivot"] = docs_cli::pivot::help();
             match verb {
@@ -2757,9 +2783,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "add-slide" => "Appends a new slide or inserts it after the specified slide.",
                 "set-slide" =>
                     "Updates only the supplied slide fields. Use empty text to clear a text field.",
-                "duplicate-slide" => "Copies a slide under a new ID immediately after the source.",
+                "duplicate-slide" =>
+                    "Copies a slide immediately after the source and retains its original link destinations.",
                 "move-slide" => "Moves a slide to its zero-based final position.",
-                "remove-slide" => "Removes the slide and its speaker notes.",
+                "remove-slide" =>
+                    "Removes the slide, its speaker notes and incoming slide jumps in one undoable edit. Reports the number of incoming jumps removed.",
                 _ => "Changes the theme for the entire deck.",
             });
         }
@@ -3058,12 +3086,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "retime-clip" => {
             description["behavior"] = json!(
-                "Changes constant clip speed with frame sampling. The current source trim becomes the retimed window. Linked sound follows speed and changes pitch. With ripple disabled, other clips keep their positions and the timeline grows if needed."
+                "Changes constant clip speed with frame sampling. The current source trim becomes the retimed window. Linked sound follows speed and changes pitch by default. With ripple disabled, other clips keep their positions and the timeline grows if needed."
             );
             description["limits"] = json!({"minimum_percent":1,"maximum_percent":1000,"decimal_places":2,"maximum_frames":liris::SEQUENCE_MAX_FRAMES});
             description["audio"] = json!(
-                "Linked PCM follows the speed and direction. Linear interpolation is confined to the selected half-open source range. Broadcast Wave time references, pitch maintenance and variable rate are unsupported."
+                "Linked PCM follows the speed and direction. Both audio modes use the selected half-open source range. Broadcast Wave time references and variable rate are unsupported."
             );
+            description["preserve_pitch"] = json!({
+                "default":false,
+                "minimum_percent":50,
+                "maximum_percent":200,
+                "behavior":"Preserves the pitch of linked audio at a constant rate, in either direction. The render uses the original selected soundtrack. Very short windows have fewer opportunities for waveform alignment."
+            });
             description["interchange"] = json!(
                 "Timeline interchange contains sampled picture frames and rendered linked PCM. Speed remains editable in the native project."
             );
@@ -3072,8 +3106,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "behavior":"Moves later spans, their keys and audio from the original end of the edited clip by its duration change. Locked and sync-excluded tracks stay fixed, except the unlocked edited track and its linked sound track. Overlaps and split linked pairs are rejected.",
                 "preview":"Use preview-edit with the proposed change and --if-revision. Layers use frames and audio ranges use sample frames."
             });
-            description["batch_example"] =
-                json!([{"op":"retime_clip","id":"shot","rate":50,"reverse":false,"ripple":true}]);
+            description["batch_example"] = json!([{"op":"retime_clip","id":"shot","rate":50,"reverse":false,"ripple":true,"preserve_pitch":true}]);
         }
         "set-key" => {
             description["minimum_edit_options"] = json!(1);
@@ -4066,8 +4099,15 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             properties
         }
         (
-            "add-sheet" | "rename-sheet" | "remove-sheet" | "set-cell" | "set-range"
-            | "clear-range" | "format-range",
+            "add-sheet"
+            | "rename-sheet"
+            | "remove-sheet"
+            | "set-cell"
+            | "set-range"
+            | "clear-range"
+            | "format-range"
+            | "set-list-validation"
+            | "clear-list-validation",
             _,
         ) => docs_cli::sheet_change(op, a)?,
         ("add-chart" | "set-chart" | "remove-chart", _) => {
@@ -5075,6 +5115,8 @@ fn run() -> Result<Option<Value>> {
         "set-cell"
             | "set-range"
             | "format-range"
+            | "set-list-validation"
+            | "check-list-validation"
             | "add-chart"
             | "set-chart"
             | "remove-chart"
@@ -5282,6 +5324,8 @@ fn run() -> Result<Option<Value>> {
             | "bounce"
             | "boards"
             | "read-range"
+            | "read-list-validation"
+            | "check-list-validation"
     );
     let creates_project = matches!(op.as_str(), "new" | "import");
     if expected.is_some() && creates_project {
@@ -5378,6 +5422,9 @@ fn run() -> Result<Option<Value>> {
             "photos" => photo::library::read(&snapshot, args).map(Some),
             "read-smart" | "export-smart" => photo::read_smart(&snapshot, &op, args),
             "font-collections" => fonts_cli::collections(&snapshot, args).map(Some),
+            "read-list-validation" | "check-list-validation" => {
+                docs_cli::read_list_validation(&snapshot, &op, args).map(Some)
+            }
             "read-pivot" => docs_cli::pivot::read(&snapshot, args).map(Some),
             "read-table" => docs_cli::table::read(&snapshot, args).map(Some),
             "read-mixer" if args.is_empty() => {
@@ -5418,6 +5465,22 @@ fn run() -> Result<Option<Value>> {
             _ => read_snapshot(workspace, &op, args, snapshot),
         };
     }
+    let removed_slide_links = if workspace == Workspace::Docs
+        && op == "remove-slide"
+        && let [id] = args
+    {
+        let before = project.read().map_err(|error| error.to_string())?;
+        if expected.is_some_and(|revision| revision != before.revision) {
+            return Err(liris::ProjectError::Conflict {
+                current_revision: before.revision,
+            }
+            .to_string());
+        }
+        expected = Some(before.revision);
+        Some(before.document.slide_incoming_link_count(id)?)
+    } else {
+        None
+    };
     let edit = match (op.as_str(), args) {
         ("undo", []) => ProjectEdit::Undo,
         ("redo", []) => ProjectEdit::Redo,
@@ -5463,7 +5526,29 @@ fn run() -> Result<Option<Value>> {
         ),
     };
     let saved = project.update(expected, edit).map_err(|e| e.to_string())?;
-    Ok(Some(json!({"revision":saved.revision,"action":op})))
+    let mut result = json!({"revision":saved.revision,"action":op});
+    if let Some(count) = removed_slide_links {
+        result["removed_slide_links"] = json!(count);
+    }
+    if workspace == Workspace::Docs
+        && matches!(
+            op.as_str(),
+            "apply"
+                | "set-cell"
+                | "set-range"
+                | "clear-range"
+                | "set-list-validation"
+                | "clear-list-validation"
+                | "undo"
+                | "redo"
+        )
+    {
+        let issues = saved.document.list_validation_issues();
+        if !issues.is_empty() {
+            result["list_validation_issues"] = json!(issues);
+        }
+    }
+    Ok(Some(result))
 }
 fn main() -> ExitCode {
     match run().and_then(|value| value.map_or(Ok(()), write_stdout_line)) {

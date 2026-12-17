@@ -11159,7 +11159,7 @@ function videoSpeedDialog() {
       <label class="field">Speed (%)<input id="video-speed-rate" type="number" min="1" max="1000" step=".01" required autofocus></label>
       <label><input id="video-speed-reverse" type="checkbox"> Reverse playback</label>
       <label><input id="video-speed-ripple" type="checkbox"> Ripple following clips</label>
-      <p class="muted">Uses frame sampling. Linked audio follows the speed and changes pitch.</p>
+      <label id="video-speed-pitch-field"><input id="video-speed-pitch" type="checkbox"> Preserve audio pitch (50–200%)</label>
       <output id="video-speed-duration" role="status"></output>
       <section id="video-speed-changes" aria-label="Retime preview" hidden>
         <p id="video-speed-timeline"></p>
@@ -11193,7 +11193,8 @@ function speedSourceWindow(layer) {
 
 function videoSpeedChange(session) {
   return {op:'retime_clip', id:session.id, rate:$('#video-speed-rate').valueAsNumber,
-    reverse:$('#video-speed-reverse').checked, ripple:$('#video-speed-ripple').checked}
+    reverse:$('#video-speed-reverse').checked, ripple:$('#video-speed-ripple').checked,
+    preserve_pitch:Boolean(linkedAudioForLayer(session.id)) && $('#video-speed-pitch').checked}
 }
 
 function syncVideoSpeed() {
@@ -11203,7 +11204,12 @@ function syncVideoSpeed() {
   const rate = $('#video-speed-rate')
   const change = videoSpeedChange(session)
   const stale = session.conflict || session.revision !== doc.revision
-  const valid = source && !stale && rate.validity.valid && !itemLocked(layer) && !itemLocked(linkedAudioForLayer(session.id))
+  const linked = linkedAudioForLayer(session.id)
+  $('#video-speed-pitch-field').hidden = !linked
+  $('#video-speed-pitch').disabled = session.working || !linked
+  rate.min = change.preserve_pitch ? '50' : '1'
+  rate.max = change.preserve_pitch ? '200' : '1000'
+  const valid = source && !stale && rate.validity.valid && !itemLocked(layer) && !itemLocked(linked)
   const preview = valid && change.ripple && session.signature === JSON.stringify(change) ? session.preview : null
   const blockedDraft = videoCutAffectedDraft(preview)
   $('#video-speed-review').hidden = !stale || !source
@@ -11247,6 +11253,7 @@ function openVideoSpeed() {
   $('#video-speed-rate').value = playback ? playback.rate / 100 : 100
   $('#video-speed-reverse').checked = playback?.reverse ?? false
   $('#video-speed-ripple').checked = false
+  $('#video-speed-pitch').checked = playback?.preserve_pitch ?? false
   syncVideoSpeed()
   $('#video-speed-dialog').showModal()
 }
@@ -11303,7 +11310,8 @@ function setupVideoSpeed() {
       const result = await jsonReply(response)
       if (session !== videoSpeed || result.revision !== doc.revision) return
       if (result.op !== change.op || result.id !== change.id || result.rate !== change.rate
-          || result.reverse !== change.reverse || result.ripple !== change.ripple) {
+          || result.reverse !== change.reverse || result.ripple !== change.ripple
+          || result.preserve_pitch !== change.preserve_pitch) {
         throw new Error('The retime preview no longer matches this edit.')
       }
       session.signature = JSON.stringify(change)
@@ -20118,6 +20126,174 @@ function setupSheetCharts() {
   $('#sheet-chart-download').addEventListener('click',downloadSheetChart)
 }
 
+let sheetValidationTarget
+
+function sheetListRule(sheet, [col, row]) {
+  return sheet?.list_validation?.find(rule => {
+    const area = sheetTableBounds(rule.range.includes(':') ? rule.range : rule.range + ':' + rule.range)
+    return area && col >= area.left && col <= area.right && row >= area.top && row <= area.bottom
+  })
+}
+
+function sheetValidationDialog() {
+  return `<dialog id="sheet-validation-dialog" aria-labelledby="sheet-validation-heading">
+    <header class="sheet-chart-heading"><h2 id="sheet-validation-heading">List validation</h2>
+      <button id="sheet-validation-close" type="button">Close</button>
+    </header>
+    <form id="sheet-validation-form">
+      <label id="sheet-validation-saved-label">Saved rules<select id="sheet-validation-saved"></select></label>
+      <label>Range<input id="sheet-validation-range" required spellcheck="false" autocapitalize="characters"></label>
+      <label>Allowed values, one per line<textarea id="sheet-validation-values" rows="5" spellcheck="false" maxlength="4096"></textarea></label>
+      <label>Invalid input<select id="sheet-validation-policy">
+        <option value="stop">Stop invalid edits</option>
+        <option value="warn">Warn and keep invalid input</option>
+      </select></label>
+      <label class="sheet-validation-blank"><input type="checkbox" id="sheet-validation-blank" checked>Allow blank cells</label>
+      <p id="sheet-validation-review-list"></p>
+      <p id="sheet-validation-error" role="alert" hidden></p>
+      <div class="sheet-dialog-actions">
+        <button id="sheet-validation-reload" type="button" hidden>Reload saved rules</button>
+        <button id="sheet-validation-clear" type="button">Clear rules in range</button>
+        <button id="sheet-validation-save" type="submit" class="cta">Save rule</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function syncSheetListPicker(sheet, cell, readOnly) {
+  const invalid = sheet?.list_validation_invalid ?? []
+  const rule = readOnly ? undefined : sheetListRule(sheet, sheetActive)
+  const row = $('#sheet-validation-bar'), picker = $('#sheet-list-picker')
+  const choices = rule?.values ?? []
+  const key = JSON.stringify(choices)
+  if (picker.dataset.choices !== key) {
+    picker.replaceChildren(new Option('Choose a value', ''), ...choices.map(value => new Option(value, value)))
+    picker.dataset.choices = key
+  }
+  picker.dataset.revision = doc.revision
+  picker.disabled = sheetWorking || Boolean(selectedSheetDraft())
+  picker.value = choices.find(value => value === sheetCellDisplay(cell, false)) ?? ''
+  $('#sheet-list-picker-cell').textContent = sheetAddress(sheetActive)
+  $('#sheet-list-picker-label').hidden = !rule
+  $('#sheet-validation-issues').textContent = invalid.length
+    ? `${invalid.length} ${invalid.length === 1 ? 'cell is' : 'cells are'} outside list choices`
+    : ''
+  row.hidden = !rule && !invalid.length
+}
+
+function fillSheetValidationRule(rule, range) {
+  $('#sheet-validation-range').value = range
+  $('#sheet-validation-values').value = rule?.values.join('\n') ?? ''
+  $('#sheet-validation-policy').value = rule?.policy ?? 'stop'
+  $('#sheet-validation-blank').checked = rule?.allow_blank ?? true
+}
+
+function loadSheetValidation() {
+  const sheet = currentSheet()
+  if (!sheet) return
+  sheetValidationTarget = {prefix: projectPrefix, sheet: sheet.id, revision: doc.revision, saving: false, message: ''}
+  const rules = sheet.list_validation ?? [], selected = selectedSheetRange()
+  const rule = rules.find(item => item.range === selected) ?? sheetListRule(sheet, sheetActive)
+  const range = selected.includes(':') ? selected : rule?.range ?? selected
+  const picker = $('#sheet-validation-saved')
+  picker.replaceChildren(new Option('Select a saved range', ''),
+    ...rules.map(item => new Option(`${item.range} · ${item.policy === 'warn' ? 'Warn' : 'Stop'}`, item.range)))
+  picker.value = rule?.range ?? ''
+  $('#sheet-validation-saved-label').hidden = !rules.length
+  fillSheetValidationRule(rule, range)
+  syncSheetValidationDialog()
+}
+
+function syncSheetValidationDialog() {
+  const target = sheetValidationTarget, dialog = $('#sheet-validation-dialog')
+  if (!target || !dialog.open) return
+  const sheet = currentSheet()
+  const available = target.prefix === projectPrefix && target.sheet === sheet?.id
+  const stale = !available || target.revision !== doc.revision
+  const error = $('#sheet-validation-error')
+  error.textContent = !available ? 'This sheet is no longer open.'
+    : stale ? 'The workbook changed. Reload saved rules before editing.' : target.message
+  error.hidden = !error.textContent
+  $('#sheet-validation-reload').hidden = !available || !stale
+  $('#sheet-validation-save').disabled = stale || target.saving
+  $('#sheet-validation-clear').disabled = stale || target.saving || !sheet?.list_validation?.length
+  const list = available ? sheet.list_validation_invalid ?? [] : []
+  const report = $('#sheet-validation-review-list')
+  report.textContent = list.length
+    ? `Outside list choices (${list.length}): ${list.slice(0, 12).join(', ')}${list.length > 12 ? ', …' : ''}`
+    : 'No saved cells are outside their list choices.'
+}
+
+async function saveSheetValidation(clear) {
+  const target = sheetValidationTarget
+  if (!target || target.saving || busy || target.prefix !== projectPrefix ||
+      target.sheet !== currentSheet()?.id || target.revision !== doc.revision) {
+    syncSheetValidationDialog()
+    return
+  }
+  const range = $('#sheet-validation-range').value.trim()
+  if (!range) {
+    target.message = 'Enter the range to change.'
+    syncSheetValidationDialog()
+    return
+  }
+  const change = {op: clear ? 'clear_list_validation' : 'set_list_validation', sheet: target.sheet, range}
+  if (!clear) {
+    change.values = $('#sheet-validation-values').value.replace(/\r?\n$/, '').split(/\r?\n/)
+    change.policy = $('#sheet-validation-policy').value
+    change.allow_blank = $('#sheet-validation-blank').checked
+  }
+  target.saving = true
+  target.message = ''
+  syncSheetValidationDialog()
+  const saved = await apply([change], target.revision, error => { target.message = error })
+  if (target !== sheetValidationTarget) return
+  target.saving = false
+  if (saved) $('#sheet-validation-dialog').close()
+  else syncSheetValidationDialog()
+}
+
+function setupSheetValidation() {
+  const dialog = $('#sheet-validation-dialog'), open = $('#sheet-validation-open')
+  open.addEventListener('click', () => {
+    if (!currentSheet() || sheetWorking || busy) return
+    dialog.showModal()
+    loadSheetValidation()
+    $('#sheet-validation-range').focus()
+  })
+  $('#sheet-validation-close').addEventListener('click', () => {
+    if (!sheetValidationTarget?.saving) dialog.close()
+  })
+  dialog.addEventListener('cancel', event => {
+    if (sheetValidationTarget?.saving) event.preventDefault()
+  })
+  dialog.addEventListener('close', () => {
+    sheetValidationTarget = undefined
+    open.focus({preventScroll: true})
+  })
+  $('#sheet-validation-saved').addEventListener('change', event => {
+    const range = event.target.value
+    const rule = currentSheet()?.list_validation?.find(item => item.range === range)
+    fillSheetValidationRule(rule, range || selectedSheetRange())
+  })
+  $('#sheet-validation-reload').addEventListener('click', loadSheetValidation)
+  $('#sheet-validation-form').addEventListener('submit', event => {
+    event.preventDefault()
+    saveSheetValidation(false)
+  })
+  $('#sheet-validation-clear').addEventListener('click', () => saveSheetValidation(true))
+  $('#sheet-list-picker').addEventListener('change', async event => {
+    const picker = event.target, sheet = currentSheet(), address = sheetAddress(sheetActive)
+    const rule = sheetListRule(sheet, sheetActive)
+    const revision = Number(picker.dataset.revision)
+    if (!rule?.values.includes(picker.value) || revision !== doc.revision || selectedSheetDraft()) return
+    const input = "'" + picker.value
+    if (await sheetEdit([{op: 'set_cell', sheet: sheet.id, cell: address, input}], revision)) {
+      $('#sheet-grid').focus({preventScroll: true})
+    } else if (currentSheet()) syncSheetEditor()
+  })
+}
+
 function sheetStage() {
   return `<div id="sheets-stage" aria-label="Workbook" hidden>
     <div id="sheet-toolbar">
@@ -20132,8 +20308,13 @@ function sheetStage() {
       <button type="button" id="sheet-charts-open" aria-label="Sheet charts" aria-haspopup="dialog"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M8 16v-4m5 4V8m5 8V5"/></svg><span>Charts</span></button>
       <button type="button" id="sheet-tables-open" aria-label="Sheet tables" aria-haspopup="dialog"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3zM3 10h18M9 10v9m6-9v9"/></svg><span>Tables</span></button>
       <button type="button" id="sheet-pivots-open" aria-label="Pivot reports" aria-haspopup="dialog"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 9h16m-11 0v11m4-7h4m-2-2v4"/></svg><span>Pivot</span></button>
+      <button type="button" id="sheet-validation-open" aria-label="List validation" aria-haspopup="dialog"><span>Validation</span></button>
       <button type="button" id="sheet-open-paste" data-action="sheet-paste" title="Paste cells" aria-label="Paste cells">${icon('clipboard')}</button>
       </div>
+    </div>
+    <div id="sheet-validation-bar" hidden>
+      <label id="sheet-list-picker-label">Allowed values for <span id="sheet-list-picker-cell"></span><select id="sheet-list-picker"></select></label>
+      <output id="sheet-validation-issues" aria-live="polite"></output>
     </div>
     <div id="sheet-notice" hidden>
       <p id="sheet-message" role="status"></p>
@@ -20174,6 +20355,7 @@ function sheetStage() {
     </footer>
   </div>
   ${sheetFormatDialog()}
+  ${sheetValidationDialog()}
   <dialog id="sheet-dialog" aria-labelledby="sheet-dialog-heading">
     <form id="sheet-dialog-form">
       <h2 id="sheet-dialog-heading">New sheet</h2>
@@ -20259,6 +20441,7 @@ function renderSheetGrid() {
   const tables=(sheet.tables ?? []).map(definition=>({definition,area:sheetTableBounds(definition.range)}))
     .filter(({area})=>area && area.left<=lastCol && area.right>=firstCol && area.top<=lastRow && area.bottom>=firstRow)
   const pivots=(sheet.pivots ?? []).map(item=>sheetTableBounds(item.output_range)).filter(Boolean)
+  const invalid = new Set(sheet.list_validation_invalid ?? [])
   const rows = [], labels = []
   for (let row = firstRow; row <= lastRow; row++) {
     const y = (row + 1) * sheetCellHeight
@@ -20279,10 +20462,12 @@ function renderSheetGrid() {
       const style = sheet.styles?.[address]
       const styled = sheetStyleDisplay(style)
       const display = escape(sheetCellDisplay(cell))
-      const title = cell?.spill_from ? `Spilled from ${cell.spill_from}` : cell?.spill_range ? `Spills into ${cell.spill_range}` : ''
-      cells.push(`<div class="sheet-cell${tableClass}${pivotClass}${selected ? ' sheet-selected' : ''}${active ? ' sheet-active' : ''}${draft ? ' sheet-dirty' : ''}${cell?.error ? ' sheet-error' : ''}${sheetColor.test(style?.fill) ? ' sheet-custom-fill' : ''}
+      const outsideList = invalid.has(address)
+      const title = outsideList ? 'Value is outside list choices'
+        : cell?.spill_from ? `Spilled from ${cell.spill_from}` : cell?.spill_range ? `Spills into ${cell.spill_range}` : ''
+      cells.push(`<div class="sheet-cell${outsideList ? ' sheet-invalid-list' : ''}${tableClass}${pivotClass}${selected ? ' sheet-selected' : ''}${active ? ' sheet-active' : ''}${draft ? ' sheet-dirty' : ''}${cell?.error ? ' sheet-error' : ''}${sheetColor.test(style?.fill) ? ' sheet-custom-fill' : ''}
         ${typeof cell?.value === 'number' ? ' sheet-number' : ''}" id="sheet-cell-${address}" data-cell="${address}"
-        role="gridcell" aria-colindex="${col + 2}" aria-selected="${selected}" aria-label="${address}${display ? ' ' + display : ''}"
+        role="gridcell" aria-colindex="${col + 2}" aria-selected="${selected}" aria-label="${address}${display ? ' ' + display : ''}${outsideList ? ', outside list choices' : ''}"
         ${title ? `title="${escape(title)}"` : ''} style="left:${sheetRowHead + col * sheetCellWidth}px;${styled}">${display}${cell?.spill_from || cell?.spill_range ? '<i class="sheet-spill" aria-hidden="true"></i>' : ''}</div>`)
     }
     rows.push(`<div class="sheet-data-row" role="row" aria-rowindex="${row + 2}" style="top:${y}px">${cells.join('')}</div>`)
@@ -20332,6 +20517,7 @@ function syncSheetEditor() {
     : draft ? 'Unsaved cell edit' : pivot ? 'Pivot snapshot. Use Pivot to refresh or edit the report.' : cell?.spill_from ? `Spill from ${cell.spill_from}. Entering a value here can block it.`
       : cell?.spill_range ? `Formula spills into ${cell.spill_range}.` : ''
   const message = sheetMessage || info
+  syncSheetListPicker(sheet, cell, Boolean(pivot) || Boolean(cell?.spill_from))
   $('#sheet-notice').hidden = !message && !draft
   $('#sheet-message').textContent = message
   $('#sheet-review').hidden = !stale
@@ -20388,7 +20574,11 @@ function renderSheets() {
     syncSheetEditor()
     if (changed) revealSheetCell()
     queueSheetGrid()
-  } else $('#sheet-notice').hidden = true
+  } else {
+    $('#sheet-notice').hidden = true
+    $('#sheet-validation-bar').hidden = true
+  }
+  syncSheetValidationDialog()
   paintSheetFormatDialog()
 }
 
@@ -20775,6 +20965,7 @@ function setupSheets() {
   setupSheetCharts()
   setupSheetTables()
   setupSheetPivots()
+  setupSheetValidation()
   setupXlsxChartRetry()
   const grid = $('#sheet-grid'), formula = $('#sheet-formula'), address = $('#sheet-address')
   grid.addEventListener('scroll', queueSheetGrid, {passive: true})
@@ -21239,7 +21430,8 @@ function slidesExportDialog() {
     </div>
     <div class="slides-export-body" id="slides-export-pptx-panel">
       <label>PowerPoint format <select id="slides-powerpoint-format"><option value="pptx">Presentation (.pptx)</option><option value="potx">Template (.potx)</option><option value="ppsx">Slideshow (.ppsx)</option></select></label>
-      <p id="slides-export-help">Download an editable presentation, template or slideshow with the saved clips and transitions.</p>
+      <label>Slide range <input id="slides-powerpoint-range" placeholder="All slides" maxlength="8192" aria-describedby="slides-export-help"></label>
+      <p id="slides-export-help">Use slide numbers such as 1,3-5. Download an editable presentation, template or slideshow with the saved clips and transitions.</p>
       <section class="slides-export-option" aria-labelledby="slides-export-visible-title">
         <h3 id="slides-export-visible-title">Visible slides</h3>
         <p>For sharing. Leaves out hidden slides and all speaker notes.</p>
@@ -21959,6 +22151,8 @@ async function downloadSlidesPptx(visible) {
   let message=''
   try {
     const query=new URLSearchParams({revision,visible})
+    const selection=$('#slides-powerpoint-range').value.trim()
+    if(selection) query.set('slides',selection)
     const response=await fetch(prefix+'/slides.'+format+'?'+query,{signal:controller.signal})
     if (!response.ok) {
       const data=await response.json().catch(()=>null)
@@ -21973,7 +22167,8 @@ async function downloadSlidesPptx(visible) {
     if (!await downloadIsCurrent(revision, () => !controller.signal.aborted && dialog.open && mode==='docs' && docsView==='slides' && projectPrefix===prefix)) return
     const name=/filename="([a-z0-9][a-z0-9._-]*)"/i.exec(disposition)?.[1]
     saveDownload(blob, name || project.filename.replace(/\.[^.]+$/,'') + (visible?'-visible-slides.':'-full-deck.') + format)
-    message='Download started.'
+    const omitted=Number(response.headers.get('X-Liris-Omitted-Slide-Links'))
+    message=omitted>0?`Download started. Omitted ${omitted} ${omitted===1?'jump':'jumps'} to slides outside this export.`:'Download started.'
   } catch(error) {
     if (!controller.signal.aborted) message=error.message || 'Could not export PowerPoint.'
   } finally {
@@ -22361,13 +22556,14 @@ function slidesStage() {
   ${slidesImportDialog()}
   ${slidesOutlineDialog()}
   <dialog id="slides-present-dialog" aria-label="Slide presentation">
-    <div id="slides-present-artwork" aria-live="polite"></div>
+    <div id="slides-present-artwork" tabindex="-1" aria-live="polite"></div>
     <p id="slides-present-status" role="status"></p><div id="slides-present-clips"></div>
     <div id="slides-present-links" hidden></div>
     <footer class="slides-present-tools">
       <label><input id="slides-present-timed" type="checkbox"> Use saved timings</label>
       <button id="slides-present-restart" type="button">Restart</button>
       <button id="slides-present-skip" type="button">Skip slide</button>
+      <button id="slides-present-back" type="button" aria-label="Back to previously viewed slide" disabled>Back</button>
       <button id="slides-present-prev" type="button" aria-label="Previous slide">${icon('chevron-left')}Previous</button>
       <output id="slides-present-count"></output>
       <button id="slides-present-next" type="button" aria-label="Next slide">Next${icon('chevron-right')}</button>
@@ -22537,11 +22733,12 @@ function setupSlides() {
   slidePlayer=SlidePlayback.presentation({
     prefix:()=>projectPrefix,request,
     art:(slide,session)=>slideArtwork(slide,session.theme,false,session.revision,session.prefix),
-    count:(index,count)=>{
-      $('#slides-present-count').textContent=`${index+1} / ${count}`
-      $('#slides-present-prev').disabled=index===0
-      $('#slides-present-next').disabled=index===count-1
-      $('#slides-present-skip').disabled=index===count-1
+    count:(index,count,previous,next,back,hidden)=>{
+      $('#slides-present-count').textContent=hidden?`Hidden slide ${hidden}`:`${index+1} / ${count}`
+      $('#slides-present-prev').disabled=!previous
+      $('#slides-present-next').disabled=!next
+      $('#slides-present-skip').disabled=!next
+      $('#slides-present-back').disabled=!back
     }
   })
   setupSlidesExport()
@@ -22587,9 +22784,10 @@ function setupSlides() {
     } else if (button.id==='slides-present') {
       const visible=slides.filter(item=>!item.hidden)
       if (!visible.length) return
-      const start=visible.findIndex(item=>item.id===slideId)
+      const start=slides.findIndex(item=>item.id===slideId&&!item.hidden)
+      const first=slides.findIndex(item=>!item.hidden)
       dialog.showModal()
-      slidePlayer.start({slides:visible,theme:deckTheme(),revision:doc.revision,prefix:projectPrefix,index:Math.max(0,start)})
+      slidePlayer.start({slides,theme:deckTheme(),revision:doc.revision,prefix:projectPrefix,index:start<0?first:start})
       $('#slides-present-close').focus()
     } else if (saved && button.id==='slide-discard') {
       slideDrafts.delete(saved.id)
@@ -22608,7 +22806,8 @@ function setupSlides() {
       applySlide({op:'move_slide',id:saved.id,index:index+(button.id==='slide-up'?-1:1)})
     } else if (saved && button.id==='slide-remove') {
       slideRemoval={id:saved.id,index,revision:doc.revision}
-      $('#slide-remove-caption').textContent=`Remove “${slideLabel(saved,index)}”?${slideDrafts.has(saved.id)?' Its unsaved draft will also be discarded.':''} Undo restores the saved slide.`
+      const incoming=slides.filter(item=>item.id!==saved.id).flatMap(item=>item.links||[]).filter(link=>link.slide_id===saved.id).length
+      $('#slide-remove-caption').textContent=`Remove “${slideLabel(saved,index)}”?${incoming?` This removes ${incoming} ${incoming===1?'jump':'jumps'} to this slide.`:''}${slideDrafts.has(saved.id)?' Its unsaved draft will also be discarded.':''} Undo restores the saved slide and its links.`
       remove.showModal()
     }
   })
@@ -22628,6 +22827,7 @@ function setupSlides() {
     })
   })
   remove.addEventListener('close',()=>{slideRemoval=undefined})
+  $('#slides-present-back').addEventListener('click',()=>slidePlayer.back())
   $('#slides-present-prev').addEventListener('click',()=>slidePlayer.navigate(-1))
   $('#slides-present-next').addEventListener('click',()=>slidePlayer.navigate(1))
   $('#slides-present-restart').addEventListener('click',()=>slidePlayer.navigate(-512))

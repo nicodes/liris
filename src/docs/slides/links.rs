@@ -32,7 +32,18 @@ pub(super) enum Target {
 pub(crate) struct Link {
     pub(super) id: String,
     pub(super) target: Target,
-    pub(super) url: String,
+    #[serde(
+        default,
+        deserialize_with = "crate::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) url: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) slide_id: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(super) tooltip: String,
 }
@@ -109,7 +120,11 @@ impl Slide {
             .iter()
             .map(|link| {
                 link.id.len()
-                    + link.url.len()
+                    + link
+                        .url
+                        .as_ref()
+                        .or(link.slide_id.as_ref())
+                        .map_or(0, String::len)
                     + link.tooltip.len()
                     + match &link.target {
                         Target::Text { field, .. } => field.len(),
@@ -122,7 +137,7 @@ impl Slide {
     pub(super) fn validate_links(&self) -> Result<(), String> {
         if self.links.len() > MAX_SLIDE_LINKS {
             return Err(format!(
-                "A slide may contain at most {MAX_SLIDE_LINKS} web links"
+                "A slide may contain at most {MAX_SLIDE_LINKS} links"
             ));
         }
         let mut ids = HashSet::new();
@@ -131,7 +146,15 @@ impl Slide {
             if !ids.insert(&link.id) {
                 return Err("Duplicate slide link ID".into());
             }
-            validate_url(&link.url)?;
+            match (&link.url, &link.slide_id) {
+                (Some(url), None) => validate_url(url)?,
+                (None, Some(destination)) => validate_id(destination)?,
+                _ => {
+                    return Err(
+                        "A slide link requires exactly one web URL or slide destination".into(),
+                    );
+                }
+            }
             if link.tooltip.len() > MAX_TOOLTIP_BYTES || link.tooltip.chars().any(char::is_control)
             {
                 return Err("A slide link tooltip must be at most 256 UTF-8 bytes without control characters".into());
@@ -161,7 +184,7 @@ impl Slide {
                         .iter()
                         .any(|other| other.target == link.target)
                     {
-                        return Err("A shape can have only one web link".into());
+                        return Err("A shape can have only one link".into());
                     }
                 }
             }
@@ -179,7 +202,7 @@ impl Slide {
                         .link_text(field)
                         .and_then(|value| text_range(value, *start, *end))
             {
-                return Err("Remove the web link before changing or moving its linked text".into());
+                return Err("Remove the link before changing or moving its linked text".into());
             }
         }
         Ok(())
@@ -247,6 +270,23 @@ impl Document {
         deck.validate()
     }
 
+    /// Counts other slides' jumps that would be removed with this destination.
+    pub fn slide_incoming_link_count(&self, id: &str) -> Result<usize, String> {
+        let deck = self
+            .docs
+            .as_ref()
+            .and_then(|docs| docs.deck.as_ref())
+            .ok_or("No slide deck")?;
+        deck.index(id)?;
+        Ok(deck
+            .slides
+            .iter()
+            .filter(|slide| slide.id != id)
+            .flat_map(|slide| &slide.links)
+            .filter(|link| link.slide_id.as_deref() == Some(id))
+            .count())
+    }
+
     pub fn slide_web_links(&self, id: &str) -> Result<Value, String> {
         let deck: &Deck = self
             .docs
@@ -272,6 +312,11 @@ impl Document {
             .iter()
             .map(|object| json!({"id":&object.id,"name":&object.name}))
             .collect::<Vec<_>>();
-        Ok(json!({"slide":id,"links":slide.links,"text":text,"shapes":objects}))
+        let destinations = deck.slides.iter().enumerate().map(|(index, slide)| {
+            json!({"id":slide.id,"title":slide.title,"hidden":slide.hidden,"number":index + 1})
+        }).collect::<Vec<_>>();
+        Ok(
+            json!({"slide":id,"links":slide.links,"text":text,"shapes":objects,"destinations":destinations,"incoming_slide_links":self.slide_incoming_link_count(id)?}),
+        )
     }
 }

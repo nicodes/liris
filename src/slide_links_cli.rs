@@ -29,7 +29,8 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         "read-slide-links" => ("FILE SLIDE [--if-revision N]", "pier.json slide-1"),
         "set-slide-link" => {
             opts.extend([
-                option("url", "http-or-https-url", true),
+                option("url", "http-or-https-url", false),
+                option("destination-slide", "slide-id", false),
                 option("text", "placeholder-id", false),
                 option("start", "zero-based-scalar-offset", false),
                 option("end", "exclusive-scalar-offset", false),
@@ -37,7 +38,7 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
                 option("tooltip", "text", false),
             ]);
             (
-                "FILE SLIDE ID --url URL (--text FIELD --start N --end N | --shape ID) [--tooltip TEXT] --if-revision N",
+                "FILE SLIDE ID (--url URL | --destination-slide ID) (--text FIELD --start N --end N | --shape ID) [--tooltip TEXT] --if-revision N",
                 "pier.json slide-1 map --url https://harbor.example.test/map --text title --start 0 --end 6 --if-revision 4",
             )
         }
@@ -61,7 +62,7 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
     Some(json!({
         "verb":verb,"syntax":format!("liris docs {verb} {syntax}"),
         "arguments":args,"options":opts,"examples":[format!("liris docs {verb} {example}")],
-        "model":"Web links attach to one range within a line or to a shape. Text positions count Unicode scalar values in the saved field. Links are stored as HTTP/HTTPS URLs and are never fetched on import, export or edit.",
+        "model":"Attach a link to one text range or shape. Use one HTTP/HTTPS URL or a saved slide ID. Text positions count Unicode scalar values. Offline slide jumps can target a hidden slide explicitly.",
     }))
 }
 
@@ -101,7 +102,13 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         let id = &args[2];
         let edit = match verb {
             "set-slide-link" => {
-                let url = required(&mut flags, "--url")?;
+                let url = flags.remove("--url");
+                let destination = flags.remove("--destination-slide");
+                let address = match (url, destination) {
+                    (Some(url), None) => ("url", url),
+                    (None, Some(slide_id)) => ("slide_id", slide_id),
+                    _ => return Err("Specify exactly one --url or --destination-slide".into()),
+                };
                 let tooltip = flags.remove("--tooltip").unwrap_or_default();
                 let target = if let Some(field) = flags.remove("--text") {
                     let start = required(&mut flags, "--start")?
@@ -114,7 +121,9 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                 } else {
                     json!({"kind":"shape","object":required(&mut flags,"--shape")?})
                 };
-                json!({"action":"set","slide":slide,"link":{"id":id,"target":target,"url":url,"tooltip":tooltip}})
+                let mut link = json!({"id":id,"target":target,"tooltip":tooltip});
+                link[address.0] = json!(address.1);
+                json!({"action":"set","slide":slide,"link":link})
             }
             "remove-slide-link" => json!({"action":"remove","slide":slide,"id":id}),
             "add-slide-rectangle" => {

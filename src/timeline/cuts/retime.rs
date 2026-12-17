@@ -12,6 +12,7 @@ impl Document {
         rate: f64,
         reverse: bool,
         ripple: bool,
+        preserve_pitch: bool,
     ) -> Result<(), String> {
         let id = self.resolve_selection(id)?;
         let index = self.unlocked_index(id)?;
@@ -25,16 +26,21 @@ impl Document {
             .as_ref()
             .and_then(|raster| raster.sequence.as_ref())
             .ok_or("clip speed requires a movie or PNG image sequence")?;
+        if preserve_pitch && !self.has_linked_audio(id) {
+            return Err("preserving pitch requires a linked soundtrack".into());
+        }
         if old
             .retime
             .as_ref()
-            .map_or(rate == 100.0 && !reverse, |playback| {
-                playback.rate() == rate && playback.reverse == reverse
+            .map_or(rate == 100.0 && !reverse && !preserve_pitch, |playback| {
+                playback.rate() == rate
+                    && playback.reverse == reverse
+                    && playback.preserve_pitch == preserve_pitch
             })
         {
             return Ok(());
         }
-        let conformed = old.retimed(span, rate, reverse)?;
+        let conformed = old.retimed(span, rate, reverse, preserve_pitch)?;
         let end = span
             .start
             .checked_add(conformed.frames.len() as u32)
@@ -127,10 +133,11 @@ impl Document {
         rate: f64,
         reverse: bool,
         ripple: bool,
+        preserve_pitch: bool,
     ) -> Result<Value, String> {
         let id = self.resolve_selection(id)?;
         let mut candidate = self.clone();
-        candidate.retime_clip(id, rate, reverse, ripple)?;
+        candidate.retime_clip(id, rate, reverse, ripple, preserve_pitch)?;
         candidate.reconcile_saved_tracks()?;
         candidate.validate_document(true)?;
         let before = self.video_lanes()?;
@@ -158,6 +165,7 @@ impl Document {
         );
         Ok(json!({
             "op":"retime_clip","id":id,"rate":rate,"reverse":reverse,"ripple":ripple,
+            "preserve_pitch":preserve_pitch,
             "timeline":{"before":before["frames"],"after":after["frames"]},
             "layers":picture,"audio":audio
         }))

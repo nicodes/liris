@@ -143,8 +143,9 @@ impl Document {
                 rate,
                 reverse,
                 ripple,
+                preserve_pitch,
             } => {
-                return self.preview_retime(id, *rate, *reverse, *ripple);
+                return self.preview_retime(id, *rate, *reverse, *ripple, *preserve_pitch);
             }
             _ => {}
         }

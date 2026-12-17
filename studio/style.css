@@ -2307,7 +2307,7 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 @media(max-width:560px){
   #sheet-toolbar{flex-wrap:wrap}
   #sheet-formula{min-width:calc(100% - 170px)}
-  .sheet-analysis-tools{flex:0 0 100%;justify-content:flex-start}
+  .sheet-analysis-tools{flex:0 0 100%;justify-content:flex-start;flex-wrap:wrap}
   #sheet-toolbar .sheet-analysis-tools button span{display:inline}
 }
 
@@ -3676,3 +3676,18 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #sculpt-detail-upload label { min-width:0; }
 #sculpt-detail-file { display:block; max-width:100%; }
 .sculpt-detail-actions { display:flex; flex-wrap:wrap; gap:.35rem; }
+
+#sheet-validation-open{height:28px;flex:none;padding:4px 6px;color:#254e40;background:#e0ece4;font-size:11px}
+#sheet-validation-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;padding:5px 8px;color:#325747;background:#f1f6f1;border-inline:1px solid #cfdad0;font-size:12px}
+#sheet-list-picker-label{display:flex;align-items:center;gap:4px;min-width:0}
+#sheet-list-picker{margin-left:4px;width:min(200px,40vw);min-width:0;color:var(--sheet-ink);background:white;border:1px solid #c8d6cc;border-radius:4px;padding:3px;font:inherit}
+#sheet-validation-issues{color:#8b3b23}
+.sheet-cell.sheet-invalid-list{outline:1px solid #ae512d;outline-offset:-3px;border-radius:5px}
+#sheet-validation-dialog{width:min(470px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:14px;overflow:auto}
+#sheet-validation-form{display:grid;gap:8px;margin-top:10px}
+#sheet-validation-form label{display:grid;gap:4px}
+#sheet-validation-form label[hidden]{display:none}
+#sheet-validation-form .sheet-validation-blank{display:flex;align-items:center;gap:6px}
+#sheet-validation-form :is(input:not([type=checkbox]),select,textarea){width:100%;min-width:0;padding:5px 7px;color:inherit;background:#191b22;border:1px solid #4a4e57;border-radius:4px;font:inherit}
+#sheet-validation-form .sheet-dialog-actions{flex-wrap:wrap;margin:0}
+#sheet-validation-error{color:#ffc2af}

@@ -19,6 +19,7 @@ pub use mixer::{
     MIXER_MAX_RENDER_WORK, MIXER_MIN_LOW_PASS_HZ, mixer_effect_catalog,
 };
 mod linked;
+mod pitch;
 pub(crate) use linked::ImportedAudio;
 pub(crate) use linked::LinkedAudioEdit;
 pub mod plugin_bounce;

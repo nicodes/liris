@@ -186,6 +186,7 @@ impl Document {
             let sheet = &mut document.docs.as_mut().expect("new Docs project").sheets[index];
             sheet.cells = imported.cells;
             sheet.styles = imported.styles;
+            sheet.list_validation = imported.list_validation;
             if !imported.tables.is_empty() {
                 sheet.tables = tables
                     .read_sheet(&mut package, &part.target, &imported.tables, ns)

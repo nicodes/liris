@@ -16,7 +16,9 @@ const SlideLinks = (() => {
           <label>End (exclusive)<input id="slide-links-end" type="number" min="1" value="1" required></label>
         </div>
       </section>
-      <label>Web URL<input id="slide-links-url" type="url" maxlength="2048" required placeholder="https://example.test"></label>
+      <label>Destination type<select id="slide-links-destination"><option value="web">Web URL</option><option value="slide">Slide in this deck</option></select></label>
+      <label id="slide-links-web-field">Web URL<input id="slide-links-url" type="url" maxlength="2048" required placeholder="https://example.test"></label>
+      <label id="slide-links-slide-field" hidden>Destination slide<select id="slide-links-slide-id" required disabled></select></label>
       <label>Tooltip<input id="slide-links-tooltip" maxlength="256"></label>
       <div class="master-editor-toolbar"><button id="slide-links-save">Add link</button><button type="button" id="slide-links-new" hidden>New link</button></div>
     </form>
@@ -27,6 +29,10 @@ const SlideLinks = (() => {
     if (target.kind === 'shape') return view.shapes.find(shape => shape.id === target.object)?.name || target.object
     const saved = view.text.find(text => text.field === target.field)?.text || ''
     return Array.from(saved).slice(target.start, target.end).join('') || target.field
+  }
+
+  function slideLabel(destination) {
+    return `Slide ${destination.number} · ${destination.title || 'Untitled'}${destination.hidden ? ' (hidden)' : ''}`
   }
 
   function mount(api) {
@@ -55,11 +61,23 @@ const SlideLinks = (() => {
       field('start').max = Math.max(0, length - 1)
       field('end').max = Math.max(1, length)
     }
+    function destinationOptions(selected) {
+      const isSlide = field('destination').value === 'slide'
+      field('web-field').hidden = isSlide
+      field('url').disabled = isSlide
+      field('slide-field').hidden = !isSlide
+      field('slide-id').disabled = !isSlide
+      const slides = current?.view?.destinations || []
+      field('slide-id').replaceChildren(new Option('Choose a slide', ''),
+        ...slides.map(destination => new Option(slideLabel(destination), destination.id)))
+      if (selected) field('slide-id').value = selected
+    }
     function fill(link) {
       selected = link?.id
       form.reset()
       field('save').textContent = link ? 'Save link' : 'Add link'
       field('new').hidden = !link
+      destinationOptions(link?.slide_id)
       if (!link) {
         targetOptions()
         return
@@ -71,7 +89,9 @@ const SlideLinks = (() => {
         field('start').value = target.start
         field('end').value = target.end
       }
-      field('url').value = link.url
+      field('destination').value = link.slide_id ? 'slide' : 'web'
+      destinationOptions(link.slide_id)
+      field('url').value = link.url || ''
       field('tooltip').value = link.tooltip || ''
     }
     function render(state) {
@@ -82,11 +102,12 @@ const SlideLinks = (() => {
         const edit = document.createElement('button')
         const remove = document.createElement('button')
         name.textContent = label(state.view, link)
-        url.textContent = link.url
+        const destination = state.view.destinations.find(item=>item.id===link.slide_id)
+        url.textContent = destination ? slideLabel(destination) : link.url
         edit.textContent = 'Edit'
         remove.textContent = 'Remove'
         edit.type = remove.type = 'button'
-        edit.addEventListener('click', () => { fill(link); field('url').focus() })
+        edit.addEventListener('click', () => { fill(link); field(link.slide_id ? 'slide-id' : 'url').focus() })
         remove.addEventListener('click', () => save({action:'remove', slide:state.slide, id:link.id}))
         row.append(name, url, edit, remove)
         return row
@@ -105,7 +126,7 @@ const SlideLinks = (() => {
         }))
         if (!live(state)) return
         render(state)
-        status(state.view.links.length ? `Revision ${state.revision}` : 'No web links on this slide.')
+        status(state.view.links.length ? `Revision ${state.revision}` : 'No links on this slide.')
       } catch (error) {
         if (live(state)) status(error.message)
       }
@@ -135,6 +156,7 @@ const SlideLinks = (() => {
       finally { state.busy = false }
     })
     field('kind').addEventListener('change', () => targetOptions())
+    field('destination').addEventListener('change', () => destinationOptions())
     field('target').addEventListener('change', previewText)
     field('new').addEventListener('click', () => fill())
     field('selection').addEventListener('click', () => {
@@ -161,12 +183,13 @@ const SlideLinks = (() => {
       let index = 1
       while (current.view.links.some(link => link.id === 'link-' + index)) index++
       save({action:'set', slide:current.slide, link:{
-        id:selected || 'link-' + index, target, url:field('url').value, tooltip:field('tooltip').value,
+        id:selected || 'link-' + index, target, tooltip:field('tooltip').value,
+        ...(field('destination').value==='slide' ? {slide_id:field('slide-id').value} : {url:field('url').value}),
       }})
     })
   }
 
-  function playback(container, view) {
+  function playback(container, view, jump) {
     const list = document.createElement('details')
     const summary = document.createElement('summary')
     summary.textContent = 'Slide links'
@@ -176,9 +199,16 @@ const SlideLinks = (() => {
       const name = document.createElement('strong')
       const destination = document.createElement('p')
       name.textContent = link.tooltip || label(view, link)
-      destination.textContent = link.url
+      const slide = view.destinations.find(item=>item.id===link.slide_id)
+      destination.textContent = slide ? slideLabel(slide) : link.url
       row.append(name, destination)
-      if (['http:', 'https:'].includes(location.protocol)) {
+      if (slide) {
+        const open=document.createElement('button')
+        open.type='button'
+        open.textContent=`Go to ${slideLabel(slide)}`
+        open.addEventListener('click',()=>jump(slide.id))
+        row.append(open)
+      } else if (['http:', 'https:'].includes(location.protocol)) {
         let url
         try { url = new URL(link.url) } catch { continue }
         if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) continue

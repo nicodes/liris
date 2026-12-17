@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use roxmltree::Node;
 
 use super::{is_a, package::Relations, rel_id};
@@ -22,22 +24,36 @@ fn add(
     relations: &Relations,
     click: Node<'_, '_>,
     target: Target,
+    slides: &BTreeMap<&str, String>,
 ) -> Result<(), String> {
     if slide.links.len() >= MAX_SLIDE_LINKS
         || click.attributes().any(|attr| {
             !matches!(
                 attr.name(),
-                "id" | "tooltip" | "history" | "highlightClick" | "endSnd"
+                "id" | "action" | "tooltip" | "history" | "highlightClick" | "endSnd"
             )
         })
         || click.children().any(|child| child.is_element())
     {
         return Err("Unsupported or excessive PowerPoint click actions".into());
     }
+    let id = rel_id(click)?;
+    let (url, slide_id) = match click.attribute("action") {
+        None => (Some(relations.web(id)?.into()), None),
+        Some("ppaction://hlinksldjump") => {
+            let path = relations.get(id, "slide")?;
+            let destination = slides
+                .get(path)
+                .ok_or("PowerPoint jump points outside its presentation")?;
+            (None, Some(destination.clone()))
+        }
+        _ => return Err("Unsupported PowerPoint link action".into()),
+    };
     slide.links.push(Link {
         id: format!("link-{}", slide.links.len() + 1),
         target,
-        url: relations.web(rel_id(click)?)?.into(),
+        url,
+        slide_id,
         tooltip: click.attribute("tooltip").unwrap_or_default().into(),
     });
     Ok(())
@@ -48,6 +64,7 @@ pub(super) fn shape(
     relations: &Relations,
     node: Node<'_, '_>,
     object: &str,
+    slides: &BTreeMap<&str, String>,
 ) -> Result<(), String> {
     let mut clicks = node.children().filter(|child| is_click(*child, "shape"));
     if let Some(click) = clicks.next() {
@@ -61,6 +78,7 @@ pub(super) fn shape(
             Target::Shape {
                 object: object.into(),
             },
+            slides,
         )?;
     }
     Ok(())
@@ -71,6 +89,7 @@ pub(super) fn text(
     relations: &Relations,
     shape: Node<'_, '_>,
     field: &str,
+    slides: &BTreeMap<&str, String>,
 ) -> Result<(), String> {
     let Some(body) = super::one_child(shape, "txBody")? else {
         return Ok(());
@@ -108,6 +127,7 @@ pub(super) fn text(
                         start: offset,
                         end: offset + width,
                     },
+                    slides,
                 )?;
             }
             offset += width;

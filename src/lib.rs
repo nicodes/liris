@@ -1112,6 +1112,11 @@ enum Change {
         id: String,
     },
     FormatRange(docs::FormatRange),
+    SetListValidation(docs::SetListValidation),
+    ClearListValidation {
+        sheet: String,
+        range: String,
+    },
     ClearRange {
         sheet: String,
         range: String,
@@ -1369,6 +1374,8 @@ enum Change {
         reverse: bool,
         #[serde(default)]
         ripple: bool,
+        #[serde(default)]
+        preserve_pitch: bool,
     },
     SetKeepArea {
         id: String,
@@ -1728,6 +1735,8 @@ impl Change {
             | Self::RefreshPivot { .. }
             | Self::RemovePivot { .. }
             | Self::FormatRange(_)
+            | Self::SetListValidation(_)
+            | Self::ClearListValidation { .. }
             | Self::AddParagraph { .. }
             | Self::SetParagraph { .. }
             | Self::FormatText { .. }
@@ -2791,6 +2800,10 @@ impl Document {
             }
             Change::RemovePivot { sheet, id } => self.remove_pivot(&sheet, &id)?,
             Change::FormatRange(edit) => self.format_range(edit, format_work)?,
+            Change::SetListValidation(edit) => self.set_list_validation(edit)?,
+            Change::ClearListValidation { sheet, range } => {
+                self.clear_list_validation(&sheet, &range)?
+            }
             Change::ClearRange { sheet, range } => self.clear_range(&sheet, &range)?,
             Change::AddParagraph {
                 id,
@@ -3048,7 +3061,8 @@ impl Document {
                 rate,
                 reverse,
                 ripple,
-            } => self.retime_clip(&id, rate, reverse, ripple)?,
+                preserve_pitch,
+            } => self.retime_clip(&id, rate, reverse, ripple, preserve_pitch)?,
             Change::SetKeepArea { id, enabled } => self.set_keep_area(&id, enabled)?,
             Change::SetOnion { id, enabled, solo } => self.set_onion(&id, enabled, solo)?,
             Change::SplitLayer { id, new_id, frame } => self.split_layer(&id, new_id, frame)?,

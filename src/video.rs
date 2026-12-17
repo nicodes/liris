@@ -573,7 +573,7 @@ pub(super) fn cut_help() -> Value {
 
 pub(super) fn retime_edit(args: &[String]) -> Result<Value> {
     let [id, flags @ ..] = args else {
-        return Err("Expected liris video retime-clip PROJECT ID --rate PERCENT [--reverse BOOL] [--ripple BOOL]".into());
+        return Err("Expected liris video retime-clip PROJECT ID --rate PERCENT [--reverse BOOL] [--ripple BOOL] [--preserve-pitch BOOL]".into());
     };
     let mut options = json!({"id":id});
     let mut flags = flags.iter();
@@ -588,6 +588,7 @@ pub(super) fn retime_edit(args: &[String]) -> Result<Value> {
             }
             "--reverse" if options.get("reverse").is_none() => "reverse",
             "--ripple" if options.get("ripple").is_none() => "ripple",
+            "--preserve-pitch" if options.get("preserve_pitch").is_none() => "preserve_pitch",
             _ => return Err(format!("Unknown or repeated retime-clip option {flag}")),
         };
         options[key] = json!(

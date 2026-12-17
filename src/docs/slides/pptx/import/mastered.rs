@@ -178,6 +178,11 @@ pub(super) fn read(mut package: Package<'_>) -> Result<Document, String> {
             }
         }
     }
+    let slide_ids = slides
+        .iter()
+        .enumerate()
+        .map(|(index, path)| (path.as_str(), format!("slide-{}", index + 1)))
+        .collect::<BTreeMap<_, _>>();
     let mut text_size = 0usize;
     let mut notes_paths = HashSet::new();
     let mut media_budget = super::media::ReadBudget::default();
@@ -200,6 +205,7 @@ pub(super) fn read(mut package: Package<'_>) -> Result<Document, String> {
             &slots,
             scale,
             &mut media_budget,
+            &slide_ids,
         )?;
         slide.id = format!("slide-{}", index + 1);
         if let Some(note) = note_path {
@@ -330,6 +336,7 @@ fn read_slide(
     slots: &BTreeMap<String, Slot>,
     scale: [f64; 2],
     media_budget: &mut super::media::ReadBudget,
+    slide_ids: &BTreeMap<&str, String>,
 ) -> Result<Slide, String> {
     let source = package.read(path)?;
     let xml = parse_xml(&source)?;
@@ -388,7 +395,13 @@ fn read_slide(
                         .into(),
                 );
             }
-            super::links::shape(&mut slide, package.relations(path)?, properties, &object.id)?;
+            super::links::shape(
+                &mut slide,
+                package.relations(path)?,
+                properties,
+                &object.id,
+                slide_ids,
+            )?;
             shape_ids.insert(shape_id.to_owned(), object.id.clone());
             slide.objects.push(object);
             continue;
@@ -415,7 +428,7 @@ fn read_slide(
             },
         )?;
         let before = slide.links.len();
-        super::links::text(&mut slide, package.relations(path)?, shape, &key)?;
+        super::links::text(&mut slide, package.relations(path)?, shape, &key, slide_ids)?;
         if slide.links.len() - before
             != shape
                 .descendants()

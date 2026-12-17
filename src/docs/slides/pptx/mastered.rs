@@ -234,6 +234,11 @@ pub(super) fn encode(
         write("ppt/notesMasters/_rels/notesMaster1.xml.rels", &rels)?;
     }
     presentation.push_str("<p:sldIdLst>");
+    let slide_numbers = slides
+        .iter()
+        .enumerate()
+        .map(|(index, slide)| (slide.id.as_str(), index + 1))
+        .collect::<BTreeMap<_, _>>();
     for (index, slide) in slides.iter().enumerate() {
         let slide_number = index + 1;
         let relationship = note_relationship + slide_number;
@@ -322,7 +327,7 @@ pub(super) fn encode(
                 &note_rels,
             )?;
         }
-        super::links::relationships(&mut rels, &slide.links)?;
+        super::links::relationships(&mut rels, &slide.links, &slide_numbers)?;
         rels.push_str("</Relationships>");
         write(
             &format!("ppt/slides/_rels/slide{slide_number}.xml.rels"),

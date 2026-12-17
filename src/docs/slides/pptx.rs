@@ -116,21 +116,58 @@ impl Document {
         visible: bool,
         format: PowerPointFormat,
     ) -> Result<Vec<u8>, String> {
+        self.export_powerpoint_selection(visible, format, None)
+            .map(|(bytes, _)| bytes)
+    }
+
+    /// Exports selected slide numbers and reports links whose destination was excluded.
+    pub fn export_powerpoint_selection(
+        &self,
+        visible: bool,
+        format: PowerPointFormat,
+        selection: Option<&str>,
+    ) -> Result<(Vec<u8>, usize), String> {
+        use std::{borrow::Cow, collections::HashSet};
         let deck = self
             .docs
             .as_ref()
             .and_then(|docs| docs.deck.as_ref())
             .ok_or("document has no slide deck")?;
-        let slides: Vec<_> = deck
-            .slides
-            .iter()
-            .filter(|slide| !(visible && slide.hidden))
-            .collect();
-        if slides.is_empty() && format != PowerPointFormat::Template {
+        let selected = if selection.is_some() {
+            deck.selected_slides(selection, !visible)?
+        } else {
+            deck.slides
+                .iter()
+                .filter(|slide| !(visible && slide.hidden))
+                .collect()
+        };
+        if selected.is_empty() && format != PowerPointFormat::Template {
             return Err("PPTX export requires at least one selected slide".into());
         }
+        let ids = selected
+            .iter()
+            .map(|slide| slide.id.as_str())
+            .collect::<HashSet<_>>();
+        let mut omitted = 0;
+        let included =
+            |link: &super::links::Link| link.slide_id.as_deref().is_none_or(|id| ids.contains(id));
+        let filtered = selected
+            .iter()
+            .map(|&slide| {
+                let lost = slide.links.iter().filter(|link| !included(link)).count();
+                if lost == 0 {
+                    Cow::Borrowed(slide)
+                } else {
+                    omitted += lost;
+                    let mut slide = slide.clone();
+                    slide.links.retain(included);
+                    Cow::Owned(slide)
+                }
+            })
+            .collect::<Vec<_>>();
+        let slides = filtered.iter().map(Cow::as_ref).collect::<Vec<_>>();
         let notes = !visible && slides.iter().any(|slide| !slide.notes.is_empty());
-        if !deck.masters.is_empty()
+        let bytes = if !deck.masters.is_empty()
             || slides.iter().any(|slide| {
                 !slide.objects.is_empty()
                     || !slide.clips.is_empty()
@@ -139,15 +176,17 @@ impl Document {
             })
             || format != PowerPointFormat::Presentation
         {
-            return mastered::encode(deck, &slides, notes, format);
-        }
-        Self::encode_deck(
-            slides.into_iter().map(SlidePart::Text),
-            &Palette::from(deck.theme),
-            notes,
-            &[],
-            None,
-        )
+            mastered::encode(deck, &slides, notes, format)?
+        } else {
+            Self::encode_deck(
+                slides.into_iter().map(SlidePart::Text),
+                &Palette::from(deck.theme),
+                notes,
+                &[],
+                None,
+            )?
+        };
+        Ok((bytes, omitted))
     }
 
     pub(crate) fn encode_publication_slides(

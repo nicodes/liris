@@ -2,6 +2,7 @@
 
 mod export;
 mod import;
+mod validation;
 
 /// Maximum compressed size accepted by XLSX import.
 pub const XLSX_IMPORT_MAX_BYTES: usize = 16 * 1024 * 1024;

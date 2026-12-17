@@ -38,6 +38,8 @@ mod merge;
 pub use merge::MergeFormat;
 mod macros;
 mod ods;
+mod validation;
+pub(crate) use validation::SetListValidation;
 mod xlsx;
 pub(crate) use macros::WorkbookMacros;
 pub use macros::XLSM_VBA_MAX_BYTES;
@@ -269,6 +271,8 @@ pub(super) struct Sheet {
         skip_serializing_if = "Vec::is_empty"
     )]
     pivots: Vec<pivot::Pivot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    list_validation: Vec<validation::ListRule>,
 }
 
 #[derive(Deserialize)]
@@ -354,6 +358,7 @@ fn validate_sheets(sheets: &[Sheet]) -> Result<(), String> {
         if !names.insert(sheet.name.trim().to_lowercase()) {
             return Err(format!("duplicate sheet name {:?}", sheet.name));
         }
+        validation::validate_rules(&sheet.list_validation)?;
         input_count += sheet.cells.len();
         style_count += sheet.styles.len();
         if style_count > GRID_MAX_STYLED_CELLS {
@@ -529,6 +534,10 @@ impl Docs {
                                 .collect::<Vec<_>>()
                         );
                     }
+                    if !sheet.list_validation.is_empty() {
+                        info["list_validation"] = json!(sheet.list_validation);
+                        info["list_validation_invalid"] = json!(sheet.invalid_list_cells(None));
+                    }
                     info
                 })
                 .collect(),
@@ -588,6 +597,7 @@ impl Document {
                 charts: Vec::new(),
                 tables: Vec::new(),
                 pivots: Vec::new(),
+                list_validation: Vec::new(),
             })
     }
 
@@ -628,9 +638,12 @@ impl Document {
         validate_input(&input)?;
         let docs = self.docs_mut()?;
         let index = docs.sheet_index(sheet)?;
-        docs.sheets[index].require_unreserved_pivot_range(Range::new(address, address))?;
-        set_input(&mut docs.sheets[index].cells, address, input);
-        docs.sheets[index].sync_table_headers(Range::new(address, address))?;
+        let range = Range::new(address, address);
+        let sheet = &mut docs.sheets[index];
+        sheet.require_unreserved_pivot_range(range)?;
+        set_input(&mut sheet.cells, address, input);
+        sheet.sync_table_headers(range)?;
+        sheet.require_list_inputs(range)?;
         docs.grid_dirty = true;
         Ok(())
     }
@@ -657,13 +670,15 @@ impl Document {
         range.check_size()?;
         let docs = self.docs_mut()?;
         let index = docs.sheet_index(sheet)?;
-        docs.sheets[index].require_unreserved_pivot_range(range)?;
+        let sheet = &mut docs.sheets[index];
+        sheet.require_unreserved_pivot_range(range)?;
         for (address, value) in range.cells().zip(values.into_iter().flatten()) {
             let input = value.text();
             validate_input(&input)?;
-            set_input(&mut docs.sheets[index].cells, address, input);
+            set_input(&mut sheet.cells, address, input);
         }
-        docs.sheets[index].sync_table_headers(range)?;
+        sheet.sync_table_headers(range)?;
+        sheet.require_list_inputs(range)?;
         docs.grid_dirty = true;
         Ok(())
     }
@@ -672,11 +687,11 @@ impl Document {
         let range = Range::parse(range)?;
         let docs = self.docs_mut()?;
         let index = docs.sheet_index(sheet)?;
-        docs.sheets[index].require_unreserved_pivot_range(range)?;
-        docs.sheets[index]
-            .cells
-            .retain(|&address, _| !range.contains(address));
-        docs.sheets[index].sync_table_headers(range)?;
+        let sheet = &mut docs.sheets[index];
+        sheet.require_unreserved_pivot_range(range)?;
+        sheet.cells.retain(|&address, _| !range.contains(address));
+        sheet.sync_table_headers(range)?;
+        sheet.require_list_inputs(range)?;
         docs.grid_dirty = true;
         Ok(())
     }

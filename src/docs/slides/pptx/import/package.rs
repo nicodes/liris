@@ -335,7 +335,9 @@ impl<'a> Package<'a> {
     }
 
     pub(super) fn has_links(&self) -> bool {
-        self.relationships.values().any(|rels| !rels.1.is_empty())
+        self.relationships.iter().any(|(path, rels)| {
+            !rels.1.is_empty() || (slide_part(path) && rels.count("slide") != 0)
+        })
     }
 
     pub(super) fn has_media(&self) -> bool {
@@ -451,6 +453,11 @@ fn is_thumbnail(path: &str) -> bool {
     )
 }
 
+fn slide_part(path: &str) -> bool {
+    path.strip_prefix("ppt/slides/")
+        .is_some_and(|part| !part.contains('/') && part.ends_with(".xml"))
+}
+
 fn read_relations(
     owner: &str,
     xml: &str,
@@ -488,9 +495,7 @@ fn read_relations(
             && [RELATIONS, STRICT_REL]
                 .iter()
                 .any(|base| uri.strip_prefix(base) == Some("/hyperlink"))
-            && owner
-                .strip_prefix("ppt/slides/")
-                .is_some_and(|part| !part.contains('/') && part.ends_with(".xml"))
+            && slide_part(owner)
         {
             use crate::docs::slides::links::{MAX_SLIDE_LINKS, validate_url};
             validate_url(target)?;
@@ -507,6 +512,13 @@ fn read_relations(
             return Err("unsupported or external PPTX relationship".into());
         }
         let path = resolve_target(owner, target)?;
+        if kind == "slide"
+            && slide_part(owner)
+            && (!slide_part(&path)
+                || relations.count("slide") >= crate::docs::slides::links::MAX_SLIDE_LINKS)
+        {
+            return Err("Invalid or excessive internal PowerPoint slide destinations".into());
+        }
         if !matches!(
             kind,
             "officeDocument"

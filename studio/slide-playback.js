@@ -158,6 +158,12 @@ const SlidePlayback = (() => {
     const timings=document.getElementById('slides-present-timed')
     const status=document.getElementById('slides-present-status')
     let state, frame
+    const adjacent = step => {
+      for (let index=state.index+step;index>=0&&index<state.slides.length;index+=step) {
+        if (!state.slides[index].hidden) return index
+      }
+      return -1
+    }
     const active=current=>frame===current&&dialog.open&&state?.prefix===api.prefix()
     function cleanup(freeze=false) {
       if(frame) {
@@ -193,7 +199,7 @@ const SlidePlayback = (() => {
         current.animations.push(object.animate(frames,{duration:event.duration_ms,delay:event.at_ms,fill:'forwards',easing:'linear'}))
       }
       const groups=current.plan.group_duration_ms
-      const canAdvance=current.plan.playback.transition.on_click&&state.index+1<state.slides.length
+      const canAdvance=current.plan.playback.transition.on_click&&adjacent(1)>=0
       document.getElementById('slides-present-next').disabled=group+1>=groups.length&&!canAdvance
       status.textContent=groups.length>1?`Build ${group} / ${groups.length-1}`:''
     }
@@ -208,8 +214,9 @@ const SlidePlayback = (() => {
         elapsed+=groups[group]
       }
       const advance=current.plan.playback.transition.advance_after_ms
-      if(advance!==null && state.index+1<state.slides.length) {
-        schedule(current,()=>show(state.index+1),Math.max(advance,elapsed))
+      const next=adjacent(1)
+      if(advance!==null && next>=0) {
+        schedule(current,()=>show(next),Math.max(advance,elapsed))
       }
     }
     function image(url,alt='') {
@@ -238,14 +245,20 @@ const SlidePlayback = (() => {
       const positions=left?['0%','100%']:['100%','0%']
       return next.animate(positions.map(maskPosition=>({maskPosition})),timing)
     }
-    async function show(index) {
+    async function show(index, record=true) {
+      if (!state || index<0 || index>=state.slides.length) return
+      if (record && index!==state.index) {
+        if (state.history.length===512) state.history.shift()
+        state.history.push(state.index)
+      }
       const prior=art.firstElementChild?.lastElementChild
       cleanup(true)
       if(!state)return
-      state.index=Math.max(0,Math.min(state.slides.length-1,index))
+      state.index=index
       const slide=state.slides[state.index]
       const current=frame={slide,abort:new AbortController(),timers:[],animations:[],media:[],objects:new Map(),group:0}
-      api.count(state.index,state.slides.length)
+      const visible=state.slides.filter(item=>!item.hidden)
+      api.count(visible.indexOf(slide),visible.length,adjacent(-1)>=0,adjacent(1)>=0,state.history.length>0,slide.hidden?index+1:0)
       status.textContent='Loading saved slide…'
       try {
         const signal=current.abort.signal
@@ -305,7 +318,14 @@ const SlidePlayback = (() => {
         if(slide.links?.length) {
           const view=await api.request(url(current,'slide-links'),{signal})
           if(!active(current))return
-          SlideLinks.playback(links,view)
+          SlideLinks.playback(links,view, id=>{
+            if(!active(current))return
+            const target=state.slides.findIndex(item=>item.id===id)
+            if(target!==state.index && target>=0) {
+              show(target)
+              art.focus()
+            }
+          })
         }
         events(current,0)
         timed(current)
@@ -317,25 +337,26 @@ const SlidePlayback = (() => {
       }
     }
     function start(config) {
-      state=config
+      state={...config,history:[]}
       timings.checked=false
-      show(config.index)
+      show(config.index,false)
     }
     function navigate(step,skip=false) {
       if(!state)return
-      if(step===-512){show(0);return}
-      if(step===512){show(state.slides.length-1);return}
-      if(step<0||skip){show(state.index+step);return}
+      if(step===-512){show(state.slides.findIndex(slide=>!slide.hidden));return}
+      if(step===512){show(state.slides.findLastIndex(slide=>!slide.hidden));return}
+      if(step<0||skip){show(adjacent(step));return}
       if(!frame?.plan)return
       const groups=frame.plan.group_duration_ms
       if(frame.group+1<groups.length){events(frame,frame.group+1);timed(frame);return}
-      if(frame.plan.playback.transition.on_click&&state.index+1<state.slides.length)show(state.index+1)
+      if(frame.plan.playback.transition.on_click)show(adjacent(1))
     }
     timings.addEventListener('change',()=>{if(frame)timed(frame)})
     art.addEventListener('click',event=>{
       if(!event.target.closest('video,audio,button'))navigate(1)
     })
-    return {start,navigate,stop:()=>{cleanup();state=undefined;art.replaceChildren()}}
+    function back() { if(state?.history.length) show(state.history.pop(),false) }
+    return {start,navigate,back,stop:()=>{cleanup();state=undefined;art.replaceChildren()}}
   }
   return {markup,mount,presentation}
 })()

@@ -10005,6 +10005,107 @@ fn video_retime_clip_keeps_playback_offsets_and_history() {
 }
 
 #[test]
+fn video_retime_pitch_mode_toggles_at_fixed_speed_and_survives_history() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", "source.json", "--width", "16", "--height", "16"]);
+    video(&[
+        "set-timeline",
+        "source.json",
+        "--fps",
+        "24",
+        "--frames",
+        "48",
+    ]);
+    fs::write(workspace.0.join("tone.wav"), video_sound_wave(48_000)).unwrap();
+    workspace.workspace_ok(
+        "audio",
+        &["place", "source.json", "tone", "tone.wav", "--start", "0"],
+    );
+    video(&["render", "source.json", "source.mov"]);
+    video(&["import", PROJECT, "source.mov"]);
+    video(&["set-span", PROJECT, "video", "--start", "4", "--end", "16"]);
+    video(&[
+        "retime-clip",
+        PROJECT,
+        "video",
+        "--rate",
+        "150",
+        "--reverse",
+        "true",
+    ]);
+    let project = workspace.0.join(PROJECT);
+    let original = fs::read(&project).unwrap();
+    let playback = video(&["lanes", PROJECT])["video"][0]["playback"].clone();
+    assert!(playback.get("preserve_pitch").is_none());
+    let invalid = r#"{"op":"retime_clip","id":"video","rate":200.01,"preserve_pitch":true}"#;
+    workspace.workspace_fails(
+        "video",
+        &["preview-edit", PROJECT, invalid, "--if-revision", "2"],
+    );
+    workspace.workspace_fails(
+        "video",
+        &[
+            "retime-clip",
+            PROJECT,
+            "video",
+            "--rate",
+            "49.99",
+            "--preserve-pitch",
+            "true",
+        ],
+    );
+    assert_eq!(fs::read(&project).unwrap(), original);
+    let change = r#"{"op":"retime_clip","id":"video","rate":150,"reverse":true,"ripple":true,"preserve_pitch":true}"#;
+    let preview = video(&["preview-edit", PROJECT, change, "--if-revision", "2"]);
+    assert_eq!(preview["preserve_pitch"], true);
+    assert_eq!(preview["layers"][0]["before"]["playback"], playback);
+    assert_eq!(
+        preview["layers"][0]["after"]["playback"]["preserve_pitch"],
+        true
+    );
+    assert_eq!(preview["audio"][0]["before"], preview["audio"][0]["after"]);
+    assert_eq!(fs::read(&project).unwrap(), original);
+    video(&[
+        "retime-clip",
+        PROJECT,
+        "video",
+        "--rate",
+        "150",
+        "--reverse",
+        "true",
+        "--ripple",
+        "true",
+        "--preserve-pitch",
+        "true",
+        "--if-revision",
+        "2",
+    ]);
+    let enabled = video(&["inspect", PROJECT]);
+    let clip = &enabled["audio"]["clips"][0];
+    assert_ne!(clip["asset"], clip["retime_source"]);
+    let lane = video(&["lanes", PROJECT])["video"][0]["playback"].clone();
+    assert_eq!(lane, preview["layers"][0]["after"]["playback"]);
+    video(&["undo", PROJECT, "--if-revision", "3"]);
+    assert_eq!(video(&["lanes", PROJECT])["video"][0]["playback"], playback);
+    video(&["redo", PROJECT, "--if-revision", "4"]);
+    let redone = video(&["inspect", PROJECT]);
+    assert_eq!(redone["audio"]["clips"][0], *clip);
+    video(&[
+        "retime-clip",
+        PROJECT,
+        "video",
+        "--rate",
+        "150",
+        "--reverse",
+        "true",
+        "--preserve-pitch",
+        "false",
+    ]);
+    assert_eq!(video(&["lanes", PROJECT])["video"][0]["playback"], playback);
+}
+
+#[test]
 fn video_retime_ripple_preview_and_apply_share_revision_guards() {
     let workspace = Workspace::new();
     let video = |args: &[&str]| workspace.workspace_ok("video", args);
@@ -29757,4 +29858,266 @@ fn sculpt_detail_source_lifecycle_and_projection_refusals() {
     );
     sculpt(&["redo", PROJECT, "--if-revision", "3"]);
     assert!(sculpt(&["read-detail-source", PROJECT])["source"].is_null());
+}
+
+#[test]
+fn docs_slide_jumps_preserve_stable_destinations_through_powerpoint_and_undo() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r##"[
+            {"op":"add_slide","id":"entrance","title":"🌕 Entrance"},
+            {"op":"add_slide","id":"hall","title":"Hall"},
+            {"op":"add_slide","id":"gallery","title":"Gallery","hidden":true},
+            {"op":"edit_slide_links","edit":{"action":"add-rectangle","slide":"entrance","id":"arrow","name":"Map","bounds":[80,250,180,70],"fill":"#385C7D"}}
+        ]"##,
+    ]);
+    docs(&[
+        "set-slide-link",
+        PROJECT,
+        "entrance",
+        "title-jump",
+        "--text",
+        "title",
+        "--start",
+        "0",
+        "--end",
+        "2",
+        "--destination-slide",
+        "gallery",
+        "--if-revision",
+        "1",
+    ]);
+    docs(&[
+        "set-slide-link",
+        PROJECT,
+        "entrance",
+        "shape-jump",
+        "--shape",
+        "arrow",
+        "--destination-slide",
+        "entrance",
+        "--if-revision",
+        "2",
+    ]);
+    workspace.workspace_fails(
+        "docs",
+        &[
+            "set-slide-link",
+            PROJECT,
+            "entrance",
+            "shape-jump",
+            "--shape",
+            "arrow",
+            "--url",
+            "https://example.test",
+            "--destination-slide",
+            "gallery",
+            "--if-revision",
+            "3",
+        ],
+    );
+    workspace.workspace_fails(
+        "docs",
+        &[
+            "set-slide-link",
+            PROJECT,
+            "entrance",
+            "shape-jump",
+            "--shape",
+            "arrow",
+            "--destination-slide",
+            "nonexistent",
+            "--if-revision",
+            "3",
+        ],
+    );
+    docs(&[
+        "duplicate-slide",
+        PROJECT,
+        "entrance",
+        "copy",
+        "--if-revision",
+        "3",
+    ]);
+    docs(&["move-slide", PROJECT, "gallery", "1", "--if-revision", "4"]);
+    let copy = docs(&["read-slide-links", PROJECT, "copy"]);
+    assert_eq!(copy["links"][0]["slide_id"], "gallery");
+    assert_eq!(copy["links"][1]["slide_id"], "entrance");
+    assert_eq!(copy["destinations"][1]["hidden"], true);
+    let subset = docs(&[
+        "export-slides",
+        PROJECT,
+        "selected.pptx",
+        "--slides",
+        "3,1",
+        "--if-revision",
+        "5",
+    ]);
+    assert_eq!(subset["omitted_slide_links"], 2);
+    docs(&["import", "selected.json", "selected.pptx"]);
+    let selected = docs(&["read-slide-links", "selected.json", "slide-1"]);
+    assert_eq!(selected["links"].as_array().unwrap().len(), 1);
+    assert_eq!(selected["links"][0]["slide_id"], "slide-2");
+    docs(&["export-slides", PROJECT, "full.pptx", "--if-revision", "5"]);
+    docs(&["import", "full.json", "full.pptx"]);
+    let full = docs(&["read-slide-links", "full.json", "slide-1"]);
+    assert_eq!(full["links"][0]["slide_id"], "slide-2");
+    assert_eq!(full["links"][0]["target"]["end"], 2);
+    let saved = fs::read(workspace.0.join(PROJECT)).unwrap();
+    workspace.workspace_fails(
+        "docs",
+        &["remove-slide", PROJECT, "gallery", "--if-revision", "4"],
+    );
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), saved);
+    let removed = docs(&["remove-slide", PROJECT, "gallery", "--if-revision", "5"]);
+    assert_eq!(removed["removed_slide_links"], 2);
+    assert_eq!(
+        docs(&["read-slide-links", PROJECT, "copy"])["links"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    docs(&["undo", PROJECT, "--if-revision", "6"]);
+    assert_eq!(
+        docs(&["read-slide-links", PROJECT, "copy"])["links"],
+        copy["links"]
+    );
+}
+
+#[test]
+fn docs_inline_list_validation_rejects_or_reports_writes_and_round_trips_xlsx() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r##"[
+          {"op":"add_sheet","id":"orders","name":"Orders"},
+          {"op":"set_range","sheet":"orders","start":"A1","values":[
+            ["=2+3","Ready"],[null,"Old"],[null,"=B1"],[null,"'007"]
+          ]},
+          {"op":"format_range","sheet":"orders","range":"B2","bold":true,"fill":"#82CBB1"}
+        ]"##,
+    ]);
+    docs(&[
+        "set-list-validation",
+        PROJECT,
+        "orders",
+        "B1:B6",
+        "--values",
+        r#"["Ready","Café","007","C & D"]"#,
+        "--if-revision",
+        "1",
+    ]);
+    let read = docs(&[
+        "read-list-validation",
+        PROJECT,
+        "orders",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(read["invalid"], json!(["B2", "B3"]));
+    assert_eq!(read["rules"][0]["policy"], "stop");
+    for (input, expected) in [
+        ("READY", true),
+        (" Café", false),
+        ("'007", true),
+        ("007", false),
+        ("=B1", false),
+    ] {
+        let check = docs(&[
+            "check-list-validation",
+            PROJECT,
+            "orders",
+            "B2",
+            "--input",
+            input,
+            "--if-revision",
+            "2",
+        ]);
+        assert_eq!(check["valid"], expected, "{input}");
+    }
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    fails(&["set-cell", PROJECT, "orders", "B1", "--input", "Blocked"]);
+    fails(&[
+        "set-range",
+        PROJECT,
+        "orders",
+        "A1",
+        "--values",
+        r#"[[99,"Blocked"]]"#,
+    ]);
+    fails(&[
+        "apply",
+        PROJECT,
+        r#"[
+      {"op":"set_cell","sheet":"orders","cell":"A1","input":"99"},
+      {"op":"set_cell","sheet":"orders","cell":"B1","input":"Blocked"}
+    ]"#,
+    ]);
+    fails(&[
+        "clear-list-validation",
+        PROJECT,
+        "orders",
+        "B2",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+
+    let warned = docs(&[
+        "apply",
+        PROJECT,
+        r#"[
+          {"op":"set_list_validation","sheet":"orders","range":"B4:B6","values":["Ready"],"policy":"warn","allow_blank":false},
+          {"op":"set_range","sheet":"orders","start":"B4","values":[["Blocked"],["Ready"],[null]]}
+        ]"#,
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(
+        warned["list_validation_issues"][0]["first_cells"],
+        json!(["B2", "B3", "B4", "B6"])
+    );
+    let ruled = docs(&["read-list-validation", PROJECT, "orders"]);
+    assert_eq!(ruled["rules"][0]["range"], "B1:B3");
+    assert_eq!(ruled["rules"][1]["policy"], "warn");
+    assert_eq!(ruled["rules"][1]["allow_blank"], false);
+
+    docs(&[
+        "clear-list-validation",
+        PROJECT,
+        "orders",
+        "B2:B4",
+        "--if-revision",
+        "3",
+    ]);
+    let partial = docs(&["read-list-validation", PROJECT, "orders"]);
+    assert_eq!(partial["rules"][0]["range"], "B1");
+    assert_eq!(partial["rules"][1]["range"], "B5:B6");
+    assert_eq!(partial["invalid"], json!(["B6"]));
+    docs(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(
+        docs(&["read-list-validation", PROJECT, "orders"])["rules"],
+        ruled["rules"]
+    );
+    docs(&["export", PROJECT, "rules.xlsx", "--if-revision", "5"]);
+    docs(&["import", "roundtrip.json", "rules.xlsx"]);
+    let reopened = docs(&["read-list-validation", "roundtrip.json", "sheet-1"]);
+    assert_eq!(reopened["rules"], ruled["rules"]);
+    assert_eq!(reopened["invalid"], ruled["invalid"]);
+    let cells = docs(&["read-range", "roundtrip.json", "sheet-1", "A1:B4"]);
+    assert_eq!(cells["rows"][0][0]["input"], "=2+3");
+    assert_eq!(cells["rows"][1][1]["value"], "Old");
+    assert_eq!(cells["rows"][2][1]["input"], "=B1");
+    assert_eq!(cells["rows"][3][1]["value"], "Blocked");
+    assert_eq!(cells["styles"]["B2"]["bold"], true);
+    assert_eq!(cells["styles"]["B2"]["fill"], "#82CBB1");
 }

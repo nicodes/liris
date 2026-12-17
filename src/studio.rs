@@ -227,7 +227,7 @@ fn cut_preview_help() -> Value {
         "maximum_json_bytes":EDIT_LIMIT,
         "request":{"revision":"integer","change":{"op":"slip","id":"layer","frames":2}},
         "ripple_request":{"revision":4,"change":{"op":"ripple","id":"layer","edge":"out","frames":-2}},
-        "retime_request":{"revision":4,"change":{"op":"retime_clip","id":"layer","rate":50,"reverse":false,"ripple":true}},
+        "retime_request":{"revision":4,"change":{"op":"retime_clip","id":"layer","rate":50,"reverse":false,"ripple":true,"preserve_pitch":true}},
         "scope":crate::video::cut_help(),
         "span_preview":crate::video::span_preview_help(),
         "linked_clips":crate::video::link_help()
@@ -2555,6 +2555,7 @@ impl Studio {
         project: Option<&str>,
         revision: u64,
         visible: bool,
+        selection: Option<&str>,
         extension: &str,
         slot: OwnedSemaphorePermit,
     ) -> ApiResult<Reply> {
@@ -2569,21 +2570,30 @@ impl Studio {
                 current_revision: snapshot.revision,
             }));
         }
-        let bytes = snapshot
+        let (bytes, omitted) = snapshot
             .document
-            .export_powerpoint(visible, format)
+            .export_powerpoint_selection(visible, format, selection)
             .map_err(render_error)?;
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
-        let suffix = if visible {
+        let suffix = if selection.is_some() {
+            "selected-slides"
+        } else if visible {
             "visible-slides"
         } else {
             "full-deck"
         };
-        attachment(
+        let mut reply = attachment(
             media,
             body,
             &export_filename(&info.filename, None, &format!("-{suffix}.{extension}")),
-        )
+        )?;
+        if omitted > 0 {
+            reply.headers_mut().insert(
+                "x-liris-omitted-slide-links",
+                HeaderValue::from_str(&omitted.to_string()).map_err(ApiError::unavailable)?,
+            );
+        }
+        Ok(reply)
     }
 
     fn export_colors(
@@ -8034,8 +8044,13 @@ where
             }
             if matches!(endpoint, "slides.pptx" | "slides.potx" | "slides.ppsx") {
                 let extension = endpoint.trim_start_matches("slides.").to_owned();
-                let (revision, visible) =
-                    parse_named_export(parts.uri.query(), "Slide export", "visible")?;
+                let (revision, mut fields) =
+                    revision_query_fields(parts.uri.query(), "Slide export")?;
+                let visible = fields.remove("visible");
+                let selection = fields.remove("slides");
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected PowerPoint export options"));
+                }
                 let visible = match visible.as_deref() {
                     Some("true") => true,
                     Some("false") => false,
@@ -8052,7 +8067,14 @@ where
                     })?;
                 let project = project.map(str::to_owned);
                 return blocking(move || {
-                    studio.export_slides(project.as_deref(), revision, visible, &extension, slot)
+                    studio.export_slides(
+                        project.as_deref(),
+                        revision,
+                        visible,
+                        selection.as_deref(),
+                        &extension,
+                        slot,
+                    )
                 })
                 .await;
             }

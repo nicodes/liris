@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4f2dc830a0797edfb1fbb7bab22a3f6941aa19351e1a3ec8d526aad76889ba83 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3b5cf45691c1d8b6db59e550a6a85eb22fdf84098b6a7774cb1b15dd2f88de9b -->
 
 # Liris
 
@@ -2198,7 +2198,7 @@ Use a self-contained, fixed-rate QuickTime file with one Motion JPEG video track
 
 ### Set the speed of a clip
 
-In Video, select a movie clip and open **Speed and duration**. Enter a percentage and optionally enable reverse playback. Linked audio follows the picture and changes pitch. By default, other clips and keyframes stay in place. Choose **Ripple following clips** to preview how a speed change moves later picture and sound. Changes on another client require a fresh preview.
+In Video, select a movie clip and open **Speed and duration**. Enter a percentage and optionally enable reverse playback. Linked audio follows the picture and changes pitch by default. Select **Preserve audio pitch** to keep voices and music near their original pitch. By default, other clips and keyframes stay in place. Choose **Ripple following clips** to preview how a speed change moves later picture and sound. Changes on another client require a fresh preview.
 
 ```sh
 liris video import speed-study.json cut.mov --id shot
@@ -2211,7 +2211,13 @@ liris video retime-clip speed-study.json shot --rate 50 --ripple true --if-revis
 liris video lanes speed-study.json
 ```
 
-This command samples the trimmed source at a constant rate from 1 to 1,000 percent, with up to two decimal places. The timeline supports up to 128 frames. Variable speed, pitch preservation and retiming linked Broadcast Wave clocks are unsupported.
+This command samples the trimmed source at a constant rate from 1 to 1,000 percent, with up to two decimal places. The timeline supports up to 128 frames. Pitch preservation works at 50 through 200 percent, forward or reversed. The edit aligns short, overlapping sections of audio. It can introduce artifacts in transients and very short clips. Any extra time from rounding up to a frame is silent. Variable speed and retiming linked Broadcast Wave clocks are unsupported.
+
+```sh
+liris video retime-clip speed-study.json shot --rate 125 --preserve-pitch true --if-revision 3
+liris video lanes speed-study.json
+liris video undo speed-study.json --if-revision 4
+```
 
 A ripple edit moves following clips and keys together. Locked tracks and tracks excluded from synchronization stay fixed, except that the selected picture and its linked audio must move as a pair. A lock on either half, a split pair or a collision can block the entire edit. Undo restores the previous timing in one step.
 
@@ -2912,6 +2918,30 @@ Set `--bold`, `--italic`, `--underline` or `--strike` to `true` or `false`. Use 
 
 Use `--clear true` alone to remove all formatting from a range. The separate `clear-range` command removes contents and leaves styles in place. A workbook can hold 16,384 styled cells across all sheets. A batch of `format_range` operations may visit up to 65,536 positions, counting overlapping ranges each time.
 
+### Choose cell values from a list
+
+Open **Docs → Sheets → Validation**. Select a range and enter the choices. **Stop** rejects an invalid change, including a multi-cell paste. **Warn** keeps the edit and marks the cells to review. To check a value without saving it, use `check-list-validation`.
+
+```sh
+liris docs new packing.json
+liris docs add-sheet packing.json gear --name 'Packing list'
+liris docs set-range packing.json gear A1 --values '[["Gear","Status"],["Flask","Packed"],["Lamp","Check"]]'
+liris docs set-list-validation packing.json gear B2:B6 --values '["Check","Packed","Leave"]' --if-revision 2
+liris docs check-list-validation packing.json gear B3 --input Packed --if-revision 3
+liris docs set-cell packing.json gear B3 --input Packed --if-revision 3
+liris docs set-list-validation packing.json gear B4:B6 --values '["Check","Packed","Leave"]' --policy warn --if-revision 4
+liris docs set-cell packing.json gear B4 --input Review --if-revision 5
+liris docs read-list-validation packing.json gear B2:B6 --if-revision 6
+liris docs export packing.json packing.xlsx --if-revision 6
+liris docs import packing-copy.json packing.xlsx
+liris docs read-list-validation packing-copy.json sheet-1 B2:B6
+liris docs clear-list-validation packing.json gear B6 --if-revision 6
+```
+
+Rules leave existing cells intact. Compare literal values without regard to ASCII case. Use `--allow-blank false` to require an entry. Clearing part of a range preserves the rest. Review the invalid cells before distributing a sheet.
+
+XLSX and XLSM carry inline lists with visible dropdowns and Stop or Warning alerts. Each list allows up to 64 distinct, nonempty strings and 255 UTF-16 units including separators. Commas, double quotes and control characters are excluded. Each sheet supports up to 64 nonoverlapping rectangles covering 16,384 cells in total. Other validation types, cell references as the choice source, custom alerts and hidden dropdowns prevent import. CSV and TSV carry values only.
+
 ### Turn a range into a named table
 
 Open **Docs → Sheets**, select a header row and at least one data row, then open **Tables**. Choose a name, style and banding options and select **Create table**. To resize, select the new range, choose the existing table in **Tables** and apply **Use selection**. The new range must overlap the old one and keep the same header row. **Convert to range** keeps cell contents, formulas and direct formatting.
@@ -3447,6 +3477,25 @@ liris docs remove-slide-link routes.json pier port --if-revision 4
 ```
 
 Text positions count Unicode scalar values. The end is exclusive. Editing the deck, opening a PowerPoint file and exporting it leave link destinations offline.
+
+### Jump to a slide and return
+
+In **Docs → Slides → Links**, choose **Slide in this deck**. Select text or a shape and pick a destination. In Present, use **Slide links** to take that route and **Back** to return. Next and Previous skip hidden slides. An explicit link can reach one, so keep confidential material out of a shared deck.
+
+```sh
+liris docs new footpaths.json
+liris docs add-slide footpaths.json coast --title 'Harbor walk'
+liris docs add-slide footpaths.json tides --title 'Tide chart' --hidden true
+liris docs add-slide footpaths.json end --title 'The boat house'
+liris docs set-slide-link footpaths.json coast detail --text title --start 0 --end 6 --destination-slide tides --if-revision 3
+liris docs read-slide-links footpaths.json coast
+liris docs export-slides footpaths.json walks.pptx --if-revision 4
+liris docs import walks-copy.json walks.pptx
+liris docs read-slide-links walks-copy.json slide-1
+liris docs export-slides footpaths.json short-walk.pptx --slides 3,1 --if-revision 4
+```
+
+Links follow slide IDs as you reorder the deck. Deleting a destination also deletes links to it. Undo restores both. A PowerPoint subset uses one-based slide numbers and reports omitted jumps when you leave out a destination.
 
 ### Time a slide and add a sound cue
 

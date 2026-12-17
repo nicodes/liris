@@ -78,6 +78,7 @@ pub(super) struct ImportedSheet {
     pub(super) styles: BTreeMap<Address, CellStyle>,
     pub(super) drawing: Option<String>,
     pub(super) tables: Vec<String>,
+    pub(super) list_validation: Vec<super::super::super::validation::ListRule>,
 }
 
 pub(super) fn parse_sheet(
@@ -94,6 +95,7 @@ pub(super) fn parse_sheet(
     if !root.has_tag_name((ns, "worksheet")) {
         return Err("invalid worksheet XML".into());
     }
+    let list_validation = super::super::validation::read(root, ns)?;
     let data = child(root, ns, "sheetData")?.ok_or("worksheet lacks sheetData")?;
     let mut physical = BTreeMap::new();
     let mut next_row = 1;
@@ -192,6 +194,7 @@ pub(super) fn parse_sheet(
     let mut result = ImportedSheet {
         drawing,
         tables,
+        list_validation,
         ..ImportedSheet::default()
     };
     for (address, node) in physical {
