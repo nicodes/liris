@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use liris::{AnimationOptions, JPEG_DEFAULT_QUALITY, MOV_MAX_BYTES, Snapshot};
+use liris::{
+    AnimationOptions, JPEG_DEFAULT_QUALITY, MOV_MAX_BYTES, ProResOptions, ProResProfile, Snapshot,
+};
 use serde_json::{Value, json};
 
 use crate::{Result, jpeg_cli, write_binary_stdout};
@@ -32,6 +34,74 @@ pub(crate) fn mp4_help() -> Value {
         "behavior":"Renders an inclusive zero-based range to 8-bit SDR H.264 with optional AAC sound. Use an .mp4 filename or --format mp4 with - for stdout. Requires local FFmpeg with libx264 and FFprobe.",
         "availability":liris::CodecTools::availability(),"maximum_bytes":MOV_MAX_BYTES,
         "audio":{"values":AUDIO_MODES,"default":"auto"},"quality":jpeg_cli::quality_info()})
+}
+
+pub(crate) fn prores_help() -> Value {
+    let availability = match liris::CodecTools::discover() {
+        Ok(_) => json!({"available":true,"encoder":"prores_ks","checked":"executables only"}),
+        Err(reason) => json!({"available":false,"reason":reason}),
+    };
+    json!({
+        "format":"prores","extension":"mov","media_type":"video/quicktime",
+        "profiles":ProResProfile::VALUES,"default_profile":"hq",
+        "alpha_profiles":["4444","4444xq"],"default_alpha":false,
+        "color":"SDR Rec. 709 with limited-range Y′CbCr",
+        "audio":{"values":AUDIO_MODES,"default":"auto","codec":"pcm_s24le","channels":2},
+        "limits":{"bytes":MOV_MAX_BYTES,"frames":liris::ANIMATION_MAX_FRAMES,"total_pixels":liris::ANIMATION_MAX_PIXELS},
+        "behavior":"Use --format prores and a .mov filename or -. Saved ranges use inclusive picture frames and exact audio sample boundaries. Requires local FFmpeg with prores_ks and FFprobe.",
+        "availability":availability
+    })
+}
+
+pub(crate) fn render_prores(
+    snapshot: &Snapshot,
+    target: &str,
+    options: AnimationOptions<'_>,
+    export: ProResOptions,
+    captions: Option<&str>,
+) -> Result<Option<Value>> {
+    if target != "-" && !has_extension(target) {
+        return Err("ProRes output requires a .mov filename or -".into());
+    }
+    export.validate(options.background)?;
+    if target == "-" {
+        let (bytes, _) = liris::CodecTools::discover()?.render_prores(
+            &snapshot.document,
+            options,
+            export,
+            captions,
+            || false,
+        )?;
+        return write_binary_stdout(&bytes);
+    }
+    let audio =
+        snapshot
+            .document
+            .mov_audio_track(options.from, options.to, export.include_audio)?;
+    let report = snapshot
+        .write_prores(Path::new(target), options, export, captions)
+        .map_err(|error| error.to_string())?;
+    let mut result = json!(report);
+    result["revision"] = json!(snapshot.revision);
+    result["output"] = json!(target);
+    result["format"] = json!("prores");
+    result["video_codec"] = json!("prores");
+    result["profile"] = json!(export.profile);
+    result["alpha"] = json!(export.alpha);
+    result["scale"] = json!(options.scale);
+    result["audio_track"] = audio.map_or(Value::Null, |track| {
+        json!({
+            "codec":"pcm_s24le","bit_depth":24,"channels":track.channels,
+            "sample_rate":track.sample_rate,"sample_frames":track.sample_frames
+        })
+    });
+    if let Some(board) = options.board {
+        result["board"] = json!(board);
+    }
+    if let Some(track) = captions {
+        result["burn_captions"] = json!(track);
+    }
+    Ok(Some(result))
 }
 
 pub(crate) fn help() -> Value {

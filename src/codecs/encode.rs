@@ -194,7 +194,7 @@ fn encode_file(
     Ok(bytes)
 }
 
-fn movie_timescale(video: u32, audio: u32) -> u32 {
+pub(super) fn movie_timescale(video: u32, audio: u32) -> u32 {
     let (mut a, mut b) = (video, audio);
     while b != 0 {
         (a, b) = (b, a % b);
@@ -205,7 +205,7 @@ fn movie_timescale(video: u32, audio: u32) -> u32 {
         .unwrap_or(1_000_000)
 }
 
-fn check_cancelled(cancelled: &mut impl FnMut() -> bool) -> Result<(), String> {
+pub(super) fn check_cancelled(cancelled: &mut impl FnMut() -> bool) -> Result<(), String> {
     if cancelled() {
         return Err("compressed media export cancelled".into());
     }

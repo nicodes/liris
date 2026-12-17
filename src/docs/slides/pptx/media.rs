@@ -5,7 +5,10 @@ use serde_json::{Value, json};
 use super::{DRAWING, RELATIONS, art, part_type, relation, relationships};
 use crate::{
     Document,
-    docs::slides::media::{Chart, ChartKind, Content, Legend, Object},
+    docs::slides::{
+        Slide,
+        media::{Chart, ChartKind, Content, Legend},
+    },
 };
 
 mod av;
@@ -23,14 +26,14 @@ pub(super) struct Parts {
 impl Parts {
     pub(super) fn add(
         &mut self,
-        objects: &[Object],
+        source: &Slide,
         slide: &mut String,
         rels: &mut String,
         types: &mut String,
         write: &mut impl FnMut(&str, &str) -> Result<(), String>,
     ) -> Result<(), String> {
         let mut markup = String::new();
-        for (index, object) in objects.iter().enumerate() {
+        for (index, object) in source.objects.iter().enumerate() {
             let rel = index + 3;
             let shape = index + 100;
             let id = &object.id;
@@ -39,7 +42,15 @@ impl Parts {
             let [x, y, w, h] = object
                 .bounds
                 .map(|v| (f64::from(v) * 12700.0).round() as u32);
+            let click = super::links::shape(&source.links, id)?;
             match &object.content {
+                Content::Rectangle { fill } => {
+                    let rgb = &fill[1..];
+                    let _ = write!(
+                        markup,
+                        r#"<p:sp><p:nvSpPr><p:cNvPr id="{shape}" name="LirisMedia:{id}" descr="{name}"{click}<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="{rgb}"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr></p:sp>"#
+                    );
+                }
                 Content::Image { image, crop } => {
                     self.images += 1;
                     let file = format!("slide-image{}.{}", self.images, image.kind().extension());
@@ -50,7 +61,7 @@ impl Parts {
                     let [l, t, r, b] = crop.map(|v| (v * 100_000.0).round() as u32);
                     let _ = write!(
                         markup,
-                        r#"<p:pic><p:nvPicPr><p:cNvPr id="{shape}" name="LirisMedia:{id}" descr="{name}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId{rel}"/><a:srcRect l="{l}" t="{t}" r="{r}" b="{b}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>"#
+                        r#"<p:pic><p:nvPicPr><p:cNvPr id="{shape}" name="LirisMedia:{id}" descr="{name}"{click}<p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId{rel}"/><a:srcRect l="{l}" t="{t}" r="{r}" b="{b}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>"#
                     );
                 }
                 Content::Chart { chart } => {
@@ -86,7 +97,7 @@ impl Parts {
                     self.binary.push((sheet_path, workbook(chart)?));
                     let _ = write!(
                         markup,
-                        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{shape}" name="LirisMedia:{id}" descr="{name}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></p:xfrm><a:graphic><a:graphicData uri="{CHART_NS}"><c:chart xmlns:c="{CHART_NS}" r:id="rId{rel}"/></a:graphicData></a:graphic></p:graphicFrame>"#
+                        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{shape}" name="LirisMedia:{id}" descr="{name}"{click}<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></p:xfrm><a:graphic><a:graphicData uri="{CHART_NS}"><c:chart xmlns:c="{CHART_NS}" r:id="rId{rel}"/></a:graphicData></a:graphic></p:graphicFrame>"#
                     );
                 }
             }

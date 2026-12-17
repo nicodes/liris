@@ -7,6 +7,7 @@ use super::{Document, valid_layer_id};
 use crate::present;
 
 mod artwork;
+pub(crate) mod links;
 mod masters;
 mod media;
 mod playback;
@@ -90,6 +91,8 @@ struct Slide {
     custom: Option<masters::Local>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     objects: Vec<media::Object>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    links: Vec<links::Link>,
     #[serde(skip_serializing_if = "playback::Playback::is_default")]
     playback: Playback,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -142,6 +145,8 @@ struct SlideView<'a> {
     custom: Option<&'a masters::Local>,
     #[serde(skip_serializing_if = "is_zero")]
     object_count: usize,
+    #[serde(skip_serializing_if = "<[links::Link]>::is_empty")]
+    links: &'a [links::Link],
 }
 
 #[derive(Deserialize, Default)]
@@ -199,6 +204,7 @@ impl Slide {
             + self.body.len()
             + self.secondary.len()
             + self.notes.len()
+            + self.link_bytes()
             + self
                 .custom
                 .as_ref()
@@ -225,6 +231,7 @@ impl Slide {
                 ));
             }
         }
+        self.validate_links()?;
         self.playback.validate(self)?;
         playback::av::validate_slide(self)?;
         media::validate_slide(self)
@@ -240,6 +247,7 @@ impl Slide {
             hidden: self.hidden,
             custom: self.custom.as_ref(),
             object_count: self.objects.len(),
+            links: &self.links,
         }
     }
 }
@@ -394,6 +402,7 @@ impl Document {
         let old = &deck.slides[index];
         let mut slide = old.clone();
         patch.apply(&mut slide);
+        slide.keep_linked_text(old)?;
         slide.validate()?;
         deck.check_text_size(old.size(), slide.size())?;
         deck.slides[index] = slide;

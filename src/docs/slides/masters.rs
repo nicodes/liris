@@ -372,6 +372,15 @@ impl Masters {
                     .ok_or_else(|| format!("slide {:?} uses an unknown custom layout", slide.id))?;
                 let (_, mut slots) = self.layout_slots(layout)?;
                 validate_background(local.background.as_deref())?;
+                for link in &slide.links {
+                    if let super::links::Target::Text { field, .. } = &link.target
+                        && !slots.contains_key(field)
+                    {
+                        return Err(format!(
+                            "Remove the web link before removing placeholder {field:?}"
+                        ));
+                    }
+                }
                 if local.slots.len() > MAX_SLOTS || local.text.len() > MAX_SLOTS {
                     return Err("slides support up to 16 text placeholders".into());
                 }
@@ -642,6 +651,7 @@ impl Document {
             } => {
                 let index = deck.index(&slide)?;
                 let slide = &mut deck.slides[index];
+                let before = slide.clone();
                 let local = slide
                     .custom
                     .as_mut()
@@ -673,6 +683,7 @@ impl Document {
                         }
                     }
                 }
+                slide.keep_linked_text(&before)?;
             }
             MasterEdit::ResetSlidePlaceholder { slide, id } => {
                 let index = deck.index(&slide)?;

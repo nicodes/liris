@@ -10,6 +10,7 @@ mod docs_cli;
 mod draw_animation_import_cli;
 mod extensions_cli;
 mod fonts_cli;
+mod gradient_presets_cli;
 mod inspection_cli;
 mod jpeg_cli;
 mod master_cli;
@@ -24,6 +25,7 @@ mod revision_cli;
 mod sculpt_cli;
 mod sketch_cli;
 mod sketch_dxf_cli;
+mod slide_links_cli;
 mod slide_media_cli;
 mod stencil_cli;
 mod studio;
@@ -295,8 +297,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| workbook_cli::describe(verb))
             .or_else(|| master_cli::describe(verb))
             .or_else(|| slide_media_cli::describe(verb))
+            .or_else(|| slide_links_cli::describe(verb))
     {
         return Ok(value);
+    }
+    if matches!(workspace, Workspace::Draw | Workspace::Canvas)
+        && let Some(description) = gradient_presets_cli::describe(workspace.name(), verb)
+    {
+        return Ok(description);
     }
     if workspace == Workspace::Draw
         && let Some(description) = compound_cli::describe(verb)
@@ -1895,6 +1903,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 if workspace == Workspace::Video {
                     formats.push("mov");
                     formats.push("mp4");
+                    formats.push("prores");
                 }
                 options.extend([
                     frame(false),
@@ -1904,8 +1913,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     json!({"name":"--loop","type":"nonnegative-integer","required":false,"default":0,"maximum":u32::MAX}),
                 ]);
                 if workspace == Workspace::Video {
-                    options.push(json!({"name":"--audio","type":"enum","values":video::quicktime::AUDIO_MODES,"required":false,"default":"auto","formats":["mov","mp4"]}));
-                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.mov|OUTPUT.mp4|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|sequence|sprite-sheet|lottie|mov|mp4] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--audio auto|none] [--burn-captions TRACK]"
+                    options.extend([
+                        json!({"name":"--audio","type":"enum","values":video::quicktime::AUDIO_MODES,"required":false,"default":"auto","formats":["mov","mp4","prores"]}),
+                        json!({"name":"--prores-profile","type":"enum","values":liris::ProResProfile::VALUES,"required":false,"default":"hq","formats":["prores"]}),
+                        json!({"name":"--alpha","type":"boolean","required":false,"default":false,"formats":["prores"],"profiles":["4444","4444xq"]}),
+                    ]);
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.mov|OUTPUT.mp4|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|sequence|sprite-sheet|lottie|mov|mp4|prores] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--audio auto|none] [--burn-captions TRACK] [--prores-profile PROFILE] [--alpha BOOL]"
                 } else {
                     "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|sequence|sprite-sheet|lottie] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N]"
                 }
@@ -3167,8 +3180,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             if workspace == Workspace::Video {
                 description["quicktime"] = video::quicktime::help();
                 description["mp4"] = video::quicktime::mp4_help();
+                description["prores"] = video::quicktime::prores_help();
                 description["examples"].as_array_mut().unwrap().push(json!(
                     "liris video render scene.json movie.mov --from 4 --to 15 --quality 85 --audio none"
+                ));
+                description["examples"].as_array_mut().unwrap().push(json!(
+                    "liris video render scene.json transparent.mov --format prores --prores-profile 4444 --alpha true --from 0 --to 23"
                 ));
             }
             if workspace.supports_timeline() {
@@ -3523,6 +3540,10 @@ fn command_help(workspace: Workspace) -> serde_json::Map<String, Value> {
                 Workspace::Draw | Workspace::Canvas | Workspace::Photo
             )
         }))
+        .chain(
+            gradient_presets_cli::verbs()
+                .filter(|_| matches!(workspace, Workspace::Draw | Workspace::Canvas)),
+        )
         .chain(canvas::publication::verbs().filter(|_| workspace == Workspace::Canvas))
         .chain(
             compound_cli::verbs()
@@ -3599,6 +3620,7 @@ fn help(workspace: Workspace) -> Value {
         help["linked_clips"] = video::link_help();
         help["quicktime"] = video::quicktime::help();
         help["mp4"] = video::quicktime::mp4_help();
+        help["prores"] = video::quicktime::prores_help();
         help["captions"] = video::captions::help();
         help["quicktime_import"] = video::movie_import::help();
         help["otio_import"] = video::movie_import::otio_import_help();
@@ -3676,6 +3698,7 @@ fn help(workspace: Workspace) -> Value {
         help["slides"] = docs_cli::slide_help();
         help["slide_masters"] = master_cli::help();
         help["slide_media"] = slide_media_cli::help();
+        help["slide_links"] = json!(slide_links_cli::VERBS);
         help["pdf"] = pdf_cli::help();
         help["report"] = report_cli::help();
         help["slide_export"] = docs_cli::slide_export_help();
@@ -4220,6 +4243,9 @@ fn render_image(
     let mut mov = mov_extension;
     let mp4_extension = video::quicktime::has_mp4_extension(target);
     let mut mp4 = mp4_extension;
+    let mut prores = false;
+    let mut prores_profile = None;
+    let mut prores_alpha = None;
     let mut include_audio = None;
     let mut burn_captions = None;
     let mut quality = None;
@@ -4263,16 +4289,17 @@ fn render_image(
                 jpeg = matches!(value, "jpeg" | "jpg");
                 mov = value == "mov" && workspace == Workspace::Video;
                 mp4 = value == "mp4" && workspace == Workspace::Video;
+                prores = value == "prores" && workspace == Workspace::Video;
                 sprite_sheet = animated && value == "sprite-sheet";
                 lottie = animated && value == "lottie";
-                if value != "png" && !jpeg && !mov && !mp4 && !sprite_sheet && !lottie {
+                if value != "png" && !jpeg && !mov && !mp4 && !prores && !sprite_sheet && !lottie {
                     animation = Some(match value {
                         "apng" if animated => AnimationFormat::Apng,
                         "gif" if animated => AnimationFormat::Gif,
                         "sequence" if animated => AnimationFormat::Sequence,
                         _ if workspace == Workspace::Video => {
                             return Err(
-                                "Render format must be png, jpeg, jpg, apng, gif, sequence, sprite-sheet, lottie, mov, or mp4"
+                                "Render format must be png, jpeg, jpg, apng, gif, sequence, sprite-sheet, lottie, mov, mp4, or prores"
                                     .into(),
                             );
                         }
@@ -4286,6 +4313,16 @@ fn render_image(
                 }
             }
             "--quality" if quality.is_none() => quality = Some(jpeg_cli::quality(value)?),
+            "--prores-profile" if workspace == Workspace::Video && prores_profile.is_none() => {
+                prores_profile = Some(liris::ProResProfile::parse(value)?);
+            }
+            "--alpha" if workspace == Workspace::Video && prores_alpha.is_none() => {
+                prores_alpha = Some(
+                    value
+                        .parse::<bool>()
+                        .map_err(|_| "--alpha expects true or false")?,
+                );
+            }
             "--burn-captions" if workspace == Workspace::Video && burn_captions.is_none() => {
                 burn_captions = Some(value)
             }
@@ -4294,6 +4331,9 @@ fn render_image(
             }
             "--audio" if workspace == Workspace::Video => {
                 return Err("Repeated render option --audio".into());
+            }
+            flag @ ("--prores-profile" | "--alpha") if workspace == Workspace::Video => {
+                return Err(format!("Repeated render option {flag}"));
             }
             flag @ ("--board" | "--scale" | "--background" | "--quality" | "--format") => {
                 return Err(format!("Repeated render option {flag}"));
@@ -4323,11 +4363,14 @@ fn render_image(
         animation = Some(format);
     }
     options.scale = scale.unwrap_or(1);
+    if !prores && (prores_profile.is_some() || prores_alpha.is_some()) {
+        return Err("--prores-profile and --alpha require --format prores".into());
+    }
     if burn_captions.is_some()
-        && !(mov || mp4)
+        && !(mov || mp4 || prores)
         && (frame.is_none() || animation.is_some() || lottie || sprite_sheet)
     {
-        return Err("--burn-captions requires a still --frame, MOV or MP4 output".into());
+        return Err("--burn-captions requires a still --frame or a movie export".into());
     }
     if lottie {
         if frame.is_some()
@@ -4363,6 +4406,22 @@ fn render_image(
     }
     if sheet_columns.is_some() || sheet_padding.is_some() {
         return Err("--columns and --padding require --format sprite-sheet".into());
+    }
+    if prores {
+        if frame.is_some() || loops.is_some() || quality.is_some() {
+            return Err("ProRes export does not accept --frame, --loop, or --quality".into());
+        }
+        return video::quicktime::render_prores(
+            &snapshot,
+            target,
+            options,
+            liris::ProResOptions {
+                profile: prores_profile.unwrap_or_default(),
+                alpha: prores_alpha.unwrap_or(false),
+                include_audio: include_audio.unwrap_or(true),
+            },
+            burn_captions,
+        );
     }
     if mov || mp4 {
         if workspace != Workspace::Video {
@@ -4701,6 +4760,8 @@ fn run() -> Result<Option<Value>> {
                     workspace,
                     Workspace::Draw | Workspace::Canvas | Workspace::Photo
                 ) && asset_links_cli::VERBS.contains(&verb.as_str())
+                || matches!(workspace, Workspace::Draw | Workspace::Canvas)
+                    && gradient_presets_cli::verbs().any(|value| value == verb)
                 || workspace == Workspace::Draw
                     && compound_cli::verbs()
                         .chain(appearance_cli::verbs())
@@ -4754,6 +4815,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Canvas && fonts_cli::VERBS.contains(&input[0].as_str()) {
         return fonts_cli::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Docs && slide_links_cli::VERBS.contains(&input[0].as_str()) {
+        return slide_links_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Docs && slide_media_cli::VERBS.contains(&input[0].as_str()) {
         return slide_media_cli::run(&input[0], &input[1..]);
@@ -4846,6 +4910,11 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Sculpt && sketch_cli::handles(&op) {
         return sketch_cli::run(&op, &project, &input);
+    }
+    if matches!(workspace, Workspace::Draw | Workspace::Canvas)
+        && gradient_presets_cli::verbs().any(|verb| verb == op)
+    {
+        return gradient_presets_cli::run(&op, &project, &input);
     }
     if workspace == Workspace::Draw && appearance_cli::verbs().any(|verb| verb == op) {
         return appearance_cli::run(&op, &project, &input);

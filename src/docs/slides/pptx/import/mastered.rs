@@ -359,7 +359,9 @@ fn read_slide(
     let mut shape_ids = BTreeMap::new();
     let mut media_ids = HashSet::new();
     for shape in super::media::slide_shapes(root)? {
-        if !super::is_p(shape, "sp") {
+        let is_placeholder =
+            super::is_p(shape, "sp") && shape.descendants().any(|n| super::is_p(n, "ph"));
+        if !is_placeholder {
             let properties = shape
                 .descendants()
                 .find(|node| super::is_p(*node, "cNvPr"))
@@ -386,11 +388,12 @@ fn read_slide(
                         .into(),
                 );
             }
+            super::links::shape(&mut slide, package.relations(path)?, properties, &object.id)?;
             shape_ids.insert(shape_id.to_owned(), object.id.clone());
             slide.objects.push(object);
             continue;
         }
-        super::media::reject_links(shape)?;
+        super::media::check_links(shape, "text")?;
         let Some((key, _)) = placeholder_kind(shape)? else {
             return Err("editable PowerPoint slides support text placeholders only".into());
         };
@@ -411,6 +414,16 @@ fn read_slide(
                 MAX_SLIDE_FIELD_BYTES
             },
         )?;
+        let before = slide.links.len();
+        super::links::text(&mut slide, package.relations(path)?, shape, &key)?;
+        if slide.links.len() - before
+            != shape
+                .descendants()
+                .filter(|node| is_a(*node, "hlinkClick"))
+                .count()
+        {
+            return Err("Unsupported hyperlink placement in PowerPoint text".into());
+        }
         if !patch.empty() {
             local.slots.insert(key.clone(), patch);
         }

@@ -1,7 +1,9 @@
-//! Optional local MP4 and AAC exchange. Native project files remain self-contained.
+//! Optional local MP4, AAC and ProRes exchange. Native project files remain self-contained.
 mod decode;
 mod encode;
 pub(crate) mod process;
+mod prores;
+pub use prores::{ProResOptions, ProResProfile};
 
 use std::{path::PathBuf, process::Command};
 

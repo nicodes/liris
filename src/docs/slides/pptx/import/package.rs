@@ -26,7 +26,7 @@ pub(super) struct Package<'a> {
 }
 
 #[derive(Default)]
-pub(super) struct Relations(HashMap<String, Link>);
+pub(super) struct Relations(HashMap<String, Link>, HashMap<String, String>);
 
 struct Link {
     kind: String,
@@ -34,6 +34,13 @@ struct Link {
 }
 
 impl Relations {
+    pub(super) fn web(&self, id: &str) -> Result<&str, String> {
+        self.1
+            .get(id)
+            .map(String::as_str)
+            .ok_or_else(|| format!("Missing PowerPoint web link relationship {id:?}"))
+    }
+
     pub(super) fn get(&self, id: &str, kind: &str) -> Result<&str, String> {
         self.0
             .get(id)
@@ -300,7 +307,7 @@ impl<'a> Package<'a> {
         Ok(data)
     }
 
-    pub(super) fn has_timing(&mut self) -> Result<bool, String> {
+    pub(super) fn requires_editable_import(&mut self) -> Result<bool, String> {
         let root = self.relations(&self.main)?;
         let parts: Vec<_> = root
             .0
@@ -316,11 +323,19 @@ impl<'a> Package<'a> {
                     node.tag_name().name(),
                     "transition" | "timing" | "AlternateContent"
                 )
-            }) {
+            }) || xml
+                .descendants()
+                .filter(|node| super::is_p(*node, "sp"))
+                .any(|node| !node.descendants().any(|child| super::is_p(child, "ph")))
+            {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    pub(super) fn has_links(&self) -> bool {
+        self.relationships.values().any(|rels| !rels.1.is_empty())
     }
 
     pub(super) fn has_media(&self) -> bool {
@@ -452,14 +467,12 @@ fn read_relations(
         *remaining = remaining
             .checked_sub(1)
             .ok_or("PPTX relationship budget exceeded")?;
-        if !node.has_tag_name((PACKAGE_RELS, "Relationship"))
-            || !matches!(node.attribute("TargetMode"), None | Some("Internal"))
-        {
+        if !node.has_tag_name((PACKAGE_RELS, "Relationship")) {
             return Err("unsupported or external PPTX relationship".into());
         }
         let id = attribute(node, "Id")?;
         let uri = attribute(node, "Type")?;
-        let path = resolve_target(owner, attribute(node, "Target")?)?;
+        let target = attribute(node, "Target")?;
         let kind = uri
             .strip_prefix(RELATIONS)
             .or_else(|| uri.strip_prefix(STRICT_REL))
@@ -470,6 +483,30 @@ fn read_relations(
             })
             .or_else(|| (uri == OFFICE_MEDIA_REL).then_some("media"))
             .ok_or_else(|| format!("unsupported PPTX relationship {uri:?}"))?;
+        if node.attribute("TargetMode") == Some("External")
+            && kind == "hyperlink"
+            && [RELATIONS, STRICT_REL]
+                .iter()
+                .any(|base| uri.strip_prefix(base) == Some("/hyperlink"))
+            && owner
+                .strip_prefix("ppt/slides/")
+                .is_some_and(|part| !part.contains('/') && part.ends_with(".xml"))
+        {
+            use crate::docs::slides::links::{MAX_SLIDE_LINKS, validate_url};
+            validate_url(target)?;
+            if relations.1.len() == MAX_SLIDE_LINKS
+                || id.is_empty()
+                || relations.0.contains_key(id)
+                || relations.1.insert(id.into(), target.into()).is_some()
+            {
+                return Err("Duplicate or excessive PowerPoint web link relationships".into());
+            }
+            continue;
+        }
+        if !matches!(node.attribute("TargetMode"), None | Some("Internal")) {
+            return Err("unsupported or external PPTX relationship".into());
+        }
+        let path = resolve_target(owner, target)?;
         if !matches!(
             kind,
             "officeDocument"
@@ -494,6 +531,7 @@ fn read_relations(
         }
         if !paths.contains(&path)
             || id.is_empty()
+            || relations.1.contains_key(id)
             || relations
                 .0
                 .insert(

@@ -11,6 +11,7 @@ use crate::sculpt_cli::MeshInput;
 mod aaf;
 mod animation_exchange;
 mod audio_recording;
+mod gradient_presets;
 mod inspection;
 mod library;
 mod material;
@@ -446,6 +447,7 @@ pub(super) fn help() -> Value {
         json!("GET [PROJECT_PREFIX]/slide-masters?revision=N[&slide=ID]");
     help["slide_media"] = crate::slide_media_cli::help();
     help["slide_media"]["read"] = json!("GET [PROJECT_PREFIX]/slide-media?revision=N&slide=ID");
+    help["slide_links"] = json!({"read":"GET [PROJECT_PREFIX]/slide-links?revision=N&slide=ID","edit":"POST [PROJECT_PREFIX]/apply with revision and edit_slide_links","commands":crate::slide_links_cli::VERBS});
     help["slide_masters"]["formats"] = json!({"import":"POST /import-pptx, /import-potx or /import-ppsx","export":"GET [PROJECT_PREFIX]/slides.pptx, slides.potx or slides.ppsx with revision=N&visible=true|false"});
 
     help["glb_export"] = crate::sculpt_cli::glb_help();
@@ -735,6 +737,10 @@ pub(super) fn help() -> Value {
         "export":"GET [PROJECT_PREFIX]/export.mp4 with the same export query as export.mov",
         "scope":crate::video::quicktime::mp4_help(),
     });
+    help["prores_export"] = json!({
+        "route":"GET [PROJECT_PREFIX]/export.prores.mov?revision=N&profile=hq&alpha=false",
+        "scope":crate::video::quicktime::prores_help(),
+    });
     help["otio_export"] = json!({
         "route":"GET [PROJECT_PREFIX]/export.otio.zip?revision=N",
         "scope":crate::video::InterchangeFormat::Otio.help()
@@ -752,6 +758,12 @@ pub(super) fn help() -> Value {
         "route":"POST /import-timeline",
         "filename_header":"X-Liris-Filename",
         "scope":crate::video::movie_import::timeline_import_help()
+    });
+    help["gradient_presets"] = json!({
+        "list":"GET [PROJECT_PREFIX]/gradient-presets?revision=N",
+        "export":"GET [PROJECT_PREFIX]/gradient-presets.json?revision=N",
+        "edit":"POST [PROJECT_PREFIX]/gradient-presets with revision and edit",
+        "cli_describe":"liris draw describe save-gradient-preset"
     });
     help["layer_mask"] = json!({
         "route":"POST [PROJECT_PREFIX]/apply",
@@ -1129,6 +1141,9 @@ impl Studio {
         if let Some(request) = preferences::Request::new(id, endpoint, query) {
             return request?.read(self);
         }
+        if matches!(endpoint, "gradient-presets" | "gradient-presets.json") {
+            return gradient_presets::get(self, id, query, endpoint.ends_with(".json"));
+        }
         if endpoint == "extensions" {
             return extensions::list(self, query);
         }
@@ -1183,6 +1198,7 @@ impl Studio {
                 | "export.rtf"
                 | "slide-masters"
                 | "slide-media"
+                | "slide-links"
                 | "slide-playback"
                 | "slide-layer.png"
                 | "slide-clip"
@@ -1280,7 +1296,7 @@ impl Studio {
                     &export_filename(&info.filename, None, "-redacted.pdf"),
                 )
             }
-            "slide-media" | "slide-playback" | "slide-layer.png" | "slide-clip"
+            "slide-media" | "slide-links" | "slide-playback" | "slide-layer.png" | "slide-clip"
             | "slide-clip-poster" => {
                 let (revision, mut fields) = revision_query_fields(query, "Slide media")?;
                 let slide = fields
@@ -1326,6 +1342,8 @@ impl Studio {
                 }
                 let mut data = if endpoint == "slide-playback" {
                     snapshot.document.read_slide_playback(&slide)
+                } else if endpoint == "slide-links" {
+                    snapshot.document.slide_web_links(&slide)
                 } else {
                     snapshot.document.read_slide_media(&slide)
                 }
@@ -2130,6 +2148,22 @@ impl Studio {
                                     animation,
                                     quality,
                                     include_audio,
+                                    burn_captions,
+                                    cancelled,
+                                )
+                            })
+                            .map_err(render_error)?
+                            .0,
+                    ),
+                    AnimationRender::ProRes(export) => (
+                        MOV,
+                        ".mov",
+                        liris::CodecTools::discover()
+                            .and_then(|tools| {
+                                tools.render_prores(
+                                    document,
+                                    animation,
+                                    export,
                                     burn_captions,
                                     cancelled,
                                 )
@@ -3205,6 +3239,9 @@ impl Studio {
                 )
             }
             Post::AssetLink(request) => request.run(self, &body, filename),
+            Post::GradientPresets(project) => {
+                gradient_presets::post(self, project.as_deref(), &body)
+            }
             Post::Preferences(request) => request.update(self, &body),
             Post::PdfRecognize(project) => {
                 let payload: PdfRecognition = decode(
@@ -4576,6 +4613,7 @@ where
 }
 
 enum Post {
+    GradientPresets(Option<String>),
     AssetLink(asset_links::Request),
     Preferences(preferences::Request),
     Extension(extensions::Request),
@@ -4706,6 +4744,12 @@ enum Edit {
 impl Post {
     fn from_path(path: &str, query: Option<&str>) -> ApiResult<Self> {
         let (project, endpoint) = project_route(path);
+        if endpoint == "gradient-presets" {
+            if query.is_some() {
+                return Err(ApiError::invalid("Gradient preset edits take JSON options"));
+            }
+            return Ok(Self::GradientPresets(project.map(str::to_owned)));
+        }
         if let Some(request) = organizations::Request::parse(project, endpoint, query) {
             return request.map(Self::Organizations);
         }
@@ -6271,6 +6315,7 @@ enum AnimatedImage {
     Gif,
     Mov,
     Mp4,
+    ProRes,
     SpriteSheet,
     Lottie,
 }
@@ -6282,6 +6327,7 @@ impl AnimatedImage {
             Self::Gif => "GIF",
             Self::Mov => "QuickTime",
             Self::Mp4 => "H.264 MP4",
+            Self::ProRes => "ProRes",
             Self::SpriteSheet => "Sprite sheet",
             Self::Lottie => "Lottie",
         }
@@ -6295,6 +6341,7 @@ enum AnimationRender {
     Lottie(liris::LottieMode),
     Mov { quality: u8, include_audio: bool },
     Mp4 { quality: u8, include_audio: bool },
+    ProRes(liris::ProResOptions),
 }
 
 enum ImageSource {
@@ -6546,7 +6593,9 @@ fn parse_image_query(
     jpeg: bool,
 ) -> ApiResult<ImageOptions> {
     let animated = animation.is_some();
-    let mov = matches!(animation, Some(AnimatedImage::Mov | AnimatedImage::Mp4));
+    let quality_movie = matches!(animation, Some(AnimatedImage::Mov | AnimatedImage::Mp4));
+    let prores = animation == Some(AnimatedImage::ProRes);
+    let mov = quality_movie || prores;
     let sprite_sheet = animation == Some(AnimatedImage::SpriteSheet);
     let lottie = animation == Some(AnimatedImage::Lottie);
     let media = if jpeg {
@@ -6565,6 +6614,8 @@ fn parse_image_query(
     let mut loops = None;
     let mut quality = None;
     let mut include_audio = None;
+    let mut profile = None;
+    let mut alpha = None;
     let mut columns = None;
     let mut padding = None;
     let mut lottie_mode = None;
@@ -6627,12 +6678,26 @@ fn parse_image_query(
                             })?,
                     );
                 }
-                "quality" if (jpeg || mov) && quality.is_none() => {
+                "quality" if (jpeg || quality_movie) && quality.is_none() => {
                     quality = Some(crate::jpeg_cli::quality(&value).map_err(ApiError::invalid)?);
                 }
                 "audio" if mov && include_audio.is_none() => {
                     include_audio =
                         Some(crate::video::quicktime::audio(&value).map_err(ApiError::invalid)?);
+                }
+                "profile" if prores && profile.is_none() => {
+                    profile = Some(liris::ProResProfile::parse(&value).map_err(ApiError::invalid)?);
+                }
+                "alpha" if prores && alpha.is_none() => {
+                    alpha =
+                        Some(value.parse::<bool>().map_err(|_| {
+                            ApiError::invalid("ProRes alpha must be true or false")
+                        })?);
+                }
+                "profile" | "alpha" if prores => {
+                    return Err(ApiError::invalid(format!(
+                        "Repeated ProRes query key {key:?}"
+                    )));
                 }
                 "lottie_mode" if lottie && lottie_mode.is_none() => {
                     lottie_mode =
@@ -6661,7 +6726,7 @@ fn parse_image_query(
                         "Repeated {media} query key {key:?}"
                     )));
                 }
-                "revision" | "quality" if key == "revision" || jpeg || mov => {
+                "revision" | "quality" if key == "revision" || jpeg || quality_movie => {
                     return Err(ApiError::invalid(format!(
                         "Repeated {media} query key {key:?}"
                     )));
@@ -6705,7 +6770,7 @@ fn parse_image_query(
         || revision.ok_or_else(|| ApiError::invalid(format!("{media} export requires revision")));
     if burn_captions.is_some() && (revision.is_none() || !mov && frame.is_none()) {
         return Err(ApiError::invalid(
-            "Caption burn-in requires revision and a still frame or MOV export",
+            "Caption burn-in requires revision and a still frame or movie export",
         ));
     }
     let source = if let Some(format) = animation {
@@ -6727,6 +6792,17 @@ fn parse_image_query(
                 quality: quality.unwrap_or(liris::JPEG_DEFAULT_QUALITY),
                 include_audio: include_audio.unwrap_or(true),
             },
+            AnimatedImage::ProRes => {
+                let export = liris::ProResOptions {
+                    profile: profile.unwrap_or_default(),
+                    alpha: alpha.unwrap_or(false),
+                    include_audio: include_audio.unwrap_or(true),
+                };
+                export
+                    .validate(background.as_deref())
+                    .map_err(ApiError::invalid)?;
+                AnimationRender::ProRes(export)
+            }
         };
         ImageSource::Animation {
             render,
@@ -6896,6 +6972,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/strip-silence.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/gradient-presets.js" => (
+            include_bytes!("../studio/gradient-presets.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/plugin-bounce.js" => (
             include_bytes!("../studio/plugin-bounce.js"),
             "text/javascript; charset=utf-8",
@@ -6946,6 +7026,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/stencil.js" => (
             include_bytes!("../studio/stencil.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/slide-links.js" => (
+            include_bytes!("../studio/slide-links.js"),
             "text/javascript; charset=utf-8",
         ),
         "/slide-playback.js" => (
@@ -7133,6 +7217,11 @@ where
             JSON,
             strip_silence::MAX_BODY,
             "Expected strip silence options and revision",
+        ),
+        Post::GradientPresets(_) => (
+            JSON,
+            gradient_presets::MAX_BODY,
+            "Expected a bounded gradient preset edit",
         ),
         Post::PluginBounce(_) => (
             JSON,
@@ -8024,6 +8113,7 @@ where
                     | "export.jpg"
                     | "export.mov"
                     | "export.mp4"
+                    | "export.prores.mov"
                     | "export.sprite-sheet.zip"
                     | "export.lottie.json"
             ) {
@@ -8032,6 +8122,7 @@ where
                     "export.gif" => Some(AnimatedImage::Gif),
                     "export.mov" => Some(AnimatedImage::Mov),
                     "export.mp4" => Some(AnimatedImage::Mp4),
+                    "export.prores.mov" => Some(AnimatedImage::ProRes),
                     "export.sprite-sheet.zip" => Some(AnimatedImage::SpriteSheet),
                     "export.lottie.json" => Some(AnimatedImage::Lottie),
                     _ => None,

@@ -147,6 +147,7 @@ pub(super) fn encode(
                 slot.kind,
                 "",
                 &full(slot),
+                &[],
             )?;
         }
         xml.push_str("</p:spTree></p:cSld>");
@@ -189,6 +190,7 @@ pub(super) fn encode(
                     slot.kind,
                     "",
                     patch,
+                    &[],
                 )?;
             }
             layout_xml.push_str("</p:spTree></p:cSld>");
@@ -264,6 +266,7 @@ pub(super) fn encode(
                     item.slot.kind,
                     item.text,
                     patch,
+                    &slide.links,
                 )?;
             }
             xml.push_str("</p:spTree></p:cSld>");
@@ -283,7 +286,7 @@ pub(super) fn encode(
             &format!("../slideLayouts/slideLayout{layout_number}.xml"),
         );
         if !slide.objects.is_empty() {
-            media.add(&slide.objects, &mut body, &mut rels, &mut types, &mut write)?;
+            media.add(slide, &mut body, &mut rels, &mut types, &mut write)?;
         }
         if !slide.clips.is_empty() {
             media.add_clips(slide, &mut body, &mut rels, &mut types)?;
@@ -319,6 +322,7 @@ pub(super) fn encode(
                 &note_rels,
             )?;
         }
+        super::links::relationships(&mut rels, &slide.links)?;
         rels.push_str("</Relationships>");
         write(
             &format!("ppt/slides/_rels/slide{slide_number}.xml.rels"),
@@ -426,6 +430,7 @@ fn write_placeholder(
     kind: Kind,
     value: &str,
     patch: &Patch,
+    links: &[crate::docs::slides::links::Link],
 ) -> Result<(), String> {
     let kind = match kind {
         Kind::Title => "title",
@@ -506,15 +511,7 @@ fn write_placeholder(
         xml.push_str("</a:defRPr></a:lvl1pPr>");
     }
     xml.push_str("</a:lstStyle>");
-    for line in value.replace("\r\n", "\n").replace('\r', "\n").split('\n') {
-        xml.push_str("<a:p>");
-        if !line.is_empty() {
-            xml.push_str("<a:r><a:t xml:space=\"preserve\">");
-            art::escape(xml, line)?;
-            xml.push_str("</a:t></a:r>");
-        }
-        xml.push_str("</a:p>");
-    }
+    super::links::paragraphs(xml, value, name, links)?;
     xml.push_str("</p:txBody></p:sp>");
     Ok(())
 }

@@ -5609,6 +5609,32 @@ fn studio_quicktime_download_matches_video_cli_and_guards_query_revisions() {
 }
 
 #[test]
+fn studio_prores_download_requires_current_revision_and_valid_profile_options() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    for query in [
+        "?profile=hq",
+        "?revision=0&profile=unknown",
+        "?revision=0&profile=hq&alpha=true",
+        "?revision=0&profile=4444&alpha=true&background=%23123456",
+        "?revision=0&profile=4444&alpha=1",
+        "?revision=0&alpha=false&alpha=true",
+        "?revision=0&quality=80",
+    ] {
+        studio
+            .get(&format!("/export.prores.mov{query}"))
+            .assert_status(400);
+    }
+    studio
+        .get("/export.mov?revision=0&alpha=false")
+        .assert_status(400);
+    studio
+        .get("/export.prores.mov?revision=1")
+        .assert_status(409);
+}
+
+#[test]
 fn studio_imports_quicktime_as_a_new_project_and_rejects_bad_uploads() {
     let workspace = Workspace::new();
     workspace.new_project("main.json");
@@ -15294,4 +15320,63 @@ fn studio_photo_dimensions_share_revision_guards_and_png_bytes() {
         .post(&format!("{base}/undo"), json!({"revision":1}))
         .assert_status(200);
     assert_eq!(inspect(2).json()["print_mm"], read["print_mm"]);
+}
+
+#[test]
+fn studio_slide_web_links_use_guarded_snapshot_and_shared_pptx() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"add_slide","id":"pier","title":"Harbor index"},
+                {"op":"edit_slide_links","edit":{"action":"set","slide":"pier","link":{
+                    "id":"label","target":{"kind":"text","field":"title","start":0,"end":6},
+                    "url":"https://harbor.example.test/index#pier"
+                }}}
+            ]}),
+        )
+        .assert_status(200);
+    studio
+        .get("/slide-links?revision=0&slide=pier")
+        .assert_status(409);
+    studio.get("/slide-links?revision=1").assert_status(400);
+    let active = studio.get("/slide-links?revision=1&slide=pier");
+    active.assert_status(200);
+    assert_eq!(active.json()["links"][0]["target"]["end"], 6);
+    let cli = workspace
+        .liris()
+        .args([
+            "docs",
+            "read-slide-links",
+            "main.json",
+            "pier",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&cli.stdout).unwrap(),
+        active.json()
+    );
+    let studio_pptx = studio.get("/slides.pptx?revision=1&visible=false");
+    studio_pptx.assert_status(200);
+    let cli_pptx = workspace
+        .liris()
+        .args([
+            "docs",
+            "export-slides",
+            "main.json",
+            "-",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(cli_pptx.status.success());
+    assert_eq!(studio_pptx.body, cli_pptx.stdout);
 }

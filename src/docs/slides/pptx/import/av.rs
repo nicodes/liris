@@ -10,6 +10,34 @@ use crate::docs::slides::{
     pptx::{OFFICE_MEDIA_EXT, OFFICE_MEDIA_NS},
 };
 
+// PowerPoint uses hlinkClick for its built-in playback action. It must not
+// resolve a navigation target or create an editable link in the slide.
+fn playback_action<'a, 'input>(
+    picture: Node<'a, 'input>,
+    properties: Node<'a, 'input>,
+) -> Result<Option<Node<'a, 'input>>, String> {
+    let click = properties.children().find(|node| is_a(*node, "hlinkClick"));
+    if properties
+        .children()
+        .filter(Node::is_element)
+        .any(|item| Some(item) != click)
+        || picture.descendants().any(|node| {
+            is_a(node, "hlinkMouseOver") || (is_a(node, "hlinkClick") && Some(node) != click)
+        })
+        || click.is_some_and(|node| {
+            node.attribute("action") != Some("ppaction://media")
+                || node.attributes().any(|attr| {
+                    matches!(attr.namespace(), Some(RELATIONS | STRICT_REL))
+                        && (attr.name() != "id" || !attr.value().is_empty())
+                })
+                || node.children().any(|child| child.is_element())
+        })
+    {
+        return Err("unsupported PowerPoint media shape action".into());
+    }
+    Ok(click)
+}
+
 pub(super) fn read_clip(
     package: &mut Package<'_>,
     slide: &str,
@@ -60,19 +88,7 @@ pub(super) fn read_clip(
         .map(str::to_owned)
         .unwrap_or_else(|| format!("clip-{shape}"));
     let name = properties.attribute("descr").unwrap_or(title).to_owned();
-    let click = properties.children().find(|node| is_a(*node, "hlinkClick"));
-    if properties
-        .children()
-        .filter(Node::is_element)
-        .any(|item| Some(item) != click)
-        || click.is_some_and(|node| {
-            node.attribute("action") != Some("ppaction://media")
-                || relation_attribute(node, "id").is_ok_and(|id| !id.is_empty())
-                || node.children().any(|child| child.is_element())
-        })
-    {
-        return Err("unsupported PowerPoint media shape action".into());
-    }
+    let click = playback_action(picture, properties)?;
 
     let ext = one_child(props, "extLst")?;
     if props
@@ -170,4 +186,37 @@ fn drawing<'a, 'b>(node: Node<'a, 'b>, name: &str) -> Result<Node<'a, 'b>, Strin
         .filter(|_| items.next().is_none())
         .ok_or_else(|| format!("PowerPoint media requires exactly one {name}"))?;
     Ok(item)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{DRAWING, PRESENTATION};
+    use super::*;
+
+    #[test]
+    fn playback_actions_do_not_resolve_web_or_slide_relationships() {
+        let accepted = |content: &str| {
+            let xml = format!(
+                r#"<p:pic xmlns:p="{PRESENTATION}" xmlns:a="{DRAWING}" xmlns:r="{RELATIONS}" xmlns:s="{STRICT_REL}"><p:cNvPr>{content}</p:cNvPr></p:pic>"#
+            );
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            let picture = doc.root_element();
+            playback_action(picture, picture.first_element_child().unwrap()).is_ok()
+        };
+        assert!(accepted(""));
+        assert!(accepted(
+            r#"<a:hlinkClick r:id="" action="ppaction://media"/>"#
+        ));
+        assert!(accepted(r#"<a:hlinkClick action="ppaction://media"/>"#));
+        for action in [
+            r#"<a:hlinkClick r:id="rId2"/>"#,
+            r#"<a:hlinkClick action="ppaction://hlinksldjump"/>"#,
+            r#"<a:hlinkClick r:id="rId2" action="ppaction://media"/>"#,
+            r#"<a:hlinkClick r:id="" s:id="rId2" action="ppaction://media"/>"#,
+            r#"<a:hlinkClick action="ppaction://media"/><a:hlinkClick r:id="rId2"/>"#,
+            r#"<a:hlinkMouseOver r:id="rId2"/>"#,
+        ] {
+            assert!(!accepted(action), "{action}");
+        }
+    }
 }

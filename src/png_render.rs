@@ -226,7 +226,7 @@ fn scaled_dimension(value: f64, scale: u32) -> Result<u32, String> {
     }
 }
 
-fn parse_background(value: &str) -> Result<Color, String> {
+pub(crate) fn parse_background(value: &str) -> Result<Color, String> {
     let hex = value
         .strip_prefix('#')
         .filter(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))

@@ -451,7 +451,7 @@ fn audio_info(stream: &Stream) -> Result<AudioInfo, String> {
     })
 }
 
-fn rational(value: &str) -> Result<(u32, u32), String> {
+pub(super) fn rational(value: &str) -> Result<(u32, u32), String> {
     let read = || {
         let (num, den) = value.split_once('/')?;
         let num: u32 = num.parse().ok()?;
@@ -461,7 +461,7 @@ fn rational(value: &str) -> Result<(u32, u32), String> {
     read().ok_or_else(|| "invalid compressed media time base or frame rate".into())
 }
 
-fn units(
+pub(super) fn units(
     value: u64,
     (scale_num, scale_den): (u32, u32),
     (unit_num, unit_den): (u32, u32),

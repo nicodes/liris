@@ -34,6 +34,14 @@ impl Media {
                     v + b
                 )
             }
+            Content::Rectangle { fill } => {
+                rgb(
+                    output,
+                    super::super::media::rectangle_color(fill).map_err(io::Error::other)?,
+                )?;
+                let [x, y, w, h] = object.bounds;
+                writeln!(output, "{x:.5} {y:.5} {w:.5} {h:.5} re f")
+            }
             Content::Chart { chart } => {
                 let art = chart_art(chart, object.bounds).map_err(io::Error::other)?;
                 for (path, color) in art.shapes {

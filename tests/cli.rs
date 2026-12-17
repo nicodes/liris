@@ -3141,7 +3141,8 @@ fn renders_an_animated_range_and_one_based_png_sequence_from_the_same_snapshot()
             "jpg",
             "png",
             "mov",
-            "mp4"
+            "mp4",
+            "prores"
         ])
     );
     assert_eq!(help["animation_limits"]["maximum_frames"], 600);
@@ -10732,6 +10733,64 @@ fn video_ripple_previews_and_commits_sequence_trims_with_shifted_layers() {
     assert_eq!(
         video(&["inspect", PROJECT])["layers"][0]["span"],
         json!({"start":2,"end":5})
+    );
+}
+
+#[test]
+fn video_prores_is_opt_in_and_missing_helpers_leave_the_destination_untouched() {
+    let workspace = Workspace::new();
+    workspace.workspace_ok(
+        "video",
+        &["new", PROJECT, "--width", "24", "--height", "16"],
+    );
+    workspace.workspace_ok(
+        "video",
+        &["set-timeline", PROJECT, "--fps", "24", "--frames", "2"],
+    );
+    let help = workspace.workspace_ok("video", &["describe", "render"]);
+    assert_eq!(help["prores"]["default_profile"], "hq");
+    let path = workspace.0.join("keep.mov");
+    fs::write(&path, b"unmodified").unwrap();
+    let run = |args: &[&str]| {
+        let output = workspace
+            .workspace_command("video", args)
+            .env("LIRIS_FFMPEG", workspace.0.join("missing-ffmpeg"))
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert!(run(&["render", PROJECT, "keep.mov", "--alpha", "false"]).contains("--format prores"));
+    assert!(
+        run(&[
+            "render",
+            PROJECT,
+            "keep.mov",
+            "--format",
+            "prores",
+            "--if-revision",
+            "0"
+        ])
+        .contains("revision")
+    );
+    assert!(
+        run(&[
+            "render",
+            PROJECT,
+            "absent.mov",
+            "--format",
+            "prores",
+            "--if-revision",
+            "1"
+        ])
+        .contains("requires local ffmpeg and ffprobe")
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"unmodified");
+    assert!(!workspace.0.join("absent.mov").exists());
+    workspace.workspace_ok("video", &["render", PROJECT, "native.mov"]);
+    assert_eq!(
+        support::mov_tracks(&fs::read(workspace.0.join("native.mov")).unwrap())[0].1,
+        *b"jpeg"
     );
 }
 
@@ -28959,4 +29018,360 @@ fn photo_dimensions_reject_lossy_layered_resize_without_writes() {
         ],
     );
     assert_eq!(fs::read(ws.0.join(PROJECT)).unwrap(), original);
+}
+
+#[test]
+fn gradient_presets_transfer_editable_stops_and_fit_the_target_without_repositioning() {
+    let workspace = Workspace::new();
+    for namespace in ["draw", "canvas"] {
+        for (verb, expected) in [
+            ("gradient-presets", vec!["project"]),
+            ("save-gradient-preset", vec!["project", "id"]),
+            ("apply-gradient-preset", vec!["project", "id", "layers"]),
+            ("remove-gradient-preset", vec!["project", "id"]),
+            ("export-gradient-presets", vec!["project", "output"]),
+            ("import-gradient-presets", vec!["project", "input"]),
+        ] {
+            let help = workspace.workspace_ok(namespace, &["describe", verb]);
+            let args = help["arguments"].as_array().unwrap();
+            let names: Vec<_> = args
+                .iter()
+                .map(|arg| arg["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, expected, "{namespace} {verb}");
+            if verb == "apply-gradient-preset" {
+                assert_eq!(args[2]["variadic"], true);
+                assert_eq!(args[2]["required"], false);
+                assert_eq!(args[2]["default"][0], "@selection");
+            }
+        }
+    }
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let paint = r##"{"kind":"radial","stops":[{"offset":0.0,"color":"#284860","midpoint":0.65},{"offset":0.63,"color":"#b76037","opacity":0.7},{"offset":1.0,"color":"#edc694"}],"spread":"reflect","repeats":2}"##;
+    draw(&["new", "source.json", "--width", "100", "--height", "80"]);
+    draw(&[
+        "save-gradient-preset",
+        "source.json",
+        "lamp",
+        "--paint",
+        paint,
+        "--name",
+        "Reading lamp",
+        "--if-revision",
+        "0",
+    ]);
+    draw(&[
+        "export-gradient-presets",
+        "source.json",
+        "carry.json",
+        "--if-revision",
+        "1",
+    ]);
+    workspace.workspace_fails(
+        "draw",
+        &[
+            "export-gradient-presets",
+            "source.json",
+            "carry.json",
+            "--if-revision",
+            "1",
+        ],
+    );
+    let portable = fs::read(workspace.0.join("carry.json")).unwrap();
+    let bundle: Value = serde_json::from_slice(&portable).unwrap();
+    assert_eq!(bundle["version"], 1);
+    assert_eq!(
+        bundle["presets"][0]["paint"],
+        serde_json::from_str::<Value>(paint).unwrap()
+    );
+
+    canvas(&["new", PROJECT, "--width", "250", "--height", "100"]);
+    draw(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "body",
+        "--x",
+        "11",
+        "--y",
+        "15",
+        "--width",
+        "160",
+        "--height",
+        "34",
+        "--fill",
+        "#22bbcc",
+    ]);
+    draw(&[
+        "create", PROJECT, "ellipse", "guard", "--x", "180", "--y", "18", "--width", "32",
+        "--height", "54", "--locked", "true",
+    ]);
+    canvas(&[
+        "import-gradient-presets",
+        PROJECT,
+        "carry.json",
+        "--if-revision",
+        "2",
+    ]);
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    for rejected in [
+        &[
+            "import-gradient-presets",
+            PROJECT,
+            "carry.json",
+            "--if-revision",
+            "3",
+        ][..],
+        &[
+            "apply-gradient-preset",
+            PROJECT,
+            "lamp",
+            "body",
+            "guard",
+            "--if-revision",
+            "3",
+        ][..],
+        &[
+            "apply-gradient-preset",
+            PROJECT,
+            "lamp",
+            "body",
+            "--if-revision",
+            "2",
+        ][..],
+    ] {
+        workspace.workspace_fails("canvas", rejected);
+        assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    }
+    draw(&[
+        "apply-gradient-preset",
+        PROJECT,
+        "lamp",
+        "body",
+        "--if-revision",
+        "3",
+    ]);
+    let first = draw(&["inspect", PROJECT, "body"]);
+    let gradient = &first["gradient"];
+    assert_eq!(gradient["units"], "userSpaceOnUse");
+    assert_eq!(gradient["cx"], 91.0);
+    assert_eq!(gradient["cy"], 32.0);
+    assert_eq!(gradient["r"], 80.0);
+    assert_eq!(gradient["stops"], bundle["presets"][0]["paint"]["stops"]);
+    canvas(&[
+        "remove-gradient-preset",
+        PROJECT,
+        "lamp",
+        "--if-revision",
+        "4",
+    ]);
+    assert_eq!(draw(&["inspect", PROJECT, "body"]), first);
+    draw(&["undo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(
+        draw(&["gradient-presets", PROJECT, "--if-revision", "6"])["presets"],
+        bundle["presets"]
+    );
+    assert_eq!(fs::read(workspace.0.join("carry.json")).unwrap(), portable);
+}
+
+#[test]
+fn docs_slide_web_links_round_trip_guard_text_and_remove() {
+    use std::io::{Cursor, Read};
+
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"add_slide","id":"pier","title":"É🚢 Harbor index","body":"First\r\nChoose a pier"}]"#,
+    ]);
+    docs(&[
+        "add-slide-rectangle",
+        PROJECT,
+        "pier",
+        "map",
+        "--bounds",
+        "90,180,170,75",
+        "--fill",
+        "#38617D",
+        "--name",
+        "Port map",
+        "--if-revision",
+        "1",
+    ]);
+    docs(&[
+        "set-slide-link",
+        PROJECT,
+        "pier",
+        "label",
+        "--text",
+        "title",
+        "--start",
+        "1",
+        "--end",
+        "9",
+        "--url",
+        "https://harbor.example.test/index#pier",
+        "--if-revision",
+        "2",
+    ]);
+    docs(&[
+        "set-slide-link",
+        PROJECT,
+        "pier",
+        "body-link",
+        "--text",
+        "body",
+        "--start",
+        "7",
+        "--end",
+        "13",
+        "--url",
+        "https://harbor.example.test/choose",
+        "--if-revision",
+        "3",
+    ]);
+    let active = docs(&[
+        "set-slide-link",
+        PROJECT,
+        "pier",
+        "button",
+        "--shape",
+        "map",
+        "--tooltip",
+        "Port & map",
+        "--url",
+        "https://harbor.example.test/map?a=1&b=2",
+        "--if-revision",
+        "4",
+    ]);
+    assert_eq!(active["revision"], 5);
+    assert_eq!(active["links"].as_array().unwrap().len(), 3);
+    let bytes = fs::read(workspace.0.join(PROJECT)).unwrap();
+    for url in [
+        "javascript:alert(1)",
+        "file:///tmp/pier",
+        "//harbor.example.test",
+        "https://user@harbor.example.test/",
+        "https://harbor.example.test\\@other.example.test/",
+        "https://harbor%2Eexample.test/",
+    ] {
+        workspace.workspace_fails(
+            "docs",
+            &[
+                "set-slide-link",
+                PROJECT,
+                "pier",
+                "button",
+                "--shape",
+                "map",
+                "--url",
+                url,
+                "--if-revision",
+                "5",
+            ],
+        );
+    }
+    workspace.workspace_fails(
+        "docs",
+        &[
+            "set-slide-link",
+            PROJECT,
+            "pier",
+            "bad",
+            "--text",
+            "title",
+            "--start",
+            "0",
+            "--end",
+            "4",
+            "--url",
+            "https://harbor.example.test",
+            "--if-revision",
+            "5",
+        ],
+    );
+    workspace.workspace_fails(
+        "docs",
+        &[
+            "set-slide",
+            PROJECT,
+            "pier",
+            "--title",
+            "New heading",
+            "--if-revision",
+            "5",
+        ],
+    );
+    workspace.workspace_fails(
+        "docs",
+        &[
+            "remove-slide-link",
+            PROJECT,
+            "pier",
+            "button",
+            "--if-revision",
+            "4",
+        ],
+    );
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), bytes);
+
+    docs(&["export-slides", PROJECT, "pier.pptx", "--if-revision", "5"]);
+    let package = fs::read(workspace.0.join("pier.pptx")).unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(package)).unwrap();
+    let mut rels = String::new();
+    archive
+        .by_name("ppt/slides/_rels/slide1.xml.rels")
+        .unwrap()
+        .read_to_string(&mut rels)
+        .unwrap();
+    assert_eq!(rels.matches(r#"TargetMode="External""#).count(), 3);
+    assert!(rels.contains("?a=1&amp;b=2"));
+    let mut slide = String::new();
+    archive
+        .by_name("ppt/slides/slide1.xml")
+        .unwrap()
+        .read_to_string(&mut slide)
+        .unwrap();
+    assert!(slide.contains(">🚢 Harbor<"));
+    assert!(slide.contains(">Choose<"));
+    assert!(slide.contains(r#" tooltip="Port &amp; map""#));
+
+    docs(&["import", "reopened.json", "pier.pptx"]);
+    let links = docs(&["read-slide-links", "reopened.json", "slide-1"]);
+    assert_eq!(links["links"][0]["target"], active["links"][0]["target"]);
+    assert_eq!(links["links"][1]["target"]["start"], 6);
+    assert_eq!(links["links"][2]["target"], active["links"][2]["target"]);
+    assert_eq!(links["links"][2]["url"], active["links"][2]["url"]);
+    assert_eq!(links["links"][2]["tooltip"], "Port & map");
+    docs(&[
+        "remove-slide-link",
+        PROJECT,
+        "pier",
+        "label",
+        "--if-revision",
+        "5",
+    ]);
+    docs(&["undo", PROJECT, "--if-revision", "6"]);
+    assert_eq!(
+        docs(&["read-slide-links", PROJECT, "pier"])["links"],
+        active["links"]
+    );
+    docs(&[
+        "remove-slide-object",
+        PROJECT,
+        "pier",
+        "map",
+        "--if-revision",
+        "7",
+    ]);
+    assert_eq!(
+        docs(&["read-slide-links", PROJECT, "pier"])["links"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 }

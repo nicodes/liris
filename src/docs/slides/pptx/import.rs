@@ -11,6 +11,7 @@ use super::{
 };
 
 mod av;
+mod links;
 mod mastered;
 mod media;
 mod package;
@@ -28,7 +29,7 @@ impl Document {
     pub fn from_pptx(bytes: &[u8]) -> Result<Self, String> {
         let mut package = Package::open(bytes)?;
         let main = package.main.clone();
-        let master = if package.has_media() {
+        let master = if package.has_media() || package.has_links() {
             None
         } else {
             let relations = package.relations(&main)?;
@@ -39,7 +40,7 @@ impl Document {
             }
         };
         let legacy = if let Some(master) = master
-            && !package.has_timing()?
+            && !package.requires_editable_import()?
         {
             let relation = package.relations(&master)?;
             if master == "ppt/slideMasters/slideMaster1.xml" && relation.count("slideLayout") == 6 {

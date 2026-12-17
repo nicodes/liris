@@ -186,7 +186,7 @@ fn valid_pixel(pixel: Pixel) -> bool {
         && (0.0..=1.0).contains(&pixel[3])
 }
 
-fn srgb_to_linear(value: f32) -> f32 {
+pub(crate) fn srgb_to_linear(value: f32) -> f32 {
     if value <= 0.04045 {
         value / 12.92
     } else {
@@ -194,7 +194,7 @@ fn srgb_to_linear(value: f32) -> f32 {
     }
 }
 
-fn linear_to_srgb(value: f32) -> f32 {
+pub(crate) fn linear_to_srgb(value: f32) -> f32 {
     if value <= 0.0031308 {
         value * 12.92
     } else {

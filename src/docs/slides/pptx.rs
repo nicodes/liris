@@ -9,6 +9,7 @@ use crate::bounded_output::LimitedOutput;
 mod art;
 mod import;
 pub use import::PPTX_IMPORT_MAX_BYTES;
+mod links;
 mod master;
 mod mastered;
 mod media;
@@ -131,7 +132,10 @@ impl Document {
         let notes = !visible && slides.iter().any(|slide| !slide.notes.is_empty());
         if !deck.masters.is_empty()
             || slides.iter().any(|slide| {
-                !slide.objects.is_empty() || !slide.clips.is_empty() || !slide.playback.is_default()
+                !slide.objects.is_empty()
+                    || !slide.clips.is_empty()
+                    || !slide.playback.is_default()
+                    || !slide.links.is_empty()
             })
             || format != PowerPointFormat::Presentation
         {

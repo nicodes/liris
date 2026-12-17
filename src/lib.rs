@@ -38,7 +38,9 @@ use draw_appearance::{
 };
 pub use draw_appearance::{MAX_DRAW_EFFECTS, MAX_DRAW_PATTERNS};
 mod color_tokens;
-pub use codecs::{CODEC_INPUT_MAX_BYTES, CodecAudio, CodecMovie, CodecTools};
+pub use codecs::{
+    CODEC_INPUT_MAX_BYTES, CodecAudio, CodecMovie, CodecTools, ProResOptions, ProResProfile,
+};
 mod pdf_file;
 mod vector_pdf;
 pub use color_tokens::{
@@ -64,6 +66,8 @@ pub use docs::report::{
     ReportResolution, ReportSection, ReportStyle, ReportTable,
 };
 mod gradient;
+mod gradient_presets;
+pub use gradient_presets::{GRADIENT_PRESET_MAX_BYTES, GradientPresetEdit, MAX_GRADIENT_PRESETS};
 mod groups;
 use gradient::{Gradient, SvgPaintIds};
 pub use gradient::{MAX_GRADIENT_REPEATS, MAX_GRADIENT_STOPS};
@@ -269,6 +273,7 @@ pub struct Document {
     penpot_libraries: LibraryOrigins,
     compounds: std::collections::BTreeMap<String, Compound>,
     patterns: std::collections::BTreeMap<String, PatternTile>,
+    gradient_presets: Vec<gradient_presets::Preset>,
     artboards: Option<Vec<Artboard>>,
     interactions: Vec<Interaction>,
     color_tokens: Vec<ColorToken>,
@@ -326,6 +331,8 @@ struct DocumentData {
     compounds: std::collections::BTreeMap<String, Compound>,
     #[serde(default)]
     patterns: std::collections::BTreeMap<String, PatternTile>,
+    #[serde(default)]
+    gradient_presets: Vec<gradient_presets::Preset>,
     #[serde(default, deserialize_with = "present")]
     artboards: Option<Vec<Artboard>>,
     #[serde(default)]
@@ -497,6 +504,7 @@ impl DocumentData {
             penpot_libraries: data.penpot_libraries,
             compounds: data.compounds,
             patterns: data.patterns,
+            gradient_presets: data.gradient_presets,
             artboards: data.artboards,
             interactions: data.interactions,
             color_tokens: data.color_tokens,
@@ -566,6 +574,8 @@ struct DocumentView<'a> {
     compounds: &'a std::collections::BTreeMap<String, Compound>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     patterns: &'a std::collections::BTreeMap<String, PatternTile>,
+    #[serde(skip_serializing_if = "<[gradient_presets::Preset]>::is_empty")]
+    gradient_presets: &'a [gradient_presets::Preset],
     #[serde(skip_serializing_if = "Option::is_none")]
     artboards: Option<&'a [Artboard]>,
     #[serde(skip_serializing_if = "<[Interaction]>::is_empty")]
@@ -1173,6 +1183,9 @@ enum Change {
     EditSlideMaster {
         edit: docs::MasterEdit,
     },
+    EditSlideLinks {
+        edit: docs::SlideLinkEdit,
+    },
     EditSlideMedia {
         edit: docs::MediaEdit,
     },
@@ -1720,6 +1733,7 @@ impl Change {
             | Self::RemoveSlide { .. }
             | Self::ImportOutline(..)
             | Self::EditSlideMaster { .. }
+            | Self::EditSlideLinks { .. }
             | Self::EditSlideMedia { .. }
             | Self::SetSlidePlayback { .. }
             | Self::EditSlideAv { .. }
@@ -1837,6 +1851,7 @@ impl Document {
             penpot_libraries: LibraryOrigins::default(),
             compounds: Default::default(),
             patterns: Default::default(),
+            gradient_presets: Vec::new(),
             artboards: None,
             interactions: Vec::new(),
             color_tokens: Vec::new(),
@@ -2161,6 +2176,7 @@ impl Document {
             penpot_libraries: &self.penpot_libraries,
             compounds: &self.compounds,
             patterns: &self.patterns,
+            gradient_presets: &self.gradient_presets,
             artboards: self.artboards.as_deref(),
             interactions: &self.interactions,
             color_tokens: &self.color_tokens,
@@ -2804,6 +2820,7 @@ impl Document {
             Change::MoveSlide { id, index } => self.move_slide(&id, index)?,
             Change::RemoveSlide { id } => self.remove_slide(&id)?,
             Change::EditSlideMaster { edit } => self.edit_slide_master(edit)?,
+            Change::EditSlideLinks { edit } => self.edit_slide_links(edit)?,
             Change::EditSlideMedia { edit } => self.edit_slide_media(edit)?,
             Change::EditSlideAv { edit } => self.edit_slide_av(edit)?,
             Change::SetSlidePlayback { id, playback } => self.set_slide_playback(&id, playback)?,
@@ -3157,6 +3174,7 @@ impl Document {
         self.penpot_libraries.validate()?;
         self.validate_compound_structure()?;
         self.validate_draw_appearance()?;
+        self.validate_gradient_presets()?;
         self.validate_artboards()?;
         if let Some(layout) = &self.publication {
             layout.validate(self)?;

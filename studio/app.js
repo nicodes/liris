@@ -30,6 +30,7 @@ let project, importing = false
 let openInspection
 let openPluginBounce
 let openStripSilence
+let openGradientPresets
 let canvasComponentsPanel, canvasPenpotPanel, drawCompoundPanel, drawAppearancePanel, vectorPdfPanel, drawAnimationImportPanel
 let doc, busy = false, drag, preview, pen, toastTimer, polling = false, symbolStudio, compositionEditor
 let stateTag = null, stateReadEpoch = 0
@@ -389,6 +390,7 @@ function mount() {
       <p id="project-list-status" role="status" hidden></p>
       <div class="project-actions">
         <button type="button" data-action="strip-silence-open" hidden>Strip silence…</button>
+        <button type="button" data-action="gradient-presets-open" hidden>Gradient presets…</button>
         <button type="button" data-action="plugin-bounce-open" hidden>External plug-in bounce…</button>
         <button type="button" data-action="inspection-open">Inspect app…</button>
         <button type="button" data-action="preferences-open">Preferences…</button>
@@ -586,7 +588,7 @@ function mount() {
       <form id="png-form">
         <div class="png-field" id="png-format-field" hidden>
           <label for="png-format">Output</label>
-          <select id="png-format" autofocus><option value="still">PNG</option><option value="jpeg">JPEG</option><option value="apng">Animated PNG</option><option value="gif">Animated GIF</option><option value="sprite-sheet">Sprite sheet (ZIP)</option><option value="lottie">Lottie JSON</option><option value="mov">QuickTime (MOV)</option><option value="mp4">H.264 (MP4)</option><option value="otio">OpenTimelineIO (ZIP)</option><option value="fcpxml">Final Cut Pro XML (ZIP)</option></select>
+          <select id="png-format" autofocus><option value="still">PNG</option><option value="jpeg">JPEG</option><option value="apng">Animated PNG</option><option value="gif">Animated GIF</option><option value="sprite-sheet">Sprite sheet (ZIP)</option><option value="lottie">Lottie JSON</option><option value="mov">QuickTime (MOV)</option><option value="mp4">H.264 (MP4)</option><option value="prores">ProRes (MOV)</option><option value="otio">OpenTimelineIO (ZIP)</option><option value="fcpxml">Final Cut Pro XML (ZIP)</option></select>
         </div>
         <fieldset id="apng-options" hidden disabled>
           <div class="apng-range">
@@ -666,11 +668,20 @@ function mount() {
           <div class="png-field" id="mov-board-field" hidden>
             <label for="mov-board">Artboard</label><select id="mov-board"></select>
           </div>
-          <div class="png-field">
+          <div class="png-field" id="mov-quality-field">
             <label for="mov-quality">Quality</label>
             <input id="mov-quality" type="number" min="1" max="100" step="1" value="90" required>
           </div>
-          <div class="png-field">
+          <div class="png-field" id="prores-profile-field" hidden>
+            <label for="prores-profile">ProRes profile</label>
+            <select id="prores-profile">
+              <option value="proxy">422 Proxy</option><option value="lt">422 LT</option>
+              <option value="standard">422</option><option value="hq" selected>422 HQ</option>
+              <option value="4444">4444</option><option value="4444xq">4444 XQ</option>
+            </select>
+          </div>
+          <label id="prores-alpha-field" hidden><input id="prores-alpha" type="checkbox"> Preserve transparency</label>
+          <div class="png-field" id="mov-background-field">
             <label for="mov-background">Background</label>
             <select id="mov-background"><option value="black">Black</option><option value="custom">Custom color</option></select>
           </div>
@@ -746,7 +757,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP details">
@@ -802,6 +813,10 @@ function mount() {
   openStripSilence=setupStripSilence({
     prefix:projectPrefix,revision:()=>doc?.revision,reply:jsonReply,reload:reloadState,
     focus:()=>focusControl($('.project-name')),
+  })
+  openGradientPresets=setupGradientPresets({
+    prefix:projectPrefix,revision:()=>doc?.revision,selected:displayedLayer,
+    reply:jsonReply,reload:reloadState,download:saveDownload,focus:()=>focusControl($('.project-name')),
   })
   openPluginBounce=setupPluginBounce({
     prefix:projectPrefix,revision:()=>doc?.revision,reply:jsonReply,current:downloadIsCurrent,
@@ -963,6 +978,10 @@ function mount() {
   setupType()
   setupSheets()
   setupSlides()
+  SlideLinks.mount({
+    snapshot:()=>doc, prefix:()=>projectPrefix, slide:()=>slideId, request,
+    reload:reloadState, apply, history:(action,revision,report)=>edit(action,undefined,revision,report),
+  })
   SlidePlayback.mount({
     snapshot: () => doc, prefix: () => projectPrefix, slide: () => slideId, request,
     reload: reloadState, apply,
@@ -4439,6 +4458,7 @@ function syncWorkspace() {
   imageExport.innerHTML = photo ? icon('download') + 'Export image' : icon('chevron-down')
   $('.export-actions > [data-board-export]').hidden = photo || video || audio || docs || sculpt
   $('#project-menu [data-action="strip-silence-open"]').hidden = mode !== 'audio'
+  $('#project-menu [data-action="gradient-presets-open"]').hidden = !['draw','canvas'].includes(mode)
   $('#project-menu [data-action="plugin-bounce-open"]').hidden = mode !== 'audio'
   $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
   $('#project-menu [data-action="place-smart"]').hidden = !photo
@@ -9175,7 +9195,7 @@ const movImportMaxBytes = 32 * 1024 * 1024
 const movImportScope = 'Open MOV or H.264 MP4 as a new project. H.264 requires local ffmpeg and ffprobe. Up to 128 frames and 32 MiB.'
 const isMp4File = file => /\.mp4$/i.test(file.name) || file.type === 'video/mp4'
 const isMovieFile = file => /\.mov$/i.test(file.name) || file.type === movImportMedia || isMp4File(file)
-const isMovieExport = format => format === 'mov' || format === 'mp4'
+const isMovieExport = format => format === 'mov' || format === 'mp4' || format === 'prores'
 
 function chooseMov() {
   if (busy || importing || drag) return
@@ -22114,6 +22134,7 @@ function slidesStage() {
     <header class="slides-tools">
       <button id="slides-new" type="button">${icon('plus')}New slide</button>
       <button id="open-slide-masters" type="button" aria-haspopup="dialog">Masters</button>
+      <button id="open-slide-links" type="button" aria-haspopup="dialog">Links</button>
       <button id="open-slide-playback" type="button" aria-haspopup="dialog">Playback</button>
       <button id="open-slide-media" type="button" aria-haspopup="dialog">Pictures and charts</button>
       <button id="slides-outline-open" type="button" aria-haspopup="dialog">From outline…</button>
@@ -22133,11 +22154,13 @@ function slidesStage() {
   ${SlideMasters.markup()}
   ${SlideMedia.markup()}
   ${SlidePlayback.markup()}
+  ${SlideLinks.markup()}
   ${slidesImportDialog()}
   ${slidesOutlineDialog()}
   <dialog id="slides-present-dialog" aria-label="Slide presentation">
     <div id="slides-present-artwork" aria-live="polite"></div>
     <p id="slides-present-status" role="status"></p><div id="slides-present-clips"></div>
+    <div id="slides-present-links" hidden></div>
     <footer class="slides-present-tools">
       <label><input id="slides-present-timed" type="checkbox"> Use saved timings</label>
       <button id="slides-present-restart" type="button">Restart</button>
@@ -22412,7 +22435,7 @@ function setupSlides() {
     $('#slides-present')?.focus()
   })
   dialog.addEventListener('keydown',event=>{
-    if (event.target.closest('audio,video,input') || (event.target.tagName==='BUTTON' && event.key===' ')) return
+    if (event.target.closest('audio,video,input,#slides-present-links') || (event.target.tagName==='BUTTON' && event.key===' ')) return
     const step={ArrowRight:1,ArrowDown:1,PageDown:1,' ':1,ArrowLeft:-1,ArrowUp:-1,PageUp:-1,Home:-512,End:512}[event.key]
     if (step) {
       event.preventDefault()
@@ -26509,7 +26532,7 @@ const timelinePackageFormats = {
 const GIF_PLAYBACK_FPS = 50
 const gifMaxPlays = 65_536
 const spriteExport = 'sprite-sheet'
-const timedExportLabels = {apng: 'Animated PNG', gif: 'Animated GIF', mov: 'QuickTime', mp4: 'H.264 MP4', lottie: 'Lottie JSON', [spriteExport]: 'Sprite sheet'}
+const timedExportLabels = {apng: 'Animated PNG', gif: 'Animated GIF', mov: 'QuickTime', mp4: 'H.264 MP4', prores: 'ProRes', lottie: 'Lottie JSON', [spriteExport]: 'Sprite sheet'}
 const apngRangeTouched = {from: false, to: false}
 let imageExportController = null
 
@@ -26550,11 +26573,18 @@ function jpegSettings() {
   return {board, quality, background}
 }
 
-function movieSettings() {
+function proresSupportsAlpha() {
+  return ['4444', '4444xq'].includes($('#prores-profile').value)
+}
+
+function movieSettings(output) {
   const board = artboards().find(board => board.id === $('#mov-board').value) ?? activeBoard()
-  const quality = $('#mov-quality').valueAsNumber
-  const background = $('#mov-background').value === 'custom' ? $('#mov-hex').value : '#000000'
-  return {board, quality, background, audio: $('#mov-audio').value}
+  const prores = output === 'prores'
+  const alpha = prores && proresSupportsAlpha() && $('#prores-alpha').checked
+  const quality = prores ? null : $('#mov-quality').valueAsNumber
+  const background = alpha ? null : $('#mov-background').value === 'custom' ? $('#mov-hex').value : '#000000'
+  return {board, quality, background, audio: $('#mov-audio').value,
+    prores: prores ? {profile: $('#prores-profile').value, alpha} : null}
 }
 
 function syncImageExportBoard(prefix) {
@@ -26578,12 +26608,26 @@ function syncImageEncodingControls(output, busy) {
     $('#' + prefix + '-color-field').hidden = !custom
     $('#' + prefix + '-hex').disabled = !custom
   }
+  const prores = output === 'prores', mayUseAlpha = prores && proresSupportsAlpha()
+  const preserveAlpha = mayUseAlpha && $('#prores-alpha').checked
+  $('#prores-profile-field').hidden = !prores
+  $('#prores-profile').disabled = !prores || busy
+  $('#prores-alpha-field').hidden = !mayUseAlpha
+  $('#prores-alpha').disabled = !mayUseAlpha || busy
+  $('#mov-quality-field').hidden = prores
+  $('#mov-quality').disabled = prores || busy
+  $('#mov-background-field').hidden = preserveAlpha
+  $('#mov-background').disabled = preserveAlpha || busy
+  if (preserveAlpha) {
+    $('#mov-color-field').hidden = true
+    $('#mov-hex').disabled = true
+  }
   if (isMovieExport(output)) {
     $('#mov-audio').options[0].text = doc.audio ? 'Saved stereo mix' : 'Automatic'
     const compressed = output === 'mp4'
-    const codec = compressed ? 'H.264' : 'Motion JPEG'
-    const sound = !doc.audio ? 'No saved audio' : $('#mov-audio').value === 'none' ? 'No audio track' : compressed ? 'Stereo AAC' : '16-bit stereo PCM'
-    $('#mov-note').textContent = `${codec} · ${sound} · Up to 32 MiB.${compressed ? ' Requires local ffmpeg and ffprobe.' : ''}`
+    const codec = prores ? 'ProRes · Rec. 709' : compressed ? 'H.264' : 'Motion JPEG'
+    const sound = !doc.audio ? 'No saved audio' : $('#mov-audio').value === 'none' ? 'No audio track' : compressed ? 'Stereo AAC' : prores ? '24-bit stereo PCM' : '16-bit stereo PCM'
+    $('#mov-note').textContent = `${codec} · ${sound} · Up to 32 MiB.${compressed || prores ? ' Requires local FFmpeg and FFprobe.' : ''}`
   }
   const opaque = output === 'jpeg' || isMovieExport(output)
   $('#png-background-field').hidden = opaque
@@ -26665,7 +26709,7 @@ function updatePngSize() {
     }
     return {output, label: packageFormat.label, interchange}
   }
-  const settings = movie ? movieSettings() : jpeg ? jpegSettings() : null
+  const settings = movie ? movieSettings(output) : jpeg ? jpegSettings() : null
   const board = settings?.board ?? activeBoard(), scale = Number($('#png-scale').value)
   const width = Math.round(board.width * scale), height = Math.round(board.height * scale)
   const pixels = width * height
@@ -26711,7 +26755,7 @@ function updatePngSize() {
   const rangesInvalid = timed && !count
   const framesExceeded = timed && count > ANIMATION_MAX_FRAMES
   const pixelsExceeded = timed && count * pixels > ANIMATION_MAX_PIXELS
-  const qualityInvalid = settings && (!Number.isInteger(settings.quality) || settings.quality < 1 || settings.quality > 100)
+  const qualityInvalid = settings?.quality != null && (!Number.isInteger(settings.quality) || settings.quality < 1 || settings.quality > 100)
   const opaqueColorInvalid = settings?.background != null && !pngHex.test(settings.background)
   const badSolid = (sprite || lottie) && $('#png-background').value === 'solid' && !pngHex.test($('#png-hex').value)
   let problem = ''
@@ -26720,7 +26764,7 @@ function updatePngSize() {
   else if (rangesInvalid) problem = `Enter an inclusive range from 0 to ${doc.timeline.frames - 1}.`
   else if (hasLoop && !options.validLoop) problem = `Enter a whole play count from 0 to ${gif ? '65,536' : '4,294,967,295'}.`
   else if (framesExceeded) problem = `${label} supports up to 600 frames. Shorten the range.`
-  else if (output === 'mp4' && codecWarning) problem = codecWarning
+  else if ((output === 'mp4' || output === 'prores') && codecWarning) problem = codecWarning
   else if (output === 'mp4' && (width % 2 || height % 2 || width < 2 || height < 2)) problem = 'H.264 MP4 requires even width and height.'
   else if (sheet?.problem) problem = sheet.problem
   else if (sheetSizeExceeded) problem = 'The sheet exceeds 16,384 px per side or 9,000,000 pixels. Use fewer frames, less padding or a smaller scale.'
@@ -26732,7 +26776,7 @@ function updatePngSize() {
   control.disabled = Boolean(problem) || busy
   if (!busy && control.dataset.format !== output) {
     control.dataset.format = output
-    control.innerHTML = icon('download') + 'Download ' + (sprite ? 'ZIP' : lottie ? 'JSON' : movie ? output.toUpperCase() : gif ? 'GIF' : timed ? 'APNG' : label)
+    control.innerHTML = icon('download') + 'Download ' + (sprite ? 'ZIP' : lottie ? 'JSON' : movie ? output === 'mp4' ? 'MP4' : 'MOV' : gif ? 'GIF' : timed ? 'APNG' : label)
   }
   return problem ? null : {output, label, timed, options, encoding: settings, board, sheet, lottieMode}
 }
@@ -26761,7 +26805,7 @@ async function validImageExport(blob, output) {
     const decoder = new TextDecoder()
     const typeAndBrand = decoder.decode(data.slice(4))
     let offset = new DataView(data).getUint32(0)
-    if (offset < 16 || offset > blob.size || !typeAndBrand.startsWith('ftyp') || output === 'mov' && typeAndBrand !== 'ftypqt  ') return false
+    if (offset < 16 || offset > blob.size || !typeAndBrand.startsWith('ftyp') || output !== 'mp4' && typeAndBrand !== 'ftypqt  ') return false
     let media = false, movie = false
     for (let atoms = 0; offset + 8 <= blob.size && atoms < 16; atoms++) {
       const header = await blob.slice(offset, offset + 8).arrayBuffer()
@@ -26821,6 +26865,9 @@ function setupPngExport() {
     } else if (event.newState === 'closed') imageExportController?.abort()
   })
   $('#png-format').addEventListener('change', () => { clearError(); updatePngSize() })
+  for (const id of ['prores-profile', 'prores-alpha']) {
+    $('#' + id).addEventListener('change', () => { clearError(); updatePngSize() })
+  }
   for (const name of ['from', 'to', 'loop']) {
     $('#apng-' + name).addEventListener('input', () => {
       if (name !== 'loop') apngRangeTouched[name] = true
@@ -26871,7 +26918,7 @@ async function downloadPng(event) {
   const controller = timed || encoding || interchange || burnCaptions ? new AbortController() : null
   const cancel = $('#apng-cancel'), status = $('#png-status')
   const error = $('#png-error'), control = $('#png-download')
-  const extension = sheet ? 'sprite-sheet.zip' : lottieMode ? 'lottie.json' : movie ? output : output === 'jpeg' ? 'jpg' : output === 'gif' ? 'gif' : 'png'
+  const extension = sheet ? 'sprite-sheet.zip' : lottieMode ? 'lottie.json' : movie ? output === 'mp4' ? 'mp4' : 'mov' : output === 'jpeg' ? 'jpg' : output === 'gif' ? 'gif' : 'png'
   const filename = interchange ? timelinePackageFilename(output) : imageFilename(extension, board)
   const params = new URLSearchParams()
   if (controller) params.set('revision', String(doc.revision))
@@ -26882,8 +26929,12 @@ async function downloadPng(event) {
     params.set('scale', $('#png-scale').value)
     if (doc.artboards) params.set('board', board.id)
     if (encoding) {
-      params.set('quality', String(encoding.quality))
+      if (encoding.quality != null) params.set('quality', String(encoding.quality))
       if (encoding.background) params.set('background', encoding.background)
+      if (encoding.prores) {
+        params.set('profile', encoding.prores.profile)
+        params.set('alpha', String(encoding.prores.alpha))
+      }
     }
     if (timed) {
       params.set('from', String(options.from))
@@ -26915,7 +26966,7 @@ async function downloadPng(event) {
     cancel.focus()
   }
   try {
-    const endpoint = '/export.' + (interchange ? output + '.zip' : timed && !sheet && !lottieMode ? output : extension) + '?'
+    const endpoint = '/export.' + (interchange ? output + '.zip' : output === 'prores' ? 'prores.mov' : timed && !sheet && !lottieMode ? output : extension) + '?'
     const response = await fetch(projectPrefix + endpoint + params, controller ? {signal: controller.signal} : undefined)
     if (!response.ok) {
       const problem = await response.json().catch(() => null)
@@ -26928,7 +26979,7 @@ async function downloadPng(event) {
     }
     const maxBytes = interchange ? OTIO_MAX_BYTES : sheet ? SPRITE_ZIP_MAX_BYTES : GUARDED_IMAGE_MAX_BYTES
     const encodedTooLarge = interchange ? `The ${label} package exceeds 64 MiB.`
-      : sheet ? 'The sprite sheet ZIP exceeds 34 MiB. Use fewer frames or a smaller scale.' : `${label} exceeds 32 MiB. ${movie ? 'Shorten the range or lower the scale or quality.'
+      : sheet ? 'The sprite sheet ZIP exceeds 34 MiB. Use fewer frames or a smaller scale.' : `${label} exceeds 32 MiB. ${output === 'prores' ? 'Shorten the range or lower the scale.' : movie ? 'Shorten the range or lower the scale or quality.'
       : encoding ? 'Lower the scale or quality.' : 'Shorten the range or lower the scale.'}`
     if (controller && Number(response.headers.get('Content-Length')) > maxBytes) throw new Error(encodedTooLarge)
     const blob = await response.blob()
@@ -28288,6 +28339,9 @@ document.addEventListener('click', async event => {
   } else if (action === 'strip-silence-open') {
     $('#project-menu').hidePopover()
     openStripSilence()
+  } else if (action === 'gradient-presets-open') {
+    $('#project-menu').hidePopover()
+    openGradientPresets()
   } else if (action === 'plugin-bounce-open') {
     $('#project-menu').hidePopover()
     openPluginBounce()

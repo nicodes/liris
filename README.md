@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3b185493d019b257877b9ef74ba97e1dea49b89fa991978700174a4c7ca3db34 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e32ce3804c6a73629c810473a00f9174cd863cce08124d3912f25c49409027bf -->
 
 # Liris
 
@@ -415,6 +415,27 @@ By default, coordinates are fractions of the shape bounds. Use `"units":"userSpa
 SVG import resolves local gradient references in `defs`. Each layer gets its own editable copy. Gradients apply to fills only. Give both shapes solid or empty fills before combining them with a boolean operation.
 
 Use **Midpoint to next %** to shift the halfway color between distinct stops, or **Reverse** to change direction. For a stop on the CLI, use `"midpoint":0.35` to put that halfway color 35% of the way to the next stop. Supported values run from 0.13 to 0.87. A repeating or reflected gradient can specify `"repeats":3` to fit three periods across the vector.
+
+### Share a gradient between drawings
+
+In Draw or Canvas, open **Gradient presets** from the project menu. Save a selected gradient, apply it to other layers or exchange a JSON collection. Applying a preset copies editable stops. A target with the same gradient type keeps its own placement. Removing a preset leaves the applied paint intact.
+
+```sh
+liris draw new sunrise.json --width 240 --height 128
+liris draw create sunrise.json ellipse disc --x 12 --y 16 --width 96 --height 96 --fill '#ffcd75'
+liris draw set sunrise.json disc --gradient '{"kind":"linear","x1":0,"y1":0,"x2":0,"y2":1,"stops":[{"offset":0,"color":"#ffcd75"},{"offset":0.58,"color":"#ac415a"},{"offset":1,"color":"#301f45"}]}'
+liris draw save-gradient-preset sunrise.json dusk --from disc --name 'Evening sky' --if-revision 2
+liris draw export-gradient-presets sunrise.json evening-gradients.json --if-revision 3
+liris canvas new banner.json --width 384 --height 144
+liris draw create banner.json rectangle band --x 8 --y 8 --width 368 --height 128
+liris canvas import-gradient-presets banner.json evening-gradients.json --if-revision 1
+liris canvas gradient-presets banner.json --if-revision 2
+liris canvas apply-gradient-preset banner.json dusk band --if-revision 2
+liris canvas remove-gradient-preset banner.json dusk --if-revision 3
+liris draw export banner.json evening.svg
+```
+
+A project holds up to 32 presets. Use `--replace true` to replace a matching ID. Import accepts up to 512 KiB. Presets cover linear and radial fills.
 
 ### Make a repeating tile
 
@@ -2123,6 +2144,19 @@ The first command saves three frames with the same audio range as `opening.wav`,
 
 MOV stores each frame as a JPEG. Quality ranges from 1 to 100 and defaults to 90. Transparent areas use black unless you set a background color. Use `--scale` and `--board` to choose the output size and artboard. The animation work limits and WAV range limits apply. The entire movie must fit in 32 MiB.
 
+### Export ProRes
+
+With local FFmpeg including `prores_ks` and FFprobe, select **ProRes (MOV)** in Video. The HQ profile is the default. Use 4444 or 4444 XQ to preserve transparency. Leave **Preserve transparency** off for an opaque background. The CLI requires `--format prores` because a `.mov` suffix by itself selects Motion JPEG.
+
+Run these examples with the animation from above after configuring the optional tools.
+
+```sh
+  liris video render scene.json master.mov --format prores --from 0 --to 5 --prores-profile hq
+  liris video render scene.json overlay.mov --format prores --from 0 --to 5 --prores-profile 4444 --alpha true --audio none
+```
+
+Choose `proxy`, `lt`, `standard`, `hq`, `4444` or `4444xq`. The renderer supplies 8-bit RGBA in SDR. A higher output bit depth cannot restore extra source precision. When included, the soundtrack is stereo PCM24. Only export is supported.
+
 ### Open a short QuickTime movie
 
 In Video choose **Open movie**. Liris creates a new local project and embeds the decoded frames and sound. The original movie can then be moved. Multi-frame footage becomes one timed image sequence. A one-frame movie opens as a timed still. If present, the sound opens as a clip named `soundtrack` in Audio. Liris links that clip to multi-frame footage when their full source durations match within one sample frame. Other soundtracks remain independent.
@@ -3348,6 +3382,25 @@ liris docs read-slide-media harbor-return.json slide-1
 ```
 
 Bounds are left, top, width and height in points. Crop values are the left, top, right and bottom fractions to remove. The original image stays in the document. Pictures and charts stack above the text. Move them with `move-slide-object`, starting at index zero for the back object. Each chart holds up to 48 categories and eight series. The supported kinds are `column`, `bar`, `line` and `area`. PowerPoint export writes an embedded data sheet for each chart. Import uses saved chart values and can adjust styling.
+
+### Add a web link to a slide
+
+Open **Links** in the slide editor. Select a range on one line of text or a supported shape, then enter an HTTP or HTTPS address. Review links in presentation mode. The browser follows one only after an explicit click. Packaged Studio displays the address for copying.
+
+```sh
+liris docs new routes.json
+liris docs add-slide routes.json pier --layout title --title 'Harbor guide' --body 'Open the map'
+liris docs add-slide-rectangle routes.json pier map --bounds 90,180,170,75 --fill '#38617d' --name 'Port map' --if-revision 1
+liris docs set-slide-link routes.json pier guide --text title --start 0 --end 6 --url https://harbor.example.test/guide --if-revision 2
+liris docs set-slide-link routes.json pier port --shape map --url 'https://harbor.example.test/map?a=1&b=2' --tooltip 'Port map' --if-revision 3
+liris docs read-slide-links routes.json pier
+liris docs export-slides routes.json routes.pptx --if-revision 4
+liris docs import destinations.json routes.pptx
+liris docs read-slide-links destinations.json slide-1
+liris docs remove-slide-link routes.json pier port --if-revision 4
+```
+
+Text positions count Unicode scalar values. The end is exclusive. Editing the deck, opening a PowerPoint file and exporting it leave link destinations offline.
 
 ### Time a slide and add a sound cue
 

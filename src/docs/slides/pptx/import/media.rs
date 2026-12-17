@@ -27,9 +27,17 @@ pub(super) fn slide_shapes<'a, 'b>(
 }
 
 pub(super) fn reject_links(root: Node<'_, '_>) -> Result<(), String> {
+    check_links(root, "")
+}
+
+pub(super) fn check_links(root: Node<'_, '_>, owner: &str) -> Result<(), String> {
     if root.descendants().any(|item| {
-        item.attributes()
-            .any(|a| matches!(a.namespace(), Some(RELATIONS | STRICT_REL)))
+        (is_a(item, "hlinkClick") && !super::links::is_click(item, owner))
+            || is_a(item, "hlinkMouseOver")
+            || item.attributes().any(|a| {
+                matches!(a.namespace(), Some(RELATIONS | STRICT_REL))
+                    && !(super::links::is_click(item, owner) && a.name() == "id")
+            })
     }) {
         return Err("unsupported linked object or active content in PowerPoint".into());
     }
@@ -91,8 +99,18 @@ pub(super) fn read_object(
 ) -> Result<Object, String> {
     budget.object()?;
     let image = is_p(object, "pic");
+    let rectangle = is_p(object, "sp");
     let properties = required_child(
-        required_child(object, if image { "nvPicPr" } else { "nvGraphicFramePr" })?,
+        required_child(
+            object,
+            if image {
+                "nvPicPr"
+            } else if rectangle {
+                "nvSpPr"
+            } else {
+                "nvGraphicFramePr"
+            },
+        )?,
         "cNvPr",
     )?;
     let shape: u32 = attribute(properties, "id")?
@@ -144,6 +162,40 @@ pub(super) fn read_object(
             .find(|n| is_a(*n, "xfrm"))
             .ok_or("PowerPoint picture lacks a frame")?;
         (xfrm, Content::Image { image: media, crop })
+    } else if rectangle {
+        check_links(object, "shape")?;
+        allow_children(object, &["nvSpPr", "spPr", "style", "txBody"])?;
+        if object
+            .descendants()
+            .any(|n| is_a(n, "effectLst") || is_a(n, "effectDag"))
+            || !super::read_text(object, 1024)?.is_empty()
+        {
+            return Err("PowerPoint shapes support unadorned solid rectangles".into());
+        }
+        let props = required_child(object, "spPr")?;
+        let child = |tag| props.children().find(|n| is_a(*n, tag));
+        let xfrm = child("xfrm").ok_or("PowerPoint rectangle lacks a frame")?;
+        if child("prstGeom").is_none_or(|n| n.attribute("prst") != Some("rect"))
+            || !child("ln").is_some_and(|n| n.children().any(|c| is_a(c, "noFill")))
+            || props.children().filter(Node::is_element).any(|n| {
+                !["xfrm", "prstGeom", "solidFill", "ln"]
+                    .into_iter()
+                    .any(|name| is_a(n, name))
+            })
+        {
+            return Err("PowerPoint shapes support axis-aligned rectangles with no stroke".into());
+        }
+        let rgb = child("solidFill")
+            .and_then(|n| n.first_element_child())
+            .filter(|n| is_a(*n, "srgbClr") && n.first_element_child().is_none())
+            .and_then(|n| n.attribute("val"))
+            .ok_or("PowerPoint rectangle requires a solid RGB fill")?;
+        (
+            xfrm,
+            Content::Rectangle {
+                fill: format!("#{rgb}"),
+            },
+        )
     } else {
         if object.children().filter(Node::is_element).any(|child| {
             !is_p(child, "nvGraphicFramePr") && !is_p(child, "xfrm") && !is_a(child, "graphic")
@@ -188,6 +240,7 @@ fn check_relations(root: Node<'_, '_>, allowed: Node<'_, '_>, key: &str) -> Resu
         item.attributes().any(|a| {
             matches!(a.namespace(), Some(RELATIONS | STRICT_REL))
                 && (item != allowed || a.name() != key)
+                && !(super::links::is_click(item, "shape") && a.name() == "id")
         })
     }) {
         return Err("unsupported linked object or active content in PowerPoint".into());

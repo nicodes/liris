@@ -43,6 +43,9 @@ pub(super) enum Content {
     Chart {
         chart: Chart,
     },
+    Rectangle {
+        fill: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -260,6 +263,20 @@ pub(super) fn image_pixels([width, height]: [u32; 2]) -> u64 {
     u64::from(width) * u64::from(height)
 }
 
+pub(super) fn rectangle_color(fill: &str) -> Result<resvg::tiny_skia::Color, String> {
+    let digits = fill
+        .strip_prefix('#')
+        .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("Rectangle fill requires six RGB hex digits")?;
+    let value = u32::from_str_radix(digits, 16).map_err(|_| "Invalid rectangle fill")?;
+    Ok(resvg::tiny_skia::Color::from_rgba8(
+        (value >> 16) as u8,
+        (value >> 8) as u8,
+        value as u8,
+        255,
+    ))
+}
+
 impl Object {
     pub(super) fn validate(&self) -> Result<(), String> {
         validate_id(&self.id)?;
@@ -274,6 +291,7 @@ impl Object {
                 validate_crop(*crop)
             }
             Content::Chart { chart } => chart.validate(),
+            Content::Rectangle { fill } => rectangle_color(fill).map(|_| ()),
         }
     }
 
@@ -283,6 +301,7 @@ impl Object {
                 "kind":"image", "format":image.kind().extension(), "size":image.size(), "crop":crop
             }),
             Content::Chart { chart } => json!({ "kind":"chart", "chart":chart }),
+            Content::Rectangle { fill } => json!({"kind":"rectangle","fill":fill}),
         };
         json!({"id":self.id,"name":self.name,"bounds":self.bounds,"content":content})
     }
@@ -504,6 +523,7 @@ impl Document {
                 let index = object_index(slide, &id)?;
                 slide.objects.remove(index);
                 slide.playback.effects.retain(|effect| effect.object != id);
+                slide.links.retain(|link| !matches!(&link.target, super::links::Target::Shape { object } if *object == id));
             }
         }
         validate_slide(slide)?;
@@ -587,6 +607,13 @@ pub(super) fn paint(
                 ..Paint::default()
             };
             let rect = Rect::from_xywh(x, y, w, h).ok_or("invalid slide picture frame")?;
+            dst.fill_rect(rect, &paint, transform, None);
+        }
+        Content::Rectangle { fill } => {
+            let [x, y, w, h] = object.bounds;
+            let rect = Rect::from_xywh(x, y, w, h).ok_or("invalid slide rectangle")?;
+            let mut paint = Paint::default();
+            paint.set_color(rectangle_color(fill)?);
             dst.fill_rect(rect, &paint, transform, None);
         }
         Content::Chart { chart } => {

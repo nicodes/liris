@@ -3642,3 +3642,25 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #photo-dimensions-dialog :is(select,input[type=number]){display:block;width:100%;min-width:0;margin-top:4px;padding:6px;background:var(--input,#191a1f);color:inherit;font:inherit;border:1px solid var(--line);border-radius:6px}
 #photo-dimensions-keep-label:not([hidden]){display:flex;align-items:start;gap:8px}
 #photo-dimensions-error{color:#ffc1cd}
+
+#gradient-presets-dialog{width:min(33rem,calc(100vw - 1.25rem));max-height:calc(100dvh - 1.25rem);overflow:auto}
+#gradient-presets-dialog form,#gradient-presets-dialog label{display:grid;min-width:0;gap:.4rem}
+#gradient-presets-dialog fieldset{min-width:0;margin:0}
+#gradient-presets-dialog p{margin:0;overflow-wrap:anywhere}
+#gradient-presets-dialog input:not([type="checkbox"]),#gradient-presets-dialog select{min-width:0;width:100%}
+.gradient-presets-grid,.gradient-presets-stop{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem;align-items:end}
+#gradient-presets-stops{max-height:15rem;overflow:auto;display:grid;gap:.4rem;margin:.55rem 0}
+.gradient-presets-actions{display:flex;gap:.4rem;flex-wrap:wrap}
+#gradient-presets-transfer label:has(input[type="checkbox"]){display:block}
+#slide-links-dialog { width:min(580px,calc(100vw - 2rem)); max-height:calc(100dvh - 2rem); overflow:auto; }
+#slide-links-dialog :is(input,select,textarea) { width:100%; min-width:0; padding:.4rem .5rem; border:1px solid var(--line,#3f424d); border-radius:5px; background:var(--input,#191b22); color:inherit; }
+#slide-links-dialog [hidden] { display:none !important; }
+#slide-links-dialog label { display:grid; gap:.3rem; margin:.55rem 0; }
+#slide-links-dialog li { margin:.65rem 0; }
+#slide-links-dialog li p, #slides-present-links p { overflow-wrap:anywhere; margin:.35rem 0; }
+#slide-links-dialog li button + button { margin-left:.4rem; }
+.slide-link-range-fields { display:grid; grid-template-columns:1fr 1fr; gap:.65rem; }
+#slides-present-dialog:has(#slides-present-links details[open]) #slides-present-artwork { width:min(100%,calc((72dvh - 112px)*1.7778)); margin-inline:auto; }
+#slides-present-links:not([hidden]) { max-height:27dvh; overflow:auto; padding:.25rem 0; }
+#slides-present-links summary { cursor:pointer; }
+#slides-present-links details > div { padding:.55rem 0; }

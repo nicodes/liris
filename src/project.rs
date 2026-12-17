@@ -60,6 +60,15 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn write_gradient_presets(&self, path: &Path) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .export_gradient_presets()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Saves the revision's task packet as a new ZIP file.
     pub fn write_inspection(&self, path: &Path) -> Result<usize, ProjectError> {
         let evidence = self.document.inspection().ok_or_else(|| {
@@ -1119,6 +1128,24 @@ impl Snapshot {
         Ok(summary)
     }
 
+    /// Writes a ProRes QuickTime movie without replacing an existing file.
+    pub fn write_prores(
+        &self,
+        path: &Path,
+        options: AnimationOptions<'_>,
+        export: crate::ProResOptions,
+        track: Option<&str>,
+    ) -> Result<AnimationExport, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let (bytes, summary) = crate::CodecTools::discover()
+            .and_then(|tools| tools.render_prores(&self.document, options, export, track, || false))
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(summary)
+    }
+
     /// Writes an AAC mix in an M4A without replacing an existing file.
     pub fn write_aac(
         &self,
@@ -1453,6 +1480,7 @@ pub enum ProjectEdit {
     PlaceSequence(SequencePlacement),
     PlaceMov(Box<MovPlacement>),
     PlaceWav(WavPlacement),
+    GradientPreset(crate::GradientPresetEdit),
     ImportPluginBounce(Box<crate::plugin_bounce::PreparedPluginBounce>, bool),
     StripSilence(crate::strip_silence::StripSilenceOptions),
     SetBeatSample(crate::BeatSample),
@@ -2214,6 +2242,18 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_strip_silence(plan)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::GradientPreset(edit) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "gradient preset edits require the expected revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .edit_gradient_presets(edit)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }

@@ -4,6 +4,7 @@ use super::{Palette, SlideLayout, open_xml};
 use crate::docs::slides::{
     Slide,
     artwork::{Artwork, BOTTOM, COLUMN_GAP, SIDES, TEXT_GAP, TOP, WIDE},
+    links::Link,
 };
 
 pub(super) const COLOR_MAP: &str = r#"<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>"#;
@@ -136,7 +137,7 @@ fn common(
         TOP
     };
     if draw_title {
-        placeholder(
+        slide_placeholder(
             xml,
             &Placeholder {
                 kind: if matches!(layout, SlideLayout::Title) {
@@ -155,6 +156,8 @@ fn common(
                 },
                 style: title_style,
             },
+            "title",
+            &slide.links,
         )?;
     }
     let y = top + title_height + gap;
@@ -164,7 +167,7 @@ fn common(
         (1, "Right Column", slide.secondary.as_str()),
     ] {
         if draw_body && (column == 0 || columns) && (for_layout || !value.is_empty()) {
-            placeholder(
+            slide_placeholder(
                 xml,
                 &Placeholder {
                     kind: if matches!(layout, SlideLayout::Title) {
@@ -183,6 +186,8 @@ fn common(
                     },
                     style: body_style,
                 },
+                if column == 0 { "body" } else { "secondary" },
+                &slide.links,
             )?;
         }
     }
@@ -212,6 +217,15 @@ pub(super) fn start_tree(xml: &mut String) {
 }
 
 pub(super) fn placeholder(xml: &mut String, field: &Placeholder<'_>) -> Result<(), String> {
+    slide_placeholder(xml, field, "", &[])
+}
+
+fn slide_placeholder(
+    xml: &mut String,
+    field: &Placeholder<'_>,
+    key: &str,
+    links: &[Link],
+) -> Result<(), String> {
     let Placeholder {
         kind,
         index,
@@ -225,7 +239,7 @@ pub(super) fn placeholder(xml: &mut String, field: &Placeholder<'_>) -> Result<(
         xml,
         "<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"{name}\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"{kind}\" idx=\"{index}\"/></p:nvPr></p:nvSpPr><p:spPr>"
     );
-    text_box_content(xml, value, geometry, style, "")
+    text_box_content(xml, value, geometry, style, "", (key, links))
 }
 
 pub(super) fn text_box(
@@ -245,6 +259,7 @@ pub(super) fn text_box(
         geometry,
         style,
         r#" vertOverflow="clip" horzOverflow="clip""#,
+        ("", &[]),
     )
 }
 
@@ -254,6 +269,7 @@ fn text_box_content(
     geometry: BoxGeometry,
     style: BoxStyle<'_>,
     overflow: &str,
+    (field, links): (&str, &[Link]),
 ) -> Result<(), String> {
     let [x, y, width, height] = [geometry.x, geometry.y, geometry.width, geometry.height]
         .map(|coord| (coord * 12_700.0).round() as u32);
@@ -276,6 +292,11 @@ fn text_box_content(
     );
     text_style(xml, "defRPr", style, size, bold);
     xml.push_str("</a:lvl1pPr></a:lstStyle>");
+    if !links.is_empty() {
+        super::links::paragraphs(xml, value, field, links)?;
+        xml.push_str("</p:txBody></p:sp>");
+        return Ok(());
+    }
     for line in normalized.split('\n') {
         if line.is_empty() {
             xml.push_str(EMPTY_LINE);

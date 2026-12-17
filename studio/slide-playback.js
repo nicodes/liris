@@ -20,7 +20,7 @@ const SlidePlayback = (() => {
     <button>Attach clip</button></form>
   </section>
   <section><h3>Object effects</h3><ol id="slide-playback-effects"></ol><form id="slide-playback-effect">
-    <label>Picture or chart<select id="slide-playback-object" required></select></label>
+    <label>Slide object<select id="slide-playback-object" required></select></label>
     <label>Effect<select id="slide-playback-effect-kind">${options(effects)}</select></label>
     <label>Start<select id="slide-playback-start">${options(starts)}</select></label>
     <label>Duration (ms)<input id="slide-playback-effect-duration" type="number" min="0" max="10000" value="400"></label>
@@ -154,6 +154,7 @@ const SlidePlayback = (() => {
     const art=document.getElementById('slides-present-artwork')
     const dialog=document.getElementById('slides-present-dialog')
     const controls=document.getElementById('slides-present-clips')
+    const links=document.getElementById('slides-present-links')
     const timings=document.getElementById('slides-present-timed')
     const status=document.getElementById('slides-present-status')
     let state, frame
@@ -173,6 +174,8 @@ const SlidePlayback = (() => {
       }
       frame=undefined
       controls.replaceChildren()
+      links.replaceChildren()
+      links.hidden=true
     }
     function schedule(current,callback,delay) {
       current.timers.push(setTimeout(()=>{if(active(current))callback()},delay))
@@ -298,6 +301,11 @@ const SlidePlayback = (() => {
             label.textContent=clip.name||'Audio'
             controls.append(label,player)
           }
+        }
+        if(slide.links?.length) {
+          const view=await api.request(url(current,'slide-links'),{signal})
+          if(!active(current))return
+          SlideLinks.playback(links,view)
         }
         events(current,0)
         timed(current)
