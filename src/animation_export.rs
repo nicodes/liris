@@ -8,7 +8,9 @@ use super::{
 mod gif_export;
 mod lottie;
 mod mov_export;
+mod webp;
 pub use lottie::{LOTTIE_MAX_BYTES, LottieMode};
+pub use webp::{WEBP_MAX_BYTES, WEBP_MAX_LOOPS, WebpDirection, WebpExport};
 mod sprite_sheet;
 pub(crate) use gif_export::indexed_gif_palette;
 pub use gif_export::{GIF_MAX_BYTES, GIF_MAX_FPS, GIF_MAX_LOOPS};

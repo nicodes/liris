@@ -62,6 +62,9 @@ impl Document {
         write!(output, "{},\"assets\":[", header.trim_end_matches('}')).map_err(write_error)?;
         match mode {
             LottieMode::Vector => {
+                if self.has_draw_envelopes() {
+                    return Err("Editable Lottie requires expanding Draw envelopes. Use frames mode to keep the rendered distortion.".into());
+                }
                 self.require_no_multicam_exchange()?;
                 self.require_no_motion_exchange()?;
                 self.require_no_expression_exchange()?;

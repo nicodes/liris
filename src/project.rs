@@ -434,15 +434,25 @@ impl Snapshot {
         path: &Path,
         options: &crate::SculptBakeOptions,
     ) -> Result<usize, ProjectError> {
+        self.write_mesh_bake_with_coverage(path, options)
+            .map(|(size, _)| size)
+    }
+
+    /// Writes a baked map and returns the projection coverage when available.
+    pub fn write_mesh_bake_with_coverage(
+        &self,
+        path: &Path,
+        options: &crate::SculptBakeOptions,
+    ) -> Result<(usize, Option<crate::SculptBakeCoverage>), ProjectError> {
         if optional_metadata(path)?.is_some() {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
-        let png = self
+        let (png, coverage) = self
             .document
-            .bake_mesh_png(options)
+            .bake_mesh_with_coverage(options, || false)
             .map_err(ProjectError::InvalidDocument)?;
         store(path, &png, false)?;
-        Ok(png.len())
+        Ok((png.len(), coverage))
     }
 
     /// Writes the assigned linear mesh map PNG without replacing an existing file.
@@ -1051,6 +1061,25 @@ impl Snapshot {
         Ok(summary)
     }
 
+    /// Writes lossless timed WebP without replacing an existing file.
+    pub fn write_webp(
+        &self,
+        path: &Path,
+        options: AnimationOptions<'_>,
+        loops: u32,
+        direction: crate::WebpDirection,
+    ) -> Result<crate::WebpExport, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let (bytes, summary) = self
+            .document
+            .webp_export(options, loops, direction, || false)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(summary)
+    }
+
     /// Writes a GIF without replacing an existing file. Zero plays loops indefinitely.
     pub fn write_gif(
         &self,
@@ -1488,6 +1517,7 @@ pub enum ProjectEdit {
     PlaceMidi(MidiImport, String, u32),
     RecordMidi(crate::MidiRecording),
     PlaceObj(ObjPlacement),
+    SculptDetailSource(Option<crate::SculptDetailSource>),
     PlaceGlb(GlbPlacement),
     SetTexture(TexturePlacement),
     SetMeshMap(crate::MeshMapPlacement),
@@ -1569,6 +1599,13 @@ impl ProjectEdit {
     ) -> Result<Self, ProjectError> {
         crate::MeshMapPlacement::new(bytes, material, tile, map)
             .map(Self::SetMeshMap)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares an independently supplied local OBJ detail source.
+    pub fn sculpt_detail_source(bytes: &[u8], name: &str) -> Result<Self, ProjectError> {
+        crate::SculptDetailSource::new(bytes, name)
+            .map(|source| Self::SculptDetailSource(Some(source)))
             .map_err(ProjectError::InvalidEdit)
     }
 
@@ -2283,6 +2320,13 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_obj(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::SculptDetailSource(source) => {
+                let mut edited = project.document.clone();
+                edited
+                    .set_sculpt_detail_source(source)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }

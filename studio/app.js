@@ -588,7 +588,7 @@ function mount() {
       <form id="png-form">
         <div class="png-field" id="png-format-field" hidden>
           <label for="png-format">Output</label>
-          <select id="png-format" autofocus><option value="still">PNG</option><option value="jpeg">JPEG</option><option value="apng">Animated PNG</option><option value="gif">Animated GIF</option><option value="sprite-sheet">Sprite sheet (ZIP)</option><option value="lottie">Lottie JSON</option><option value="mov">QuickTime (MOV)</option><option value="mp4">H.264 (MP4)</option><option value="prores">ProRes (MOV)</option><option value="otio">OpenTimelineIO (ZIP)</option><option value="fcpxml">Final Cut Pro XML (ZIP)</option></select>
+          <select id="png-format" autofocus><option value="still">PNG</option><option value="jpeg">JPEG</option><option value="apng">Animated PNG</option><option value="gif">Animated GIF</option><option value="webp">Animated WebP</option><option value="sprite-sheet">Sprite sheet (ZIP)</option><option value="lottie">Lottie JSON</option><option value="mov">QuickTime (MOV)</option><option value="mp4">H.264 (MP4)</option><option value="prores">ProRes (MOV)</option><option value="otio">OpenTimelineIO (ZIP)</option><option value="fcpxml">Final Cut Pro XML (ZIP)</option></select>
         </div>
         <fieldset id="apng-options" hidden disabled>
           <div class="apng-range">
@@ -620,6 +620,12 @@ function mount() {
             <input id="apng-loop" aria-describedby="apng-loop-hint" type="number" min="0" max="4294967295" step="1" value="0" required>
           </div>
           <small id="apng-loop-hint" class="muted">0 repeats forever. Up to 32 MiB.</small>
+          <div class="png-field" id="webp-direction-field" hidden>
+            <label for="webp-direction">Direction</label>
+            <select id="webp-direction">
+              <option value="forward">Forward</option><option value="reverse">Reverse</option><option value="ping-pong">Ping-pong</option>
+            </select>
+          </div>
           <p id="gif-note" class="muted" hidden>GIF uses up to 256 colors and hard-edged transparency. Choose a solid background for translucent artwork. Short delays can play slowly in some viewers.</p>
           <p id="gif-speed" class="muted" role="status" hidden></p>
         </fieldset>
@@ -4386,6 +4392,117 @@ function reviewLayerGeometry(form, discard) {
   else focusControl($('#inspector [data-layer-geometry] button[type="submit"]'))
 }
 
+const envelopeHandles = ['right', 'left', 'down', 'up']
+let envelopeGuide, envelopeSource, envelopeControl, envelopeDraft, envelopeDrag, envelopeError = ''
+
+function envelopeFor(layer) { return doc?.draw_envelopes?.[layer?.id] }
+
+function envelopeLayer(layer) {
+  const mesh = envelopeFor(layer)
+  if (!mesh || mode === 'draw' && envelopeSource === layer.id && doc.selection === layer.id) return layer
+  const source = layers.get(layer.id) ?? layer
+  return {...layer, kind:'path', d:mesh.path, view_width:source.width, view_height:source.height}
+}
+
+function envelopeInspector(layer) {
+  const mesh = envelopeFor(layer)
+  const eligible = layer.kind !== 'raster' && !layer.instance && !layer.typography && !layer.guide
+    && !layer.gradient && !layer.pattern && !layer.effects?.length && !layer.keyframes?.length
+    && !layer.span && layer.fill !== 'none' && (!layer.stroke || layer.stroke === 'none')
+  if (mode !== 'draw' || !mesh && !eligible) return ''
+  const locked = itemLocked(layer), status = `<p id="draw-envelope-error" role="alert" ${envelopeError ? '' : 'hidden'}>${escape(envelopeError)}</p>`
+  if (!mesh) return `<section class="block" aria-label="Envelope"><button type="button" data-action="envelope-create" ${locked?'disabled':''}>Make envelope</button>${status}</section>`
+  const active = envelopeGuide === layer.id, source = envelopeSource === layer.id
+  const control = envelopeControl?.id === layer.id ? envelopeControl : {index:0, handle:''}
+  const node = mesh.points[control.index] ?? mesh.points[0]
+  const [x,y] = node.handles[envelopeHandles.indexOf(control.handle)] ?? [node.x,node.y]
+  const draft = envelopeDraft?.id === layer.id ? envelopeDraft : null
+  const stale = draft && draft.revision !== doc.revision
+  const disabled = locked || busy
+  return `<section class="block" aria-label="Envelope">
+    <h3>Envelope <small>${mesh.rows} × ${mesh.columns}</small></h3>
+    <div class="compound-action-row">
+      <button type="button" data-action="envelope-guide" aria-pressed="${active}">Mesh controls</button>
+      ${layer.kind === 'path' ? `<button type="button" data-action="envelope-source" aria-pressed="${source}">${source?'Show envelope':'Edit source path'}</button>`:''}
+    </div>
+    ${active ? `<form id="draw-envelope-form" data-id="${layer.id}" data-revision="${draft?.revision ?? doc.revision}">
+      <div class="pair"><div><label for="envelope-point">Mesh point</label><select id="envelope-point" name="index" ${disabled?'disabled':''}>${mesh.points.map(point=>`<option value="${point.index}" ${point.index===node.index?'selected':''}>${point.index + 1}</option>`).join('')}</select></div>
+      <div><label for="envelope-control">Control</label><select id="envelope-control" name="handle" ${disabled?'disabled':''}><option value="">Point</option>${envelopeHandles.map((handle,index)=>node.handles[index]?`<option value="${handle}" ${control.handle===handle?'selected':''}>${handle}</option>`:'').join('')}</select></div></div>
+      <div class="pair"><label>Mesh X <input id="envelope-x" name="x" type="number" step="any" required value="${escape(draft?.x ?? roundCoordinate(x))}" ${disabled?'disabled':''}></label>
+      <label>Mesh Y <input id="envelope-y" name="y" type="number" step="any" required value="${escape(draft?.y ?? roundCoordinate(y))}" ${disabled?'disabled':''}></label></div>
+      ${stale ? '<p role="status">The drawing changed. Review the latest mesh before applying.</p><button type="button" data-action="envelope-review">Review latest mesh</button>' : ''}
+      <button type="submit" id="envelope-apply" ${disabled||stale?'disabled':''}>Apply control</button>
+    </form>` : ''}
+    <label><input type="checkbox" id="envelope-release-outline" ${disabled?'disabled':''}> Keep outline on release</label>
+    <div class="compound-action-row"><button type="button" data-action="envelope-release" ${disabled?'disabled':''}>Release envelope</button>
+      <button type="button" data-action="envelope-expand" ${disabled?'disabled':''}>Expand envelope</button></div>${status}</section>`
+}
+
+async function applyEnvelope(edit, revision) {
+  envelopeError = ''
+  const saved = await apply([{op:'envelope',edit}], revision, message => { envelopeError = message })
+  if (saved) envelopeDraft = null
+  else if (envelopeError) say(envelopeError)
+  panels()
+  draw()
+  return saved
+}
+
+function drawEnvelopeGuide(art, layer) {
+  if (mode !== 'draw' || !layer || envelopeGuide !== layer.id || envelopeSource === layer.id) return
+  const mesh = envelopeFor(layer)
+  if (!mesh || !layer.visible) return
+  const world = activeWorldMatrix(layer.id)
+  const group = svgEl('g', {'data-envelope-guide':'', 'aria-hidden':'true', transform:svgMatrix(matrixValues(world))})
+  group.append(svgEl('path', {d:mesh.grid, transform:`translate(${layer.x} ${layer.y})`, fill:'none', stroke:'#8061E5',
+    'stroke-width':1.5,'vector-effect':'non-scaling-stroke','pointer-events':'none'}))
+  const unit = activeBoard().width / $('#sheet').getBoundingClientRect().width / Math.max(0.0001,Math.hypot(world.a,world.b))
+  const current = envelopeControl?.id === layer.id ? envelopeControl.index : 0
+  const add = (index, handle, x, y) => {
+    const dot = svgEl('circle', {cx:x,cy:y,r:unit*(handle?4:5),fill:handle?'#8061E5':'#FFFFFF',stroke:'#8061E5',
+      'stroke-width':1.5,'vector-effect':'non-scaling-stroke','data-envelope-node':index,'data-envelope-handle':handle})
+    if (!itemLocked(layer)) {
+      dot.style.cursor = 'move'
+      dot.style.touchAction = 'none'
+      dot.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || busy || drag || envelopeDrag) return
+        event.preventDefault(); event.stopPropagation()
+        const ctm = group.getScreenCTM()
+        if (!ctm) return
+        const stage = $('#stage')
+        const inverse = DOMMatrix.fromMatrix(ctm).inverse()
+        envelopeControl = {id:layer.id,index,handle}
+        envelopeDraft = null
+        envelopeDrag = {index,handle,id:layer.id,revision:doc.revision,pointer:event.pointerId,inverse,dot}
+        stage.setPointerCapture(event.pointerId)
+      })
+    }
+    group.append(dot)
+  }
+  for (const node of mesh.points) {
+    if (node.index === current) node.handles.forEach((point,index) => {
+      if (!point) return
+      group.append(svgEl('line',{x1:node.x,y1:node.y,x2:point[0],y2:point[1],stroke:'#8061E5',
+        'stroke-width':1,'vector-effect':'non-scaling-stroke','pointer-events':'none'}))
+      add(node.index,envelopeHandles[index],...point)
+    })
+    add(node.index,'',node.x,node.y)
+  }
+  art.append(group)
+}
+
+function finishEnvelopeGuide(event, commit) {
+  const control = envelopeDrag
+  if (!control || control.pointer !== event.pointerId) return
+  envelopeDrag = null
+  const stage = $('#stage')
+  if (stage.hasPointerCapture(event.pointerId)) stage.releasePointerCapture(event.pointerId)
+  if (!commit) { draw(); return }
+  const {x,y} = control.inverse.transformPoint({x:event.clientX,y:event.clientY})
+  applyEnvelope({action:'set_point',id:control.id,index:control.index,handle:control.handle||null,
+    x:roundCoordinate(x),y:roundCoordinate(y)},control.revision)
+}
+
 function properties(layer) {
   if (!layer) return '<div class="block muted">Select a layer to edit its properties.</div>'
   const raster = layer.kind === 'raster'
@@ -4402,6 +4519,7 @@ function properties(layer) {
     ${mode === 'photo' && layer.raster?.smart ? photoSmartInspector(layer) : ''}
     ${mode === 'photo' && raster ? photoMaskInspector(layer) : ''}
     ${nodeAppearance(layer)}
+    ${envelopeInspector(layer)}
     ${mode === 'photo' && raster && !layer.raster.smart ? rasterAdjustments(layer) : ''}
     ${parents.has(layer.id) ? `<div class="block relationship"><button type="button" data-action="focus-group:${parents.get(layer.id)}">Open parent group</button>
       ${groups.get(parents.get(layer.id))?.clip === layer.id ? '<small>Mask outline shown on the artboard.</small>' : ''}</div>` : ''}
@@ -9995,7 +10113,7 @@ function videoCutRequest() {
 }
 
 function videoCutAffectedDraft(result) {
-  if (!result?.applied_frames) return ''
+  if (!result?.applied_frames && result?.op !== 'retime_clip') return ''
   for (const {id} of result.layers) {
     const layer = layers.get(id)
     if (layer && (videoSpanDrafts.has(id) || videoSpanHasKeyDraft(layer))) {
@@ -11040,12 +11158,18 @@ function videoSpeedDialog() {
       <p id="video-speed-trim" class="muted"></p>
       <label class="field">Speed (%)<input id="video-speed-rate" type="number" min="1" max="1000" step=".01" required autofocus></label>
       <label><input id="video-speed-reverse" type="checkbox"> Reverse playback</label>
-      <p class="muted">Uses frame sampling. Linked audio follows the speed and changes pitch. Other clips stay in place.</p>
+      <label><input id="video-speed-ripple" type="checkbox"> Ripple following clips</label>
+      <p class="muted">Uses frame sampling. Linked audio follows the speed and changes pitch.</p>
       <output id="video-speed-duration" role="status"></output>
+      <section id="video-speed-changes" aria-label="Retime preview" hidden>
+        <p id="video-speed-timeline"></p>
+        <ul id="video-speed-moved"></ul>
+      </section>
       <p id="video-speed-error" class="png-warning" role="alert" hidden></p>
       <div class="png-actions">
         <button id="video-speed-close" type="button">Close</button>
         <button id="video-speed-review" type="button" hidden>Review latest revision</button>
+        <button id="video-speed-preview" type="button" hidden>Preview ripple</button>
         <button id="video-speed-apply" class="cta" type="submit">Apply speed</button>
       </div>
     </form>
@@ -11067,21 +11191,49 @@ function speedSourceWindow(layer) {
   return range.map(frame => frame / 10000)
 }
 
+function videoSpeedChange(session) {
+  return {op:'retime_clip', id:session.id, rate:$('#video-speed-rate').valueAsNumber,
+    reverse:$('#video-speed-reverse').checked, ripple:$('#video-speed-ripple').checked}
+}
+
 function syncVideoSpeed() {
   const session = videoSpeed
   if (!session) return
   const layer = layers.get(session.id), source = speedSourceWindow(layer)
   const rate = $('#video-speed-rate')
-  const stale = session.revision !== doc.revision
+  const change = videoSpeedChange(session)
+  const stale = session.conflict || session.revision !== doc.revision
+  const valid = source && !stale && rate.validity.valid && !itemLocked(layer) && !itemLocked(linkedAudioForLayer(session.id))
+  const preview = valid && change.ripple && session.signature === JSON.stringify(change) ? session.preview : null
+  const blockedDraft = videoCutAffectedDraft(preview)
   $('#video-speed-review').hidden = !stale || !source
   $('#video-speed-review').disabled = session.working
   $('#video-speed-close').disabled = session.working
-  $('#video-speed-apply').disabled = !source || stale || session.working || !rate.validity.valid ||
-    itemLocked(layer) || itemLocked(linkedAudioForLayer(session.id))
+  $('#video-speed-preview').hidden = !change.ripple
+  $('#video-speed-preview').disabled = !valid || session.working
+  $('#video-speed-apply').disabled = !valid || session.working || change.ripple && (!preview?.layers.length || Boolean(blockedDraft))
+  for (const id of ['video-speed-rate', 'video-speed-reverse', 'video-speed-ripple']) $(`#${id}`).disabled = session.working
   $('#video-speed-trim').textContent = source ? `Source frames ${source[0]} to ${source[1]} (exclusive)` : 'This footage is no longer available.'
   const length = source && rate.validity.valid ? Math.ceil((source[1] - source[0]) * 100 / rate.valueAsNumber - 1e-9) : 0
   announce('video-speed-duration', length ? `${length} ${length===1?'frame':'frames'} at this speed` : '')
-  const error = stale ? 'The project changed. Review the latest revision before applying.' : session.error
+  $('#video-speed-changes').hidden = !preview
+  if (preview) {
+    const {before, after} = preview.timeline
+    $('#video-speed-timeline').textContent = preview.layers.length ? `Timeline ${before} → ${after} frames` : 'No timing changes.'
+    const describe = (clip, label, unit) => {
+      const row = document.createElement('li')
+      row.textContent = `${label}: ${clip.before.start}–${clip.before.end} → ${clip.after.start}–${clip.after.end} ${unit}`
+      return row
+    }
+    $('#video-speed-moved').replaceChildren(
+      ...preview.layers.map(clip => describe(clip, layers.has(clip.id) ? title(layers.get(clip.id)) : clip.id, 'frames')),
+      ...preview.audio.map(clip => {
+        const sound = audioClips().find(item => item.id === clip.id)
+        return describe(clip, sound ? audioName(sound) : clip.id, 'samples')
+      }),
+    )
+  }
+  const error = stale ? 'The project changed. Review the latest revision before applying.' : session.error || blockedDraft
   $('#video-speed-error').textContent = error
   $('#video-speed-error').hidden = !error
 }
@@ -11091,9 +11243,10 @@ function openVideoSpeed() {
   if (!speedSourceWindow(layer) || busy || videoSpeed || itemLocked(layer)) return
   if (videoSpanDrafts.has(layer.id) || videoSpanHasKeyDraft(layer)) return say('Apply or discard the current timing or keyframe draft first.', true)
   const playback = layer.raster.sequence.retime
-  videoSpeed = {id:layer.id, revision:doc.revision, working:false, error:''}
+  videoSpeed = {id:layer.id, revision:doc.revision, working:false, error:'', preview:null, signature:null}
   $('#video-speed-rate').value = playback ? playback.rate / 100 : 100
   $('#video-speed-reverse').checked = playback?.reverse ?? false
+  $('#video-speed-ripple').checked = false
   syncVideoSpeed()
   $('#video-speed-dialog').showModal()
 }
@@ -11104,32 +11257,82 @@ function setupVideoSpeed() {
   $('#video-speed-close').addEventListener('click', close)
   dialog.addEventListener('cancel', event => { if (videoSpeed?.working) event.preventDefault() })
   dialog.addEventListener('close', () => { videoSpeed = null })
-  $('#video-speed-review').addEventListener('click', () => {
-    if (!videoSpeed || videoSpeed.working) return
-    videoSpeed.revision = doc.revision
-    videoSpeed.error = ''
+  $('#video-speed-review').addEventListener('click', async () => {
+    const session = videoSpeed
+    if (!session || session.working) return
+    session.working = true
     syncVideoSpeed()
-    focusControl($('#video-speed-rate'), false)
+    try {
+      await reloadState()
+      if (session !== videoSpeed) return
+      session.revision = doc.revision
+      session.conflict = false
+      session.preview = null
+      session.error = ''
+    } catch (error) {
+      session.error = error.message
+      say(error.message, true)
+    } finally {
+      session.working = false
+      if (session === videoSpeed) {
+        syncVideoSpeed()
+        focusControl($('#video-speed-rate'), false)
+      }
+    }
   })
   dialog.addEventListener('input', () => {
-    if (videoSpeed) videoSpeed.error = ''
+    if (!videoSpeed || videoSpeed.working) return
+    videoSpeed.error = ''
+    videoSpeed.preview = null
     syncVideoSpeed()
+  })
+  $('#video-speed-preview').addEventListener('click', async () => {
+    const session = videoSpeed
+    if (!session || $('#video-speed-preview').disabled || busy) return
+    const change = videoSpeedChange(session)
+    session.preview = null
+    session.working = true
+    session.error = ''
+    syncVideoSpeed()
+    try {
+      const response = await fetch(projectPrefix + '/preview-edit', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({revision: session.revision, change}),
+      })
+      if (response.status === 409) session.conflict = true
+      const result = await jsonReply(response)
+      if (session !== videoSpeed || result.revision !== doc.revision) return
+      if (result.op !== change.op || result.id !== change.id || result.rate !== change.rate
+          || result.reverse !== change.reverse || result.ripple !== change.ripple) {
+        throw new Error('The retime preview no longer matches this edit.')
+      }
+      session.signature = JSON.stringify(change)
+      session.preview = result
+    } catch (error) {
+      session.error = error.message
+    } finally {
+      session.working = false
+      if (session === videoSpeed) syncVideoSpeed()
+    }
   })
   $('#video-speed-form').addEventListener('submit', async event => {
     event.preventDefault()
     const session = videoSpeed
     syncVideoSpeed()
     if (!session || $('#video-speed-apply').disabled || busy) return
-    const rate = $('#video-speed-rate').valueAsNumber
-    const reverse = $('#video-speed-reverse').checked
+    const change = videoSpeedChange(session)
     session.working = true
     syncVideoSpeed()
-    const saved = await apply([{op:'retime_clip',id:session.id,rate,reverse}], session.revision, message => {session.error=message})
+    const saved = await apply([change], session.revision, message => {
+      session.error = message
+      session.conflict = /revision conflict/i.test(message)
+      session.preview = null
+    })
     session.working = false
     if (session !== videoSpeed) return
     if (saved) {
       close()
-      say('Clip speed saved.')
+      say(change.ripple ? 'Clip speed and following timing saved.' : 'Clip speed saved.')
     } else syncVideoSpeed()
   })
 }
@@ -23033,8 +23236,8 @@ function setupSculptMeshMaps() {
 }
 
 async function attachSculptBake() {
-  const session=sculptBake, map=session?.map
-  if (!session?.blob || !Object.hasOwn(sculptMeshMapKinds,map) || session.request || busy ||
+  const session=sculptBake, map=session?.map==='detail-normal'?'normal':session?.map
+  if (session?.coverage?.hits===0 || !session?.blob || !Object.hasOwn(sculptMeshMapKinds,map) || session.request || busy ||
       session.revision!==doc.revision || sculptDraft || !sculptBakeMatches(session)) return
   const controller=new AbortController()
   session.request=controller
@@ -23066,7 +23269,7 @@ async function attachSculptBake() {
   }
 }
 
-const sculptBakeNames={normal:'Tangent-space normal','world-normal':'World-space normal','ambient-occlusion':'Ambient occlusion'}
+const sculptBakeNames={normal:'Tangent-space normal','detail-normal':'High-detail normal','world-normal':'World-space normal','ambient-occlusion':'Ambient occlusion'}
 let sculptBake
 
 function sculptBakeDialog() {
@@ -23075,10 +23278,26 @@ function sculptBakeDialog() {
     <div class="sculpt-bake-body">
       <p id="sculpt-bake-slot"></p>
       <p class="muted">Render a 16-bit PNG from the saved mesh. Preview and download leave the project unchanged.</p>
+      <details id="sculpt-detail-tools"><summary>High-detail source</summary>
+        <p id="sculpt-detail-source"></p>
+        <form id="sculpt-detail-upload">
+          <label>Local OBJ <input type="file" accept=".obj,text/plain" id="sculpt-detail-file" required></label>
+          <button id="sculpt-detail-install">Install source</button>
+        </form>
+        <div class="sculpt-detail-actions"><button id="sculpt-detail-clear" type="button">Remove source</button>
+          <button id="sculpt-detail-undo" type="button" title="Undo last project change">Undo</button><button id="sculpt-detail-redo" type="button" title="Redo last project change">Redo</button></div>
+      </details>
       <form id="sculpt-bake-form">
         <div class="sculpt-bake-settings">
           <label>Map<select id="sculpt-bake-map">${Object.entries(sculptBakeNames).map(([value,name])=>`<option value="${value}">${name}</option>`).join('')}</select></label>
           <label>Size (px)<input id="sculpt-bake-size" type="number" min="16" max="1024" step="1" value="128" required></label>
+        </div>
+        <div id="sculpt-detail-projection" hidden>
+          <div class="sculpt-bake-settings">
+            <label>Frontal distance<input id="sculpt-bake-frontal" type="number" min="0" max="4" step="any" value="0.1" required></label>
+            <label>Rear distance<input id="sculpt-bake-rear" type="number" min="0" max="4" step="any" value="0.1" required></label>
+          </div>
+          <p class="muted">A distance of 1 is the longest side of the transformed target bounds. The source stays in project coordinates. Zero disables that side. The first front-facing surface from the frontal bound supplies the detail.</p>
         </div>
         <div id="sculpt-bake-ao" class="sculpt-bake-settings" hidden>
           <label>Rays per texel<input id="sculpt-bake-rays" type="number" min="1" max="128" step="1" value="64" required></label>
@@ -23090,6 +23309,7 @@ function sculptBakeDialog() {
       <figure id="sculpt-bake-thumbnail">
         <img id="sculpt-bake-image" alt="Baked map preview" hidden>
         <figcaption id="sculpt-bake-dimensions"></figcaption>
+        <p id="sculpt-detail-coverage" aria-live="polite" hidden></p>
       </figure>
     </div>
     <p id="sculpt-bake-apply-hint" class="muted" hidden></p>
@@ -23114,6 +23334,13 @@ function sculptBakeSettings() {
     if (!Number.isFinite(distance) || distance<=0 || distance>4) return {error:'Enter a ray distance greater than 0 and at most 4.'}
     return {map,size,rays,distance}
   }
+  if (map==='detail-normal') {
+    if (!doc.sculpt?.bake_source) return {error:'Choose a high-detail OBJ source.'}
+    const frontal=$('#sculpt-bake-frontal').valueAsNumber, rear=$('#sculpt-bake-rear').valueAsNumber
+    if ([frontal,rear].some(n=>!Number.isFinite(n) || n<0 || n>4) || frontal+rear===0)
+      return {error:'Enter projection distances from 0 to 4 with at least one above zero.'}
+    return {map,size,frontal,rear}
+  }
   return {map,size}
 }
 
@@ -23129,6 +23356,7 @@ function clearSculptBakeResult(session) {
   if (session.url) URL.revokeObjectURL(session.url)
   session.url=undefined
   session.blob=undefined
+  session.coverage=undefined
   session.revision=undefined
   const image=$('#sculpt-bake-image')
   image.hidden=true
@@ -23145,34 +23373,51 @@ function syncSculptBake() {
       session.message='The saved mesh or selection changed. Bake a new preview.'
     }
   }
-  const ao=$('#sculpt-bake-map').value==='ambient-occlusion'
+  const map=$('#sculpt-bake-map').value
+  const ao=map==='ambient-occlusion', detail=map==='detail-normal'
+  const source=doc.sculpt?.bake_source
+  $('#sculpt-detail-projection').hidden=!detail
+  $('#sculpt-detail-source').textContent=source?`${source.name} · ${source.triangles.toLocaleString()} triangles`:'No embedded source.'
+  $('#sculpt-detail-install').textContent=source?'Replace source':'Install source'
+  const sourceBusy=Boolean(session.request || session.applying || session.editingSource || !same)
+  $('#sculpt-detail-install').disabled=sourceBusy
+  $('#sculpt-detail-clear').disabled=sourceBusy || !source
+  $('#sculpt-detail-undo').disabled=sourceBusy
+  $('#sculpt-detail-redo').disabled=sourceBusy
   $('#sculpt-bake-ao').hidden=!ao
   for(const id of ['#sculpt-bake-rays','#sculpt-bake-distance']) $(id).disabled=!ao
   const settings=sculptBakeSettings()
   $('#sculpt-bake-budget').hidden=!ao || !(settings.size**2*settings.rays>16_777_216)
   $('#sculpt-bake-slot').textContent=`${session.material} · Tile ${session.tile}`
   $('#sculpt-bake-dimensions').textContent=settings.size?`${settings.size} × ${settings.size} px`:''
+  const coverage=session.coverage
+  const counters=$('#sculpt-detail-coverage')
+  counters.hidden=!coverage
+  counters.textContent=coverage?`${coverage.hits.toLocaleString()} hits · ${coverage.misses.toLocaleString()} misses · ${coverage.uncovered.toLocaleString()} outside UV coverage`:''
+
   const status=$('#sculpt-bake-status')
   status.textContent=!same?'The selected material or tile changed. Close and reopen Bake maps.':draft?
     'Apply or discard the transform edits before baking.':settings.error || session.message || ''
   status.hidden=!status.textContent
-  $('#sculpt-bake-preview').disabled=!same || draft || Boolean(settings.error || session.request)
+  $('#sculpt-bake-preview').disabled=!same || draft || Boolean(settings.error || session.request || session.editingSource)
   $('#sculpt-bake-preview').classList.toggle('cta',!session.blob)
-  const canApply=session.blob && Object.hasOwn(sculptMeshMapKinds,session.map)
-  const replacement=canApply && sculptAssignedMap(session.material,session.tile,session.map)
+  const assignedMap=session.map==='detail-normal'?'normal':session.map
+  const canApply=session.blob && Object.hasOwn(sculptMeshMapKinds,assignedMap)
+  const replacement=canApply && sculptAssignedMap(session.material,session.tile,assignedMap)
   $('#sculpt-bake-apply').textContent=replacement?'Replace material map':'Apply to material'
   $('#sculpt-bake-apply').hidden=!canApply
-  $('#sculpt-bake-apply').disabled=!canApply || !same || draft || Boolean(session.request)
+  $('#sculpt-bake-apply').disabled=!canApply || !same || draft || session.coverage?.hits===0 || Boolean(session.request || session.editingSource)
   const applyHint=$('#sculpt-bake-apply-hint')
-  applyHint.textContent=session.map==='world-normal'?'World-space normals are for download. Use tangent-space normals to apply a normal map.':
+  applyHint.textContent=session.coverage?.hits===0?'All covered texels missed. Increase the projection distance or realign the source before applying.':
+    session.map==='world-normal'?'World-space normals are for download. Use tangent-space normals to apply a normal map.':
     replacement?'This replaces the assigned map for this tile. Undo restores the previous map.':
       'Applies this PNG to the selected material and tile.'
   applyHint.hidden=!session.blob
   $('#sculpt-bake-material-view').hidden=!session.applied
-  $('#sculpt-bake-close').disabled=Boolean(session.applying)
-  for (const id of ['map','size','rays','distance']) {
+  $('#sculpt-bake-close').disabled=Boolean(session.applying || session.editingSource)
+  for (const id of ['map','size','rays','distance','frontal','rear']) {
     const field=$('#sculpt-bake-'+id)
-    field.disabled=Boolean(session.applying) || (!ao && ['rays','distance'].includes(id))
+    field.disabled=Boolean(session.applying || session.editingSource) || (!ao && ['rays','distance'].includes(id)) || (!detail && ['frontal','rear'].includes(id))
   }
   $('#sculpt-bake-cancel').hidden=!session.request || Boolean(session.applying)
   $('#sculpt-bake-cancel').textContent=session.blob?'Cancel download':'Cancel bake'
@@ -23224,6 +23469,11 @@ async function previewSculptBake(event) {
     const materialSlug=session.material.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,80) || 'material'
     session.filename=/filename="([a-z0-9][a-z0-9._-]*[.]png)"/i.exec(disposition)?.[1]
       || `${materialSlug}-${session.tile}-${settings.map}.png`
+    if (settings.map==='detail-normal') {
+      const coverage=JSON.parse(response.headers.get('X-Liris-Bake-Coverage'))
+      if (!coverage || !Number.isInteger(coverage.hits)) throw Error('Studio did not return projection coverage.')
+      session.coverage=coverage
+    }
     session.blob=blob
     session.map=settings.map
     image.alt=`${sculptBakeNames[settings.map]} preview`
@@ -23270,9 +23520,52 @@ async function downloadSculptBake() {
   }
 }
 
+async function editSculptDetailSource(action) {
+  const session=sculptBake
+  if (!session || session.request || session.editingSource || !sculptBakeMatches(session)) return
+  const file=$('#sculpt-detail-file').files[0]
+  if (action==='set' && (!file || file.size>8*1024*1024)) {
+    session.message='Choose a local OBJ of at most 8 MiB.'
+    syncSculptBake()
+    return
+  }
+  const revision=doc.revision
+  const prefix=projectPrefix
+  session.editingSource=true
+  clearSculptBakeResult(session)
+  session.message='Saving the detail source…'
+  syncSculptBake()
+  try {
+    if (action==='undo' || action==='redo') {
+      let failure
+      const saved=await edit(action,undefined,revision,message=>{failure=message})
+      if (!saved) throw Error(failure || 'No source change to replay.')
+    } else {
+      const query=new URLSearchParams({revision})
+      if (action==='set') query.set('name',file.name)
+      const response=await fetch(prefix+'/'+action+'-detail-source?'+query,{
+        method:'POST',headers:{'Content-Type':action==='set'?'text/plain':'application/json'},body:action==='set'?file:'{}',
+      })
+      await jsonReply(response)
+      await reloadState()
+    }
+    if (sculptBake!==session || projectPrefix!==prefix) return
+    $('#sculpt-detail-file').value=''
+    if (action==='set') $('#sculpt-bake-map').value='detail-normal'
+    session.message='Detail source updated.'
+  } catch (error) {
+    if (sculptBake===session) session.message=error.message || 'Could not edit the detail source.'
+  } finally {
+    session.editingSource=false
+    if (sculptBake===session) syncSculptBake()
+  }
+}
+
 function setupSculptBake() {
   const dialog=$('#sculpt-bake-dialog'), form=$('#sculpt-bake-form')
   form.addEventListener('submit',previewSculptBake)
+  $('#sculpt-detail-upload').addEventListener('submit',event=>{event.preventDefault();editSculptDetailSource('set')})
+  for (const action of ['clear','undo','redo']) $('#sculpt-detail-'+action).addEventListener('click',()=>editSculptDetailSource(action))
   form.addEventListener('input',()=>{
     if (!sculptBake || sculptBake.applying) return
     clearSculptBakeResult(sculptBake)
@@ -23289,7 +23582,7 @@ function setupSculptBake() {
     syncSculptBake()
   })
   $('#sculpt-bake-close').addEventListener('click',()=>{if(!sculptBake?.applying) dialog.close()})
-  dialog.addEventListener('cancel',event=>{if(sculptBake?.applying) event.preventDefault()})
+  dialog.addEventListener('cancel',event=>{if(sculptBake?.applying || sculptBake?.editingSource) event.preventDefault()})
   $('#sculpt-bake-apply').addEventListener('click',attachSculptBake)
   $('#sculpt-bake-material-view').addEventListener('click',()=>{dialog.close();selectSculptMaterialView()})
   $('#sculpt-bake-download').addEventListener('click',downloadSculptBake)
@@ -25827,6 +26120,7 @@ function svgEl(name, attrs) {
 }
 
 function artwork(layer, attributes = {}, dashBudget) {
+  layer = envelopeLayer(layer)
   const {x, y, width, height} = layer
   if (layer.kind === 'raster') {
     const brush = drag?.brush
@@ -26121,6 +26415,7 @@ function transformedBounds(node, matrix) {
 }
 
 function geometryBounds(layer, node, art, world = activeWorldMatrix(layer.id)) {
+  layer = envelopeLayer(layer)
   if (layer.kind === 'ellipse') {
     const rx = layer.width / 2, ry = layer.height / 2
     const center = world.transformPoint({x: layer.x + rx, y: layer.y + ry})
@@ -26468,6 +26763,7 @@ function draw() {
     art.append(reveal)
     targets.set(layer.id,guide)
   }
+  drawEnvelopeGuide(art, layer)
   const target = targets.get(selectionGroup || layer?.id)
   if (mask && target) {
     const outline = artwork(layer, {fill: 'none', stroke: '#ab8bff', opacity: 1,
@@ -26488,7 +26784,7 @@ function draw() {
       const groupBounds = selectionBounds(selectionGroup, targets, art)
       if (groupBounds) geometry = groupBounds
       else box.hidden = true
-    } else if (target && (mask || compoundMember || world && !world.isIdentity || !project.demo && layer?.kind === 'path')) {
+    } else if (target && (mask || compoundMember || world && !world.isIdentity || !project.demo && (layer?.kind === 'path' || envelopeFor(layer)))) {
       geometry = geometryBounds(layer, target, art)
     }
     const [x, y, boxWidth, boxHeight] = geometry
@@ -26499,7 +26795,7 @@ function draw() {
     const locked = lockedNodes.has(id)
     box.classList.toggle('locked', locked)
     const showHandles = id && !box.hidden && !locked && tool === 'select' && !grouping
-      && (!drag || drag.handle) && geometry.every(Number.isFinite)
+      && envelopeGuide !== id && (!drag || drag.handle) && geometry.every(Number.isFinite)
     box.classList.toggle('handles', Boolean(showHandles))
     box.classList.toggle('resizable', boxWidth > 0 && boxHeight > 0)
     if (showHandles) selectionFrame = {id, x, y, width: boxWidth, height: boxHeight}
@@ -26531,8 +26827,9 @@ const timelinePackageFormats = {
 }
 const GIF_PLAYBACK_FPS = 50
 const gifMaxPlays = 65_536
+const webpMaxPlays = 65_535
 const spriteExport = 'sprite-sheet'
-const timedExportLabels = {apng: 'Animated PNG', gif: 'Animated GIF', mov: 'QuickTime', mp4: 'H.264 MP4', prores: 'ProRes', lottie: 'Lottie JSON', [spriteExport]: 'Sprite sheet'}
+const timedExportLabels = {apng: 'Animated PNG', gif: 'Animated GIF', webp: 'Animated WebP', mov: 'QuickTime', mp4: 'H.264 MP4', prores: 'ProRes', lottie: 'Lottie JSON', [spriteExport]: 'Sprite sheet'}
 const apngRangeTouched = {from: false, to: false}
 let imageExportController = null
 
@@ -26652,7 +26949,7 @@ function updatePngSize() {
   $('#png-format-field').hidden = !imageWorkspace
   format.disabled = !imageWorkspace || busy
   for (const option of format.options) {
-    if ([spriteExport, 'apng', 'gif', 'lottie'].includes(option.value)) option.hidden = option.disabled = !animation
+    if ([spriteExport, 'apng', 'gif', 'webp', 'lottie'].includes(option.value)) option.hidden = option.disabled = !animation
     else if (Object.hasOwn(timelinePackageFormats, option.value) || Object.hasOwn(timedExportLabels, option.value)) {
       option.hidden = option.disabled = !video
     }
@@ -26663,7 +26960,10 @@ function updatePngSize() {
   const output = format.value
   const timed = Object.hasOwn(timedExportLabels, output)
   const jpeg = output === 'jpeg', gif = output === 'gif', movie = isMovieExport(output), sprite = output === spriteExport
-  const lottie = output === 'lottie'
+  const lottie = output === 'lottie', webp = output === 'webp'
+  const direction = webp ? $('#webp-direction').value : null
+  $('#webp-direction-field').hidden = !webp
+  $('#webp-direction').disabled = !webp || busy
   const lottieMode = lottie ? $('#lottie-mode').value : null
   const hasLoop = timed && !movie && !sprite && !lottie
   const label = jpeg ? 'JPEG' : timedExportLabels[output] ?? 'PNG'
@@ -26730,15 +27030,15 @@ function updatePngSize() {
       input.max = doc.timeline.frames - 1
       if (!apngRangeTouched[name]) input.value = name === 'from' ? 0 : doc.timeline.frames - 1
     }
-    const maxPlays = gif ? gifMaxPlays : 2**32 - 1
+    const maxPlays = gif ? gifMaxPlays : webp ? webpMaxPlays : 2**32 - 1
     $('#apng-loop').max = maxPlays
-    $('#apng-loop-hint').textContent = gif
+    $('#apng-loop-hint').textContent = gif || webp
       ? '0 repeats forever. 1 plays once. Up to 32 MiB.'
       : '0 repeats forever. Up to 32 MiB.'
     options = timedExportOptions(maxPlays)
   }
   $('#png-artboard').textContent = video && !timed ? `${board.name} · Frame ${videoFrame}` : board.name
-  const count = options?.frames
+  const count = direction === 'ping-pong' && options?.frames > 1 ? options.frames * 2 - 2 : options?.frames
   $('#png-size').textContent = `${sprite ? 'Cell ' : ''}${width} × ${height} px${count ? ` · ${count} ${count === 1 ? 'frame' : 'frames'}` : ''}`
   const sheet = sprite ? spriteSheetOptions(count, width, height) : null
   const sheetHasSize = sheet?.width != null
@@ -26757,12 +27057,12 @@ function updatePngSize() {
   const pixelsExceeded = timed && count * pixels > ANIMATION_MAX_PIXELS
   const qualityInvalid = settings?.quality != null && (!Number.isInteger(settings.quality) || settings.quality < 1 || settings.quality > 100)
   const opaqueColorInvalid = settings?.background != null && !pngHex.test(settings.background)
-  const badSolid = (sprite || lottie) && $('#png-background').value === 'solid' && !pngHex.test($('#png-hex').value)
+  const badSolid = (sprite || lottie || webp) && $('#png-background').value === 'solid' && !pngHex.test($('#png-hex').value)
   let problem = ''
   if (qualityInvalid) problem = 'Enter a whole quality from 1 to 100.'
   else if (opaqueColorInvalid || badSolid) problem = 'Enter a background color in #RRGGBB format.'
   else if (rangesInvalid) problem = `Enter an inclusive range from 0 to ${doc.timeline.frames - 1}.`
-  else if (hasLoop && !options.validLoop) problem = `Enter a whole play count from 0 to ${gif ? '65,536' : '4,294,967,295'}.`
+  else if (hasLoop && !options.validLoop) problem = `Enter a whole play count from 0 to ${gif ? '65,536' : webp ? '65,535' : '4,294,967,295'}.`
   else if (framesExceeded) problem = `${label} supports up to 600 frames. Shorten the range.`
   else if ((output === 'mp4' || output === 'prores') && codecWarning) problem = codecWarning
   else if (output === 'mp4' && (width % 2 || height % 2 || width < 2 || height < 2)) problem = 'H.264 MP4 requires even width and height.'
@@ -26776,9 +27076,9 @@ function updatePngSize() {
   control.disabled = Boolean(problem) || busy
   if (!busy && control.dataset.format !== output) {
     control.dataset.format = output
-    control.innerHTML = icon('download') + 'Download ' + (sprite ? 'ZIP' : lottie ? 'JSON' : movie ? output === 'mp4' ? 'MP4' : 'MOV' : gif ? 'GIF' : timed ? 'APNG' : label)
+    control.innerHTML = icon('download') + 'Download ' + (sprite ? 'ZIP' : lottie ? 'JSON' : movie ? output === 'mp4' ? 'MP4' : 'MOV' : gif ? 'GIF' : webp ? 'WebP' : timed ? 'APNG' : label)
   }
-  return problem ? null : {output, label, timed, options, encoding: settings, board, sheet, lottieMode}
+  return problem ? null : {output, label, timed, options, encoding: settings, board, sheet, lottieMode, direction}
 }
 
 async function validImageExport(blob, output) {
@@ -26817,6 +27117,15 @@ async function validImageExport(blob, output) {
       offset += size
     }
     return media && movie && offset === blob.size
+  }
+  if (output === 'webp') {
+    if (blob.size < 70 || blob.type.split(';')[0] !== 'image/webp') return false
+    const data = await blob.slice(0, 52).arrayBuffer()
+    const header = new DataView(data)
+    const tag = offset => String.fromCharCode(...new Uint8Array(data, offset, 4))
+    return tag(0) === 'RIFF' && header.getUint32(4, true) + 8 === blob.size
+      && tag(8) === 'WEBP' && tag(12) === 'VP8X' && (header.getUint8(20) & 2) !== 0
+      && tag(30) === 'ANIM' && tag(44) === 'ANMF'
   }
   if (output === 'gif') {
     if (blob.size < 14 || blob.type.split(';')[0] !== 'image/gif') return false
@@ -26879,6 +27188,7 @@ function setupPngExport() {
     $('#' + id).addEventListener('input', () => { clearError(); updatePngSize() })
   }
   $('#lottie-mode').addEventListener('change', () => { clearError(); updatePngSize() })
+  $('#webp-direction').addEventListener('change', () => { clearError(); updatePngSize() })
   $('#apng-cancel').addEventListener('click', () => imageExportController?.abort())
   $('#png-scale').addEventListener('change', () => { clearError(); updatePngSize() })
   background.addEventListener('change', () => { clearError(); updatePngSize() })
@@ -26896,12 +27206,12 @@ function setupPngExport() {
   picker.addEventListener('input', () => {
     clearError()
     hex.value = picker.value.toUpperCase()
-    if ([spriteExport, 'lottie'].includes($('#png-format').value)) updatePngSize()
+    if ([spriteExport, 'lottie', 'webp'].includes($('#png-format').value)) updatePngSize()
   })
   hex.addEventListener('input', () => {
     clearError()
     if (pngHex.test(hex.value)) picker.value = hex.value
-    if ([spriteExport, 'lottie'].includes($('#png-format').value)) updatePngSize()
+    if ([spriteExport, 'lottie', 'webp'].includes($('#png-format').value)) updatePngSize()
   })
   form.addEventListener('submit', downloadPng)
 }
@@ -26912,13 +27222,13 @@ async function downloadPng(event) {
   if (form.getAttribute('aria-busy') === 'true') return
   const settings = updatePngSize()
   if (!settings) return
-  const {output, label, timed, options, encoding, board, interchange, sheet, lottieMode} = settings
+  const {output, label, timed, options, encoding, board, interchange, sheet, lottieMode, direction} = settings
   const movie = isMovieExport(output)
   const burnCaptions = $('#video-caption-burn').value
   const controller = timed || encoding || interchange || burnCaptions ? new AbortController() : null
   const cancel = $('#apng-cancel'), status = $('#png-status')
   const error = $('#png-error'), control = $('#png-download')
-  const extension = sheet ? 'sprite-sheet.zip' : lottieMode ? 'lottie.json' : movie ? output === 'mp4' ? 'mp4' : 'mov' : output === 'jpeg' ? 'jpg' : output === 'gif' ? 'gif' : 'png'
+  const extension = sheet ? 'sprite-sheet.zip' : lottieMode ? 'lottie.json' : movie ? output === 'mp4' ? 'mp4' : 'mov' : output === 'jpeg' ? 'jpg' : output === 'gif' || output === 'webp' ? output : 'png'
   const filename = interchange ? timelinePackageFilename(output) : imageFilename(extension, board)
   const params = new URLSearchParams()
   if (controller) params.set('revision', String(doc.revision))
@@ -26945,6 +27255,7 @@ async function downloadPng(event) {
         if (sheet.padding) params.set('padding', String(sheet.padding))
       } else if (lottieMode) params.set('lottie_mode', lottieMode)
       else params.set('loop', String(options.loop))
+      if (direction) params.set('direction', direction)
     } else if (mode === 'video' && doc.timeline) params.set('frame', String(videoFrame))
     if (solid) params.set('background', hex)
     if (burnCaptions) params.set('burn_captions',burnCaptions)
@@ -27702,6 +28013,11 @@ document.addEventListener('paste', event => {
 })
 
 document.addEventListener('input', event => {
+  if (event.target.matches('#draw-envelope-form input')) {
+    const {dataset,elements} = event.target.form
+    envelopeDraft = {id:dataset.id,revision:Number(dataset.revision),x:elements.x.value,y:elements.y.value}
+    return
+  }
   if (updateProjectColorDraft(event.target) || editPrototypeField(event.target) || rememberCanvasFrameItem(event.target) || rememberCanvasFrame(event.target)) return
   if (event.target.id === 'photo-mask-feather-slider') {
     const slider = event.target
@@ -27749,6 +28065,13 @@ document.addEventListener('input', event => {
 })
 
 document.addEventListener('submit', async event => {
+  if (event.target.id === 'draw-envelope-form') {
+    event.preventDefault()
+    const {dataset,elements} = event.target
+    await applyEnvelope({action:'set_point',id:dataset.id,index:Number(elements.index.value),handle:elements.handle.value||null,
+      x:elements.x.valueAsNumber,y:elements.y.valueAsNumber},Number(dataset.revision))
+    return
+  }
   const form = event.target
   if (form.hasAttribute('data-stroke-style')) {
     event.preventDefault()
@@ -27927,6 +28250,9 @@ function cliCommands(cli, filePath, shell) {
     ...(jpeg.background && pngHex.test(jpeg.background) ? ['--background', jpeg.background] : []),
     ...(mode === 'video' && doc.timeline ? ['--frame', String(videoFrame)] : []))
   const animationExamples = doc.timeline && (mode === 'draw' || mode === 'video') ? [
+    command('render', imageFilename('webp', board), '--from', '0', '--to', String(Math.min(doc.timeline.frames - 1, 3)),
+      ...(doc.artboards ? ['--board', board.id] : []), '--loop', '0',
+      '--direction', $('#webp-direction').value, '--if-revision', String(doc.revision)),
     command('render', imageFilename('sprite-sheet.zip', board), '--format', spriteExport,
       '--from', '0', '--to', String(Math.min(doc.timeline.frames - 1, 3)),
       ...(doc.artboards ? ['--board', board.id] : [])),
@@ -28299,8 +28625,36 @@ function changeZoom(factor) {
 }
 
 document.addEventListener('click', async event => {
+  const envelopeAction = event.target.closest('button[data-action^="envelope-"]')?.dataset.action
+  if (envelopeAction) {
+    const layer = displayedLayer()
+    if (!layer || mode !== 'draw' || busy || envelopeDrag) return
+    if (envelopeAction === 'envelope-create') {
+      envelopeGuide = layer.id
+      envelopeSource = null
+      await applyEnvelope({action:'create',id:layer.id,rows:2,columns:2},doc.revision)
+    } else if (envelopeAction === 'envelope-guide') {
+      envelopeGuide = envelopeGuide === layer.id ? null : layer.id
+      envelopeSource = null
+      setTool('select'); panels()
+    } else if (envelopeAction === 'envelope-source') {
+      envelopeSource = envelopeSource === layer.id ? null : layer.id
+      setTool(envelopeSource ? 'direct' : 'select'); panels()
+    } else if (envelopeAction === 'envelope-review') {
+      envelopeDraft = null; envelopeError = ''; panels()
+      focusControl($('#draw-envelope-form input[name=x]'))
+    } else {
+      const action = envelopeAction.slice('envelope-'.length)
+      const outline = action === 'release' && $('#envelope-release-outline').checked ? uniqueLayerId('envelope-outline') : undefined
+      if (await applyEnvelope({action,id:layer.id,outline},doc.revision)) {
+        envelopeGuide = envelopeSource = null
+        setTool('select'); panels()
+      }
+    }
+    return
+  }
   const svgLink = event.target.closest('a[data-board-export][href]')
-  if (svgLink && (doc?.compounds || doc?.draw_appearance)) {
+  if (svgLink && (doc?.compounds || doc?.draw_appearance || doc?.draw_envelopes)) {
     event.preventDefault()
     const revision = doc.revision, board = activeBoard().id, workspace = mode
     try {
@@ -28310,7 +28664,8 @@ document.addEventListener('click', async event => {
       if (!await downloadIsCurrent(revision,()=>activeBoard().id===board&&mode===workspace)) return
       saveDownload(svg,svgLink.download)
       const warnings = doc.draw_appearance?.svg_losses ?? []
-      say(['SVG downloaded.', ...(doc.compounds ? ['Compound paths use the current result.'] : []), ...warnings].join(' '))
+      say(['SVG downloaded.', ...(doc.compounds ? ['Compound paths use the current result.'] : []),
+        ...(doc.draw_envelopes ? ['Envelopes export as ordinary paths.'] : []), ...warnings].join(' '))
     } catch (error) { say(error.message,true) }
     return
   }
@@ -28545,7 +28900,22 @@ document.addEventListener('click', async event => {
   else if (action === 'plus' || action === 'minus') changeZoom(action === 'plus' ? 1.2 : 1 / 1.2)
 })
 
+document.addEventListener('pointermove',event=>{
+  if (!envelopeDrag || envelopeDrag.pointer !== event.pointerId) return
+  const {x,y} = envelopeDrag.inverse.transformPoint({x:event.clientX,y:event.clientY})
+  envelopeDrag.dot.setAttribute('cx',x)
+  envelopeDrag.dot.setAttribute('cy',y)
+})
+document.addEventListener('pointerup',event=>finishEnvelopeGuide(event,true))
+document.addEventListener('pointercancel',event=>finishEnvelopeGuide(event,false))
+
 document.addEventListener('change', event => {
+  if (event.target.matches('#draw-envelope-form select')) {
+    const {dataset,elements} = event.target.form
+    envelopeControl = {id:dataset.id,index:Number(elements.index.value),handle:event.target.name==='index'?'':elements.handle.value}
+    envelopeDraft = null
+    panels(); draw(); return
+  }
   if (changeGradientControl(event.target)) return
   if (mode === 'sculpt' && sculptTextureChange(event.target)) return
   if (event.target.id === 'docs-style') { writeDocsDraft('style', event.target.value); return }
@@ -29021,7 +29391,7 @@ function editingField() {
   const field = document.activeElement
   // These forms keep revision-pinned drafts and can be rebuilt during a remote update.
   if (docsComposing) return true
-  if (field?.closest('[data-node-appearance], [data-layer-geometry], #sculpt-transform')) return false
+  if (field?.closest('[data-node-appearance], [data-layer-geometry], #sculpt-transform, #draw-envelope-form')) return false
   return field?.matches('#inspector :is(input:not(#canvas-frame-wrap,#project-color-collection), textarea, select:not(#video-link-clip,#canvas-frame-item-member,#canvas-frame-lines,#prototype-layer,#prototype-action,#prototype-target,#project-color-token,#project-color-layer,#project-color-field,#project-color-bind-token,#project-color-mode,#project-color-mode-from)), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-video-span], [data-audio-edit]) button:not(#video-keep-area)')
 }
 

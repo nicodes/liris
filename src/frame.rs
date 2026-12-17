@@ -160,6 +160,7 @@ impl Change {
             self,
             Self::Component { .. }
                 | Self::Compound { .. }
+                | Self::Envelope { .. }
                 | Self::SetFrame(_)
                 | Self::ClearFrame { .. }
                 | Self::SetFrameItem(_)

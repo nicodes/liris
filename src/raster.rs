@@ -502,6 +502,7 @@ impl Raster {
             view_height: None,
             raster: Some(self),
             typography: None,
+            envelope: None,
             shape_cache: Default::default(),
             instance: None,
             keyframes: Vec::new(),

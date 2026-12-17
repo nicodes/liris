@@ -5,6 +5,7 @@ use super::{LayerSpan, Timeline, layer_sequence};
 use crate::{Change, Document, audio::LinkedAudioEdit, groups::Hierarchy};
 
 mod gestures;
+mod retime;
 mod ripple;
 use gestures::SpanTarget;
 
@@ -136,6 +137,14 @@ impl Document {
             }
             Change::MoveSpan { id, start } => {
                 return self.preview_span(id, SpanTarget::Move(*start));
+            }
+            Change::RetimeClip {
+                id,
+                rate,
+                reverse,
+                ripple,
+            } => {
+                return self.preview_retime(id, *rate, *reverse, *ripple);
             }
             _ => {}
         }

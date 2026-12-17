@@ -8,6 +8,7 @@ mod canvas;
 mod compound_cli;
 mod docs_cli;
 mod draw_animation_import_cli;
+mod envelope_cli;
 mod extensions_cli;
 mod fonts_cli;
 mod gradient_presets_cli;
@@ -308,6 +309,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     }
     if workspace == Workspace::Draw
         && let Some(description) = compound_cli::describe(verb)
+            .or_else(|| envelope_cli::describe(verb))
             .or_else(|| appearance_cli::describe(verb))
             .or_else(|| vector_pdf_cli::describe(verb))
             .or_else(|| draw_animation_import_cli::describe(verb))
@@ -315,6 +317,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         return Ok(description);
     }
 
+    if workspace == Workspace::Sculpt
+        && let Some(description) = sculpt_cli::describe_detail(verb)
+    {
+        return Ok(description);
+    }
     if workspace == Workspace::Canvas
         && let Some(description) = canvas::publication::describe(verb)
     {
@@ -1705,7 +1712,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "lanes" => (vec![], vec![], "", "scene.json".into()),
         "preview-edit" => (
-            vec![argument("change","cut-edit-json-object",true)],
+            vec![argument("change","timing-edit-json-object",true)],
             vec![],
             "JSON",
             r#"scene.json '{"op":"slide","left":"left","id":"middle","right":"right","frames":2}'"#.into(),
@@ -1718,9 +1725,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "retime-clip" => (
             vec![layer()],
-            vec![option("rate","percent",true),option("reverse","boolean",false)],
-            "ID --rate PERCENT [--reverse BOOL]",
-            "scene.json shot --rate 50 --if-revision 3".into(),
+            vec![option("rate","percent",true),option("reverse","boolean",false),option("ripple","boolean",false)],
+            "ID --rate PERCENT [--reverse BOOL] [--ripple BOOL]",
+            "scene.json shot --rate 50 --ripple true --if-revision 3".into(),
         ),
         "clear-span" => (
             vec![layer()],
@@ -1881,8 +1888,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "bake" => (
             vec![argument("output","png-file-or-stdout",true)],
             vec![option("material","exact-material-name",true),option("tile","udim-integer",true),
-                option("map","normal|world-normal|ambient-occlusion",true),option("size","integer-16-through-1024",false),
-                option("rays","integer-1-through-128",false),option("distance","number-greater-than-0-through-4",false)],
+                option("map","normal|detail-normal|world-normal|ambient-occlusion",true),option("size","integer-16-through-1024",false),
+                option("rays","integer-1-through-128",false),option("distance","number-greater-than-0-through-4",false),
+                option("frontal","evaluated-target-bounds-fraction-0-through-4",false),option("rear","evaluated-target-bounds-fraction-0-through-4",false)],
             sculpt_cli::BAKE_SYNTAX,
             "scene.json map.png --material Stone --tile 1001 --map normal".into(),
         ),
@@ -1899,7 +1907,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 option("background", "hex-rgb", false),
             ];
             let syntax = if workspace.supports_timeline() {
-                let mut formats = vec!["apng", "gif", "sequence", "sprite-sheet", "lottie", "jpeg", "jpg", "png"];
+                let mut formats = vec!["apng", "gif", "webp", "sequence", "sprite-sheet", "lottie", "jpeg", "jpg", "png"];
                 if workspace == Workspace::Video {
                     formats.push("mov");
                     formats.push("mp4");
@@ -1918,9 +1926,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                         json!({"name":"--prores-profile","type":"enum","values":liris::ProResProfile::VALUES,"required":false,"default":"hq","formats":["prores"]}),
                         json!({"name":"--alpha","type":"boolean","required":false,"default":false,"formats":["prores"],"profiles":["4444","4444xq"]}),
                     ]);
-                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.mov|OUTPUT.mp4|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|sequence|sprite-sheet|lottie|mov|mp4|prores] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--audio auto|none] [--burn-captions TRACK] [--prores-profile PROFILE] [--alpha BOOL]"
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.webp|OUTPUT.mov|OUTPUT.mp4|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|webp|sequence|sprite-sheet|lottie|mov|mp4|prores] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--direction forward|reverse|ping-pong] [--audio auto|none] [--burn-captions TRACK] [--prores-profile PROFILE] [--alpha BOOL]"
                 } else {
-                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|sequence|sprite-sheet|lottie] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N]"
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.webp|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|webp|sequence|sprite-sheet|lottie] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--direction forward|reverse|ping-pong]"
                 }
             } else {
                 options.push(json!({"name":"--format","type":"enum","required":false,"values":["png","jpeg","jpg"]}));
@@ -1934,6 +1942,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 options.extend([
                     json!({"name":"--columns","type":"integer","minimum":1,"maximum":ANIMATION_MAX_FRAMES,"requires_format":"sprite-sheet","required":false}),
                     json!({"name":"--padding","type":"integer","minimum":0,"maximum":liris::SPRITE_SHEET_MAX_PADDING,"default":0,"requires_format":"sprite-sheet","required":false}),
+                    json!({"name":"--direction","type":"enum","values":["forward","reverse","ping-pong"],"default":"forward","requires_format":"webp","required":false}),
                     json!({"name":"--lottie-mode","type":"enum","values":video::lottie::MODES,"default":"vector","requires_format":"lottie","required":false}),
                 ]);
             }
@@ -2996,7 +3005,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             if verb == "preview-edit" {
                 description["span_preview"] = video::span_preview_help();
                 description["behavior"] = json!(
-                    "Previews slip, roll, slide, ripple, move_span, or set_span without changing the project. Cut previews return requested and clamped deltas. Span previews validate the exact edit and report key shifts. Add --if-revision to check a saved revision."
+                    "Previews slip, roll, slide, ripple, retime_clip, move_span or set_span without changing the project. Cut previews return requested and clamped deltas. Retime previews report exact picture, audio and timeline changes. Span previews report key shifts. Add --if-revision to check a saved revision."
                 );
             } else {
                 let behavior = match verb {
@@ -3049,17 +3058,22 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "retime-clip" => {
             description["behavior"] = json!(
-                "Changes constant clip speed with frame sampling. The current source trim becomes the retimed window. Linked sound follows speed and changes pitch. Other clips and keyframes keep their positions. The timeline grows if needed."
+                "Changes constant clip speed with frame sampling. The current source trim becomes the retimed window. Linked sound follows speed and changes pitch. With ripple disabled, other clips keep their positions and the timeline grows if needed."
             );
             description["limits"] = json!({"minimum_percent":1,"maximum_percent":1000,"decimal_places":2,"maximum_frames":liris::SEQUENCE_MAX_FRAMES});
             description["audio"] = json!(
-                "Linked PCM is resampled with linear interpolation and follows reverse. Broadcast Wave time references, pitch maintenance, variable rate, and retime ripple are unsupported."
+                "Linked PCM follows the speed and direction. Linear interpolation is confined to the selected half-open source range. Broadcast Wave time references, pitch maintenance and variable rate are unsupported."
             );
             description["interchange"] = json!(
                 "Timeline interchange contains sampled picture frames and rendered linked PCM. Speed remains editable in the native project."
             );
+            description["ripple"] = json!({
+                "default":false,
+                "behavior":"Moves later spans, their keys and audio from the original end of the edited clip by its duration change. Locked and sync-excluded tracks stay fixed, except the unlocked edited track and its linked sound track. Overlaps and split linked pairs are rejected.",
+                "preview":"Use preview-edit with the proposed change and --if-revision. Layers use frames and audio ranges use sample frames."
+            });
             description["batch_example"] =
-                json!([{"op":"retime_clip","id":"shot","rate":50,"reverse":false}]);
+                json!([{"op":"retime_clip","id":"shot","rate":50,"reverse":false,"ripple":true}]);
         }
         "set-key" => {
             description["minimum_edit_options"] = json!(1);
@@ -3195,7 +3209,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     "The default renders the base artwork. Supply --frame N to evaluate an existing timeline at a zero-based frame below the frame count."
                 );
                 description["animation_behavior"] = json!(
-                    "Use the .apng or .gif suffix (case insensitive) or set --format apng, gif, or sequence to export the whole timeline or an inclusive zero-based range. An explicit format must agree with .apng and .gif. Each frame uses the same fractional dimension rounding as PNG. APNG and GIF use --loop for total plays, with 0 repeating forever. Use - for APNG or GIF bytes on stdout. Sequences require a new directory and use one-based filenames such as frame_00001.png."
+                    "Use an .apng, .gif or .webp suffix (case insensitive) or set --format apng, gif, webp or sequence. Use --from and --to for an inclusive zero-based range. Each frame uses the same fractional dimension rounding as PNG. APNG, GIF and WebP use --loop for total plays, with 0 repeating forever. Use - for animated image bytes on stdout. Sequences require a new directory and use one-based filenames such as frame_00001.png."
                 );
                 description["animation_limits"] = json!({
                     "maximum_frames": ANIMATION_MAX_FRAMES,
@@ -3203,7 +3217,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     "maximum_apng_bytes": APNG_MAX_BYTES,
                     "maximum_gif_bytes": liris::GIF_MAX_BYTES,
                     "maximum_gif_playback_fps": liris::GIF_MAX_FPS,
-                    "maximum_gif_plays": liris::GIF_MAX_LOOPS
+                    "maximum_gif_plays": liris::GIF_MAX_LOOPS,
+                    "maximum_webp_bytes": liris::WEBP_MAX_BYTES,
+                    "maximum_webp_plays": liris::WEBP_MAX_LOOPS
+                });
+                description["webp"] = json!({
+                    "behavior":"Lossless straight RGBA with exact replacement of changed pixels, including transparent pixels. Consecutive identical frames share one stored hold. Timing rounds cumulative boundaries to milliseconds from the start of the export.",
+                    "direction":"Forward, reverse or ping-pong. The reverse leg omits both endpoints.",
+                    "file_response":["frames","stored_frames","duration_ms","direction","loop","revision","output","bytes"]
                 });
                 description["gif_behavior"] = json!(
                     "GIF stores one image per source frame, with cumulative timing rounded to centiseconds. Timing uses at least two centiseconds per frame, so timelines above 50 fps play at 50 fps with all source frames included. File metadata reports that effective rate. Up to 65536 total plays are supported. On transparent backgrounds alpha below 128 becomes transparent. A supplied #RRGGBB background produces opaque frames."
@@ -3212,6 +3233,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     json!(format!("liris {namespace} render scene.json frame.png --frame 9")),
                     json!(format!("liris {namespace} render scene.json animation.png --format apng --loop 0")),
                     json!(format!("liris {namespace} render scene.json animation.gif --format gif --from 6 --to 9 --loop 2")),
+                    json!(format!("liris {namespace} render scene.json animation.webp --from 6 --to 9 --loop 2 --direction ping-pong --if-revision 1")),
                     json!(format!("liris {namespace} render scene.json frames --format sequence --from 6 --to 9")),
                     json!(format!("liris {namespace} render scene.json sprites.png --format sprite-sheet --columns 4 --padding 2")),
                     json!(format!("liris {namespace} render scene.json animation.json --format lottie --lottie-mode frames")),
@@ -3547,6 +3569,7 @@ fn command_help(workspace: Workspace) -> serde_json::Map<String, Value> {
         .chain(canvas::publication::verbs().filter(|_| workspace == Workspace::Canvas))
         .chain(
             compound_cli::verbs()
+                .chain(envelope_cli::verbs())
                 .chain(appearance_cli::verbs())
                 .chain(vector_pdf_cli::VERBS.iter().copied())
                 .chain(draw_animation_import_cli::VERBS.iter().copied())
@@ -3648,6 +3671,7 @@ fn help(workspace: Workspace) -> Value {
             "Use liris draw inspect for layer or group data and liris draw bounds for document-space geometry. A clip mask is a direct child layer of the group. Selection remains on layers."
         );
         help["compounds"] = compound_cli::help();
+        help["envelopes"] = envelope_cli::help();
         help["appearance"] = appearance_cli::help();
         help["vector_pdf"] = vector_pdf_cli::help();
         help["animation_import"] = draw_animation_import_cli::help();
@@ -4109,20 +4133,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("set-onion", [id, flags @ ..]) => video::onion::edit(id, flags)?,
         ("set-keep-area", [id, flags @ ..]) => video::keep_area(id, flags)?,
         ("set-span" | "clear-span" | "move-span" | "split-layer", _) => video::span_edit(op, a)?,
-        ("retime-clip", [id, rate_flag, rate]) if rate_flag == "--rate" => {
-            json!({"id":id,"rate":finite_number(rate, "--rate")?})
-        }
-        ("retime-clip", [id, rate_flag, rate, reverse_flag, reverse])
-            if rate_flag == "--rate" && reverse_flag == "--reverse" =>
-        {
-            json!({"id":id,"rate":finite_number(rate, "--rate")?,"reverse":reverse.parse::<bool>().map_err(|_|"--reverse expects true or false")?})
-        }
-        ("retime-clip", _) => {
-            return Err(
-                "Expected liris video retime-clip PROJECT ID --rate PERCENT [--reverse BOOL]"
-                    .into(),
-            );
-        }
+        ("retime-clip", _) => video::retime_edit(a)?,
         ("save-tracks", []) if workspace == Workspace::Audio => {
             return Ok(vec![json!({"op":"save_audio_tracks"})]);
         }
@@ -4197,6 +4208,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
 enum AnimationFormat {
     Apng,
     Gif,
+    Webp,
     Sequence,
 }
 
@@ -4250,6 +4262,7 @@ fn render_image(
     let mut burn_captions = None;
     let mut quality = None;
     let mut loops = None;
+    let mut direction = None;
     let mut sheet_columns = None;
     let mut sheet_padding = None;
     let mut sprite_sheet = false;
@@ -4275,6 +4288,9 @@ fn render_image(
                 options.to = Some(video::frame_number(value)?)
             }
             "--loop" if animated && loops.is_none() => loops = Some(video::loop_count(value)?),
+            "--direction" if animated && direction.is_none() => {
+                direction = Some(value.parse::<liris::WebpDirection>()?)
+            }
             "--columns" if animated && sheet_columns.is_none() => {
                 sheet_columns = Some(video::sprite_sheet::columns(value)?)
             }
@@ -4296,16 +4312,17 @@ fn render_image(
                     animation = Some(match value {
                         "apng" if animated => AnimationFormat::Apng,
                         "gif" if animated => AnimationFormat::Gif,
+                        "webp" if animated => AnimationFormat::Webp,
                         "sequence" if animated => AnimationFormat::Sequence,
                         _ if workspace == Workspace::Video => {
                             return Err(
-                                "Render format must be png, jpeg, jpg, apng, gif, sequence, sprite-sheet, lottie, mov, mp4, or prores"
+                                "Render format must be png, jpeg, jpg, apng, gif, webp, sequence, sprite-sheet, lottie, mov, mp4, or prores"
                                     .into(),
                             );
                         }
                         _ if animated => {
                             return Err(
-                                "Render format must be png, jpeg, jpg, apng, gif, sequence, sprite-sheet, or lottie".into()
+                                "Render format must be png, jpeg, jpg, apng, gif, webp, sequence, sprite-sheet, or lottie".into()
                             );
                         }
                         _ => return Err("Render format must be png, jpeg, or jpg".into()),
@@ -4339,7 +4356,7 @@ fn render_image(
                 return Err(format!("Repeated render option {flag}"));
             }
             flag @ ("--frame" | "--from" | "--to" | "--loop" | "--columns" | "--padding"
-            | "--lottie-mode")
+            | "--lottie-mode" | "--direction")
                 if animated =>
             {
                 return Err(format!("Repeated render option {flag}"));
@@ -4351,16 +4368,23 @@ fn render_image(
     let inferred = match suffix {
         Some(ext) if ext.eq_ignore_ascii_case("gif") => Some(AnimationFormat::Gif),
         Some(ext) if ext.eq_ignore_ascii_case("apng") => Some(AnimationFormat::Apng),
+        Some(ext) if ext.eq_ignore_ascii_case("webp") => Some(AnimationFormat::Webp),
         _ => None,
     };
     if let Some(format) = inferred {
         if !animated {
-            return Err("GIF and APNG timeline exports require Draw or Video".into());
+            return Err("GIF, APNG and WebP timeline exports require Draw or Video".into());
         }
         if explicit_format && animation != Some(format) {
             return Err("The render format conflicts with the animation file extension".into());
         }
         animation = Some(format);
+    }
+    if direction.is_some() && animation != Some(AnimationFormat::Webp) {
+        return Err("--direction requires WebP export".into());
+    }
+    if animation == Some(AnimationFormat::Webp) && target != "-" && inferred != animation {
+        return Err("WebP output requires a .webp extension or - for stdout".into());
     }
     options.scale = scale.unwrap_or(1);
     if !prores && (prores_profile.is_some() || prores_alpha.is_some()) {
@@ -4455,9 +4479,18 @@ fn render_image(
     }
     if let Some(format) = animation {
         if frame.is_some() {
-            return Err("--frame cannot be combined with --format apng, gif, or sequence".into());
+            return Err(
+                "--frame cannot be combined with an animated render; use --from and --to".into(),
+            );
         }
-        return render_animation(&snapshot, target, options, format, loops);
+        return render_animation(
+            &snapshot,
+            target,
+            options,
+            format,
+            loops,
+            direction.unwrap_or_default(),
+        );
     }
     if options.from.is_some() || options.to.is_some() || loops.is_some() {
         return Err("--from, --to, and --loop require an animated render format".into());
@@ -4514,6 +4547,7 @@ fn render_animation(
     options: AnimationOptions<'_>,
     format: AnimationFormat,
     loops: Option<u32>,
+    direction: liris::WebpDirection,
 ) -> Result<Option<Value>> {
     let path = Path::new(target);
     let (report, name) = match format {
@@ -4523,7 +4557,9 @@ fn render_animation(
                 return write_binary_stdout(&data);
             }
             (
-                snapshot.write_apng(path, options, loops.unwrap_or(0)),
+                snapshot
+                    .write_apng(path, options, loops.unwrap_or(0))
+                    .map(|report| json!(report)),
                 "apng",
             )
         }
@@ -4533,19 +4569,42 @@ fn render_animation(
                 let data = snapshot.document.render_gif(options, loops)?;
                 return write_binary_stdout(&data);
             }
-            (snapshot.write_gif(path, options, loops), "gif")
+            (
+                snapshot
+                    .write_gif(path, options, loops)
+                    .map(|report| json!(report)),
+                "gif",
+            )
+        }
+        AnimationFormat::Webp => {
+            let loops = loops.unwrap_or(0);
+            if target == "-" {
+                let data = snapshot.document.render_webp(options, loops, direction)?;
+                return write_binary_stdout(&data);
+            }
+            (
+                snapshot
+                    .write_webp(path, options, loops, direction)
+                    .map(|report| json!(report)),
+                "webp",
+            )
         }
         AnimationFormat::Sequence => {
             if loops.is_some() {
-                return Err("--loop applies only to APNG and GIF export".into());
+                return Err("--loop applies only to APNG, GIF and WebP export".into());
             }
             if target == "-" {
                 return Err("A PNG sequence requires a new output directory".into());
             }
-            (snapshot.write_png_sequence(path, options), "sequence")
+            (
+                snapshot
+                    .write_png_sequence(path, options)
+                    .map(|report| json!(report)),
+                "sequence",
+            )
         }
     };
-    let mut result = json!(report.map_err(|error| error.to_string())?);
+    let mut result = report.map_err(|error| error.to_string())?;
     result["revision"] = json!(snapshot.revision);
     result["output"] = json!(target);
     result["format"] = json!(name);
@@ -4553,7 +4612,10 @@ fn render_animation(
     if let Some(board) = options.board {
         result["board"] = json!(board);
     }
-    if matches!(format, AnimationFormat::Apng | AnimationFormat::Gif) {
+    if matches!(
+        format,
+        AnimationFormat::Apng | AnimationFormat::Gif | AnimationFormat::Webp
+    ) {
         result["loop"] = json!(loops.unwrap_or(0));
     }
     Ok(Some(result))
@@ -4764,6 +4826,7 @@ fn run() -> Result<Option<Value>> {
                     && gradient_presets_cli::verbs().any(|value| value == verb)
                 || workspace == Workspace::Draw
                     && compound_cli::verbs()
+                        .chain(envelope_cli::verbs())
                         .chain(appearance_cli::verbs())
                         .chain(vector_pdf_cli::VERBS.iter().copied())
                         .chain(draw_animation_import_cli::VERBS.iter().copied())
@@ -4849,6 +4912,9 @@ fn run() -> Result<Option<Value>> {
         return Ok(Some(liris::CodecTools::availability()));
     }
 
+    if workspace == Workspace::Sculpt && sculpt_cli::DETAIL_VERBS.contains(&input[0].as_str()) {
+        return sculpt_cli::run_detail(&input[0], &input[1..]);
+    }
     if workspace == Workspace::Audio && audio::strip_silence::VERBS.contains(&input[0].as_str()) {
         return audio::strip_silence::run(&input);
     }
@@ -4918,6 +4984,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Draw && appearance_cli::verbs().any(|verb| verb == op) {
         return appearance_cli::run(&op, &project, &input);
+    }
+    if workspace == Workspace::Draw && envelope_cli::verbs().any(|verb| verb == op) {
+        return envelope_cli::run(&op, &project, &input);
     }
     if workspace == Workspace::Draw && compound_cli::verbs().any(|verb| verb == op) {
         return compound_cli::run(&op, &project, &input);

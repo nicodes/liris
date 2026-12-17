@@ -1759,6 +1759,82 @@ fn studio_exports_revision_checked_apng_with_inclusive_range_and_loop_count() {
 }
 
 #[test]
+fn studio_webp_download_matches_cli_and_requires_current_revision() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--title", "Timed Clip"]);
+    studio.get("/export.webp?revision=0").assert_status(422);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"set_timeline","fps":29.97,"frames":5},
+                {"op":"create","kind":"rectangle","id":"marker","x":3,"y":5,"width":8,"height":9,"opacity":0.5},
+                {"op":"set_span","id":"marker","start":1,"end":3}
+            ]}),
+        )
+        .assert_status(200);
+    let source = fs::read(&studio.project).unwrap();
+    let reply = studio
+        .get("/export.webp?revision=1&board=main&scale=2&from=1&to=4&loop=3&direction=ping-pong");
+    reply.assert_status(200);
+    assert!(reply.headers.contains("content-type: image/webp"));
+    assert!(reply.headers.contains("cache-control: no-store"));
+    assert!(
+        reply
+            .headers
+            .contains("attachment; filename=\"timed-clip-main.webp\"")
+    );
+    let cli = workspace
+        .liris()
+        .args([
+            "draw",
+            "render",
+            "main.json",
+            "-",
+            "--format",
+            "webp",
+            "--board",
+            "main",
+            "--scale",
+            "2",
+            "--from",
+            "1",
+            "--to",
+            "4",
+            "--loop",
+            "3",
+            "--direction",
+            "ping-pong",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(reply.body, cli.stdout);
+    for (query, status) in [
+        ("", 400),
+        ("revision=0", 409),
+        ("revision=1&loop=65536", 400),
+        ("revision=1&direction=backwards", 400),
+        ("revision=1&direction=reverse&%64irection=forward", 400),
+        ("revision=1&frame=1", 400),
+        ("revision=1&from=4&to=1", 422),
+        ("revision=1&board=missing", 404),
+    ] {
+        let reply = studio.get(&format!("/export.webp?{query}"));
+        reply.assert_status(status);
+        assert!(!reply.headers.contains("content-disposition"));
+    }
+    assert_eq!(fs::read(&studio.project).unwrap(), source);
+}
+
+#[test]
 fn disconnecting_an_animated_export_client_releases_the_shared_render_slot() {
     let workspace = Workspace::new();
     workspace.draw(&["new", "main.json", "--width", "600", "--height", "600"]);
@@ -15379,4 +15455,67 @@ fn studio_slide_web_links_use_guarded_snapshot_and_shared_pptx() {
         .unwrap();
     assert!(cli_pptx.status.success());
     assert_eq!(studio_pptx.body, cli_pptx.stdout);
+}
+
+#[test]
+fn studio_sculpt_detail_upload_and_projection_match_agent_cli() {
+    let workspace = Workspace::new();
+    fs::write(workspace.0.join("mesh.obj"), support::TRIANGLE_OBJ).unwrap();
+    assert!(
+        workspace
+            .liris()
+            .args(["sculpt", "import", "main.json", "mesh.obj"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let studio = workspace.serve(&["main.json"]);
+    let bake =
+        "/sculpt-bake.png?material=Stone&tile=1001&map=detail-normal&frontal=1&rear=0&size=16";
+    let source = b"v -12 -12 0.2\nv 12 -12 0.2\nv 0 24 0.2\nvn 0 0.6 0.8\nf 1//1 2//1 3//1\n";
+    let upload = |route: &str, body: &[u8]| {
+        studio.raw(&format!("POST {route} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {2}\r\nContent-Length: {1}\r\n\r\n", studio.authority, body.len(), if route.starts_with("/clear") { "application/json" } else { "text/plain" }),body)
+    };
+    studio.get(&format!("{bake}&revision=0")).assert_status(422);
+    upload("/set-detail-source?revision=0&name=private%2Fpart", source).assert_status(422);
+    let placed = upload("/set-detail-source?revision=0&name=Fine+details", source);
+    placed.assert_status(200);
+    assert_eq!(placed.json()["source"]["name"], "Fine details");
+    studio.get(&format!("{bake}&revision=0")).assert_status(409);
+    let response = studio.get(&format!("{bake}&revision=1"));
+    response.assert_status(200);
+    assert!(response.headers.contains("x-liris-bake-coverage:"));
+    let output = workspace
+        .liris()
+        .args([
+            "sculpt",
+            "bake",
+            "main.json",
+            "-",
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--map",
+            "detail-normal",
+            "--size",
+            "16",
+            "--frontal",
+            "1",
+            "--rear",
+            "0",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, response.body);
+    upload("/clear-detail-source?revision=0", b"{}").assert_status(409);
+    upload("/clear-detail-source?revision=1", b"{}").assert_status(200);
+    assert!(
+        studio.get("/state").json()["sculpt"]
+            .get("bake_source")
+            .is_none()
+    );
 }

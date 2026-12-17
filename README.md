@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e32ce3804c6a73629c810473a00f9174cd863cce08124d3912f25c49409027bf -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4f2dc830a0797edfb1fbb7bab22a3f6941aa19351e1a3ec8d526aad76889ba83 -->
 
 # Liris
 
@@ -628,6 +628,26 @@ liris draw export badge.json badge.svg
 The command replaces two unlocked, visible top-level layers with a selected, editable path. Undo restores both inputs. Paint order determines which layer is in front regardless of argument order. Use `union`, `intersect` or `exclude` to keep front paint. Use `subtract` to cut the front shape from the back and keep back paint. Use `reverse-subtract` to cut the back shape from the front and keep front paint.
 
 Each path input can have up to 128 commands and 64 KiB of path data. A combination can have up to 16,384 edges after splitting at intersections. The resulting path can have up to 4,096 commands and 512 KiB of data. Unfilled paths must close their contours. Empty results, unsupported stroke transforms and geometry too small at the working precision return an error without saving the change.
+
+## Bend a shape with an envelope
+
+Select a solid rectangle, ellipse or path in Draw. Choose **Make envelope** and turn on **Mesh controls**. Drag a point or enter its coordinates. A corner or edge handle changes the curvature. You can still edit the source path. SVG and PNG exports show the warped artwork.
+
+```sh
+liris draw new ribbon.json --width 240 --height 180
+liris draw create ribbon.json rectangle banner --x 30 --y 40 --width 180 --height 90 --fill '#296f9d'
+liris draw make-envelope ribbon.json banner --rows 2 --columns 2 --if-revision 1
+liris draw read-envelope ribbon.json banner --if-revision 2
+liris draw set-envelope-point ribbon.json banner 1 --x 120 --y 18 --if-revision 2
+liris draw set-envelope-point ribbon.json banner 4 --x 132 --y 110 --if-revision 3
+liris draw set-envelope-point ribbon.json banner 1 --handle right --x 139 --y 11 --if-revision 4
+liris draw export ribbon.json arch.svg
+liris draw release-envelope ribbon.json banner --if-revision 5
+liris draw undo ribbon.json --if-revision 6
+liris draw expand-envelope ribbon.json banner --if-revision 7
+```
+
+Choose one to four rows and columns of patches. Points start at zero and run left to right, then top to bottom. Coordinates are in drawing units before layer and group transforms. Mesh edits that collapse or fold a patch are refused. **Release envelope** recovers the editable source. **Expand envelope** keeps the warped outline as a regular path. The feature requires static artwork without strokes, gradients or effects.
 
 ## Keep a compound editable in Draw
 
@@ -1731,17 +1751,20 @@ liris video list-renders blink.json
 
 ### Export an animation
 
-Choose **Export video** in Video or the arrow beside **Export SVG** in Draw to download a still PNG or JPEG, animated PNG (APNG) or animated GIF. For animation, choose the first and last frames, scale, background and play count. A play count of zero repeats forever. Each export reads one saved project revision.
+Choose **Export video** in Video or the arrow beside **Export SVG** in Draw to download a still PNG or JPEG, animated PNG (APNG), GIF or WebP. For animation, choose the first and last frames, scale, background and play count. A play count of zero repeats forever. Each export reads one saved project revision.
 
 ```sh
 liris video render scene.json frame-9.jpg --frame 9 --quality 95
 liris video render scene.json motion.png --format apng
+liris draw render scene.json badge.webp --from 6 --to 11 --direction ping-pong --loop 3
 liris video render scene.json badge.gif --loop 2 --background '#ffffff'
 liris video render scene.json excerpt.png --format apng --from 6 --to 9 --scale 2 --background '#ffffff' --loop 3
 liris draw render scene.json sequence --format sequence --from 6 --to 9
 ```
 
-The .gif and .apng suffixes select their encoders in Draw and Video, ignoring case. An explicit format must agree with either suffix. Both endpoints are inclusive and zero-based. Omit them for the full timeline. Use `-` as the GIF or APNG output to write binary data to standard output. For individual PNGs, give the CLI a new directory. Sequence filenames count from one, so frames 6 through 9 produce `frame_00007.png` through `frame_00010.png`. Existing files and directories are protected. An interruption may leave an incomplete sequence.
+The .gif, .apng and .webp suffixes select their encoders in Draw and Video, ignoring case. An explicit format must agree with either suffix. Both endpoints are inclusive and zero-based. Omit them for the full timeline. Use `-` as the GIF, APNG or WebP output to write binary data to standard output. For individual PNGs, give the CLI a new directory. Sequence filenames count from one, so frames 6 through 9 produce `frame_00007.png` through `frame_00010.png`. Existing files and directories are protected. An interruption may leave an incomplete sequence.
+
+**Animated WebP** keeps lossless color and transparency. Choose `forward`, `reverse` or `ping-pong` with `--direction`. Ping-pong turns back without repeating the end frames. Durations follow the timeline rounded to millisecond boundaries. Identical frames can share a longer hold. Use `--loop 0` to repeat forever or 1 to 65,535 for a finite number of plays. This encoder works offline without optional movie codecs.
 
 GIF stores one image per frame with a palette of up to 256 colors. A transparent background reserves one palette entry. Pixels below half opacity become transparent and the rest become opaque. Choose a solid background to blend translucent artwork against that color. Use APNG to preserve partial transparency.
 
@@ -2175,7 +2198,7 @@ Use a self-contained, fixed-rate QuickTime file with one Motion JPEG video track
 
 ### Set the speed of a clip
 
-In Video, select a movie clip and open **Speed and duration**. Enter a percentage and optionally enable reverse playback. Linked audio follows the picture and changes pitch. Other clips and keyframes stay in place. The operation refuses a collision on the same track.
+In Video, select a movie clip and open **Speed and duration**. Enter a percentage and optionally enable reverse playback. Linked audio follows the picture and changes pitch. By default, other clips and keyframes stay in place. Choose **Ripple following clips** to preview how a speed change moves later picture and sound. Changes on another client require a fresh preview.
 
 ```sh
 liris video import speed-study.json cut.mov --id shot
@@ -2183,9 +2206,14 @@ liris video retime-clip speed-study.json shot --rate 50 --reverse true --if-revi
 liris video lanes speed-study.json
 liris video render speed-study.json slow-reverse.mov --from 0 --to 5 --if-revision 1
 liris video undo speed-study.json --if-revision 1
+liris video preview-edit speed-study.json '{"op":"retime_clip","id":"shot","rate":50,"ripple":true}' --if-revision 2
+liris video retime-clip speed-study.json shot --rate 50 --ripple true --if-revision 2
+liris video lanes speed-study.json
 ```
 
-This command samples the trimmed source at a constant rate from 1 to 1,000 percent, with up to two decimal places. The timeline supports up to 128 frames. Variable speed, pitch preservation, ripple editing and retiming linked Broadcast Wave clocks are unsupported.
+This command samples the trimmed source at a constant rate from 1 to 1,000 percent, with up to two decimal places. The timeline supports up to 128 frames. Variable speed, pitch preservation and retiming linked Broadcast Wave clocks are unsupported.
+
+A ripple edit moves following clips and keys together. Locked tracks and tracks excluded from synchronization stay fixed, except that the selected picture and its linked audio must move as a pair. A lock on either half, a split pair or a collision can block the entire edit. Undo restores the previous timing in one step.
 
 ### Exchange H.264 video and AAC audio
 
@@ -2624,7 +2652,25 @@ All three outputs are linear 16-bit PNGs. Use `-` as the destination for standar
 
 Use `--size` from 16 to 1,024 for a square map, default 128. For ambient occlusion, choose 1 to 128 rays per covered pixel, default 64. The ray distance must be positive and at most 4. A distance of 1 reaches the longest side length of the transformed mesh's bounding box. Each bake allows up to 16,777,216 rays. For dense or overlapping meshes, lower the size or ray count if the work limit is exceeded.
 
-A tile must contain a covered pixel center. For overlapping UVs, the first triangle at that center wins. Uncovered pixels use an open sky or a normal pointing along positive Z. High-resolution source meshes and projection cages are unsupported.
+A tile must contain a covered pixel center. For overlapping UVs, the first triangle at that center wins. Uncovered pixels use an open sky or a normal pointing along positive Z. Custom projection cages are unsupported.
+
+### Bake surface detail from a second mesh
+
+In Sculpt, open **Textures → Bake maps** and choose a **High-detail source**. Supply an aligned OBJ in project coordinates. The target mesh provides the UVs. Choose **High-detail normal**, preview the coverage and save a PNG or apply the result as a normal map. This example uses two triangles and a sloped source.
+
+```sh
+printf '%s\n' 'usemtl Field' 'v 0 0 0' 'v 1 0 0' 'v 1 1 0' 'v 0 1 0' 'vt 0 0' 'vt 1 0' 'vt 1 1' 'vt 0 1' 'f 1/1 2/2 3/3' 'f 1/1 3/3 4/4' > field-bake.obj
+printf '%s\n' 'v 0 0 .1' 'v 1 0 .1' 'v 1 1 .35' 'v 0 1 .35' 'f 1 2 3' 'f 1 3 4' > field-relief.obj
+liris sculpt import field-bake.json field-bake.obj
+liris sculpt set-detail-source field-bake.json field-relief.obj --name 'Sloped surface' --if-revision 0
+liris sculpt read-detail-source field-bake.json
+liris sculpt bake field-bake.json field-relief.png --map detail-normal --material Field --tile 1001 --size 128 --frontal 0.5 --rear 0 --if-revision 1
+liris sculpt set-mesh-map field-bake.json field-relief.png --map normal --material Field --tile 1001 --if-revision 1
+liris sculpt clear-detail-source field-bake.json --if-revision 2
+liris sculpt undo field-bake.json --if-revision 3
+```
+
+The source is embedded in the native project. The bake starts at the frontal limit, traces inward and uses the first front-facing surface within the two limits. Enter each distance as a fraction of the evaluated target bounds, from 0 through 4, with at least one positive value. Misses and uncovered pixels are neutral. When writing to a file the command reports hits and misses. Review these counts before assigning the map.
 
 ### Use normal and occlusion maps on a material
 

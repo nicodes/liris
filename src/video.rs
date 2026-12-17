@@ -571,6 +571,37 @@ pub(super) fn cut_help() -> Value {
     })
 }
 
+pub(super) fn retime_edit(args: &[String]) -> Result<Value> {
+    let [id, flags @ ..] = args else {
+        return Err("Expected liris video retime-clip PROJECT ID --rate PERCENT [--reverse BOOL] [--ripple BOOL]".into());
+    };
+    let mut options = json!({"id":id});
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        let value = flags
+            .next()
+            .ok_or_else(|| format!("{flag} requires a value"))?;
+        let key = match flag.as_str() {
+            "--rate" if options.get("rate").is_none() => {
+                options["rate"] = json!(crate::finite_number(value, flag)?);
+                continue;
+            }
+            "--reverse" if options.get("reverse").is_none() => "reverse",
+            "--ripple" if options.get("ripple").is_none() => "ripple",
+            _ => return Err(format!("Unknown or repeated retime-clip option {flag}")),
+        };
+        options[key] = json!(
+            value
+                .parse::<bool>()
+                .map_err(|_| format!("{flag} expects true or false"))?
+        );
+    }
+    if options.get("rate").is_none() {
+        return Err("retime-clip requires --rate PERCENT".into());
+    }
+    Ok(options)
+}
+
 pub(super) fn ripple_edit(args: &[String]) -> Result<Value> {
     let [id, first, a, second, b] = args else {
         return Err("Expected liris video ripple PROJECT LAYER --edge in|out --frames N".into());

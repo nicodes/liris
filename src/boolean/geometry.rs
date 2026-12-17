@@ -151,6 +151,11 @@ fn map_element(element: PathEl, transform: impl Fn(Point) -> Point) -> PathEl {
 }
 
 fn outline(layer: &Layer) -> Result<BezPath, String> {
+    if layer.envelope.is_some() {
+        return Err(
+            "expand the Draw envelope before using it in a vector Boolean operation".into(),
+        );
+    }
     let path = match layer.kind {
         Shape::Rectangle => Rect::new(
             layer.x,

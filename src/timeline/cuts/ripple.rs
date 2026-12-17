@@ -15,7 +15,42 @@ impl Document {
     ) -> Result<CutPlan, String> {
         let before = self.require_timeline()?;
         let primary = self.cut_track(id, before)?;
-        let mut plan = Ripple::new(&primary, edge, requested, before)?;
+        let (plan, delta) = Ripple::trim(&primary, edge, requested, before)?;
+        let first = primary.edit(
+            primary.start,
+            primary.end + plan.shift,
+            primary.origin + plan.head_shift,
+            plan.head_shift,
+        );
+        self.plan_ripple_changes(&primary, before, plan, delta, Some(first))
+    }
+
+    pub(super) fn plan_retime_ripple(
+        &self,
+        primary: &Track<'_>,
+        end: u32,
+        before: Timeline,
+    ) -> Result<CutPlan, String> {
+        let shift = i64::from(end) - primary.end;
+        let request =
+            i32::try_from(shift).map_err(|_| "retime ripple exceeds signed frame bounds")?;
+        let delta = Delta::new(request, shift.min(0), shift.max(0))?;
+        let mut plan = Ripple::from_shift(before, primary.end, shift, 0, i64::from(end))?;
+        if let Some((_, last)) = self.layers[primary.index].keyframe_extent() {
+            plan.timeline.frames = plan.timeline.frames.max(last + 1);
+        }
+        // The new sequence owns the edited clip's source map and conformed PCM.
+        self.plan_ripple_changes(primary, before, plan, delta, None)
+    }
+
+    fn plan_ripple_changes(
+        &self,
+        primary: &Track<'_>,
+        before: Timeline,
+        mut plan: Ripple,
+        delta: Delta,
+        first: Option<LayerCut>,
+    ) -> Result<CutPlan, String> {
         let audio = if self.tracks.is_some() {
             self.audio_lane_items(&self.video_lane_items()?, before.fps)?
         } else {
@@ -35,7 +70,7 @@ impl Document {
                 .as_ref()
                 .is_none_or(|tracks| tracks.participates(kind, id))
         };
-        if tracks.is_some() && plan.shift < 0 {
+        if (tracks.is_some() || first.is_none()) && plan.shift < 0 {
             for (index, layer) in self.layers.iter().enumerate() {
                 if index == primary.index
                     || layer.span.is_some_and(|span| {
@@ -59,12 +94,6 @@ impl Document {
                 plan.timeline.frames = plan.timeline.frames.max(clip.end.min(before.frames));
             }
         }
-        let first = primary.edit(
-            primary.start,
-            primary.end + plan.shift,
-            primary.origin + plan.head_shift,
-            plan.head_shift,
-        );
         let mut later = Vec::new();
         for (index, layer) in self.layers.iter().enumerate() {
             if index == primary.index {
@@ -115,9 +144,9 @@ impl Document {
 
         later.sort_by_key(|edit| (edit.before.start, edit.index));
         let mut layers = Vec::with_capacity(later.len() + 1);
-        layers.push(first);
+        layers.extend(first);
         layers.extend(later);
-        let mut result = plan.delta.plan(layers);
+        let mut result = delta.plan(layers);
         result.timeline = Some(TimelineEdit {
             before: before.frames,
             after: plan.timeline.frames,
@@ -134,7 +163,6 @@ impl Document {
 }
 
 struct Ripple {
-    delta: Delta,
     boundary: u32,
     shift: i64,
     head_shift: i64,
@@ -143,12 +171,12 @@ struct Ripple {
 }
 
 impl Ripple {
-    fn new(
+    fn trim(
         track: &Track<'_>,
         edge: RippleEdge,
         requested: i32,
         before: Timeline,
-    ) -> Result<Self, String> {
+    ) -> Result<(Self, Delta), String> {
         let duration = track.end - track.start;
         let (delta, boundary, shift, head_shift, deleted_start) = match edge {
             RippleEdge::In => {
@@ -162,6 +190,19 @@ impl Ripple {
                 (delta, track.end, shift, 0, track.end + shift)
             }
         };
+        Ok((
+            Self::from_shift(before, boundary, shift, head_shift, deleted_start)?,
+            delta,
+        ))
+    }
+
+    fn from_shift(
+        before: Timeline,
+        boundary: i64,
+        shift: i64,
+        head_shift: i64,
+        deleted_start: i64,
+    ) -> Result<Self, String> {
         let frames = u32::try_from(i64::from(before.frames) + shift)
             .map_err(|_| "ripple moves timeline duration outside valid frame bounds")?;
         let timeline = Timeline { frames, ..before };
@@ -173,7 +214,6 @@ impl Ripple {
             end: (deleted_start - shift) as u32,
         });
         Ok(Self {
-            delta,
             boundary: boundary as u32,
             shift,
             head_shift,
@@ -287,6 +327,67 @@ mod tests {
 
     fn change(edge: &str, frames: i32) -> Value {
         json!({"op":"ripple","id":"@selection","edge":edge,"frames":frames})
+    }
+
+    #[test]
+    fn retime_ripple_moves_linked_and_independent_audio_and_respects_fixed_tracks() {
+        let mut doc = scene();
+        audio(&mut doc, "linked", 0, 32_000);
+        doc.edit(&[
+            json!({"op":"trim_clip","id":"linked","start":8_000,"end":24_000}),
+            json!({"op":"link","id":"take","clip":"linked"}),
+            json!({"op":"create","id":"fixed","kind":"rectangle","x":0,"y":0,"width":1,"height":1}),
+            json!({"op":"set_span","id":"fixed","start":4,"end":9}),
+            json!({"op":"save_tracks"}),
+            json!({"op":"set_track","id":"video-1","sync_lock":false}),
+            json!({"op":"set_track","id":"video-2","locked":true}),
+        ])
+        .unwrap();
+        let change = json!({"op":"retime_clip","id":"take","rate":50,"ripple":true});
+        let preview = doc.preview_edit(change.clone()).unwrap();
+        assert_eq!(preview["timeline"], json!({"before":9,"after":12}));
+        assert_eq!(preview["layers"][0]["after"]["end"], 10);
+        assert_eq!(preview["layers"][1]["after"]["start"], 10);
+        assert_eq!(preview["layers"].as_array().unwrap().len(), 2);
+        let expected = preview["audio"].as_array().unwrap();
+        let linked = expected.iter().find(|clip| clip["id"] == "linked").unwrap();
+        assert_eq!(linked["after"]["start"], 8_000);
+        assert_eq!(linked["after"]["end"], 40_000);
+        let cue = expected.iter().find(|clip| clip["id"] == "cue").unwrap();
+        assert_eq!(cue["after"]["start"], 40_000);
+        let unchanged = doc.inspect();
+        assert_eq!(unchanged["timeline"]["frames"], 9);
+
+        let mut locked = doc.clone();
+        locked
+            .edit(&[json!({"op":"set_track","id":"audio-1","locked":true})])
+            .unwrap();
+        let before = locked.inspect();
+        assert!(
+            locked
+                .preview_edit(change.clone())
+                .unwrap_err()
+                .contains("locked")
+        );
+        assert!(
+            locked
+                .edit(std::slice::from_ref(&change))
+                .unwrap_err()
+                .contains("locked")
+        );
+        assert_eq!(locked.inspect(), before);
+
+        doc.edit(&[change]).unwrap();
+        let updated = doc.video_lanes().unwrap();
+        assert_eq!(updated["frames"], 12);
+        let fixed = updated["video"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|clip| clip["id"] == "fixed")
+            .unwrap();
+        assert_eq!(fixed["start"], 4);
+        assert_eq!(fixed["end"], 9);
     }
 
     #[test]

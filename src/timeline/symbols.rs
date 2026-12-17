@@ -616,6 +616,7 @@ impl Document {
             guide: false,
             locked: false,
             track_locked: false,
+            envelope: None,
             shape_cache: Default::default(),
             keyframes: vec![],
             span,

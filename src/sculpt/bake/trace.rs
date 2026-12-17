@@ -1,4 +1,4 @@
-use super::{EvaluatedMesh, Point, check_cancel, cross, dot, sub};
+use super::{EvaluatedMesh, Point, SculptBakeProjection, check_cancel, cross, dot, sub};
 
 pub(super) const EPSILON: f64 = 1e-7;
 const LEAF_TRIANGLES: usize = 6;
@@ -39,7 +39,7 @@ impl Bounds {
     }
 
     fn enter(self, ray: &Ray, limit: f64) -> Option<f64> {
-        let mut near = 0.0_f64;
+        let mut near = ray.minimum;
         let mut far = limit;
         for axis in 0..3 {
             let origin = ray.origin[axis];
@@ -81,10 +81,10 @@ impl Triangle {
         }
     }
 
-    fn hit(&self, ray: &Ray) -> Option<f64> {
+    fn hit(&self, ray: &Ray) -> Option<Hit> {
         let p = cross(ray.direction, self.edge2);
         let det = dot(p, self.edge1);
-        if det == 0.0 {
+        if det == 0.0 || (ray.cull_backfaces && det < 0.0) {
             return None;
         }
         let t = sub(ray.origin, self.a);
@@ -98,8 +98,19 @@ impl Triangle {
             return None;
         }
         let distance = dot(self.edge2, q) / det;
-        (distance > EPSILON * 0.1).then_some(distance)
+        (distance >= ray.minimum).then_some(Hit {
+            distance,
+            triangle: self.id,
+            weights: [1.0 - u - v, u, v],
+        })
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Hit {
+    pub(super) distance: f64,
+    pub(super) triangle: u32,
+    pub(super) weights: Point,
 }
 
 struct Ray {
@@ -107,6 +118,8 @@ struct Ray {
     direction: Point,
     inverse: Point,
     ignored: u32,
+    minimum: f64,
+    cull_backfaces: bool,
 }
 
 struct Node {
@@ -133,8 +146,16 @@ impl Bvh {
         positions: &[Point],
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<Self, String> {
-        let mut triangles = Vec::with_capacity(mesh.triangles.len());
-        for (index, &indices) in mesh.triangles.iter().enumerate() {
+        Self::from_triangles(mesh.triangles, positions, cancelled)
+    }
+
+    pub(super) fn from_triangles(
+        indices: &[[u32; 3]],
+        positions: &[Point],
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Self, String> {
+        let mut triangles = Vec::with_capacity(indices.len());
+        for (index, &indices) in indices.iter().enumerate() {
             if index.is_multiple_of(256) {
                 check_cancel(cancelled)?;
             }
@@ -201,11 +222,55 @@ impl Bvh {
             direction,
             inverse: direction.map(f64::recip),
             ignored,
+            minimum: (EPSILON * 0.1).next_up(),
+            cull_backfaces: false,
         };
-        let mut closest = limit;
+        self.trace(&ray, limit, cancelled).map(|hit| {
+            hit.filter(|hit| hit.distance < limit)
+                .map(|hit| hit.distance)
+        })
+    }
+
+    pub(super) fn projection_hit(
+        &mut self,
+        origin: Point,
+        outward: Point,
+        projection: SculptBakeProjection,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Option<Hit>, String> {
+        // Signed distances keep the origin near zero. Include both endpoints, with a
+        // small tolerance for interpolation and intersection rounding in this normalized frame.
+        let direction = outward.map(|axis| -axis);
+        let tolerance = 16.0 * f64::EPSILON * projection.frontal.max(projection.rear).max(1.0);
+        let ray = Ray {
+            origin,
+            direction,
+            inverse: direction.map(f64::recip),
+            ignored: u32::MAX,
+            minimum: -projection.frontal - tolerance,
+            cull_backfaces: true,
+        };
+        self.trace(&ray, projection.rear + tolerance, cancelled)
+    }
+
+    fn trace(
+        &mut self,
+        ray: &Ray,
+        limit: f64,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Option<Hit>, String> {
+        let mut closest = Hit {
+            distance: limit,
+            triangle: u32::MAX,
+            weights: [0.0; 3],
+        };
         self.remaining = self.remaining.saturating_sub(1);
-        if self.nodes[self.root].bounds.enter(&ray, closest).is_some() {
-            self.visit(self.root, &ray, &mut closest)?;
+        if self.nodes[self.root]
+            .bounds
+            .enter(ray, closest.distance)
+            .is_some()
+        {
+            self.visit(self.root, ray, &mut closest)?;
         }
         if self.remaining == 0 {
             return Err(work_error());
@@ -214,10 +279,10 @@ impl Bvh {
             check_cancel(cancelled)?;
             self.check_at = self.remaining.saturating_sub(CANCEL_INTERVAL);
         }
-        Ok((closest < limit).then_some(closest))
+        Ok((closest.triangle != u32::MAX).then_some(closest))
     }
 
-    fn visit(&mut self, index: usize, ray: &Ray, closest: &mut f64) -> Result<(), String> {
+    fn visit(&mut self, index: usize, ray: &Ray, closest: &mut Hit) -> Result<(), String> {
         match self.nodes[index].kind {
             NodeKind::Leaf { start, len } => {
                 self.remaining = self
@@ -226,9 +291,12 @@ impl Bvh {
                     .ok_or_else(work_error)?;
                 for triangle in &self.triangles[start..start + len] {
                     if ray.ignored != triangle.id
-                        && let Some(distance) = triangle.hit(ray)
+                        && let Some(hit) = triangle.hit(ray)
+                        && (hit.distance < closest.distance
+                            || (hit.distance == closest.distance
+                                && hit.triangle < closest.triangle))
                     {
-                        *closest = closest.min(distance);
+                        *closest = hit;
                     }
                 }
             }
@@ -237,7 +305,7 @@ impl Bvh {
                 let mut children = [left, right].map(|child| {
                     self.nodes[child]
                         .bounds
-                        .enter(ray, *closest)
+                        .enter(ray, closest.distance)
                         .map(|near| (near, child))
                 });
                 if let [Some((a, _)), Some((b, _))] = children
@@ -246,7 +314,7 @@ impl Bvh {
                     children.swap(0, 1);
                 }
                 for (near, child) in children.into_iter().flatten() {
-                    if near <= *closest {
+                    if near <= closest.distance {
                         self.visit(child, ray, closest)?;
                     }
                 }

@@ -129,16 +129,20 @@ impl MeshPool {
             return Ok(Self::default());
         };
         let asset = self.get(&sculpt.asset)?;
-        Ok(Self(BTreeMap::from([(
-            sculpt.asset.clone(),
-            asset.clone(),
-        )])))
+        let mut references = BTreeMap::from([(sculpt.asset.clone(), asset.clone())]);
+        if let Some(source) = &sculpt.bake_source {
+            references.insert(source.asset().into(), self.get(source.asset())?.clone());
+        }
+        Ok(Self(references))
     }
 
     pub(crate) fn validate_loaded_state(&self, sculpt: Option<&mut Sculpt>) -> Result<(), String> {
         let Some(sculpt) = sculpt else { return Ok(()) };
         let asset = self.get(&sculpt.asset)?;
         sculpt.transform.validate()?;
+        if let Some(source) = &sculpt.bake_source {
+            source.validate(self)?;
+        }
         let mut summary = (*asset.summary).clone();
         if sculpt.transform != MeshTransform::default() {
             summary.bounds = asset

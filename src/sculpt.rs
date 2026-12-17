@@ -9,11 +9,14 @@ use serde_json::Value;
 use super::{Document, present};
 
 mod bake;
+mod bake_source;
 pub use bake::{
-    SCULPT_BAKE_DEFAULT_RAYS, SCULPT_BAKE_DEFAULT_SIZE, SCULPT_BAKE_MAX_DISTANCE,
-    SCULPT_BAKE_MAX_RAYS, SCULPT_BAKE_MAX_SIZE, SCULPT_BAKE_MIN_SIZE, SCULPT_BAKE_RAY_BUDGET,
-    SculptBakeMap, SculptBakeOptions,
+    SCULPT_BAKE_DEFAULT_RAYS, SCULPT_BAKE_DEFAULT_SIZE, SCULPT_BAKE_DETAIL_DEFAULT_DISTANCE,
+    SCULPT_BAKE_MAX_DISTANCE, SCULPT_BAKE_MAX_RAYS, SCULPT_BAKE_MAX_SIZE, SCULPT_BAKE_MIN_SIZE,
+    SCULPT_BAKE_RAY_BUDGET, SculptBakeCoverage, SculptBakeMap, SculptBakeOptions,
+    SculptBakeProjection,
 };
+pub use bake_source::SculptDetailSource;
 mod atlas;
 mod glb;
 mod mesh_map;
@@ -246,6 +249,8 @@ pub(super) struct Sculpt {
     asset: String,
     transform: MeshTransform,
     summary: Summary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bake_source: Option<bake_source::Source>,
     #[serde(
         default,
         deserialize_with = "deserialize_material_tiles",
@@ -406,6 +411,7 @@ impl Document {
             asset: digest.clone(),
             transform: MeshTransform::default(),
             summary: (*asset.summary).clone(),
+            bake_source: None,
             material_tiles: Some(Arc::clone(&asset.material_tiles)),
             textures: Vec::new(),
             mesh_maps: Vec::new(),

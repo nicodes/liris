@@ -3134,6 +3134,7 @@ fn renders_an_animated_range_and_one_based_png_sequence_from_the_same_snapshot()
         serde_json::json!([
             "apng",
             "gif",
+            "webp",
             "sequence",
             "sprite-sheet",
             "lottie",
@@ -7128,6 +7129,162 @@ fn gif_cli_exports_one_frame_per_key_with_range_relative_delays_and_loop_counts(
 }
 
 #[test]
+fn webp_animation_preserves_rgba_holds_range_direction_and_loops() {
+    use image_webp::{LoopCount, WebPDecoder};
+    use std::{io::Cursor, num::NonZeroU16};
+
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    for namespace in ["draw", "video", "vector"] {
+        let describe = workspace.workspace_ok(namespace, &["describe", "render"]);
+        assert_eq!(describe["animation_limits"]["maximum_webp_plays"], 65535);
+        assert!(
+            describe["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|option| {
+                    option["name"] == "--format"
+                        && option["values"]
+                            .as_array()
+                            .unwrap()
+                            .contains(&json!("webp"))
+                })
+        );
+    }
+    video(&["new", PROJECT, "--width", "73", "--height", "51"]);
+    video(&[
+        "apply",
+        PROJECT,
+        r##"[
+          {"op":"set_timeline","fps":29.97,"frames":7},
+          {"op":"create","id":"red","kind":"rectangle","x":3,"y":4,"width":20,"height":13,"fill":"#db325c","opacity":0.5},
+          {"op":"set_span","id":"red","start":0,"end":2},
+          {"op":"create","id":"blue","kind":"ellipse","x":29,"y":9,"width":17,"height":15,"fill":"#268aca"},
+          {"op":"set_span","id":"blue","start":2,"end":4},
+          {"op":"create","id":"gold","kind":"rectangle","x":45,"y":32,"width":20,"height":13,"fill":"#c08533"},
+          {"op":"set_span","id":"gold","start":5,"end":7}
+        ]"##,
+    ]);
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let report = video(&[
+        "render",
+        PROJECT,
+        "clip.webp",
+        "--loop",
+        "65535",
+        "--if-revision",
+        "1",
+    ]);
+    let bytes = fs::read(workspace.0.join("clip.webp")).unwrap();
+    assert_eq!(report["format"], "webp");
+    assert_eq!(report["direction"], "forward");
+    assert_eq!(report["frames"], 7);
+    assert_eq!(report["stored_frames"], 4);
+    assert_eq!(report["duration_ms"], 234);
+    assert_eq!(report["bytes"], bytes.len());
+
+    let raw = |flags: &[&str]| {
+        let output = workspace
+            .command(&["render", PROJECT, "-", "--format", "webp"])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let png = |frame: &str| {
+        let output = workspace.run(&["render", PROJECT, "-", "--frame", frame]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        decode_rgba_png(&output.stdout).2
+    };
+    let red = png("0");
+    let blue = png("2");
+    let blank = png("4");
+    let gold = png("5");
+    assert!(blank.iter().all(|channel| *channel == 0));
+    assert!(
+        red.chunks_exact(4)
+            .any(|pixel| (120..=135).contains(&pixel[3]))
+    );
+    let verify = |bytes: &[u8], plays, frames: &[(u32, &[u8])]| {
+        let mut decoder = WebPDecoder::new(Cursor::new(bytes)).unwrap();
+        assert_eq!(decoder.dimensions(), (73, 51));
+        assert!(decoder.is_animated());
+        assert!(decoder.has_alpha());
+        assert!(!decoder.is_lossy());
+        assert_eq!(decoder.num_frames() as usize, frames.len());
+        assert_eq!(decoder.loop_count(), plays);
+        assert_eq!(
+            decoder.loop_duration(),
+            frames
+                .iter()
+                .map(|(delay, _)| u64::from(*delay))
+                .sum::<u64>()
+        );
+        let mut pixels = vec![0; 73 * 51 * 4];
+        for (delay, expected) in frames {
+            assert_eq!(decoder.read_frame(&mut pixels).unwrap(), *delay);
+            assert_eq!(&pixels, expected);
+        }
+    };
+    assert_eq!(raw(&["--loop", "65535"]), bytes);
+    verify(
+        &bytes,
+        LoopCount::Times(NonZeroU16::new(65535).unwrap()),
+        &[(67, &red), (66, &blue), (34, &blank), (67, &gold)],
+    );
+    verify(
+        &raw(&["--from", "1", "--to", "4", "--direction", "reverse"]),
+        LoopCount::Forever,
+        &[(33, &blank), (67, &blue), (33, &red)],
+    );
+    verify(
+        &raw(&["--from", "1", "--to", "4", "--direction", "ping-pong"]),
+        LoopCount::Forever,
+        &[(33, &red), (67, &blue), (33, &blank), (67, &blue)],
+    );
+    verify(
+        &raw(&["--from", "4", "--to", "4", "--direction", "ping-pong"]),
+        LoopCount::Forever,
+        &[(33, &blank)],
+    );
+
+    let bytes = raw(&["--background", "#152b75", "--scale", "2"]);
+    let mut opaque = WebPDecoder::new(Cursor::new(&bytes)).unwrap();
+    assert!(!opaque.has_alpha());
+    assert_eq!(opaque.dimensions(), (146, 102));
+    let mut first = vec![0; opaque.output_buffer_size().unwrap()];
+    assert_eq!(opaque.read_frame(&mut first).unwrap(), 67);
+    assert_eq!(&first[..3], &[0x15, 0x2b, 0x75]);
+
+    workspace.fails(&["render", PROJECT, "clip.webp"]);
+    for args in [
+        &["--loop", "65536"][..],
+        &["--direction", "backwards"],
+        &["--direction", "reverse", "--direction", "forward"],
+        &["--frame", "3"],
+        &["--from", "4", "--to", "3"],
+        &["--to", "7"],
+        &["--if-revision", "0"],
+    ] {
+        let mut command = vec!["render", PROJECT, "invalid.webp"];
+        command.extend_from_slice(args);
+        workspace.fails(&command);
+        assert!(!workspace.0.join("invalid.webp").exists());
+    }
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+}
+
+#[test]
 fn canvas_and_draw_arrange_world_bounds_with_history_and_guards() {
     let workspace = Workspace::new();
     workspace.create_project();
@@ -9845,6 +10002,89 @@ fn video_retime_clip_keeps_playback_offsets_and_history() {
         video(&["lanes", PROJECT])["video"][0]["playback"],
         after["video"][0]["playback"]
     );
+}
+
+#[test]
+fn video_retime_ripple_preview_and_apply_share_revision_guards() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let footage = workspace.0.join("ripple-source");
+    fs::create_dir(&footage).unwrap();
+    for index in 0..6 {
+        fs::write(
+            footage.join(format!("ripple-{index:02}.png")),
+            support::photo_png([15 + index * 21, 153, 98, 255]),
+        )
+        .unwrap();
+    }
+    video(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    video(&["set-timeline", PROJECT, "--fps", "24", "--frames", "19"]);
+    video(&[
+        "place-sequence",
+        PROJECT,
+        "shot",
+        "ripple-source",
+        "--start",
+        "3",
+    ]);
+    video(&[
+        "apply",
+        PROJECT,
+        r#"[
+            {"op":"create","id":"later","kind":"rectangle","x":0,"y":0,"width":3,"height":4},
+            {"op":"set_span","id":"later","start":12,"end":16},
+            {"op":"set_key","id":"later","frame":14,"x":8},
+            {"op":"select","id":"shot"}
+        ]"#,
+    ]);
+    let project = workspace.0.join(PROJECT);
+    let before = fs::read(&project).unwrap();
+    let change = r#"{"op":"retime_clip","id":"@selection","rate":50,"ripple":true}"#;
+    let preview = video(&["preview-edit", PROJECT, change, "--if-revision", "3"]);
+    assert_eq!(preview["id"], "shot");
+    assert_eq!(preview["revision"], 3);
+    assert_eq!(preview["timeline"], json!({"before":19,"after":25}));
+    assert_eq!(preview["layers"][0]["after"]["end"], 15);
+    assert_eq!(preview["layers"][1]["id"], "later");
+    assert_eq!(preview["layers"][1]["after"]["start"], 18);
+    assert_eq!(fs::read(&project).unwrap(), before);
+    for flags in [
+        &["--rate", "50", "--ripple", "true", "--if-revision", "2"][..],
+        &["--rate", "50", "--ripple", "maybe"],
+        &["--rate", "50", "--ripple", "true", "--ripple", "false"],
+    ] {
+        let mut args = vec!["retime-clip", PROJECT, "shot"];
+        args.extend_from_slice(flags);
+        workspace.workspace_fails("video", &args);
+        assert_eq!(fs::read(&project).unwrap(), before);
+    }
+    video(&[
+        "retime-clip",
+        PROJECT,
+        "shot",
+        "--ripple",
+        "true",
+        "--rate",
+        "50",
+        "--reverse",
+        "false",
+        "--if-revision",
+        "3",
+    ]);
+    let after = video(&["inspect", PROJECT]);
+    assert_eq!(after["timeline"]["frames"], 25);
+    let later = after["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "later")
+        .unwrap();
+    assert_eq!(later["span"], json!({"start":18,"end":22}));
+    assert_eq!(later["keyframes"][0]["frame"], 20);
+    video(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(video(&["lanes", PROJECT])["frames"], 19);
+    video(&["redo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(video(&["lanes", PROJECT])["frames"], 25);
 }
 
 #[test]
@@ -29374,4 +29614,147 @@ fn docs_slide_web_links_round_trip_guard_text_and_remove() {
             .len(),
         2
     );
+}
+
+#[test]
+fn sculpt_detail_source_lifecycle_and_projection_refusals() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    fs::write(workspace.0.join("target.obj"), support::TRIANGLE_OBJ).unwrap();
+    fs::write(
+        workspace.0.join("source.obj"),
+        b"v -12 -12 0.25\nv 12 -12 0.25\nv 0 24 0.25\nvn 0 0.6 0.8\nf 1//1 2//1 3//1\n",
+    )
+    .unwrap();
+    sculpt(&["import", PROJECT, "target.obj"]);
+    let original = sculpt(&["mesh", PROJECT]);
+    workspace.workspace_fails(
+        "sculpt",
+        &[
+            "set-detail-source",
+            PROJECT,
+            "source.obj",
+            "--name",
+            "/tmp/private",
+            "--if-revision",
+            "0",
+        ],
+    );
+    let source = sculpt(&[
+        "set-detail-source",
+        PROJECT,
+        "source.obj",
+        "--name",
+        "Paint grooves",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(source["source"]["triangles"], 1);
+    fs::remove_file(workspace.0.join("source.obj")).unwrap();
+    assert_eq!(sculpt(&["read-detail-source", PROJECT]), source);
+    assert_eq!(sculpt(&["mesh", PROJECT]), original);
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    for (file, map, front, rear) in [
+        ("invalid.png", "detail-normal", "0", "0"),
+        ("invalid.png", "detail-normal", "4.01", "0"),
+        ("invalid.png", "normal", "1", "1"),
+    ] {
+        workspace.workspace_fails(
+            "sculpt",
+            &[
+                "bake",
+                PROJECT,
+                file,
+                "--material",
+                "Stone",
+                "--tile",
+                "1001",
+                "--map",
+                map,
+                "--frontal",
+                front,
+                "--rear",
+                rear,
+                "--if-revision",
+                "1",
+            ],
+        );
+        assert!(!workspace.0.join(file).exists());
+    }
+    workspace.workspace_fails(
+        "sculpt",
+        &["clear-detail-source", PROJECT, "--if-revision", "0"],
+    );
+    let map = sculpt(&[
+        "bake",
+        PROJECT,
+        "transfer.png",
+        "--material",
+        "Stone",
+        "--tile",
+        "1001",
+        "--map",
+        "detail-normal",
+        "--size",
+        "16",
+        "--frontal",
+        "1",
+        "--rear",
+        "0",
+        "--if-revision",
+        "1",
+    ]);
+    assert!(map["coverage"]["hits"].as_u64().unwrap() > 0);
+    assert_eq!(map["coverage"]["misses"], 0);
+    assert_eq!(
+        map["coverage"]["hits"].as_u64().unwrap() + map["coverage"]["uncovered"].as_u64().unwrap(),
+        16 * 16
+    );
+    let baked = fs::read(workspace.0.join("transfer.png")).unwrap();
+    for (output, revision) in [("transfer.png", "1"), ("stale.png", "0")] {
+        workspace.workspace_fails(
+            "sculpt",
+            &[
+                "bake",
+                PROJECT,
+                output,
+                "--material",
+                "Stone",
+                "--tile",
+                "1001",
+                "--map",
+                "detail-normal",
+                "--if-revision",
+                revision,
+            ],
+        );
+    }
+    assert_eq!(fs::read(workspace.0.join("transfer.png")).unwrap(), baked);
+    assert!(!workspace.0.join("stale.png").exists());
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    assert!(sculpt(&["clear-detail-source", PROJECT, "--if-revision", "1"])["source"].is_null());
+    workspace.workspace_fails(
+        "sculpt",
+        &[
+            "bake",
+            PROJECT,
+            "missing.png",
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--map",
+            "detail-normal",
+            "--if-revision",
+            "2",
+        ],
+    );
+    assert!(!workspace.0.join("missing.png").exists());
+    sculpt(&["undo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(
+        sculpt(&["read-detail-source", PROJECT])["source"],
+        source["source"]
+    );
+    sculpt(&["redo", PROJECT, "--if-revision", "3"]);
+    assert!(sculpt(&["read-detail-source", PROJECT])["source"].is_null());
 }

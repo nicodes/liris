@@ -20,6 +20,9 @@ struct Export<'a> {
 }
 
 pub(super) fn prepare(doc: &Document) -> Result<(Output, SketchDesignReport), String> {
+    if doc.has_draw_envelopes() {
+        return Err("Expand Draw envelopes before exporting to Sketch".into());
+    }
     doc.validate()?;
     if doc.layers.len() + doc.groups.len() > MAX_NODES {
         return Err("Canvas project exceeds the Sketch artwork limit".into());

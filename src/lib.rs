@@ -29,6 +29,7 @@ mod codecs;
 mod components;
 mod compound;
 mod draw_appearance;
+mod envelope;
 use components::{ComponentEdit, ComponentLibrary};
 use compound::{Compound, CompoundEdit};
 use draw_appearance::{
@@ -165,7 +166,8 @@ pub use animation_export::{
     ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AnimationExport, AnimationOptions,
     GIF_MAX_BYTES, GIF_MAX_FPS, GIF_MAX_LOOPS, LOTTIE_MAX_BYTES, LottieMode, MOV_MAX_BYTES,
     MovAudioTrack, SPRITE_SHEET_MAX_PADDING, SPRITE_SHEET_MAX_ZIP_BYTES, SpriteSheet,
-    SpriteSheetExport, SpriteSheetOptions,
+    SpriteSheetExport, SpriteSheetOptions, WEBP_MAX_BYTES, WEBP_MAX_LOOPS, WebpDirection,
+    WebpExport,
 };
 use arrange::Arrange;
 pub use artboards::Artboard;
@@ -229,13 +231,15 @@ pub use raster::{
 };
 pub use sculpt::{
     GLB_MAX_BYTES, GlbPlacement, MeshMapPlacement, OBJ_IMPORT_MAX_BYTES, ObjPlacement,
-    SCULPT_BAKE_DEFAULT_RAYS, SCULPT_BAKE_DEFAULT_SIZE, SCULPT_BAKE_MAX_DISTANCE,
-    SCULPT_BAKE_MAX_RAYS, SCULPT_BAKE_MAX_SIZE, SCULPT_BAKE_MIN_SIZE, SCULPT_BAKE_RAY_BUDGET,
-    SCULPT_MESH_MAP_MAX_BYTES, SCULPT_MESH_MAP_MAX_COUNT, SCULPT_MESH_MAP_MAX_DIMENSION,
-    SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS, SCULPT_TEXTURE_MAX_COUNT,
-    SCULPT_TEXTURE_MAX_DIMENSION, SCULPT_TEXTURE_MAX_LAYERS, SCULPT_TEXTURE_MAX_PIXELS,
-    SCULPT_TEXTURE_MAX_TILE, SculptBakeMap, SculptBakeOptions, SculptMeshMap, SculptRenderOptions,
-    TexturePlacement, USD_MAX_BYTES, USDZ_MAX_BYTES, is_valid_sculpt_material_name,
+    SCULPT_BAKE_DEFAULT_RAYS, SCULPT_BAKE_DEFAULT_SIZE, SCULPT_BAKE_DETAIL_DEFAULT_DISTANCE,
+    SCULPT_BAKE_MAX_DISTANCE, SCULPT_BAKE_MAX_RAYS, SCULPT_BAKE_MAX_SIZE, SCULPT_BAKE_MIN_SIZE,
+    SCULPT_BAKE_RAY_BUDGET, SCULPT_MESH_MAP_MAX_BYTES, SCULPT_MESH_MAP_MAX_COUNT,
+    SCULPT_MESH_MAP_MAX_DIMENSION, SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS,
+    SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION, SCULPT_TEXTURE_MAX_LAYERS,
+    SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, SculptBakeCoverage, SculptBakeMap,
+    SculptBakeOptions, SculptBakeProjection, SculptDetailSource, SculptMeshMap,
+    SculptRenderOptions, TexturePlacement, USD_MAX_BYTES, USDZ_MAX_BYTES,
+    is_valid_sculpt_material_name,
 };
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 use timeline::captions::CaptionTracks;
@@ -748,6 +752,8 @@ struct Layer {
     locked: bool,
     #[serde(skip)]
     track_locked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    envelope: Option<envelope::Envelope>,
     #[serde(skip)]
     shape_cache: timeline::ShapeCache,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -788,6 +794,9 @@ enum FillRule {
 enum Change {
     Appearance {
         edit: AppearanceEdit,
+    },
+    Envelope {
+        edit: envelope::EnvelopeEdit,
     },
     Compound {
         edit: CompoundEdit,
@@ -1358,6 +1367,8 @@ enum Change {
         rate: f64,
         #[serde(default)]
         reverse: bool,
+        #[serde(default)]
+        ripple: bool,
     },
     SetKeepArea {
         id: String,
@@ -1588,6 +1599,7 @@ impl Change {
 
     fn layer_or_group_id_mut(&mut self) -> Option<&mut String> {
         match self {
+            Self::Envelope { edit } => Some(edit.id_mut()),
             Self::Create { id, .. }
             | Self::SetText(SetText { id, .. })
             | Self::TextOnPath(TextOnPath { id, .. })
@@ -2114,6 +2126,7 @@ impl Document {
         }
         candidate.validate_depth_photo()?;
         candidate.validate_draw_appearance()?;
+        candidate.validate_envelopes()?;
         candidate.validate_saved_tracks()?;
         candidate.validate_dash_work()?;
         if let Some(docs) = &mut candidate.docs {
@@ -2225,6 +2238,9 @@ impl Document {
         let mut state = serde_json::to_value(view).expect("valid documents are JSON serializable");
         if self.inspection.is_some() {
             state["has_inspection"] = Value::Bool(true);
+        }
+        if self.has_draw_envelopes() {
+            state["draw_envelopes"] = self.inspect_envelopes().expect("envelopes are validated");
         }
         if self.has_draw_appearance() {
             state["draw_appearance"] = self
@@ -2358,6 +2374,9 @@ impl Document {
         if self.has_symbol_instances() {
             return self.expanded_symbols()?.svg_viewport(id, native);
         }
+        if self.has_draw_envelopes() {
+            return self.project_envelopes()?.svg_viewport(id, native);
+        }
         self.validate()?;
         let boards = self.artboards();
         let board = match id {
@@ -2415,6 +2434,7 @@ impl Document {
             Change::Publication { edit } => self.edit_publication(edit)?,
             Change::Compound { edit } => self.edit_compound(edit)?,
             Change::Appearance { edit } => self.edit_appearance(edit)?,
+            Change::Envelope { edit } => self.edit_envelope(edit)?,
             Change::Component { edit } => self.edit_component(edit, text_work)?,
             Change::Story { edit } => self.edit_publication_story(edit)?,
             Change::ImportPdf { data, replace } => {
@@ -2533,6 +2553,7 @@ impl Document {
                     transform: None,
                     raster: None,
                     typography: None,
+                    envelope: None,
                     shape_cache: Default::default(),
                     instance: None,
                     keyframes: Vec::new(),
@@ -3022,7 +3043,12 @@ impl Document {
             }
             Change::ClearSpan { id } => self.clear_span(&id)?,
             Change::MoveSpan { id, start } => self.move_span(&id, start)?,
-            Change::RetimeClip { id, rate, reverse } => self.retime_clip(&id, rate, reverse)?,
+            Change::RetimeClip {
+                id,
+                rate,
+                reverse,
+                ripple,
+            } => self.retime_clip(&id, rate, reverse, ripple)?,
             Change::SetKeepArea { id, enabled } => self.set_keep_area(&id, enabled)?,
             Change::SetOnion { id, enabled, solo } => self.set_onion(&id, enabled, solo)?,
             Change::SplitLayer { id, new_id, frame } => self.split_layer(&id, new_id, frame)?,
@@ -3169,6 +3195,7 @@ impl Document {
         {
             return Err(format!("selection refers to unknown layer {selection:?}"));
         }
+        self.validate_envelope_count()?;
         self.validate_dash_work()?;
         self.components.validate(self)?;
         self.penpot_libraries.validate()?;
@@ -3429,7 +3456,8 @@ impl Layer {
                 }
             }
         }
-        self.validate_live_effects()
+        self.validate_live_effects()?;
+        self.validate_envelope()
     }
 
     fn write_svg_geometry(

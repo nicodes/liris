@@ -17,6 +17,9 @@ use crate::Result;
 
 pub(super) const VERBS: &[&str] = &[
     "read-sbs",
+    "read-detail-source",
+    "set-detail-source",
+    "clear-detail-source",
     "import-sbs",
     "read-material-sbs",
     "export-sbs",
@@ -860,12 +863,13 @@ pub(super) fn texture_mask_example(verb: &str) -> Value {
     example
 }
 
-pub(super) const BAKE_SYNTAX: &str = "OUTPUT.png|- --material NAME --tile UDIM --map normal|world-normal|ambient-occlusion [--size N] [--rays N] [--distance N]";
+pub(super) const BAKE_SYNTAX: &str = "OUTPUT.png|- --material NAME --tile UDIM --map normal|detail-normal|world-normal|ambient-occlusion [--size N] [--rays N] [--distance N] [--frontal N] [--rear N]";
 
 pub(super) fn bake_help() -> Value {
     json!({
-        "route":"GET [PROJECT_PREFIX]/sculpt-bake.png?revision=N&material=NAME&tile=UDIM&map=normal|world-normal|ambient-occlusion[&size=N][&rays=N][&distance=N]",
+        "route":"GET [PROJECT_PREFIX]/sculpt-bake.png?revision=N&material=NAME&tile=UDIM&map=normal|detail-normal|world-normal|ambient-occlusion[&size=N][&rays=N][&distance=N][&frontal=N][&rear=N]",
         "maps":{
+            "detail-normal":"Project from the embedded high-detail OBJ and encode interpolated source normals in the evaluated target tangent frame.",
             "normal":"Geometric normals expressed in the interpolated tangent basis, with faceted detail on smooth meshes.",
             "world-normal":"Interpolated evaluated vertex normals in world coordinates.",
             "ambient-occlusion":"Cosine-weighted hemisphere rays against the full mesh. White is open, black is occluded."
@@ -874,7 +878,9 @@ pub(super) fn bake_help() -> Value {
         "ambient_occlusion":{"rays":{"minimum":1,"maximum":liris::SCULPT_BAKE_MAX_RAYS,"default":liris::SCULPT_BAKE_DEFAULT_RAYS},"distance":{"minimum_exclusive":0,"maximum":liris::SCULPT_BAKE_MAX_DISTANCE,"default":1,"unit":"longest evaluated mesh bounding-box side"},"maximum_covered_rays":liris::SCULPT_BAKE_RAY_BUDGET},
         "output":"Linear 16-bit PNG, RGB for normal maps and grayscale for ambient occlusion. Baking leaves the project unchanged. File output refuses existing destinations. No texture is needed.",
         "file_fields":["revision","output","bytes","width","height","material","tile","map"],
-        "ao_file_fields":["rays","distance"]
+        "ao_file_fields":["rays","distance"],
+        "detail_source_routes":{"set":"POST [PROJECT_PREFIX]/set-detail-source?revision=N&name=NAME with text/plain OBJ bytes","clear":"POST [PROJECT_PREFIX]/clear-detail-source?revision=N with an empty JSON object"},
+        "detail_projection":{"distance_unit":"longest evaluated target bounding-box side","minimum":0,"maximum":4,"default":liris::SCULPT_BAKE_DETAIL_DEFAULT_DISTANCE,"frame":"Source vertices are in project space. Translate, rotate and scale the target before projecting if needed. Zero disables that side. An inward ray starts at the frontal bound and takes the first front-facing source hit up to the rear bound. Both bounds are inclusive. Equal-depth hits follow source triangle order. Misses write neutral tangent normals.","file_fields":["frontal","rear","coverage"],"source_verbs":DETAIL_VERBS}
     })
 }
 
@@ -899,6 +905,16 @@ pub(crate) fn bake_options<'a>(
             "map" => options.map = liris::SculptBakeMap::parse(raw)?,
             "size" => options.size = integer(key, raw)?,
             "rays" => options.rays = integer(key, raw)?,
+            "frontal" => {
+                options.projection.frontal = raw
+                    .parse()
+                    .map_err(|_| "Expected a numeric frontal distance")?
+            }
+            "rear" => {
+                options.projection.rear = raw
+                    .parse()
+                    .map_err(|_| "Expected a numeric rear distance")?
+            }
             "distance" => {
                 options.distance = raw
                     .parse::<f64>()
@@ -917,6 +933,11 @@ pub(crate) fn bake_options<'a>(
         && (seen.contains("rays") || seen.contains("distance"))
     {
         return Err("Ray count and distance require ambient occlusion".into());
+    }
+    if options.map != liris::SculptBakeMap::DetailNormal
+        && (seen.contains("frontal") || seen.contains("rear"))
+    {
+        return Err("Frontal and rear distances require detail-normal".into());
     }
     options.validate()?;
     Ok(options)
@@ -945,14 +966,19 @@ pub(super) fn bake(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>
     {
         return Err("Expected a .png output path or - for stdout".into());
     }
-    let bytes = snapshot
-        .write_mesh_bake_png(path, &options)
+    let (bytes, coverage) = snapshot
+        .write_mesh_bake_with_coverage(path, &options)
         .map_err(|error| error.to_string())?;
     let mut receipt = json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"width":options.size,"height":options.size,
         "material":options.material,"tile":options.tile,"map":options.map.as_str()});
     if matches!(options.map, liris::SculptBakeMap::AmbientOcclusion) {
         receipt["rays"] = json!(options.rays);
         receipt["distance"] = json!(options.distance);
+    }
+    if let Some(coverage) = coverage {
+        receipt["frontal"] = json!(options.projection.frontal);
+        receipt["rear"] = json!(options.projection.rear);
+        receipt["coverage"] = json!(coverage);
     }
     Ok(Some(receipt))
 }
@@ -1053,5 +1079,86 @@ pub(super) fn export_mesh_map(snapshot: &Snapshot, args: &[String]) -> Result<Op
         .map_err(|error| error.to_string())?;
     Ok(Some(
         json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"material":slot.material,"tile":slot.tile,"map":slot.map.as_str()}),
+    ))
+}
+
+pub(super) const DETAIL_VERBS: &[&str] = &[
+    "read-detail-source",
+    "set-detail-source",
+    "clear-detail-source",
+];
+
+pub(super) fn describe_detail(verb: &str) -> Option<Value> {
+    use crate::{argument, option};
+    let mut args = vec![argument("file", "project-file", true)];
+    let mut options = vec![option(
+        "if-revision",
+        "nonnegative-integer",
+        verb != "read-detail-source",
+    )];
+    let (usage, example) = match verb {
+        "read-detail-source" => ("FILE [--if-revision N]", "field.json"),
+        "set-detail-source" => {
+            args.push(argument("input", "obj-file-or-stdin", true));
+            options.push(option("name", "display-name", true));
+            (
+                "FILE SOURCE.obj|- --name TEXT --if-revision N",
+                "field.json detail.obj --name Detail --if-revision 2",
+            )
+        }
+        "clear-detail-source" => ("FILE --if-revision N", "field.json --if-revision 3"),
+        _ => return None,
+    };
+    Some(json!({
+        "verb":verb,"syntax":format!("liris sculpt {verb} {usage}"),
+        "arguments":args,"options":options,"examples":[format!("liris sculpt {verb} {example}")],
+        "source":"The embedded OBJ supplies detail geometry in project coordinates. Its display name cannot be a path. Undo restores a replaced or removed source. Applied maps and the target mesh stay independent.",
+    }))
+}
+
+pub(super) fn run_detail(verb: &str, args: &[String]) -> Result<Option<Value>> {
+    let setting = verb == "set-detail-source";
+    let count = if setting { 2 } else { 1 };
+    if args.len() < count || !(args.len() - count).is_multiple_of(2) {
+        return Err(format!(
+            "Run liris sculpt describe {verb} for expected arguments."
+        ));
+    }
+    let (mut name, mut revision) = (None, None);
+    for pairs in args[count..].chunks_exact(2) {
+        let [key, value] = [&pairs[0], &pairs[1]];
+        match key.as_str() {
+            "--name" if setting && name.is_none() => name = Some(value.as_str()),
+            "--if-revision" if revision.is_none() => {
+                revision = Some(value.parse::<u64>().map_err(|_| "Invalid revision")?)
+            }
+            _ => return Err(format!("Unexpected or repeated option {key}")),
+        }
+    }
+    let project = ProjectFile::new(&args[0]);
+    let snapshot = if verb == "read-detail-source" {
+        let snapshot = project.read().map_err(|error| error.to_string())?;
+        if revision.is_some_and(|revision| revision != snapshot.revision) {
+            return Err(liris::ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }
+            .to_string());
+        }
+        snapshot
+    } else {
+        let revision = revision.ok_or("Detail source edits require --if-revision N")?;
+        let edit = if setting {
+            let name = name.ok_or("Give the local detail source a display name with --name")?;
+            let bytes = crate::read_source(&args[1], OBJ_IMPORT_MAX_BYTES, "detail OBJ")?;
+            ProjectEdit::sculpt_detail_source(&bytes, name).map_err(|error| error.to_string())?
+        } else {
+            ProjectEdit::SculptDetailSource(None)
+        };
+        project
+            .update(Some(revision), edit)
+            .map_err(|error| error.to_string())?
+    };
+    Ok(Some(
+        json!({"revision":snapshot.revision,"source":snapshot.document.sculpt_detail_source()}),
     ))
 }

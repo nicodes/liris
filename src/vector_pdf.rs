@@ -54,6 +54,9 @@ impl Document {
         board: Option<&str>,
         all: bool,
     ) -> Result<(Vec<u8>, Value), String> {
+        if self.has_draw_envelopes() {
+            return export::prepare(&self.project_envelopes()?, board, all);
+        }
         export::prepare(self, board, all)
     }
 }

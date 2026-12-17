@@ -99,6 +99,7 @@ const ORA: &str = "image/openraster";
 const OBJ: &str = "model/obj";
 const SVG: &str = "image/svg+xml";
 const PNG: &str = "image/png";
+const WEBP: &str = "image/webp";
 const JPEG: &str = "image/jpeg";
 const APNG: &str = "image/apng";
 const GIF: &str = "image/gif";
@@ -226,6 +227,7 @@ fn cut_preview_help() -> Value {
         "maximum_json_bytes":EDIT_LIMIT,
         "request":{"revision":"integer","change":{"op":"slip","id":"layer","frames":2}},
         "ripple_request":{"revision":4,"change":{"op":"ripple","id":"layer","edge":"out","frames":-2}},
+        "retime_request":{"revision":4,"change":{"op":"retime_clip","id":"layer","rate":50,"reverse":false,"ripple":true}},
         "scope":crate::video::cut_help(),
         "span_preview":crate::video::span_preview_help(),
         "linked_clips":crate::video::link_help()
@@ -440,6 +442,9 @@ pub(super) fn help() -> Value {
     help["desktop_organizations"] = json!({"available":liris::org::AVAILABLE,"requires":"--stdio --org-socket PATH --org-service-uid UID"});
     help["png_export"] = json!(
         "GET [PROJECT_PREFIX]/export.png with optional revision, board, frame, scale and background query options. A supplied revision must match the current project revision."
+    );
+    help["webp_export"] = json!(
+        "GET [PROJECT_PREFIX]/export.webp?revision=N[&board=ID&scale=N&background=%23RRGGBB&from=N&to=N&loop=N&direction=forward|reverse|ping-pong]"
     );
     help["slides"] = crate::docs_cli::slide_help();
     help["slide_masters"] = crate::master_cli::help();
@@ -829,6 +834,7 @@ pub(super) fn help() -> Value {
     help["publication_tables"] = crate::canvas::tables::help();
     help["draw_compounds"] = crate::compound_cli::help();
     help["draw_appearance"] = crate::appearance_cli::help();
+    help["draw_envelopes"] = crate::envelope_cli::help();
     help["draw_vector_pdf"] = crate::vector_pdf_cli::help();
     help["draw_animation_import"] = crate::draw_animation_import_cli::help();
     help["canvas_components"] = crate::canvas::component_cli::help();
@@ -2091,6 +2097,13 @@ impl Studio {
                             .render_gif_cancellable(animation, loops, cancelled)
                             .map_err(render_error)?,
                     ),
+                    AnimationRender::Webp { loops, direction } => (
+                        WEBP,
+                        ".webp",
+                        document
+                            .render_webp_cancellable(animation, loops, direction, cancelled)
+                            .map_err(render_error)?,
+                    ),
                     AnimationRender::Lottie(mode) => (
                         JSON,
                         ".lottie.json",
@@ -2756,9 +2769,9 @@ impl Studio {
                 current_revision: snapshot.revision,
             }));
         }
-        let bytes = snapshot
+        let (bytes, coverage) = snapshot
             .document
-            .bake_mesh_png_cancellable(options, || cancelled.load(Ordering::Relaxed))
+            .bake_mesh_with_coverage(options, || cancelled.load(Ordering::Relaxed))
             .map_err(render_error)?;
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
         let material = filename_slug(&options.material, "material");
@@ -2768,11 +2781,19 @@ impl Studio {
             options.tile,
             options.map.as_str()
         );
-        attachment(
+        let mut reply = attachment(
             PNG,
             body,
             &export_filename(&info.filename, None, &extension),
-        )
+        )?;
+        if let Some(coverage) = coverage {
+            let encoded = serde_json::to_string(&coverage).expect("numeric coverage");
+            reply.headers_mut().insert(
+                HeaderName::from_static("x-liris-bake-coverage"),
+                HeaderValue::from_str(&encoded).expect("ASCII coverage"),
+            );
+        }
+        Ok(reply)
     }
 
     fn sculpt_png(
@@ -3846,6 +3867,32 @@ impl Studio {
                     .create(imported_title(filename, format.extension()), document)?;
                 Ok(json_reply(StatusCode::CREATED, info))
             }
+            Post::SculptDetailSource {
+                project,
+                revision,
+                name,
+            } => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit = if let Some(name) = name {
+                    ProjectEdit::sculpt_detail_source(&body, &name).map_err(ApiError::edit)?
+                } else {
+                    if !serde_json::from_slice::<serde_json::Map<String, Value>>(&body)
+                        .is_ok_and(|object| object.is_empty())
+                    {
+                        return Err(ApiError::invalid(
+                            "Clearing the detail source requires an empty JSON object",
+                        ));
+                    }
+                    ProjectEdit::SculptDetailSource(None)
+                };
+                let saved = ProjectFile::new(path)
+                    .update(Some(revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"source":saved.document.sculpt_detail_source()}),
+                ))
+            }
             Post::PlaceMesh(format, project, revision) => {
                 let (_, path) = self.map_project(project.as_deref())?;
                 let edit = format.place(&body).map_err(ApiError::edit)?;
@@ -4729,6 +4776,11 @@ enum Post {
         allow_loss: bool,
     },
     PlaceMesh(MeshInput, Option<String>, u64),
+    SculptDetailSource {
+        project: Option<String>,
+        revision: u64,
+        name: Option<String>,
+    },
     SetTexture(Option<String>, TextureUpload),
     SetMeshMap(Option<String>, MeshMapRequest),
     PlaceAudio(AudioFormat, Option<String>, WavPlacement),
@@ -5082,6 +5134,25 @@ impl Post {
                         id.map(str::to_owned),
                         parse_texture_query(query, TextureQueryKind::Upload)?,
                     ));
+                }
+                if matches!(operation, "set-detail-source" | "clear-detail-source") {
+                    let (revision, mut fields) =
+                        revision_query_fields(query, "Sculpt detail source")?;
+                    let name = if operation == "set-detail-source" {
+                        Some(fields.remove("name").ok_or_else(|| {
+                            ApiError::invalid("Expected a detail source display name")
+                        })?)
+                    } else {
+                        None
+                    };
+                    if !fields.is_empty() {
+                        return Err(ApiError::invalid("Unexpected detail source options"));
+                    }
+                    return Ok(Self::SculptDetailSource {
+                        project: id.map(str::to_owned),
+                        revision,
+                        name,
+                    });
                 }
                 if let Some((format, label)) = match operation {
                     "place-obj" => Some((MeshInput::Obj, "OBJ placement")),
@@ -6313,6 +6384,7 @@ impl AsRef<[u8]> for SlottedBody {
 enum AnimatedImage {
     Apng,
     Gif,
+    Webp,
     Mov,
     Mp4,
     ProRes,
@@ -6325,6 +6397,7 @@ impl AnimatedImage {
         match self {
             Self::Apng => "APNG",
             Self::Gif => "GIF",
+            Self::Webp => "WebP",
             Self::Mov => "QuickTime",
             Self::Mp4 => "H.264 MP4",
             Self::ProRes => "ProRes",
@@ -6337,10 +6410,23 @@ impl AnimatedImage {
 enum AnimationRender {
     Apng(u32),
     Gif(u32),
-    SpriteSheet { columns: Option<u32>, padding: u32 },
+    Webp {
+        loops: u32,
+        direction: liris::WebpDirection,
+    },
+    SpriteSheet {
+        columns: Option<u32>,
+        padding: u32,
+    },
     Lottie(liris::LottieMode),
-    Mov { quality: u8, include_audio: bool },
-    Mp4 { quality: u8, include_audio: bool },
+    Mov {
+        quality: u8,
+        include_audio: bool,
+    },
+    Mp4 {
+        quality: u8,
+        include_audio: bool,
+    },
     ProRes(liris::ProResOptions),
 }
 
@@ -6593,6 +6679,7 @@ fn parse_image_query(
     jpeg: bool,
 ) -> ApiResult<ImageOptions> {
     let animated = animation.is_some();
+    let webp = animation == Some(AnimatedImage::Webp);
     let quality_movie = matches!(animation, Some(AnimatedImage::Mov | AnimatedImage::Mp4));
     let prores = animation == Some(AnimatedImage::ProRes);
     let mov = quality_movie || prores;
@@ -6612,6 +6699,7 @@ fn parse_image_query(
     let mut from = None;
     let mut to = None;
     let mut loops = None;
+    let mut direction = None;
     let mut quality = None;
     let mut include_audio = None;
     let mut profile = None;
@@ -6743,6 +6831,16 @@ fn parse_image_query(
                 "loop" if animated && loops.is_none() => {
                     loops = Some(crate::video::loop_count(&value).map_err(ApiError::invalid)?);
                 }
+                "direction" if webp && direction.is_none() => {
+                    direction = Some(
+                        value
+                            .parse::<liris::WebpDirection>()
+                            .map_err(ApiError::invalid)?,
+                    );
+                }
+                "direction" if webp => {
+                    return Err(ApiError::invalid("Repeated WebP query key direction"));
+                }
                 "frame" if animated => {
                     return Err(ApiError::invalid(format!(
                         "{media} exports use from and to instead of frame",
@@ -6779,6 +6877,19 @@ fn parse_image_query(
             AnimatedImage::Gif => AnimationRender::Gif(
                 crate::video::gif_loop_count(loops.unwrap_or(0)).map_err(ApiError::invalid)?,
             ),
+            AnimatedImage::Webp => {
+                let loops = loops.unwrap_or(0);
+                if loops > liris::WEBP_MAX_LOOPS {
+                    return Err(ApiError::invalid(format!(
+                        "WebP plays must be between 0 and {}",
+                        liris::WEBP_MAX_LOOPS
+                    )));
+                }
+                AnimationRender::Webp {
+                    loops,
+                    direction: direction.unwrap_or_default(),
+                }
+            }
             AnimatedImage::SpriteSheet => AnimationRender::SpriteSheet {
                 columns,
                 padding: padding.unwrap_or(0),
@@ -7318,7 +7429,14 @@ where
             liris::MAX_DXF_BYTES,
             "Choose a DWG or text DXF drawing of at most 8 MiB",
         ),
-        Post::ImportMesh(MeshInput::Obj) | Post::PlaceMesh(MeshInput::Obj, ..) => (
+        Post::SculptDetailSource { name: None, .. } => (
+            JSON,
+            64,
+            "Clearing the detail source requires an empty JSON object",
+        ),
+        Post::SculptDetailSource { name: Some(_), .. }
+        | Post::ImportMesh(MeshInput::Obj)
+        | Post::PlaceMesh(MeshInput::Obj, ..) => (
             TXT,
             OBJ_IMPORT_MAX_BYTES,
             "Choose an OBJ file of at most 8 MiB",
@@ -8110,6 +8228,7 @@ where
                 "export.png"
                     | "export.apng"
                     | "export.gif"
+                    | "export.webp"
                     | "export.jpg"
                     | "export.mov"
                     | "export.mp4"
@@ -8120,6 +8239,7 @@ where
                 let animation = match endpoint {
                     "export.apng" => Some(AnimatedImage::Apng),
                     "export.gif" => Some(AnimatedImage::Gif),
+                    "export.webp" => Some(AnimatedImage::Webp),
                     "export.mov" => Some(AnimatedImage::Mov),
                     "export.mp4" => Some(AnimatedImage::Mp4),
                     "export.prores.mov" => Some(AnimatedImage::ProRes),

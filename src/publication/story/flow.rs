@@ -198,6 +198,7 @@ fn append_paint(
         raster: None,
         typography: None,
         instance: None,
+        envelope: None,
         shape_cache: Default::default(),
         keyframes: Vec::new(),
         span: None,

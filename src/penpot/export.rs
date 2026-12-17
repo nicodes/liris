@@ -41,6 +41,9 @@ struct Context<'a> {
 }
 
 pub(super) fn prepare(document: &Document) -> Result<(Output, PenpotReport), String> {
+    if document.has_draw_envelopes() {
+        return Err("Expand Draw envelopes before exporting to Penpot".into());
+    }
     document.validate()?;
     if document.layers.len() + document.groups.len() > MAX_SHAPES {
         return Err("Canvas project exceeds the Penpot shape limit".into());

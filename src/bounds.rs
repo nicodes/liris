@@ -185,6 +185,9 @@ pub(super) fn rectangle_extent(
 }
 
 pub(super) fn layer_extent(layer: &Layer, parent: Matrix) -> Result<Extent, String> {
+    if let Some(layer) = layer.projected_envelope_layer()? {
+        return layer_extent(&layer, parent);
+    }
     let world = parent.compose(layer.transform.unwrap_or(Matrix::IDENTITY))?;
     let Layer {
         x,

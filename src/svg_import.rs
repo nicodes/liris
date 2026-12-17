@@ -1033,6 +1033,7 @@ fn to_layer(
         transform: None,
         raster: None,
         typography: None,
+        envelope: None,
         shape_cache: Default::default(),
         instance: None,
         keyframes: Vec::new(),

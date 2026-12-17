@@ -7,6 +7,8 @@ use super::{
     texture::SCULPT_TEXTURE_MAX_TILE,
 };
 
+mod detail;
+pub use detail::{SCULPT_BAKE_DETAIL_DEFAULT_DISTANCE, SculptBakeCoverage, SculptBakeProjection};
 mod trace;
 use trace::Bvh;
 
@@ -24,6 +26,7 @@ const UNCOVERED: u32 = u32::MAX;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SculptBakeMap {
     Normal,
+    DetailNormal,
     WorldNormal,
     AmbientOcclusion,
 }
@@ -32,15 +35,20 @@ impl SculptBakeMap {
     pub fn parse(value: &str) -> Result<Self, String> {
         match value {
             "normal" => Ok(Self::Normal),
+            "detail-normal" => Ok(Self::DetailNormal),
             "world-normal" => Ok(Self::WorldNormal),
             "ambient-occlusion" => Ok(Self::AmbientOcclusion),
-            _ => Err("Sculpt bake map must be normal, world-normal or ambient-occlusion".into()),
+            _ => Err(
+                "Sculpt bake map must be normal, detail-normal, world-normal or ambient-occlusion"
+                    .into(),
+            ),
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Normal => "normal",
+            Self::DetailNormal => "detail-normal",
             Self::WorldNormal => "world-normal",
             Self::AmbientOcclusion => "ambient-occlusion",
         }
@@ -55,6 +63,7 @@ pub struct SculptBakeOptions {
     pub size: u32,
     pub rays: u32,
     pub distance: f64,
+    pub projection: SculptBakeProjection,
 }
 
 impl Default for SculptBakeOptions {
@@ -66,6 +75,7 @@ impl Default for SculptBakeOptions {
             size: SCULPT_BAKE_DEFAULT_SIZE,
             rays: SCULPT_BAKE_DEFAULT_RAYS,
             distance: 1.0,
+            projection: SculptBakeProjection::default(),
         }
     }
 }
@@ -84,6 +94,9 @@ impl SculptBakeOptions {
             return Err(format!(
                 "Sculpt bake size must be between {SCULPT_BAKE_MIN_SIZE} and {SCULPT_BAKE_MAX_SIZE}"
             ));
+        }
+        if self.map == SculptBakeMap::DetailNormal {
+            self.projection.validate()?;
         }
         if self.map == SculptBakeMap::AmbientOcclusion {
             if !(1..=SCULPT_BAKE_MAX_RAYS).contains(&self.rays) {
@@ -110,10 +123,30 @@ impl Document {
     pub fn bake_mesh_png_cancellable(
         &self,
         options: &SculptBakeOptions,
-        mut cancelled: impl FnMut() -> bool,
+        cancelled: impl FnMut() -> bool,
     ) -> Result<Vec<u8>, String> {
+        self.bake_mesh_with_coverage(options, cancelled)
+            .map(|(bytes, _)| bytes)
+    }
+
+    /// Bakes a map and reports exact coverage for projection from a detail source.
+    pub fn bake_mesh_with_coverage(
+        &self,
+        options: &SculptBakeOptions,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<(Vec<u8>, Option<SculptBakeCoverage>), String> {
         options.validate()?;
         check_cancel(&mut cancelled)?;
+        let high = if options.map == SculptBakeMap::DetailNormal {
+            let source = self
+                .sculpt
+                .as_ref()
+                .and_then(|sculpt| sculpt.bake_source.as_ref())
+                .ok_or("Install a Sculpt detail source before projecting normals")?;
+            Some(self.mesh_assets.get(source.asset())?)
+        } else {
+            None
+        };
         let mesh = self.evaluated_mesh()?;
         let material = mesh
             .materials
@@ -127,13 +160,23 @@ impl Document {
             3
         };
         let mut pixels = Vec::with_capacity(coverage.owner.len() * channels * 2);
-        if channels == 1 {
+        let mut report = None;
+        if let Some(high) = high {
+            report = Some(detail::bake(
+                &mesh,
+                &high.mesh,
+                options,
+                &coverage,
+                &mut pixels,
+                &mut cancelled,
+            )?);
+        } else if channels == 1 {
             bake_ao(&mesh, options, &coverage, &mut pixels, &mut cancelled)?;
         } else {
             bake_normals(&mesh, options, &coverage, &mut pixels, &mut cancelled)?;
         }
         check_cancel(&mut cancelled)?;
-        encode(options.size, channels, &pixels)
+        Ok((encode(options.size, channels, &pixels)?, report))
     }
 }
 

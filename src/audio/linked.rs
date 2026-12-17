@@ -504,8 +504,19 @@ fn retime_wave(
     }
     let samples_per_frame = f64::from(format.sample_rate) / fps;
     let (first, last) = retime.source_range();
-    let first = first * samples_per_frame;
-    let last = last * samples_per_frame;
+    let snap_sample = |frame: f64| {
+        let position = frame * samples_per_frame;
+        let nearest = position.round();
+        if (position - nearest).abs() <= 2.0 * f64::EPSILON * position.abs() {
+            nearest
+        } else {
+            position
+        }
+    };
+    let first = snap_sample(first);
+    let last = snap_sample(last);
+    let begin_sample = first.ceil() as u32;
+    let end_sample = (last.ceil() as u32).min(format.frames);
     if last > f64::from(format.frames) + 1.0 {
         return Err("retimed clip exceeds original soundtrack bounds".into());
     }
@@ -522,15 +533,19 @@ fn retime_wave(
         } else {
             first + elapsed
         };
-        if position < first || position >= last || position >= f64::from(format.frames) {
+        if begin_sample >= end_sample
+            || elapsed >= last - first
+            || position >= f64::from(format.frames)
+        {
             samples.resize(samples.len() + stride, 0);
             continue;
         }
-        let index = position.floor() as u32;
-        let fraction = position - f64::from(index);
-        let next = (index + 1).min(format.frames - 1);
-        let a = source.samples(index, 1);
-        let b = source.samples(next, 1);
+        let base = position.floor();
+        let fraction = position - base;
+        // Both interpolation taps must stay inside the selected half-open range.
+        let tap = |position: f64| (position as u32).clamp(begin_sample, end_sample - 1);
+        let a = source.samples(tap(base), 1);
+        let b = source.samples(tap(base + 1.0), 1);
         for (a, b) in a
             .chunks_exact(sample_bytes)
             .zip(b.chunks_exact(sample_bytes))
@@ -696,6 +711,60 @@ mod tests {
     use super::super::{Format, WavDepth, WavPlacement, header};
     use super::*;
     use crate::{png_render::encode_png, raster::SequencePlacement};
+
+    #[test]
+    fn retime_audio_excludes_both_sides_of_a_trim_at_integer_and_fractional_speeds() {
+        let sequence = crate::raster::Sequence {
+            start: 0,
+            frames: std::sync::Arc::new((0..3).map(|i| i.to_string()).collect()),
+            retime: None,
+        };
+        let span = LayerSpan { start: 1, end: 2 };
+        let sample_rate = 48_000;
+        let frames = 6_000;
+        let format = Format {
+            channels: 2,
+            sample_rate,
+            frames,
+            depth: WavDepth::Pcm16,
+        };
+        let mut samples = Vec::new();
+        for index in 0..frames {
+            let value: i16 = match index {
+                0..2_000 => -25_600,
+                2_000..4_000 => 1_000 + (index - 2_000) as i16,
+                _ => 25_600,
+            };
+            samples.extend_from_slice(&value.to_le_bytes());
+            samples.extend_from_slice(&(-value).to_le_bytes());
+        }
+        let wav = Wave::from_samples(format, &samples, true).unwrap();
+        for (rate, reverse, count, first, last) in [
+            (100.0, true, 2_000, 2_999, 1_000),
+            (50.0, true, 4_000, 2_999, 1_000),
+            (50.0, false, 4_000, 1_000, 2_999),
+        ] {
+            let source = sequence.retimed(span, rate, reverse).unwrap();
+            let output = retime_wave(&wav, source.retime.as_ref().unwrap(), count, 24.0).unwrap();
+            let stereo = output
+                .samples(0, count)
+                .chunks_exact(4)
+                .map(|sample| {
+                    (
+                        i16::from_le_bytes([sample[0], sample[1]]),
+                        i16::from_le_bytes([sample[2], sample[3]]),
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(stereo[0], (first, -first));
+            assert_eq!(stereo[count as usize - 1], (last, -last));
+            assert!(
+                stereo
+                    .iter()
+                    .all(|&(left, right)| (1_000..=2_999).contains(&left) && right == -left)
+            );
+        }
+    }
 
     fn place(doc: &mut Document, id: &str, start: u32, frames: u32) {
         let png = encode_png(1, 1, vec![21, 65, 135, 255]).unwrap();
