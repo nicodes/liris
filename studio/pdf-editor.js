@@ -8,6 +8,9 @@ const PdfEditor = (() => {
       <div class="pdf-import-row">
         <form id="pdf-import">
           <label>Local PDF <input id="pdf-file" type="file" accept=".pdf,application/pdf" required></label>
+          <label id="pdf-import-password-label">Open password, if required
+            <input id="pdf-import-password" type="password" autocomplete="off" maxlength="127">
+          </label>
           <label id="pdf-replace-field" hidden><input id="pdf-replace" type="checkbox"> Replace saved PDF</label>
           <button type="submit">Import PDF</button>
         </form>
@@ -63,6 +66,28 @@ const PdfEditor = (() => {
                 </div>
               </form>
             </div>
+          </details>
+          <details id="pdf-protection-panel">
+            <summary>Protect PDF copy</summary>
+            <form id="pdf-protection">
+              <label>New open password <input id="pdf-protection-password" type="password" required autocomplete="off" maxlength="127"></label>
+              <button type="submit" id="pdf-protection-download" disabled>Download protected PDF</button>
+            </form>
+            <p id="pdf-protection-status" role="status"></p>
+          </details>
+          <details id="pdf-signature-panel">
+            <summary>Digital signatures</summary>
+            <form id="pdf-signature-sign">
+              <label>Local PKCS#12 identity <input id="pdf-signature-identity" type="file" accept=".p12,.pfx" required></label>
+              <label>Identity passphrase <input id="pdf-signature-password" type="password" autocomplete="off" maxlength="127" required></label>
+              <button id="pdf-signature-download" type="submit" disabled>Download signed copy</button>
+            </form>
+            <form id="pdf-signature-verify">
+              <label>Local PDF to verify <input id="pdf-signature-file" type="file" accept=".pdf,application/pdf" required></label>
+              <button id="pdf-signature-check" type="submit" disabled>Check signature integrity</button>
+            </form>
+            <p id="pdf-signature-status" role="status"></p>
+            <ul id="pdf-signature-results" aria-label="PDF signature checks"></ul>
           </details>
           <div class="pdf-actions">
             <button id="pdf-undo" type="button">Undo</button>
@@ -136,6 +161,7 @@ const PdfEditor = (() => {
     let selectedRegion = ''
     let firstCorner = null
     let pending = false
+    let pdfSecurity
     let ocrEngine
     let ocrPage
     let ocrWord
@@ -354,6 +380,8 @@ const PdfEditor = (() => {
       el('download').disabled = marked
       el('download').textContent = marked ? 'Download unredacted PDF' : 'Download edited PDF'
       documentPdf = data
+      showProtection()
+      showSignatureAvailability()
       selectedId = page.id
       renderFields(page)
       picking(false)
@@ -438,6 +466,32 @@ const PdfEditor = (() => {
       el('saved').hidden = false
     }
 
+    function showProtection() {
+      const marked = documentPdf?.pending_redactions > 0
+      const tool = pdfSecurity?.passwords
+      el('protection-download').disabled = marked || !tool?.available
+      el('protection-status').textContent = marked ? 'Review the pending redactions before protecting a copy.' :
+        tool && !tool.available ? 'Local qpdf is unavailable.' : ''
+    }
+
+    function showSignatureAvailability() {
+      const marked = documentPdf?.pending_redactions > 0
+      const tool = pdfSecurity?.signatures
+      el('signature-download').disabled = marked || !tool?.available
+      el('signature-check').disabled = !tool?.available
+      if (tool && !tool.available) el('signature-status').textContent = 'Local pyHanko is unavailable.'
+    }
+
+    async function downloadPrivatePdf(route, payload, panel, fallback) {
+      const response = await fetch(api.prefix() + '/' + route, {method:'POST',cache:'no-store',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
+      if (!response.ok) throw new Error((await response.json()).error ?? 'Could not prepare the PDF copy.')
+      const bytes = await response.blob()
+      if (!await api.isCurrent(payload.revision, () => dialog.open && el(panel).open)) return
+      const filename = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1]
+      api.download(bytes, filename ?? fallback)
+    }
+
     function showOcrWord(id) {
       ocrWord = ocrPage?.words.find(word => String(word.id) === id)
       el('ocr-correction').hidden = !ocrWord
@@ -482,6 +536,13 @@ const PdfEditor = (() => {
       showOcrWords()
     }
 
+    const readBase64 = file => new Promise((resolve,reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result.split(',')[1])
+      reader.onerror = () => reject(new Error('Could not read the selected local file.'))
+      reader.readAsDataURL(file)
+    })
+
     const commit = edit => during(async () => {
       if (await api.commit([{op:'edit_pdf',edit}],snapshot.revision,error) && dialog.open) await load()
     })
@@ -496,6 +557,12 @@ const PdfEditor = (() => {
       dialog.showModal()
       during(load)
     })
+    dialog.addEventListener('close', () => {
+      el('import-password').value = ''
+      el('protection-password').value = ''
+      el('signature-password').value = ''
+      el('signature-identity').value = ''
+    })
     click('close', () => dialog.close())
     click('reload', () => during(async () => {
       clearSearch()
@@ -508,14 +575,20 @@ const PdfEditor = (() => {
       const replace = el('replace').checked
       if (snapshot.pdf && !replace) throw new Error('Select Replace saved PDF to use new source pages.')
       const revision = snapshot.revision
-      const data = await new Promise((resolve,reject) => {
-        const reader = new FileReader()
-        reader.onload = () => resolve(reader.result.split(',')[1])
-        reader.onerror = () => reject(new Error('Could not read the local PDF.'))
-        reader.readAsDataURL(file)
-      })
+      const data = await readBase64(file)
       if (!dialog.open) return
-      if (await api.commit([{op:'import_pdf',data,replace}],revision,error) && dialog.open) {
+      const password = el('import-password').value
+      el('import-password').value = ''
+      let saved
+      if (password) {
+        await api.request(api.prefix() + '/pdf-unlock', {method:'POST',
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,password,data,replace})})
+        await api.reload()
+        saved = true
+      } else {
+        saved = await api.commit([{op:'import_pdf',data,replace}],revision,error)
+      }
+      if (saved && dialog.open) {
         el('file').value = ''
         selectedId = null
         selectedAnnotation = ''
@@ -631,6 +704,48 @@ const PdfEditor = (() => {
         if (await api.history(action,snapshot.revision,error) && dialog.open) await load()
       }))
     }
+    for (const panel of ['protection-panel','signature-panel']) {
+      el(panel).addEventListener('toggle', () => {
+        if (el(panel).open) during(async () => {
+          pdfSecurity ??= await api.request(api.prefix() + '/pdf-security-status', {cache:'no-store'})
+          showProtection()
+          showSignatureAvailability()
+        })
+      })
+    }
+    submit('protection', () => during(async () => {
+      const password = el('protection-password').value
+      el('protection-password').value = ''
+      await downloadPrivatePdf('pdf-protect',{revision:snapshot.revision,password},'protection-panel','protected.pdf')
+    }))
+    submit('signature-sign', () => during(async () => {
+      const file = el('signature-identity').files[0]
+      if (!file || file.size > 1024*1024) throw new Error('Choose a local PKCS#12 identity of up to 1 MiB.')
+      const revision = snapshot.revision
+      const password = el('signature-password').value
+      el('signature-password').value = ''
+      const identity = await readBase64(file)
+      if (!dialog.open) return
+      el('signature-identity').value = ''
+      await downloadPrivatePdf('pdf-sign',{revision,identity,password},'signature-panel','signed.pdf')
+    }))
+    submit('signature-verify', () => during(async () => {
+      const file = el('signature-file').files[0]
+      if (!file || file.size > 16*1024*1024) throw new Error('Choose a local PDF of up to 16 MiB.')
+      const report = await api.request(api.prefix() + '/pdf-signatures', {method:'POST',cache:'no-store',
+        headers:{'Content-Type':'application/pdf'},body:file})
+      if (!dialog.open) return
+      el('signature-results').replaceChildren(...report.signatures.map(signature => {
+        const result = document.createElement('li')
+        const signer = signature.signer_subject || signature.field
+        const integrity = signature.status === 'intact' ? 'Intact signature' : 'Invalid signature'
+        const coverage = signature.coverage === 'entire_file' ? 'covers the full PDF' :
+          signature.coverage === 'entire_revision' ? 'covers an earlier revision' : 'has limited byte coverage'
+        result.textContent = `${integrity} · ${signer} · ${coverage}`
+        return result
+      }))
+      el('signature-status').textContent = report.signatures.length ? 'Certificate trust was not assessed.' : 'No digital signatures found.'
+    }))
     el('ocr-panel').addEventListener('toggle', () => {
       if (el('ocr-panel').open && selectedId) during(() => loadOcr(selectedId))
       else drawOverlay()

@@ -37,6 +37,7 @@ unicode-normalization = "0.1"
 zune-core = "=0.5.4"
 zune-jpeg = "=0.5.15"
 uuid = { version = "1", features = ["v4"] }
+zeroize = "1.9.0"
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(unix)'.dependencies]

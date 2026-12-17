@@ -1,4 +1,5 @@
 mod aaf_cli;
+mod action_cli;
 mod appearance_cli;
 mod arrange_cli;
 mod audio_cli;
@@ -7,6 +8,7 @@ mod compound_cli;
 mod docs_cli;
 mod draw_animation_import_cli;
 mod fonts_cli;
+mod inspection_cli;
 mod jpeg_cli;
 mod master_cli;
 mod material_cli;
@@ -246,6 +248,11 @@ fn stroke_style_help() -> Value {
 }
 
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
+    if matches!(workspace, Workspace::Draw | Workspace::Canvas)
+        && let Some(description) = action_cli::describe(workspace.name(), verb)
+    {
+        return Ok(description);
+    }
     if workspace == Workspace::Audio && verb == "read-mix-effects" {
         return Ok(json!({
             "verb":"read-mix-effects","syntax":"liris audio read-mix-effects",
@@ -3428,6 +3435,12 @@ fn command_help(workspace: Workspace) -> serde_json::Map<String, Value> {
         .iter()
         .copied()
         .chain(revision_cli::VERBS.iter().copied())
+        .chain(
+            action_cli::VERBS
+                .iter()
+                .copied()
+                .filter(|_| matches!(workspace, Workspace::Draw | Workspace::Canvas)),
+        )
         .chain(canvas::publication::verbs().filter(|_| workspace == Workspace::Canvas))
         .chain(
             compound_cli::verbs()
@@ -3634,6 +3647,7 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] =
             json!("--if-revision N rejects stale writes. Use @selection for the active layer ID.");
     }
+    help["inspect_app"] = inspection_cli::help();
     help
 }
 
@@ -4509,6 +4523,9 @@ fn run() -> Result<Option<Value>> {
     if input.first().is_some_and(|arg| arg == "studio") {
         return studio::run(&input[1..]);
     }
+    if input.first().is_some_and(|arg| arg == "inspect-app") {
+        return inspection_cli::run(&input[1..]);
+    }
     let workspace = match input.first().map(String::as_str) {
         Some("canvas") => {
             input.remove(0);
@@ -4571,6 +4588,8 @@ fn run() -> Result<Option<Value>> {
         [verb, ..]
             if !(workspace.verbs().contains(&verb.as_str())
                 || revision_cli::VERBS.contains(&verb.as_str())
+                || matches!(workspace, Workspace::Draw | Workspace::Canvas)
+                    && action_cli::VERBS.contains(&verb.as_str())
                 || workspace == Workspace::Draw
                     && compound_cli::verbs()
                         .chain(appearance_cli::verbs())
@@ -4583,6 +4602,11 @@ fn run() -> Result<Option<Value>> {
             return Err(workspace.unknown_verb(verb));
         }
         _ => {}
+    }
+    if matches!(workspace, Workspace::Draw | Workspace::Canvas)
+        && action_cli::VERBS.contains(&input[0].as_str())
+    {
+        return action_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Draw && draw_animation_import_cli::VERBS.contains(&input[0].as_str())
     {

@@ -3242,8 +3242,12 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #pdf-redaction-panel label { display: block; width: 100%; }
 #pdf-redaction-pages { padding-left: 1.1rem; max-height: 10rem; overflow-y: auto; }
 #pdf-redaction-point-status:empty, #pdf-redaction-summary:empty { display: none; }
+#pdf-signature-panel form, #pdf-protection { grid-template-columns: minmax(0, 1fr); }
+#pdf-signature-panel label, #pdf-protection label { min-width: 0; }
+#pdf-signature-panel input[type=file] { max-width: 100%; }
+#pdf-signature-results { overflow-wrap: anywhere; }
 .pdf-ocr-word { fill: #117e6433; stroke: #117e64; stroke-width: 2; pointer-events: none; }
-#pdf-ocr-panel form, #pdf-ocr-review { display: grid; gap: .45rem; margin-top: .5rem; }
+#pdf-protection, #pdf-signature-panel form, #pdf-ocr-panel form, #pdf-ocr-review { display: grid; gap: .45rem; margin-top: .5rem; }
 #pdf-ocr-panel label { display: block; min-width: 0; }
 .pdf-redaction { fill: none; stroke: #c03936; stroke-width: 2; stroke-dasharray: 7 4; pointer-events: stroke; cursor: pointer; }
 .pdf-redaction.selected { stroke: #a61520; stroke-width: 3; }
@@ -3507,3 +3511,35 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #revision-review #revision-details{margin-top:12px}
 #revision-review #revision-note{display:grid;justify-items:start;gap:8px;margin:8px 0}
 #revision-review #revision-note label{width:100%}
+
+#action-recipe-dialog{width:min(520px,calc(100% - 20px));max-height:calc(100dvh - 20px);overflow:auto;padding:clamp(12px,4vw,24px)}
+#action-recipe-dialog :is(header,.action-recipe-buttons){display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#action-recipe-dialog :is(h2,h3,p){margin:0;overflow-wrap:anywhere}
+#action-recipe-dialog section{display:grid;gap:8px;margin-top:12px}
+#action-recipe-dialog :is(input,select){display:block;width:100%;min-width:0;padding:6px;margin-top:4px;background:var(--input,#191a1f);border:1px solid var(--line);border-radius:6px;color:inherit;font:inherit}
+#action-recipe-plan{display:grid;gap:8px}
+#action-recipe-steps{margin:0;padding-inline-start:24px}
+#action-recipe-targets{display:grid;gap:6px}
+#action-recipe-dialog :is(#action-recipe-error,#action-recipe-status):not(:empty){margin-top:8px}
+#action-recipe-error{color:#ffc1cd}
+
+#inspection-dialog {
+  width: min(36rem, calc(100vw - 1.25rem));
+  max-height: calc(100dvh - 1.25rem);
+  overflow: auto;
+}
+#inspection-dialog form, #inspection-dialog section, #inspection-saved {
+  display: grid;
+  gap: .65rem;
+}
+#inspection-dialog label { display: grid; gap: .2rem; min-width: 0; }
+#inspection-dialog label:has(input[type="checkbox"]) { display: flex; align-items: start; }
+#inspection-dialog input[type="file"] { max-width: 100%; }
+#inspection-dialog canvas { display: block; max-width: 100%; height: auto; margin: .5rem 0; }
+#inspection-dialog a { display: inline-block; margin-top: .4rem; }
+#inspection-dialog ul { margin: 0; padding-left: 1.15rem; overflow-wrap: anywhere; }
+#inspection-dialog p { margin: 0; overflow-wrap: anywhere; }
+.inspection-actions { display: flex; flex-wrap: wrap; align-items: end; gap: .4rem; }
+.inspection-actions input[type="number"] { width: 7rem; }
+
+#inspection-dialog li img { display: block; max-width: 100%; height: auto; }

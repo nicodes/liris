@@ -611,6 +611,7 @@ dependencies = [
  "tokio",
  "unicode-normalization",
  "uuid",
+ "zeroize",
  "zip",
  "zune-core",
  "zune-jpeg",

@@ -50,10 +50,11 @@ mod docs;
 pub use docs::ODS_MEDIA_TYPE;
 pub use docs::XLSM_VBA_MAX_BYTES;
 pub use docs::pdf::{
-    PDF_IMPORT_MAX_BYTES, PDF_MAX_ANNOTATIONS, PDF_MAX_FIELD_BYTES, PDF_MAX_FIELD_WIDGETS,
-    PDF_MAX_FIELDS, PDF_MAX_LOCATIONS, PDF_MAX_NOTE_BYTES, PDF_MAX_PAGES, PDF_MAX_QUERY_BYTES,
-    PDF_MAX_REDACTIONS, PDF_OCR_DEFAULT_DPI, PDF_REDACTION_DEFAULT_DPI, PdfFieldValue, PdfInput,
-    PdfKind, PreparedPdfOcr, pdf_ocr_status,
+    PDF_IDENTITY_MAX_BYTES, PDF_IMPORT_MAX_BYTES, PDF_MAX_ANNOTATIONS, PDF_MAX_FIELD_BYTES,
+    PDF_MAX_FIELD_WIDGETS, PDF_MAX_FIELDS, PDF_MAX_LOCATIONS, PDF_MAX_NOTE_BYTES, PDF_MAX_PAGES,
+    PDF_MAX_QUERY_BYTES, PDF_MAX_REDACTIONS, PDF_OCR_DEFAULT_DPI, PDF_PASSWORD_MAX_BYTES,
+    PDF_REDACTION_DEFAULT_DPI, PDF_SIGNATURE_INPUT_MAX_BYTES, PdfFieldValue, PdfInput, PdfKind,
+    PdfPassword, PreparedPdfOcr, pdf_ocr_status, pdf_security_status, verify_pdf_signatures,
 };
 use docs::pdf::{Pdf, PdfEdit, PdfPool, PdfRecord};
 pub use docs::report::{
@@ -69,6 +70,7 @@ mod mov_import;
 pub use mov_import::MOV_IMPORT_MAX_BYTES;
 mod fcpxml;
 mod frame;
+pub mod inspection;
 mod interchange;
 mod onion;
 mod openraster;
@@ -80,11 +82,15 @@ pub use interchange::{INTERCHANGE_MAX_BYTES, PreparedTimeline};
 pub use openraster::ORA_MAX_BYTES;
 use openraster::OpenRasterInfo;
 pub use otio::OTIO_MAX_BYTES;
+mod action_recipe;
 mod jpeg_render;
 mod path;
 mod png_render;
 mod presentation;
 mod project;
+pub use action_recipe::{
+    ACTION_MAX_BYTES, ActionPreview, ActionRecipe, ActionRecipeInfo, CapturedAction,
+};
 mod publication;
 pub use publication::{
     IDML_MAX_BYTES, IdmlReport, InDesignInspection, PRESS_PROFILE_MAX_BYTES, PreparedIdml,
@@ -280,6 +286,7 @@ pub struct Document {
     smart_assets: raster::SmartPool,
     font_collections: Vec<FontCollection>,
     photo_library: raster::PhotoLibrary,
+    inspection: Option<Arc<inspection::Evidence>>,
 }
 
 #[derive(Deserialize)]
@@ -361,6 +368,8 @@ struct DocumentData {
     font_collections: Vec<FontCollection>,
     #[serde(default)]
     photo_library: raster::PhotoLibrary,
+    #[serde(default)]
+    inspection: Option<inspection::Evidence>,
 }
 
 struct AssetStores<'a> {
@@ -499,8 +508,12 @@ impl DocumentData {
             smart_assets,
             font_collections: data.font_collections,
             photo_library: data.photo_library,
+            inspection: data.inspection.map(Arc::new),
         };
         document.refresh_loaded_compounds()?;
+        if let Some(evidence) = document.inspection() {
+            evidence.validate_saved()?;
+        }
         document.normalize_loaded_audio_links()?;
         document.refresh_track_locks();
         document.validate()?;
@@ -589,6 +602,8 @@ struct DocumentView<'a> {
     font_collections: &'a [FontCollection],
     #[serde(skip_serializing_if = "raster::PhotoLibrary::is_empty")]
     photo_library: &'a raster::PhotoLibrary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inspection: Option<&'a inspection::Evidence>,
 }
 
 impl Serialize for Document {
@@ -1812,6 +1827,7 @@ impl Document {
             smart_assets: Vec::new(),
             font_collections: Vec::new(),
             photo_library: raster::PhotoLibrary::default(),
+            inspection: None,
         })
     }
 
@@ -2136,12 +2152,17 @@ impl Document {
             depth_photo: self.depth_photo.as_ref(),
             font_collections: &self.font_collections,
             photo_library: &self.photo_library,
+            inspection: self.inspection(),
         }
     }
 
     pub fn inspect(&self) -> Value {
-        let mut state =
-            serde_json::to_value(self.view(false)).expect("valid documents are JSON serializable");
+        let mut view = self.view(false);
+        view.inspection = None;
+        let mut state = serde_json::to_value(view).expect("valid documents are JSON serializable");
+        if self.inspection.is_some() {
+            state["has_inspection"] = Value::Bool(true);
+        }
         if self.has_draw_appearance() {
             state["draw_appearance"] = self
                 .appearance_preview()

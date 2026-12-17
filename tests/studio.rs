@@ -12680,6 +12680,51 @@ fn studio_docs_pdf_form_values_are_typed_and_revision_guarded() {
 }
 
 #[test]
+fn studio_docs_pdf_credentials_are_scoped_and_omitted_from_errors() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let source = STANDARD.encode(pdf_fixture::two_pages());
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"import_pdf","data":source}]}),
+        )
+        .assert_status(200);
+    let status = studio.get("/pdf-security-status").json();
+    assert_eq!(status["offline"], true);
+    assert_eq!(status["passwords"]["encryption"], "AES-256");
+    assert_eq!(status["signatures"]["certificate_trust"], "not_assessed");
+    for (route, payload) in [
+        (
+            "/pdf-protect",
+            json!({"revision":0,"password":"sample-only-canary"}),
+        ),
+        (
+            "/pdf-unlock",
+            json!({"revision":0,"password":"sample-only-canary","data":source,"replace":true}),
+        ),
+        (
+            "/pdf-sign",
+            json!({"revision":0,"password":"sample-only-canary","identity":"AA=="}),
+        ),
+    ] {
+        let response = studio.post(route, payload.clone());
+        response.assert_status(409);
+        assert!(!response.text().contains("sample-only-canary"));
+        let mut invalid = payload;
+        invalid["sample-only-canary"] = json!("file.pdf");
+        let response = studio.post(route, invalid);
+        response.assert_status(400);
+        assert!(!response.text().contains("sample-only-canary"));
+    }
+    let state = studio.get("/state");
+    assert!(!state.text().contains("sample-only-canary"));
+    assert_eq!(state.json()["revision"], 1);
+}
+
+#[test]
 fn studio_docs_pdf_ocr_requires_a_current_revision_and_has_no_path_option() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let workspace = Workspace::new();
@@ -14233,5 +14278,128 @@ fn studio_revision_routes_use_shared_snapshot_ids_and_guard_layer_changes() {
             .unwrap()
             .len(),
         1
+    );
+}
+
+#[test]
+fn studio_action_recipe_captures_only_successful_edits_and_guards_portable_replay() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let captured = studio.post("/apply",json!({"revision":0,"capture_action":"Proof marks","changes":[
+        {"op":"create","kind":"rectangle","id":"mark","x":3,"y":4,"width":9,"height":8,"fill":"#176d94"},
+        {"op":"move","id":"mark","x":7,"y":5}
+    ]}));
+    captured.assert_status(200);
+    let captured = captured.json();
+    assert_eq!(captured["revision"], 1);
+    assert_eq!(captured["recipe"]["steps"].as_array().unwrap().len(), 2);
+    let recipe = &captured["recipe"];
+    let inspect = studio.post("/inspect-action", recipe.clone());
+    inspect.assert_status(200);
+    assert_eq!(inspect.json()["outputs"], json!(["mark"]));
+    let unsupported = studio.post(
+        "/apply",
+        json!({"revision":1,"capture_action":"Selection","changes":[
+            {"op":"select","id":"mark"}
+        ]}),
+    );
+    unsupported.assert_status(200);
+    assert!(
+        unsupported.json()["capture_error"]
+            .as_str()
+            .unwrap()
+            .contains("no portable recipe operation")
+    );
+    assert_eq!(studio.get("/state").json()["revision"], 2);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"capture_action":"Invalid creation","changes":[
+                {"op":"create","kind":"rectangle","id":"mark","x":3,"y":4,"width":9,"height":8}
+            ]}),
+        )
+        .assert_status(422);
+    let before = studio.get("/state").json();
+    let use_recipe = |revision| json!({"revision":revision,"recipe":recipe});
+    studio
+        .post("/preview-action", use_recipe(1))
+        .assert_status(409);
+    let first = studio.post("/preview-action", use_recipe(2)).json();
+    let second = studio.post("/preview-action", use_recipe(2)).json();
+    assert_eq!(first, second);
+    assert_eq!(first["mapping"]["mark"], "action-mark-1");
+    assert_eq!(first["layers"][0]["x"], 7.0);
+    assert_eq!(studio.get("/state").json(), before);
+    studio
+        .post("/replay-action", use_recipe(1))
+        .assert_status(409);
+    let replay = studio.post("/replay-action", use_recipe(2)).json();
+    assert_eq!(replay["revision"], 3);
+    assert_eq!(replay["mapping"], first["mapping"]);
+    assert_eq!(replay["layers"], first["layers"]);
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    assert_eq!(studio.get("/state").json()["layers"], before["layers"]);
+}
+
+#[test]
+fn inspection_studio_requires_approval_and_reuses_cli_packet() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let sample = studio.get("/inspection-sample.json").json();
+    studio
+        .post("/inspection-preflight?revision=0", sample.clone())
+        .assert_status(200);
+    studio
+        .post("/inspection-capture?revision=0", sample.clone())
+        .assert_status(400);
+    let created = studio.post(
+        "/inspection-capture?revision=0&approve_owned=true",
+        sample.clone(),
+    );
+    created.assert_status(200);
+    assert_eq!(created.json()["revision"], 1);
+    studio
+        .post(
+            "/inspection-capture?revision=0&approve_owned=true&mode=replace",
+            sample.clone(),
+        )
+        .assert_status(409);
+    studio
+        .get("/inspection-screenshot/open.png?revision=1")
+        .assert_status(200);
+    let packet = studio.get("/inspection-handoff.zip?revision=1");
+    packet.assert_status(200);
+    let cli = workspace
+        .liris()
+        .args([
+            "inspect-app",
+            "handoff",
+            "main.json",
+            "-",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    assert_eq!(cli.stdout, packet.body);
+    let mut candidate = sample;
+    candidate["scope"]["implementation"] = json!("independent-fixture");
+    candidate["steps"][2]
+        .as_object_mut()
+        .unwrap()
+        .remove("screenshot_png");
+    let reply = studio
+        .post("/inspection-verify?revision=1", candidate)
+        .json();
+    assert_eq!(reply["passed"], false);
+    assert_eq!(reply["steps"][2]["visual"]["status"], "missing_screenshot");
+    assert_eq!(
+        studio.get("/inspection?revision=1").json()["evidence"]["scope"]["implementation"],
+        "studio-sample"
     );
 }

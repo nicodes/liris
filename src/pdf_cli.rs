@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, io::ErrorKind, path::Path};
+use std::{
+    collections::BTreeMap,
+    io::{self, ErrorKind, IsTerminal, Read},
+    path::Path,
+};
 
 use liris::{
     Document, EditBatch, PDF_IMPORT_MAX_BYTES, PDF_MAX_ANNOTATIONS, PDF_MAX_LOCATIONS,
@@ -12,6 +16,11 @@ use crate::{Result, argument, finite_number, option, read_source, write_binary_s
 
 pub(super) const VERBS: &[&str] = &[
     "import-pdf",
+    "pdf-security-status",
+    "import-protected-pdf",
+    "export-protected-pdf",
+    "sign-pdf",
+    "verify-pdf-signatures",
     "read-pdf",
     "pdf-ocr-status",
     "recognize-pdf",
@@ -40,6 +49,8 @@ pub(super) fn help() -> Value {
         "import":"Static PDF 1.0–1.7 with a classic cross-reference table, generation-zero objects, and a valid page tree. Imports from a PDF file or stdin. Existing native projects require explicit replacement of their PDF.",
         "edit":"Stable source page IDs survive moves and quarter-turn rotations. Page positions and search hit numbers start at 1. Removing a page also removes its annotations and saved locations from the active document. Undo restores them.",
         "search":"Case-insensitive, whitespace-normalized matches from supported simple font text. Reports missing or simplified content per page. Search locations save a result's source coordinates and stable page ID.",
+        "signatures":"Sign a saved PDF copy with a local PKCS#12 identity. Supply its passphrase on standard input. Inspect signature integrity and byte coverage on a local PDF without assessing certificate trust.",
+        "security":"Discover local qpdf, open supported encrypted PDFs with a known password supplied on standard input, and export a new password-required AES-256 copy. Native projects contain the authorized editable source.",
         "ocr":"Discover a trusted local Tesseract engine and installed language models. Recognize one scanned page, inspect confidence and word geometry, and correct or remove entries. Edits are undoable. Editable PDF export includes the searchable text layer.",
         "forms":"Edit values of static AcroForm text fields and checkboxes. Text values use WinAnsi characters, respect field length and multiline settings, and share their value across widgets. Export writes standard editable form fields and explicit appearances. Read-only fields remain read-only.",
         "positions":"Rectangles are X0,Y0,X1,Y1 in points from the unrotated crop's top-left, increasing right and down. Reads report both source bounds and quarter-turned display bounds.",
@@ -54,6 +65,19 @@ pub(super) fn help() -> Value {
 }
 
 pub(super) fn describe(verb: &str) -> Option<Value> {
+    if verb == "verify-pdf-signatures" {
+        return Some(
+            json!({"verb":verb,"syntax":"liris docs verify-pdf-signatures SOURCE.pdf|-",
+            "arguments":[argument("source","local-pdf-or-stdin",true)],"options":[],
+            "examples":["liris docs verify-pdf-signatures signed.pdf"],"pdf":help()}),
+        );
+    }
+    if verb == "pdf-security-status" {
+        return Some(
+            json!({"verb":verb,"syntax":"liris docs pdf-security-status",
+            "arguments":[],"options":[],"examples":["liris docs pdf-security-status"],"pdf":help()}),
+        );
+    }
     if verb == "pdf-ocr-status" {
         return Some(json!({"verb":verb,"syntax":"liris docs pdf-ocr-status",
             "arguments":[],"options":[],"examples":["liris docs pdf-ocr-status"],"pdf":help()}));
@@ -63,6 +87,27 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
     let id = || argument("id", "pdf-item-id", true);
     let page_option = || option("page", "stable-pdf-page-id", false);
     let (arguments, mut options, syntax, example) = match verb {
+        "sign-pdf" => (
+            vec![file, argument("output", "new-pdf-file-or-stdout", true)],
+            vec![option("identity", "local-pkcs12-file", true)],
+            "FILE OUTPUT.pdf|- --identity IDENTITY.p12",
+            "field.json signed.pdf --identity editor.p12",
+        ),
+        "import-protected-pdf" => (
+            vec![file, argument("source", "local-encrypted-pdf", true)],
+            vec![option("replace", "true|false", false)],
+            "FILE SOURCE.pdf [--replace BOOL]",
+            "field.json encrypted.pdf",
+        ),
+        "export-protected-pdf" => (
+            vec![
+                file,
+                argument("output", "new-encrypted-pdf-file-or-stdout", true),
+            ],
+            vec![],
+            "FILE OUTPUT.pdf|-",
+            "field.json protected.pdf",
+        ),
         "import-pdf" => (
             vec![file, argument("source", "pdf-file-or-stdin", true)],
             vec![option("replace", "true|false", false)],
@@ -210,6 +255,19 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
 }
 
 pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
+    if verb == "verify-pdf-signatures" {
+        let [source] = args else {
+            return Err("Provide exactly one signed PDF".into());
+        };
+        let bytes = read_source(source, liris::PDF_SIGNATURE_INPUT_MAX_BYTES, "PDF")?;
+        return Ok(Some(liris::verify_pdf_signatures(&bytes, || false)?));
+    }
+    if verb == "pdf-security-status" {
+        if !args.is_empty() {
+            return Err("pdf-security-status does not take arguments".into());
+        }
+        return Ok(Some(liris::pdf_security_status()));
+    }
     if verb == "pdf-ocr-status" {
         if !args.is_empty() {
             return Err("pdf-ocr-status does not take arguments".into());
@@ -238,7 +296,7 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         .transpose()
         .map_err(|_| "Invalid revision")?;
     let project = ProjectFile::new(&args[0]);
-    if verb == "import-pdf" {
+    if matches!(verb, "import-pdf" | "import-protected-pdf") {
         let replace = flags
             .remove("--replace")
             .map(str::parse::<bool>)
@@ -246,8 +304,25 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             .map_err(|_| "--replace expects true or false")?
             .unwrap_or(false);
         check(&flags)?;
-        let input = PdfInput::read(read_source(&args[1], PDF_IMPORT_MAX_BYTES, "PDF")?)?;
-        let snapshot = match project.read() {
+        if verb == "import-protected-pdf" && args[1] == "-" {
+            return Err("Choose a local PDF file. Standard input supplies its password.".into());
+        }
+        let current = project.read();
+        if verb == "import-protected-pdf" {
+            match &current {
+                Ok(snapshot) => guard(snapshot, revision)?,
+                Err(ProjectError::Storage { source, .. })
+                    if source.kind() == ErrorKind::NotFound && revision.is_none() => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        let bytes = read_source(&args[1], PDF_IMPORT_MAX_BYTES, "PDF")?;
+        let input = if verb == "import-protected-pdf" {
+            PdfInput::read_protected(bytes, &stdin_password()?, || false)?
+        } else {
+            PdfInput::read(bytes)?
+        };
+        let snapshot = match current {
             Ok(current) => {
                 guard(&current, revision)?;
                 project
@@ -330,6 +405,60 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             check(&flags)?;
             snapshot.document.review_pdf_redaction(dpi)?
         }
+        "sign-pdf" => {
+            let identity = required(&mut flags, "--identity")?;
+            check(&flags)?;
+            if identity == "-" {
+                return Err(
+                    "Choose a local PKCS#12 file. Standard input supplies its passphrase.".into(),
+                );
+            }
+            let identity =
+                read_source(identity, liris::PDF_IDENTITY_MAX_BYTES, "PKCS#12 identity")?;
+            let password = stdin_password()?;
+            let output = &args[1];
+            if output == "-" {
+                return write_binary_stdout(&snapshot.document.export_signed_pdf(
+                    &identity,
+                    &password,
+                    || false,
+                )?);
+            }
+            let path = Path::new(output);
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+            {
+                return Err("Signed PDF export requires a .pdf filename or -".into());
+            }
+            let bytes = snapshot
+                .write_signed_pdf(path, &identity, &password)
+                .map_err(|error| error.to_string())?;
+            json!({"output":output,"bytes":bytes,"format":"signed_pdf","certificate_trust":"not_assessed"})
+        }
+        "export-protected-pdf" => {
+            check(&flags)?;
+            let password = stdin_password()?;
+            let output = &args[1];
+            if output == "-" {
+                return write_binary_stdout(
+                    &snapshot
+                        .document
+                        .export_protected_pdf(&password, || false)?,
+                );
+            }
+            let path = Path::new(output);
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+            {
+                return Err("Protected PDF export requires a .pdf filename or -".into());
+            }
+            let bytes = snapshot
+                .write_protected_pdf(path, &password)
+                .map_err(|error| error.to_string())?;
+            json!({"output":output,"bytes":bytes,"format":"password_protected_pdf","encryption":"AES-256"})
+        }
         "export-pdf" | "export-redacted-pdf" => {
             let redacted = verb == "export-redacted-pdf";
             let allow_unredacted = !redacted
@@ -381,6 +510,19 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     };
     report["revision"] = json!(snapshot.revision);
     Ok(Some(report))
+}
+
+fn stdin_password() -> Result<liris::PdfPassword> {
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        return Err("Pipe one PDF password line to standard input".into());
+    }
+    let mut bytes = zeroize::Zeroizing::new(Vec::new());
+    stdin
+        .take((liris::PDF_PASSWORD_MAX_BYTES + 3) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Could not read the PDF password from standard input")?;
+    liris::PdfPassword::read_line(std::mem::take(&mut *bytes))
 }
 
 fn guard(snapshot: &Snapshot, revision: Option<u64>) -> Result<()> {

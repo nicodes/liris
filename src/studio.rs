@@ -1,3 +1,4 @@
+mod action_recipes;
 mod draw_animation;
 mod revisions;
 mod vector_pdf;
@@ -7,6 +8,7 @@ use crate::sculpt_cli::MeshInput;
 mod aaf;
 mod animation_exchange;
 mod audio_recording;
+mod inspection;
 mod library;
 mod material;
 mod photo_depth;
@@ -458,6 +460,11 @@ pub(super) fn help() -> Value {
         "preview":"GET [PROJECT_PREFIX]/pdf-page.svg?revision=N&page=ID",
         "inspection":"GET [PROJECT_PREFIX]/pdf-pages?revision=N[&page=ID]",
         "form":"GET [PROJECT_PREFIX]/pdf-form?revision=N[&page=ID]",
+        "security_status":"GET [PROJECT_PREFIX]/pdf-security-status",
+        "open_protected":"POST [PROJECT_PREFIX]/pdf-unlock with revision, base64 PDF, password and replace consent",
+        "protect_copy":"POST [PROJECT_PREFIX]/pdf-protect with revision and password",
+        "sign_copy":"POST [PROJECT_PREFIX]/pdf-sign with revision, base64 PKCS#12 identity and passphrase",
+        "verify_signature":"POST [PROJECT_PREFIX]/pdf-signatures to inspect a local PDF upload",
         "ocr_status":"GET [PROJECT_PREFIX]/pdf-ocr-status",
         "ocr_inspection":"GET [PROJECT_PREFIX]/pdf-ocr?revision=N&page=ID",
         "ocr_recognize":"POST [PROJECT_PREFIX]/pdf-recognize with revision, page, language and optional dpi",
@@ -759,6 +766,12 @@ pub(super) fn help() -> Value {
         "revert_layer":"POST [PROJECT_PREFIX]/revert-revision-layer",
         "target":{"from":1,"to":2,"layer":"mark"}
     });
+    help["action_recipes"] = json!({
+        "inspect":"POST /inspect-action",
+        "preview":"POST [PROJECT_PREFIX]/preview-action",
+        "replay":"POST [PROJECT_PREFIX]/replay-action",
+        "capture":"POST [PROJECT_PREFIX]/apply with capture_action set to the recipe name"
+    });
     help["publication_stories"] = crate::canvas::stories::help();
     help["publication_tables"] = crate::canvas::tables::help();
     help["draw_compounds"] = crate::compound_cli::help();
@@ -783,6 +796,15 @@ pub(super) fn help() -> Value {
         "export":"GET [PROJECT_PREFIX]/export.sketch?revision=N[&allow_loss=true]"
     });
     help["canvas_penpot"] = crate::canvas::penpot::help();
+
+    help["inspection_routes"] = json!({
+        "sample":"GET [PROJECT_PREFIX]/inspection-sample.json",
+        "inspect":"GET [PROJECT_PREFIX]/inspection?revision=N",
+        "preflight":"POST [PROJECT_PREFIX]/inspection-preflight?revision=N",
+        "capture":"POST [PROJECT_PREFIX]/inspection-capture?revision=N&mode=new|append|replace&approve_owned=true",
+        "handoff":"GET [PROJECT_PREFIX]/inspection-handoff.zip?revision=N",
+        "verify":"POST [PROJECT_PREFIX]/inspection-verify?revision=N[&channel=N&pixels=N]"
+    });
     help["canvas_penpot_routes"] = json!({
         "inspect_input":"POST /inspect-penpot",
         "open":"POST /import-penpot[?allow_loss=true]",
@@ -1022,6 +1044,7 @@ impl Studio {
                 | "pdf-pages"
                 | "pdf-ocr"
                 | "pdf-ocr-status"
+                | "pdf-security-status"
                 | "pdf-form"
                 | "pdf-search"
                 | "pdf-page.svg"
@@ -1052,6 +1075,12 @@ impl Studio {
                 Ok(json_reply(StatusCode::OK, out))
             }
             "state" => self.state(&path, if_none_match),
+            "pdf-security-status" if query.is_none() => {
+                Ok(json_reply(StatusCode::OK, liris::pdf_security_status()))
+            }
+            "pdf-security-status" => Err(ApiError::invalid(
+                "PDF security discovery takes no query options",
+            )),
             "pdf-ocr-status" => {
                 if query.is_some() {
                     return Err(ApiError::invalid(
@@ -2903,6 +2932,125 @@ impl Studio {
         cancelled: &AtomicBool,
     ) -> ApiResult<Reply> {
         match action {
+            Post::PdfVerify(project) => {
+                self.map_project(project.as_deref())?;
+                let _slot = self.png_exports.try_acquire().map_err(|_| {
+                    ApiError::unavailable("Studio is preparing other artwork. Try again.")
+                })?;
+                let report =
+                    liris::verify_pdf_signatures(&body, || cancelled.load(Ordering::Relaxed))
+                        .map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, report))
+            }
+            Post::PdfSign(project) => {
+                let payload: PdfSign = serde_json::from_slice(&body).map_err(|_| {
+                    ApiError::invalid(
+                        "Provide a PDF revision, local signing identity and passphrase",
+                    )
+                })?;
+                let password = payload.password;
+                let (info, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != payload.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let slot = Arc::clone(&self.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is preparing other artwork. Try again.")
+                    })?;
+                let bytes = base64::Engine::decode(
+                    &base64::engine::general_purpose::STANDARD,
+                    payload.identity,
+                )
+                .map_err(|_| ApiError::invalid("Provide a local PKCS#12 file of at most 1 MiB"))?;
+                let signed = snapshot
+                    .document
+                    .export_signed_pdf(&bytes, &password, || cancelled.load(Ordering::Relaxed))
+                    .map_err(render_error)?;
+                attachment(
+                    "application/pdf",
+                    Bytes::from_owner(SlottedBody {
+                        bytes: signed,
+                        _slot: slot,
+                    }),
+                    &export_filename(&info.filename, None, "-signed.pdf"),
+                )
+            }
+            Post::PdfUnlock(project) => {
+                // A decode error can carry attacker-provided JSON keys or values.
+                let payload: PdfUnlock = serde_json::from_slice(&body).map_err(|_| {
+                    ApiError::invalid(
+                        "Provide PDF data, password, revision and replacement consent",
+                    )
+                })?;
+                let password = payload.password;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let file = ProjectFile::new(path);
+                let snapshot = file.read().map_err(ApiError::unavailable)?;
+                if snapshot.revision != payload.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let _slot = self.png_exports.try_acquire().map_err(|_| {
+                    ApiError::unavailable("Studio is preparing other artwork. Try again.")
+                })?;
+                let bytes = base64::Engine::decode(
+                    &base64::engine::general_purpose::STANDARD,
+                    payload.data,
+                )
+                .map_err(|_| ApiError::invalid("Provide a local encrypted PDF of at most 8 MiB"))?;
+                let pdf = liris::PdfInput::read_protected(bytes, &password, || {
+                    cancelled.load(Ordering::Relaxed)
+                })
+                .map_err(render_error)?;
+                if cancelled.load(Ordering::Relaxed) {
+                    return Err(ApiError::invalid("Opening the protected PDF was cancelled"));
+                }
+                let saved = file
+                    .update(
+                        Some(payload.revision),
+                        ProjectEdit::ImportPdf(pdf, payload.replace),
+                    )
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision}),
+                ))
+            }
+            Post::PdfProtect(project) => {
+                let payload: PdfProtect = serde_json::from_slice(&body)
+                    .map_err(|_| ApiError::invalid("Provide a PDF revision and open password"))?;
+                let password = payload.password;
+                let (info, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != payload.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let slot = Arc::clone(&self.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is preparing other artwork. Try again.")
+                    })?;
+                let bytes = snapshot
+                    .document
+                    .export_protected_pdf(&password, || cancelled.load(Ordering::Relaxed))
+                    .map_err(render_error)?;
+                attachment(
+                    "application/pdf",
+                    Bytes::from_owner(SlottedBody { bytes, _slot: slot }),
+                    &export_filename(&info.filename, None, "-protected.pdf"),
+                )
+            }
             Post::PdfRecognize(project) => {
                 let payload: PdfRecognition = decode(
                     &body,
@@ -2947,6 +3095,8 @@ impl Studio {
             Post::RevisionReview(project, comment) => {
                 revisions::update(self, project.as_deref(), comment, &body)
             }
+            Post::ActionRecipe(request) => request.run(self, &body),
+            Post::Inspection(request) => request.execute(self, &body),
             Post::PublicationPress {
                 project,
                 revision,
@@ -3933,9 +4083,14 @@ impl Studio {
             }
             Post::Edit(id, operation) => {
                 let (_, path) = self.map_project(id.as_deref())?;
+                let file = ProjectFile::new(path);
+                let mut capture = None;
                 let (revision, edit, action) = match operation {
                     Edit::Apply => {
                         let payload: Apply = decode(&body, "Invalid edit body")?;
+                        capture = payload.capture_action.as_deref().map(|name| {
+                            file.prepare_action_capture(payload.revision, name, &payload.changes)
+                        });
                         let batch = EditBatch::try_from(payload.changes).map_err(ApiError::edit)?;
                         (payload.revision, ProjectEdit::Batch(batch), "apply")
                     }
@@ -3949,13 +4104,14 @@ impl Studio {
                         (payload.revision, edit, name)
                     }
                 };
-                let saved = ProjectFile::new(path)
-                    .update(Some(revision), edit)
-                    .map_err(ApiError::edit)?;
-                Ok(json_reply(
-                    StatusCode::OK,
-                    json!({"revision":saved.revision,"action":action}),
-                ))
+                let saved = file.update(Some(revision), edit).map_err(ApiError::edit)?;
+                let mut result = json!({"revision":saved.revision,"action":action});
+                match capture {
+                    Some(Ok(recipe)) => result["recipe"] = json!(recipe),
+                    Some(Err(error)) => result["capture_error"] = json!(error.to_string()),
+                    None => {}
+                }
+                Ok(json_reply(StatusCode::OK, result))
             }
         }
     }
@@ -3982,6 +4138,8 @@ fn present_string<'de, D: serde::Deserializer<'de>>(
 struct Apply {
     revision: u64,
     changes: Vec<Value>,
+    #[serde(default, deserialize_with = "present_string")]
+    capture_action: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -4192,9 +4350,48 @@ struct PdfRecognition {
     dpi: Option<u32>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PdfProtect {
+    revision: u64,
+    #[serde(deserialize_with = "decode_pdf_password")]
+    password: liris::PdfPassword,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PdfUnlock {
+    revision: u64,
+    #[serde(deserialize_with = "decode_pdf_password")]
+    password: liris::PdfPassword,
+    data: String,
+    replace: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PdfSign {
+    revision: u64,
+    #[serde(deserialize_with = "decode_pdf_password")]
+    password: liris::PdfPassword,
+    identity: String,
+}
+
+fn decode_pdf_password<'de, D>(deserializer: D) -> std::result::Result<liris::PdfPassword, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    liris::PdfPassword::read(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+}
+
 enum Post {
     PdfRecognize(Option<String>),
     RevisionReview(Option<String>, bool),
+    ActionRecipe(action_recipes::Request),
+    PdfUnlock(Option<String>),
+    PdfProtect(Option<String>),
+    PdfSign(Option<String>),
+    PdfVerify(Option<String>),
     PublicationPress {
         project: Option<String>,
         revision: u64,
@@ -4210,6 +4407,7 @@ enum Post {
         sample: String,
         axes: liris::FontAxes,
     },
+    Inspection(inspection::Request),
     ImportSvg,
     VectorPdf(vector_pdf::Import),
     DrawAnimation(draw_animation::Request),
@@ -4309,6 +4507,23 @@ enum Edit {
 impl Post {
     fn from_path(path: &str, query: Option<&str>) -> ApiResult<Self> {
         let (project, endpoint) = project_route(path);
+        if matches!(
+            endpoint,
+            "pdf-protect" | "pdf-unlock" | "pdf-sign" | "pdf-signatures"
+        ) {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "PDF password operations take JSON and no query options",
+                ));
+            }
+            let project = project.map(str::to_owned);
+            return Ok(match endpoint {
+                "pdf-protect" => Self::PdfProtect(project),
+                "pdf-sign" => Self::PdfSign(project),
+                "pdf-signatures" => Self::PdfVerify(project),
+                _ => Self::PdfUnlock(project),
+            });
+        }
         if endpoint == "pdf-recognize" {
             if query.is_some() {
                 return Err(ApiError::invalid(
@@ -4325,6 +4540,15 @@ impl Post {
                 project.map(str::to_owned),
                 endpoint == "revision-comment",
             ));
+        }
+        if let Some(request) = action_recipes::Request::parse(project, endpoint, query) {
+            return request.map(Self::ActionRecipe);
+        }
+        if matches!(
+            endpoint,
+            "inspection-preflight" | "inspection-capture" | "inspection-verify"
+        ) {
+            return inspection::Request::parse(project, endpoint, query).map(Self::Inspection);
         }
         if endpoint == "render-queue" {
             if query.is_some() {
@@ -6381,6 +6605,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/revision-review.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/action-recipes.js" => (
+            include_bytes!("../studio/action-recipes.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/app.js" => (
             include_bytes!("../studio/app.js"),
             "text/javascript; charset=utf-8",
@@ -6411,6 +6639,11 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/compositions.js" => (
             include_bytes!("../studio/compositions.js"),
+            "text/javascript; charset=utf-8",
+        ),
+
+        "/inspection.js" => (
+            include_bytes!("../studio/inspection.js"),
             "text/javascript; charset=utf-8",
         ),
         "/penpot.js" => (
@@ -6634,6 +6867,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
         Post::ImportTxt | Post::ImportDelimited(_) | Post::ImportSheet(..)
     ));
     let (media, limit, error) = match action {
+        Post::Inspection(_) => (
+            JSON,
+            liris::inspection::MAX_INPUT_BYTES,
+            "Expected inspection evidence JSON of at most 4 MiB",
+        ),
         Post::PublicationPress { .. } => (
             "application/octet-stream",
             liris::PRESS_PROFILE_MAX_BYTES,
@@ -6642,6 +6880,23 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
         Post::New => (JSON, NEW_LIMIT, "Expected new project details"),
         Post::RenderQueue(_) => (JSON, 4096, "Expected a render queue action"),
         Post::PdfRecognize(_) => (JSON, 4096, "Expected PDF recognition details"),
+        Post::PdfProtect(_) => (JSON, 4096, "Expected PDF protection details"),
+        Post::PdfSign(_) => (
+            JSON,
+            liris::PDF_IDENTITY_MAX_BYTES.div_ceil(3) * 4 + 4096,
+            "Choose a local PKCS#12 identity of at most 1 MiB",
+        ),
+        Post::PdfVerify(_) => (
+            "application/pdf",
+            liris::PDF_SIGNATURE_INPUT_MAX_BYTES,
+            "Choose a local PDF of at most 16 MiB",
+        ),
+        Post::PdfUnlock(_) => (
+            JSON,
+            liris::PDF_IMPORT_MAX_BYTES.div_ceil(3) * 4 + 4096,
+            "Choose a local encrypted PDF of at most 8 MiB",
+        ),
+
         Post::MaterialSbs { .. } => (
             sbs::MEDIA,
             liris::MAX_SBS_BYTES,
@@ -6883,6 +7138,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             8 * 1024,
             "Expected a revision edit JSON body of at most 8 KiB",
         ),
+        Post::ActionRecipe(..) => (
+            JSON,
+            liris::ACTION_MAX_BYTES + 16 * 1024,
+            "Expected a bounded action recipe JSON request",
+        ),
         Post::PreviewOutline(..)
         | Post::PreviewColors(..)
         | Post::Prototype(..)
@@ -6941,6 +7201,19 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 return Ok(response(StatusCode::OK, media, bytes));
             }
             let (project, endpoint) = project_route(path);
+            if matches!(
+                endpoint,
+                "inspection" | "inspection-sample.json" | "inspection-handoff.zip"
+            ) || endpoint.starts_with("inspection-screenshot/")
+            {
+                let endpoint = endpoint.to_owned();
+                let project = project.map(str::to_owned);
+                let query = parts.uri.query().map(str::to_owned);
+                return blocking(move || {
+                    inspection::read(&studio, project.as_deref(), &endpoint, query.as_deref())
+                })
+                .await;
+            }
             if endpoint == "render-queue" || endpoint.starts_with("render-output/") {
                 if parts.uri.query().is_some() {
                     return Err(ApiError::invalid("unexpected render queue query"));

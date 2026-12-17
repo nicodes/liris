@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3d6f269b1acbe19c61a20eb3fb1901cc1329f4d47ab40807702ab84ded387621 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 44373b2f9c78b49638c15cd64780831cbc40e77af453ebc7740b6b6b9d158719 -->
 
 # Liris
 
@@ -67,6 +67,42 @@ liris draw render panel-review.json review-after.png --if-revision 6
 ```
 
 Use `revision` as the current write guard and entries from `list-revisions` as the comparison IDs. A comment advances the write guard without adding an artwork snapshot. Comments travel in the project file for as long as the compared snapshots are retained. Older files can include unidentified steps. A selective revert creates one undoable edit for an existing top-level vector layer. It refuses conflicting changes, locked or removed layers, unsupported structure and asset-backed edits.
+
+### Reuse an editing action
+
+Open **Editing actions** in Draw or Canvas. Choose **Capture next edit**, perform a supported vector edit, then reopen the dialog to download the recipe. Open a second project, choose that file, assign each input layer to its destination, and preview before replaying. If another editor changes the project, preview again.
+
+This example records a recolor, duplication and move as one action. The input selection resolves to `sun`. Replay maps that input to `porthole` and allocates an unused ID for the duplicate. Preview shows the IDs without changing the project. A single undo reverts the replay.
+
+```sh
+liris draw new warmup.json --width 160 --height 80
+liris draw create warmup.json ellipse sun --x 12 --y 16 --width 48 --height 48 --fill '#c83f42'
+liris draw select warmup.json sun
+printf '%s\n' '[{"op":"set","id":"@selection","fill":"#276e9c"},{"op":"duplicate","id":"@selection","new_id":"echo"},{"op":"move","id":"echo","x":96,"y":16}]' > repeat.json
+liris draw capture-action warmup.json repeat.json --name 'Pair' --if-revision 2 > pair.json
+liris canvas inspect-action pair.json
+liris canvas new windows.json --width 160 --height 80
+liris draw create windows.json ellipse porthole --x 16 --y 16 --width 48 --height 48 --fill '#cb7635'
+liris canvas preview-action windows.json pair.json --map '{"sun":"porthole"}' --if-revision 1
+liris canvas replay-action windows.json pair.json --map '{"sun":"porthole"}' --if-revision 1
+liris canvas render windows.json pair.png
+liris canvas undo windows.json --if-revision 2
+```
+
+### Give an external agent a local inspection task
+
+Open **Inspect app** from the project menu. Expand **Capture the local review queue sample**. Choose **Capture current step** before **Mark reviewed**, after it and again after **Send item**. Then review the facts and screenshots, then confirm that you control the example before saving. Only use approved, local input. The project and handoff contain the observed data, including screenshots. Review the ZIP before sharing it.
+
+```sh
+liris draw new observations.json --width 240 --height 120
+liris inspect-app sample > queue.json
+liris inspect-app capture observations.json queue.json --approve-owned true --if-revision 0
+liris inspect-app inspect observations.json --if-revision 1
+liris inspect-app handoff observations.json task.zip --if-revision 1
+liris inspect-app describe verify
+```
+
+Give an independent implementation the requirements in `task.json`. Have it record a new capture with its own implementation ID, the same sample and step IDs and its own facts and screenshots. Run `liris inspect-app verify observations.json candidate.json --if-revision 1`. Check `passed`, then inspect the individual behavior and image results to distinguish a missing observation from a mismatch. Liris does not launch an external application or agent.
 
 ## Import an SVG
 
@@ -3003,6 +3039,31 @@ liris docs export-redacted-pdf passage.json route-copy.pdf --dpi 96 --if-revisio
 **The source PDF, SVG preview and project history retain the original content.** Pending marks alone do not remove it. An ordinary export is blocked while marks are pending. The explicit `--allow-unredacted true` option or the one-use Studio confirmation retains the original content under every mark.
 
 Inspect the separate copy before sharing. Flattening replaces marked pixels and removes searchable text, annotations and comments from every page. The supported resolution is 72–240 dpi. Documents with interactive form fields or unsupported source artwork cannot be flattened here.
+
+### Open a protected PDF and check signatures
+
+Open **PDF pages**. For an encrypted import, enter the opening password before importing. **Protect PDF copy** exports a separate AES-256 PDF. **Digital signatures** uses a local PKCS#12 file up to 1 MiB. Complete any redaction first and reopen the redacted copy in a clean project before signing or protecting it.
+
+```sh
+liris docs pdf-security-status
+```
+
+Set `LIRIS_QPDF` to the absolute path of the qpdf executable. For signatures set `LIRIS_PYHANKO_PYTHON` to the absolute path of a Python interpreter with pyHanko installed. Open Studio from that environment. These local tools are optional.
+
+The commands below use Bash. Supply each password as one UTF-8 line on standard input, from 1 to 127 bytes without control characters. In an agent workflow, pipe it from your secret provider. Keep passwords out of command arguments, logs and project files.
+
+```sh
+  read -rs -p 'PDF password ' answer
+  printf '%s\n' "$answer" | liris docs export-protected-pdf packet.json protected.pdf --if-revision 0
+  printf '%s\n' "$answer" | liris docs import-protected-pdf unlocked.json protected.pdf
+  unset answer
+  read -rs -p 'Signing identity password ' answer
+  printf '%s\n' "$answer" | liris docs sign-pdf unlocked.json signed.pdf --identity identity.p12 --if-revision 0
+  unset answer
+  liris docs verify-pdf-signatures signed.pdf
+```
+
+Here `packet.json` is a freshly imported, supported PDF. **The unlocked project and its history contain the decrypted document.** A signature report describes integrity and the byte range covered by each signature. Check both fields. Liris does not establish signer identity, certificate trust or revocation status.
 
 ### Reuse slide masters and layouts
 

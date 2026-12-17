@@ -1,9 +1,9 @@
 use std::{
     env,
     fs::{self, DirBuilder, File},
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -84,46 +84,90 @@ impl Scratch {
             .stderr(File::create(&diagnostics).map_err(io_error)?)
             .spawn()
             .map_err(|error| format!("cannot start the configured media tool: {error}"))?;
-        let requested = Instant::now();
-        loop {
-            let status = child.try_wait();
-            let limit = [stdout, output, Some((&diagnostics, LOG_LIMIT))]
-                .into_iter()
-                .flatten()
-                .any(|(path, limit)| fs::metadata(path).is_ok_and(|file| file.len() > limit));
-            let failure = if cancelled() {
-                Some("compressed media operation cancelled")
-            } else if limit {
-                Some("compressed media operation exceeded its byte limit")
-            } else if requested.elapsed() > TIME_LIMIT {
-                Some("compressed media operation timed out")
-            } else {
-                None
-            };
-            if let Some(failure) = failure {
+        let status = wait_for_child(
+            &mut child,
+            [stdout, output, Some((&diagnostics, LOG_LIMIT))],
+            cancelled,
+        )?;
+        if !status.success() {
+            let mut message = Vec::new();
+            if let Ok(file) = File::open(&diagnostics) {
+                let _ = file.take(4096).read_to_end(&mut message);
+            }
+            let message = String::from_utf8_lossy(&message);
+            let detail = message
+                .trim()
+                .replace(&self.0.to_string_lossy().to_string(), "media");
+            return Err(format!("media tool failed: {detail}"));
+        }
+        Ok(())
+    }
+
+    /// Sends bounded sensitive input through a pipe and discards tool diagnostics.
+    pub(crate) fn run_private(
+        &self,
+        command: &mut Command,
+        input: &[u8],
+        output: Option<(&Path, u64)>,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<ExitStatus, String> {
+        if input.len() > 2048 {
+            return Err("Local document tool input exceeds its limit".into());
+        }
+        let mut child = command
+            .current_dir(&self.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "Cannot start the configured local document tool")?;
+        let mut pipe = child.stdin.take().expect("private input pipe");
+        thread::scope(|scope| {
+            let feed = scope.spawn(move || pipe.write_all(input));
+            let status = wait_for_child(&mut child, [output], cancelled).map_err(
+                |_| "Local document tool was cancelled or exceeded its time or output limit",
+            )?;
+            if feed.join().expect("private tool input writer").is_err() && status.success() {
+                return Err("Cannot deliver input to the local document tool".into());
+            }
+            Ok(status)
+        })
+    }
+}
+
+fn wait_for_child<const N: usize>(
+    child: &mut Child,
+    paths: [Option<(&Path, u64)>; N],
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<ExitStatus, String> {
+    let requested = Instant::now();
+    loop {
+        let status = child.try_wait();
+        let limit = paths
+            .iter()
+            .flatten()
+            .any(|(path, limit)| fs::metadata(path).is_ok_and(|file| file.len() > *limit));
+        let failure = if cancelled() {
+            Some("compressed media operation cancelled")
+        } else if limit {
+            Some("compressed media operation exceeded its byte limit")
+        } else if requested.elapsed() > TIME_LIMIT {
+            Some("compressed media operation timed out")
+        } else {
+            None
+        };
+        if let Some(failure) = failure {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(failure.into());
+        }
+        match status {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => thread::sleep(Duration::from_millis(12)),
+            Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(failure.into());
-            }
-            match status {
-                Ok(Some(status)) if status.success() => return Ok(()),
-                Ok(Some(_)) => {
-                    let mut message = Vec::new();
-                    if let Ok(file) = File::open(&diagnostics) {
-                        let _ = file.take(4096).read_to_end(&mut message);
-                    }
-                    let message = String::from_utf8_lossy(&message);
-                    let detail = message
-                        .trim()
-                        .replace(&self.0.to_string_lossy().to_string(), "media");
-                    return Err(format!("media tool failed: {detail}"));
-                }
-                Ok(None) => thread::sleep(Duration::from_millis(12)),
-                Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(io_error(error));
-                }
+                return Err(io_error(error));
             }
         }
     }

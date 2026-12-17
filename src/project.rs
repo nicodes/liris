@@ -54,6 +54,18 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Saves the revision's task packet as a new ZIP file.
+    pub fn write_inspection(&self, path: &Path) -> Result<usize, ProjectError> {
+        let evidence = self.document.inspection().ok_or_else(|| {
+            ProjectError::InvalidDocument("no inspection evidence is saved".into())
+        })?;
+        let bytes = evidence
+            .handoff(self.revision)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes a CMYK press PDF without replacing an existing file.
     pub fn write_publication_press(
         &self,
@@ -264,6 +276,35 @@ impl Snapshot {
         let bytes = self
             .document
             .export_editable_pdf(allow_unredacted)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes a new local PDF protected by an open password.
+    pub fn write_protected_pdf(
+        &self,
+        path: &Path,
+        password: &crate::PdfPassword,
+    ) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .export_protected_pdf(password, || false)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes a new PDF carrying an approval signature from a local identity.
+    pub fn write_signed_pdf(
+        &self,
+        path: &Path,
+        identity: &[u8],
+        password: &crate::PdfPassword,
+    ) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .export_signed_pdf(identity, password, || false)
             .map_err(ProjectError::InvalidDocument)?;
         store(path, &bytes, false)?;
         Ok(bytes.len())
@@ -1373,6 +1414,11 @@ pub enum ProjectEdit {
     InstallPdfOcr(Box<crate::PreparedPdfOcr>),
     PlaceVectorPdf(Box<crate::PreparedVectorPdf>, String, f64, f64, bool),
     ReplaceDrawAnimation(Box<Document>),
+    CaptureInspection(
+        Box<crate::inspection::Evidence>,
+        crate::inspection::CaptureMode,
+        bool,
+    ),
     PlaceIdml(crate::PreparedIdml, bool),
     PlacePenpot(Box<crate::PreparedPenpot>, bool),
     RefreshPenpotLibrary(Box<crate::PreparedPenpot>, bool),
@@ -1940,6 +1986,24 @@ impl ProjectFile {
             .ok_or(ProjectError::RevisionOverflow)?;
         let adding_comment = matches!(edit, ProjectEdit::CommentRevision(..));
         match edit {
+            ProjectEdit::CaptureInspection(evidence, mode, approved) => {
+                if !approved {
+                    return Err(ProjectError::InvalidEdit(
+                        "capture requires explicit approval of an owned local sample".into(),
+                    ));
+                }
+                if mode != crate::inspection::CaptureMode::New && expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "appending or replacing inspection evidence requires an expected revision"
+                            .into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .capture_inspection(*evidence, mode)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
             ProjectEdit::ReplaceDrawAnimation(document) => {
                 if expected_revision.is_none() {
                     return Err(ProjectError::InvalidEdit(

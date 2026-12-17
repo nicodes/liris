@@ -23670,6 +23670,50 @@ fn docs_pdf_form_edits_share_widget_values_and_reopen_as_real_fields() {
 }
 
 #[test]
+fn docs_pdf_privacy_discovers_missing_helpers_without_exposing_stdin() {
+    let workspace = Workspace::new();
+    fs::write(workspace.0.join("source.pdf"), pdf_fixture::two_pages()).unwrap();
+    let command = |args: &[&str]| {
+        let mut command = workspace.workspace_command("docs", args);
+        command
+            .env("LIRIS_QPDF", "untrusted-relative-qpdf")
+            .env("LIRIS_PYHANKO_PYTHON", "untrusted-relative-python");
+        command
+    };
+    let status = command(&["pdf-security-status"]).output().unwrap();
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["passwords"]["available"], false);
+    assert_eq!(status["signatures"]["available"], false);
+    let mut open = command(&["import-protected-pdf", PROJECT, "source.pdf"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    open.stdin
+        .take()
+        .unwrap()
+        .write_all(b"sample-stdin-canary\n")
+        .unwrap();
+    let result = open.wait_with_output().unwrap();
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert!(!result.status.success());
+    assert!(error.contains("Local qpdf is unavailable"));
+    assert!(!error.contains("sample-stdin-canary"));
+    assert!(result.stdout.is_empty());
+    assert!(!workspace.0.join(PROJECT).exists());
+    let result = command(&["verify-pdf-signatures", "source.pdf"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8(result.stderr)
+            .unwrap()
+            .contains("Local pyHanko is unavailable")
+    );
+}
+
+#[test]
 fn docs_pdf_redaction_is_export_only_and_irreversible() {
     let workspace = Workspace::new();
     let pdf = |args: &[&str]| workspace.workspace_ok("docs", args);
@@ -26557,4 +26601,307 @@ fn revision_history_accepts_legacy_projects_and_prunes_evicted_notes() {
     assert_eq!(saved["review"]["past"].as_array().unwrap().len(), 50);
     assert!(saved["review"]["comments"].is_null());
     fails(&["compare-revisions", PROJECT, "2", "1"]);
+}
+
+#[test]
+fn action_recipe_capture_preview_and_replay_remap_native_edits_atomically() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("draw", args);
+    draw(&["new", "author.json", "--width", "96", "--height", "64"]);
+    draw(&[
+        "create",
+        "author.json",
+        "rectangle",
+        "subject",
+        "--x",
+        "3",
+        "--y",
+        "4",
+        "--width",
+        "12",
+        "--height",
+        "9",
+    ]);
+    draw(&["select", "author.json", "subject"]);
+    let batch = json!([
+        {"op":"set","id":"@selection","fill":"#176d94"},
+        {"op":"duplicate","id":"@selection","new_id":"badge"},
+        {"op":"move","id":"badge","x":23,"y":19}
+    ]);
+    fs::write(
+        workspace.0.join("batch.json"),
+        serde_json::to_vec(&batch).unwrap(),
+    )
+    .unwrap();
+    let recipe = draw(&[
+        "capture-action",
+        "author.json",
+        "batch.json",
+        "--name",
+        "Harbor marks",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(recipe["name"], "Harbor marks");
+    assert_eq!(recipe["steps"][0]["id"], "subject");
+    assert_eq!(draw(&["inspect", "author.json"])["revision"], 3);
+    fs::write(
+        workspace.0.join("recipe.json"),
+        serde_json::to_vec(&recipe).unwrap(),
+    )
+    .unwrap();
+    let info = canvas(&["inspect-action", "recipe.json"]);
+    assert_eq!(info["targets"], json!(["subject"]));
+    assert_eq!(info["outputs"], json!(["badge"]));
+    assert_eq!(info["operations"], json!(["set", "duplicate", "move"]));
+
+    draw(&["new", PROJECT, "--width", "100", "--height", "80"]);
+    draw(&[
+        "create", PROJECT, "ellipse", "rebound", "--x", "8", "--y", "7", "--width", "10",
+        "--height", "13",
+    ]);
+    draw(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "action-badge-1",
+        "--x",
+        "40",
+        "--y",
+        "10",
+        "--width",
+        "8",
+        "--height",
+        "9",
+    ]);
+    let target = r#"{"subject":"rebound"}"#;
+    let previous = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let previous_layers = draw(&["inspect", PROJECT])["layers"].clone();
+    fails(&[
+        "preview-action",
+        PROJECT,
+        "recipe.json",
+        "--if-revision",
+        "2",
+    ]);
+    fails(&[
+        "replay-action",
+        PROJECT,
+        "recipe.json",
+        "--map",
+        target,
+        "--if-revision",
+        "1",
+    ]);
+    let preview = canvas(&[
+        "preview-action",
+        PROJECT,
+        "recipe.json",
+        "--map",
+        target,
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(
+        preview["mapping"],
+        json!({"subject":"rebound","badge":"action-badge-2"})
+    );
+    assert_eq!(preview["layers"][0]["fill"], "#176d94");
+    assert_eq!(preview["layers"][1]["x"], 23.0);
+    assert_eq!(previous, fs::read(workspace.0.join(PROJECT)).unwrap());
+
+    let mut invalid = recipe.clone();
+    invalid["steps"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"op":"reorder","id":"badge","index":99999}));
+    fs::write(
+        workspace.0.join("invalid.json"),
+        serde_json::to_vec(&invalid).unwrap(),
+    )
+    .unwrap();
+    fails(&[
+        "replay-action",
+        PROJECT,
+        "invalid.json",
+        "--map",
+        target,
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(previous, fs::read(workspace.0.join(PROJECT)).unwrap());
+
+    let replay = draw(&[
+        "replay-action",
+        PROJECT,
+        "recipe.json",
+        "--map",
+        target,
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(replay["revision"], 3);
+    assert_eq!(replay["mapping"], preview["mapping"]);
+    assert_eq!(replay["layers"], preview["layers"]);
+    assert_eq!(draw(&["inspect", PROJECT, "action-badge-2"])["y"], 19.0);
+    draw(&["undo", PROJECT, "--if-revision", "3"]);
+    assert_eq!(draw(&["inspect", PROJECT])["layers"], previous_layers);
+
+    let mut host = recipe;
+    host["steps"][0] = json!({"op":"file.open","path":"../other.json"});
+    fs::write(
+        workspace.0.join("host.json"),
+        serde_json::to_vec(&host).unwrap(),
+    )
+    .unwrap();
+    let output = workspace
+        .workspace_command("draw", &["inspect-action", "host.json"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no portable recipe operation"));
+    let before = fs::read(workspace.0.join("author.json")).unwrap();
+    fs::write(
+        workspace.0.join("unsupported-capture.json"),
+        br#"[{"op":"select","id":"subject"}]"#,
+    )
+    .unwrap();
+    fails(&[
+        "capture-action",
+        "author.json",
+        "unsupported-capture.json",
+        "--name",
+        "Unsupported",
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(before, fs::read(workspace.0.join("author.json")).unwrap());
+}
+
+#[test]
+fn inspect_app_captures_from_stdin_and_exports_a_revisioned_handoff() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    let sample = workspace.workspace_ok("inspect-app", &["sample"]);
+    let bytes = serde_json::to_vec(&sample).unwrap();
+    let mut capture = workspace
+        .workspace_command(
+            "inspect-app",
+            &[
+                "capture",
+                PROJECT,
+                "-",
+                "--approve-owned",
+                "true",
+                "--if-revision",
+                "0",
+            ],
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    capture.stdin.take().unwrap().write_all(&bytes).unwrap();
+    let outcome = capture.wait_with_output().unwrap();
+    assert!(outcome.status.success());
+    let info = workspace.workspace_ok("inspect-app", &["inspect", PROJECT, "--if-revision", "1"]);
+    assert_eq!(info["evidence"]["steps"].as_array().unwrap().len(), 3);
+    let history = workspace.workspace_ok("draw", &["list-revisions", PROJECT]);
+    assert_eq!(history["current"], 1);
+    assert_eq!(history["unidentified"], 0);
+    assert_eq!(history["entries"].as_array().unwrap().len(), 2);
+    assert!(info["evidence"]["steps"][0].get("screenshot_png").is_none());
+    fs::write(workspace.0.join("sample.json"), bytes).unwrap();
+    for args in [
+        &["capture", PROJECT, "sample.json"][..],
+        &[
+            "capture",
+            PROJECT,
+            "sample.json",
+            "--approve-owned",
+            "true",
+            "--mode",
+            "replace",
+        ],
+        &[
+            "capture",
+            PROJECT,
+            "sample.json",
+            "--approve-owned",
+            "true",
+            "--mode",
+            "replace",
+            "--if-revision",
+            "0",
+        ],
+        &[
+            "capture",
+            PROJECT,
+            "sample.json",
+            "--approve-owned",
+            "true",
+            "--mode",
+            "append",
+            "--if-revision",
+            "1",
+        ],
+    ] {
+        workspace.workspace_fails("inspect-app", args);
+    }
+    let mut addition = sample.clone();
+    addition["steps"] = json!([{"id":"reopen","action":"Open a sent item","facts":[{"id":"phase","value":"Sent"}]}]);
+    fs::write(
+        workspace.0.join("addition.json"),
+        serde_json::to_vec(&addition).unwrap(),
+    )
+    .unwrap();
+    let changed = workspace.workspace_ok(
+        "inspect-app",
+        &[
+            "capture",
+            PROJECT,
+            "addition.json",
+            "--approve-owned",
+            "true",
+            "--mode",
+            "append",
+            "--if-revision",
+            "1",
+        ],
+    );
+    assert_eq!(changed["revision"], 2);
+    assert_eq!(changed["evidence"]["steps"].as_array().unwrap().len(), 4);
+    workspace.workspace_ok(
+        "inspect-app",
+        &["handoff", PROJECT, "handoff.zip", "--if-revision", "2"],
+    );
+    let stdout = workspace
+        .workspace_command(
+            "inspect-app",
+            &["handoff", PROJECT, "-", "--if-revision", "2"],
+        )
+        .output()
+        .unwrap();
+    assert!(stdout.status.success());
+    assert_eq!(
+        stdout.stdout,
+        fs::read(workspace.0.join("handoff.zip")).unwrap()
+    );
+    workspace.ok(&["undo", PROJECT, "--if-revision", "2"]);
+    let reverted = workspace.workspace_ok("inspect-app", &["inspect", PROJECT]);
+    assert_eq!(reverted["evidence"]["steps"].as_array().unwrap().len(), 3);
+    let mut candidate = sample;
+    candidate["scope"]["implementation"] = json!("independent-example");
+    fs::write(
+        workspace.0.join("candidate.json"),
+        serde_json::to_vec(&candidate).unwrap(),
+    )
+    .unwrap();
+    let report = workspace.workspace_ok(
+        "inspect-app",
+        &["verify", PROJECT, "candidate.json", "--if-revision", "3"],
+    );
+    assert_eq!(report["passed"], true);
 }
