@@ -21766,6 +21766,56 @@ fn canvas_indd_preflights_bounded_native_metadata_and_guards_existing_projects()
         "true",
     ]);
     assert_eq!(saved, fs::read(workspace.0.join(PROJECT)).unwrap());
+    let placement = canvas(&["describe", "place-indd-preview"]);
+    assert!(
+        placement["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|option| option["name"] == "--if-revision" && option["required"] == true)
+    );
+    fails(&["place-indd-preview", PROJECT, "native.indt", "reference"]);
+    for source in ["truncated.indd", "big.indd"] {
+        fails(&[
+            "place-indd-preview",
+            PROJECT,
+            source,
+            "reference",
+            "--if-revision",
+            "0",
+        ]);
+    }
+    assert_eq!(saved, fs::read(workspace.0.join(PROJECT)).unwrap());
+    let placed = canvas(&[
+        "place-indd-preview",
+        PROJECT,
+        "native.indt",
+        "reference",
+        "--if-revision",
+        "0",
+        "--x",
+        "5",
+        "--y",
+        "7",
+    ]);
+    assert_eq!(placed["editable"], false);
+    assert_eq!(placed["revision"], 1);
+    let state = workspace.ok(&["inspect", PROJECT]);
+    assert!(state["publication"].is_null());
+    assert_eq!(state["layers"][0]["id"], "reference");
+    assert_eq!(state["layers"][0]["kind"], "raster");
+    assert_eq!(state["layers"][0]["x"], 5.0);
+    assert_eq!(state["layers"][0]["y"], 7.0);
+    fails(&[
+        "place-indd-preview",
+        PROJECT,
+        "native.indt",
+        "another",
+        "--if-revision",
+        "0",
+    ]);
+    canvas(&["undo", PROJECT, "--if-revision", "1"]);
+    assert_eq!(workspace.ok(&["inspect", PROJECT])["layers"], json!([]));
     assert_eq!(source, fs::read(workspace.0.join("native.indt")).unwrap());
 }
 
@@ -27704,4 +27754,379 @@ fn plugin_bounce_cli_round_trips_muted_audio_with_undo() {
             .len(),
         1
     );
+}
+
+#[test]
+fn project_sync_preserves_assets_checkpoints_history_and_offline_edits() {
+    let ws = Workspace::new();
+    fs::create_dir(ws.0.join("shared")).unwrap();
+    ws.create_project();
+    ws.create_dot();
+    fs::write(
+        ws.0.join("pixel.png"),
+        support::photo_png([41, 98, 163, 255]),
+    )
+    .unwrap();
+    ws.workspace_ok(
+        "photo",
+        &[
+            "place",
+            PROJECT,
+            "pixel",
+            "pixel.png",
+            "--x",
+            "1",
+            "--y",
+            "1",
+        ],
+    );
+    ws.ok(&["move", PROJECT, "dot", "--x", "25", "--y", "32"]);
+    ws.ok(&[
+        "comment-revision",
+        PROJECT,
+        "2",
+        "3",
+        "dot",
+        "Local pencil note",
+        "--if-revision",
+        "3",
+    ]);
+
+    let compare = |file| {
+        ws.workspace_ok(
+            "canvas",
+            &["sync-compare", file, "card", "--sync-root", "shared"],
+        )
+    };
+    let change = |verb: &str, file: &str, reviewed: &Value, flags: &[&str]| {
+        let revision = reviewed["revision"].to_string();
+        let head = reviewed["head"]["token"].as_str().unwrap_or("empty");
+        let mut args = vec![
+            verb,
+            file,
+            "card",
+            "--sync-root",
+            "shared",
+            "--if-revision",
+            &revision,
+            "--if-head",
+            head,
+        ];
+        args.extend_from_slice(flags);
+        ws.run(&args)
+    };
+    let value = |output: Output| {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+
+    let virgin = fs::read(ws.0.join(PROJECT)).unwrap();
+    let first = compare(PROJECT);
+    assert_eq!(first["state"], "empty");
+    assert_eq!(fs::read_dir(ws.0.join("shared")).unwrap().count(), 0);
+    assert!(
+        !change("sync-publish", PROJECT, &first, &[])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(ws.0.join(PROJECT)).unwrap(), virgin);
+    let first = value(change(
+        "sync-publish",
+        PROJECT,
+        &first,
+        &["--allow-history", "true"],
+    ));
+    let remote = &first["comparison"]["head"];
+    assert_eq!(first["published"], true);
+    assert_eq!(first["comparison"]["revision"], 5);
+    assert_eq!(remote["generation"], 1);
+    assert_eq!(remote["undo_entries"], 3);
+    let snapshot =
+        ws.0.join("shared/liris-sync-v1/card/snapshots")
+            .join(format!("{}.json", remote["snapshot"].as_str().unwrap()));
+    let prior_bytes = fs::read(&snapshot).unwrap();
+    let archive: Value = serde_json::from_slice(&prior_bytes).unwrap();
+    assert!(archive.get("sync").is_none());
+    assert!(archive["review"].get("comments").is_none());
+    assert_eq!(archive["assets"].as_array().unwrap().len(), 1);
+    assert_eq!(archive["past"].as_array().unwrap().len(), 3);
+    assert!(!String::from_utf8_lossy(&prior_bytes).contains("Local pencil note"));
+    let saved = ws.ok(&["compare-revisions", PROJECT, "2", "3"]);
+    assert_eq!(saved["comments"][0]["text"], "Local pencil note");
+    assert_eq!(ws.ok(&["list-revisions", PROJECT])["current"], 3);
+
+    fs::remove_file(ws.0.join("pixel.png")).unwrap();
+    ws.ok(&["new", "copy.json", "--width", "192", "--height", "96"]);
+    let unpaired = compare("copy.json");
+    assert_eq!(unpaired["state"], "unpaired");
+    assert!(
+        !change("sync-pull", "copy.json", &unpaired, &[])
+            .status
+            .success()
+    );
+    let pulled = value(change(
+        "sync-pull",
+        "copy.json",
+        &unpaired,
+        &["--resolve", "use-shared"],
+    ));
+    assert_eq!(pulled["pulled"], true);
+    assert_eq!(pulled["comparison"]["revision"], 1);
+    ws.ok(&["render", PROJECT, "source.png"]);
+    ws.ok(&["render", "copy.json", "copy.png"]);
+    assert_eq!(
+        fs::read(ws.0.join("source.png")).unwrap(),
+        fs::read(ws.0.join("copy.png")).unwrap()
+    );
+
+    fs::rename(ws.0.join("shared"), ws.0.join("offline")).unwrap();
+    ws.ok(&["move", PROJECT, "dot", "--x", "40", "--y", "32"]);
+    ws.ok(&["move", "copy.json", "dot", "--x", "60", "--y", "32"]);
+    fs::rename(ws.0.join("offline"), ws.0.join("shared")).unwrap();
+    let a = compare(PROJECT);
+    let b = compare("copy.json");
+    assert_eq!(a["state"], "local-only");
+    assert_eq!(b["state"], "local-only");
+    let published = value(change(
+        "sync-publish",
+        PROJECT,
+        &a,
+        &["--allow-history", "true"],
+    ));
+    assert_eq!(published["comparison"]["head"]["generation"], 2);
+    assert!(
+        !change(
+            "sync-publish",
+            "copy.json",
+            &b,
+            &["--allow-history", "true"]
+        )
+        .status
+        .success()
+    );
+    let conflict = compare("copy.json");
+    assert_eq!(conflict["state"], "both-changed");
+    assert!(
+        !change("sync-pull", "copy.json", &conflict, &[])
+            .status
+            .success()
+    );
+    let resolved = value(change(
+        "sync-pull",
+        "copy.json",
+        &conflict,
+        &["--resolve", "use-shared"],
+    ));
+    assert_eq!(resolved["comparison"]["revision"], 3);
+    assert_eq!(compare("copy.json")["state"], "matched");
+    assert_eq!(ws.ok(&["inspect", "copy.json"])["layers"][0]["x"], 40.0);
+    ws.ok(&["undo", "copy.json", "--if-revision", "3"]);
+    assert_eq!(ws.ok(&["inspect", "copy.json"])["layers"][0]["x"], 60.0);
+    assert_eq!(compare("copy.json")["state"], "local-only");
+    ws.ok(&["redo", "copy.json", "--if-revision", "4"]);
+    let matched = compare("copy.json");
+    assert_eq!(matched["state"], "matched");
+    assert_eq!(matched["revision"], 5);
+    assert_eq!(matched["checkpoint_current"], true);
+    let repeated = value(change("sync-pull", "copy.json", &matched, &[]));
+    assert_eq!(repeated["comparison"]["revision"], 5);
+    assert_eq!(repeated["checkpoint_saved"], false);
+    assert_eq!(fs::read(snapshot).unwrap(), prior_bytes);
+}
+
+#[test]
+fn project_sync_rejects_corrupt_unrelated_and_stale_heads() {
+    let ws = Workspace::new();
+    for folder in ["shared", "other", "empty"] {
+        fs::create_dir(ws.0.join(folder)).unwrap();
+    }
+    ws.create_project();
+    ws.create_dot();
+    ws.ok(&["new", "copy.json", "--width", "192", "--height", "96"]);
+    ws.ok(&[
+        "create",
+        "copy.json",
+        "ellipse",
+        "dot",
+        "--x",
+        "20",
+        "--y",
+        "28",
+        "--width",
+        "40",
+        "--height",
+        "40",
+        "--fill",
+        "#ff6535",
+    ]);
+    let publish = |file, root| {
+        ws.ok(&[
+            "sync-publish",
+            file,
+            "card",
+            "--sync-root",
+            root,
+            "--if-revision",
+            "1",
+            "--if-head",
+            "empty",
+            "--allow-history",
+            "true",
+        ])
+    };
+    let first = publish(PROJECT, "shared");
+    publish("copy.json", "other");
+    let compare = |root| ws.ok(&["sync-compare", PROJECT, "card", "--sync-root", root]);
+    let foreign = compare("other");
+    assert_eq!(foreign["state"], "unpaired");
+    assert_eq!(foreign["local_content"], foreign["head"]["content"]);
+    assert_eq!(foreign["paired"], false);
+    ws.fails(&["sync-compare", PROJECT, "card", "--sync-root", "empty"]);
+    ws.fails(&["sync-compare", PROJECT, "../card", "--sync-root", "shared"]);
+    let base = ws.0.join("shared/liris-sync-v1/card");
+    let head = base.join("head.json");
+    let old_head = fs::read(&head).unwrap();
+    ws.ok(&["move", PROJECT, "dot", "--x", "28", "--y", "34"]);
+    let token = first["comparison"]["head"]["token"].as_str().unwrap();
+    ws.fails(&[
+        "sync-publish",
+        PROJECT,
+        "card",
+        "--sync-root",
+        "shared",
+        "--if-revision",
+        "2",
+        "--if-head",
+        token,
+        "--allow-history",
+        "true",
+    ]);
+    let saved = ws.ok(&[
+        "sync-publish",
+        PROJECT,
+        "card",
+        "--sync-root",
+        "shared",
+        "--if-revision",
+        "3",
+        "--if-head",
+        token,
+        "--allow-history",
+        "true",
+    ]);
+    let new_head = fs::read(&head).unwrap();
+    fs::write(&head, old_head).unwrap();
+    ws.fails(&["sync-compare", PROJECT, "card", "--sync-root", "shared"]);
+    fs::write(&head, b"{}").unwrap();
+    ws.fails(&["sync-compare", PROJECT, "card", "--sync-root", "shared"]);
+    fs::remove_file(&head).unwrap();
+    ws.fails(&["sync-compare", PROJECT, "card", "--sync-root", "shared"]);
+    fs::write(&head, new_head).unwrap();
+    let snapshot = base.join("snapshots").join(format!(
+        "{}.json",
+        saved["comparison"]["head"]["snapshot"].as_str().unwrap()
+    ));
+    let original = fs::read(&snapshot).unwrap();
+    fs::write(&snapshot, b"{}").unwrap();
+    ws.fails(&["sync-compare", PROJECT, "card", "--sync-root", "shared"]);
+    fs::write(&snapshot, original).unwrap();
+    assert_eq!(compare("shared")["state"], "matched");
+}
+
+#[cfg(unix)]
+#[test]
+fn project_sync_rejects_linked_storage_entries_and_editable_projects_in_the_root() {
+    use std::os::unix::fs::symlink;
+    let ws = Workspace::new();
+    let root = ws.0.join("shared");
+    fs::create_dir(&root).unwrap();
+    ws.create_project();
+    symlink(&root, ws.0.join("aliased")).unwrap();
+    ws.fails(&["sync-compare", PROJECT, "card", "--sync-root", "aliased"]);
+    let child = root.join("inside.json");
+    fs::copy(ws.0.join(PROJECT), child).unwrap();
+    ws.fails(&[
+        "sync-compare",
+        "shared/inside.json",
+        "card",
+        "--sync-root",
+        "shared",
+    ]);
+    symlink(&ws.0, root.join("liris-sync-v1")).unwrap();
+    ws.fails(&["sync-compare", PROJECT, "card", "--sync-root", "shared"]);
+    fs::remove_file(root.join("liris-sync-v1")).unwrap();
+    fs::create_dir(root.join("liris-sync-v1")).unwrap();
+    symlink(&ws.0, root.join("liris-sync-v1/card")).unwrap();
+    ws.fails(&["sync-compare", PROJECT, "card", "--sync-root", "shared"]);
+    fs::remove_file(root.join("liris-sync-v1/card")).unwrap();
+    fs::create_dir(root.join("liris-sync-v1/card")).unwrap();
+    symlink(
+        ws.0.join(PROJECT),
+        root.join("liris-sync-v1/card/head.json"),
+    )
+    .unwrap();
+    ws.fails(&["sync-compare", PROJECT, "card", "--sync-root", "shared"]);
+    assert_eq!(ws.inspect()["revision"], 0);
+}
+
+#[test]
+fn project_sync_serializes_two_first_publications_without_clobbering() {
+    let ws = Workspace::new();
+    fs::create_dir(ws.0.join("shared")).unwrap();
+    ws.create_project();
+    ws.create_dot();
+    ws.ok(&["new", "other.json", "--width", "120", "--height", "72"]);
+    ws.ok(&[
+        "create",
+        "other.json",
+        "rectangle",
+        "card",
+        "--x",
+        "4",
+        "--y",
+        "6",
+        "--width",
+        "10",
+        "--height",
+        "12",
+    ]);
+    let publish = |file| {
+        ws.command(&[
+            "sync-publish",
+            file,
+            "race",
+            "--sync-root",
+            "shared",
+            "--if-revision",
+            "1",
+            "--if-head",
+            "empty",
+            "--allow-history",
+            "true",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+    };
+    let a = publish(PROJECT);
+    let b = publish("other.json");
+    let a = a.wait_with_output().unwrap();
+    let b = b.wait_with_output().unwrap();
+    assert_ne!(a.status.success(), b.status.success());
+    let base = ws.0.join("shared/liris-sync-v1/race");
+    assert_eq!(fs::read_dir(base.join("snapshots")).unwrap().count(), 1);
+    let (winner, loser, result) = if a.status.success() {
+        (PROJECT, "other.json", &a.stdout)
+    } else {
+        ("other.json", PROJECT, &b.stdout)
+    };
+    let result: Value = serde_json::from_slice(result).unwrap();
+    assert_eq!(result["comparison"]["head"]["generation"], 1);
+    assert_eq!(ws.ok(&["inspect", winner])["revision"], 2);
+    assert_eq!(ws.ok(&["inspect", loser])["revision"], 1);
 }

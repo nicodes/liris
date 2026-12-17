@@ -394,6 +394,7 @@ function mount() {
         <button type="button" id="revision-review-open" aria-haspopup="dialog">${icon('undo-2')}Revision history…</button>
         <button type="button" id="action-recipe-open" aria-haspopup="dialog" hidden>${icon('book-open')}Editing actions…</button>
         <button type="button" id="asset-link-open" aria-haspopup="dialog" hidden>${icon('image')}Linked assets…</button>
+        <button type="button" id="project-sync-open" aria-haspopup="dialog" hidden>Project sync…</button>
         <button type="button" id="local-extension-open" aria-haspopup="dialog" hidden>${icon('book-open')}Local extensions…</button>
         <button type="button" id="font-collections-open" aria-haspopup="dialog" hidden>${icon('art-text')}Project fonts…</button>
         <button type="button" data-action="draw-appearance-open" aria-haspopup="dialog" hidden>${icon('paintbrush')}Patterns and live effects…</button>
@@ -741,7 +742,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP details">
@@ -938,6 +939,7 @@ function mount() {
   setupIdml()
   AssetLinksStudio.mount()
   ExtensionsStudio.mount()
+  ProjectSyncStudio.mount()
   RevisionReviewStudio.mount()
   $('#revision-review-open').addEventListener('click',RevisionReviewStudio.open)
   ActionRecipesStudio.mount()
@@ -4992,15 +4994,17 @@ function idmlDialog() {
 function syncIdmlDialog() {
   const session = idmlSession
   if (!session) return
-  const stale = session.action !== 'open' && session.revision !== doc.revision
+  const stale = (session.action !== 'open' || session.preview) && session.revision !== doc.revision
   const placementBlocked = session.action === 'place' && Boolean(doc.publication)
   const needsConsent = Boolean(session.report?.warnings.length)
-  $('#idml-commit').disabled = !session.report || session.working || stale || placementBlocked ||
+  $('#idml-commit').textContent = session.preview ? 'Place flattened preview' :
+    {open:'Open project',place:'Add publication',export:'Download IDML'}[session.action]
+  $('#idml-commit').disabled = !(session.report || session.preview) || session.working || stale || placementBlocked ||
     (needsConsent && !$('#idml-consent').checked)
   $('#idml-consent').disabled = session.working || stale || placementBlocked
   $('#idml-file').disabled = session.mutating
   $('#idml-close').disabled = session.mutating
-  $('#idml-preflight').hidden = session.action === 'open' || !stale || placementBlocked ||
+  $('#idml-preflight').hidden = !stale || placementBlocked ||
     (session.action === 'place' && !session.file)
   $('#idml-preflight').disabled = session.working
   const error = $('#idml-error')
@@ -5067,7 +5071,6 @@ function openIdmlDialog(action, control) {
   }[action]
   $('#idml-file').value = ''
   $('#idml-file-label').hidden = exportLayout
-  $('#idml-commit').textContent = {open:'Open project',place:'Add publication',export:'Download IDML'}[action]
   $('#idml-status').textContent = ''
   showIdmlReport(null)
   syncIdmlDialog()
@@ -5087,6 +5090,7 @@ async function preflightIdml() {
   session.controller?.abort()
   session.revision = doc.revision
   session.error = ''
+  session.preview = null
   showIdmlReport(null)
   $('#idml-status').textContent = ''
   const exporting = session.action === 'export', file = session.file
@@ -5107,7 +5111,11 @@ async function preflightIdml() {
     if (idmlSession !== session || controller.signal.aborted) return
     if (result.native_indesign) {
       showNativeInDesign(result.native_indesign)
-      $('#idml-status').textContent = 'Choose an IDML export to continue.'
+      const preview = result.native_indesign.preview
+      if (session.action === 'open' && preview?.media_type === 'image/png') session.preview = preview
+      $('#idml-status').textContent = session.preview ?
+        'Place the embedded image as a flattened raster reference, or choose IDML for an editable layout.' :
+        'Choose an IDML export to open an editable layout.'
     } else {
       showIdmlReport(result.report)
       $('#idml-status').textContent = 'Preflight complete.'
@@ -5133,7 +5141,7 @@ async function commitIdml(event) {
     syncIdmlDialog()
     return
   }
-  const {action,revision,file} = session
+  const {action,revision,file,preview} = session
   const allow_loss = $('#idml-consent').checked
   const query = new URLSearchParams({revision,allow_loss})
   const controller = new AbortController()
@@ -5142,7 +5150,7 @@ async function commitIdml(event) {
   session.working = true
   session.mutating = !exporting
   session.error = ''
-  $('#idml-status').textContent = exporting ? 'Preparing IDML…' : 'Creating editable publication…'
+  $('#idml-status').textContent = exporting ? 'Preparing IDML…' : preview ? 'Placing preview…' : 'Creating editable publication…'
   if (!exporting) importing = true
   syncIdmlDialog()
   try {
@@ -5155,6 +5163,16 @@ async function commitIdml(event) {
       if (!await downloadIsCurrent(revision,()=>idmlSession===session&&!controller.signal.aborted&&mode==='canvas')) return
       saveDownload(blob,project.filename.replace(/\.[^.]+$/,'')+'.idml')
       $('#idml-status').textContent = 'IDML downloaded.'
+    } else if (preview) {
+      const board = activeBoard()
+      const query = new URLSearchParams({revision,id:uniqueLayerId('indesign-preview'),x:board.x,y:board.y})
+      const body = Uint8Array.from(atob(preview.data), byte => byte.charCodeAt(0))
+      await request(`${projectPrefix}/place-png?${query}`, {
+        method:'POST',headers:{'Content-Type':'image/png'},body,signal:controller.signal,
+      })
+      await reloadState()
+      $('#idml-dialog').close()
+      say('InDesign preview placed as a raster layer.')
     } else if (action === 'open') {
       const created = await request('/import-idml?' + new URLSearchParams({allow_loss}),idmlUpload(file,controller.signal))
       const url = created.project?.url
@@ -27089,6 +27107,7 @@ function update(next) {
   applyGridPreference()
   preferencesPanel?.sync()
   RevisionReviewStudio.sync()
+  ProjectSyncStudio.sync()
   photoLibraryChanged()
   photoDevelopmentChanged()
   syncPhotoXmp()

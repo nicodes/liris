@@ -26,6 +26,7 @@ mod sketch_dxf_cli;
 mod slide_media_cli;
 mod stencil_cli;
 mod studio;
+mod sync_cli;
 mod typography_cli;
 mod vector_pdf_cli;
 mod video;
@@ -254,6 +255,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if workspace == Workspace::Audio
         && let Some(description) = audio::plugin_bounce::describe(verb)
     {
+        return Ok(description);
+    }
+    if let Some(description) = sync_cli::describe(workspace.name(), verb) {
         return Ok(description);
     }
     if matches!(workspace, Workspace::Draw | Workspace::Canvas)
@@ -3455,6 +3459,7 @@ fn command_help(workspace: Workspace) -> serde_json::Map<String, Value> {
         .iter()
         .copied()
         .chain(revision_cli::VERBS.iter().copied())
+        .chain(sync_cli::VERBS.iter().copied())
         .chain(
             extensions_cli::VERBS
                 .iter()
@@ -4624,6 +4629,7 @@ fn run() -> Result<Option<Value>> {
         [verb, ..]
             if !(workspace.verbs().contains(&verb.as_str())
                 || revision_cli::VERBS.contains(&verb.as_str())
+                || sync_cli::VERBS.contains(&verb.as_str())
                 || matches!(workspace, Workspace::Draw | Workspace::Canvas)
                     && extensions_cli::VERBS.contains(&verb.as_str())
                 || matches!(workspace, Workspace::Draw | Workspace::Canvas)
@@ -4644,6 +4650,9 @@ fn run() -> Result<Option<Value>> {
             return Err(workspace.unknown_verb(verb));
         }
         _ => {}
+    }
+    if sync_cli::VERBS.contains(&input[0].as_str()) {
+        return sync_cli::run(&input[0], &input[1..]);
     }
     if matches!(workspace, Workspace::Draw | Workspace::Canvas)
         && extensions_cli::VERBS.contains(&input[0].as_str())

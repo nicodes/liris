@@ -4,6 +4,7 @@ use std::{
     path::Path,
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use liris::{IDML_MAX_BYTES, PreparedIdml, ProjectEdit, ProjectFile};
 use serde_json::{Value, json};
 
@@ -21,6 +22,16 @@ pub(super) const COMMANDS: &[Command] = &[
         arguments: &[("source", "indd-or-indt-file-or-stdin")],
         flags: &[],
         example: "book.indd",
+    },
+    Command {
+        verb: "place-indd-preview",
+        action: "place-preview",
+        arguments: &[
+            ("source", "indd-or-indt-file-or-stdin"),
+            ("id", "new-layer-id"),
+        ],
+        flags: &[("x", "number", false, &[]), ("y", "number", false, &[])],
+        example: "book.json source.indd preview --x 24 --y 24 --if-revision 2",
     },
     Command {
         verb: "inspect-idml",
@@ -64,7 +75,7 @@ pub(crate) fn help() -> Value {
         "commands":COMMANDS.iter().map(|command|command.verb).collect::<Vec<_>>(),
         "maximum_bytes":IDML_MAX_BYTES,
         "media_type":MEDIA,
-        "scope":"Editable IDML publication pages, facing spreads, simple parent artwork, ordered text threads, named paragraph styles, and top-level rectangle and ellipse artwork. INDD and INDT inspection reads bounded embedded XMP metadata and thumbnails.",
+        "scope":"Editable IDML publication pages, facing spreads, simple parent artwork, ordered text threads, named paragraph styles, uniform paragraph formatting, and top-level rectangle and ellipse artwork. INDD and INDT inspection reads bounded embedded XMP metadata and thumbnails. Place a reviewed thumbnail as one flattened raster reference. Native object conversion is unavailable.",
         "losses":"Inspect source or project first. If the report contains warnings, exchange requires --allow-loss true. Linked graphics, unsafe ZIP paths and invalid thread links are refused.",
         "revision":"Placing IDML into an existing project is one undoable revision. The project must have no publication. Import creates a new project and output paths never overwrite existing files."
     })
@@ -121,6 +132,36 @@ pub(super) fn run(
     mut options: Options<'_>,
     revision: Option<u64>,
 ) -> Result<Option<Value>> {
+    if command.action == "place-preview" {
+        let revision = revision.ok_or("placing an InDesign preview requires --if-revision")?;
+        let mut coordinate = |flag| -> Result<f64> {
+            options
+                .remove(flag)
+                .unwrap_or("0")
+                .parse()
+                .map_err(|_| format!("invalid {flag} coordinate"))
+        };
+        let (x, y) = (coordinate("--x")?, coordinate("--y")?);
+        if let Some(flag) = options.keys().next() {
+            return Err(format!("invalid InDesign preview option {flag:?}"));
+        }
+        let report = liris::inspect_indesign(&read_source(&args[0])?)?;
+        let preview = report
+            .preview
+            .ok_or("InDesign file has no supported embedded thumbnail")?;
+        let png = STANDARD
+            .decode(preview.data)
+            .map_err(|_| "invalid InDesign preview data")?;
+        let edit =
+            ProjectEdit::place_png(&png, &args[1], x, y).map_err(|error| error.to_string())?;
+        let saved = project
+            .update(Some(revision), edit)
+            .map_err(|error| error.to_string())?;
+        return Ok(Some(
+            json!({"revision":saved.revision,"action":command.verb,
+            "editable":false,"width":preview.width,"height":preview.height,"layer":args[1]}),
+        ));
+    }
     let allow = match options.remove("--allow-loss") {
         None | Some("false") => false,
         Some("true") => true,

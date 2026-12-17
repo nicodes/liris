@@ -33,8 +33,14 @@ use crate::{
 };
 
 mod revision;
+mod sync;
 use revision::RevisionReview;
 pub use revision::{RevisionComparison, RevisionHistory, RevisionLayer};
+use sync::SyncMark;
+pub use sync::{
+    SyncComparison, SyncError, SyncFolder, SyncGuard, SyncHead, SyncResolution, SyncResult,
+    SyncState,
+};
 
 /// Maximum input or persisted project size, including undo and redo history.
 pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
@@ -1745,6 +1751,7 @@ pub(crate) fn read_embedded_photo(bytes: &[u8]) -> Result<Document, String> {
 pub(crate) fn write_embedded_photo(document: &Document) -> Result<Vec<u8>, String> {
     StoredProject {
         review: None,
+        sync: None,
         format: FORMAT,
         revision: 0,
         document: document.clone(),
@@ -1757,6 +1764,7 @@ pub(crate) fn write_embedded_photo(document: &Document) -> Result<Vec<u8>, Strin
 
 struct StoredProject {
     review: Option<RevisionReview>,
+    sync: Option<SyncMark>,
     format: u32,
     revision: u64,
     document: Document,
@@ -1769,6 +1777,8 @@ struct StoredProject {
 struct StoredProjectData {
     #[serde(default)]
     review: Option<RevisionReview>,
+    #[serde(default)]
+    sync: Option<SyncMark>,
     format: u32,
     revision: u64,
     document: DocumentData,
@@ -1794,6 +1804,8 @@ struct StoredProjectData {
 struct StoredProjectView<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     review: Option<&'a RevisionReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sync: Option<&'a SyncMark>,
     format: u32,
     revision: u64,
     document: DocumentView<'a>,
@@ -1819,6 +1831,9 @@ impl StoredProjectData {
     fn load(self) -> Result<StoredProject, ProjectError> {
         if self.format != FORMAT {
             return Err(ProjectError::UnsupportedFormat);
+        }
+        if let Some(mark) = &self.sync {
+            mark.validate(self.revision)?;
         }
         let assets = Assets::from_records(self.assets).map_err(ProjectError::InvalidDocument)?;
         let audio_assets =
@@ -1853,6 +1868,7 @@ impl StoredProjectData {
         }
         let project = StoredProject {
             review: self.review,
+            sync: self.sync,
             format: self.format,
             revision: self.revision,
             document: load_document(self.document)?,
@@ -1950,6 +1966,7 @@ impl ProjectFile {
         document.validate().map_err(ProjectError::InvalidDocument)?;
         let mut project = StoredProject {
             review: None,
+            sync: None,
             format: FORMAT,
             revision: 0,
             document,
@@ -2398,6 +2415,7 @@ impl StoredProject {
     fn view<'a>(&'a self, stores: &AssetStores<'a>) -> StoredProjectView<'a> {
         StoredProjectView {
             review: self.persisted_review(),
+            sync: self.sync.as_ref(),
             format: self.format,
             revision: self.revision,
             document: self.document.view(false),
@@ -4614,6 +4632,7 @@ pub(crate) mod tests {
             .unwrap();
         let expected = StoredProject {
             review: None,
+            sync: None,
             format: FORMAT,
             revision: 1,
             document: empty,
@@ -4662,6 +4681,7 @@ pub(crate) mod tests {
 
         let bare = StoredProject {
             review: None,
+            sync: None,
             format: FORMAT,
             revision: 1,
             document: Document::new(2, 1).unwrap(),
@@ -4713,6 +4733,7 @@ pub(crate) mod tests {
         let new_source = write_embedded_photo(&new_source).unwrap();
         let mut candidate = StoredProject {
             review: None,
+            sync: None,
             format: FORMAT,
             revision: 2,
             document: project.document,
@@ -4817,6 +4838,7 @@ pub(crate) mod tests {
         let document = |width| Document::new(width, 10).unwrap();
         let mut project = StoredProject {
             review: None,
+            sync: None,
             format: FORMAT,
             revision: 3,
             document: document(20),

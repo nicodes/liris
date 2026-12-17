@@ -16,8 +16,8 @@ use tables::{Table, TableEdit};
 
 const MAX_STORIES: usize = 32;
 const MAX_FRAMES: usize = 96;
-const MAX_STYLES: usize = 32;
-const MAX_STORY_CHARS: usize = 8192;
+pub(super) const MAX_STYLES: usize = 32;
+pub(super) const MAX_STORY_CHARS: usize = 8192;
 const MAX_BOOK_BYTES: usize = 96 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]

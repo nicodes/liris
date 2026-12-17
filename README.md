@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f0a63121ea842df1227ddadc0f299e762fc62890cf96662a928abe854a242988 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2511606d029045ab66ae927875ad7dfbbbe1f9de06721d128dc28fe1d4e4ee5c -->
 
 # Liris
 
@@ -66,6 +66,29 @@ mkdir -p studio-library
 For macOS the bundle is `Liris Studio.app`. For Windows, launch `Liris Studio.exe`. These are development builds. The macOS build uses an ad hoc signature.
 
 To check a package with a graphical session, use `mise run e2e:desktop`. It edits a disposable drawing, makes a concurrent CLI edit, checks the export and reopens the file. On Linux you can use `xvfb-run -a mise run e2e:desktop` with a working Chromium sandbox. For the separate browser keyboard check, install Playwright CLI and Chromium and run `mise run e2e:keyboard`. Set `LIRIS_PLAYWRIGHT_CONFIG` for a custom browser configuration and `LIRIS_KEYBOARD_PORT` to change the default port of 4508.
+
+### Exchange snapshots in a shared folder
+
+Choose a trusted folder that everyone using it may read and change. Keep your editable projects outside it. The default Studio session has no shared folder. Start `liris studio master.json --sync-root shared-art` or pass the same option to the packaged editor. Open **Project sync** from the project menu, enter a channel and select **Compare** before publishing or pulling.
+
+This example starts in an empty directory. Python 3 reads the token of the version you reviewed. The second drawing gets the artwork as one undoable change.
+
+```sh
+mkdir shared-art
+liris draw new master.json --width 360 --height 200
+liris draw create master.json ellipse moon --x 60 --y 32 --width 90 --height 90 --fill '#f39b5f'
+liris draw sync-compare master.json poster --sync-root shared-art
+liris draw sync-publish master.json poster --sync-root shared-art --if-revision 1 --if-head empty --allow-history true
+liris draw new local-copy.json --width 360 --height 200
+liris draw sync-compare local-copy.json poster --sync-root shared-art > reviewed-head.json
+liris draw sync-pull local-copy.json poster --sync-root shared-art --if-head "$(python3 -c 'import json; print(json.load(open("reviewed-head.json"))["head"]["token"])')" --if-revision 0 --resolve use-shared
+liris draw inspect local-copy.json
+liris draw undo local-copy.json --if-revision 1
+```
+
+Publishing includes embedded assets and Undo and Redo history, even versions you removed from the visible page. Earlier snapshots remain in the shared folder. Local revision comments and sync checkpoints stay local. Saving a checkpoint advances your local write revision. Check it again before your next edit.
+
+If both copies have changed, review both versions. **Keep local and publish** uses `--resolve keep-local` with `sync-publish`. **Use shared copy** uses `--resolve use-shared` with `sync-pull`. A pull clears local Redo. A stale project revision or a changed shared head requires a new comparison. Folder permissions control access to every snapshot in it. Use a local filesystem with working locks and atomic file replacement.
 
 ### Set local and project preferences
 
@@ -721,7 +744,9 @@ liris canvas read-stories planted.json
 
 Omit `--style` from `set-story-paragraph-style` to return to the manuscript default.
 
-Use `liris canvas inspect-indd document.indd` or **Open InDesign file** for a read-only look at embedded metadata and a thumbnail in an INDD or INDT file. Some files have neither. To edit a binary InDesign document, export IDML from the source application. If a file with an INDD extension already contains an IDML package, Studio can open it for editing.
+For a paragraph with one consistent size and color override, importing IDML creates a style for its effective appearance. Read `liris canvas read-stories reflow.json` to find the style attached to a paragraph. Use `set-story-style` with the returned ID to edit it. Different overrides on the same named source style can produce different editable styles.
+
+Use `liris canvas inspect-indd document.indd` or **Open InDesign file** for a read-only look at embedded metadata and a thumbnail in an INDD or INDT file. Some files have neither. If a supported thumbnail is present, select **Place flattened preview** or run `liris canvas place-indd-preview book.json document.indd proof --x 24 --y 24 --if-revision 2` with your own project and revision. This adds one raster layer with the dimensions of the embedded preview. Its text and page objects remain flattened. To edit a binary InDesign document, export IDML from the source application. If a file with an INDD extension already contains an IDML package, Studio can open it for editing.
 
 ### Publish a book or a slide deck
 

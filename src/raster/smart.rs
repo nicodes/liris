@@ -253,6 +253,32 @@ impl SmartPool {
         self.0.len()
     }
 
+    pub(crate) fn contains_local_sync_data(&self) -> bool {
+        #[derive(Deserialize)]
+        struct LocalState {
+            sync: Option<serde::de::IgnoredAny>,
+            review: Option<LocalReview>,
+        }
+
+        #[derive(Deserialize)]
+        struct LocalReview {
+            #[serde(default)]
+            comments: Vec<serde::de::IgnoredAny>,
+        }
+
+        self.0.values().any(
+            |source| match serde_json::from_slice::<LocalState>(&source.bytes) {
+                Ok(state) => {
+                    state.sync.is_some()
+                        || state
+                            .review
+                            .is_some_and(|review| !review.comments.is_empty())
+                }
+                Err(_) => true,
+            },
+        )
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

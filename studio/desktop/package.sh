@@ -19,7 +19,18 @@ destination="$4"
 mkdir -- "$destination"
 complete=false
 trap 'if [[ "$complete" == false ]]; then rm -rf -- "$destination"; fi' EXIT
-unzip -q "$2" -d "$destination"
+if [[ "$target" == win32-x64 ]] && ! command -v unzip >/dev/null 2>&1; then
+  # Git for Windows may omit unzip. Keep both paths out of PowerShell source.
+  # shellcheck disable=SC2016
+  LIRIS_ARCHIVE="$(cygpath -aw "$2")" LIRIS_EXTRACT="$(cygpath -aw "$destination")" \
+    powershell.exe -NoProfile -NonInteractive -Command '
+      $ErrorActionPreference = "Stop"
+      Add-Type -AssemblyName System.IO.Compression.FileSystem
+      [System.IO.Compression.ZipFile]::ExtractToDirectory($env:LIRIS_ARCHIVE, $env:LIRIS_EXTRACT)
+    '
+else
+  unzip -q "$2" -d "$destination"
+fi
 case "$target" in
   darwin-arm64)
     mv -- "$destination/Electron.app" "$destination/Liris Studio.app"

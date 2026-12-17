@@ -76,14 +76,14 @@ async function sourceRequest(request, bridge) {
 function parseArguments() {
   const values = process.argv.slice(app.isPackaged ? 1 : 2)
   const [project, ...options] = values
-  if (project?.startsWith('-') || options.length % 2) throw Error('Expected a project path and optional --library and --title values.')
+  if (project?.startsWith('-') || options.length % 2) throw Error('Expected a project path and optional --library, --sync-root and --title values.')
   const passed = new Map()
   for (let i = 0; i < options.length; i += 2) {
     const [key, value] = options.slice(i, i+2)
-    if (!['--library', '--title'].includes(key) || passed.has(key) || !value || value.startsWith('--')) {
-      throw Error('Studio accepts one --library and one --title option.')
+    if (!['--library', '--sync-root', '--title'].includes(key) || passed.has(key) || !value || value.startsWith('--')) {
+      throw Error('Studio accepts one --library, one --sync-root and one --title option.')
     }
-    passed.set(key, key === '--library' ? path.resolve(value) : value)
+    passed.set(key, key === '--title' ? value : path.resolve(value))
   }
   return {project:project && path.resolve(project), options:[...passed].flat()}
 }

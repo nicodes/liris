@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use roxmltree::Node;
 
+use crate::publication::story::{MAX_STORY_CHARS, MAX_STYLES};
+
 use super::{
     Artwork, BASE_STYLE, Frame, LIRIS_BODY, Layout, Margins, NONE, NS, PT_PER_MM, Page, Rect, Side,
     Story, Style, Template,
@@ -465,7 +467,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Layout, String> {
         let text = pkg.read(&part.path)?;
         let parsed = parse(&text)?;
         let node = package_node(parsed.root_element(), "Story")?;
-        let story = read_story(node, &mut model.warnings)?;
+        let story = read_story(node, &palette, &mut model.styles, &mut model.warnings)?;
         if !ids.insert(story.id.clone()) {
             return Err("duplicate IDML story identifier".into());
         }
@@ -891,14 +893,206 @@ fn read_frame(
     ))
 }
 
-fn read_story(node: Xml<'_, '_>, warnings: &mut BTreeSet<String>) -> Result<Story, String> {
+fn local_story_style(
+    base: Option<&Style>,
+    node: Xml<'_, '_>,
+    paragraph: bool,
+    palette: &Palette,
+    warnings: &mut BTreeSet<String>,
+) -> Result<Option<Style>, String> {
+    let supported = |key| match key {
+        "PointSize" | "AutoLeading" | "Leading" | "FillColor" => true,
+        "AppliedParagraphStyle" | "Justification" => paragraph,
+        "AppliedCharacterStyle" => !paragraph,
+        _ => false,
+    };
+    let unsupported = node.attributes().any(|item| !supported(item.name()))
+        || child(node, "Properties").is_some_and(|props| {
+            props.children().filter(Node::is_element).any(|item| {
+                !supported(item.tag_name().name())
+                    || item.children().any(|child| child.is_element())
+            })
+        })
+        || (!paragraph
+            && node
+                .attribute("AppliedCharacterStyle")
+                .is_some_and(|value| !value.ends_with("[No character style]")));
+    if unsupported {
+        warnings.insert(if paragraph {
+            "Unsupported inline paragraph overrides omitted.".into()
+        } else {
+            "Unsupported inline character formatting omitted.".into()
+        });
+    }
+    let value = |key| setting(node, key);
+    let Some(mut style) = base.cloned() else {
+        if [
+            "PointSize",
+            "AutoLeading",
+            "Leading",
+            "FillColor",
+            "Justification",
+        ]
+        .into_iter()
+        .any(|key| value(key).is_some())
+        {
+            warnings.insert("Local formatting needs an available base paragraph style.".into());
+        }
+        return Ok(None);
+    };
+    if let Some(size) = value("PointSize").map(num).transpose()? {
+        if !(4.5..=108.0).contains(&size) {
+            return Err("IDML text size is outside 4.5–108 points".into());
+        }
+        style.size = size;
+    }
+    if let Some(raw) = value("AutoLeading") {
+        style.automatic_leading = num(raw)? / 100.0;
+    }
+    if let Some(raw) = value("Leading") {
+        style.fixed_leading = (raw != "Auto").then(|| num(raw)).transpose()?;
+    }
+    let leading = style
+        .fixed_leading
+        .map_or(style.automatic_leading, |fixed| fixed / style.size);
+    if !(0.8..=3.0).contains(&leading) {
+        warnings.insert("Unsupported leading is clamped to the Liris story range.".into());
+    }
+    style.leading = leading.clamp(0.8, 3.0);
+    if paragraph && let Some(raw) = value("Justification") {
+        style.align = paragraph_alignment(raw, warnings).into();
+    }
+    if let Some(raw) = value("FillColor") {
+        let fill = palette.paint(raw, warnings);
+        if fill == "none" {
+            warnings.insert("Transparent story text is replaced with black.".into());
+            style.fill = "#000000".into();
+        } else {
+            style.fill = fill;
+        }
+    }
+    Ok(Some(style))
+}
+
+fn paragraph_alignment(raw: &str, warnings: &mut BTreeSet<String>) -> &'static str {
+    match raw {
+        "LeftAlign" => "left",
+        "CenterAlign" => "center",
+        "RightAlign" => "right",
+        _ => {
+            warnings.insert("Unsupported paragraph justification becomes left alignment.".into());
+            "left"
+        }
+    }
+}
+
+struct LocalParagraph<'a> {
+    id: &'a str,
+    paragraph: Option<Style>,
+    uniform: Option<Style>,
+    has_text: bool,
+    mixed: bool,
+}
+
+impl<'a> LocalParagraph<'a> {
+    fn new(id: &'a str, style: Option<&Style>) -> Self {
+        Self {
+            id,
+            paragraph: style.cloned(),
+            uniform: style.cloned(),
+            has_text: false,
+            mixed: false,
+        }
+    }
+
+    fn observe(
+        &mut self,
+        id: &str,
+        style: Option<&Style>,
+        has_text: bool,
+        warnings: &mut BTreeSet<String>,
+    ) {
+        if self.id != id && has_text {
+            warnings.insert(
+                "Style changes within a single paragraph use its first paragraph style.".into(),
+            );
+        }
+        if !self.has_text {
+            self.uniform = style.cloned();
+        } else if has_text
+            && self
+                .uniform
+                .as_ref()
+                .zip(style)
+                .is_some_and(|(first, next)| !first.same_appearance(next))
+        {
+            self.mixed = true;
+        }
+        self.has_text |= has_text;
+    }
+
+    fn saved_style(
+        self,
+        styles: &mut Vec<Style>,
+        warnings: &mut BTreeSet<String>,
+    ) -> Result<String, String> {
+        let appearance = if self.mixed {
+            warnings.insert("Mixed character formatting within a paragraph is omitted; its paragraph formatting is retained.".into());
+            self.paragraph
+        } else {
+            self.uniform
+        };
+        let Some(mut appearance) = appearance else {
+            return Ok(self.id.into());
+        };
+        if let Some(style) = styles
+            .iter()
+            .find(|style| style.id == self.id && style.same_appearance(&appearance))
+        {
+            return Ok(style.id.clone());
+        }
+        if let Some(style) = styles.iter().find(|style| {
+            style.id.starts_with("liris:paragraph-override:") && style.same_appearance(&appearance)
+        }) {
+            return Ok(style.id.clone());
+        }
+        if styles.len() >= MAX_STYLES {
+            return Err(
+                "IDML paragraph overrides exceed the available editable publication styles".into(),
+            );
+        }
+        let serial = (styles.len() + 1..)
+            .find(|serial| {
+                styles
+                    .iter()
+                    .all(|style| style.id != format!("liris:paragraph-override:{serial}"))
+            })
+            .expect("limited number of imported styles");
+        appearance.id = format!("liris:paragraph-override:{serial}");
+        appearance.name = format!(
+            "{} override {serial}",
+            appearance.name.chars().take(48).collect::<String>()
+        );
+        let id = appearance.id.clone();
+        styles.push(appearance);
+        Ok(id)
+    }
+}
+
+fn read_story(
+    node: Xml<'_, '_>,
+    palette: &Palette,
+    styles: &mut Vec<Style>,
+    warnings: &mut BTreeSet<String>,
+) -> Result<Story, String> {
     if flag(node, "TrackChanges", false)? {
         return Err("tracked changes in IDML stories are unsupported".into());
     }
     let mut text = String::new();
     let mut style = None;
     let mut number = 1;
-    let mut paragraph_styles = BTreeMap::new();
+    let mut characters = 0;
+    let mut paragraphs = BTreeMap::new();
     for paragraph in node.children().filter(Node::is_element) {
         match paragraph.tag_name().name() {
             "StoryPreference" => {
@@ -919,29 +1113,17 @@ fn read_story(node: Xml<'_, '_>, warnings: &mut BTreeSet<String>) -> Result<Stor
             "ParagraphStyleRange" => {
                 let id = attr(paragraph, "AppliedParagraphStyle")?;
                 style.get_or_insert(id);
+                let base = styles.iter().find(|style| style.id == id);
+                let base = local_story_style(base, paragraph, true, palette, warnings)?;
                 let initial = text.len();
-                if paragraph
-                    .attributes()
-                    .any(|a| a.name() != "AppliedParagraphStyle")
-                {
-                    warnings.insert("Inline paragraph overrides omitted.".into());
-                }
                 for range in paragraph.children().filter(Node::is_element) {
-                    if range.tag_name().name() != "CharacterStyleRange" {
-                        return Err(format!(
-                            "unsupported story content {:?}",
-                            range.tag_name().name()
-                        ));
+                    match range.tag_name().name() {
+                        "Properties" => continue,
+                        "CharacterStyleRange" => {}
+                        other => return Err(format!("unsupported story content {other:?}")),
                     }
-                    if range
-                        .attribute("AppliedCharacterStyle")
-                        .is_some_and(|value| !value.ends_with("[No character style]"))
-                        || range
-                            .attributes()
-                            .any(|a| a.name() != "AppliedCharacterStyle")
-                    {
-                        warnings.insert("Inline character formatting omitted.".into());
-                    }
+                    let local = local_story_style(base.as_ref(), range, false, palette, warnings)?;
+                    let start = text.len();
                     for part in range.children().filter(|part| {
                         part.is_element()
                             || part.is_pi()
@@ -965,39 +1147,53 @@ fn read_story(node: Xml<'_, '_>, warnings: &mut BTreeSet<String>) -> Result<Stor
                                 }
                             }
                             "Br" => text.push('\n'),
-                            "Properties" => {
-                                warnings.insert("Inline character formatting omitted.".into());
-                            }
+                            "Properties" => {}
                             other => {
                                 return Err(format!("unsupported IDML story content {other:?}"));
                             }
                         }
                     }
-                }
-                let inserted = &text[initial..];
-                if inserted.is_empty() && (text.is_empty() || text.ends_with('\n')) {
-                    paragraph_styles.entry(number).or_insert(id);
-                }
-                for part in inserted.split_inclusive('\n') {
-                    let previous = *paragraph_styles.entry(number).or_insert(id);
-                    if id != previous && !part.trim_end_matches('\n').is_empty() {
-                        warnings.insert("Style changes within a single paragraph use its first paragraph style.".into());
+                    let inserted = &text[start..];
+                    characters += inserted.chars().count();
+                    if characters > MAX_STORY_CHARS {
+                        return Err(format!("IDML story exceeds {MAX_STORY_CHARS} characters"));
                     }
-                    number += usize::from(part.ends_with('\n'));
+                    for part in inserted.split_inclusive('\n') {
+                        paragraphs
+                            .entry(number)
+                            .or_insert_with(|| LocalParagraph::new(id, base.as_ref()))
+                            .observe(
+                                id,
+                                local.as_ref(),
+                                !part.trim_end_matches('\n').is_empty(),
+                                warnings,
+                            );
+                        number += usize::from(part.ends_with('\n'));
+                    }
+                }
+                if initial == text.len() && (text.is_empty() || text.ends_with('\n')) {
+                    paragraphs
+                        .entry(number)
+                        .or_insert_with(|| LocalParagraph::new(id, base.as_ref()));
                 }
             }
             other => return Err(format!("unsupported IDML story content {other:?}")),
+        }
+    }
+    let style = style.unwrap_or("");
+    let mut paragraph_styles = BTreeMap::new();
+    for (number, paragraph) in paragraphs {
+        let id = paragraph.saved_style(styles, warnings)?;
+        if id != style {
+            paragraph_styles.insert(number, id);
         }
     }
     Ok(Story {
         id: id(node)?,
         name: label(node, "StoryTitle", "Story"),
         text,
-        style: style.unwrap_or("").into(),
-        paragraph_styles: paragraph_styles
-            .into_iter()
-            .filter_map(|(index, id)| (Some(id) != style).then_some((index, id.to_owned())))
-            .collect(),
+        style: style.into(),
+        paragraph_styles,
         order: Vec::new(),
     })
 }
@@ -1120,22 +1316,12 @@ fn read_styles(
             return Err("IDML text size is outside 4.5–108 points".into());
         }
         let automatic = value("AutoLeading").map(num).transpose()?.unwrap_or(120.0) / 100.0;
-        let leading = value("Leading")
+        let fixed_leading = value("Leading")
             .filter(|value| *value != "Auto")
             .map(num)
-            .transpose()?
-            .map(|leading| leading / size)
-            .unwrap_or(automatic);
-        let align = match value("Justification") {
-            None | Some("LeftAlign") => "left",
-            Some("CenterAlign") => "center",
-            Some("RightAlign") => "right",
-            _ => {
-                warnings
-                    .insert("Unsupported paragraph justification becomes left alignment.".into());
-                "left"
-            }
-        };
+            .transpose()?;
+        let leading = fixed_leading.map_or(automatic, |leading| leading / size);
+        let align = paragraph_alignment(value("Justification").unwrap_or("LeftAlign"), warnings);
         if value("AppliedFont").is_some_and(|face| !face.eq_ignore_ascii_case("DejaVu Sans"))
             || value("FontStyle").is_some_and(|style| style != "Regular" && style != "Book")
         {
@@ -1171,6 +1357,8 @@ fn read_styles(
             name,
             size,
             leading: leading.clamp(0.8, 3.0),
+            fixed_leading,
+            automatic_leading: automatic,
             align: align.into(),
             fill: if color == "none" {
                 "#000000".into()
@@ -1187,12 +1375,78 @@ mod tests {
     use super::*;
 
     #[test]
+    fn paragraph_overrides_use_uniform_character_attributes_and_keep_mixed_paragraph_alignment() {
+        let mut warnings = BTreeSet::new();
+        let palette = Palette::new(Some(
+            r#"<Graphic><Color Self="Color/Ink" Space="RGB" ColorValue="45 86 132"/></Graphic>"#,
+        ))
+        .unwrap();
+        let mut styles = read_styles(Some(r#"<Styles><ParagraphStyle Self="body" Name="Text" PointSize="16" AutoLeading="125" Leading="30"/></Styles>"#), &palette, &mut warnings).unwrap();
+        let xml = parse(r#"<Story Self="draft">
+            <ParagraphStyleRange AppliedParagraphStyle="body" Justification="CenterAlign">
+                <CharacterStyleRange PointSize="20" FillColor="Color/Ink"><Content>Café </Content></CharacterStyleRange>
+                <CharacterStyleRange PointSize="20.0" FillColor="Color/Ink"><Content>marée</Content><Br/></CharacterStyleRange>
+            </ParagraphStyleRange>
+            <ParagraphStyleRange AppliedParagraphStyle="body">
+                <Properties><Justification>RightAlign</Justification></Properties>
+                <CharacterStyleRange><Content>One </Content></CharacterStyleRange>
+                <CharacterStyleRange PointSize="24"><Content>second.</Content><Br/></CharacterStyleRange>
+            </ParagraphStyleRange>
+            <ParagraphStyleRange AppliedParagraphStyle="body" PointSize="13" Leading="Auto">
+                <CharacterStyleRange FillColor="Color/Ink"><Content>Third.</Content><Br/></CharacterStyleRange>
+            </ParagraphStyleRange>
+            <ParagraphStyleRange AppliedParagraphStyle="body" PointSize="13" Leading="Auto">
+                <CharacterStyleRange FillColor="Color/Ink"><Content>Third again.</Content></CharacterStyleRange>
+            </ParagraphStyleRange>
+        </Story>"#).unwrap();
+        let story = read_story(xml.root_element(), &palette, &mut styles, &mut warnings).unwrap();
+        assert_eq!(story.text, "Café marée\nOne second.\nThird.\nThird again.");
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings
+                .first()
+                .unwrap()
+                .contains("Mixed character formatting")
+        );
+        let uniform = styles
+            .iter()
+            .find(|style| style.id == story.paragraph_styles[&1])
+            .unwrap();
+        assert_eq!(
+            (
+                uniform.size,
+                uniform.leading,
+                uniform.align.as_str(),
+                uniform.fill.as_str()
+            ),
+            (20.0, 1.5, "center", "#2d5684")
+        );
+        let mixed = styles
+            .iter()
+            .find(|style| style.id == story.paragraph_styles[&2])
+            .unwrap();
+        assert_eq!((mixed.size, mixed.align.as_str()), (16.0, "right"));
+        assert_ne!(story.paragraph_styles[&1], story.paragraph_styles[&3]);
+        assert_eq!(story.paragraph_styles[&3], story.paragraph_styles[&4]);
+        let repeated = styles
+            .iter()
+            .find(|style| style.id == story.paragraph_styles[&3])
+            .unwrap();
+        assert_eq!(
+            (repeated.size, repeated.leading, repeated.fill.as_str()),
+            (13.0, 1.25, "#2d5684")
+        );
+    }
+
+    #[test]
     fn regenerated_paragraph_defaults_only_coalesce_unassigned_equivalents() {
         let style = |id: &str, size: f64| Style {
             id: id.into(),
             name: "Base paragraph".into(),
             size,
             leading: 1.2,
+            fixed_leading: None,
+            automatic_leading: 1.2,
             fill: "#000000".into(),
             align: "left".into(),
         };

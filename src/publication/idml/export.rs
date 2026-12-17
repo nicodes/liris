@@ -86,6 +86,8 @@ pub(super) fn model(document: &Document) -> Result<Layout, String> {
                 name: string(style, "name"),
                 size: decimal(style, "size") / PX_PER_PT,
                 leading: decimal(style, "leading"),
+                fixed_leading: None,
+                automatic_leading: decimal(style, "leading"),
                 align: string(style, "align"),
                 fill: string(style, "fill"),
             }

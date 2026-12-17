@@ -14792,3 +14792,97 @@ fn studio_plugin_bounce_checks_revision_and_explicit_approval() {
         4
     );
 }
+
+#[test]
+fn studio_project_sync_is_opt_in_and_shares_cli_guards_and_checkpoints() {
+    let ws = Workspace::new();
+    ws.new_project("main.json");
+    fs::create_dir(ws.0.join("share")).unwrap();
+    {
+        let studio = ws.serve(&["main.json"]);
+        assert_eq!(studio.get("/project-sync").json()["enabled"], false);
+        assert_eq!(studio.get("/setup").json()["project_sync"], false);
+        studio
+            .post("/project-sync/compare", json!({"channel":"card"}))
+            .assert_status(404);
+    }
+    let studio = ws.serve(&["main.json", "--sync-root", "share"]);
+    assert_eq!(studio.get("/project-sync").json()["enabled"], true);
+    assert_eq!(studio.get("/setup").json()["project_sync"], true);
+    let compare = |url: &str| studio.post(url, json!({"channel":"card"})).json();
+    studio
+        .post(
+            "/project-sync/compare",
+            json!({"channel":"card","root":"another"}),
+        )
+        .assert_status(400);
+    assert_eq!(compare("/project-sync/compare")["state"], "empty");
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"create","kind":"rectangle","id":"head","x":3,"y":4,"width":10,"height":8}
+            ]}),
+        )
+        .assert_status(200);
+    let publish = |revision, allow| {
+        json!({"channel":"card","guard":{
+            "if_revision":revision,"if_head":"empty","allow_history":allow
+        }})
+    };
+    studio
+        .post("/project-sync/publish", publish(0, true))
+        .assert_status(409);
+    studio
+        .post("/project-sync/publish", publish(1, false))
+        .assert_status(422);
+    let published = studio
+        .post("/project-sync/publish", publish(1, true))
+        .json();
+    let remote = published["comparison"]["head"]["token"].as_str().unwrap();
+
+    let new = studio
+        .post(
+            "/new",
+            json!({"name":"Disposable copy","width":64,"height":32}),
+        )
+        .json();
+    let prefix = new["url"].as_str().unwrap().trim_end_matches('/');
+    let reviewed = compare(&format!("{prefix}/project-sync/compare"));
+    assert_eq!(reviewed["state"], "unpaired");
+    let payload = |token: &str| {
+        json!({"channel":"card","guard":{
+            "if_revision":0,"if_head":token,"resolve":"use-shared"
+        }})
+    };
+    let pull = format!("{prefix}/project-sync/pull");
+    studio
+        .post(&pull, payload(&"0".repeat(64)))
+        .assert_status(409);
+    let pulled = studio.post(&pull, payload(remote)).json();
+    assert_eq!(pulled["pulled"], true);
+    let copy = studio
+        .library
+        .join(new["id"].as_str().unwrap())
+        .join("project.json");
+    let comparison = ws.draw(&[
+        "sync-compare",
+        copy.to_str().unwrap(),
+        "card",
+        "--sync-root",
+        "share",
+    ]);
+    assert_eq!(comparison, pulled["comparison"]);
+    let state_path = format!("{prefix}/state");
+    assert_eq!(studio.get(&state_path).json()["layers"][0]["id"], "head");
+    studio
+        .post(&format!("{prefix}/undo"), json!({"revision":1}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get(&state_path).json()["layers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+}

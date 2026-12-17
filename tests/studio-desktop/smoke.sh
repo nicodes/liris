@@ -52,9 +52,17 @@ mkdir -p -- "$3"
 artifact_root="$(cd -- "$3" && pwd -P)"
 output="$(mktemp -d "$artifact_root/studio-desktop.$target.XXXXXX")"
 app_pid=
+stop_app() {
+  kill "$app_pid" 2>/dev/null || return 0
+  for _ in {1..12}; do
+    kill -0 "$app_pid" 2>/dev/null || return 0
+    sleep .25
+  done
+  kill -KILL "$app_pid" 2>/dev/null || true
+}
 cleanup() {
   if [[ -n "$app_pid" ]]; then
-    kill "$app_pid" 2>/dev/null || true
+    stop_app
     wait "$app_pid" 2>/dev/null || true
   fi
   rm -rf -- "$output/package" "$output/profile"
@@ -63,6 +71,17 @@ trap cleanup EXIT
 printf 'Desktop smoke artifacts: %s\n' "$output"
 mkdir -- "$output/package" "$output/profile" "$output/library"
 cp -pPR -- "$source_dir/." "$output/package/"
+
+if [[ "$target" == linux-x64 && "${GITHUB_ACTIONS:-}" == true ]] && ! unshare -Ur true 2>/dev/null; then
+  # The Ubuntu runner restricts unprivileged namespaces. Use Chrome's installed
+  # helper in the disposable copy only, with the renderer sandbox still enabled.
+  helper=/opt/google/chrome/chrome-sandbox
+  if [[ ! -x "$helper" || "$(stat -Lc '%u:%a' "$helper")" != 0:4755 ]]; then
+    printf 'No root-owned Chromium sandbox helper at %s\n' "$helper" >&2
+    exit 1
+  fi
+  ln -sfn -- "$helper" "$output/package/chrome-sandbox"
+fi
 
 app_dir="$output/package/$resources/app"
 test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -94,13 +113,15 @@ binary="$output/package/$resources/engine/$engine"
 "$binary" draw create "$native_project" rectangle sample --x 40 --y 30 --width 200 --height 110 --fill '#3388cc' > "$output/project-fixture.json"
 
 for round in edit reopen; do
+  printf 'Starting packaged editor for %s\n' "$round"
   LIRIS_DESKTOP_SMOKE_RUN="$native_output" LIRIS_DESKTOP_SMOKE_ROUND="$round" \
     "$output/package/$executable" "$native_project" --library "$native_library" > "$output/$round.log" 2>&1 &
   app_pid=$!
   deadline=$((SECONDS + 70))
   while kill -0 "$app_pid" 2>/dev/null; do
     if (( SECONDS >= deadline )); then
-      kill "$app_pid" 2>/dev/null || true
+      printf 'Timed out in desktop %s\n' "$round" >&2
+      stop_app
       break
     fi
     sleep .25

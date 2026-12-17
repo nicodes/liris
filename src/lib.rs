@@ -86,6 +86,7 @@ pub use otio::OTIO_MAX_BYTES;
 mod action_recipe;
 mod extensions;
 mod jpeg_render;
+mod local_path;
 mod path;
 mod png_render;
 pub mod preferences;
@@ -201,7 +202,8 @@ use presentation::Blend;
 pub use presentation::{BLEND_MODES, MAX_DISPLAY_NAME_BYTES};
 pub use project::{
     EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, RevisionComparison,
-    RevisionHistory, RevisionLayer, Snapshot,
+    RevisionHistory, RevisionLayer, Snapshot, SyncComparison, SyncError, SyncFolder, SyncGuard,
+    SyncHead, SyncResolution, SyncResult, SyncState,
 };
 use raster::{
     Adjustment, AssetRecord, Assets, BlankRaster, CloneStroke, MaskOrigin, Raster, RepairStroke,

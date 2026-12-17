@@ -310,7 +310,10 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             [(
                 "if-revision",
                 "nonnegative-integer",
-                matches!(verb, "place-penpot" | "refresh-penpot-library"),
+                matches!(
+                    verb,
+                    "place-penpot" | "refresh-penpot-library" | "place-indd-preview"
+                ),
                 &[][..],
             )]
             .into_iter()

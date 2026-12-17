@@ -8,7 +8,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{ExtensionError, ExtensionInfo, ExtensionManifest, Inputs, ParameterType, invalid};
-use crate::{ActionPreview, ProjectFile};
+use crate::{ActionPreview, ProjectFile, local_path::is_local_directory_path};
 
 const REGISTRY_LIMIT: usize = 5 * 1024 * 1024;
 const MAX_INSTALLED: usize = 16;
@@ -145,7 +145,7 @@ impl State {
 impl ExtensionRegistry {
     /// Opens a fixed registry location inside an existing user-selected library.
     pub fn open(library: &Path) -> Result<Self, ExtensionError> {
-        if !is_local_library_path(library) {
+        if !is_local_directory_path(library) {
             return Err(invalid(
                 "extensions require an explicitly selected local library directory",
             ));
@@ -376,38 +376,6 @@ impl ExtensionRegistry {
     }
 }
 
-fn is_local_library_path(path: &Path) -> bool {
-    let location = path.to_string_lossy();
-    if location.starts_with("//") || location.contains("://") {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-
-        let mut components = path.components();
-        if let Some(Component::Prefix(prefix)) = components.next() {
-            return match prefix.kind() {
-                // Canonicalizing a local Windows path can add the verbatim disk prefix.
-                Prefix::VerbatimDisk(_) => {
-                    components.next() == Some(Component::RootDir)
-                        && path
-                            .as_os_str()
-                            .as_encoded_bytes()
-                            .get(prefix.as_os_str().len())
-                            == Some(&b'\\')
-                }
-                Prefix::Disk(_) => true,
-                _ => false,
-            };
-        }
-        if location.starts_with(r"\/") || location.starts_with(r"/\") {
-            return false;
-        }
-    }
-    !location.starts_with("\\\\")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,22 +390,22 @@ mod tests {
             r"\\?\GLOBALROOT\Device\library",
             "https://host/library",
         ] {
-            assert!(!is_local_library_path(Path::new(location)), "{location}");
+            assert!(!is_local_directory_path(Path::new(location)), "{location}");
         }
-        assert!(is_local_library_path(Path::new("relative-library")));
+        assert!(is_local_directory_path(Path::new("relative-library")));
     }
 
     #[cfg(windows)]
     #[test]
     fn extension_library_accepts_canonical_windows_drive_paths() {
-        assert!(is_local_library_path(Path::new(r"C:\library")));
-        assert!(is_local_library_path(Path::new(r"\\?\C:\library")));
-        assert!(is_local_library_path(Path::new(r"\\?\C:\")));
-        assert!(!is_local_library_path(Path::new(r"\\?\C:")));
-        assert!(!is_local_library_path(Path::new(r"\\?\C:library")));
-        assert!(!is_local_library_path(Path::new(r"\\?\C:/library")));
-        assert!(!is_local_library_path(Path::new(r"\/host\share\library")));
-        assert!(!is_local_library_path(Path::new(r"/\host\share\library")));
+        assert!(is_local_directory_path(Path::new(r"C:\library")));
+        assert!(is_local_directory_path(Path::new(r"\\?\C:\library")));
+        assert!(is_local_directory_path(Path::new(r"\\?\C:\")));
+        assert!(!is_local_directory_path(Path::new(r"\\?\C:")));
+        assert!(!is_local_directory_path(Path::new(r"\\?\C:library")));
+        assert!(!is_local_directory_path(Path::new(r"\\?\C:/library")));
+        assert!(!is_local_directory_path(Path::new(r"\/host\share\library")));
+        assert!(!is_local_directory_path(Path::new(r"/\host\share\library")));
         let canonical = fs::canonicalize(".").unwrap();
         assert!(ExtensionRegistry::open(&canonical).is_ok(), "{canonical:?}");
     }

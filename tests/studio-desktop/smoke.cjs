@@ -1,7 +1,7 @@
 'use strict'
 
 // Loaded only from an instrumented copy of the packaged app.
-const {app} = require('electron')
+const {app, dialog} = require('electron')
 const assert = require('node:assert/strict')
 const fs = require('node:fs/promises')
 const {spawnSync} = require('node:child_process')
@@ -19,6 +19,12 @@ const guiSvg = path.join(run, 'studio.svg')
 const expectedSvg = path.join(run, 'cli.svg')
 app.setPath('userData', path.join(run, 'profile'))
 app.setPath('sessionData', path.join(run, 'profile'))
+
+// A modal startup error would otherwise wait for a human on the runner.
+dialog.showErrorBox = (title, message) => {
+  console.error(title, message)
+  app.exit(1)
+}
 
 function command(file, args, accepted = [0]) {
   const result = spawnSync(file, args, {

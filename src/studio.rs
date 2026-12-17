@@ -17,6 +17,7 @@ mod material;
 mod photo_depth;
 mod plugin_bounce;
 mod preferences;
+mod project_sync;
 mod sbs;
 
 use std::{
@@ -113,6 +114,7 @@ struct Options {
     library: Option<PathBuf>,
     title: Option<String>,
     progress_port: Option<NonZeroU16>,
+    sync_root: Option<PathBuf>,
 }
 
 struct Studio {
@@ -122,6 +124,7 @@ struct Studio {
     executable: PathBuf,
     demo: bool,
     progress_port: Option<NonZeroU16>,
+    sync_folder: Option<liris::SyncFolder>,
     authority: String,
     localhost: String,
     uploads: Arc<Semaphore>,
@@ -306,12 +309,13 @@ pub(super) fn help() -> Value {
         "maximum_upload_bytes":PNG_IMPORT_MAX_BYTES
     });
     let mut help = json!({
-        "usage":"liris studio PROJECT [--port N] [--library DIR] [--title NAME] [--progress-port N]",
+        "usage":"liris studio PROJECT [--port N] [--library DIR] [--title NAME] [--progress-port N] [--sync-root DIR]",
         "arguments":[{"name":"project","type":"existing-project-file","required":true}],
         "options":[
             {"name":"--port","type":"port","default":0,"description":"Port 0 selects a free local port."},
             {"name":"--library","type":"directory","description":"Local project library. Defaults to PROJECT.studio-projects."},
             {"name":"--title","type":"string","description":"Display title. Defaults to the project filename stem."},
+            {"name":"--sync-root","type":"directory","description":"Enable explicit project sync in an existing trusted local folder. Off by default."},
             {"name":"--progress-port","type":"nonzero-port","description":"Show a link to the progress board on localhost. Off by default."}
         ],
         "startup_output":{"url":"http://127.0.0.1:PORT/","project":"ABSOLUTE_PATH","library":"ABSOLUTE_PATH"},
@@ -424,7 +428,8 @@ pub(super) fn help() -> Value {
         "photo_routes":photo_routes,
         "examples":["liris studio drawing.json", "liris studio drawing.json --port 4391 --title Drawing"]
     });
-    help["desktop_bridge"] = json!("liris studio --stdio PROJECT [--library DIR] [--title NAME]");
+    help["desktop_bridge"] =
+        json!("liris studio --stdio PROJECT [--library DIR] [--sync-root DIR] [--title NAME]");
     help["png_export"] = json!(
         "GET [PROJECT_PREFIX]/export.png with optional revision, board, frame, scale and background query options. A supplied revision must match the current project revision."
     );
@@ -772,6 +777,7 @@ pub(super) fn help() -> Value {
         "revert_layer":"POST [PROJECT_PREFIX]/revert-revision-layer",
         "target":{"from":1,"to":2,"layer":"mark"}
     });
+    help["project_sync"] = json!({"discovery":"GET /project-sync","setup":"--sync-root DIR"});
     help["local_extensions"] = json!({
         "registry":"GET /extensions",
         "inspect":"POST /extensions/inspect",
@@ -933,6 +939,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         library: None,
         title: None,
         progress_port: None,
+        sync_root: None,
     };
     let mut port_set = false;
     for pair in flags.chunks_exact(2) {
@@ -946,6 +953,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 port_set = true;
             }
             "--library" if options.library.is_none() => options.library = Some(value.into()),
+            "--sync-root" if options.sync_root.is_none() => options.sync_root = Some(value.into()),
             "--title" if options.title.is_none() => options.title = Some(value.clone()),
             "--progress-port" if options.progress_port.is_none() => {
                 options.progress_port = Some(
@@ -954,7 +962,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                         .map_err(|_| "Expected a progress port from 1 to 65,535")?,
                 );
             }
-            "--port" | "--library" | "--title" | "--progress-port" => {
+            "--port" | "--library" | "--title" | "--progress-port" | "--sync-root" => {
                 return Err(format!("Repeated {flag}"));
             }
             _ => {
@@ -969,6 +977,11 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
 
 impl Studio {
     fn open(options: Options) -> ApiResult<(Self, u16)> {
+        let sync_folder = options
+            .sync_root
+            .map(liris::SyncFolder::open)
+            .transpose()
+            .map_err(project_sync::error)?;
         let project = absolute_target(&options.project)?;
         require_project(&project)?;
         ProjectFile::new(&project)
@@ -1002,6 +1015,7 @@ impl Studio {
                 executable: std::env::current_exe().map_err(ApiError::unavailable)?,
                 demo,
                 progress_port: options.progress_port,
+                sync_folder,
                 authority: String::new(),
                 localhost: String::new(),
                 uploads: Arc::new(Semaphore::new(2)),
@@ -1033,6 +1047,9 @@ impl Studio {
         if_none_match: Option<&str>,
         docx_slot: Option<OwnedSemaphorePermit>,
     ) -> ApiResult<Reply> {
+        if path == "/project-sync" {
+            return project_sync::discovery(self, query);
+        }
         if path == "/projects" {
             return Ok(json_reply(StatusCode::OK, self.library.list(&self.info)?));
         }
@@ -1131,6 +1148,7 @@ impl Studio {
                     "cli":self.executable.to_string_lossy(), "project":path.to_string_lossy(),
                     "id":info.id,"name":info.name,"filename":info.filename,"url":info.url,
                     "demo":is_demo, "wav_bounce":wav_bounce_capabilities(),
+                    "project_sync":self.sync_folder.is_some(),
                     "aiff_bounce":crate::audio::aiff_help(),
                     "flac_bounce":crate::audio::flac_help(),
                     "bwf_bounce":crate::audio::bwf_help()
@@ -3165,6 +3183,7 @@ impl Studio {
                 revisions::update(self, project.as_deref(), comment, &body)
             }
             Post::Extension(request) => request.run(self, &body),
+            Post::ProjectSync(request) => request.run(self, &body),
             Post::ActionRecipe(request) => request.run(self, &body),
             Post::Inspection(request) => request.execute(self, &body),
             Post::PublicationPress {
@@ -4459,6 +4478,7 @@ enum Post {
     Preferences(preferences::Request),
     Extension(extensions::Request),
     PluginBounce(plugin_bounce::Import),
+    ProjectSync(project_sync::Request),
     PdfRecognize(Option<String>),
     RevisionReview(Option<String>, bool),
     ActionRecipe(action_recipes::Request),
@@ -4581,6 +4601,9 @@ enum Edit {
 impl Post {
     fn from_path(path: &str, query: Option<&str>) -> ApiResult<Self> {
         let (project, endpoint) = project_route(path);
+        if let Some(request) = project_sync::Request::parse(project, endpoint, query) {
+            return request.map(Self::ProjectSync);
+        }
         if let Some(request) = extensions::Request::parse(project, endpoint, query) {
             return request.map(Self::Extension);
         }
@@ -6703,6 +6726,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/asset-links.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/project-sync.js" => (
+            include_bytes!("../studio/project-sync.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/extensions.js" => (
             include_bytes!("../studio/extensions.js"),
             "text/javascript; charset=utf-8",
@@ -7256,6 +7283,7 @@ where
             "Expected a revision edit JSON body of at most 8 KiB",
         ),
         Post::Extension(request) => (JSON, request.max_bytes(), "Expected bounded extension JSON"),
+        Post::ProjectSync(_) => (JSON, 4096, "Expected bounded sync JSON"),
         Post::ActionRecipe(..) => (
             JSON,
             liris::ACTION_MAX_BYTES + 16 * 1024,

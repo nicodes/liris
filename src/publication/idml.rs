@@ -66,13 +66,25 @@ struct Page {
     margins: Option<Margins>,
 }
 
+#[derive(Clone)]
 struct Style {
     id: String,
     name: String,
     size: f64,
     leading: f64,
+    fixed_leading: Option<f64>,
+    automatic_leading: f64,
     align: String,
     fill: String,
+}
+
+impl Style {
+    fn same_appearance(&self, other: &Self) -> bool {
+        self.size == other.size
+            && self.leading == other.leading
+            && self.align == other.align
+            && self.fill == other.fill
+    }
 }
 
 struct Story {
