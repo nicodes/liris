@@ -26200,6 +26200,26 @@ fn canvas_penpot_refresh_keeps_link_ids_and_local_overrides() {
 }
 
 #[test]
+fn canvas_sketch_artboard_clip_preserves_transparent_pixels() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64"><rect x="12" y="6" width="23" height="18" fill="#e45731"/></svg>"##;
+    fs::write(workspace.0.join("tile.svg"), svg).unwrap();
+    canvas(&["import", PROJECT, "tile.svg"]);
+    canvas(&["render", PROJECT, "before.png"]);
+    canvas(&["export-sketch", PROJECT, "tile.sketch"]);
+    canvas(&["import-sketch", "copy.json", "tile.sketch"]);
+    canvas(&["render", "copy.json", "after.png"]);
+    assert_eq!(
+        fs::read(workspace.0.join("before.png")).unwrap(),
+        fs::read(workspace.0.join("after.png")).unwrap()
+    );
+    let report = canvas(&["inspect-sketch-export", "copy.json"]);
+    assert_eq!(report["report"]["warnings"], json!([]));
+    assert_eq!(report["report"]["shapes"], 1);
+}
+
+#[test]
 fn canvas_sketch_file_interchange_reviews_losses_and_remains_editable() {
     let workspace = Workspace::new();
     let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
@@ -26277,4 +26297,264 @@ fn canvas_sketch_file_interchange_reviews_losses_and_remains_editable() {
         .unwrap();
     assert_eq!(updated["width"], 56.0);
     assert_eq!(updated["fill"], "#562b72");
+}
+
+#[test]
+fn revision_review_preserves_ids_notes_and_unrelated_layer_edits() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("draw", args);
+    draw(&["new", PROJECT, "--width", "60", "--height", "40"]);
+    draw(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "mark",
+        "--x",
+        "2",
+        "--y",
+        "3",
+        "--width",
+        "16",
+        "--height",
+        "12",
+        "--fill",
+        "#123456",
+    ]);
+    draw(&[
+        "create", PROJECT, "ellipse", "edge", "--x", "20", "--y", "4", "--width", "8", "--height",
+        "10", "--fill", "#990033",
+    ]);
+    draw(&[
+        "apply",
+        PROJECT,
+        r##"[{"op":"set","id":"mark","fill":"#ffffff"},{"op":"move","id":"mark","x":6,"y":3}]"##,
+        "--if-revision",
+        "2",
+    ]);
+    draw(&[
+        "move",
+        PROJECT,
+        "mark",
+        "--x",
+        "6",
+        "--y",
+        "8",
+        "--if-revision",
+        "3",
+    ]);
+    draw(&[
+        "move",
+        PROJECT,
+        "edge",
+        "--x",
+        "23",
+        "--y",
+        "4",
+        "--if-revision",
+        "4",
+    ]);
+    let review = canvas(&["compare-revisions", PROJECT, "2", "3", "--if-revision", "5"]);
+    assert_eq!(review["layers"][0]["id"], "mark");
+    assert_eq!(review["layers"][0]["revertible"], true);
+    assert_eq!(
+        review["layers"][0]["fields"],
+        json!([
+            {"field":"fill","before":"#123456","after":"#ffffff"},
+            {"field":"x","before":2.0,"after":6.0}
+        ])
+    );
+    let render = |id| {
+        let output = workspace
+            .workspace_command(
+                "draw",
+                &["render-revision", PROJECT, id, "--if-revision", "5"],
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stdout.starts_with(b"\x89PNG\r\n\x1a\n"));
+        output.stdout
+    };
+    assert_ne!(render("2"), render("3"));
+    let original = fs::read(workspace.0.join(PROJECT)).unwrap();
+    fails(&[
+        "revert-revision-layer",
+        PROJECT,
+        "2",
+        "3",
+        "mark",
+        "--if-revision",
+        "4",
+    ]);
+    fails(&[
+        "comment-revision",
+        PROJECT,
+        "2",
+        "3",
+        "edge",
+        "Unchanged",
+        "--if-revision",
+        "5",
+    ]);
+    assert_eq!(original, fs::read(workspace.0.join(PROJECT)).unwrap());
+    draw(&[
+        "comment-revision",
+        PROJECT,
+        "2",
+        "3",
+        "mark",
+        "Compare the café sign.",
+        "--if-revision",
+        "5",
+    ]);
+    draw(&[
+        "revert-revision-layer",
+        PROJECT,
+        "2",
+        "3",
+        "mark",
+        "--if-revision",
+        "6",
+    ]);
+    let saved = draw(&["inspect", PROJECT]);
+    assert_eq!(saved["layers"][0]["fill"], "#123456");
+    assert_eq!(saved["layers"][0]["x"], 2.0);
+    assert_eq!(saved["layers"][0]["y"], 8.0);
+    assert_eq!(saved["layers"][1]["x"], 23.0);
+    draw(&["undo", PROJECT, "--if-revision", "7"]);
+    assert_eq!(draw(&["inspect", PROJECT, "mark"])["fill"], "#ffffff");
+    let history = draw(&["list-revisions", PROJECT]);
+    assert_eq!(history["revision"], 8);
+    assert_eq!(history["current"], 5);
+    assert_eq!(
+        history["entries"].as_array().unwrap().last().unwrap(),
+        &json!({"id":7,"location":"redo"})
+    );
+    assert_eq!(
+        draw(&["compare-revisions", PROJECT, "2", "3"])["comments"][0]["text"],
+        "Compare the café sign."
+    );
+    draw(&["redo", PROJECT, "--if-revision", "8"]);
+    assert_eq!(draw(&["list-revisions", PROJECT])["current"], 7);
+    draw(&["undo", PROJECT, "--if-revision", "9"]);
+    draw(&[
+        "set",
+        PROJECT,
+        "mark",
+        "--fill",
+        "#000000",
+        "--if-revision",
+        "10",
+    ]);
+    fails(&["compare-revisions", PROJECT, "2", "7"]);
+    assert_eq!(
+        draw(&["compare-revisions", PROJECT, "2", "3"])["layers"][0]["revertible"],
+        false
+    );
+    fails(&[
+        "revert-revision-layer",
+        PROJECT,
+        "2",
+        "3",
+        "mark",
+        "--if-revision",
+        "11",
+    ]);
+    draw(&["delete", PROJECT, "mark", "--if-revision", "11"]);
+    draw(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "mark",
+        "--x",
+        "6",
+        "--y",
+        "8",
+        "--width",
+        "16",
+        "--height",
+        "12",
+        "--fill",
+        "#ffffff",
+        "--if-revision",
+        "12",
+    ]);
+    assert_eq!(
+        draw(&["compare-revisions", PROJECT, "2", "3"])["layers"][0]["revertible"],
+        false
+    );
+    fails(&[
+        "revert-revision-layer",
+        PROJECT,
+        "2",
+        "3",
+        "mark",
+        "--if-revision",
+        "13",
+    ]);
+}
+
+#[test]
+fn revision_history_accepts_legacy_projects_and_prunes_evicted_notes() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("draw", args);
+    draw(&["new", PROJECT, "--width", "32", "--height", "20"]);
+    draw(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "mark",
+        "--x",
+        "2",
+        "--y",
+        "3",
+        "--width",
+        "8",
+        "--height",
+        "10",
+    ]);
+    let path = workspace.0.join(PROJECT);
+    let mut legacy: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    legacy.as_object_mut().unwrap().remove("review");
+    fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    assert_eq!(
+        draw(&["list-revisions", PROJECT]),
+        json!({
+            "revision":1,"current":1,"entries":[{"id":1,"location":"current"}],"unidentified":1
+        })
+    );
+    fails(&["compare-revisions", PROJECT, "0", "1"]);
+    draw(&["undo", PROJECT]);
+    assert_eq!(
+        draw(&["list-revisions", PROJECT])["entries"],
+        json!([
+            {"id":2,"location":"current"},{"id":1,"location":"redo"}
+        ])
+    );
+    draw(&["redo", PROJECT]);
+    draw(&[
+        "comment-revision",
+        PROJECT,
+        "2",
+        "1",
+        "mark",
+        "Original",
+        "--if-revision",
+        "3",
+    ]);
+    for x in 4..55 {
+        draw(&["move", PROJECT, "mark", "--x", &x.to_string(), "--y", "3"]);
+    }
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["past"].as_array().unwrap().len(), 50);
+    assert_eq!(saved["review"]["past"].as_array().unwrap().len(), 50);
+    assert!(saved["review"]["comments"].is_null());
+    fails(&["compare-revisions", PROJECT, "2", "1"]);
 }

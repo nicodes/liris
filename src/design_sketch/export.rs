@@ -80,7 +80,7 @@ pub(super) fn prepare(doc: &Document) -> Result<(Output, SketchDesignReport), St
                 let standard_clip = group.clip.as_ref().is_some_and(|id| {
                     id == &format!("{root}-mask")
                         && matches!(writer.tree.nodes[id.as_str()], Node::Layer(index)
-                        if plain_background(&doc.layers[index], board))
+                        if plain_artboard_rect(&doc.layers[index], board))
                 });
                 if group.transform == artboard_origin
                     && standard_clip
@@ -97,7 +97,7 @@ pub(super) fn prepare(doc: &Document) -> Result<(Output, SketchDesignReport), St
                             && let Node::Layer(index) = writer.tree.nodes[member.as_str()]
                         {
                             let layer = &doc.layers[index];
-                            if plain_background(layer, board) {
+                            if layer.fill != "none" && plain_artboard_rect(layer, board) {
                                 background = color(&layer.fill, layer.opacity)?;
                                 continue;
                             }
@@ -218,7 +218,7 @@ fn find_board<'a>(
     Some(one)
 }
 
-fn plain_background(layer: &Layer, board: &Artboard) -> bool {
+fn plain_artboard_rect(layer: &Layer, board: &Artboard) -> bool {
     matches!(layer.kind, Shape::Rectangle)
         && layer.x == 0.0
         && layer.y == 0.0
@@ -226,7 +226,6 @@ fn plain_background(layer: &Layer, board: &Artboard) -> bool {
         && layer.height == board.height
         && layer.transform.is_none()
         && layer.visible
-        && layer.fill != "none"
         && layer.gradient.is_none()
         && layer.pattern.is_none()
         && layer.effects.is_empty()

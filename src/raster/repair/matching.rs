@@ -27,9 +27,17 @@ pub(super) struct Patch {
     shift: Point,
     bias: Color,
     pub(super) score: f64,
+    context_variance: f64,
 }
 
 impl Patch {
+    pub(super) fn is_texture_guide(self) -> bool {
+        // A patch can preserve a strong edge even when its individual grain
+        // differs. Require its mismatch to be small relative to the context's
+        // variance, with an absolute ceiling on residual color error.
+        self.score <= 24.0_f64.max((self.context_variance * 0.25).min(900.0))
+    }
+
     pub(super) fn sample(self, repair: &Repair<'_>, point: Point) -> Option<Color> {
         let source = shift(point, self.shift);
         (repair.inside(source) && repair.coverage(source) == 0.0).then(|| repair.color(source))
@@ -146,6 +154,10 @@ impl Repair<'_> {
                 }
             }
         }
+        if let Some(ref mut patch) = best {
+            work.charge(context.len())?;
+            patch.context_variance = context_variance(&context);
+        }
         Ok(best)
     }
 
@@ -240,6 +252,7 @@ impl Repair<'_> {
             shift: delta,
             bias,
             score,
+            context_variance: 0.0,
         }))
     }
 
@@ -350,4 +363,20 @@ fn is_better(candidate: Patch, best: Option<Patch>) -> bool {
 
 fn difference(first: Color, second: Color) -> f64 {
     first.iter().zip(second).map(|(a, b)| (a - b).powi(2)).sum()
+}
+
+fn context_variance(context: &[(Point, Color)]) -> f64 {
+    let mut sum = [0.0; 4];
+    let mut squares = [0.0; 4];
+    for &(_, color) in context {
+        for (index, channel) in color.into_iter().enumerate() {
+            sum[index] += channel;
+            squares[index] += channel * channel;
+        }
+    }
+    let count = context.len() as f64;
+    sum.into_iter()
+        .zip(squares)
+        .map(|(sum, square)| (square / count - (sum / count).powi(2)).max(0.0))
+        .sum()
 }

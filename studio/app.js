@@ -372,6 +372,7 @@ function mount() {
       <p id="project-list-status" role="status" hidden></p>
       <div class="project-actions">
         <button type="button" id="open-new-project">${icon('plus')}New project…</button>
+        <button type="button" id="revision-review-open" aria-haspopup="dialog">${icon('undo-2')}Revision history…</button>
         <button type="button" id="font-collections-open" aria-haspopup="dialog" hidden>${icon('art-text')}Project fonts…</button>
         <button type="button" data-action="draw-appearance-open" aria-haspopup="dialog" hidden>${icon('paintbrush')}Patterns and live effects…</button>
         <button type="button" data-action="draw-compounds-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Compounds and Pathfinder…</button>
@@ -718,7 +719,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${idmlDialog()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${idmlDialog()}${RevisionReviewStudio.markup()}${storyDialog()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP details">
@@ -899,6 +900,8 @@ function mount() {
     openProject:url=>location.assign(url+'#workspace=draw'),
   })
   setupIdml()
+  RevisionReviewStudio.mount()
+  $('#revision-review-open').addEventListener('click',RevisionReviewStudio.open)
   setupStoryEditor()
   setupPrototypePreview()
   setupPaletteImport()
@@ -27026,6 +27029,7 @@ function update(next) {
     audioMix = null
   }
   doc = next
+  RevisionReviewStudio.sync()
   photoLibraryChanged()
   photoDevelopmentChanged()
   syncPhotoXmp()

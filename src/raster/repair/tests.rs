@@ -315,3 +315,59 @@ fn repair_source_over_accumulates_alpha_and_cannot_fill_a_wholly_masked_image() 
     );
     assert_eq!(tiny.inspect(), before);
 }
+
+#[test]
+fn structural_repair_keeps_two_tone_corners_with_a_clipped_stroke() {
+    let corner = |x, y| {
+        if x <= 26 && y >= 46 {
+            [217, 182, 23, 255]
+        } else {
+            [38, 55, 159, 255]
+        }
+    };
+    let damage = |x, y| (25..29).contains(&x) && (40..57).contains(&y);
+    let (doc, clean) = surface(corner, damage, [214, 37, 102, 255]);
+    for method in ["content-aware", "proximity"] {
+        let mut result = doc.clone();
+        result
+            .edit(&[json!({
+                "op":"repair", "id":"image", "method":method, "size":16,
+                "points":[[27,40],[27,63]]
+            })])
+            .unwrap();
+        assert_eq!(read(&result), clean, "{method}");
+    }
+}
+
+#[test]
+fn structural_repair_recovers_independent_curved_color_profiles() {
+    let waves = |x: usize, y: usize| {
+        let u = (x as f64 / 8.0).cos();
+        let v = (y as f64 / 9.0).sin();
+        [
+            (117.0 + 30.0 * u + 28.0 * v).round() as u8,
+            (126.0 + 39.0 * u - 19.0 * v).round() as u8,
+            (133.0 - 22.0 * u + 42.0 * v).round() as u8,
+            255,
+        ]
+    };
+    let damage = |x, y| (37..61).contains(&x) && (21..26).contains(&y);
+    let (doc, clean) = surface(waves, damage, [28, 190, 109, 255]);
+    for method in ["content-aware", "proximity"] {
+        let mut result = doc.clone();
+        result
+            .edit(&[json!({
+                "op":"repair", "id":"image", "method":method, "size":16,
+                "points":[[37,23.5],[62,23.5]]
+            })])
+            .unwrap();
+        let actual = read(&result);
+        assert!(
+            actual
+                .into_iter()
+                .zip(&clean)
+                .all(|(a, &b)| a.abs_diff(b) <= 2),
+            "{method}"
+        );
+    }
+}

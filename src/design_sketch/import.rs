@@ -381,7 +381,7 @@ impl Build {
                         "Artboard clip",
                         "rectangle",
                         frame,
-                        "#ffffff",
+                        "none",
                         "none",
                         1.0,
                         1.0,

@@ -1,4 +1,5 @@
 mod draw_animation;
+mod revisions;
 mod vector_pdf;
 use crate::audio::{AudioFormat, beat_export::Format as BeatExport, midi_import};
 use crate::photo::{LayeredFormat, PHOTOSHOP_MEDIA, RasterInput};
@@ -457,6 +458,9 @@ pub(super) fn help() -> Value {
         "preview":"GET [PROJECT_PREFIX]/pdf-page.svg?revision=N&page=ID",
         "inspection":"GET [PROJECT_PREFIX]/pdf-pages?revision=N[&page=ID]",
         "form":"GET [PROJECT_PREFIX]/pdf-form?revision=N[&page=ID]",
+        "ocr_status":"GET [PROJECT_PREFIX]/pdf-ocr-status",
+        "ocr_inspection":"GET [PROJECT_PREFIX]/pdf-ocr?revision=N&page=ID",
+        "ocr_recognize":"POST [PROJECT_PREFIX]/pdf-recognize with revision, page, language and optional dpi",
         "search":"GET [PROJECT_PREFIX]/pdf-search?revision=N&query=TEXT[&page=ID]",
         "export":"GET [PROJECT_PREFIX]/pdf-export.pdf?revision=N",
         "redaction_review":"GET [PROJECT_PREFIX]/pdf-redaction-review?revision=N[&dpi=N]",
@@ -747,6 +751,14 @@ pub(super) fn help() -> Value {
         "upload_media":SMART_UPLOAD
     });
     help["publication"] = crate::canvas::publication::help();
+    help["revision_review"] = json!({
+        "history":"GET [PROJECT_PREFIX]/revision-history?revision=N",
+        "compare":"GET [PROJECT_PREFIX]/revision-diff?revision=N&from=ID&to=ID",
+        "preview":"GET [PROJECT_PREFIX]/revision-preview.png?revision=N&saved=ID",
+        "comment":"POST [PROJECT_PREFIX]/revision-comment",
+        "revert_layer":"POST [PROJECT_PREFIX]/revert-revision-layer",
+        "target":{"from":1,"to":2,"layer":"mark"}
+    });
     help["publication_stories"] = crate::canvas::stories::help();
     help["publication_tables"] = crate::canvas::tables::help();
     help["draw_compounds"] = crate::compound_cli::help();
@@ -955,6 +967,9 @@ impl Studio {
             ));
         }
         let (id, endpoint) = project_route(path);
+        if revisions::matches(endpoint) {
+            return revisions::get(self, id, endpoint, query);
+        }
         if photo_depth::matches(endpoint) {
             let (info, path) = self.map_project(id)?;
             return photo_depth::get(self, endpoint, query, &info, path);
@@ -1005,6 +1020,8 @@ impl Studio {
                 | "report-page.svg"
                 | "report.pdf"
                 | "pdf-pages"
+                | "pdf-ocr"
+                | "pdf-ocr-status"
                 | "pdf-form"
                 | "pdf-search"
                 | "pdf-page.svg"
@@ -1035,6 +1052,17 @@ impl Studio {
                 Ok(json_reply(StatusCode::OK, out))
             }
             "state" => self.state(&path, if_none_match),
+            "pdf-ocr-status" => {
+                if query.is_some() {
+                    return Err(ApiError::invalid(
+                        "PDF OCR discovery takes no query options",
+                    ));
+                }
+                let _slot = self.png_exports.try_acquire().map_err(|_| {
+                    ApiError::unavailable("Studio is preparing other artwork. Try again.")
+                })?;
+                Ok(json_reply(StatusCode::OK, liris::pdf_ocr_status()))
+            }
             "pdf-redaction-review" | "pdf-redacted.pdf" => {
                 let (revision, mut fields) = revision_query_fields(query, "PDF redaction")?;
                 let dpi = fields
@@ -1188,7 +1216,8 @@ impl Studio {
                     }
                 }
             }
-            "pdf-pages" | "pdf-form" | "pdf-search" | "pdf-page.svg" | "pdf-export.pdf" => {
+            "pdf-pages" | "pdf-form" | "pdf-search" | "pdf-ocr" | "pdf-page.svg"
+            | "pdf-export.pdf" => {
                 let (revision, mut fields) = revision_query_fields(query, "PDF request")?;
                 let page = fields.remove("page");
                 let phrase = fields.remove("query");
@@ -1206,7 +1235,7 @@ impl Studio {
                     || (endpoint != "pdf-search" && phrase.is_some())
                     || (endpoint == "pdf-search" && phrase.is_none())
                     || (endpoint == "pdf-export.pdf" && page.is_some())
-                    || (endpoint == "pdf-page.svg" && page.is_none())
+                    || (matches!(endpoint, "pdf-page.svg" | "pdf-ocr") && page.is_none())
                 {
                     return Err(ApiError::invalid("Unexpected PDF query fields"));
                 }
@@ -1220,9 +1249,11 @@ impl Studio {
                 }
                 let document = &snapshot.document;
                 match endpoint {
-                    "pdf-pages" | "pdf-form" | "pdf-search" => {
+                    "pdf-pages" | "pdf-form" | "pdf-search" | "pdf-ocr" => {
                         let mut data = if let Some(phrase) = phrase {
                             document.search_pdf(&phrase, page.as_deref())
+                        } else if endpoint == "pdf-ocr" {
+                            document.read_pdf_ocr(page.as_deref().expect("checked OCR page"))
                         } else if endpoint == "pdf-form" {
                             document.read_pdf_form(page.as_deref())
                         } else {
@@ -2872,6 +2903,50 @@ impl Studio {
         cancelled: &AtomicBool,
     ) -> ApiResult<Reply> {
         match action {
+            Post::PdfRecognize(project) => {
+                let payload: PdfRecognition = decode(
+                    &body,
+                    "Provide PDF revision, page, language and optional DPI",
+                )?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let project = ProjectFile::new(path);
+                let snapshot = project.read().map_err(ApiError::unavailable)?;
+                if snapshot.revision != payload.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let _slot = self.png_exports.try_acquire().map_err(|_| {
+                    ApiError::unavailable("Studio is preparing other artwork. Try again.")
+                })?;
+                let prepared = snapshot
+                    .document
+                    .recognize_pdf(
+                        &payload.page,
+                        &payload.language,
+                        payload.dpi.unwrap_or(liris::PDF_OCR_DEFAULT_DPI),
+                        || cancelled.load(Ordering::Relaxed),
+                    )
+                    .map_err(render_error)?;
+                if cancelled.load(Ordering::Relaxed) {
+                    return Err(ApiError::invalid("PDF OCR cancelled"));
+                }
+                let saved = project
+                    .update(
+                        Some(payload.revision),
+                        ProjectEdit::InstallPdfOcr(Box::new(prepared)),
+                    )
+                    .map_err(ApiError::edit)?;
+                let mut report = saved
+                    .document
+                    .read_pdf_ocr(&payload.page)
+                    .map_err(render_error)?;
+                report["revision"] = json!(saved.revision);
+                Ok(json_reply(StatusCode::OK, report))
+            }
+            Post::RevisionReview(project, comment) => {
+                revisions::update(self, project.as_deref(), comment, &body)
+            }
             Post::PublicationPress {
                 project,
                 revision,
@@ -4108,7 +4183,18 @@ fn decode<T: serde::de::DeserializeOwned>(body: &[u8], message: &str) -> ApiResu
     serde_json::from_slice(body).map_err(|error| ApiError::invalid(format!("{message}: {error}")))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PdfRecognition {
+    revision: u64,
+    page: String,
+    language: String,
+    dpi: Option<u32>,
+}
+
 enum Post {
+    PdfRecognize(Option<String>),
+    RevisionReview(Option<String>, bool),
     PublicationPress {
         project: Option<String>,
         revision: u64,
@@ -4223,6 +4309,23 @@ enum Edit {
 impl Post {
     fn from_path(path: &str, query: Option<&str>) -> ApiResult<Self> {
         let (project, endpoint) = project_route(path);
+        if endpoint == "pdf-recognize" {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "PDF recognition takes JSON and no query options",
+                ));
+            }
+            return Ok(Self::PdfRecognize(project.map(str::to_owned)));
+        }
+        if matches!(endpoint, "revision-comment" | "revert-revision-layer") {
+            if query.is_some() {
+                return Err(ApiError::invalid("Revision edits take a guarded JSON body"));
+            }
+            return Ok(Self::RevisionReview(
+                project.map(str::to_owned),
+                endpoint == "revision-comment",
+            ));
+        }
         if endpoint == "render-queue" {
             if query.is_some() {
                 return Err(ApiError::invalid("render queue actions take JSON"));
@@ -6274,6 +6377,10 @@ fn project_route(path: &str) -> (Option<&str>, &str) {
 fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
     Some(match path {
         "/" => (INDEX, HTML),
+        "/revision-review.js" => (
+            include_bytes!("../studio/revision-review.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/app.js" => (
             include_bytes!("../studio/app.js"),
             "text/javascript; charset=utf-8",
@@ -6534,6 +6641,7 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
         ),
         Post::New => (JSON, NEW_LIMIT, "Expected new project details"),
         Post::RenderQueue(_) => (JSON, 4096, "Expected a render queue action"),
+        Post::PdfRecognize(_) => (JSON, 4096, "Expected PDF recognition details"),
         Post::MaterialSbs { .. } => (
             sbs::MEDIA,
             liris::MAX_SBS_BYTES,
@@ -6769,6 +6877,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             JSON,
             PHOTO_LIST_LIMIT,
             "Expected slide image options of at most 8 KiB",
+        ),
+        Post::RevisionReview(..) => (
+            JSON,
+            8 * 1024,
+            "Expected a revision edit JSON body of at most 8 KiB",
         ),
         Post::PreviewOutline(..)
         | Post::PreviewColors(..)

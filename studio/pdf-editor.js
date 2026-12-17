@@ -44,6 +44,26 @@ const PdfEditor = (() => {
           </div>
           <p id="pdf-preview-warning" role="status" hidden></p>
           <details><summary>Page text</summary><pre id="pdf-text"></pre></details>
+          <details id="pdf-ocr-panel">
+            <summary>Recognize and review text</summary>
+            <form id="pdf-ocr-recognize">
+              <label>Local language <select id="pdf-ocr-language" required></select></label>
+              <label>Resolution (dpi) <input id="pdf-ocr-dpi" type="number" min="72" max="240" value="144" required></label>
+              <button id="pdf-ocr-run" type="submit" disabled>Recognize page</button>
+            </form>
+            <p id="pdf-ocr-status" role="status"></p>
+            <div id="pdf-ocr-review" hidden>
+              <label><input id="pdf-ocr-low" type="checkbox" checked> Unreviewed low-confidence words</label>
+              <label>Recognized word <select id="pdf-ocr-word"></select></label>
+              <form id="pdf-ocr-correction" hidden>
+                <label>Corrected text <input id="pdf-ocr-text" type="text" maxlength="256" required></label>
+                <div class="pdf-actions">
+                  <button type="submit">Save review</button>
+                  <button id="pdf-ocr-remove" type="button">Remove word</button>
+                </div>
+              </form>
+            </div>
+          </details>
           <div class="pdf-actions">
             <button id="pdf-undo" type="button">Undo</button>
             <button id="pdf-redo" type="button">Redo</button>
@@ -116,6 +136,9 @@ const PdfEditor = (() => {
     let selectedRegion = ''
     let firstCorner = null
     let pending = false
+    let ocrEngine
+    let ocrPage
+    let ocrWord
 
     const error = message => {
       el('error').textContent = message
@@ -262,6 +285,9 @@ const PdfEditor = (() => {
         const style = region.id === selectedRegion ? 'pdf-redaction selected' : 'pdf-redaction'
         rectangle(region.display_bounds,style,{'data-redaction':region.id})
       }
+      if (ocrPage?.page === page.id && el('ocr-panel').open && ocrWord) {
+        rectangle(ocrWord.display_bounds, 'pdf-ocr-word')
+      }
       el('redaction-match').hidden = selectedHit?.page !== page.id
       if (selectedHit?.page === page.id) {
         rectangle(displayBounds(selectedHit.bounds,page.source_to_display), 'pdf-match')
@@ -347,6 +373,9 @@ const PdfEditor = (() => {
       el('preview-warning').textContent = (page.warnings ?? []).join(' ')
       el('preview-warning').hidden = !(page.warnings?.length)
       el('text').textContent = page.text ?? ''
+      ocrPage = null
+      ocrWord = null
+      if (el('ocr-panel').open) await loadOcr(page.id)
       el('annotation').replaceChildren(new Option('New annotation',''),...page.annotations.map(item =>
         new Option(`${item.kind === 'note' ? 'Note' : 'Highlight'} · ${item.text || item.id}`,item.id)))
       annotationForm(page.annotations.some(item => item.id === selectedAnnotation) ? selectedAnnotation : '',
@@ -379,7 +408,9 @@ const PdfEditor = (() => {
     }
 
     async function load() {
-      snapshot = api.snapshot()
+      const next = api.snapshot()
+      if (snapshot?.revision !== next.revision && hits.some(hit => hit.recognized)) clearSearch()
+      snapshot = next
       clearRedactionReview()
       el('saved').hidden = true
       el('replace-field').hidden = !snapshot.pdf
@@ -405,6 +436,50 @@ const PdfEditor = (() => {
       const page = info.pages.find(item => item.id === selectedId) ?? info.pages[0]
       await showPage(page.id)
       el('saved').hidden = false
+    }
+
+    function showOcrWord(id) {
+      ocrWord = ocrPage?.words.find(word => String(word.id) === id)
+      el('ocr-correction').hidden = !ocrWord
+      el('ocr-text').value = ocrWord?.text ?? ''
+      drawOverlay()
+    }
+
+    function showOcrWords() {
+      const options = (ocrPage?.words ?? []).filter(word =>
+        !el('ocr-low').checked || (word.confidence_band === 'low' && !word.reviewed))
+      el('ocr-word').replaceChildren(new Option('Choose a word',''), ...options.map(word => {
+        const confidence = `${Math.round(word.confidence)}% confidence`
+        return new Option(`${word.text} · ${confidence}${word.reviewed ? ' · reviewed' : ''}`,word.id)
+      }))
+      if (options.length === 1) el('ocr-word').value = options[0].id
+      el('ocr-word').disabled = !options.length
+      showOcrWord(el('ocr-word').value)
+    }
+
+    async function loadOcr(page) {
+      const report = await api.request(endpoint('pdf-ocr', {page}), {cache:'no-store'})
+      if (!dialog.open || selectedId !== page) return
+      ocrPage = report
+      const alreadySearchable = Boolean(selectedPage().text?.trim())
+      const recognize = !report.recognized && !alreadySearchable
+      el('ocr-recognize').hidden = !recognize
+      el('ocr-review').hidden = !report.recognized
+      if (recognize) {
+        const language = el('ocr-language').value
+        const found = ocrEngine ?? await api.request(api.prefix() + '/pdf-ocr-status', {cache:'no-store'})
+        if (!dialog.open || selectedId !== page) return
+        ocrEngine = found
+        el('ocr-language').replaceChildren(...found.languages.map(code => new Option(code,code)))
+        if (found.languages.includes(language)) el('ocr-language').value = language
+        el('ocr-run').disabled = !found.available
+        el('ocr-status').textContent = found.reason ?? 'Recognize this page to add searchable text.'
+      } else {
+        el('ocr-status').textContent = report.recognized ?
+          `${report.words.length} saved words · ${report.pending_low_confidence} unreviewed low-confidence` :
+          'This page already contains searchable text.'
+      }
+      showOcrWords()
     }
 
     const commit = edit => during(async () => {
@@ -556,6 +631,32 @@ const PdfEditor = (() => {
         if (await api.history(action,snapshot.revision,error) && dialog.open) await load()
       }))
     }
+    el('ocr-panel').addEventListener('toggle', () => {
+      if (el('ocr-panel').open && selectedId) during(() => loadOcr(selectedId))
+      else drawOverlay()
+    })
+    el('ocr-low').addEventListener('change', showOcrWords)
+    el('ocr-word').addEventListener('change', event => showOcrWord(event.target.value))
+    submit('ocr-recognize', () => during(async () => {
+      el('ocr-status').textContent = 'Recognizing page locally…'
+      const options = {revision:snapshot.revision,page:selectedId,
+        language:el('ocr-language').value,dpi:Number(el('ocr-dpi').value)}
+      try {
+        await api.request(api.prefix() + '/pdf-recognize', {method:'POST',
+          headers:{'Content-Type':'application/json'},body:JSON.stringify(options)})
+      } finally {
+        el('ocr-status').textContent = ''
+      }
+      await api.reload()
+      if (dialog.open) await load()
+    }))
+    submit('ocr-correction', () => {
+      if (ocrWord) commit({kind:'correct_ocr',page:selectedId,word:ocrWord.id,text:el('ocr-text').value.trim()})
+    })
+    click('ocr-remove', () => {
+      if (ocrWord) commit({kind:'correct_ocr',page:selectedId,word:ocrWord.id,text:''})
+    })
+
     el('redaction-region').addEventListener('change', event => redactionFields(event.target.value))
     click('redaction-pick', () => {
       const choosing = el('redaction-pick').getAttribute('aria-pressed') !== 'true'

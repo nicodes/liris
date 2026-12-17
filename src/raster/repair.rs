@@ -7,6 +7,7 @@ use super::{
 };
 
 mod matching;
+mod structure;
 mod variants;
 
 const MAX_SEARCH_WORK: u64 = 12_000_000;
@@ -182,6 +183,16 @@ impl<'a> Repair<'a> {
                 let background = model.colors[(point[model.axis] - model.start) as usize]
                     .expect("validated axis background");
                 changed |= self.blend(output, point, background, opacity);
+            }
+            return Ok(changed);
+        }
+        if let Some(model) = self.continued_structure(work)? {
+            for point in self
+                .bounds
+                .points()
+                .filter(|&point| self.coverage(point) > 0.0)
+            {
+                changed |= self.blend(output, point, model.color(point), opacity);
             }
             return Ok(changed);
         }

@@ -52,7 +52,8 @@ pub use docs::XLSM_VBA_MAX_BYTES;
 pub use docs::pdf::{
     PDF_IMPORT_MAX_BYTES, PDF_MAX_ANNOTATIONS, PDF_MAX_FIELD_BYTES, PDF_MAX_FIELD_WIDGETS,
     PDF_MAX_FIELDS, PDF_MAX_LOCATIONS, PDF_MAX_NOTE_BYTES, PDF_MAX_PAGES, PDF_MAX_QUERY_BYTES,
-    PDF_MAX_REDACTIONS, PDF_REDACTION_DEFAULT_DPI, PdfFieldValue, PdfInput, PdfKind,
+    PDF_MAX_REDACTIONS, PDF_OCR_DEFAULT_DPI, PDF_REDACTION_DEFAULT_DPI, PdfFieldValue, PdfInput,
+    PdfKind, PreparedPdfOcr, pdf_ocr_status,
 };
 use docs::pdf::{Pdf, PdfEdit, PdfPool, PdfRecord};
 pub use docs::report::{
@@ -181,7 +182,10 @@ use path::PathData;
 pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES};
 use presentation::Blend;
 pub use presentation::{BLEND_MODES, MAX_DISPLAY_NAME_BYTES};
-pub use project::{EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, Snapshot};
+pub use project::{
+    EditBatch, MAX_FILE_BYTES, ProjectEdit, ProjectError, ProjectFile, RevisionComparison,
+    RevisionHistory, RevisionLayer, Snapshot,
+};
 use raster::{
     Adjustment, AssetRecord, Assets, BlankRaster, CloneStroke, MaskOrigin, Raster, RepairStroke,
     SampleMode, Stroke,

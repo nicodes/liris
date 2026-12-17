@@ -1,7 +1,7 @@
 //! Optional local MP4 and AAC exchange. Native project files remain self-contained.
 mod decode;
 mod encode;
-mod process;
+pub(crate) mod process;
 
 use std::{path::PathBuf, process::Command};
 

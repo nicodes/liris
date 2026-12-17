@@ -14,7 +14,7 @@ use super::{
 use crate::{bounded_output::LimitedOutput, pdf_file::File};
 
 mod media;
-mod search;
+pub(in crate::docs) mod search;
 
 pub(in crate::docs) use search::Search;
 

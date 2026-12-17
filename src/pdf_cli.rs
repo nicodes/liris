@@ -2,8 +2,9 @@ use std::{collections::BTreeMap, io::ErrorKind, path::Path};
 
 use liris::{
     Document, EditBatch, PDF_IMPORT_MAX_BYTES, PDF_MAX_ANNOTATIONS, PDF_MAX_LOCATIONS,
-    PDF_MAX_PAGES, PDF_MAX_QUERY_BYTES, PDF_MAX_REDACTIONS, PDF_REDACTION_DEFAULT_DPI, PdfInput,
-    ProjectEdit, ProjectError, ProjectFile, Snapshot,
+    PDF_MAX_PAGES, PDF_MAX_QUERY_BYTES, PDF_MAX_REDACTIONS, PDF_OCR_DEFAULT_DPI,
+    PDF_REDACTION_DEFAULT_DPI, PdfInput, ProjectEdit, ProjectError, ProjectFile, Snapshot,
+    pdf_ocr_status,
 };
 use serde_json::{Value, json};
 
@@ -12,6 +13,10 @@ use crate::{Result, argument, finite_number, option, read_source, write_binary_s
 pub(super) const VERBS: &[&str] = &[
     "import-pdf",
     "read-pdf",
+    "pdf-ocr-status",
+    "recognize-pdf",
+    "read-pdf-ocr",
+    "correct-pdf-ocr",
     "read-pdf-form",
     "preview-pdf-page",
     "set-pdf-field",
@@ -35,12 +40,13 @@ pub(super) fn help() -> Value {
         "import":"Static PDF 1.0–1.7 with a classic cross-reference table, generation-zero objects, and a valid page tree. Imports from a PDF file or stdin. Existing native projects require explicit replacement of their PDF.",
         "edit":"Stable source page IDs survive moves and quarter-turn rotations. Page positions and search hit numbers start at 1. Removing a page also removes its annotations and saved locations from the active document. Undo restores them.",
         "search":"Case-insensitive, whitespace-normalized matches from supported simple font text. Reports missing or simplified content per page. Search locations save a result's source coordinates and stable page ID.",
+        "ocr":"Discover a trusted local Tesseract engine and installed language models. Recognize one scanned page, inspect confidence and word geometry, and correct or remove entries. Edits are undoable. Editable PDF export includes the searchable text layer.",
         "forms":"Edit values of static AcroForm text fields and checkboxes. Text values use WinAnsi characters, respect field length and multiline settings, and share their value across widgets. Export writes standard editable form fields and explicit appearances. Read-only fields remain read-only.",
         "positions":"Rectangles are X0,Y0,X1,Y1 in points from the unrotated crop's top-left, increasing right and down. Reads report both source bounds and quarter-turned display bounds.",
         "preview":"preview-pdf-page shows the rotated source artwork in SVG. It can expose original text. Annotations, form controls and pending redactions are separate overlays. Use export-redacted-pdf to remove content. Local SVG preview supports simple vector paint, common uncompressed or Flate image streams, JPEG images, and simple-font text. Complex graphics, unsupported encodings, and scanned pages have limited or unavailable preview/search.",
         "redaction":"Saved rectangles are pending regions. A separate flattened copy replaces their pixels, discards all searchable text on every page, and includes fresh image data only. Review checks complete rendering, rotation, limits and unsupported source content before export.",
         "export":"Use export-redacted-pdf when you have marked regions. export-pdf --allow-unredacted true deliberately retains original content under every pending region. Writes a standalone PDF. Preserves retained page content and resource streams byte-for-byte. Emits editable Text notes and rectangular Highlight annotations.",
-        "unsupported":["encryption","active actions","external streams","XFA, scripts, nested fields and unsupported field types","incremental and hybrid xrefs","object streams","PDF 2.0","OCR"],
+        "unsupported":["encryption","active actions","external streams","XFA, scripts, nested fields and unsupported field types","incremental and hybrid xrefs","object streams","PDF 2.0"],
         "limits":{"input_bytes":PDF_IMPORT_MAX_BYTES,"pages":PDF_MAX_PAGES,"annotations":PDF_MAX_ANNOTATIONS,
             "locations":PDF_MAX_LOCATIONS,"query_bytes":PDF_MAX_QUERY_BYTES,"redaction_regions":PDF_MAX_REDACTIONS},
         "batch_example":[{"op":"edit_pdf","edit":{"kind":"rotate_page","page":"page-5","degrees":90}}]
@@ -48,6 +54,10 @@ pub(super) fn help() -> Value {
 }
 
 pub(super) fn describe(verb: &str) -> Option<Value> {
+    if verb == "pdf-ocr-status" {
+        return Some(json!({"verb":verb,"syntax":"liris docs pdf-ocr-status",
+            "arguments":[],"options":[],"examples":["liris docs pdf-ocr-status"],"pdf":help()}));
+    }
     let file = argument("file", "project-file", true);
     let page = || argument("page", "stable-pdf-page-id", true);
     let id = || argument("id", "pdf-item-id", true);
@@ -58,6 +68,25 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             vec![option("replace", "true|false", false)],
             "FILE SOURCE.pdf|- [--replace BOOL]",
             "field.json notes.pdf",
+        ),
+        "recognize-pdf" => (
+            vec![file, page()],
+            vec![
+                option("language", "installed-language-code", true),
+                option("dpi", "integer-72-through-240", false),
+            ],
+            "FILE PAGE --language CODE [--dpi N]",
+            "field.json page-5 --language eng --dpi 144",
+        ),
+        "read-pdf-ocr" => (vec![file, page()], vec![], "FILE PAGE", "field.json page-5"),
+        "correct-pdf-ocr" => (
+            vec![file, page()],
+            vec![
+                option("word", "stable-one-based-word-id", true),
+                option("text", "plain-text-or-empty-to-remove", true),
+            ],
+            "FILE PAGE --word N --text TEXT",
+            "field.json page-5 --word 3 --text 'verified'",
         ),
         "read-pdf" => (
             vec![file],
@@ -181,6 +210,12 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
 }
 
 pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
+    if verb == "pdf-ocr-status" {
+        if !args.is_empty() {
+            return Err("pdf-ocr-status does not take arguments".into());
+        }
+        return Ok(Some(pdf_ocr_status()));
+    }
     let count = if matches!(verb, "read-pdf" | "read-pdf-form" | "review-pdf-redaction") {
         1
     } else {
@@ -244,6 +279,32 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                 "read-pdf-form" => snapshot.document.read_pdf_form(page)?,
                 _ => snapshot.document.search_pdf(&args[1], page)?,
             }
+        }
+        "recognize-pdf" => {
+            let language = required(&mut flags, "--language")?;
+            let dpi = flags
+                .remove("--dpi")
+                .map(str::parse::<u32>)
+                .transpose()
+                .map_err(|_| "PDF OCR DPI must be an integer")?
+                .unwrap_or(PDF_OCR_DEFAULT_DPI);
+            check(&flags)?;
+            let prepared = snapshot
+                .document
+                .recognize_pdf(&args[1], language, dpi, || false)?;
+            let saved = project
+                .update(
+                    Some(snapshot.revision),
+                    ProjectEdit::InstallPdfOcr(Box::new(prepared)),
+                )
+                .map_err(|error| error.to_string())?;
+            let mut report = saved.document.read_pdf_ocr(&args[1])?;
+            report["revision"] = json!(saved.revision);
+            return Ok(Some(report));
+        }
+        "read-pdf-ocr" => {
+            check(&flags)?;
+            snapshot.document.read_pdf_ocr(&args[1])?
         }
         "preview-pdf-page" => {
             let page = required(&mut flags, "--page")?;
@@ -334,6 +395,13 @@ fn guard(snapshot: &Snapshot, revision: Option<u64>) -> Result<()> {
 
 fn edit(verb: &str, id: &str, mut flags: BTreeMap<&str, &str>) -> Result<Value> {
     let result = match verb {
+        "correct-pdf-ocr" => {
+            let word = required(&mut flags, "--word")?
+                .parse::<usize>()
+                .map_err(|_| "PDF OCR word ID must be an integer")?;
+            let text = required(&mut flags, "--text")?;
+            json!({"kind":"correct_ocr","page":id,"word":word,"text":text})
+        }
         "set-pdf-redaction" => {
             let page = required(&mut flags, "--page")?;
             let bounds = bounds(&mut flags)?;

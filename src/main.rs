@@ -14,6 +14,7 @@ mod material_sbs_cli;
 mod pdf_cli;
 mod photo;
 mod report_cli;
+mod revision_cli;
 mod sculpt_cli;
 mod sketch_cli;
 mod sketch_dxf_cli;
@@ -251,6 +252,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "arguments":[],"options":[],"examples":["liris audio read-mix-effects"],
             "catalog":liris::mixer_effect_catalog(),
         }));
+    }
+    if let Some(description) = revision_cli::describe(workspace.name(), verb) {
+        return Ok(description);
     }
     if workspace == Workspace::Docs
         && let Some(value) = pdf_cli::describe(verb)
@@ -3423,6 +3427,7 @@ fn command_help(workspace: Workspace) -> serde_json::Map<String, Value> {
         .verbs()
         .iter()
         .copied()
+        .chain(revision_cli::VERBS.iter().copied())
         .chain(canvas::publication::verbs().filter(|_| workspace == Workspace::Canvas))
         .chain(
             compound_cli::verbs()
@@ -4565,6 +4570,7 @@ fn run() -> Result<Option<Value>> {
         }
         [verb, ..]
             if !(workspace.verbs().contains(&verb.as_str())
+                || revision_cli::VERBS.contains(&verb.as_str())
                 || workspace == Workspace::Draw
                     && compound_cli::verbs()
                         .chain(appearance_cli::verbs())
@@ -4660,6 +4666,9 @@ fn run() -> Result<Option<Value>> {
     }
     let op = input.remove(0);
     let project = ProjectFile::new(input.remove(0));
+    if revision_cli::VERBS.contains(&op.as_str()) {
+        return revision_cli::run(&project, &op, &input);
+    }
     if workspace == Workspace::Audio && audio::instruments::VERBS.contains(&op.as_str()) {
         return audio::instruments::run(&op, &project, &input);
     }

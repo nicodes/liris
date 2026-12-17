@@ -3242,6 +3242,9 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #pdf-redaction-panel label { display: block; width: 100%; }
 #pdf-redaction-pages { padding-left: 1.1rem; max-height: 10rem; overflow-y: auto; }
 #pdf-redaction-point-status:empty, #pdf-redaction-summary:empty { display: none; }
+.pdf-ocr-word { fill: #117e6433; stroke: #117e64; stroke-width: 2; pointer-events: none; }
+#pdf-ocr-panel form, #pdf-ocr-review { display: grid; gap: .45rem; margin-top: .5rem; }
+#pdf-ocr-panel label { display: block; min-width: 0; }
 .pdf-redaction { fill: none; stroke: #c03936; stroke-width: 2; stroke-dasharray: 7 4; pointer-events: stroke; cursor: pointer; }
 .pdf-redaction.selected { stroke: #a61520; stroke-width: 3; }
 
@@ -3488,3 +3491,19 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 .slides-playback-video { position:absolute; object-fit:contain; }
 #slides-present-clips { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; }
 #slides-present-status:empty { display:none; }
+
+#revision-review{width:min(750px,calc(100% - 20px));max-height:calc(100dvh - 20px);overflow:auto;padding:clamp(12px,4vw,24px)}
+#revision-review header,.revision-controls{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#revision-review h2,#revision-review p{margin:0;overflow-wrap:anywhere}
+#revision-review .revision-pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin:10px 0}
+#revision-review :is(select,textarea){display:block;width:100%;min-width:0;margin-top:4px;padding:6px;color:inherit;font:inherit;background:var(--input,#191a1f);border:1px solid var(--line);border-radius:6px}
+#revision-review :is(select,textarea):focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#revision-review #revision-error{color:#ffc1cd}
+#revision-review :is(#revision-status,#revision-error,#revision-revert-info):not(:empty){margin-top:8px}
+#revision-review figure{display:grid;gap:4px;margin:0;min-width:0}
+#revision-review figure img{width:100%;height:clamp(110px,28vh,230px);object-fit:contain;background:var(--canvas,#171822);border:1px solid var(--line);border-radius:6px}
+#revision-review li{overflow-wrap:anywhere;white-space:pre-wrap}
+#revision-review ul{padding-inline-start:22px;margin:6px 0}
+#revision-review #revision-details{margin-top:12px}
+#revision-review #revision-note{display:grid;justify-items:start;gap:8px;margin:8px 0}
+#revision-review #revision-note label{width:100%}

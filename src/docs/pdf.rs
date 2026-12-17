@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 
 mod exchange;
 mod form;
+mod ocr;
+pub use ocr::{PDF_OCR_DEFAULT_DPI, PreparedPdfOcr, pdf_ocr_status};
 pub(crate) mod outline;
 mod redaction;
 pub use form::{PDF_MAX_FIELD_BYTES, PDF_MAX_FIELD_WIDGETS, PDF_MAX_FIELDS, PdfFieldValue};
@@ -159,6 +161,8 @@ struct PdfLocation {
     page: usize,
     query: String,
     bounds: PdfBox,
+    #[serde(default, skip_serializing_if = "is_false")]
+    recognized: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -181,11 +185,18 @@ pub(crate) struct Pdf {
     form_values: BTreeMap<String, PdfFieldValue>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     redactions: Vec<redaction::Redaction>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    ocr: ocr::Layers,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum PdfEdit {
+    CorrectOcr {
+        page: String,
+        word: usize,
+        text: String,
+    },
     SetRedaction {
         id: String,
         page: String,
@@ -230,6 +241,10 @@ pub(crate) enum PdfEdit {
     RemoveLocation {
         id: String,
     },
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn valid_id(value: &str) -> bool {
@@ -464,7 +479,7 @@ impl Pdf {
             }
             field.validate(value)?;
         }
-        Ok(())
+        ocr::validate(self, source)
     }
 
     fn position(&self, id: &str) -> Result<usize, String> {
@@ -476,6 +491,14 @@ impl Pdf {
 
     fn apply(&mut self, source: &Source, edit: PdfEdit) -> Result<(), String> {
         match edit {
+            PdfEdit::CorrectOcr { page, word, text } => {
+                let id = self.pages[self.position(&page)?].id;
+                if let Some(bounds) = ocr::correct(self.ocr.get_mut(&id), word, text)? {
+                    self.locations.retain(|item| {
+                        item.page != id || !item.recognized || !ocr::overlaps(item.bounds, bounds)
+                    });
+                }
+            }
             PdfEdit::SetRedaction { id, page, bounds } => {
                 let page = self.pages[self.position(&page)?].id;
                 let item = redaction::Redaction {
@@ -483,6 +506,16 @@ impl Pdf {
                     page,
                     bounds: PdfBox::checked(bounds)?,
                 };
+                if let Some(layer) = self.ocr.get_mut(&page) {
+                    layer
+                        .words
+                        .retain(|word| !ocr::overlaps(word.bounds, item.bounds));
+                }
+                self.locations.retain(|location| {
+                    !location.recognized
+                        || location.page != page
+                        || !ocr::overlaps(location.bounds, item.bounds)
+                });
                 if let Some(existing) = self
                     .redactions
                     .iter_mut()
@@ -529,6 +562,7 @@ impl Pdf {
                 self.annotations.retain(|item| item.page != page);
                 self.locations.retain(|item| item.page != page);
                 self.redactions.retain(|item| item.page != page);
+                self.ocr.remove(&page);
                 self.form_values.retain(|id, _| {
                     source.form.field(id).is_ok_and(|field| {
                         field
@@ -584,6 +618,7 @@ impl Pdf {
                     page: result.page,
                     query,
                     bounds: result.bounds,
+                    recognized: result.recognized,
                 };
                 if let Some(existing) = self
                     .locations
@@ -658,6 +693,7 @@ impl Pdf {
                             bounds,
                             display_bounds: bounds.transformed(display(page.crop, edit.rotation)),
                             snippet,
+                            recognized: false,
                         });
                         if result.hits.len() == 4096 {
                             return Err("PDF search exceeds 4,096 hits; use a narrower query or single page".into());
@@ -667,6 +703,24 @@ impl Pdf {
                 Err(reason) => result
                     .incomplete
                     .push(json!({"page":page_id(edit.id),"warnings":[reason]})),
+            }
+            if let Some(layer) = self.ocr.get(&edit.id) {
+                for (bounds, snippet) in ocr::find(layer, query) {
+                    result.hits.push(Hit {
+                        page: edit.id,
+                        number: index + 1,
+                        bounds,
+                        display_bounds: bounds.transformed(display(page.crop, edit.rotation)),
+                        snippet,
+                        recognized: true,
+                    });
+                    if result.hits.len() == 4096 {
+                        return Err(
+                            "PDF search exceeds 4,096 hits; use a narrower query or single page"
+                                .into(),
+                        );
+                    }
+                }
             }
         }
         Ok(result)
@@ -688,6 +742,7 @@ struct Hit {
     bounds: PdfBox,
     display_bounds: PdfBox,
     snippet: String,
+    recognized: bool,
 }
 struct Search {
     hits: Vec<Hit>,
@@ -727,6 +782,7 @@ impl crate::Document {
             locations: Vec::new(),
             form_values: BTreeMap::new(),
             redactions: Vec::new(),
+            ocr: BTreeMap::new(),
         };
         pdf.validate(&source)?;
         self.pdf_assets = PdfPool(BTreeMap::from([(source.id.clone(), source)]));
@@ -802,7 +858,7 @@ impl crate::Document {
         let result = pdf.search(source, query, page)?;
         let hits = result.hits.iter().enumerate().map(|(index, hit)| json!({
             "hit":index+1,"page":page_id(hit.page),"position":hit.number,"bounds":hit.bounds,
-            "display_bounds":hit.display_bounds,"snippet":hit.snippet
+            "display_bounds":hit.display_bounds,"snippet":hit.snippet,"recognized":hit.recognized
         })).collect::<Vec<_>>();
         Ok(
             json!({"query":query,"unit":"pt","coordinate_space":"unrotated_crop_top_left_y_down",

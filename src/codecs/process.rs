@@ -11,7 +11,7 @@ use std::{
 pub(super) const LOG_LIMIT: u64 = 128 * 1024;
 const TIME_LIMIT: Duration = Duration::from_secs(90);
 
-pub(super) fn executable(variable: &str, name: &str) -> Option<PathBuf> {
+pub(crate) fn executable(variable: &str, name: &str) -> Option<PathBuf> {
     fn absolute_file(path: &Path) -> Option<PathBuf> {
         if !path.is_absolute() || !path.is_file() {
             return None;
@@ -33,10 +33,10 @@ pub(super) fn executable(variable: &str, name: &str) -> Option<PathBuf> {
         .find_map(|directory| absolute_file(&directory.join(&name)))
 }
 
-pub(super) struct Scratch(PathBuf);
+pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
-    pub(super) fn new() -> Result<Self, String> {
+    pub(crate) fn new() -> Result<Self, String> {
         let path = fs::canonicalize(env::temp_dir())
             .map_err(io_error)?
             .join(format!("liris-codec-{}", uuid::Uuid::new_v4().simple()));
@@ -53,11 +53,11 @@ impl Scratch {
         Ok(Self(path))
     }
 
-    pub(super) fn path(&self, name: &str) -> PathBuf {
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
 
-    pub(super) fn write(&self, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    pub(crate) fn write(&self, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
         let path = self.path(name);
         fs::write(&path, bytes).map_err(io_error)?;
         Ok(path)
@@ -65,7 +65,7 @@ impl Scratch {
 
     /// Waits for a child while bounding elapsed time, diagnostics and output size.
     /// The child receives generated paths and fixed options, without a shell.
-    pub(super) fn run(
+    pub(crate) fn run(
         &self,
         command: &mut Command,
         stdout: Option<(&Path, u64)>,

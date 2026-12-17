@@ -12680,6 +12680,53 @@ fn studio_docs_pdf_form_values_are_typed_and_revision_guarded() {
 }
 
 #[test]
+fn studio_docs_pdf_ocr_requires_a_current_revision_and_has_no_path_option() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let data = STANDARD.encode(pdf_fixture::two_pages());
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"import_pdf","data":data}]}),
+        )
+        .assert_status(200);
+    let status = studio.get("/pdf-ocr-status").json();
+    assert_eq!(status["offline"], true);
+    assert!(status["languages"].is_array());
+    studio
+        .get("/pdf-ocr-status?engine=local")
+        .assert_status(400);
+    let current = studio.get("/pdf-ocr?page=page-4&revision=1").json();
+    assert_eq!(current["recognized"], false);
+    assert_eq!(current["words"], json!([]));
+    studio
+        .get("/pdf-ocr?page=page-4&revision=0")
+        .assert_status(409);
+    studio.get("/pdf-ocr?revision=1").assert_status(400);
+    studio
+        .post(
+            "/pdf-recognize",
+            json!({"revision":0,"page":"page-4","language":"eng"}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/pdf-recognize",
+            json!({"revision":1,"page":"page-4","language":"eng","path":"scan.pdf"}),
+        )
+        .assert_status(400);
+    let reply = studio.post(
+        "/pdf-recognize",
+        json!({"revision":1,"page":"page-4","language":"eng"}),
+    );
+    reply.assert_status(422);
+    assert!(reply.text().contains("already contains searchable text"));
+    assert_eq!(studio.get("/state").json()["revision"], 1);
+}
+
+#[test]
 fn studio_docs_pdf_redaction_requires_revision_and_exports_fresh_page_images() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let workspace = Workspace::new();
@@ -14101,4 +14148,90 @@ fn studio_sketch_design_requires_loss_review_and_uses_the_saved_revision() {
     assert_eq!(check.report().shapes, 1);
     assert_eq!(check.report().warnings.len(), 0);
     assert_eq!(studio.get("/state").json()["revision"], 0);
+}
+
+#[test]
+fn studio_revision_routes_use_shared_snapshot_ids_and_guard_layer_changes() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"create","kind":"rectangle","id":"mark","x":2,"y":3,"width":14,"height":10,"fill":"#123456"},
+        {"op":"create","kind":"ellipse","id":"spare","x":18,"y":5,"width":8,"height":10}
+    ]})).assert_status(200);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"set","id":"mark","fill":"#abcdef"}]}),
+        )
+        .assert_status(200);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":2,"changes":[{"op":"move","id":"spare","x":18,"y":12}]}),
+        )
+        .assert_status(200);
+    studio
+        .get("/revision-history?revision=2")
+        .assert_status(409);
+    let history = studio.get("/revision-history?revision=3").json();
+    assert_eq!(history["current"], 3);
+    assert_eq!(history["entries"].as_array().unwrap().len(), 4);
+    let difference = studio.get("/revision-diff?revision=3&from=1&to=2");
+    difference.assert_status(200);
+    assert_eq!(
+        difference.json()["layers"][0]["fields"][0]["after"],
+        "#abcdef"
+    );
+    let before = studio.get("/revision-preview.png?revision=3&saved=1");
+    let after = studio.get("/revision-preview.png?revision=3&saved=2");
+    before.assert_status(200);
+    after.assert_status(200);
+    assert!(before.body.starts_with(b"\x89PNG"));
+    assert_ne!(before.body, after.body);
+    let target = json!({"from":1,"to":2,"layer":"mark"});
+    studio
+        .post(
+            "/revision-comment",
+            json!({"revision":2,"target":target,"text":"Keep checking"}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/revision-comment",
+            json!({"revision":3,"target":target,"text":"Look at the café sign."}),
+        )
+        .assert_status(200);
+    let notes = studio.get("/revision-diff?revision=4&from=1&to=2").json();
+    assert_eq!(notes["comments"][0]["text"], "Look at the café sign.");
+    studio
+        .post(
+            "/revert-revision-layer",
+            json!({"revision":3,"target":target}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/revert-revision-layer",
+            json!({"revision":4,"target":target}),
+        )
+        .assert_status(200);
+    let state = studio.get("/state").json();
+    assert_eq!(state["layers"][0]["fill"], "#123456");
+    assert_eq!(state["layers"][1]["y"], 12.0);
+    studio
+        .post("/undo", json!({"revision":5}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/revision-history?revision=6").json()["current"],
+        3
+    );
+    assert_eq!(studio.get("/state").json()["layers"][0]["fill"], "#abcdef");
+    assert_eq!(
+        studio.get("/revision-diff?revision=6&from=1&to=2").json()["comments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }

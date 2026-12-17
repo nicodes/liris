@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    PDF_IMPORT_MAX_BYTES, Pdf, PdfBox, Source, display, page_id, parse::Value as Object, text,
+    PDF_IMPORT_MAX_BYTES, PageEdit, Pdf, PdfBox, Source, display, page_id, parse::Value as Object,
+    text,
 };
 
 pub const PDF_MAX_REDACTIONS: usize = 128;
@@ -143,29 +144,7 @@ fn layouts<'a>(pdf: &'a Pdf, source: &'a Source, dpi: u32) -> Result<Vec<Layout<
     let mut output = Vec::new();
     let mut pixels = 0;
     for (index, edit) in pdf.pages.iter().enumerate() {
-        let page = source.page(edit.id)?;
-        let matrix = display(page.crop, edit.rotation);
-        let rotated = page.crop.local().transformed(matrix);
-        let (width, height) = (rotated.width(), rotated.height());
-        let width_px = (width * scale).ceil() as u32;
-        let height_px = (height * scale).ceil() as u32;
-        let regions = pdf
-            .redactions
-            .iter()
-            .filter(|item| item.page == page.object)
-            .map(|item| (item, item.bounds.transformed(matrix)))
-            .collect();
-        let layout = Layout {
-            page,
-            position: index + 1,
-            rotation: edit.rotation,
-            matrix,
-            width,
-            height,
-            width_px,
-            height_px,
-            regions,
-        };
+        let layout = page_layout(pdf, source, edit, index + 1, scale)?;
         layout.validate()?;
         pixels += layout.pixels();
         if pixels > MAX_TOTAL_PIXELS {
@@ -176,6 +155,61 @@ fn layouts<'a>(pdf: &'a Pdf, source: &'a Source, dpi: u32) -> Result<Vec<Layout<
         output.push(layout);
     }
     Ok(output)
+}
+
+fn page_layout<'a>(
+    pdf: &'a Pdf,
+    source: &'a Source,
+    edit: &PageEdit,
+    position: usize,
+    scale: f64,
+) -> Result<Layout<'a>, String> {
+    let page = source.page(edit.id)?;
+    let matrix = display(page.crop, edit.rotation);
+    let rotated = page.crop.local().transformed(matrix);
+    let (width, height) = (rotated.width(), rotated.height());
+    Ok(Layout {
+        page,
+        position,
+        rotation: edit.rotation,
+        matrix,
+        width,
+        height,
+        width_px: (width * scale).ceil() as u32,
+        height_px: (height * scale).ceil() as u32,
+        regions: pdf
+            .redactions
+            .iter()
+            .filter(|item| item.page == page.object)
+            .map(|item| (item, item.bounds.transformed(matrix)))
+            .collect(),
+    })
+}
+
+pub(super) fn ocr_raster(
+    pdf: &Pdf,
+    source: &Source,
+    page: &PageEdit,
+    position: usize,
+    dpi: u32,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    if let Some(reason) = unsupported(source) {
+        return Err(reason.into());
+    }
+    let layout = page_layout(pdf, source, page, position, f64::from(dpi) / 72.0)?;
+    if layout.width_px == 0 || layout.height_px == 0 || layout.pixels() > 6_000_000 {
+        return Err("PDF OCR page exceeds six million raster pixels".into());
+    }
+    let rgb = layout.render(source)?;
+    let mut result = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut result, layout.width_px, layout.height_px);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+        writer.write_image_data(&rgb).map_err(|e| e.to_string())?;
+    }
+    Ok((layout.width_px, layout.height_px, result))
 }
 
 fn unsupported(source: &Source) -> Option<&'static str> {

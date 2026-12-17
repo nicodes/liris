@@ -1,0 +1,111 @@
+use liris::RevisionLayer;
+
+use super::{
+    ApiError, ApiResult, Bytes, PNG, ProjectEdit, ProjectFile, Reply, SlottedBody, StatusCode,
+    Studio, decode, json, json_reply, response, revision_query_fields,
+};
+
+pub(super) fn matches(endpoint: &str) -> bool {
+    matches!(
+        endpoint,
+        "revision-history" | "revision-diff" | "revision-preview.png"
+    )
+}
+
+pub(super) fn get(
+    studio: &Studio,
+    id: Option<&str>,
+    endpoint: &str,
+    query: Option<&str>,
+) -> ApiResult<Reply> {
+    let (_, path) = studio.map_project(id)?;
+    let file = ProjectFile::new(path);
+    let (revision, mut fields) = revision_query_fields(query, "Revision review")?;
+    let mut take = |key: &str| {
+        fields
+            .remove(key)
+            .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|value| value.parse::<u64>().ok())
+            .ok_or_else(|| ApiError::invalid(format!("Expected a saved revision ID for {key}")))
+    };
+    let output = match endpoint {
+        "revision-history" => {
+            if !fields.is_empty() {
+                return Err(ApiError::invalid("Unexpected revision history options"));
+            }
+            json!(
+                file.revision_history(Some(revision))
+                    .map_err(ApiError::edit)?
+            )
+        }
+        "revision-diff" => {
+            let from = take("from")?;
+            let to = take("to")?;
+            if !fields.is_empty() {
+                return Err(ApiError::invalid("Unexpected revision diff options"));
+            }
+            json!(
+                file.compare_revisions(from, to, Some(revision))
+                    .map_err(ApiError::edit)?
+            )
+        }
+        "revision-preview.png" => {
+            let saved = take("saved")?;
+            if !fields.is_empty() {
+                return Err(ApiError::invalid("Unexpected revision preview options"));
+            }
+            let slot = studio
+                .png_exports
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| ApiError::unavailable("Studio is rendering artwork. Try again."))?;
+            let bytes = file
+                .render_revision(saved, Some(revision))
+                .map_err(ApiError::edit)?;
+            let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+            return Ok(response(StatusCode::OK, PNG, body));
+        }
+        _ => unreachable!(),
+    };
+    Ok(json_reply(StatusCode::OK, output))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditReview {
+    revision: u64,
+    target: RevisionLayer,
+    text: Option<String>,
+}
+
+pub(super) fn update(
+    studio: &Studio,
+    project: Option<&str>,
+    comment: bool,
+    body: &[u8],
+) -> ApiResult<Reply> {
+    let request: EditReview = decode(body, "Invalid revision edit")?;
+    let (_, path) = studio.map_project(project)?;
+    let (action, edit) = match (comment, request.text) {
+        (true, Some(text)) => (
+            "comment-revision",
+            ProjectEdit::CommentRevision(request.target, text),
+        ),
+        (false, None) => (
+            "revert-revision-layer",
+            ProjectEdit::RevertRevisionLayer(request.target),
+        ),
+        _ => {
+            return Err(ApiError::invalid(
+                "Expected comment text only when adding a revision comment",
+            ));
+        }
+    };
+    let saved = ProjectFile::new(path)
+        .update(Some(request.revision), edit)
+        .map_err(ApiError::edit)?;
+    Ok(json_reply(
+        StatusCode::OK,
+        json!({"revision":saved.revision,"action":action}),
+    ))
+}

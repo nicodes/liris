@@ -28,20 +28,38 @@ impl Search {
         position: [f64; 2],
         size: f64,
     ) -> io::Result<()> {
-        let text = &line.source;
-        let n = text.chars().count();
+        let n = line.source.chars().count();
         if n == 0 {
             return Ok(());
         }
+        let [x, y] = position;
+        let sx = (line.width / (n as f64 * 0.6 * size)).max(0.01);
+        self.run(
+            file,
+            out,
+            used,
+            &line.source,
+            format_args!("{sx:.5} 0 0 -1 {x:.4} {y:.4}"),
+            size,
+        )
+    }
+
+    pub(in crate::docs) fn run(
+        &mut self,
+        file: &mut File,
+        out: &mut impl Write,
+        used: &mut BTreeSet<usize>,
+        text: &str,
+        matrix: std::fmt::Arguments<'_>,
+        size: f64,
+    ) -> io::Result<()> {
         let mut actual = String::from("FEFF");
         for unit in text.encode_utf16() {
             let _ = write!(actual, "{unit:04X}");
         }
-        let [x, y] = position;
-        let sx = (line.width / (n as f64 * 0.6 * size)).max(0.01);
         writeln!(
             out,
-            "/Span << /ActualText <{actual}> >> BDC\nBT 3 Tr {sx:.5} 0 0 -1 {x:.4} {y:.4} Tm"
+            "/Span << /ActualText <{actual}> >> BDC\nBT 3 Tr {matrix} Tm"
         )?;
         let mut group = None;
         for ch in text.chars() {

@@ -1070,6 +1070,29 @@ pub(super) fn win_ansi(byte: u8) -> char {
     }
 }
 
+pub(super) fn find_ocr<'a>(
+    words: impl Iterator<Item = (&'a str, PdfBox)>,
+    query: &str,
+) -> Vec<(PdfBox, String)> {
+    let mut glyphs = Vec::new();
+    for (word, bounds) in words {
+        if !glyphs.is_empty() {
+            glyphs.push(Glyph {
+                character: ' ',
+                bounds,
+            });
+        }
+        glyphs.extend(word.chars().map(|character| Glyph { character, bounds }));
+    }
+    let view = PageView {
+        drawing: String::new(),
+        lines: vec![glyphs],
+        warnings: Vec::new(),
+        decoded_bytes: 0,
+    };
+    find(&view, query)
+}
+
 pub(super) fn find(view: &PageView, query: &str) -> Vec<(PdfBox, String)> {
     let needle = query
         .split_whitespace()
@@ -1084,10 +1107,12 @@ pub(super) fn find(view: &PageView, query: &str) -> Vec<(PdfBox, String)> {
     let mut folded = Vec::new();
     let mut mappings = Vec::new();
     let mut glyphs = Vec::new();
+    let mut line_breaks = BTreeSet::new();
     for line in &view.lines {
         if !folded.is_empty() && folded.last() != Some(&' ') {
             folded.push(' ');
             mappings.push(None);
+            line_breaks.insert(glyphs.len());
         }
         for glyph in line {
             let index = glyphs.len();
@@ -1125,10 +1150,13 @@ pub(super) fn find(view: &PageView, query: &str) -> Vec<(PdfBox, String)> {
                     let [a, b, c, d] = glyph.bounds.0;
                     [x0.min(a), y0.min(b), x1.max(c), y1.max(d)]
                 });
-        let snippet = glyphs[start..=end]
-            .iter()
-            .map(|glyph| glyph.character)
-            .collect();
+        let mut snippet = String::new();
+        for (offset, glyph) in glyphs[start..=end].iter().enumerate() {
+            if offset != 0 && line_breaks.contains(&(start + offset)) {
+                snippet.push(' ');
+            }
+            snippet.push(glyph.character);
+        }
         results.push((PdfBox(bounds), snippet));
         if results.len() == 4096 {
             break;

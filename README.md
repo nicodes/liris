@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5bcf2e3df5bb7c7ca8aef519c3459691a238d4c672daeed6774ccd7d59c82dfd -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3d6f269b1acbe19c61a20eb3fb1901cc1329f4d47ab40807702ab84ded387621 -->
 
 # Liris
 
@@ -43,6 +43,30 @@ Open the workspace menu in the top left and choose **Canvas** to add or reframe 
 Use the selection tool to resize an unlocked shape or group from a corner. Hold Shift to keep its proportions or Alt to resize around the center. Drag the round handle to rotate. Hold Shift to snap to 15° increments. Escape cancels the preview. Each completed gesture saves a single edit. The inspector also accepts numeric transforms.
 
 The project menu can create drawings, import SVG, JPEG, PNG, ORA, PSD, PSB, WAV, BWF, AIFF, FLAC or MIDI and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options.
+
+### Review edits with an external agent
+
+Use the same Liris build for Studio and the CLI. Current builds read older projects, but earlier builds reject the revision history data saved by a new edit. Keep an untouched copy if you need to return to an older build.
+
+Choose **Revision history** from the project menu. Select two saved revisions in history order and choose **Compare**. The previews show the first artwork board. Pick a changed layer to leave a local comment or restore supported properties. Refresh history after another editor saves.
+
+Here the second editor moves a circle after the first changes the panel color. Revert the fill and leave the circle at its new position.
+
+```sh
+liris draw new panel-review.json --width 240 --height 180
+liris draw create panel-review.json rectangle panel --x 12 --y 12 --width 216 --height 156 --fill '#1f5b6c'
+liris draw create panel-review.json ellipse spot --x 24 --y 24 --width 60 --height 60 --fill '#f2ab63'
+liris draw set panel-review.json panel --fill '#714375' --if-revision 2
+liris draw move panel-review.json spot --x 146 --y 50 --if-revision 3
+liris canvas list-revisions panel-review.json
+liris draw compare-revisions panel-review.json 2 3 --if-revision 4
+liris draw render-revision panel-review.json 3 --if-revision 4 > review-before.png
+liris draw comment-revision panel-review.json 2 3 panel 'Keep the teal panel.' --if-revision 4
+liris canvas revert-revision-layer panel-review.json 2 3 panel --if-revision 5
+liris draw render panel-review.json review-after.png --if-revision 6
+```
+
+Use `revision` as the current write guard and entries from `list-revisions` as the comparison IDs. A comment advances the write guard without adding an artwork snapshot. Comments travel in the project file for as long as the compared snapshots are retained. Older files can include unidentified steps. A selective revert creates one undoable edit for an existing top-level vector layer. It refuses conflicting changes, locked or removed layers, unsupported structure and asset-backed edits.
 
 ## Import an SVG
 
@@ -2939,6 +2963,29 @@ liris docs export-pdf passage.json route-review.pdf --if-revision 4
 ```
 
 The exported PDF contains retained pages, text notes and highlights. Saved search locations stay in the project. Replacing an existing PDF requires `--replace true`. Use static PDFs up to 8 MiB with classic cross-reference tables. Search depends on the text encoding. The preview can omit complex graphics. Scans need a text layer for search. Encrypted files, active actions and incremental saves are outside this workflow.
+
+### Recognize text on a scanned PDF page
+
+Install a local Tesseract executable and the required language data. Put the executable on your search path or set `LIRIS_TESSERACT` to its absolute path before starting Liris. Check the available languages first.
+
+```sh
+liris docs pdf-ocr-status
+```
+
+Open **Docs → PDF pages → Recognize and review text**. Choose a language and resolution, then choose **Recognize page**. Check the highlighted words against the page. Select a word and choose **Save review** after correcting it. Review the remaining words as well.
+
+For an image-only `ledger.pdf`, check the page ID with `read-pdf` and the word ID with `read-pdf-ocr` before editing. These commands use the third PDF object as the first page and review the thirteenth word in that scan.
+
+```sh
+  liris docs import-pdf scan.json ledger.pdf
+  liris docs read-pdf scan.json
+  liris docs recognize-pdf scan.json page-3 --language eng --dpi 144 --if-revision 0
+  liris docs read-pdf-ocr scan.json page-3
+  liris docs correct-pdf-ocr scan.json page-3 --word 13 --text 'QX7W8K reviewed' --if-revision 1
+  liris docs export-pdf scan.json searchable.pdf --if-revision 2
+```
+
+The project saves the recognized words, confidence and bounds. Corrections change the searchable text and leave the page image intact. You can reopen, review and export without Tesseract. Use the redacted copy workflow below to conceal both the underlying pixels and the search layer.
 
 ### Fill forms and make a separate redacted PDF
 

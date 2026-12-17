@@ -32,6 +32,10 @@ use crate::{
     typography::{FontPool, FontRecord, LayoutValidation, MAX_LAYOUT_WORK},
 };
 
+mod revision;
+use revision::RevisionReview;
+pub use revision::{RevisionComparison, RevisionHistory, RevisionLayer};
+
 /// Maximum input or persisted project size, including undo and redo history.
 pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const HISTORY: usize = 50;
@@ -1366,6 +1370,7 @@ impl TryFrom<Vec<Value>> for EditBatch {
 /// A project mutation. A successful mutation advances the revision exactly once.
 pub enum ProjectEdit {
     ImportPdf(crate::PdfInput, bool),
+    InstallPdfOcr(Box<crate::PreparedPdfOcr>),
     PlaceVectorPdf(Box<crate::PreparedVectorPdf>, String, f64, f64, bool),
     ReplaceDrawAnimation(Box<Document>),
     PlaceIdml(crate::PreparedIdml, bool),
@@ -1390,6 +1395,8 @@ pub enum ProjectEdit {
     ImportSketchDxf(crate::SketchDxfImport, bool),
     ApplyMaterial(crate::MaterialApply),
     ImportMaterialSbs(crate::MaterialSbsImport, bool),
+    CommentRevision(RevisionLayer, String),
+    RevertRevisionLayer(RevisionLayer),
     Undo,
     Redo,
 }
@@ -1672,6 +1679,7 @@ pub(crate) fn read_embedded_photo(bytes: &[u8]) -> Result<Document, String> {
 
 pub(crate) fn write_embedded_photo(document: &Document) -> Result<Vec<u8>, String> {
     StoredProject {
+        review: None,
         format: FORMAT,
         revision: 0,
         document: document.clone(),
@@ -1683,6 +1691,7 @@ pub(crate) fn write_embedded_photo(document: &Document) -> Result<Vec<u8>, Strin
 }
 
 struct StoredProject {
+    review: Option<RevisionReview>,
     format: u32,
     revision: u64,
     document: Document,
@@ -1693,6 +1702,8 @@ struct StoredProject {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredProjectData {
+    #[serde(default)]
+    review: Option<RevisionReview>,
     format: u32,
     revision: u64,
     document: DocumentData,
@@ -1716,6 +1727,8 @@ struct StoredProjectData {
 
 #[derive(Serialize)]
 struct StoredProjectView<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review: Option<&'a RevisionReview>,
     format: u32,
     revision: u64,
     document: DocumentView<'a>,
@@ -1770,7 +1783,11 @@ impl StoredProjectData {
                 .with_assets(&stores, &mut typography)
                 .map_err(ProjectError::InvalidDocument)
         };
+        if let Some(review) = &self.review {
+            review.validate(self.revision, self.past.len(), self.future.len())?;
+        }
         let project = StoredProject {
+            review: self.review,
             format: self.format,
             revision: self.revision,
             document: load_document(self.document)?,
@@ -1867,6 +1884,7 @@ impl ProjectFile {
     pub fn create(&self, document: Document) -> Result<Snapshot, ProjectError> {
         document.validate().map_err(ProjectError::InvalidDocument)?;
         let mut project = StoredProject {
+            review: None,
             format: FORMAT,
             revision: 0,
             document,
@@ -1916,6 +1934,11 @@ impl ProjectFile {
                 current_revision: project.revision,
             });
         }
+        let revision = project
+            .revision
+            .checked_add(1)
+            .ok_or(ProjectError::RevisionOverflow)?;
+        let adding_comment = matches!(edit, ProjectEdit::CommentRevision(..));
         match edit {
             ProjectEdit::ReplaceDrawAnimation(document) => {
                 if expected_revision.is_none() {
@@ -1924,100 +1947,82 @@ impl ProjectFile {
                     ));
                 }
                 document.validate().map_err(ProjectError::InvalidDocument)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, *document));
-                project.future.clear();
+                project.commit_document(*document, revision);
             }
             ProjectEdit::PlaceVectorPdf(input, id, x, y, allow_loss) => {
                 let mut edited = project.document.clone();
                 input
                     .place(&mut edited, &id, x, y, allow_loss)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::InstallPdfOcr(prepared) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "PDF recognition requires a project revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .install_pdf_ocr(*prepared)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
             }
             ProjectEdit::ImportPdf(input, replace) => {
                 let mut edited = project.document.clone();
                 edited
                     .attach_pdf(input, replace)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::PlacePenpot(source, allow_loss) => {
                 let mut edited = project.document.clone();
                 source
                     .apply(&mut edited, allow_loss)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::RefreshPenpotLibrary(source, allow_loss) => {
                 let mut edited = project.document.clone();
                 source
                     .refresh_library(&mut edited, allow_loss)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::PlaceIdml(source, allow_loss) => {
                 let mut edited = project.document.clone();
                 source
                     .apply(&mut edited, allow_loss)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
                 let edited = project
                     .document
                     .edited_changes(changes.into_iter().map(Ok))
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::PlacePng(placement) => {
                 let mut edited = project.document.clone();
                 edited
                     .apply_raster(placement)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::PlaceSmart(source, id, x, y) => {
                 let mut edited = project.document.clone();
                 edited
                     .place_smart_object(source, id, x, y)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::ReplaceSmart(source, id) => {
                 let mut edited = project.document.clone();
                 edited
                     .replace_smart_object(&id, source)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::PlaceSequence(placement) => {
                 let mut edited = project.document.clone();
@@ -2027,10 +2032,7 @@ impl ProjectFile {
                 edited
                     .reconcile_saved_tracks()
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::PlaceMov(placement) => {
                 let mut edited = project.document.clone();
@@ -2040,50 +2042,35 @@ impl ProjectFile {
                 edited
                     .reconcile_saved_tracks()
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::PlaceMidi(import, id, start) => {
                 let mut edited = project.document.clone();
                 edited
                     .apply_midi(import, &id, start)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::RecordMidi(take) => {
                 let mut edited = project.document.clone();
                 edited
                     .apply_midi_take(take)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::SetBeatSample(sample) => {
                 let mut edited = project.document.clone();
                 edited
                     .apply_beat_sample(sample)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::PlaceAaf(import) => {
                 let mut edited = project.document.clone();
                 import
                     .attach(&mut edited)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::PlaceWav(placement) => {
                 let mut edited = project.document.clone();
@@ -2093,116 +2080,98 @@ impl ProjectFile {
                 edited
                     .reconcile_saved_tracks()
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::PlaceObj(placement) => {
                 let mut edited = project.document.clone();
                 edited
                     .apply_obj(placement)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::PlaceGlb(placement) => {
                 let mut edited = project.document.clone();
                 edited
                     .apply_glb(placement)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::SetTexture(placement) => {
                 let mut edited = project.document.clone();
                 edited
                     .apply_texture(placement)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::SetMeshMap(placement) => {
                 let mut edited = project.document.clone();
                 edited
                     .apply_mesh_map(placement)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::ImportMaterialSbs(imported, allow_loss) => {
                 let mut edited = project.document.clone();
                 imported
                     .attach(&mut edited, allow_loss)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::ApplyMaterial(options) => {
                 let mut edited = project.document.clone();
                 edited
                     .apply_material_graph(options)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::ImportSketchDxf(imported, allow_loss) => {
                 let mut edited = project.document.clone();
                 imported
                     .attach(&mut edited, allow_loss)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
             ProjectEdit::ImportSheet(imported) => {
                 let mut edited = project.document.clone();
                 edited
                     .apply_sheet_import(imported)
                     .map_err(ProjectError::InvalidEdit)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, edited));
-                project.future.clear();
+                project.commit_document(edited, revision);
             }
-            ProjectEdit::Undo => {
-                let previous = project.past.pop_back().ok_or(ProjectError::NothingToUndo)?;
-                project
-                    .future
-                    .push_back(std::mem::replace(&mut project.document, previous));
+            ProjectEdit::CommentRevision(target, text) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "revision comments require an expected revision".into(),
+                    ));
+                }
+                project.add_revision_comment(target, text, revision)?;
             }
-            ProjectEdit::Redo => {
-                let next = project
-                    .future
-                    .pop_back()
-                    .ok_or(ProjectError::NothingToRedo)?;
-                project
-                    .past
-                    .push_back(std::mem::replace(&mut project.document, next));
+            ProjectEdit::RevertRevisionLayer(target) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "selective revert requires an expected revision".into(),
+                    ));
+                }
+                let edited = project.revert_revision_layer(&target)?;
+                project.commit_document(edited, revision);
             }
+            ProjectEdit::Undo => project.navigate_history(true, revision)?,
+            ProjectEdit::Redo => project.navigate_history(false, revision)?,
         }
-        project.revision = project
-            .revision
-            .checked_add(1)
-            .ok_or(ProjectError::RevisionOverflow)?;
+        project.revision = revision;
         project
             .document
             .validate()
             .map_err(ProjectError::InvalidDocument)?;
         let bytes = project.encode(limit)?;
+        if adding_comment
+            && !project
+                .review
+                .as_ref()
+                .is_some_and(|review| review.comments.iter().any(|comment| comment.id == revision))
+        {
+            return Err(ProjectError::OutputTooLarge);
+        }
         store(&self.path, &bytes, true)?;
         Ok(project.into_snapshot())
     }
@@ -2308,6 +2277,7 @@ impl StoredProject {
 
     fn view<'a>(&'a self, stores: &AssetStores<'a>) -> StoredProjectView<'a> {
         StoredProjectView {
+            review: self.persisted_review(),
             format: self.format,
             revision: self.revision,
             document: self.document.view(false),
@@ -2331,9 +2301,28 @@ impl StoredProject {
         }
     }
 
+    fn persisted_review(&self) -> Option<&RevisionReview> {
+        self.review.as_ref().filter(|review| {
+            review.current != self.revision
+                || !review.past.is_empty()
+                || !review.future.is_empty()
+                || !review.comments.is_empty()
+        })
+    }
+
+    fn review_size(&self) -> Result<usize, ProjectError> {
+        let Some(review) = self.persisted_review() else {
+            return Ok(0);
+        };
+        let mut size = CountBytes::default();
+        serde_json::to_writer(&mut size, review).map_err(ProjectError::InvalidProject)?;
+        Ok(size.0 + b"\"review\":,".len())
+    }
+
     fn encode(&mut self, limit: usize) -> Result<Vec<u8>, ProjectError> {
         while self.past.len() > HISTORY {
             self.past.pop_front();
+            self.drop_revision(true);
         }
 
         let mut size = CountBytes::default();
@@ -2381,6 +2370,11 @@ impl StoredProject {
                     + pdf_assets.field_bytes()
                     <= limit
             {
+                // Verify the final snapshot IDs after any history compaction, before
+                // replacing a readable project with the new bytes.
+                if let Some(review) = &self.review {
+                    review.validate(self.revision, self.past.len(), self.future.len())?;
+                }
                 return serde_json::to_vec(&self.view(&AssetStores {
                     assets: &assets,
                     audio_assets: &audio_assets,
@@ -2407,7 +2401,8 @@ impl StoredProject {
                     .back()
                     .is_some_and(|snapshot| has_smart_objects || snapshot.has_smart_objects()),
             );
-            let stack = if self.past.len() > keep_past {
+            let dropping_past = self.past.len() > keep_past;
+            let stack = if dropping_past {
                 &mut self.past
             } else if self.future.len() > keep_future {
                 &mut self.future
@@ -2419,6 +2414,9 @@ impl StoredProject {
             serde_json::to_writer(&mut removed_size, &removed.view(false))
                 .map_err(ProjectError::InvalidProject)?;
             size.0 -= removed_size.0 + usize::from(!stack.is_empty());
+            let old_review_size = self.review_size()?;
+            self.drop_revision(dropping_past);
+            size.0 -= old_review_size - self.review_size()?;
         }
     }
 }
@@ -2715,7 +2713,7 @@ fn same_sequence_entry(first: &Metadata, second: &Metadata) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -2753,10 +2751,24 @@ mod tests {
     }
     use serde_json::json;
 
-    struct TestDirectory(PathBuf);
+    #[test]
+    fn encoding_rejects_misaligned_history_before_replacing_a_readable_project() {
+        let dir = TestDirectory::new();
+        let file = ProjectFile::new(dir.0.join("snapshot.json"));
+        file.create(Document::new(48, 32).unwrap()).unwrap();
+        let mut saved = file.load().unwrap();
+        saved.review_mut().past.push_back(None);
+        assert!(matches!(
+            saved.encode(1_000_000),
+            Err(ProjectError::InvalidDocument(_))
+        ));
+        assert_eq!(file.read().unwrap().revision, 0);
+    }
+
+    pub(crate) struct TestDirectory(pub(crate) PathBuf);
 
     impl TestDirectory {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             loop {
                 let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -4481,6 +4493,7 @@ mod tests {
             .edit(&[json!({"op":"remove_clip","id":"voice"})])
             .unwrap();
         let expected = StoredProject {
+            review: None,
             format: FORMAT,
             revision: 1,
             document: empty,
@@ -4528,6 +4541,7 @@ mod tests {
         );
 
         let bare = StoredProject {
+            review: None,
             format: FORMAT,
             revision: 1,
             document: Document::new(2, 1).unwrap(),
@@ -4578,6 +4592,7 @@ mod tests {
             .unwrap();
         let new_source = write_embedded_photo(&new_source).unwrap();
         let mut candidate = StoredProject {
+            review: None,
             format: FORMAT,
             revision: 2,
             document: project.document,
@@ -4623,7 +4638,8 @@ mod tests {
             .unwrap();
         let zero = file.create(document).unwrap();
         let document_size = serde_json::to_vec(&zero.document).unwrap().len();
-        let limit = fs::metadata(&path).unwrap().len() as usize + document_size;
+        // Keep room for the undo document and its saved revision IDs.
+        let limit = fs::metadata(&path).unwrap().len() as usize + document_size + 100;
 
         for x in 1..=3 {
             let snapshot = file
@@ -4680,6 +4696,7 @@ mod tests {
     fn evicts_undo_before_farthest_redo() {
         let document = |width| Document::new(width, 10).unwrap();
         let mut project = StoredProject {
+            review: None,
             format: FORMAT,
             revision: 3,
             document: document(20),

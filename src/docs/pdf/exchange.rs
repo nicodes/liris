@@ -4,8 +4,13 @@ use std::{
     io,
 };
 
+use kurbo::{Affine, Point};
+
+use crate::docs::slides::pdf::search::Search;
+
 use super::{
-    MAX_EXPORT_BYTES, Pdf, PdfAnnotation, PdfBox, PdfKind, Source,
+    MAX_EXPORT_BYTES, Pdf, PdfAnnotation, PdfBox, PdfKind, Source, display,
+    ocr::Layer,
     pages::{self, Page},
     parse::{self, Value},
 };
@@ -43,6 +48,8 @@ pub(super) fn write(pdf: &Pdf, source: &Source) -> Result<Vec<u8>, String> {
     }
 
     let mut kids = String::new();
+    let mut search = Search::default();
+    let mut save_graphics = None;
     for item in &pdf.pages {
         let page = source.page(item.id)?;
         for id in &page.contents {
@@ -51,8 +58,32 @@ pub(super) fn write(pdf: &Pdf, source: &Source) -> Result<Vec<u8>, String> {
         for data in std::iter::once(page.resources.as_ref()).chain(page.extras.values()) {
             references(data, source, &page_ids, &mut required)?;
         }
+        let overlay = pdf
+            .ocr
+            .get(&item.id)
+            .filter(|layer| !layer.words.is_empty())
+            .map(|layer| ocr_content(source, page, layer, &mut output, &mut search))
+            .transpose()?;
+        let mut contents = page.contents.clone();
+        let resources = if let Some((stream, resources)) = &overlay {
+            let prefix = if let Some(id) = save_graphics {
+                id
+            } else {
+                let id = output.reserve();
+                output.stream(id, b"q").map_err(failure)?;
+                save_graphics = Some(id);
+                id
+            };
+            contents.insert(0, prefix);
+            contents.push(*stream);
+            resources
+        } else {
+            page.resources.as_ref()
+        };
         let page_object = format_page(
             page,
+            resources,
+            &contents,
             page_tree,
             item.rotation,
             annotations.get(&item.id).map_or(&[][..], Vec::as_slice),
@@ -88,7 +119,86 @@ pub(super) fn write(pdf: &Pdf, source: &Source) -> Result<Vec<u8>, String> {
             output.object(id, "null").map_err(failure)?;
         }
     }
+    search.finish(&mut output).map_err(failure)?;
     output.finish(catalog).map_err(failure)
+}
+
+fn ocr_content(
+    source: &Source,
+    page: &Page,
+    layer: &Layer,
+    output: &mut crate::pdf_file::File,
+    search: &mut Search,
+) -> Result<(usize, Value), String> {
+    let mut used = BTreeSet::new();
+    let mut data = b"Q q\n".to_vec();
+    let matrix = display(page.crop, layer.rotation);
+    let inverse = Affine::new(matrix).inverse();
+    let [a, b, c, d, _, _] = inverse.as_coeffs();
+    for (index, word) in layer.words.iter().enumerate() {
+        let box_in_display = word.bounds.transformed(matrix);
+        let [x, _, _, bottom] = box_in_display.0;
+        let size = box_in_display.height();
+        let point = inverse * Point::new(x, bottom - 0.2 * size);
+        let (x, y) = (page.crop.0[0] + point.x, page.crop.0[3] - point.y);
+        let sx = box_in_display.width() / (word.text.chars().count() as f64 * 0.6 * size);
+        // Some readers concatenate touching text runs without inferring spaces.
+        let text = if layer
+            .words
+            .get(index + 1)
+            .is_some_and(|next| next.line == word.line)
+        {
+            std::borrow::Cow::Owned(format!("{} ", word.text))
+        } else {
+            std::borrow::Cow::Borrowed(word.text.as_str())
+        };
+        search
+            .run(
+                output,
+                &mut data,
+                &mut used,
+                &text,
+                format_args!(
+                    "{:.7} {:.7} {:.0} {:.0} {x:.5} {y:.5}",
+                    a * sx,
+                    -b * sx,
+                    -c,
+                    d
+                ),
+                size,
+            )
+            .map_err(failure)?;
+    }
+    data.extend_from_slice(b"Q");
+    let id = output.reserve();
+    output.stream(id, &data).map_err(failure)?;
+    let mut resources = page
+        .resources
+        .dict()
+        .ok_or("invalid PDF resources")?
+        .clone();
+    let mut fonts = resources
+        .get(b"Font".as_slice())
+        .map(|item| {
+            source
+                .file
+                .resolve(item)?
+                .dict()
+                .cloned()
+                .ok_or_else(|| "invalid PDF font resources".to_owned())
+        })
+        .transpose()?
+        .unwrap_or_default();
+    for font in used {
+        if fonts
+            .insert(format!("F{font}").into_bytes(), Value::Ref(font))
+            .is_some()
+        {
+            return Err("PDF OCR font name collides with a source resource".into());
+        }
+    }
+    resources.insert(b"Font".to_vec(), Value::Dict(fonts));
+    Ok((id, Value::Dict(resources)))
 }
 
 fn failure(error: io::Error) -> String {
@@ -146,22 +256,29 @@ fn visit<'a>(
     Ok(())
 }
 
-fn format_page(page: &Page, parent: usize, rotation: i32, annotations: &[usize]) -> String {
+fn format_page(
+    page: &Page,
+    resources: &Value,
+    contents: &[usize],
+    parent: usize,
+    rotation: i32,
+    annotations: &[usize],
+) -> String {
     let mut output = format!(
         "<< /Type /Page /Parent {parent} 0 R /MediaBox {} /CropBox {} /Rotate {rotation} /Resources ",
         rectangle(page.media),
         rectangle(page.crop)
     );
-    page.resources.write(&mut output);
+    resources.write(&mut output);
     for (key, value) in &page.extras {
         output.push(' ');
         // Only the fixed PDF geometry keys from page import occur here.
         write!(output, "/{} ", String::from_utf8_lossy(key)).unwrap();
         value.write(&mut output);
     }
-    if !page.contents.is_empty() {
+    if !contents.is_empty() {
         output.push_str(" /Contents [");
-        for item in &page.contents {
+        for item in contents {
             write!(output, "{item} 0 R ").unwrap();
         }
         output.push(']');

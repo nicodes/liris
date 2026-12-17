@@ -52,7 +52,7 @@ impl Repair<'_> {
                 } else {
                     None
                 };
-                if let Some(patch) = patch.filter(|patch| patch.score <= 24.0) {
+                if let Some(patch) = patch.filter(|patch| patch.is_texture_guide()) {
                     Guidance::Patch(patch, bounds)
                 } else {
                     Guidance::Texture(self.texture_samples(bounds, work)?)
