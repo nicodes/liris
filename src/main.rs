@@ -15,6 +15,7 @@ mod jpeg_cli;
 mod master_cli;
 mod material_cli;
 mod material_sbs_cli;
+mod org_cli;
 mod pdf_cli;
 mod photo;
 mod preferences_cli;
@@ -1244,9 +1245,19 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "repair" => (
             vec![argument("id", "raster-layer-id", true)],
             photo::stamp_options(verb),
-            "ID --points JSON [--method content-aware|proximity|texture] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
+            "ID --points JSON [--method content-aware|proximity|texture] [--preserve-edges true|false] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
             "drawing.json image-1 --points '[[20.5,20.5]]' --size 12".into(),
         ),
+        "preview-repair" => {
+            let mut options = photo::stamp_options(verb);
+            options.push(json!({"name":"--board","type":"board-id","required":false}));
+            (
+                vec![argument("id","raster-layer-id",true), argument("output","path-or-stdout",true)],
+                options,
+                "ID OUTPUT.png|- --points JSON [--method content-aware|proximity|texture] [--preserve-edges true|false] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both] [--board ID] --if-revision N",
+                "drawing.json image-1 preview.png --points '[[20.5,20.5]]' --method texture --preserve-edges true --if-revision 0".into(),
+            )
+        }
         "clone" | "heal" => (
             vec![argument("id", "raster-layer-id", true)],
             photo::stamp_options(verb),
@@ -1952,7 +1963,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     }
     positionals.extend(arguments);
     if !standalone_font && !matches!(verb, "new" | "import" | "midi-info" | "describe" | "help") {
-        options.push(option("if-revision", "nonnegative-integer", false));
+        options.push(option(
+            "if-revision",
+            "nonnegative-integer",
+            verb == "preview-repair",
+        ));
     }
     let example = format!("liris {namespace} {verb} {example}");
     let mut description = json!({
@@ -2363,11 +2378,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["batch_example"] = json!([photo::paint_example()]);
             description["layer_mask"] = photo::mask_help();
         }
-        "repair" => {
-            description["behavior"] = json!(photo::REPAIR_BEHAVIOR);
+        "repair" | "preview-repair" => {
+            description["behavior"] = if verb == "preview-repair" {
+                json!(
+                    "Renders the proposed repair on an artboard as PNG without changing the project. Supply the reviewed revision. Apply the same settings through repair."
+                )
+            } else {
+                json!(photo::REPAIR_BEHAVIOR)
+            };
             description["coordinates"] = json!(photo::PAINT_COORDINATES);
             description["batch_example"] = json!([photo::repair_example()]);
             description["methods"] = photo::repair_methods();
+            description["preserve_edges"] = photo::repair_edge_option();
         }
         "clone" | "heal" => {
             description["exactly_one_of"] = json!(["--source", "--offset"]);
@@ -3504,6 +3526,7 @@ fn help(workspace: Workspace) -> Value {
     let mut help = json!({
         "workspaces": workspaces,
         "studio": studio::help(),
+        "organizations": org_cli::help(),
         "usage":format!("liris {namespace} VERB FILE [arguments] or liris {namespace} describe VERB"),
         "draw_aliases": ["vector"],
         "revision_guard":"Use --if-revision N on a saved project to reject stale reads, exports and edits. A guarded export reads one snapshot and checks its revision before writing output.",
@@ -4558,6 +4581,9 @@ fn read_snapshot(
 
 fn run() -> Result<Option<Value>> {
     let mut input = env::args().skip(1).collect::<Vec<_>>();
+    if input.first().is_some_and(|arg| arg == "org") {
+        return org_cli::run(&input[1..]);
+    }
     if input.first().is_some_and(|arg| arg == "studio") {
         return studio::run(&input[1..]);
     }
@@ -4825,6 +4851,7 @@ fn run() -> Result<Option<Value>> {
     } else if matches!(
         op.as_str(),
         "export-photo"
+            | "preview-repair"
             | "preview-xmp"
             | "import-xmp"
             | "export-xmp"
@@ -5048,6 +5075,7 @@ fn run() -> Result<Option<Value>> {
             | "read-smart"
             | "export-smart"
             | "preview-development"
+            | "preview-repair"
             | "export-photo"
             | "preview-xmp"
             | "export-xmp"
@@ -5151,6 +5179,12 @@ fn run() -> Result<Option<Value>> {
             "preview-colors" => canvas::preview_colors(&snapshot, args).map(Some),
             "slides" => docs_cli::slides(&snapshot, args).map(Some),
             "preview-development" => photo::development::preview(&snapshot, args),
+            "preview-repair" => {
+                if expected.is_none() {
+                    return Err("Specify --if-revision for the repair preview".into());
+                }
+                photo::preview_repair(snapshot, args)
+            }
             "export-photo" => photo::development::export(&snapshot, args),
             "preview-slides" if workspace == Workspace::Photo => {
                 photo::slides::preview(&snapshot, args)

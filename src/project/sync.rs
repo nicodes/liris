@@ -12,8 +12,8 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{
-    Document, HISTORY, MAX_FILE_BYTES, ProjectError, ProjectFile, SequenceDirectory, StoredProject,
-    StoredProjectData, same_sequence_entry, store,
+    Document, HISTORY, MAX_FILE_BYTES, ProjectError, ProjectFile, SequenceDirectory, Snapshot,
+    StoredProject, StoredProjectData, same_sequence_entry, store,
 };
 use crate::raster::{digest, valid_digest};
 
@@ -359,26 +359,7 @@ impl Channel {
                 "The shared snapshot digest does not match",
             ));
         }
-        let data: StoredProjectData = serde_json::from_slice(&bytes)
-            .map_err(|_| SyncError::Corrupt("The shared snapshot is invalid"))?;
-        if data.sync.is_some()
-            || data
-                .review
-                .as_ref()
-                .is_some_and(|review| !review.comments.is_empty())
-        {
-            return Err(SyncError::Corrupt(
-                "The shared snapshot contains local sync or review data",
-            ));
-        }
-        let project = data
-            .load()
-            .map_err(|_| SyncError::Corrupt("The shared snapshot is invalid"))?;
-        if project.collect_smart_assets().contains_local_sync_data() {
-            return Err(SyncError::Corrupt(
-                "A shared Smart Object contains a local checkpoint or revision comment",
-            ));
-        }
+        let project = open_shared_snapshot(&bytes)?;
         if content(&project.document)? != record.content {
             return Err(SyncError::Corrupt(
                 "The shared content digest does not match",
@@ -591,12 +572,7 @@ fn publish_content(
             .checked_add(1)
             .ok_or(SyncError::Invalid("The shared generation is exhausted"))?,
     };
-    if local.collect_smart_assets().contains_local_sync_data() {
-        return Err(SyncError::Invalid(
-            "An embedded Smart Object contains a local checkpoint or revision comment",
-        ));
-    }
-    let snapshot = shared_bytes(&mut local)?;
+    let snapshot = checked_shared_bytes(&mut local)?;
     let record = HeadRecord {
         version: 1,
         lineage: remote.map_or_else(
@@ -647,6 +623,99 @@ fn publish_content(
         checkpoint_saved: true,
         ..SyncResult::new(matched(channel, &local, head))
     })
+}
+
+fn open_shared_snapshot(bytes: &[u8]) -> Result<StoredProject, SyncError> {
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(ProjectError::InputTooLarge.into());
+    }
+    let data: StoredProjectData = serde_json::from_slice(bytes)
+        .map_err(|_| SyncError::Corrupt("The shared snapshot is invalid"))?;
+    if data.sync.is_some()
+        || data
+            .review
+            .as_ref()
+            .is_some_and(|review| !review.comments.is_empty())
+    {
+        return Err(SyncError::Corrupt(
+            "The shared snapshot contains local sync or review data",
+        ));
+    }
+    let project = data
+        .load()
+        .map_err(|_| SyncError::Corrupt("The shared snapshot is invalid"))?;
+    if project.collect_smart_assets().contains_local_sync_data() {
+        return Err(SyncError::Corrupt(
+            "A shared Smart Object contains a local checkpoint or revision comment",
+        ));
+    }
+    Ok(project)
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedSnapshotInfo {
+    pub digest: String,
+    pub artwork: String,
+    pub source_revision: u64,
+    pub undo_entries: usize,
+    pub redo_entries: usize,
+}
+
+pub fn inspect_shared_snapshot(bytes: &[u8]) -> Result<SharedSnapshotInfo, SyncError> {
+    let project = open_shared_snapshot(bytes)?;
+    if project.past.len() > HISTORY || project.future.len() > HISTORY {
+        return Err(SyncError::Invalid(
+            "The shared snapshot exceeds the native history limit",
+        ));
+    }
+    Ok(SharedSnapshotInfo {
+        digest: digest(bytes),
+        artwork: content(&project.document)?,
+        source_revision: project.revision,
+        undo_entries: project.past.len(),
+        redo_entries: project.future.len(),
+    })
+}
+
+impl Snapshot {
+    pub fn shared_artwork_digest(&self) -> Result<String, ProjectError> {
+        content(&self.document)
+    }
+}
+
+impl ProjectFile {
+    pub fn export_shared_snapshot(&self, if_revision: u64) -> Result<Vec<u8>, SyncError> {
+        let mut local = self.load()?;
+        if local.revision != if_revision {
+            return Err(ProjectError::Conflict {
+                current_revision: local.revision,
+            }
+            .into());
+        }
+        checked_shared_bytes(&mut local)
+    }
+
+    pub fn checkout_shared_snapshot(&self, bytes: &[u8]) -> Result<Snapshot, SyncError> {
+        let project = open_shared_snapshot(bytes)?;
+        let _lock = self.lock()?;
+        self.check_new_destination()?;
+        store(&self.path, bytes, false)?;
+        Ok(project.into_snapshot())
+    }
+}
+
+fn checked_shared_bytes(local: &mut StoredProject) -> Result<Vec<u8>, SyncError> {
+    if local.collect_smart_assets().contains_local_sync_data() {
+        return Err(SyncError::Invalid(
+            "An embedded Smart Object contains a local checkpoint or revision comment",
+        ));
+    }
+    let bytes = shared_bytes(local)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(ProjectError::OutputTooLarge.into());
+    }
+    Ok(bytes)
 }
 
 fn shared_bytes(local: &mut StoredProject) -> Result<Vec<u8>, ProjectError> {

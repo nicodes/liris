@@ -38,8 +38,8 @@ use revision::RevisionReview;
 pub use revision::{RevisionComparison, RevisionHistory, RevisionLayer};
 use sync::SyncMark;
 pub use sync::{
-    SyncComparison, SyncError, SyncFolder, SyncGuard, SyncHead, SyncResolution, SyncResult,
-    SyncState,
+    SharedSnapshotInfo, SyncComparison, SyncError, SyncFolder, SyncGuard, SyncHead, SyncResolution,
+    SyncResult, SyncState, inspect_shared_snapshot,
 };
 
 /// Maximum input or persisted project size, including undo and redo history.

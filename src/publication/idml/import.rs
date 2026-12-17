@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use roxmltree::Node;
 
-use crate::publication::story::{MAX_STORY_CHARS, MAX_STYLES};
+use crate::publication::story::{MAX_STORY_CHARS, MAX_STYLES, runs};
 
 use super::{
     Artwork, BASE_STYLE, Frame, LIRIS_BODY, Layout, Margins, NONE, NS, PT_PER_MM, Page, Rect, Side,
@@ -992,6 +992,8 @@ struct LocalParagraph<'a> {
     uniform: Option<Style>,
     has_text: bool,
     mixed: bool,
+    runs: Vec<runs::Run>,
+    run_leading: bool,
 }
 
 impl<'a> LocalParagraph<'a> {
@@ -1002,6 +1004,8 @@ impl<'a> LocalParagraph<'a> {
             uniform: style.cloned(),
             has_text: false,
             mixed: false,
+            runs: Vec::new(),
+            run_leading: false,
         }
     }
 
@@ -1031,13 +1035,8 @@ impl<'a> LocalParagraph<'a> {
         self.has_text |= has_text;
     }
 
-    fn saved_style(
-        self,
-        styles: &mut Vec<Style>,
-        warnings: &mut BTreeSet<String>,
-    ) -> Result<String, String> {
+    fn saved_style(self, styles: &mut Vec<Style>) -> Result<String, String> {
         let appearance = if self.mixed {
-            warnings.insert("Mixed character formatting within a paragraph is omitted; its paragraph formatting is retained.".into());
             self.paragraph
         } else {
             self.uniform
@@ -1123,6 +1122,15 @@ fn read_story(
                         other => return Err(format!("unsupported story content {other:?}")),
                     }
                     let local = local_story_style(base.as_ref(), range, false, palette, warnings)?;
+                    let character = runs::Appearance {
+                        size: setting(range, "PointSize")
+                            .map(num)
+                            .transpose()?
+                            .map(|size| size * super::PX_PER_PT),
+                        fill: setting(range, "FillColor")
+                            .map(|value| palette.paint(value, warnings))
+                            .filter(|value| value != "none"),
+                    };
                     let start = text.len();
                     for part in range.children().filter(|part| {
                         part.is_element()
@@ -1154,20 +1162,26 @@ fn read_story(
                         }
                     }
                     let inserted = &text[start..];
+                    let mut character_start = characters;
                     characters += inserted.chars().count();
                     if characters > MAX_STORY_CHARS {
                         return Err(format!("IDML story exceeds {MAX_STORY_CHARS} characters"));
                     }
                     for part in inserted.split_inclusive('\n') {
-                        paragraphs
+                        let paragraph = paragraphs
                             .entry(number)
-                            .or_insert_with(|| LocalParagraph::new(id, base.as_ref()))
-                            .observe(
-                                id,
-                                local.as_ref(),
-                                !part.trim_end_matches('\n').is_empty(),
-                                warnings,
-                            );
+                            .or_insert_with(|| LocalParagraph::new(id, base.as_ref()));
+                        paragraph.observe(
+                            id,
+                            local.as_ref(),
+                            !part.trim_end_matches('\n').is_empty(),
+                            warnings,
+                        );
+                        let end = character_start + part.chars().count();
+                        runs::push(&mut paragraph.runs, character_start, end, character.clone());
+                        character_start = end;
+                        paragraph.run_leading |= setting(range, "Leading").is_some()
+                            || setting(range, "AutoLeading").is_some();
                         number += usize::from(part.ends_with('\n'));
                     }
                 }
@@ -1182,8 +1196,18 @@ fn read_story(
     }
     let style = style.unwrap_or("");
     let mut paragraph_styles = BTreeMap::new();
+    let mut character_runs = Vec::new();
     for (number, paragraph) in paragraphs {
-        let id = paragraph.saved_style(styles, warnings)?;
+        let mut paragraph = paragraph;
+        if paragraph.mixed {
+            if paragraph.run_leading {
+                warnings.insert("Local leading within a mixed-format paragraph is omitted.".into());
+            }
+            for run in std::mem::take(&mut paragraph.runs) {
+                runs::push(&mut character_runs, run.start, run.end, run.appearance);
+            }
+        }
+        let id = paragraph.saved_style(styles)?;
         if id != style {
             paragraph_styles.insert(number, id);
         }
@@ -1194,6 +1218,7 @@ fn read_story(
         text,
         style: style.into(),
         paragraph_styles,
+        runs: character_runs,
         order: Vec::new(),
     })
 }
@@ -1390,7 +1415,7 @@ mod tests {
             <ParagraphStyleRange AppliedParagraphStyle="body">
                 <Properties><Justification>RightAlign</Justification></Properties>
                 <CharacterStyleRange><Content>One </Content></CharacterStyleRange>
-                <CharacterStyleRange PointSize="24"><Content>second.</Content><Br/></CharacterStyleRange>
+                <CharacterStyleRange PointSize="24" Leading="26"><Content>second.</Content><Br/></CharacterStyleRange>
             </ParagraphStyleRange>
             <ParagraphStyleRange AppliedParagraphStyle="body" PointSize="13" Leading="Auto">
                 <CharacterStyleRange FillColor="Color/Ink"><Content>Third.</Content><Br/></CharacterStyleRange>
@@ -1406,7 +1431,7 @@ mod tests {
             warnings
                 .first()
                 .unwrap()
-                .contains("Mixed character formatting")
+                .contains("Local leading within a mixed-format paragraph")
         );
         let uniform = styles
             .iter()
@@ -1426,6 +1451,9 @@ mod tests {
             .find(|style| style.id == story.paragraph_styles[&2])
             .unwrap();
         assert_eq!((mixed.size, mixed.align.as_str()), (16.0, "right"));
+        assert_eq!(story.runs.len(), 1);
+        assert_eq!((story.runs[0].start, story.runs[0].end), (15, 23));
+        assert_eq!(story.runs[0].appearance.size, Some(32.0));
         assert_ne!(story.paragraph_styles[&1], story.paragraph_styles[&3]);
         assert_eq!(story.paragraph_styles[&3], story.paragraph_styles[&4]);
         let repeated = styles
@@ -1470,6 +1498,7 @@ mod tests {
             text: "Title".into(),
             style: alias.into(),
             paragraph_styles: BTreeMap::new(),
+            runs: Vec::new(),
             order: vec![],
         };
         retain_distinct_defaults(&mut styles, &[story]);

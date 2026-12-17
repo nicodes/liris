@@ -123,6 +123,24 @@ impl Library {
     }
 
     pub fn create(&self, name: String, document: Document) -> ApiResult<ProjectInfo> {
+        self.create_file(name, |file| {
+            file.create(document).map(|_| ()).map_err(ApiError::edit)
+        })
+    }
+
+    pub(super) fn create_shared(&self, name: String, snapshot: &[u8]) -> ApiResult<ProjectInfo> {
+        self.create_file(name, |file| {
+            file.checkout_shared_snapshot(snapshot)
+                .map(|_| ())
+                .map_err(super::project_sync::error)
+        })
+    }
+
+    fn create_file(
+        &self,
+        name: String,
+        write: impl FnOnce(ProjectFile) -> ApiResult<()>,
+    ) -> ApiResult<ProjectInfo> {
         private_dir(&self.root)?;
         let (id, directory) = loop {
             let id = Uuid::new_v4().simple().to_string();
@@ -134,9 +152,7 @@ impl Library {
             }
         };
         let result = (|| {
-            ProjectFile::new(directory.join("project.json"))
-                .create(document)
-                .map_err(ApiError::edit)?;
+            write(ProjectFile::new(directory.join("project.json")))?;
             let pending = directory.join("title.pending");
             let mut title = File::create_new(&pending).map_err(ApiError::unavailable)?;
             title

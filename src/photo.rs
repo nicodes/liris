@@ -67,6 +67,7 @@ pub(super) const VERBS: &[&str] = &[
     "clone",
     "heal",
     "repair",
+    "preview-repair",
     "inspect",
     "bounds",
     "select",
@@ -598,8 +599,9 @@ pub(super) fn stamp_options(verb: &str) -> Vec<Value> {
             json!({"name":"--offset","type":"comma-separated-number-pair","required":false}),
             json!({"name":"--source-layer","type":"raster-layer-id","required":false,"default":"target layer"}),
         ]);
-    } else if verb == "repair" {
+    } else if matches!(verb, "repair" | "preview-repair") {
         options.push(json!({"name":"--method","type":"enum","values":PHOTO_REPAIR_METHODS,"default":PHOTO_REPAIR_METHODS[0]}));
+        options.push(json!({"name":"--preserve-edges","type":"boolean","default":false,"requires":{"--method":"texture"}}));
     } else if matches!(
         verb,
         "paint" | "paint-texture" | "paint-texture-mask" | "paint-texture-channel"
@@ -627,6 +629,57 @@ pub(super) const REPAIR_BEHAVIOR: &str = "Automatically repairs blemishes using 
 
 pub(super) fn repair_example() -> Value {
     json!({"op":"repair","id":"@selection","points":[[20.5,20.5]],"size":12,"method":"content-aware"})
+}
+
+pub(super) fn repair_edge_option() -> Value {
+    json!({
+        "scope":"Create texture only. Preserve edges uses supported transitions in the surrounding pixels when no suitable texture patch is available.",
+        "default":false,
+        "batch_example":{"op":"repair","id":"@selection","points":[[20.5,20.5]],"size":12,"method":"texture","preserve_edges":true},
+        "preview":"liris photo preview-repair PROJECT ID OUTPUT.png --points JSON --method texture --preserve-edges true --if-revision N"
+    })
+}
+
+pub(super) fn repair_preview(snapshot: &mut Snapshot, change: Value) -> Result<()> {
+    if change["op"] != "repair" {
+        return Err("Expected one repair stroke".into());
+    }
+    snapshot.document.edit(&[change])
+}
+
+pub(super) fn preview_repair(mut snapshot: Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let [id, output, flags @ ..] = args else {
+        return Err(
+            "Expected liris photo preview-repair PROJECT ID OUTPUT.png|- and stroke options".into(),
+        );
+    };
+    if !flags.len().is_multiple_of(2) {
+        return Err("Expected a value for each preview-repair option".into());
+    }
+    let mut board = None;
+    let mut repair_flags = Vec::new();
+    for pair in flags.chunks_exact(2) {
+        if pair[0] == "--board" {
+            if board.replace(pair[1].as_str()).is_some() {
+                return Err("Repeated preview-repair option --board".into());
+            }
+        } else {
+            repair_flags.extend_from_slice(pair);
+        }
+    }
+    let mut change = stamp("repair", id, &repair_flags)?;
+    change["op"] = json!("repair");
+    repair_preview(&mut snapshot, change)?;
+    if output == "-" {
+        return crate::write_binary_stdout(&snapshot.document.render_png(board, 1, None)?);
+    }
+    crate::jpeg_cli::check_extension(output, false)?;
+    let bytes = snapshot
+        .write_png(Path::new(output), board, 1, None)
+        .map_err(|err| err.to_string())?;
+    Ok(Some(
+        json!({"revision":snapshot.revision,"id":id,"output":output,"format":"png","bytes":bytes}),
+    ))
 }
 
 pub(super) fn repair_methods() -> Value {
@@ -690,6 +743,11 @@ pub(super) fn stamp_fields<'a>(
                 }
                 json!(value)
             }
+            "--preserve-edges" if verb == "repair" => json!(
+                value
+                    .parse::<bool>()
+                    .map_err(|_| "--preserve-edges requires true or false")?
+            ),
             "--color" if matches!(verb, "paint" | "paint-texture") => json!(value),
             "--mode"
                 if matches!(
@@ -711,6 +769,8 @@ pub(super) fn stamp_fields<'a>(
         };
         let key = if flag == "--source-layer" {
             "source_layer"
+        } else if flag == "--preserve-edges" {
+            "preserve_edges"
         } else {
             &flag[2..]
         };

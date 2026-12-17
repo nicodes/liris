@@ -193,10 +193,18 @@ impl<'a> Edition<'a> {
                     .push("Tables use editable cell artwork and text boxes.".into());
             }
         } else if options.format == PublicationEditionFormat::Epub {
+            if layout.stories.has_character_formatting() {
+                report.losses.push(
+                    "Reflowable EPUB omits manuscript character size and color overrides.".into(),
+                );
+            }
             report
                 .warnings
                 .push("Stories reflow in reading order. Page artwork appears as figures.".into());
         } else {
+            if layout.stories.has_character_formatting() {
+                report.warnings.push("The rendered pages preserve character formatting. Readable text uses the composed fragments.".into());
+            }
             report
                 .warnings
                 .push("Each fixed page contains a rendered page and readable text.".into());

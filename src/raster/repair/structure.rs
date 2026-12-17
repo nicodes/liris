@@ -16,6 +16,11 @@ pub(super) enum Structure {
         orientation: Point,
         colors: [Color; 2],
     },
+    Edge {
+        normal: [f64; 2],
+        offset: f64,
+        colors: [Color; 2],
+    },
 }
 
 impl Structure {
@@ -25,11 +30,27 @@ impl Structure {
                 let [x, y] = std::array::from_fn(|i| (point[i] - start[i]) as usize);
                 combined(axes[0][x], axes[1][y], *pivot)
             }
+            Self::Corner { colors, .. } | Self::Edge { colors, .. } => colors[self.side(point)],
+        }
+    }
+    pub(super) fn side(&self, point: Point) -> usize {
+        match self {
             Self::Corner {
                 corner,
                 orientation,
-                colors,
-            } => colors[usize::from(in_corner(point, *corner, *orientation))],
+                ..
+            } => usize::from(in_corner(point, *corner, *orientation)),
+            Self::Edge { normal, offset, .. } => usize::from(project(point, *normal) >= *offset),
+            Self::Separable { .. } => 0,
+        }
+    }
+
+    pub(super) fn accepts_tone(&self, point: Point, color: Color) -> bool {
+        match self {
+            Self::Corner { colors, .. } | Self::Edge { colors, .. } => {
+                error(color, self.color(point)) <= error(colors[0], colors[1]) / 3.0
+            }
+            Self::Separable { .. } => true,
         }
     }
 }
@@ -89,6 +110,34 @@ impl Repair<'_> {
         } else {
             Ok(None)
         }
+    }
+
+    pub(super) fn textured_boundary(
+        &self,
+        bounds: Region,
+        work: &mut Work<'_>,
+    ) -> Result<Option<Structure>, String> {
+        if self.mask.width.max(self.mask.height) > MAX_STRUCTURE_SIDE {
+            return Ok(None);
+        }
+        let ring = Region {
+            min: std::array::from_fn(|i| (bounds.min[i] - CONTEXT_MARGIN).max(0)),
+            max: std::array::from_fn(|i| (bounds.max[i] + CONTEXT_MARGIN).min(self.size[i])),
+        };
+        let [width, height] = span(ring);
+        work.charge(width * height)?;
+        let known: Vec<_> = ring
+            .points()
+            .filter(|&point| self.coverage(point) == 0.0)
+            .map(|point| (point, self.color(point)))
+            .collect();
+        let Some((classified, colors)) = separated_tones(&known, work)? else {
+            return Ok(None);
+        };
+        if let Some(model) = corner(ring, &classified, colors, work)? {
+            return Ok(Some(model));
+        }
+        fitted_edge(ring, &classified, colors, work)
     }
 
     fn separable(
@@ -180,6 +229,127 @@ fn two_colors(known: &[(Point, Color)], work: &mut Work<'_>) -> Result<Option<Pa
         positions,
         std::array::from_fn(|i| totals[i].map(|v| v / f64::from(counts[i]))),
     )))
+}
+
+// Demand color clusters whose separation exceeds the detail inside either
+// cluster. Smooth ramps cannot satisfy the same test.
+fn separated_tones(
+    known: &[(Point, Color)],
+    work: &mut Work<'_>,
+) -> Result<Option<Palette>, String> {
+    let Some(&(_, first)) = known.first() else {
+        return Ok(None);
+    };
+    let farthest = |reference| {
+        known
+            .iter()
+            .map(|&(_, color)| color)
+            .max_by(|&a, &b| error(a, reference).total_cmp(&error(b, reference)))
+            .unwrap_or(first)
+    };
+    work.charge(known.len() * 6)?;
+    let one = farthest(first);
+    let mut means = [one, farthest(one)];
+    let class = |color, [a, b]: [Color; 2]| usize::from(error(color, b) < error(color, a));
+    for _ in 0..3 {
+        let mut counts = [0; 2];
+        let mut sums = [[0.0; 4]; 2];
+        for &(_, color) in known {
+            let side = class(color, means);
+            counts[side] += 1;
+            accumulate(&mut sums[side], color);
+        }
+        if counts.into_iter().any(|count| count < 8) {
+            return Ok(None);
+        }
+        means = std::array::from_fn(|i| sums[i].map(|v| v / f64::from(counts[i])));
+    }
+    let separation = error(means[0], means[1]);
+    if separation < MIN_EDGE_CONTRAST {
+        return Ok(None);
+    }
+    let mut labels = Vec::with_capacity(known.len());
+    for &(point, color) in known {
+        let side = class(color, means);
+        if error(color, means[side]) > separation / 3.0 {
+            return Ok(None);
+        }
+        labels.push((point, side));
+    }
+    Ok(Some((labels, means)))
+}
+
+fn fitted_edge(
+    ring: Region,
+    known: &[Classified],
+    mut colors: [Color; 2],
+    work: &mut Work<'_>,
+) -> Result<Option<Structure>, String> {
+    let [width, height] = span(ring);
+    work.charge(width * height + known.len() * 6)?;
+    let mut labels = vec![None; width * height];
+    let index = |[x, y]: Point| (y - ring.min[1]) as usize * width + (x - ring.min[0]) as usize;
+    for &(point, side) in known {
+        labels[index(point)] = Some(side);
+    }
+    // Only adjacent clean pixels on opposite sides supply a boundary sample.
+    let mut transitions = Vec::new();
+    for &(point, side) in known {
+        for axis in 0..2 {
+            let mut next = point;
+            next[axis] += 1;
+            if next[axis] < ring.max[axis] && labels[index(next)].is_some_and(|other| other != side)
+            {
+                let mut midpoint = point.map(f64::from);
+                midpoint[axis] += 0.5;
+                transitions.push(midpoint);
+            }
+        }
+    }
+    if transitions.len() < 6 {
+        return Ok(None);
+    }
+    let count = transitions.len() as f64;
+    let center: [f64; 2] =
+        std::array::from_fn(|i| transitions.iter().map(|p| p[i]).sum::<f64>() / count);
+    let [xx, yy, xy] = transitions
+        .into_iter()
+        .fold([0.0; 3], |[xx, yy, xy], [x, y]| {
+            let [dx, dy] = [x - center[0], y - center[1]];
+            [xx + dx * dx, yy + dy * dy, xy + dx * dy]
+        });
+    if (xx - yy).hypot(2.0 * xy) < 0.75 * (xx + yy) {
+        return Ok(None);
+    }
+    let angle = 0.5 * (2.0 * xy).atan2(xx - yy);
+    let (sin, cos) = angle.sin_cos();
+    let normal = [-sin, cos];
+    let offset = center[0] * normal[0] + center[1] * normal[1];
+    let support = known.iter().fold([0.0_f64; 2], |mut total, &(p, side)| {
+        total[side] += project(p, normal) - offset;
+        total
+    });
+    let reverse = support[0] > support[1];
+    if reverse {
+        colors.swap(0, 1);
+    }
+    // A diagonal raster boundary is quantized by a pixel. The clean ring
+    // must agree everywhere beyond that band.
+    for &(point, side) in known {
+        let distance = project(point, normal) - offset;
+        if distance.abs() > 1.0 && (distance >= 0.0) != ((side == 1) ^ reverse) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(Structure::Edge {
+        normal,
+        offset,
+        colors,
+    }))
+}
+
+fn project(point: Point, normal: [f64; 2]) -> f64 {
+    f64::from(point[0]) * normal[0] + f64::from(point[1]) * normal[1]
 }
 
 fn corner(

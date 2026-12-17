@@ -63,6 +63,22 @@ pub(super) const COMMANDS: &[Command] = &[
         example: "document.json article 2 --style feature --if-revision 4",
     },
     Command {
+        verb: "set-story-run",
+        action: "set_story_run",
+        arguments: &[
+            STORY,
+            ("start", "zero-based-unicode-scalar"),
+            ("end", "exclusive-unicode-scalar"),
+        ],
+        flags: &[
+            SIZE,
+            FILL,
+            ("clear-size", "boolean", false, &["true", "false"]),
+            ("clear-fill", "boolean", false, &["true", "false"]),
+        ],
+        example: "document.json article 8 14 --size 21 --fill '#495cc4' --if-revision 4",
+    },
+    Command {
         verb: "add-story-style",
         action: "add_style",
         arguments: &[STYLE],
@@ -149,6 +165,7 @@ pub(crate) fn help() -> Value {
         "wrapping":"Text flows at whitespace and hard line breaks using the chosen embedded font. Oversized unbroken words and unsupported glyphs stay in the manuscript. Inspection reports exact unplaced text and visible ranges in Unicode scalar offsets.",
         "proof":"Proof export refuses any overset stories unless --allow-overset true was explicitly provided.",
         "paragraph_styles":"Assign a named style to a one-based paragraph. Omit --style to use the manuscript's default style.",
+        "character_formatting":"Set fill and size independently on half-open Unicode scalar ranges. Use --clear-size true or --clear-fill true to inherit the paragraph value. Text replacements inherit formatting from the adjacent saved character.",
         "batch":{"op":"story","edit":{"action":"link_frame","from":"first","to":"continuation"}},
     })
 }
@@ -196,6 +213,23 @@ pub(super) fn run(
                     .parse::<usize>()
                     .map_err(|_| "invalid paragraph position")?
             );
+        }
+        if action == "set_story_run" {
+            for (key, value) in ["start", "end"].into_iter().zip(&args[1..]) {
+                edit[key] = json!(
+                    value
+                        .parse::<usize>()
+                        .map_err(|_| format!("invalid character range {key}"))?
+                );
+            }
+            for key in ["clear-size", "clear-fill"] {
+                if let Some(value) = options.remove(format!("--{key}").as_str()) {
+                    let value = value
+                        .parse::<bool>()
+                        .map_err(|_| format!("--{key} requires true or false"))?;
+                    edit[key.replace('-', "_")] = json!(value);
+                }
+            }
         }
     }
     for name in ["name", "style", "page", "story", "align", "fill"] {

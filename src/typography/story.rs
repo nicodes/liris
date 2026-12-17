@@ -68,21 +68,49 @@ impl<'a> StoryFont<'a> {
     }
 
     pub(crate) fn width(&self, text: &str, work: &mut usize) -> Result<f64, String> {
+        self.width_scaled(text, 1.0, work)
+    }
+
+    pub(crate) fn width_scaled(
+        &self,
+        text: &str,
+        ratio: f64,
+        work: &mut usize,
+    ) -> Result<f64, String> {
         pay(work, text.len())?;
-        let line = shape_line(&ShaperFont::new(&self.font.shaper), text, self.scale, 0.0)?;
+        let line = shape_line(
+            &ShaperFont::new(&self.font.shaper),
+            text,
+            self.scale * ratio,
+            0.0,
+        )?;
         pay(work, line.glyphs.len())?;
         Ok(line.width)
     }
 
     pub(crate) fn outline(&self, text: &str, work: &mut usize) -> Result<Option<StoryInk>, String> {
+        self.outline_scaled(text, 1.0, work)
+    }
+
+    pub(crate) fn baseline(&self) -> f64 {
+        self.baseline
+    }
+
+    pub(crate) fn outline_scaled(
+        &self,
+        text: &str,
+        ratio: f64,
+        work: &mut usize,
+    ) -> Result<Option<StoryInk>, String> {
         if text.chars().all(char::is_whitespace) {
             return Ok(None);
         }
         pay(work, text.len())?;
-        let line = shape_line(&ShaperFont::new(&self.font.shaper), text, self.scale, 0.0)?;
+        let scale = self.scale * ratio;
+        let line = shape_line(&ShaperFont::new(&self.font.shaper), text, scale, 0.0)?;
         pay(work, line.glyphs.len())?;
         let mut outline = Outline {
-            scale: self.scale,
+            scale,
             paint: true,
             ..Outline::default()
         };
@@ -94,7 +122,7 @@ impl<'a> StoryFont<'a> {
                 .ok_or("story glyph is outside the embedded font")?;
             pay(work, *count)?;
             outline.x = glyph.position + glyph.x_offset;
-            outline.y = self.baseline - glyph.y;
+            outline.y = self.baseline * ratio - glyph.y;
             self.outlines
                 .get(glyph.id)
                 .ok_or("story glyph has no readable outline")?

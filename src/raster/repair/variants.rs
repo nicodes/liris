@@ -1,6 +1,9 @@
 use crate::raster::heal_solver::{Equation, MAX_SWEEPS, relax};
 
-use super::{Color, FULL_PATCH, Point, Region, Repair, RepairMethod, Work, matching::Patch};
+use super::{
+    Color, FULL_PATCH, Point, Region, Repair, RepairMethod, Work, matching::Patch,
+    structure::Structure,
+};
 
 const TEXTURE_SIZE: i32 = 8;
 const TEXTURE_STRIDE: i32 = TEXTURE_SIZE / 2;
@@ -8,7 +11,10 @@ const MAX_TEXTURE_SAMPLES: usize = 128;
 const MAX_PERIOD: usize = 16;
 enum Guidance {
     Patch(Patch, Region),
-    Texture(Vec<TextureSample>),
+    Texture {
+        samples: [Vec<TextureSample>; 2],
+        structure: Option<Structure>,
+    },
     Tone,
 }
 
@@ -21,6 +27,7 @@ impl Repair<'_> {
     pub(super) fn fill_with_method(
         &self,
         method: RepairMethod,
+        preserve_edges: bool,
         output: &mut [u8],
         opacity: f64,
         work: &mut Work<'_>,
@@ -55,7 +62,13 @@ impl Repair<'_> {
                 if let Some(patch) = patch.filter(|patch| patch.is_texture_guide()) {
                     Guidance::Patch(patch, bounds)
                 } else {
-                    Guidance::Texture(self.texture_samples(bounds, work)?)
+                    let structure = if preserve_edges {
+                        self.textured_boundary(bounds, work)?
+                    } else {
+                        None
+                    };
+                    let samples = self.texture_samples(bounds, structure.as_ref(), work)?;
+                    Guidance::Texture { samples, structure }
                 }
             }
             RepairMethod::ContentAware => return self.fill(output, opacity, work),
@@ -204,8 +217,9 @@ impl Repair<'_> {
     fn texture_samples(
         &self,
         bounds: Region,
+        structure: Option<&Structure>,
         work: &mut Work<'_>,
-    ) -> Result<Vec<TextureSample>, String> {
+    ) -> Result<[Vec<TextureSample>; 2], String> {
         let margin = 20;
         let ring = Region {
             min: [
@@ -217,19 +231,39 @@ impl Repair<'_> {
                 (bounds.max[1] + margin).min(self.size[1] - TEXTURE_SIZE + 1),
             ],
         };
-        let mut origins = Vec::new();
+        let mut origins: [Vec<Point>; 2] = [Vec::new(), Vec::new()];
         for point in ring.points().step_by(3) {
             work.charge(1)?;
             let sample = texture_region(point);
-            if !self.occupied(sample) {
-                origins.push(point);
+            if self.occupied(sample) {
+                continue;
             }
+            let side = if let Some(model) = structure {
+                let [x, y] = sample.max.map(|v| v - 1);
+                let side = model.side(point);
+                if [[x, y], [point[0], y], [x, point[1]]]
+                    .into_iter()
+                    .any(|p| model.side(p) != side)
+                {
+                    continue;
+                }
+                side
+            } else {
+                0
+            };
+            origins[side].push(point);
         }
         let size = TEXTURE_SIZE * TEXTURE_SIZE;
-        let count = origins.len().min(MAX_TEXTURE_SAMPLES);
-        work.charge(count * size as usize * 3)?;
-        Ok((0..count)
-            .filter_map(|n| {
+        let limit = if structure.is_some() {
+            MAX_TEXTURE_SAMPLES / 2
+        } else {
+            MAX_TEXTURE_SAMPLES
+        };
+        let mut texture: [Vec<TextureSample>; 2] = [Vec::new(), Vec::new()];
+        for (samples, origins) in texture.iter_mut().zip(origins) {
+            let count = origins.len().min(limit);
+            work.charge(count * size as usize * 3)?;
+            samples.extend((0..count).filter_map(|n| {
                 let origin = origins[n * origins.len() / count];
                 let sample = texture_region(origin);
                 let mut mean = [0.0; 4];
@@ -255,9 +289,12 @@ impl Repair<'_> {
                 }
                 // Avoid breaking a single high-contrast edge into repeated
                 // texture fragments, while retaining recurring detail.
-                (peak < 42.0 || edge_count >= 18).then_some(TextureSample { origin, mean })
-            })
-            .collect())
+                ((peak < 42.0 || edge_count >= 18)
+                    && structure.is_none_or(|model| model.accepts_tone(origin, mean)))
+                .then_some(TextureSample { origin, mean })
+            }));
+        }
+        Ok(texture)
     }
 }
 
@@ -272,13 +309,26 @@ impl Guidance {
                     .or_else(|| patch.sample(repair, limit))
                     .unwrap_or([0.0; 4])
             }
+            Self::Texture {
+                structure: Some(model),
+                ..
+            } => model.color(point),
             _ => [0.0; 4],
         }
     }
 
     fn interior_color(&self, repair: &Repair<'_>, point: Point) -> Color {
         match self {
-            Self::Texture(samples) if !samples.is_empty() => texture_detail(repair, point, samples),
+            Self::Texture { samples, structure } => {
+                let side = structure.as_ref().map_or(0, |model| model.side(point));
+                let base = self.boundary_color(repair, point);
+                let samples = &samples[side];
+                if samples.is_empty() {
+                    return base;
+                }
+                let detail = texture_detail(repair, point, samples);
+                std::array::from_fn(|i| base[i] + detail[i])
+            }
             _ => self.boundary_color(repair, point),
         }
     }

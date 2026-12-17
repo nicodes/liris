@@ -394,6 +394,7 @@ function mount() {
         <button type="button" id="revision-review-open" aria-haspopup="dialog">${icon('undo-2')}Revision history…</button>
         <button type="button" id="action-recipe-open" aria-haspopup="dialog" hidden>${icon('book-open')}Editing actions…</button>
         <button type="button" id="asset-link-open" aria-haspopup="dialog" hidden>${icon('image')}Linked assets…</button>
+        <button type="button" id="organization-open" aria-haspopup="dialog" hidden>Organization projects…</button>
         <button type="button" id="project-sync-open" aria-haspopup="dialog" hidden>Project sync…</button>
         <button type="button" id="local-extension-open" aria-haspopup="dialog" hidden>${icon('book-open')}Local extensions…</button>
         <button type="button" id="font-collections-open" aria-haspopup="dialog" hidden>${icon('art-text')}Project fonts…</button>
@@ -742,7 +743,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP details">
@@ -940,6 +941,7 @@ function mount() {
   AssetLinksStudio.mount()
   ExtensionsStudio.mount()
   ProjectSyncStudio.mount()
+  OrganizationStudio.mount()
   RevisionReviewStudio.mount()
   $('#revision-review-open').addEventListener('click',RevisionReviewStudio.open)
   ActionRecipesStudio.mount()
@@ -4554,6 +4556,22 @@ function storyParagraphFields(story) {
   </fieldset>`
 }
 
+function storyRunFields() {
+  return `<fieldset id="story-run-fields">
+    <legend>Character formatting</legend>
+    <p class="muted">Select text in the saved manuscript. Enter a size, a color, or both.</p>
+    <div class="story-field-grid">
+      ${storyInput('run-size','Size (px)','','type="number" step="any" min="6" max="144"')}
+      ${storyInput('run-fill','Hex color','','pattern="#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})" placeholder="#495cc4"')}
+    </div>
+    <div class="publication-actions">
+      <button type="button" data-story-command="format-run">Apply to selection</button>
+      <button type="button" data-story-command="inherit-run-size">Inherit size</button>
+      <button type="button" data-story-command="inherit-run-fill">Inherit color</button>
+    </div>
+  </fieldset>`
+}
+
 function showStoryParagraph() {
   const fields=$('#story-paragraph-fields')
   if (!fields) return
@@ -4645,7 +4663,7 @@ function storyEditorContent(section,id) {
     <form id="story-form">${fields}
     <div class="story-form-actions">${id && !(section==='styles' && id==='body') ? `<button type="button" data-story-command="remove">Remove ${storySingular[section]}…</button>` : ''}
       <button type="submit" class="cta" id="story-apply">${id ? 'Save' : 'Create'} ${storySingular[section]}</button>
-    </div></form>${section==='stories' && entry ? storyParagraphFields(entry) : ''}`
+    </div></form>${section==='stories' && entry ? storyRunFields()+storyParagraphFields(entry) : ''}`
   if(section==='stories') content.querySelector('textarea').value=entry?.text ?? ''
   return content
 }
@@ -4687,6 +4705,8 @@ function syncStoryEditor() {
   const form=$('#story-form')
   const paragraphs=$('#story-paragraph-fields')
   if(paragraphs) paragraphs.disabled=stale||session.working
+  const runs=$('#story-run-fields')
+  if(runs) runs.disabled=stale||session.working
   $('#story-review-box').hidden=!stale
   $('#story-close').disabled=session.working
   $('#story-apply').disabled=stale||session.working
@@ -4753,6 +4773,11 @@ async function commitStoryEditor(edit,notice) {
     $('#story-paragraph-fields [name=paragraph]').value=edit.paragraph
     showStoryParagraph()
     focusControl($('#story-paragraph-fields [data-story-command=paragraph-style]'))
+  } else if (edit.action==='set_story_run') {
+    const editor=$('#story-manuscript')
+    const chars=[...editor.value]
+    focusControl(editor, false)
+    editor.setSelectionRange(chars.slice(0,edit.start).join('').length, chars.slice(0,edit.end).join('').length)
   } else focusControl($('#story-apply'))
 }
 
@@ -4773,6 +4798,22 @@ async function storyTool(command) {
     if(!paragraph.value || !paragraph.reportValidity()) return
     const style=$('#story-paragraph-fields [name=paragraph-style]').value || null
     return commitStoryEditor({action:'set_paragraph_style',id,paragraph:paragraph.valueAsNumber,style},'Paragraph style saved.')
+  }
+  if(['format-run','inherit-run-size','inherit-run-fill'].includes(command)) {
+    if(session.dirty) return storyMessage('','Save manuscript changes before formatting selected text.')
+    const editor=$('#story-manuscript')
+    const start=[...editor.value.slice(0,editor.selectionStart)].length
+    const end=[...editor.value.slice(0,editor.selectionEnd)].length
+    if(start===end) return storyMessage('','Select text in the manuscript first.')
+    const edit={action:'set_story_run',id,start,end}
+    if(command==='format-run') {
+      const size=$('#story-run-fields [name=run-size]'), fill=$('#story-run-fields [name=run-fill]')
+      if(!size.reportValidity() || !fill.reportValidity()) return
+      if(!size.value && !fill.value) return storyMessage('','Enter a size or color.')
+      if(size.value) edit.size=size.valueAsNumber
+      if(fill.value) edit.fill=fill.value
+    } else edit[command==='inherit-run-size'?'clear_size':'clear_fill']=true
+    return commitStoryEditor(edit,'Character formatting saved.')
   }
   if(session.dirty) return storyMessage('','Save or discard form changes before adjusting the thread.')
   const frame=frameById(id), owner=storyById(frame?.story)
@@ -14378,6 +14419,8 @@ const repairMethods = {
   texture: ['Create texture', 'Rebuild detail from nearby texture.'],
 }
 let photoRepairMethod = 'content-aware'
+let photoPreserveEdges = false
+let previewNextRepair = false
 const photoBrushTools = ['brush', 'eraser', 'clone', 'heal', 'repair']
 const isPhotoBrush = () => mode === 'photo' && photoBrushTools.includes(tool)
 const photoBrushMaxPoints = 8192
@@ -14418,7 +14461,7 @@ function syncRetouchSource(layer) {
     if (maskPainting) setRetouchStatus(!layer ? 'Mask selected · Unlock and show the image to edit.'
       : layer.raster.mask.enabled ? 'Editing mask · White reveals, black hides.' : 'Editing mask · Mask disabled.')
     else if (repairing) setRetouchStatus(layer
-      ? `${photoRepairMethod === 'content-aware' ? 'Spot repair' : repairMethods[photoRepairMethod][0]} · Paint over a blemish.`
+      ? `${photoRepairMethod === 'content-aware' ? 'Spot repair' : repairMethods[photoRepairMethod][0]}${photoPreserveEdges ? ' · Preserve edges' : ''} · ${previewNextRepair ? 'Next stroke opens a preview.' : 'Paint over a blemish.'}`
       : 'Select an unlocked, visible image layer.')
     return
   }
@@ -14508,7 +14551,7 @@ function photoStrokeSnapshot(layer) {
 
 function photoStrokeLabel(payload) {
   if (payload.op === 'paint') return payload.mode === 'erase' ? 'Eraser' : 'Brush'
-  if (payload.op === 'repair') return `Spot repair · ${repairMethods[payload.method ?? 'content-aware'][0]}`
+  if (payload.op === 'repair') return `Spot repair · ${repairMethods[payload.method ?? 'content-aware'][0]}${payload.preserve_edges ? ' · Preserve edges' : ''}`
   return {heal: 'Heal', clone: 'Clone'}[payload.op]
 }
 
@@ -14523,6 +14566,17 @@ async function commitPhotoStroke(payload, revision, retouch, layer) {
   if (pendingPhotoStroke) return
   const candidate = {payload, revision, retouch, target: photoStrokeSnapshot(layer),
     source: retouch ? photoStrokeSnapshot(retouch.source) : null}
+  if (previewNextRepair && payload.op === 'repair') {
+    previewNextRepair = false
+    Object.assign(candidate, {preview: true, reviewed: revision, board: activeBoard().id})
+    pendingPhotoStroke = candidate
+    $('#brush-options').hidePopover()
+    $('#photo-stroke-review').showModal()
+    updatePhotoBrushUI()
+    focusPhotoStrokeReview()
+    await loadPhotoRepairPreview(candidate)
+    return
+  }
   let conflict = false
   if (await apply([payload], revision, message => {
     conflict = /^revision conflict\b/i.test(message)
@@ -14554,6 +14608,7 @@ function photoStrokeReviewDialog() {
       <p id="photo-stroke-review-changes" role="status"></p>
       <figure id="photo-stroke-review-preview" hidden>
         <svg id="photo-stroke-review-thumbnail" role="img" aria-label="Saved target with pending stroke footprint"></svg>
+        <img id="photo-stroke-review-image" alt="Artboard after the proposed repair" hidden>
         <figcaption id="photo-stroke-review-caption">Saved target · shaded stroke area</figcaption>
       </figure>
     </div>
@@ -14594,6 +14649,11 @@ function syncPhotoStrokeReview() {
   const {payload, target, source, reviewed, working, error} = candidate
   const fresh = reviewed === doc.revision
   const thumbnail = $('#photo-stroke-review-thumbnail')
+  const image = $('#photo-stroke-review-image')
+  const rendered = candidate.preview && fresh && candidate.previewUrl
+  $('#photo-stroke-review-heading').textContent = candidate.preview ? 'Preview spot repair' : 'Review unsaved stroke'
+  $('#photo-stroke-review-description').textContent = candidate.preview ? 'Review the proposed repair, then apply or discard the stroke.' :
+    'The project changed before this stroke could be saved. Compare it with the saved target before applying.'
   const current = layers.get(target.id)
   const maskStroke = payload.target === 'mask'
   const currentMask = current?.raster?.mask
@@ -14610,7 +14670,7 @@ function syncPhotoStrokeReview() {
     const sourceName = currentSample ? title(currentSample) : source.name
     $('#photo-stroke-review-source').textContent = sourceName === source.id ? source.id : `${sourceName} (${source.id})`
   }
-  const comparison = fresh ? [
+  const comparison = candidate.preview && fresh ? `Saved revision ${reviewed}` : fresh ? [
     `Revision ${candidate.revision} → ${reviewed}.`,
     currentAsset ? `${maskStroke ? 'Mask' : 'Target'} pixels ${currentAsset === (maskStroke ? target.mask?.asset : target.asset) ? 'unchanged' : 'changed'}.` : '',
     maskStroke && currentMask && (currentMask.enabled !== target.mask?.enabled || currentMask.density !== target.mask?.density)
@@ -14620,8 +14680,13 @@ function syncPhotoStrokeReview() {
     currentSample?.raster?.asset ? `Sample pixels ${currentSample.raster.asset === source.asset ? 'unchanged' : 'changed'}.` : '',
   ].filter(Boolean).join(' ') : reviewed == null ? '' : 'The saved revision changed again. Review the latest version before applying.'
   $('#photo-stroke-review-changes').textContent = comparison
-  $('#photo-stroke-review-preview').hidden = !canShow
-  $('#photo-stroke-review-caption').textContent = maskStroke ? 'Saved mask · shaded stroke area' : 'Saved target · shaded stroke area'
+  $('#photo-stroke-review-preview').hidden = candidate.preview ? !rendered : !canShow
+  thumbnail.toggleAttribute('hidden', Boolean(candidate.preview))
+  image.hidden = !rendered
+  if (rendered && image.getAttribute('src') !== candidate.previewUrl) image.src = candidate.previewUrl
+  if (!rendered) image.removeAttribute('src')
+  $('#photo-stroke-review-caption').textContent = candidate.preview ? 'Proposed artboard' :
+    maskStroke ? 'Saved mask · shaded stroke area' : 'Saved target · shaded stroke area'
   thumbnail.setAttribute('aria-label', maskStroke ? 'Saved mask with pending stroke footprint' : 'Saved target with pending stroke footprint')
   if (thumbnail.dataset.asset !== previewKey) {
     thumbnail.dataset.asset = previewKey
@@ -14640,12 +14705,39 @@ function syncPhotoStrokeReview() {
   $('#photo-stroke-discard').disabled = Boolean(working)
   $('#photo-stroke-refresh').hidden = fresh
   $('#photo-stroke-refresh').disabled = Boolean(working)
-  $('#photo-stroke-apply').disabled = !fresh || Boolean(working || problem || error)
+  $('#photo-stroke-apply').disabled = !fresh || Boolean(working || problem || error || (candidate.preview && !rendered))
 }
 
 function focusPhotoStrokeReview() {
   $('.photo-stroke-review-body').scrollTop = 0
   $('#photo-stroke-review-heading').focus({preventScroll: true})
+}
+
+async function loadPhotoRepairPreview(candidate) {
+  candidate.working = 'Preparing repair preview…'
+  candidate.error = ''
+  candidate.previewController?.abort()
+  if (candidate.previewUrl) URL.revokeObjectURL(candidate.previewUrl)
+  candidate.previewUrl = null
+  const controller = candidate.previewController = new AbortController()
+  const revision = candidate.reviewed
+  syncPhotoStrokeReview()
+  try {
+    const {blob} = await postPhotoLibraryImage('/preview-repair',
+      {revision, board: candidate.board, change: candidate.payload}, controller.signal, 'image/png')
+    if (pendingPhotoStroke !== candidate || controller.signal.aborted) return
+    if (doc.revision !== revision) throw new Error('The project changed. Review the latest revision.')
+    candidate.previewUrl = URL.createObjectURL(blob)
+  } catch (error) {
+    if (pendingPhotoStroke !== candidate || controller.signal.aborted) return
+    candidate.reviewed = null
+    candidate.error = error.message || 'Could not preview the repair.'
+  } finally {
+    if (pendingPhotoStroke === candidate && !controller.signal.aborted) {
+      candidate.working = ''
+      syncPhotoStrokeReview()
+    }
+  }
 }
 
 async function refreshPhotoStrokeReview() {
@@ -14656,8 +14748,9 @@ async function refreshPhotoStrokeReview() {
   syncPhotoStrokeReview()
   try {
     await reloadState()
-    if (doc.revision <= candidate.revision) throw new Error('The latest saved revision is unavailable. Try again.')
+    if (!candidate.preview && doc.revision <= candidate.revision) throw new Error('The latest saved revision is unavailable. Try again.')
     candidate.reviewed = doc.revision
+    if (candidate.preview) await loadPhotoRepairPreview(candidate)
   } catch (error) {
     candidate.error = error.message || 'Could not load the saved revision. Try again.'
   } finally {
@@ -14669,7 +14762,7 @@ async function refreshPhotoStrokeReview() {
 
 async function applyReviewedPhotoStroke() {
   const candidate = pendingPhotoStroke
-  if (!candidate || candidate.working || candidate.error || busy || doc.revision !== candidate.reviewed
+  if (!candidate || candidate.working || candidate.error || (candidate.preview && !candidate.previewUrl) || busy || doc.revision !== candidate.reviewed
       || photoStrokeRetryProblem(candidate)) return
   candidate.working = 'Applying stroke…'
   syncPhotoStrokeReview()
@@ -14677,6 +14770,7 @@ async function applyReviewedPhotoStroke() {
   const saved = await apply([candidate.payload], candidate.reviewed, message => { failure = message })
   candidate.working = ''
   if (saved) {
+    if (candidate.preview) say('Spot repair applied.')
     retainRetouchAlignment(candidate.retouch)
     $('#photo-stroke-review').close()
     return
@@ -14695,6 +14789,9 @@ function setupPhotoStrokeReview() {
   $('#photo-stroke-apply').addEventListener('click', applyReviewedPhotoStroke)
   dialog.addEventListener('cancel', event => { if (pendingPhotoStroke?.working) event.preventDefault() })
   dialog.addEventListener('close', () => {
+    pendingPhotoStroke?.previewController?.abort()
+    if (pendingPhotoStroke?.previewUrl) URL.revokeObjectURL(pendingPhotoStroke.previewUrl)
+    $('#photo-stroke-review-image').removeAttribute('src')
     pendingPhotoStroke = null
     $('#photo-stroke-review-thumbnail').removeAttribute('data-asset')
     $('#photo-stroke-review-thumbnail').replaceChildren()
@@ -14714,6 +14811,8 @@ function photoBrushSettings() {
       <label id="repair-method-label" for="repair-method" hidden>Method</label>
       <select id="repair-method" hidden>${Object.entries(repairMethods).map(([value, [label]]) =>
         `<option value="${value}">${label}</option>`).join('')}</select>
+      <label id="repair-preserve-edges-label" for="repair-preserve-edges" hidden>Preserve edges</label>
+      <input id="repair-preserve-edges" type="checkbox" hidden>
       <label id="brush-color-field" for="brush-color">Color</label>
       <input id="brush-color" aria-label="Brush color" type="color" value="${photoBrush.color}">
       ${Object.entries(photoBrushFields).map(([key, [label, value, min, max, unit]]) => `
@@ -14729,6 +14828,7 @@ function photoBrushSettings() {
       <label for="clone-source-layer">Source layer</label><select id="clone-source-layer"></select>
       <label for="clone-aligned">Keep source aligned</label><input type="checkbox" id="clone-aligned" checked>
     </fieldset>
+    <button type="button" id="repair-preview-next" aria-pressed="false" hidden>Preview next stroke</button>
     <p class="muted">Size is measured in source pixels. Spacing is a percentage of brush size.</p>
     <p id="brush-problem" role="status" hidden></p>
   </section>`
@@ -14760,7 +14860,8 @@ function brushPayload(layer, points, retouch) {
   const settings = {id: layer.id, points, size: photoBrush.size, hardness: photoBrush.hardness / 100,
     opacity: photoBrush.opacity / 100, flow: photoBrush.flow / 100, spacing: photoBrush.spacing / 100,
     pressure: photoBrush.pressure}
-  if (tool === 'repair') return {op: 'repair', method: photoRepairMethod, ...settings}
+  if (tool === 'repair') return {op: 'repair', method: photoRepairMethod,
+    ...(photoPreserveEdges && photoRepairMethod === 'texture' ? {preserve_edges: true} : {}), ...settings}
   const mask = editsPhotoMask(layer)
   const target = mask ? {target: 'mask'} : {}
   return retouch
@@ -14907,10 +15008,16 @@ function updatePhotoBrushUI() {
   $('#mask-color-presets').hidden = !maskPainting || tool === 'eraser'
   $('#repair-method-label').hidden = $('#repair-method').hidden = !repairing
   $('#repair-method').value = photoRepairMethod
+  const texture = repairing && photoRepairMethod === 'texture'
+  $('#repair-preserve-edges-label').hidden = $('#repair-preserve-edges').hidden = !texture
+  $('#repair-preserve-edges').checked = photoPreserveEdges
+  $('#repair-preview-next').hidden = !repairing
+  $('#repair-preview-next').disabled = !layer
+  $('#repair-preview-next').setAttribute('aria-pressed', String(previewNextRepair))
   $('#brush-heading').textContent = maskPainting ? 'Mask brush settings' : repairing ? 'Spot repair settings' : tool === 'heal' ? 'Heal settings' : tool === 'clone' ? 'Clone settings' : 'Brush settings'
   const purpose = $('#retouch-purpose')
   purpose.hidden = !retouch && !repairing && !maskPainting
-  purpose.textContent = maskPainting ? 'White reveals, black hides and grays partially reveal. Eraser reveals.' : repairing ? `${repairMethods[photoRepairMethod][1]} The result appears after the stroke.` : tool === 'heal' ? 'Use sampled texture to repair a blemish while blending with nearby color and tone. The result appears after the stroke.'
+  purpose.textContent = maskPainting ? 'White reveals, black hides and grays partially reveal. Eraser reveals.' : repairing ? `${photoPreserveEdges ? 'Use clean pixels to follow a visible edge or corner.' : repairMethods[photoRepairMethod][1]} ${previewNextRepair ? 'The next stroke will open a preview.' : 'The result appears after the stroke.'}` : tool === 'heal' ? 'Use sampled texture to repair a blemish while blending with nearby color and tone. The result appears after the stroke.'
     : 'Copy pixels directly from the sampled area.'
   syncRetouchSource(layer)
   const raster = doc && mode === 'photo' && displayedLayer()?.raster
@@ -14962,6 +15069,15 @@ function setupPhotoBrush() {
   $('#repair-method').addEventListener('change', event => {
     const method = event.target.value
     if (Object.hasOwn(repairMethods, method)) photoRepairMethod = method
+    if (photoRepairMethod !== 'texture') photoPreserveEdges = false
+    updatePhotoBrushUI()
+  })
+  $('#repair-preserve-edges').addEventListener('change', event => {
+    photoPreserveEdges = photoRepairMethod === 'texture' && event.target.checked
+    updatePhotoBrushUI()
+  })
+  $('#repair-preview-next').addEventListener('click', () => {
+    previewNextRepair = !previewNextRepair
     updatePhotoBrushUI()
   })
   $('#clone-source-layer').addEventListener('change', event => {
@@ -27108,6 +27224,7 @@ function update(next) {
   preferencesPanel?.sync()
   RevisionReviewStudio.sync()
   ProjectSyncStudio.sync()
+  OrganizationStudio.sync()
   photoLibraryChanged()
   photoDevelopmentChanged()
   syncPhotoXmp()
@@ -27931,7 +28048,8 @@ function cliCommands(cli, filePath, shell) {
         command('heal', displayedLayer().id, '--points', '[[32.5,30.5],[44.5,30.5]]', '--source', '12.5,30.5',
           '--size', '18', '--if-revision', String(doc.revision)),
         command('repair', displayedLayer().id, '--points', '[[32.5,30.5]]', '--size', '18',
-          '--method', photoRepairMethod, '--if-revision', String(doc.revision)),
+          '--method', photoRepairMethod, ...(photoPreserveEdges ? ['--preserve-edges', 'true'] : []),
+          '--if-revision', String(doc.revision)),
         command('paint', displayedLayer().id, '--points', '[[10.5,12.5],[24.5,20.5,0.6]]', '--size', '20',
           '--pressure', 'both', '--if-revision', String(doc.revision)),
         command('adjust', displayedLayer().id, '--exposure', '1', '--if-revision', String(doc.revision)),

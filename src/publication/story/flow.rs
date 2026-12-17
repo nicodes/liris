@@ -11,7 +11,11 @@ use crate::{
     typography::{StoryAlign, StoryFont},
 };
 
-use super::{Frame, StoryBook, StoryStyle, tables::text_anchor};
+use super::{
+    Frame, StoryBook, StoryStyle,
+    runs::{self, Appearance},
+    tables::text_anchor,
+};
 use crate::publication::{
     CSS_PX_PER_MM,
     wrap::{PlacedObstacle, WrapGeometry, row_intervals},
@@ -284,11 +288,13 @@ pub(super) fn compose(
                 (number, (*style, font))
             })
             .collect();
+        let spans = runs::byte_spans(&story.text, &story.runs);
         let mut writer = FrameWriter {
             font,
             style,
             default: (*style, font),
             paragraphs,
+            spans: &spans,
             work: &mut work,
             line_count: &mut line_count,
             ink: &mut result.ink,
@@ -358,6 +364,7 @@ struct FrameWriter<'a, 'b> {
     style: &'a StoryStyle,
     default: (&'a StoryStyle, &'a StoryFont<'b>),
     paragraphs: BTreeMap<usize, (&'a StoryStyle, &'a StoryFont<'b>)>,
+    spans: &'a [(usize, usize, &'a Appearance)],
     work: &'a mut usize,
     line_count: &'a mut usize,
     ink: &'a mut Vec<Ink>,
@@ -371,6 +378,55 @@ struct StoryCursor<'a> {
     next_table: usize,
     tables: Vec<TablePlan<'a>>,
     reason: Reason,
+}
+
+struct MixedLine<'a, 'b> {
+    text: &'a str,
+    font: &'a StoryFont<'b>,
+    style: &'a StoryStyle,
+    spans: &'a [(usize, usize, &'a Appearance)],
+}
+
+impl MixedLine<'_, '_> {
+    fn intersects(&self, start: usize, end: usize) -> bool {
+        let index = self.spans.partition_point(|(_, to, _)| *to <= start);
+        self.spans
+            .get(index)
+            .is_some_and(|(from, _, _)| *from < end)
+    }
+
+    fn ratio(&self, appearance: Option<&Appearance>) -> f64 {
+        appearance
+            .and_then(|value| value.size)
+            .map_or(1.0, |size| size / self.style.size)
+    }
+
+    fn scale(&self, start: usize, end: usize) -> f64 {
+        runs::pieces(self.text, start, end, self.spans)
+            .map(|(_, appearance)| self.ratio(appearance))
+            .reduce(f64::max)
+            .unwrap_or(1.0)
+    }
+
+    fn fit(
+        &self,
+        start: usize,
+        limit: usize,
+        width: f64,
+        work: &mut usize,
+    ) -> Result<Result<Fit<'_>, Reason>, String> {
+        fit_line_with(&self.text[start..limit], width, |text| {
+            if !self.intersects(start, start + text.len()) {
+                return self.font.width(&tab_display(text), work);
+            }
+            runs::pieces(self.text, start, start + text.len(), self.spans)
+                .map(|(piece, appearance)| {
+                    self.font
+                        .width_scaled(&tab_display(piece), self.ratio(appearance), work)
+                })
+                .sum()
+        })
+    }
 }
 
 impl FrameWriter<'_, '_> {
@@ -419,8 +475,7 @@ impl FrameWriter<'_, '_> {
         let mut blocked = Vec::new();
         while cursor.offset < cursor.text.len() || cursor.next_table < cursor.tables.len() {
             self.use_paragraph(cursor.paragraph);
-            let line_height = self.font.height;
-            let step = self.line_step();
+            let base_step = self.line_step();
             let limit = cursor
                 .tables
                 .get(cursor.next_table)
@@ -463,20 +518,59 @@ impl FrameWriter<'_, '_> {
                     report.blocked_rows += 1;
                     table.overflow = RowOverflow::ArtworkExclusion;
                     cursor.reason = Reason::TableOverflow;
-                    y += step;
+                    y += base_step;
                 }
                 continue;
             }
+            let formatter = MixedLine {
+                text: cursor.text,
+                style: self.style,
+                font: self.font,
+                spans: self.spans,
+            };
+            let paragraph_end = cursor.offset
+                + cursor.text[cursor.offset..limit]
+                    .find('\n')
+                    .unwrap_or(limit - cursor.offset);
+            let mixed = formatter.intersects(cursor.offset, paragraph_end);
+            let mut estimate = 1.0;
+            let scale = loop {
+                row_intervals(
+                    obstacles,
+                    horizontal,
+                    [y, y + self.font.height * estimate],
+                    &mut blocked,
+                    &mut available,
+                );
+                if !mixed {
+                    break 1.0;
+                }
+                let mut offset = cursor.offset;
+                let mut tallest = None::<f64>;
+                for &[left, right] in &available {
+                    let fit = match formatter.fit(offset, limit, right - left, self.work)? {
+                        Ok(fit) => fit,
+                        Err(Reason::WordTooWide) if !blocked.is_empty() => continue,
+                        Err(_) => break,
+                    };
+                    let scale = formatter.scale(offset, offset + fit.visible.len());
+                    tallest = Some(tallest.map_or(scale, |prior| prior.max(scale)));
+                    let next = offset + fit.consumed;
+                    if next == limit || cursor.text[offset..next].ends_with('\n') {
+                        break;
+                    }
+                    offset = next;
+                }
+                let tallest = tallest.unwrap_or(1.0);
+                if tallest <= estimate || obstacles.is_empty() {
+                    break tallest;
+                }
+                estimate = tallest;
+            };
+            let line_height = self.font.height * scale;
             if y + line_height > bottom + 1e-7 {
                 break;
             }
-            row_intervals(
-                obstacles,
-                horizontal,
-                [y, y + line_height],
-                &mut blocked,
-                &mut available,
-            );
             let fragments_before = report.fragments;
             if available.is_empty() {
                 report.blocked_rows += 1;
@@ -484,7 +578,7 @@ impl FrameWriter<'_, '_> {
             for &[left, right] in &available {
                 let remaining = &cursor.text[cursor.offset..limit];
                 let width = right - left;
-                let line = match fit_line(remaining, width, self.font, self.work)? {
+                let line = match formatter.fit(cursor.offset, limit, width, self.work)? {
                     Ok(line) => line,
                     Err(Reason::WordTooWide) if !blocked.is_empty() => continue,
                     Err(error) => {
@@ -493,25 +587,63 @@ impl FrameWriter<'_, '_> {
                         return Ok(report);
                     }
                 };
-                if let Some(ink) = self.font.outline(&tab_display(line.visible), self.work)? {
-                    let delta = (width - ink.width).max(0.0)
-                        * match self.style.align {
-                            StoryAlign::Left => 0.0,
-                            StoryAlign::Center => 0.5,
-                            StoryAlign::Right => 1.0,
-                        };
-                    self.ink.push(Ink {
-                        page: frame.page.clone(),
-                        text: line.visible.to_owned(),
-                        family: self.font.family().to_owned(),
-                        size: self.style.size,
-                        path: ink.path,
-                        fill: self.style.fill.clone(),
-                        x: left + delta,
-                        y,
-                        width: ink.width.max(1.0),
-                        height: line_height.max(1.0),
-                    });
+                let align = match self.style.align {
+                    StoryAlign::Left => 0.0,
+                    StoryAlign::Center => 0.5,
+                    StoryAlign::Right => 1.0,
+                };
+                let end = cursor.offset + line.visible.len();
+                if !formatter.intersects(cursor.offset, end) {
+                    if let Some(ink) = self.font.outline(&tab_display(line.visible), self.work)? {
+                        let delta = (width - ink.width).max(0.0) * align;
+                        self.ink.push(Ink {
+                            page: frame.page.clone(),
+                            text: line.visible.to_owned(),
+                            family: self.font.family().to_owned(),
+                            size: self.style.size,
+                            path: ink.path,
+                            fill: self.style.fill.clone(),
+                            x: left + delta,
+                            y: y + self.font.baseline() * (scale - 1.0),
+                            width: ink.width.max(1.0),
+                            height: self.font.height.max(1.0),
+                        });
+                    }
+                } else {
+                    let mut pieces = Vec::new();
+                    let mut advance = 0.0;
+                    for (text, appearance) in
+                        runs::pieces(cursor.text, cursor.offset, end, self.spans)
+                    {
+                        let ratio = formatter.ratio(appearance);
+                        let shown = tab_display(text);
+                        if let Some(ink) = self.font.outline_scaled(&shown, ratio, self.work)? {
+                            let ink_width = ink.width;
+                            let fill = appearance
+                                .and_then(|value| value.fill.as_ref())
+                                .unwrap_or(&self.style.fill);
+                            pieces.push(Ink {
+                                page: frame.page.clone(),
+                                text: text.to_owned(),
+                                family: self.font.family().to_owned(),
+                                size: self.style.size * ratio,
+                                path: ink.path,
+                                fill: fill.clone(),
+                                x: advance,
+                                y: y + self.font.baseline() * (scale - ratio),
+                                width: ink_width.max(1.0),
+                                height: (self.font.height * ratio).max(1.0),
+                            });
+                            advance += ink_width;
+                        } else {
+                            advance += self.font.width_scaled(&shown, ratio, self.work)?;
+                        }
+                    }
+                    let origin = left + (width - advance).max(0.0) * align;
+                    for mut ink in pieces {
+                        ink.x += origin;
+                        self.ink.push(ink);
+                    }
                 }
                 cursor.offset += line.consumed;
                 report.end = cursor.offset;
@@ -525,7 +657,7 @@ impl FrameWriter<'_, '_> {
                 }
             }
             report.lines += usize::from(report.fragments != fragments_before);
-            y += step;
+            y += base_step * scale;
         }
         Ok(report)
     }
@@ -554,6 +686,14 @@ fn fit_line<'a>(
     font: &StoryFont<'_>,
     work: &mut usize,
 ) -> Result<Result<Fit<'a>, Reason>, String> {
+    fit_line_with(text, width, |text| font.width(&tab_display(text), work))
+}
+
+fn fit_line_with<'a>(
+    text: &'a str,
+    width: f64,
+    mut measure: impl FnMut(&str) -> Result<f64, String>,
+) -> Result<Result<Fit<'a>, Reason>, String> {
     let paragraph_end = text.find('\n').unwrap_or(text.len());
     let paragraph = &text[..paragraph_end];
     if paragraph_end == 0 {
@@ -581,7 +721,7 @@ fn fit_line<'a>(
     while min < max {
         let middle = min + (max - min) / 2;
         let end = stops[middle];
-        match font.width(&tab_display(&paragraph[..end]), work) {
+        match measure(&paragraph[..end]) {
             Ok(measure) if measure <= width + 1e-7 => min = middle + 1,
             Ok(_) => max = middle,
             Err(error) if error.contains("missing a glyph") => {

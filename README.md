@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2511606d029045ab66ae927875ad7dfbbbe1f9de06721d128dc28fe1d4e4ee5c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 080579cfe50c176c08201f549002f76fac58583279262d6e3d7ae816c8d91fd7 -->
 
 # Liris
 
@@ -89,6 +89,38 @@ liris draw undo local-copy.json --if-revision 1
 Publishing includes embedded assets and Undo and Redo history, even versions you removed from the visible page. Earlier snapshots remain in the shared folder. Local revision comments and sync checkpoints stay local. Saving a checkpoint advances your local write revision. Check it again before your next edit.
 
 If both copies have changed, review both versions. **Keep local and publish** uses `--resolve keep-local` with `sync-publish`. **Use shared copy** uses `--resolve use-shared` with `sync-pull`. A pull clears local Redo. A stale project revision or a changed shared head requires a new comparison. Folder permissions control access to every snapshot in it. Use a local filesystem with working locks and atomic file replacement.
+
+### Share with another organization on Linux
+
+A local service can keep its snapshots separate from client project directories. It uses a Unix socket and checks the numeric Linux user ID of each connection. Both organizations need accounts on the same Linux host. This feature is optional and opens no network port.
+
+Use a dedicated service account and separate accounts for people and agents. The service owns an empty private data directory with mode 0700 and a separate socket directory that clients may traverse but may not write. Keep the directories free of symbolic links. Run `liris org init private 'Field Studio' 12001` once as the service account, substituting the actual owner's user ID and data directory. Run `liris org serve private local/organization.sock` as that same service account. Keep its data and socket paths stable.
+
+Discover the supported operations without running a service.
+
+```sh
+liris org status
+liris org describe init
+liris org describe list
+liris org describe set-member
+liris org describe create-project
+liris org describe publish
+liris org describe checkout
+liris org describe issue-agent
+liris org describe grant-read
+liris org describe revoke-read
+liris org describe audit
+```
+
+From the owner's account, use `liris org list --socket /absolute/path/to/organization.sock --service-uid 12000` with the real service UID. Add these two options to each client command. Use current IDs and the access revision returned by the service. Compare a project to review its head before you publish a snapshot or check out a new local file. Publishing includes embedded data and Undo and Redo history. Earlier snapshots stay in service storage.
+
+- Use `create-project` and `set-member` for projects, editors and viewers. The initial administrator can create another organization with `create-org`. The project owner can use `grant-read` or `revoke-read` for a specific member of that organization. This read grant covers the selected project. Revocation blocks future access. Copies already checked out remain with their recipients.
+- Use `issue-agent` for a dedicated agent UID and a single project. Choose `read` or `publish` and a fresh credential output path. Deliver the file privately to that account. Supply it with `--credential-file` or use `--credential-file -` and pipe the credential through standard input. An agent needs both the correct OS identity and the credential. Revoke it with `revoke-agent`.
+- Use `audit` on either side to check access changes. The service retains its latest 1,024 events. Save any required history before older events roll off.
+
+To use the same service from the packaged Linux editor, open the project with `--org-socket PATH --org-service-uid UID`. Select **Organization projects** to compare, publish or open a new local copy. This connection is available in the desktop app and CLI. The browser interface stays local to its own project and optional shared folder.
+
+The explicit `--demo-same-uid true` option to `init` is for a disposable demonstration. Anyone running under the same account can reach its storage directly.
 
 ### Set local and project preferences
 
@@ -748,6 +780,26 @@ For a paragraph with one consistent size and color override, importing IDML crea
 
 Use `liris canvas inspect-indd document.indd` or **Open InDesign file** for a read-only look at embedded metadata and a thumbnail in an INDD or INDT file. Some files have neither. If a supported thumbnail is present, select **Place flattened preview** or run `liris canvas place-indd-preview book.json document.indd proof --x 24 --y 24 --if-revision 2` with your own project and revision. This adds one raster layer with the dimensions of the embedded preview. Its text and page objects remain flattened. To edit a binary InDesign document, export IDML from the source application. If a file with an INDD extension already contains an IDML package, Studio can open it for editing.
 
+### Format part of a manuscript
+
+Open **Publication text** in Canvas. Save any changes to the manuscript, select characters, enter a size or hex color in **Character formatting**, then choose **Apply to selection**. **Inherit size** and **Inherit color** remove their overrides independently.
+
+This example changes the first word of a paragraph, then lets its color follow the paragraph style again. CLI offsets count Unicode scalar values starting at zero and exclude the end. For example, a single smiling face counts as one scalar. An accented character made of a base and a combining mark counts as two.
+
+```sh
+liris canvas new field.json --width 420 --height 520
+liris canvas start-publication field.json --width-mm 105 --height-mm 148 --layout single
+liris canvas set-parent field.json parent-a --folios false
+liris canvas add-story field.json article --name 'The inlet' --text 'Harbor lights appear just before dusk.'
+liris canvas add-story-frame field.json entry --name 'Opening' --page page-1 --rect-mm 12,16,81,82 --story article
+liris canvas set-story-run field.json article 0 6 --size 24 --fill '#087b77' --if-revision 4
+liris canvas read-stories field.json
+liris canvas export-idml field.json field.idml --if-revision 5
+liris canvas set-story-run field.json article 0 6 --clear-fill true --if-revision 5
+```
+
+Direct size and color overrides can cross linked text frames and survive supported IDML exchange. Check line breaks and vertical placement after opening the file in another editor. Mixed leading and some character effects need loss review. Reflowable EPUB omits these overrides.
+
 ### Publish a book or a slide deck
 
 Choose **Projects → Export publication** in Canvas. A reflowable EPUB follows the stories, including text without a frame. Fixed-layout EPUB keeps each page at its original size. The PowerPoint export turns supported shapes and composed text boxes into editable slide elements. Check the conversion report for omissions before you export.
@@ -1267,6 +1319,16 @@ liris photo render sample.json repaired-surface.png
 ```
 
 In brush settings, choose **Content aware** to follow surrounding detail, **Proximity match** for a nearby patch or **Create texture** to rebuild detail from local samples. A proximity stroke with multiple dabs follows the same edges as Content aware. Use `--method content-aware`, `--method proximity` or `--method texture` from the CLI, or set `"method"` in an edit batch. Omitting the option chooses Content aware.
+
+In **Create texture**, try **Preserve edges** near a corner where the repair crosses two different surfaces. It is off by default. Use **Preview next stroke** to inspect the full result before committing. This option can change how detail is synthesized. Check the result against your own original.
+
+```sh
+liris photo new patch.json --width 160 --height 96 --background '#56775b'
+liris photo paint patch.json image --points '[[60,48],[80,48]]' --size 5 --color '#ffeed0'
+liris photo preview-repair patch.json image texture-preview.png --points '[[60,48],[80,48]]' --size 14 --method texture --preserve-edges true --if-revision 1
+liris photo repair patch.json image --points '[[60,48],[80,48]]' --size 14 --method texture --preserve-edges true --if-revision 1
+liris photo render patch.json texture-repaired.png
+```
 
 Spot repair uses surrounding pixels on that image. It works best on small marks with clean texture nearby. Check edges and fine details after the repair. Undo the stroke and try **Heal** to choose a sample yourself if the result looks wrong. Keep enough clean pixels around each mark. The brush can follow a consistent row or column of pixels, or look for matching patches up to 64 pixels away. The repair area and its border must fit 524,288 pixels. Each stroke allows up to 12 million search steps within the shared batch limit. Use a smaller brush or shorter strokes if a repair exceeds those limits.
 

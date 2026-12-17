@@ -14,6 +14,7 @@ mod audio_recording;
 mod inspection;
 mod library;
 mod material;
+mod organizations;
 mod photo_depth;
 mod plugin_bounce;
 mod preferences;
@@ -115,6 +116,8 @@ struct Options {
     title: Option<String>,
     progress_port: Option<NonZeroU16>,
     sync_root: Option<PathBuf>,
+    org_socket: Option<PathBuf>,
+    org_service_uid: Option<u32>,
 }
 
 struct Studio {
@@ -125,6 +128,7 @@ struct Studio {
     demo: bool,
     progress_port: Option<NonZeroU16>,
     sync_folder: Option<liris::SyncFolder>,
+    organizations: Option<organizations::Connection>,
     authority: String,
     localhost: String,
     uploads: Arc<Semaphore>,
@@ -428,8 +432,10 @@ pub(super) fn help() -> Value {
         "photo_routes":photo_routes,
         "examples":["liris studio drawing.json", "liris studio drawing.json --port 4391 --title Drawing"]
     });
-    help["desktop_bridge"] =
-        json!("liris studio --stdio PROJECT [--library DIR] [--sync-root DIR] [--title NAME]");
+    help["desktop_bridge"] = json!(
+        "liris studio --stdio PROJECT [--library DIR] [--sync-root DIR] [--title NAME] [--org-socket PATH --org-service-uid UID]"
+    );
+    help["desktop_organizations"] = json!({"available":liris::org::AVAILABLE,"requires":"--stdio --org-socket PATH --org-service-uid UID"});
     help["png_export"] = json!(
         "GET [PROJECT_PREFIX]/export.png with optional revision, board, frame, scale and background query options. A supplied revision must match the current project revision."
     );
@@ -756,6 +762,8 @@ pub(super) fn help() -> Value {
         "behavior":crate::photo::REPAIR_BEHAVIOR,
         "example":crate::photo::repair_example(),
         "methods":crate::photo::repair_methods(),
+        "preserve_edges":crate::photo::repair_edge_option(),
+        "preview":"POST [PROJECT_PREFIX]/preview-repair with revision, optional board, and change",
         "coordinates":crate::photo::PAINT_COORDINATES,
         "cli_describe":"liris photo describe repair"
     });
@@ -910,6 +918,9 @@ pub(super) fn run(args: &[String]) -> Result<Option<Value>, String> {
         return Err("The Studio desktop bridge does not accept network ports".into());
     }
     let options = parse_options(args)?;
+    if !native && (options.org_socket.is_some() || options.org_service_uid.is_some()) {
+        return Err("Organization access requires the Studio desktop bridge (--stdio)".into());
+    }
     let (studio, port) = Studio::open(options).map_err(|error| error.message)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -940,6 +951,8 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         title: None,
         progress_port: None,
         sync_root: None,
+        org_socket: None,
+        org_service_uid: None,
     };
     let mut port_set = false;
     for pair in flags.chunks_exact(2) {
@@ -954,6 +967,16 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             }
             "--library" if options.library.is_none() => options.library = Some(value.into()),
             "--sync-root" if options.sync_root.is_none() => options.sync_root = Some(value.into()),
+            "--org-socket" if options.org_socket.is_none() => {
+                options.org_socket = Some(value.into())
+            }
+            "--org-service-uid" if options.org_service_uid.is_none() => {
+                options.org_service_uid = Some(
+                    value
+                        .parse()
+                        .map_err(|_| "Expected a numeric organization service UID")?,
+                );
+            }
             "--title" if options.title.is_none() => options.title = Some(value.clone()),
             "--progress-port" if options.progress_port.is_none() => {
                 options.progress_port = Some(
@@ -962,7 +985,8 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                         .map_err(|_| "Expected a progress port from 1 to 65,535")?,
                 );
             }
-            "--port" | "--library" | "--title" | "--progress-port" | "--sync-root" => {
+            "--port" | "--library" | "--title" | "--progress-port" | "--sync-root"
+            | "--org-socket" | "--org-service-uid" => {
                 return Err(format!("Repeated {flag}"));
             }
             _ => {
@@ -977,6 +1001,15 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
 
 impl Studio {
     fn open(options: Options) -> ApiResult<(Self, u16)> {
+        let organizations = match (&options.org_socket, options.org_service_uid) {
+            (None, None) => None,
+            (Some(path), Some(uid)) => Some(organizations::Connection::open(path, uid)?),
+            _ => {
+                return Err(ApiError::invalid(
+                    "Specify both --org-socket and --org-service-uid",
+                ));
+            }
+        };
         let sync_folder = options
             .sync_root
             .map(liris::SyncFolder::open)
@@ -1016,6 +1049,7 @@ impl Studio {
                 demo,
                 progress_port: options.progress_port,
                 sync_folder,
+                organizations,
                 authority: String::new(),
                 localhost: String::new(),
                 uploads: Arc::new(Semaphore::new(2)),
@@ -1149,6 +1183,7 @@ impl Studio {
                     "id":info.id,"name":info.name,"filename":info.filename,"url":info.url,
                     "demo":is_demo, "wav_bounce":wav_bounce_capabilities(),
                     "project_sync":self.sync_folder.is_some(),
+                    "organizations":self.organizations.is_some(),
                     "aiff_bounce":crate::audio::aiff_help(),
                     "flac_bounce":crate::audio::flac_help(),
                     "bwf_bounce":crate::audio::bwf_help()
@@ -3184,6 +3219,7 @@ impl Studio {
             }
             Post::Extension(request) => request.run(self, &body),
             Post::ProjectSync(request) => request.run(self, &body),
+            Post::Organizations(request) => request.run(self, &body),
             Post::ActionRecipe(request) => request.run(self, &body),
             Post::Inspection(request) => request.execute(self, &body),
             Post::PublicationPress {
@@ -4152,6 +4188,31 @@ impl Studio {
                 .map_err(render_error)?;
                 Ok(json_reply(StatusCode::OK, output))
             }
+            Post::PreviewRepair(project) => {
+                let request: PreviewRepair = decode(&body, "Invalid repair preview body")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let mut snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let slot = Arc::clone(&self.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                crate::photo::repair_preview(&mut snapshot, request.change)
+                    .map_err(render_error)?;
+                let bytes = snapshot
+                    .document
+                    .render_png(request.board.as_deref(), 1, None)
+                    .map_err(render_error)?;
+                let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                Ok(response(StatusCode::OK, PNG, body))
+            }
             Post::PreviewEdit(project) => {
                 let request: PreviewEdit = decode(&body, "Invalid cut preview body")?;
                 let (_, path) = self.map_project(project.as_deref())?;
@@ -4242,6 +4303,14 @@ struct Revision {
 struct PreviewEdit {
     revision: u64,
     change: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewRepair {
+    revision: u64,
+    change: Value,
+    board: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -4479,6 +4548,7 @@ enum Post {
     Extension(extensions::Request),
     PluginBounce(plugin_bounce::Import),
     ProjectSync(project_sync::Request),
+    Organizations(organizations::Request),
     PdfRecognize(Option<String>),
     RevisionReview(Option<String>, bool),
     ActionRecipe(action_recipes::Request),
@@ -4526,6 +4596,7 @@ enum Post {
     PlaceSequence(Option<String>),
     PlaceMov(Option<String>, MovPlacement),
     PreviewEdit(Option<String>),
+    PreviewRepair(Option<String>),
     Prototype(Option<String>),
     Photos(Option<String>),
     PreviewDevelopment(Option<String>),
@@ -4601,6 +4672,9 @@ enum Edit {
 impl Post {
     fn from_path(path: &str, query: Option<&str>) -> ApiResult<Self> {
         let (project, endpoint) = project_route(path);
+        if let Some(request) = organizations::Request::parse(project, endpoint, query) {
+            return request.map(Self::Organizations);
+        }
         if let Some(request) = project_sync::Request::parse(project, endpoint, query) {
             return request.map(Self::ProjectSync);
         }
@@ -5045,6 +5119,12 @@ impl Post {
                         return Err(ApiError::invalid("Prototype preview takes JSON options"));
                     }
                     return Ok(Self::Prototype(id.map(str::to_owned)));
+                }
+                if operation == "preview-repair" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Repair preview takes JSON options"));
+                    }
+                    return Ok(Self::PreviewRepair(id.map(str::to_owned)));
                 }
                 if operation == "preview-edit" {
                     if query.is_some() {
@@ -6726,6 +6806,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/asset-links.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/organizations.js" => (
+            include_bytes!("../studio/organizations.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/project-sync.js" => (
             include_bytes!("../studio/project-sync.js"),
             "text/javascript; charset=utf-8",
@@ -7284,6 +7368,7 @@ where
         ),
         Post::Extension(request) => (JSON, request.max_bytes(), "Expected bounded extension JSON"),
         Post::ProjectSync(_) => (JSON, 4096, "Expected bounded sync JSON"),
+        Post::Organizations(_) => (JSON, 4096, "Expected bounded organization JSON"),
         Post::ActionRecipe(..) => (
             JSON,
             liris::ACTION_MAX_BYTES + 16 * 1024,
@@ -7293,6 +7378,7 @@ where
         | Post::PreviewColors(..)
         | Post::Prototype(..)
         | Post::PreviewEdit(..)
+        | Post::PreviewRepair(..)
         | Post::Edit(..) => (JSON, EDIT_LIMIT, "Expected a JSON body of at most 32 MiB"),
     };
     let content_type = single_header(headers, CONTENT_TYPE)
@@ -7359,6 +7445,18 @@ where
         || path.starts_with("//")
     {
         return Err(ApiError::invalid("Invalid request target"));
+    }
+    let (_, endpoint) = project_route(path);
+    if organizations::matches(endpoint) {
+        if matches!(transport, Transport::Loopback) || studio.organizations.is_none() {
+            return Err(ApiError::not_found(
+                "Organization access is available only in the configured desktop editor",
+            ));
+        }
+        if parts.method == Method::GET && endpoint == "organizations" {
+            let query = parts.uri.query().map(str::to_owned);
+            return blocking(move || organizations::list(&studio, query.as_deref())).await;
+        }
     }
     match parts.method {
         Method::GET => {

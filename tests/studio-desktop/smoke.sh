@@ -72,14 +72,14 @@ printf 'Desktop smoke artifacts: %s\n' "$output"
 mkdir -- "$output/package" "$output/profile" "$output/library"
 cp -pPR -- "$source_dir/." "$output/package/"
 
-if [[ "$target" == linux-x64 && "${GITHUB_ACTIONS:-}" == true ]] && ! unshare -Ur true 2>/dev/null; then
-  # The Ubuntu runner restricts unprivileged namespaces. Use Chrome's installed
-  # helper in the disposable copy only, with the renderer sandbox still enabled.
-  helper=/opt/google/chrome/chrome-sandbox
-  if [[ ! -x "$helper" || "$(stat -Lc '%u:%a' "$helper")" != 0:4755 ]]; then
-    printf 'No root-owned Chromium sandbox helper at %s\n' "$helper" >&2
+if [[ "$target" == linux-x64 && -n "${LIRIS_DESKTOP_TEST_SANDBOX:-}" ]]; then
+  helper="$LIRIS_DESKTOP_TEST_SANDBOX"
+  if [[ "$helper" != /* || -L "$helper" || ! -f "$helper" || ! -x "$helper" \
+      || "$(stat -c '%u:%a' "$helper")" != 0:4755 ]]; then
+    printf 'Expected a root-owned Linux sandbox helper at %s\n' "$helper" >&2
     exit 1
   fi
+  cmp "$source_dir/chrome-sandbox" "$helper"
   ln -sfn -- "$helper" "$output/package/chrome-sandbox"
 fi
 

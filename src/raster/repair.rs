@@ -33,6 +33,8 @@ pub(crate) struct RepairStroke {
     points: Vec<BrushPoint>,
     #[serde(default)]
     method: RepairMethod,
+    #[serde(default)]
+    preserve_edges: bool,
     #[serde(flatten)]
     settings: DabSettings,
 }
@@ -43,6 +45,9 @@ impl Document {
         stroke: RepairStroke,
         processed_pixels: &mut u64,
     ) -> Result<(), String> {
+        if stroke.preserve_edges && !matches!(stroke.method, RepairMethod::Texture) {
+            return Err("Preserve edges requires the texture repair method".into());
+        }
         let index = self.unlocked_index(&stroke.id)?;
         let raster = self.layers[index]
             .raster
@@ -73,6 +78,7 @@ impl Document {
         };
         let changed = repair.fill_with_method(
             stroke.method,
+            stroke.preserve_edges,
             &mut output,
             stroke.settings.opacity,
             &mut budget,

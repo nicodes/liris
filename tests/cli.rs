@@ -11713,6 +11713,7 @@ fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
             "--flow",
             "--spacing",
             "--method",
+            "--preserve-edges",
             "--pressure",
             "--if-revision"
         ]
@@ -11750,6 +11751,8 @@ fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
         ("--color", "#ffffff"),
         ("--mode", "normal"),
         ("--method", "unknown"),
+        ("--preserve-edges", "true"),
+        ("--preserve-edges", "yes"),
         ("--if-revision", "1"),
     ] {
         workspace.workspace_fails(
@@ -21706,6 +21709,116 @@ fn canvas_idml_preserves_named_styles_in_mixed_stories_and_reviews_inline_loss()
 }
 
 #[test]
+fn canvas_story_runs_keep_unicode_offsets_properties_and_history() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("canvas", args);
+    canvas(&["new", PROJECT, "--width", "320", "--height", "320"]);
+    canvas(&[
+        "start-publication",
+        PROJECT,
+        "--width-mm",
+        "100",
+        "--height-mm",
+        "90",
+    ]);
+    canvas(&[
+        "add-story",
+        PROJECT,
+        "text",
+        "--name",
+        "Fixture",
+        "--text",
+        "A😀é B",
+    ]);
+    canvas(&[
+        "add-story-frame",
+        PROJECT,
+        "first",
+        "--name",
+        "First",
+        "--page",
+        "page-1",
+        "--rect-mm",
+        "10,12,55,35",
+        "--story",
+        "text",
+    ]);
+    canvas(&[
+        "set-story-run",
+        PROJECT,
+        "text",
+        "1",
+        "3",
+        "--size",
+        "24",
+        "--fill",
+        "#783488",
+        "--if-revision",
+        "3",
+    ]);
+    canvas(&[
+        "set-story-run",
+        PROJECT,
+        "text",
+        "1",
+        "2",
+        "--fill",
+        "#114466",
+        "--if-revision",
+        "4",
+    ]);
+    fails(&[
+        "set-story-run",
+        PROJECT,
+        "text",
+        "1",
+        "2",
+        "--clear-size",
+        "true",
+        "--if-revision",
+        "4",
+    ]);
+    fails(&[
+        "set-story-run",
+        PROJECT,
+        "text",
+        "1",
+        "6",
+        "--size",
+        "14",
+        "--if-revision",
+        "5",
+    ]);
+    let edited = canvas(&["read-stories", PROJECT]);
+    assert_eq!(
+        edited["stories"][0]["runs"],
+        json!([
+            {"start":1,"end":2,"size":24.0,"fill":"#114466"},
+            {"start":2,"end":3,"size":24.0,"fill":"#783488"}
+        ])
+    );
+    canvas(&[
+        "export-idml",
+        PROJECT,
+        "story.idml",
+        "--allow-loss",
+        "true",
+        "--if-revision",
+        "5",
+    ]);
+    canvas(&["import-idml", "roundtrip.json", "story.idml"]);
+    let reopened = canvas(&["read-stories", "roundtrip.json"]);
+    assert_eq!(reopened["stories"][0]["text"], "A😀é B");
+    assert_eq!(reopened["stories"][0]["runs"], edited["stories"][0]["runs"]);
+    canvas(&["undo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(
+        canvas(&["read-stories", PROJECT])["stories"][0]["runs"],
+        json!([{"start":1,"end":3,"size":24.0,"fill":"#783488"}])
+    );
+}
+
+#[test]
 fn canvas_indd_preflights_bounded_native_metadata_and_guards_existing_projects() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 
@@ -28129,4 +28242,293 @@ fn project_sync_serializes_two_first_publications_without_clobbering() {
     assert_eq!(result["comparison"]["head"]["generation"], 1);
     assert_eq!(ws.ok(&["inspect", winner])["revision"], 2);
     assert_eq!(ws.ok(&["inspect", loser])["revision"], 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn organization_access_local_service_guards_archives_agents_and_audit() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::process::Child;
+
+    struct Running(Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let ws = Workspace::new();
+    let uid = ws.0.metadata().unwrap().uid().to_string();
+    let root = ws.0.join("data");
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    ws.workspace_fails("org", &["init", "data", "Field studio", &uid]);
+    let initial = ws.workspace_ok(
+        "org",
+        &[
+            "init",
+            "data",
+            "Field studio",
+            &uid,
+            "--demo-same-uid",
+            "true",
+        ],
+    );
+    let organization = initial["organization"].as_str().unwrap();
+    assert_eq!(initial["demo_same_uid"], true);
+    assert_eq!(ws.workspace_ok("org", &["status"])["available"], true);
+    let start = |socket: &str| {
+        let mut server = Running(
+            ws.workspace_command("org", &["serve", "data", socket])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap(),
+        );
+        let mut line = String::new();
+        BufReader::new(server.0.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let status: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(status["ready"], true);
+        server
+    };
+    let describe = ws.workspace_ok("org", &["describe", "publish"]);
+    assert_eq!(describe, ws.workspace_ok("org", &["publish", "--help"]));
+    assert_eq!(describe["verb"], "publish");
+    assert_eq!(
+        describe["required_client_options"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(describe["examples"].as_array().unwrap().len(), 1);
+    let service = start("s");
+    let call = |args: &[&str]| {
+        let mut command = ws.workspace_command("org", args);
+        command
+            .args(["--socket", "s", "--service-uid", &uid])
+            .output()
+            .unwrap()
+    };
+    let success = |args: &[&str]| {
+        let result = call(args);
+        assert!(
+            result.status.success(),
+            "{}: {}",
+            args[0],
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let failure = |args: &[&str]| {
+        let result = call(args);
+        assert!(!result.status.success(), "unexpected success: {}", args[0]);
+    };
+    ws.workspace_fails(
+        "org",
+        &["list", "--socket", "s", "--service-uid", "4294967294"],
+    );
+    assert_eq!(success(&["list"])["organizations"][0]["id"], organization);
+    let a = success(&[
+        "create-project",
+        organization,
+        "Field report",
+        "--if-access",
+        "0",
+    ]);
+    let b = success(&[
+        "create-project",
+        organization,
+        "Private draft",
+        "--if-access",
+        "1",
+    ]);
+    let a = a["id"].as_str().unwrap();
+    let b = b["id"].as_str().unwrap();
+
+    ws.create_project();
+    ws.create_dot();
+    let state = success(&["compare", a]);
+    assert!(state["head"].is_null());
+    assert_eq!(state["access_revision"], 2);
+    let publish = |guard| {
+        success(&[
+            "publish",
+            a,
+            PROJECT,
+            "--if-access",
+            "2",
+            "--if-head",
+            guard,
+            "--if-revision",
+            "1",
+            "--allow-history",
+            "true",
+        ])
+    };
+    failure(&[
+        "publish",
+        a,
+        PROJECT,
+        "--if-access",
+        "2",
+        "--if-head",
+        "empty",
+        "--if-revision",
+        "0",
+        "--allow-history",
+        "true",
+    ]);
+    let shared = publish("empty");
+    let head = shared["head"]["token"].as_str().unwrap();
+    let digest = shared["head"]["snapshot"]["digest"].as_str().unwrap();
+    let blob = root.join(format!("snapshot-{digest}.json"));
+    let archive = fs::read(&blob).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&archive).unwrap()["past"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    failure(&[
+        "publish",
+        a,
+        PROJECT,
+        "--if-access",
+        "2",
+        "--if-head",
+        "empty",
+        "--if-revision",
+        "1",
+        "--allow-history",
+        "true",
+    ]);
+    success(&[
+        "checkout",
+        a,
+        "received.json",
+        "--if-access",
+        "2",
+        "--if-head",
+        head,
+    ]);
+    assert_eq!(fs::read(ws.0.join("received.json")).unwrap(), archive);
+    failure(&[
+        "checkout",
+        a,
+        "received.json",
+        "--if-access",
+        "2",
+        "--if-head",
+        head,
+    ]);
+
+    let issued = success(&[
+        "issue-agent",
+        a,
+        &uid,
+        "read",
+        "--if-access",
+        "2",
+        "--credential-output",
+        "agent.key",
+    ]);
+    let agent = issued["agent"].as_str().unwrap();
+    assert_eq!(issued["credential_saved"], true);
+    let key_path = ws.0.join("agent.key");
+    let key = fs::read_to_string(&key_path).unwrap();
+    assert_eq!(key.len(), 64);
+    assert_eq!(key_path.metadata().unwrap().mode() & 0o777, 0o600);
+    assert!(!issued.to_string().contains(&key));
+    let listed = success(&["list", "--credential-file", "agent.key"]);
+    assert_eq!(listed["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["projects"][0]["id"], a);
+    failure(&["compare", b, "--credential-file", "agent.key"]);
+    failure(&[
+        "publish",
+        a,
+        PROJECT,
+        "--if-access",
+        "3",
+        "--if-head",
+        head,
+        "--if-revision",
+        "1",
+        "--allow-history",
+        "true",
+        "--credential-file",
+        "agent.key",
+    ]);
+    let mut child = ws
+        .workspace_command(
+            "org",
+            &[
+                "compare",
+                a,
+                "--socket",
+                "s",
+                "--service-uid",
+                &uid,
+                "--credential-file",
+                "-",
+            ],
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(key.as_bytes())
+        .unwrap();
+    assert!(child.wait_with_output().unwrap().status.success());
+    success(&["revoke-agent", a, agent, "--if-access", "3"]);
+    failure(&["compare", a, "--credential-file", "agent.key"]);
+
+    let other = success(&["create-org", "Review studio", &uid, "--if-access", "4"]);
+    let other = other["id"].as_str().unwrap();
+    success(&["grant-read", a, other, &uid, "--if-access", "5"]);
+    failure(&[
+        "checkout",
+        a,
+        "stale.json",
+        "--if-access",
+        "5",
+        "--if-head",
+        head,
+    ]);
+    assert!(!ws.0.join("stale.json").exists());
+    success(&["revoke-read", a, other, &uid, "--if-access", "6"]);
+    let audit = success(&["audit", other]);
+    for action in ["grant-read", "revoke-read"] {
+        assert!(
+            audit["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| event["operation"] == action)
+        );
+    }
+    assert!(
+        !fs::read_to_string(root.join("organization.json"))
+            .unwrap()
+            .contains(&key)
+    );
+    drop(service);
+    let _reopened = start("r");
+    assert_eq!(
+        ws.workspace_ok(
+            "org",
+            &["compare", a, "--socket", "r", "--service-uid", &uid]
+        )["head"]["token"],
+        head
+    );
+    assert_eq!(fs::read(blob).unwrap(), archive);
 }

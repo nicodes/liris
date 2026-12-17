@@ -5,6 +5,7 @@ use std::{
 
 use serde_json::Value;
 
+use crate::publication::story::runs;
 use crate::publication::{Side, scene::PublicationScene};
 use crate::{Blend, Document, Shape};
 
@@ -104,6 +105,12 @@ pub(super) fn model(document: &Document) -> Result<Layout, String> {
                 .get("paragraph_styles")
                 .map(|styles| {
                     serde_json::from_value(styles.clone()).expect("native paragraph styles")
+                })
+                .unwrap_or_default(),
+            runs: story
+                .get("runs")
+                .map(|runs| {
+                    serde_json::from_value(runs.clone()).expect("native character formatting")
                 })
                 .unwrap_or_default(),
             order: story["frames"]
@@ -328,6 +335,13 @@ impl<'a> Writer<'a> {
             }
         }
         colors.extend(self.model.styles.iter().map(|style| canonical(&style.fill)));
+        colors.extend(self.model.stories.iter().flat_map(|story| {
+            story
+                .runs
+                .iter()
+                .filter_map(|run| run.appearance.fill.as_deref())
+                .map(canonical)
+        }));
         let mut graphic = root("Graphic");
         graphic.push_str("<Color Self=\"Color/Black\" Name=\"Black\" Model=\"Process\" Space=\"RGB\" ColorValue=\"0 0 0\"/><Color Self=\"Color/Paper\" Name=\"Paper\" Model=\"Process\" Space=\"RGB\" ColorValue=\"255 255 255\"/><Swatch Self=\"Swatch/None\" Name=\"None\"/>");
         for (index, color) in colors.into_iter().enumerate() {
@@ -512,6 +526,8 @@ impl<'a> Writer<'a> {
             writeln!(xml,"<Story Self=\"{id}\" AppliedTOCStyle=\"n\" TrackChanges=\"false\" StoryTitle=\"{}\"><StoryPreference StoryOrientation=\"Horizontal\" StoryDirection=\"LeftToRightDirection\"/>",esc(&story.name)).unwrap();
             let lines = story.text.split('\n');
             let count = lines.clone().count();
+            let spans = runs::byte_spans(&story.text, &story.runs);
+            let mut offset = 0;
             for (index, line) in lines.enumerate() {
                 let style = self.style_id(
                     story
@@ -519,11 +535,34 @@ impl<'a> Writer<'a> {
                         .get(&(index + 1))
                         .unwrap_or(&story.style),
                 );
-                write!(xml,"<ParagraphStyleRange AppliedParagraphStyle=\"{style}\"><CharacterStyleRange AppliedCharacterStyle=\"CharacterStyle/$ID/[No character style]\"><Content>{}</Content>",esc(line)).unwrap();
-                if index + 1 < count {
-                    xml.push_str("<Br/>");
+                write!(
+                    xml,
+                    "<ParagraphStyleRange AppliedParagraphStyle=\"{style}\">"
+                )
+                .unwrap();
+                let end = offset + line.len() + usize::from(index + 1 < count);
+                if end == offset {
+                    xml.push_str("<CharacterStyleRange AppliedCharacterStyle=\"CharacterStyle/$ID/[No character style]\"><Content></Content></CharacterStyleRange>");
                 }
-                xml.push_str("</CharacterStyleRange></ParagraphStyleRange>\n");
+                for (text, appearance) in runs::pieces(&story.text, offset, end, &spans) {
+                    xml.push_str("<CharacterStyleRange AppliedCharacterStyle=\"CharacterStyle/$ID/[No character style]\"");
+                    if let Some(appearance) = appearance {
+                        if let Some(size) = appearance.size {
+                            write!(xml, " PointSize=\"{}\"", size / PX_PER_PT).unwrap();
+                        }
+                        if let Some(fill) = &appearance.fill {
+                            write!(xml, " FillColor=\"{}\"", self.paint(fill)).unwrap();
+                        }
+                    }
+                    let visible = text.strip_suffix('\n').unwrap_or(text);
+                    write!(xml, "><Content>{}</Content>", esc(visible)).unwrap();
+                    if text.ends_with('\n') {
+                        xml.push_str("<Br/>");
+                    }
+                    xml.push_str("</CharacterStyleRange>");
+                }
+                offset = end;
+                xml.push_str("</ParagraphStyleRange>\n");
             }
             xml.push_str("</Story></idPkg:Story>");
             self.add("Story", format!("Stories/Story_{id}.xml"), xml);

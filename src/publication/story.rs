@@ -8,6 +8,7 @@ use crate::{Document, FontPool, typography::StoryAlign};
 use super::{Publication, label, scene::PublicationScene, wrap::WrapGeometry};
 
 mod flow;
+pub(super) mod runs;
 mod tables;
 pub(super) use flow::Flow;
 use flow::FlowCache;
@@ -75,6 +76,8 @@ struct Story {
     style: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     paragraph_styles: BTreeMap<usize, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    runs: Vec<runs::Run>,
     frames: Vec<String>,
 }
 
@@ -129,6 +132,9 @@ impl Default for StoryBook {
 }
 
 impl StoryBook {
+    pub(super) fn has_character_formatting(&self) -> bool {
+        self.stories.iter().any(|story| !story.runs.is_empty())
+    }
     pub(super) fn has_edition_tables(&self) -> bool {
         !self.tables.is_empty()
     }
@@ -241,6 +247,8 @@ pub(crate) enum StoryEdit {
         style: String,
         #[serde(skip)]
         paragraph_styles: BTreeMap<usize, String>,
+        #[serde(skip)]
+        runs: Vec<runs::Run>,
     },
     SetStory {
         id: String,
@@ -255,6 +263,19 @@ pub(crate) enum StoryEdit {
         id: String,
         paragraph: usize,
         style: Option<String>,
+    },
+    SetStoryRun {
+        id: String,
+        start: usize,
+        end: usize,
+        #[serde(default, deserialize_with = "crate::present")]
+        size: Option<f64>,
+        #[serde(default, deserialize_with = "crate::present")]
+        fill: Option<String>,
+        #[serde(default)]
+        clear_size: bool,
+        #[serde(default)]
+        clear_fill: bool,
     },
     RemoveStory {
         id: String,
@@ -416,6 +437,7 @@ impl StoryBook {
             label(&story.name)?;
             self.style(&story.style)?;
             let paragraphs = story.text.split('\n').count();
+            runs::validate(&story.runs, story.text.chars().count())?;
             for (&paragraph, style) in &story.paragraph_styles {
                 self.style(style)?;
                 if !(1..=paragraphs).contains(&paragraph) {
@@ -527,12 +549,14 @@ impl StoryBook {
                 text,
                 style,
                 paragraph_styles,
+                runs,
             } => self.stories.push(Story {
                 id,
                 name,
                 text,
                 style,
                 paragraph_styles,
+                runs,
                 frames: Vec::new(),
             }),
             StoryEdit::SetStory {
@@ -547,13 +571,38 @@ impl StoryBook {
                     story.name = name;
                 }
                 if let Some(text) = text {
+                    if text.chars().count() > MAX_STORY_CHARS {
+                        return Err(format!(
+                            "story supports at most {MAX_STORY_CHARS} characters"
+                        ));
+                    }
                     tables::remap_anchors(&mut self.tables, &story.id, &story.text, &text)?;
                     story.remap_paragraph_styles(&text);
+                    story.runs = runs::remap(&story.runs, &story.text, &text);
                     story.text = text;
                 }
                 if let Some(style) = style {
                     story.style = style;
                 }
+            }
+            StoryEdit::SetStoryRun {
+                id,
+                start,
+                end,
+                size,
+                fill,
+                clear_size,
+                clear_fill,
+            } => {
+                let position = self.story_index(&id)?;
+                let story = &mut self.stories[position];
+                story.runs = runs::apply(
+                    &story.runs,
+                    story.text.chars().count(),
+                    start..end,
+                    runs::Appearance { size, fill },
+                    (clear_size, clear_fill),
+                )?;
             }
             StoryEdit::SetParagraphStyle {
                 id,

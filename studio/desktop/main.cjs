@@ -74,16 +74,27 @@ async function sourceRequest(request, bridge) {
 }
 
 function parseArguments() {
-  const values = process.argv.slice(app.isPackaged ? 1 : 2)
+  // Electron only adds an application path for a default-app launch.
+  const values = process.argv.slice(process.defaultApp ? 2 : 1)
   const [project, ...options] = values
-  if (project?.startsWith('-') || options.length % 2) throw Error('Expected a project path and optional --library, --sync-root and --title values.')
+  if (project?.startsWith('-') || options.length % 2) throw Error('Expected a project path and option values.')
   const passed = new Map()
   for (let i = 0; i < options.length; i += 2) {
     const [key, value] = options.slice(i, i+2)
-    if (!['--library', '--sync-root', '--title'].includes(key) || passed.has(key) || !value || value.startsWith('--')) {
-      throw Error('Studio accepts one --library, one --sync-root and one --title option.')
+    if (!['--library', '--sync-root', '--title', '--org-socket', '--org-service-uid'].includes(key) || passed.has(key) || !value || value.startsWith('--')) {
+      throw Error('Invalid or repeated Studio option.')
     }
-    passed.set(key, key === '--title' ? value : path.resolve(value))
+    passed.set(key, ['--title', '--org-service-uid'].includes(key) ? value : path.resolve(value))
+  }
+  if (passed.has('--org-socket') !== passed.has('--org-service-uid')) {
+    throw Error('Specify both --org-socket and --org-service-uid for organization access.')
+  }
+  if (passed.has('--org-socket') && process.platform !== 'linux') {
+    throw Error('Organization access requires the Linux desktop editor.')
+  }
+  const uid = passed.get('--org-service-uid')
+  if (uid !== undefined && (!/^\d+$/.test(uid) || Number(uid) > 0xFFFFFFFF)) {
+    throw Error('Expected a numeric organization service UID.')
   }
   return {project:project && path.resolve(project), options:[...passed].flat()}
 }

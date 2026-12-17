@@ -93,6 +93,7 @@ struct Story {
     text: String,
     style: String,
     paragraph_styles: BTreeMap<usize, String>,
+    runs: Vec<super::story::runs::Run>,
     order: Vec<String>,
 }
 
@@ -301,6 +302,7 @@ impl PreparedIdml {
                 text: story.text.clone(),
                 style,
                 paragraph_styles,
+                runs: story.runs.clone(),
             });
             for frame in &story.order {
                 edits.push(story_edit(

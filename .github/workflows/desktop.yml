@@ -45,6 +45,25 @@ jobs:
       - name: Exercise the editor and reopen the project
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
+            # Ubuntu restricts user namespaces on its hosted image. Give the
+            # disposable test copy its own verified Electron sandbox helper.
+            if ! unshare -Ur true 2>/dev/null; then
+              name=$(<.artifacts/desktop/linux-x64.current)
+              [[ "$name" =~ ^linux-x64\.[[:alnum:]]{8}$ ]]
+              sandbox=".artifacts/desktop/$name/editor/chrome-sandbox"
+              digest=f16e2562837856845cfc8ebf4aa7f78b57fdadc6b69130509b1db87ce5d2f869
+              printf '%s  %s\n' "$digest" "$sandbox" | sha256sum --check
+              helper_dir=$(sudo -n mktemp -d /opt/liris-smoke.XXXXXXXX)
+              [[ "$helper_dir" =~ ^/opt/liris-smoke\.[[:alnum:]]{8}$ ]]
+              helper="$helper_dir/chrome-sandbox"
+              trap 'sudo -n unlink "$helper" || true; sudo -n rmdir "$helper_dir"' EXIT
+              sudo -n install -o root -g root -m 0644 "$sandbox" "$helper"
+              printf '%s  %s\n' "$digest" "$helper" | sudo -n sha256sum --check
+              sudo -n chmod 4755 "$helper"
+              sudo -n chgrp "$(id -g)" "$helper_dir"
+              sudo -n chmod 0710 "$helper_dir"
+              export LIRIS_DESKTOP_TEST_SANDBOX="$helper"
+            fi
             xvfb-run -a mise run e2e:desktop
           else
             mise run e2e:desktop

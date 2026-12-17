@@ -265,6 +265,42 @@ impl Reply {
     }
 }
 
+fn desktop_frame(
+    running: &mut Running,
+    method: &str,
+    target: &str,
+    origin: &str,
+    body: Option<Value>,
+) -> (u64, Vec<u8>) {
+    let header = serde_json::to_vec(&json!({
+        "method":method,"target":target,
+        "headers":[["origin",origin],["content-type","application/json"]]
+    }))
+    .unwrap();
+    let body = body
+        .map(|data| serde_json::to_vec(&data).unwrap())
+        .unwrap_or_default();
+    let input = running.0.stdin.as_mut().unwrap();
+    for data in [
+        &(header.len() as u32).to_be_bytes()[..],
+        &(body.len() as u32).to_be_bytes()[..],
+        &header,
+        &body,
+    ] {
+        input.write_all(data).unwrap();
+    }
+    input.flush().unwrap();
+    let stdout = running.0.stdout.as_mut().unwrap();
+    let mut prefix = [0; 8];
+    stdout.read_exact(&mut prefix).unwrap();
+    let mut reply = vec![0; u32::from_be_bytes(prefix[..4].try_into().unwrap()) as usize];
+    let mut bytes = vec![0; u32::from_be_bytes(prefix[4..].try_into().unwrap()) as usize];
+    stdout.read_exact(&mut reply).unwrap();
+    stdout.read_exact(&mut bytes).unwrap();
+    let reply: Value = serde_json::from_slice(&reply).unwrap();
+    (reply["status"].as_u64().unwrap(), bytes)
+}
+
 #[test]
 fn studio_desktop_frames_share_project_revisions_and_export() {
     let workspace = Workspace::new();
@@ -279,33 +315,7 @@ fn studio_desktop_frames_share_project_revisions_and_export() {
             .unwrap(),
     );
     let mut exchange = |method: &str, target: &str, origin: &str, body: Option<Value>| {
-        let header = serde_json::to_vec(&json!({
-            "method":method,"target":target,
-            "headers":[["origin",origin],["content-type","application/json"]]
-        }))
-        .unwrap();
-        let body = body
-            .map(|data| serde_json::to_vec(&data).unwrap())
-            .unwrap_or_default();
-        let input = running.0.stdin.as_mut().unwrap();
-        for data in [
-            &(header.len() as u32).to_be_bytes()[..],
-            &(body.len() as u32).to_be_bytes()[..],
-            &header,
-            &body,
-        ] {
-            input.write_all(data).unwrap();
-        }
-        input.flush().unwrap();
-        let stdout = running.0.stdout.as_mut().unwrap();
-        let mut prefix = [0; 8];
-        stdout.read_exact(&mut prefix).unwrap();
-        let mut reply = vec![0; u32::from_be_bytes(prefix[..4].try_into().unwrap()) as usize];
-        let mut bytes = vec![0; u32::from_be_bytes(prefix[4..].try_into().unwrap()) as usize];
-        stdout.read_exact(&mut reply).unwrap();
-        stdout.read_exact(&mut bytes).unwrap();
-        let reply: Value = serde_json::from_slice(&reply).unwrap();
-        (reply["status"].as_u64().unwrap(), bytes)
+        desktop_frame(&mut running, method, target, origin, body)
     };
     let origin = "liris-studio://editor";
     assert_eq!(exchange("GET", "//external.test/app", origin, None).0, 400);
@@ -6540,7 +6550,48 @@ fn studio_repair_import_and_edit_match_cli_and_reject_invalid_batches() {
     };
     let before = studio.get(&format!("{url}state")).json();
     let before_bytes = fs::read(project).unwrap();
-    let edit = json!({"op":"repair","id":"@selection","method":"texture","points":[[20.5,20.5]],"size":12});
+    let edit = json!({"op":"repair","id":"@selection","method":"texture","preserve_edges":true,"points":[[20.5,20.5]],"size":12});
+    let preview = |revision, change: Value| {
+        studio.post(
+            &format!("{url}preview-repair"),
+            json!({"revision":revision,"change":change}),
+        )
+    };
+    preview(1, edit.clone()).assert_status(409);
+    preview(0, json!({"op":"delete","id":"@selection"})).assert_status(422);
+    let mut unsupported = edit.clone();
+    unsupported["method"] = json!("proximity");
+    preview(0, unsupported.clone()).assert_status(422);
+    apply(0, json!([unsupported])).assert_status(422);
+    let proposed = preview(0, edit.clone());
+    proposed.assert_status(200);
+    let cli_preview = workspace
+        .liris()
+        .args([
+            "photo",
+            "preview-repair",
+            project,
+            "@selection",
+            "-",
+            "--points",
+            "[[20.5,20.5]]",
+            "--method",
+            "texture",
+            "--preserve-edges",
+            "true",
+            "--size",
+            "12",
+            "--if-revision",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli_preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli_preview.stderr)
+    );
+    assert_eq!(cli_preview.stdout, proposed.body);
     apply(1, json!([edit])).assert_status(409);
     apply(
         0,
@@ -6552,6 +6603,7 @@ fn studio_repair_import_and_edit_match_cli_and_reject_invalid_batches() {
     let after = studio.get(&format!("{url}state")).json();
     let png = studio.get(&format!("{url}export.png"));
     png.assert_status(200);
+    assert_eq!(png.body, proposed.body);
     let pixels = resvg::tiny_skia::Pixmap::decode_png(&png.body).unwrap();
     let spot = (20 * 40 + 20) * 4;
     assert_eq!(&pixels.data()[spot..spot + 4], &[160, 160, 160, 255]);
@@ -6574,6 +6626,8 @@ fn studio_repair_import_and_edit_match_cli_and_reject_invalid_batches() {
             "[[20.5,20.5]]",
             "--method",
             "texture",
+            "--preserve-edges",
+            "true",
             "--size",
             "12",
             "--if-revision",
@@ -14884,5 +14938,297 @@ fn studio_project_sync_is_opt_in_and_shares_cli_guards_and_checkpoints() {
             .unwrap()
             .len(),
         0
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn organization_desktop_only_routes_share_cli_guards_assets_and_audit() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let ws = Workspace::new();
+    ws.new_project("main.json");
+    ws.draw(&[
+        "create",
+        "main.json",
+        "rectangle",
+        "harbor",
+        "--x",
+        "3",
+        "--y",
+        "5",
+        "--width",
+        "18",
+        "--height",
+        "12",
+    ]);
+    let private = ws.0.join("private");
+    fs::create_dir(&private).unwrap();
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir(ws.0.join("sync")).unwrap();
+    let uid = ws.0.metadata().unwrap().uid().to_string();
+    let org_cli = |args: &[&str], connected| {
+        let mut command = ws.liris();
+        command.arg("org").args(args);
+        if connected {
+            command.args(["--socket", "s", "--service-uid", &uid]);
+        }
+        let result = command.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let boot = org_cli(
+        &[
+            "init",
+            "private",
+            "Source studio",
+            &uid,
+            "--demo-same-uid",
+            "true",
+        ],
+        false,
+    );
+    let source = boot["organization"].as_str().unwrap();
+    let mut service = Running(
+        ws.liris()
+            .args(["org", "serve", "private", "s"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(service.0.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ready"], true);
+
+    let created = org_cli(
+        &[
+            "create-project",
+            source,
+            "Harbor artwork",
+            "--if-access",
+            "0",
+        ],
+        true,
+    );
+    let remote = created["id"].as_str().unwrap();
+    let recipient = org_cli(
+        &["create-org", "Review studio", &uid, "--if-access", "1"],
+        true,
+    );
+    let recipient = recipient["id"].as_str().unwrap();
+
+    let http_attempt = ws
+        .liris()
+        .args([
+            "studio",
+            "main.json",
+            "--org-socket",
+            "s",
+            "--org-service-uid",
+            &uid,
+        ])
+        .output()
+        .unwrap();
+    assert!(!http_attempt.status.success());
+    assert!(String::from_utf8_lossy(&http_attempt.stderr).contains("--stdio"));
+    let http = ws.serve(&["main.json", "--library", "http-projects"]);
+    http.get("/organizations").assert_status(404);
+    http.post("/organizations/publish", json!({}))
+        .assert_status(404);
+    assert_eq!(http.get("/setup").json()["organizations"], false);
+
+    let mut native = Running(
+        ws.liris()
+            .args([
+                "studio",
+                "--stdio",
+                "main.json",
+                "--library",
+                "local",
+                "--sync-root",
+                "sync",
+                "--org-socket",
+                "s",
+                "--org-service-uid",
+                &uid,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let origin = "liris-studio://editor";
+    assert_eq!(
+        desktop_frame(
+            &mut native,
+            "POST",
+            "/organizations/audit",
+            "https://untrusted.test",
+            Some(json!({"organization":source}))
+        )
+        .0,
+        403
+    );
+    let mut frame = |method: &str, path: &str, body: Option<Value>, status: u64| {
+        let (actual, result) = desktop_frame(&mut native, method, path, origin, body);
+        assert_eq!(
+            actual,
+            status,
+            "{path}: {}",
+            String::from_utf8_lossy(&result)
+        );
+        serde_json::from_slice::<Value>(&result).unwrap()
+    };
+    let setup = frame("GET", "/setup", None, 200);
+    assert_eq!(setup["organizations"], true);
+    assert_eq!(setup["project_sync"], true);
+    assert!(setup.get("org_socket").is_none());
+    assert!(setup.get("org_service_uid").is_none());
+    let available = frame("GET", "/organizations", None, 200);
+    assert_eq!(available["organizations"][0]["role"], "owner");
+    assert_eq!(available["demo_same_uid"], true);
+    assert_eq!(available["projects"][0]["can_manage_access"], true);
+    frame(
+        "POST",
+        "/organizations/compare",
+        Some(json!({"project":remote,"credential":"injection"})),
+        400,
+    );
+    frame(
+        "POST",
+        "/project-sync/compare",
+        Some(json!({"channel":"independent"})),
+        200,
+    );
+    let reviewed = frame(
+        "POST",
+        "/organizations/compare",
+        Some(json!({"project":remote})),
+        200,
+    );
+    assert_eq!(reviewed["local_revision"], 1);
+    assert!(reviewed["artwork_matches"].is_null());
+    ws.draw(&["move", "main.json", "harbor", "--x", "9", "--y", "8"]);
+    let publish = |revision, allow| {
+        json!({"project":remote,"if_revision":revision,"if_access":2,
+        "if_head":"empty","allow_history":allow})
+    };
+    frame(
+        "POST",
+        "/organizations/publish",
+        Some(publish(1, true)),
+        409,
+    );
+    frame(
+        "POST",
+        "/organizations/publish",
+        Some(publish(2, false)),
+        422,
+    );
+    let published = frame(
+        "POST",
+        "/organizations/publish",
+        Some(publish(2, true)),
+        200,
+    );
+    let old_head = published["head"]["token"].as_str().unwrap();
+    let scoped = org_cli(&["compare", remote], true);
+    assert_eq!(published["head"], scoped["head"]);
+    let same = frame(
+        "POST",
+        "/organizations/compare",
+        Some(json!({"project":remote})),
+        200,
+    );
+    assert_eq!(same["artwork_matches"], true);
+
+    ws.draw(&["move", "main.json", "harbor", "--x", "15", "--y", "8"]);
+    let new = org_cli(
+        &[
+            "publish",
+            remote,
+            "main.json",
+            "--if-revision",
+            "3",
+            "--if-access",
+            "2",
+            "--if-head",
+            old_head,
+            "--allow-history",
+            "true",
+        ],
+        true,
+    );
+    let new_head = new["head"]["token"].as_str().unwrap();
+    frame(
+        "POST",
+        "/organizations/checkout",
+        Some(json!({"project":remote,"if_access":2,"if_head":old_head})),
+        409,
+    );
+    let copy = frame(
+        "POST",
+        "/organizations/checkout",
+        Some(json!({"project":remote,"if_access":2,"if_head":new_head})),
+        201,
+    );
+    let id = copy["id"].as_str().unwrap();
+    let file = ws.0.join("local").join(id).join("project.json");
+    org_cli(
+        &[
+            "checkout",
+            remote,
+            "separate.json",
+            "--if-access",
+            "2",
+            "--if-head",
+            new_head,
+        ],
+        true,
+    );
+    assert_eq!(
+        fs::read(file).unwrap(),
+        fs::read(ws.0.join("separate.json")).unwrap()
+    );
+    let persisted = frame("GET", &format!("/projects/{id}/state"), None, 200);
+    assert_eq!(persisted["layers"][0]["x"], 15.0);
+
+    let share = |if_access| {
+        json!({"project":remote,"recipient_org":recipient,
+        "recipient_uid":uid.parse::<u32>().unwrap(),"if_access":if_access})
+    };
+    frame("POST", "/organizations/grant-read", Some(share(2)), 200);
+    frame("POST", "/organizations/revoke-read", Some(share(2)), 409);
+    let updated = frame(
+        "POST",
+        "/organizations/compare",
+        Some(json!({"project":remote})),
+        200,
+    );
+    assert_eq!(updated["remote"]["read_grants"][0]["org"], recipient);
+    frame("POST", "/organizations/revoke-read", Some(share(3)), 200);
+    let audit = frame(
+        "POST",
+        "/organizations/audit",
+        Some(json!({"organization":recipient})),
+        200,
+    );
+    let operations = audit["events"].as_array().unwrap();
+    assert!(
+        operations
+            .iter()
+            .any(|event| event["operation"] == "grant-read")
+    );
+    assert!(
+        operations
+            .iter()
+            .any(|event| event["operation"] == "revoke-read")
     );
 }

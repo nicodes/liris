@@ -134,6 +134,8 @@ fn repair_rejects_invalid_and_unbounded_edits_atomically() {
         json!({"op":"repair","id":"image","points":[[72,32]],"pressure":null}),
         json!({"op":"repair","id":"image","points":[[72,32]],"method":null}),
         json!({"op":"repair","id":"image","points":[[72,32]],"method":"unknown"}),
+        json!({"op":"repair","id":"image","points":[[72,32]],"preserve_edges":true}),
+        json!({"op":"repair","id":"image","points":[[72,32]],"method":"proximity","preserve_edges":true}),
         json!({"op":"repair","id":"image","points":[[50,32]],"size":5000}),
     ] {
         assert!(doc.edit(&[repair(), invalid]).is_err());
@@ -370,4 +372,32 @@ fn structural_repair_recovers_independent_curved_color_profiles() {
             "{method}"
         );
     }
+}
+
+#[test]
+fn texture_preserve_edges_recovers_a_two_color_corner_without_changing_legacy_texture() {
+    let corner = |x, y| {
+        if x < 51 && y < 27 {
+            [36, 81, 158, 255]
+        } else {
+            [211, 135, 42, 255]
+        }
+    };
+    let damage = |x: usize, y: usize| (x as f64 + 0.5 - 51.0).hypot(y as f64 + 0.5 - 27.0) < 3.2;
+    let (source, clean) = surface(corner, damage, [17, 24, 31, 255]);
+    let run = |preserve_edges| {
+        let mut doc = source.clone();
+        let mut change = json!({
+            "op":"repair","id":"image","method":"texture","points":[[51,27]],"size":18
+        });
+        if let Some(value) = preserve_edges {
+            change["preserve_edges"] = json!(value);
+        }
+        doc.edit(&[change]).unwrap();
+        read(&doc)
+    };
+    let original = run(None);
+    assert_eq!(original, run(Some(false)));
+    assert_ne!(original, clean);
+    assert_eq!(run(Some(true)), clean);
 }
