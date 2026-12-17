@@ -4220,6 +4220,59 @@ impl Studio {
                     &export_filename(&info.filename, None, "-slide-images.zip"),
                 )
             }
+            Post::PhotoContactSheet { project, output } => {
+                let request: PhotoContactSheetRequest =
+                    decode(&body, "Invalid photo contact sheet request")?;
+                let (info, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                if !matches!(output, ContactOutput::Png) && request.page.is_some() {
+                    return Err(ApiError::invalid(
+                        "A page number only applies to a PNG contact sheet",
+                    ));
+                }
+                if matches!(output, ContactOutput::Plan) {
+                    let plan = snapshot
+                        .document
+                        .plan_photo_contact_sheet(&request.options)
+                        .map_err(render_error)?;
+                    return Ok(json_reply(
+                        StatusCode::OK,
+                        json!({"revision":snapshot.revision,"plan":plan}),
+                    ));
+                }
+                let slot = Arc::clone(&self.docs_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is exporting another document. Try again.")
+                    })?;
+                let (bytes, media, suffix) = if matches!(output, ContactOutput::Png) {
+                    let page = request.page.ok_or_else(|| {
+                        ApiError::invalid("Specify the one-based contact sheet page")
+                    })?;
+                    let bytes = snapshot
+                        .document
+                        .render_photo_contact_sheet(&request.options, page)
+                        .map_err(render_error)?;
+                    (bytes, "image/png", format!("-contact-sheet-{page}.png"))
+                } else {
+                    let bytes = snapshot
+                        .document
+                        .export_photo_contact_sheet_cancellable(&request.options, || {
+                            cancelled.load(Ordering::Relaxed)
+                        })
+                        .map_err(render_error)?;
+                    (bytes, "application/pdf", "-contact-sheet.pdf".to_owned())
+                };
+                let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                attachment(media, body, &export_filename(&info.filename, None, &suffix))
+            }
             Post::PhotoSlides { project, export } => {
                 let request: PhotoSlidesRequest = decode(&body, "Invalid photo slideshow request")?;
                 let (info, path) = self.map_project(project.as_deref())?;
@@ -4542,6 +4595,21 @@ fn default_slide_image_scale() -> u32 {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PhotoContactSheetRequest {
+    revision: u64,
+    options: liris::PhotoContactSheetOptions,
+    #[serde(default, deserialize_with = "present_photo_value")]
+    page: Option<usize>,
+}
+
+enum ContactOutput {
+    Plan,
+    Png,
+    Pdf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PhotoSlidesRequest {
     revision: u64,
     #[serde(default, deserialize_with = "present_photo_value")]
@@ -4736,6 +4804,10 @@ enum Post {
     PhotoSlides {
         project: Option<String>,
         export: bool,
+    },
+    PhotoContactSheet {
+        project: Option<String>,
+        output: ContactOutput,
     },
     PreviewColors(Option<String>),
     PreviewOutline(Option<String>),
@@ -5252,6 +5324,23 @@ impl Post {
                         return Err(ApiError::invalid("Slide image export takes JSON options"));
                     }
                     return Ok(Self::ExportSlideImages(id.map(str::to_owned)));
+                }
+                let contact_output = match operation {
+                    "preview-photo-contact-sheet" => Some(ContactOutput::Plan),
+                    "render-photo-contact-sheet" => Some(ContactOutput::Png),
+                    "export-photo-contact-sheet" => Some(ContactOutput::Pdf),
+                    _ => None,
+                };
+                if let Some(output) = contact_output {
+                    if query.is_some() {
+                        return Err(ApiError::invalid(
+                            "Contact sheet requests take JSON options",
+                        ));
+                    }
+                    return Ok(Self::PhotoContactSheet {
+                        project: id.map(str::to_owned),
+                        output,
+                    });
                 }
                 if matches!(operation, "preview-photo-slides" | "export-photo-slides") {
                     if query.is_some() {
@@ -7621,6 +7710,11 @@ where
             JSON,
             PHOTO_LIST_LIMIT,
             "Expected photo request JSON of at most 8 KiB",
+        ),
+        Post::PhotoContactSheet { .. } => (
+            JSON,
+            64 * 1024,
+            "Expected contact sheet JSON of at most 64 KiB",
         ),
         Post::ExportSlideImages(..) => (
             JSON,

@@ -37,7 +37,7 @@ mod catalog;
 mod heal_solver;
 pub(crate) use catalog::LocalExposure;
 pub(crate) use catalog::{
-    AddPhoto, PhotoImportWork, PhotoLibrary, PlacePhoto, SavePhotoFilter, SetPhoto,
+    AddPhoto, Photo, PhotoImportWork, PhotoLibrary, PlacePhoto, SavePhotoFilter, SetPhoto,
 };
 pub use catalog::{
     PHOTO_IMPORT_MAX_BATCH_BYTES, PHOTO_MAX_ALBUMS, PHOTO_MAX_FILTERS, PHOTO_MAX_NAME_CHARS,

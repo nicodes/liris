@@ -1113,6 +1113,26 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             },
             if verb == "develop" {"shoot.json frame --exposure 1.25"} else {"shoot.json frame preview.png --temperature 7200"}.into(),
         ),
+        "preview-contact-sheet" | "export-contact-sheet" => {
+            let export = verb == "export-contact-sheet";
+            let mut options: Vec<_> = photo::contact_sheet::FLAGS.iter()
+                .map(|(name, kind)| option(name, kind, false)).collect();
+            options.extend(photo::contact_sheet::SWITCHES.iter()
+                .map(|name| json!({"name":format!("--{name}"),"type":"switch","required":false})));
+            if !export {
+                options.push(option("page", "one-based-page-number", false));
+            }
+            (
+                vec![argument("output", if export {"pdf-file-or-stdout"} else {"png-file-or-stdout"}, export)],
+                options,
+                if export {
+                    "OUTPUT.pdf|- [--album ID | --filter ID | --photos IDS] [--paper a4|letter] [--landscape] [--columns N] [--rows N] [--captions | --no-captions] [--page-numbers]"
+                } else {
+                    "[OUTPUT.png|- [--page N]] [--album ID | --filter ID | --photos IDS] [--paper a4|letter] [--landscape] [--columns N] [--rows N] [--captions | --no-captions] [--page-numbers]"
+                },
+                if export { "shoot.json proof.pdf --filter selects --columns 3 --rows 4 --captions" } else { "shoot.json proof.png --page 1 --album water" }.into(),
+            )
+        }
         "preview-slides" | "export-slides" if workspace == Workspace::Photo => (
             if verb == "export-slides" { vec![argument("output","pptx-file-or-stdout",true)] } else { vec![] },
             vec![
@@ -2770,6 +2790,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["slide_outline"] = docs_cli::outline_help()
         }
         "render-slide" => description["slide_render"] = docs_cli::slide_render_help(),
+        "preview-contact-sheet" | "export-contact-sheet" => {
+            description["photo_contact_sheet"] = photo::contact_sheet::help();
+        }
         "preview-slides" | "export-slides" if workspace == Workspace::Photo => {
             description["photo_slides"] = photo::slides::help();
         }
@@ -4779,6 +4802,14 @@ fn read_snapshot(
 
 fn run() -> Result<Option<Value>> {
     let mut input = env::args().skip(1).collect::<Vec<_>>();
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    if env::args_os().next().as_deref() == Some(std::ffi::OsStr::new("/worker"))
+        && input
+            .first()
+            .is_some_and(|arg| arg == audio::CLAP_WORKER_ARGUMENT)
+    {
+        return audio::run_clap_worker(&input[1..]).map(|()| None);
+    }
     if input.first().is_some_and(|arg| arg == "org") {
         return org_cli::run(&input[1..]);
     }
@@ -5063,6 +5094,13 @@ fn run() -> Result<Option<Value>> {
             .step_by(2)
             .find(|&i| input[i] == "--if-revision")
     } else if workspace == Workspace::Photo
+        && matches!(
+            op.as_str(),
+            "preview-contact-sheet" | "export-contact-sheet"
+        )
+    {
+        photo::contact_sheet::revision_index(&input)
+    } else if workspace == Workspace::Photo
         && matches!(op.as_str(), "preview-slides" | "export-slides")
     {
         photo::slides::revision_index(&input, usize::from(op == "export-slides"))
@@ -5279,6 +5317,8 @@ fn run() -> Result<Option<Value>> {
             | "slides"
             | "export-slides"
             | "preview-slides"
+            | "preview-contact-sheet"
+            | "export-contact-sheet"
             | "render-slide"
             | "read-chart"
             | "read-table"
@@ -5411,6 +5451,9 @@ fn run() -> Result<Option<Value>> {
                 photo::preview_repair(snapshot, args)
             }
             "export-photo" => photo::development::export(&snapshot, args),
+            "preview-contact-sheet" | "export-contact-sheet" => {
+                photo::contact_sheet::run(&snapshot, args, op == "export-contact-sheet")
+            }
             "preview-slides" if workspace == Workspace::Photo => {
                 photo::slides::preview(&snapshot, args)
             }

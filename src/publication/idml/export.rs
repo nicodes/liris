@@ -10,8 +10,8 @@ use crate::publication::{Side, scene::PublicationScene};
 use crate::{Blend, Document, Shape};
 
 use super::{
-    Artwork, Frame, HEADER, LIRIS_BODY, Layout, NONE, NS, PT_PER_MM, PX_PER_PT, Page, Rect, Story,
-    Style, Template, esc, import::spread_counts, mm_edges, package,
+    Artwork, BaselineMode, Frame, HEADER, LIRIS_BODY, Layout, NONE, NS, PT_PER_MM, PX_PER_PT, Page,
+    Rect, Story, Style, Template, esc, import::spread_counts, mm_edges, package,
 };
 
 pub(super) fn model(document: &Document) -> Result<Layout, String> {
@@ -136,6 +136,9 @@ pub(super) fn model(document: &Document) -> Result<Layout, String> {
                     h: decimal(r, "height_mm") * PT_PER_MM,
                 },
                 padding: decimal(r, "padding_mm") * PT_PER_MM,
+                first_baseline: frame.get("first_baseline").map(|value| {
+                    serde_json::from_value(value.clone()).expect("native first baseline")
+                }),
             }
         })
         .collect();
@@ -507,7 +510,22 @@ impl<'a> Writer<'a> {
             .unwrap_or((NONE, NONE, NONE));
         writeln!(xml,"<TextFrame Self=\"{}\" ParentStory=\"{story}\" PreviousTextFrame=\"{prev}\" NextTextFrame=\"{next}\" ContentType=\"TextType\" Name=\"{}\" ItemLayer=\"u1\" Visible=\"true\" Locked=\"false\" Nonprinting=\"false\" AppliedObjectStyle=\"ObjectStyle/$ID/[Normal Text Frame]\" ItemTransform=\"1 0 0 1 {x:.8} {y:.8}\" FillColor=\"Swatch/None\" StrokeColor=\"Swatch/None\" StrokeWeight=\"0\">",self.ids[&("frame",frame.id.as_str())],esc(&frame.name)).unwrap();
         geometry(xml, frame.rect, false);
-        xml.push_str("<TextFramePreference TextColumnCount=\"1\" VerticalJustification=\"TopAlign\" FirstBaselineOffset=\"AscentOffset\" AutoSizingType=\"Off\"><Properties><InsetSpacing type=\"list\">");
+        let baseline = match frame.first_baseline.map(|baseline| baseline.mode) {
+            None | Some(BaselineMode::Ascent) => "AscentOffset",
+            Some(BaselineMode::CapHeight) => "CapHeight",
+            Some(BaselineMode::XHeight) => "XHeight",
+            Some(BaselineMode::Fixed) => "FixedHeight",
+        };
+        write!(xml, "<TextFramePreference TextColumnCount=\"1\" VerticalJustification=\"TopAlign\" FirstBaselineOffset=\"{baseline}\"").unwrap();
+        if let Some(baseline) = frame.first_baseline {
+            write!(
+                xml,
+                " MinimumFirstBaselineOffset=\"{:.8}\"",
+                baseline.minimum_mm * PT_PER_MM
+            )
+            .unwrap();
+        }
+        xml.push_str(" AutoSizingType=\"Off\"><Properties><InsetSpacing type=\"list\">");
         for _ in 0..4 {
             write!(
                 xml,

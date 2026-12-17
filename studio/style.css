@@ -3691,3 +3691,22 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #sheet-validation-form :is(input:not([type=checkbox]),select,textarea){width:100%;min-width:0;padding:5px 7px;color:inherit;background:#191b22;border:1px solid #4a4e57;border-radius:4px;font:inherit}
 #sheet-validation-form .sheet-dialog-actions{flex-wrap:wrap;margin:0}
 #sheet-validation-error{color:#ffc2af}
+
+#photo-contact-dialog{width:min(840px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:14px}
+#photo-contact-dialog[open]{display:flex;flex-direction:column;gap:9px;overflow:hidden}
+.photo-contact-controls{grid-template-columns:repeat(2,minmax(0,1fr))}
+.photo-contact-source,#photo-contact-selection{grid-column:1/-1}
+#photo-contact-selection{border:1px solid var(--line);border-radius:5px;min-width:0;margin:0;padding:5px 7px}
+#photo-contact-selection legend{font-size:11px;color:var(--muted)}
+#photo-contact-photos{display:grid;gap:2px;max-height:150px;overflow:auto}
+#photo-contact-photos label{display:flex;align-items:baseline;gap:5px;overflow-wrap:anywhere}
+#photo-contact-frame{display:grid;place-items:center;background:var(--input);min-height:180px;border:1px solid var(--line);border-radius:6px}
+#photo-contact-art{display:block;max-width:100%;max-height:min(59dvh,500px);object-fit:contain}
+#photo-contact-empty,#photo-contact-status,#photo-contact-page{font-size:12px;color:var(--muted);margin:0}
+#photo-contact-empty{padding:8px;text-align:center}
+#photo-contact-dialog button{min-height:32px;padding:4px 8px;font-size:12px}
+@media(max-width:600px){
+  #photo-contact-dialog{padding:9px}
+  .photo-contact-body{grid-template-columns:1fr}
+  #photo-contact-art{max-height:46dvh}
+}

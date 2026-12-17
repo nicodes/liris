@@ -24,6 +24,10 @@ pub use grid::{
 };
 mod inline;
 pub(crate) mod pdf;
+mod photo_contact_sheet;
+pub use photo_contact_sheet::{
+    PhotoContactSheetOptions, PhotoContactSheetPaper, PhotoContactSheetPlan,
+};
 pub(crate) mod report;
 mod review;
 pub(crate) use review::{AddComment, DecideReview, ProposeParagraph, ReplyComment};

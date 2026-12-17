@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3b5cf45691c1d8b6db59e550a6a85eb22fdf84098b6a7774cb1b15dd2f88de9b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 9953585e3e2c85041bd4de7b5e95e8f998a6024da4323e616e08ca587e0b0c41 -->
 
 # Liris
 
@@ -733,6 +733,26 @@ The first report shows exactly which text has yet to fit. The second shows the v
 
 Choose **Proof** to preview spreads. PDF output uses lossless RGB page images with the physical dimensions of the page or spread. Use `--scale 1`, `2` or `3` for 96, 192 or 288 pixels per inch. Proofs stop if text is overset. Increase the frame size, link another frame or explicitly pass `--allow-overset true` to print the visible portion. The proof is a raster preview and does not contain selectable text or press color separations.
 
+### Position the first line in a text frame
+
+Choose **Publication text → Frames** and set the first baseline for the frame. Ascent follows the font ascender. Cap height and x-height use the heights of uppercase and lowercase letters. Fixed uses the specified distance below the top inset. In the other metric modes the minimum keeps the first line from moving closer to the top.
+
+```sh
+liris canvas new headline.json --width 520 --height 320
+liris canvas start-publication headline.json --width-mm 130 --height-mm 80 --layout single
+liris canvas set-parent headline.json parent-a --folios false
+liris canvas add-story-style headline.json serif --name 'Serif blue' --size 27 --fill '#192e5c'
+liris canvas add-story headline.json morning --name Morning --style serif --text 'An early start'
+liris canvas add-story-frame headline.json banner --name 'Heading' --page page-1 --rect-mm 10,12,110,48,2 --story morning --first-baseline ascent --if-revision 4
+liris canvas read-stories headline.json
+liris canvas set-story-frame headline.json banner --first-baseline fixed --baseline-minimum-mm 18 --if-revision 5
+liris canvas export-idml headline.json headline.idml --if-revision 6
+liris canvas import-idml headline-copy.json headline.idml
+liris canvas render headline-copy.json typeset.png --board page-1 --scale 2
+```
+
+The `legacy` setting preserves the previous native layout. The baseline is set separately in each continuation frame. Review any import warnings, the resulting line breaks and overset before printing.
+
 ### Flow a table across pages and wrap text around art
 
 In a publication, choose **Tables** to add a table at a paragraph boundary. Use the arrow keys to move between cells. Set the header fill and repetition in **Table settings**. Use **Row, column and merge options** to group cells. Splitting a merge brings back the covered values. A group of vertically merged cells moves as a unit.
@@ -1182,6 +1202,20 @@ liris photo render shoot.json landscape.png
 Combine `--search`, `--album`, `--rating`, `--flag` and `--label` on `photos` or `save-filter`. Search matches part of a name regardless of case. Choose `--rating-op at-least`, `at-most` or `exactly`. Ratings run from 1 to 5. A rating of 0 clears a photo’s rating and disables the rating constraint in a query. Flags are `pick`, `reject` and `none`. Labels are `red`, `yellow`, `green`, `blue`, `purple` and `none`. To reuse a saved query, pass `--filter ID` alone.
 
 `exclude-photo` removes one membership. `remove-photo` takes the photo out of the library and its albums without changing existing layers. To remove an album referenced by a saved filter, use `remove-filter` first. Projects support up to 128 library photos, 64 albums and 64 saved filters, subject to the shared image limits and 32 MiB project size including undo history.
+
+## Print a contact sheet
+
+In **Photo library → Contact sheet**, review the entire library, an album, a saved filter or an ordered selection. Choose A4 or Letter, orientation, grid size and captions. Inspect individual pages as PNGs and download the complete PDF.
+
+```sh
+liris photo preview-contact-sheet shoot.json --album water --if-revision 7
+liris photo preview-contact-sheet shoot.json proof-sheet.png --page 1 --filter best --columns 2 --rows 2 --if-revision 7
+liris photo export-contact-sheet shoot.json print-sheet.pdf --photos detail,wide --paper letter --landscape --columns 2 --rows 1 --captions --page-numbers --if-revision 7
+```
+
+Without an output path, preview returns the sheet plan and image bounds in points. The default is an A4 portrait sheet with three columns, four rows and filename captions. Choose 1–8 columns and 1–10 rows. The library and filters keep display order. An explicit list can include a photo more than once. Rejected photos print when included in the selection.
+
+Each page uses the saved development settings and preserves image proportions. Each PDF page embeds the same 144 dpi pixels as the PNG preview, including captions. The limits are 128 entries, 128 million decoded image pixels and a 32 MiB PDF.
 
 ## Develop and export a library photo
 
@@ -2053,6 +2087,24 @@ liris audio inspect original.json quieter
 ```
 
 Inspect the return before approving it. The new clip starts muted at the requested position so the original mix stays audible. Mute the original and unmute the new clip to audition this full-length example. If the project has changed, export a fresh request. A request covers up to one million sample frames.
+
+### Process one local CLAP effect offline
+
+You can use a trusted CLAP effect instead of a separate host to produce the return WAV. This optional command runs on x86-64 GNU/Linux as a non-root user. It needs `/usr/bin/bwrap` with file descriptor mounts and user namespace restrictions, and the supported glibc library layout. If isolation is unavailable the command fails. Studio never scans for or launches plug-ins.
+
+```sh
+liris audio describe process-plugin-bounce
+```
+
+First export the request shown above. Select the plug-in file yourself and verify its SHA-256 against a trusted value. Supply the effect ID, exact digest and consent on each run. The following template assumes the source is still at revision 0.
+
+```text
+liris audio process-plugin-bounce original.json processing.zip processed.wav --clap ./effect.clap --effect EFFECT_ID --sha256 VERIFIED_SHA256 --execute true --if-revision 0
+```
+
+The effect processes one stereo stream at 44.1 or 48 kHz, using default settings and at most one million sample frames. Use a regular `.clap` file up to 32 MiB. The worker has a 12-second deadline. It requires zero reported latency and returns the same length without a tail. `--bypass true` verifies the selected file and copies the original audio without loading it. Live audio, plug-in controls, state, automation and VST are outside this workflow.
+
+Use `inspect-plugin-bounce` to review the WAV, then approve it with `import-plugin-bounce` or in Studio. Processing alone leaves the saved project unchanged. An approved return starts as a muted take.
 
 ### Automate a mix
 

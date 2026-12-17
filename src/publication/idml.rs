@@ -5,7 +5,10 @@ use serde_json::{Value, json};
 
 use crate::Document;
 
-use super::{Margins, Side, story::StoryEdit};
+use super::{
+    Margins, Side,
+    story::{BaselineMode, FirstBaseline, StoryEdit},
+};
 
 mod export;
 mod import;
@@ -109,6 +112,7 @@ struct Frame {
     page: String,
     rect: Rect,
     padding: f64,
+    first_baseline: Option<FirstBaseline>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -278,10 +282,14 @@ impl PreparedIdml {
             let r = frame.rect;
             let id = format!("idml-frame-{}", index + 1);
             frames.insert(frame.id.clone(), id.clone());
-            edits.push(story_edit(json!({"action":"add_frame","id":id,"name":frame.name,
+            let mut edit = json!({"action":"add_frame","id":id,"name":frame.name,
                 "page":board_map[&frame.page],
                 "rect":{"x_mm":r.x/PT_PER_MM,"y_mm":r.y/PT_PER_MM,"width_mm":r.w/PT_PER_MM,"height_mm":r.h/PT_PER_MM,"padding_mm":frame.padding/PT_PER_MM}
-            })));
+            });
+            if let Some(baseline) = frame.first_baseline {
+                edit["first_baseline"] = json!(baseline);
+            }
+            edits.push(story_edit(edit));
         }
         for (index, story) in model.stories.iter().enumerate() {
             let id = format!("idml-story-{}", index + 1);

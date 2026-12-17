@@ -465,6 +465,7 @@ impl FrameWriter<'_, '_> {
         let top = (rect.y_mm + rect.padding_mm) * CSS_PX_PER_MM;
         let bottom = (rect.y_mm + rect.height_mm - rect.padding_mm) * CSS_PX_PER_MM;
         let mut y = top;
+        let mut first_baseline = frame.first_baseline;
         let mut report = FrameFlow {
             start: cursor.offset,
             end: cursor.offset,
@@ -514,6 +515,7 @@ impl FrameWriter<'_, '_> {
                     self.place_table(table, placement, frame, [left, y])?;
                     cursor.next_table += usize::from(table.done());
                     cursor.reason = Reason::Capacity;
+                    first_baseline = None;
                     y += height;
                 } else {
                     report.blocked_rows += 1;
@@ -534,12 +536,15 @@ impl FrameWriter<'_, '_> {
                     .find('\n')
                     .unwrap_or(limit - cursor.offset);
             let mixed = formatter.intersects(cursor.offset, paragraph_end);
+            let baseline_shift =
+                |scale| first_baseline.map_or(0.0, |baseline| baseline.offset(self.font, scale));
             let mut estimate = 1.0;
             let scale = loop {
+                let line_top = y + baseline_shift(estimate);
                 row_intervals(
                     obstacles,
                     horizontal,
-                    [y, y + self.font.height * estimate],
+                    [line_top.max(top), line_top + self.font.height * estimate],
                     &mut blocked,
                     &mut available,
                 );
@@ -569,7 +574,8 @@ impl FrameWriter<'_, '_> {
                 estimate = tallest;
             };
             let line_height = self.font.height * scale;
-            if y + line_height > bottom + 1e-7 {
+            let line_top = y + baseline_shift(scale);
+            if line_top + line_height > bottom + 1e-7 {
                 break;
             }
             let fragments_before = report.fragments;
@@ -605,7 +611,7 @@ impl FrameWriter<'_, '_> {
                             path: ink.path,
                             fill: self.style.fill.clone(),
                             x: left + delta,
-                            y: y + self.font.baseline() * (scale - 1.0),
+                            y: line_top + self.font.baseline() * (scale - 1.0),
                             width: ink.width.max(1.0),
                             height: self.font.height.max(1.0),
                         });
@@ -631,7 +637,7 @@ impl FrameWriter<'_, '_> {
                                 path: ink.path,
                                 fill: fill.clone(),
                                 x: advance,
-                                y: y + self.font.baseline() * (scale - ratio),
+                                y: line_top + self.font.baseline() * (scale - ratio),
                                 width: ink_width.max(1.0),
                                 height: (self.font.height * ratio).max(1.0),
                             });
@@ -657,7 +663,11 @@ impl FrameWriter<'_, '_> {
                     break;
                 }
             }
-            report.lines += usize::from(report.fragments != fragments_before);
+            if report.fragments != fragments_before {
+                report.lines += 1;
+                y = line_top;
+                first_baseline = None;
+            }
             y += base_step * scale;
         }
         Ok(report)

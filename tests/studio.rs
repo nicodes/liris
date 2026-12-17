@@ -11856,6 +11856,43 @@ fn studio_canvas_story_overlay_and_overset_proof_are_revision_guarded() {
 }
 
 #[test]
+fn studio_canvas_story_first_baseline_shares_rendering_and_undo() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"publication","edit":{"action":"start","width_mm":100,"height_mm":120}},
+        {"op":"story","edit":{"action":"add_story","id":"essay","name":"Essay","text":"Morning light."}},
+        {"op":"story","edit":{"action":"add_frame","id":"main","name":"Frame","page":"page-1","story":"essay",
+            "rect":{"x_mm":10,"y_mm":10,"width_mm":50,"height_mm":40}}}
+    ]})).assert_status(200);
+    let original = studio.get("/publication-story.svg?revision=1&board=page-1");
+    original.assert_status(200);
+    let patch = |revision| {
+        studio.post("/apply", json!({"revision":revision,"changes":[
+        {"op":"story","edit":{"action":"set_frame","id":"main","first_baseline":{"mode":"fixed","minimum_mm":9}}}
+    ]}))
+    };
+    patch(0).assert_status(409);
+    patch(1).assert_status(200);
+    let state = studio.get("/state").json();
+    assert_eq!(
+        state["publication"]["story"]["frames"][0]["first_baseline"],
+        json!({"mode":"fixed","minimum_mm":9.0})
+    );
+    let updated = studio.get("/publication-story.svg?revision=2&board=page-1");
+    assert_ne!(original.body, updated.body);
+    studio
+        .get("/publication-proof.pdf?revision=2&scale=1")
+        .assert_status(200);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    let undone = studio.get("/publication-story.svg?revision=3&board=page-1");
+    assert_eq!(original.body, undone.body);
+}
+
+#[test]
 fn studio_canvas_publication_editions_share_revision_guards_and_cli_bytes() {
     let workspace = Workspace::new();
     workspace.new_project("main.json");
@@ -15518,4 +15555,100 @@ fn studio_sculpt_detail_upload_and_projection_match_agent_cli() {
             .get("bake_source")
             .is_none()
     );
+}
+
+#[test]
+fn studio_photo_contact_sheet_guards_revision_and_shares_cli_outputs() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"add_photo","id":"first","name":"First.png","image_data":STANDARD.encode(support::photo_png([11,81,101,255]))},
+        {"op":"add_photo","id":"second","name":"Second.png","image_data":STANDARD.encode(support::photo_png([155,81,49,255]))}
+    ]})).assert_status(200);
+    let saved = fs::read(&studio.project).unwrap();
+    let options = json!({"photos":["second","first"],"paper":"a4","columns":1,"rows":1});
+    let plan = studio.post(
+        "/preview-photo-contact-sheet",
+        json!({"revision":1,"options":options}),
+    );
+    plan.assert_status(200);
+    assert_eq!(
+        plan.json()["plan"]["pages"][0]["pictures"][0]["id"],
+        "second"
+    );
+    assert_eq!(
+        plan.json()["plan"]["pages"][1]["pictures"][0]["id"],
+        "first"
+    );
+    studio
+        .post(
+            "/render-photo-contact-sheet",
+            json!({"revision":0,"options":options,"page":2}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/export-photo-contact-sheet",
+            json!({"revision":0,"options":options}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/render-photo-contact-sheet",
+            json!({"revision":1,"options":options,"page":3}),
+        )
+        .assert_status(422);
+    for (route, verb, mime, page) in [
+        (
+            "/render-photo-contact-sheet",
+            "preview-contact-sheet",
+            "image/png",
+            Some(2),
+        ),
+        (
+            "/export-photo-contact-sheet",
+            "export-contact-sheet",
+            "application/pdf",
+            None,
+        ),
+    ] {
+        let mut request = json!({"revision":1,"options":options});
+        if let Some(page) = page {
+            request["page"] = json!(page);
+        }
+        let download = studio.post(route, request);
+        download.assert_status(200);
+        assert!(download.headers.contains(mime));
+        let mut cli = workspace.liris();
+        cli.args([
+            "photo",
+            verb,
+            "main.json",
+            "-",
+            "--photos",
+            "second,first",
+            "--paper",
+            "a4",
+            "--columns",
+            "1",
+            "--rows",
+            "1",
+            "--if-revision",
+            "1",
+        ]);
+        if page.is_some() {
+            cli.args(["--page", "2"]);
+        }
+        let result = cli.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(download.body, result.stdout);
+    }
+    assert_eq!(fs::read(&studio.project).unwrap(), saved);
 }

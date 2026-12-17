@@ -1,3 +1,4 @@
+pub(crate) mod contact_sheet;
 pub(crate) mod depth;
 pub(crate) mod development;
 pub(crate) mod dimensions;
@@ -55,6 +56,8 @@ pub(super) const VERBS: &[&str] = &[
     "export-xmp",
     "preview-slides",
     "export-slides",
+    "preview-contact-sheet",
+    "export-contact-sheet",
     "add-album",
     "set-album",
     "remove-album",

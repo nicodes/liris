@@ -2,7 +2,12 @@ pub(crate) mod beat_export;
 pub(crate) mod instruments;
 pub(crate) mod midi_import;
 pub(crate) mod mixer;
+mod offline_clap;
 pub(crate) mod plugin_bounce;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+pub(crate) use offline_clap::linux::{
+    WORKER_ARGUMENT as CLAP_WORKER_ARGUMENT, worker as run_clap_worker,
+};
 pub(crate) mod recording;
 pub(crate) mod strip_silence;
 
@@ -78,6 +83,7 @@ pub(super) const VERBS: &[&str] = &[
     "export-plugin-bounce",
     "inspect-plugin-bounce",
     "import-plugin-bounce",
+    "process-plugin-bounce",
     "apply",
     "undo",
     "redo",

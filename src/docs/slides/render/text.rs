@@ -158,6 +158,48 @@ impl Typeface {
         Ok(((line.span * ratio) as f32, builder.finish()))
     }
 
+    /// Shapes a single display line, replacing unsupported characters and fitting an ellipsis.
+    pub(in crate::docs) fn ellipsized_run(
+        &mut self,
+        text: &str,
+        size: f32,
+        width: f32,
+        points_remaining: &mut usize,
+    ) -> Result<(f32, Option<Path>), String> {
+        let font = FontRef::new(self.bytes).map_err(|_| "cannot read bundled font")?;
+        let charmap = font.charmap();
+        let text: String = text
+            .chars()
+            .map(|ch| {
+                if charmap.map(ch).is_some() {
+                    ch
+                } else {
+                    '\u{fffd}'
+                }
+            })
+            .collect();
+        let ratio = f64::from(size) / self.units;
+        if self.shape(&text)?.span * ratio <= f64::from(width) {
+            return self.glyph_run(&text, size, false, points_remaining);
+        }
+        let boundaries: Vec<_> = text.char_indices().map(|(offset, _)| offset).collect();
+        let (mut lower, mut upper) = (0, boundaries.len());
+        while lower < upper {
+            let mid = (lower + upper) / 2;
+            let candidate = format!("{}…", &text[..boundaries[mid]]);
+            if self.shape(&candidate)?.span * ratio <= f64::from(width) {
+                lower = mid + 1;
+            } else {
+                upper = mid;
+            }
+        }
+        if lower == 0 {
+            return Ok((0.0, None));
+        }
+        let candidate = format!("{}…", &text[..boundaries[lower - 1]]);
+        self.glyph_run(&candidate, size, false, points_remaining)
+    }
+
     pub(in crate::docs::slides) fn fit(
         &mut self,
         text: &str,

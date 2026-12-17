@@ -22284,6 +22284,179 @@ fn canvas_story_runs_keep_unicode_offsets_properties_and_history() {
 }
 
 #[test]
+fn canvas_story_first_baseline_round_trips_and_keeps_guarded_history() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("canvas", args);
+    canvas(&["new", PROJECT, "--width", "320", "--height", "320"]);
+    canvas(&[
+        "start-publication",
+        PROJECT,
+        "--width-mm",
+        "100",
+        "--height-mm",
+        "90",
+    ]);
+    canvas(&["set-page", PROJECT, "page-1", "--folio", "hidden"]);
+    canvas(&["set-story-style", PROJECT, "body", "--size", "24"]);
+    canvas(&[
+        "add-story",
+        PROJECT,
+        "text",
+        "--name",
+        "Test",
+        "--text",
+        "HIT tale\nFurther text",
+    ]);
+    canvas(&[
+        "add-story-frame",
+        PROJECT,
+        "first",
+        "--name",
+        "First",
+        "--page",
+        "page-1",
+        "--rect-mm",
+        "10,12,55,9,0.8",
+        "--story",
+        "text",
+    ]);
+    canvas(&[
+        "add-story-frame",
+        PROJECT,
+        "second",
+        "--name",
+        "Second",
+        "--page",
+        "page-1",
+        "--rect-mm",
+        "10,42,55,30",
+        "--story",
+        "text",
+    ]);
+    let original = canvas(&["read-stories", PROJECT]);
+    assert!(original["frames"][0].get("first_baseline").is_none());
+    assert_eq!(original["frames"][0]["lines"], 1);
+    assert_eq!(original["frames"][1]["visible_text"], "Further text");
+    let revision = original["revision"].as_u64().unwrap();
+    let old = revision.to_string();
+    let current = (revision + 1).to_string();
+    let restored = (revision + 2).to_string();
+    let ink_top = |file: &str| {
+        let (width, _, rgba) = decode_rgba_png(&fs::read(workspace.0.join(file)).unwrap());
+        rgba.chunks_exact(4)
+            .position(|pixel| pixel[3] >= 128)
+            .unwrap()
+            / width as usize
+    };
+    let render = |project: &str, file: &str| {
+        canvas(&["render", project, file, "--board", "page-1", "--scale", "3"]);
+    };
+    render(PROJECT, "legacy.png");
+    canvas(&[
+        "set-story-frame",
+        PROJECT,
+        "first",
+        "--first-baseline",
+        "ascent",
+        "--if-revision",
+        &old,
+    ]);
+    render(PROJECT, "ascent.png");
+    assert!((ink_top("legacy.png") - ink_top("ascent.png")).abs_diff(12) <= 1);
+    let saved = fs::read(workspace.0.join(PROJECT)).unwrap();
+    fails(&[
+        "set-story-frame",
+        PROJECT,
+        "first",
+        "--first-baseline",
+        "fixed",
+        "--if-revision",
+        &old,
+    ]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), saved);
+    canvas(&[
+        "export-idml",
+        PROJECT,
+        "frame.idml",
+        "--if-revision",
+        &current,
+    ]);
+    canvas(&["import-idml", "roundtrip.json", "frame.idml"]);
+    let reopened = canvas(&["read-stories", "roundtrip.json"]);
+    assert_eq!(
+        reopened["frames"][0]["first_baseline"],
+        json!({"mode":"ascent","minimum_mm":0.0})
+    );
+    render("roundtrip.json", "roundtrip.png");
+    assert_eq!(ink_top("ascent.png"), ink_top("roundtrip.png"));
+    canvas(&[
+        "export-proof",
+        PROJECT,
+        "ascent.pdf",
+        "--scale",
+        "1",
+        "--if-revision",
+        &current,
+    ]);
+    assert!(
+        fs::read(workspace.0.join("ascent.pdf"))
+            .unwrap()
+            .starts_with(b"%PDF")
+    );
+    canvas(&["undo", PROJECT, "--if-revision", &current]);
+    render(PROJECT, "undone.png");
+    assert_eq!(
+        fs::read(workspace.0.join("undone.png")).unwrap(),
+        fs::read(workspace.0.join("legacy.png")).unwrap()
+    );
+    canvas(&[
+        "set-story-frame",
+        PROJECT,
+        "first",
+        "--first-baseline",
+        "fixed",
+        "--baseline-minimum-mm",
+        "15",
+        "--if-revision",
+        &restored,
+    ]);
+    let moved = canvas(&["read-stories", PROJECT]);
+    assert_eq!(moved["frames"][0]["lines"], 0);
+    assert_eq!(moved["frames"][1]["visible_text"], "HIT tale\nFurther text");
+    canvas(&["export-idml", PROJECT, "fixed.idml"]);
+    canvas(&["import-idml", "fixed.json", "fixed.idml"]);
+    let fixed = canvas(&["read-stories", "fixed.json"]);
+    assert_eq!(fixed["frames"][0]["first_baseline"]["mode"], "fixed");
+    assert!(
+        (fixed["frames"][0]["first_baseline"]["minimum_mm"]
+            .as_f64()
+            .unwrap()
+            - 15.0)
+            .abs()
+            < 1e-8
+    );
+    assert_eq!(fixed["frames"][0]["lines"], 0);
+    canvas(&[
+        "set-story-frame",
+        PROJECT,
+        "second",
+        "--first-baseline",
+        "fixed",
+        "--baseline-minimum-mm",
+        "50",
+    ]);
+    assert!(
+        canvas(&["read-stories", PROJECT])["overset"]["characters"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    fails(&["export-proof", PROJECT, "overset.pdf"]);
+    assert!(!workspace.0.join("overset.pdf").exists());
+}
+
+#[test]
 fn canvas_indd_preflights_bounded_native_metadata_and_guards_existing_projects() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 
@@ -28278,7 +28451,45 @@ fn plugin_bounce_cli_round_trips_muted_audio_with_undo() {
         .unwrap()
         .read_to_end(&mut data)
         .unwrap();
-    fs::write(ws.0.join("wet.wav"), data).unwrap();
+    fs::write(ws.0.join("wet.wav"), &data).unwrap();
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    {
+        use sha2::{Digest, Sha256};
+        let marker = b"Bypass never loads this file.";
+        let digest = format!("{:x}", Sha256::digest(marker));
+        fs::write(ws.0.join("effect.clap"), marker).unwrap();
+        let output = ws.0.join("bypass.wav");
+        let mut command = vec![
+            "process-plugin-bounce",
+            PROJECT,
+            "request.zip",
+            "bypass.wav",
+            "--clap",
+            "effect.clap",
+            "--effect",
+            "org.liris.test-effect",
+            "--sha256",
+            &digest,
+            "--if-revision",
+            "0",
+            "--bypass",
+            "true",
+        ];
+        let spec = ws.workspace_ok("audio", &["describe", command[0]]);
+        assert_eq!(spec["options"][3]["name"], "--execute");
+        ws.workspace_fails("audio", &command);
+        assert!(!output.exists());
+        command.extend(["--execute", "true"]);
+        command[9] = "0000000000000000000000000000000000000000000000000000000000000000";
+        ws.workspace_fails("audio", &command);
+        assert!(!output.exists());
+        command[9] = &digest;
+        let processed = ws.workspace_ok("audio", &command);
+        assert_eq!(processed["bypassed"], true);
+        assert_eq!(processed["frames"], 32);
+        assert_eq!(fs::read(output).unwrap(), data);
+        ws.workspace_fails("audio", &command);
+    }
     let inspect = ws.workspace_ok(
         "audio",
         &[
@@ -29528,6 +29739,18 @@ fn docs_slide_web_links_round_trip_guard_text_and_remove() {
         PROJECT,
         r#"[{"op":"add_slide","id":"pier","title":"É🚢 Harbor index","body":"First\r\nChoose a pier"}]"#,
     ]);
+    let rectangle = docs(&["describe", "add-slide-rectangle"]);
+    assert!(rectangle["model"].as_str().unwrap().contains("rectangle"));
+    let unguarded = workspace
+        .workspace_command("docs", &["add-slide-rectangle", PROJECT, "pier", "map"])
+        .output()
+        .unwrap();
+    assert!(!unguarded.status.success());
+    let error: Value = serde_json::from_slice(&unguarded.stderr).unwrap();
+    assert_eq!(
+        error["error"],
+        "add-slide-rectangle requires --if-revision N"
+    );
     docs(&[
         "add-slide-rectangle",
         PROJECT,
@@ -30120,4 +30343,141 @@ fn docs_inline_list_validation_rejects_or_reports_writes_and_round_trips_xlsx() 
     assert_eq!(cells["rows"][3][1]["value"], "Blocked");
     assert_eq!(cells["styles"]["B2"]["bold"], true);
     assert_eq!(cells["styles"]["B2"]["fill"], "#82CBB1");
+}
+
+#[test]
+fn photo_contact_sheet_plans_and_exports_saved_images_without_mutating() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("photo", args);
+    photo(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    fs::write(
+        workspace.0.join("Alder.png"),
+        support::photo_png([70, 100, 140, 255]),
+    )
+    .unwrap();
+    fs::write(
+        workspace.0.join("Café.png"),
+        support::photo_png([141, 73, 49, 255]),
+    )
+    .unwrap();
+    photo(&[
+        "add-photos",
+        PROJECT,
+        "alder",
+        "Alder.png",
+        "cafe",
+        "Café.png",
+    ]);
+    photo(&[
+        "develop",
+        PROJECT,
+        "cafe",
+        "--exposure",
+        "1",
+        "--if-revision",
+        "1",
+    ]);
+    photo(&[
+        "apply",
+        PROJECT,
+        r#"[
+      {"op":"set_photo","id":"cafe","flag":"reject"},
+      {"op":"add_album","id":"shortlist","name":"Shortlist"},
+      {"op":"include_photo","album":"shortlist","id":"alder"},
+      {"op":"save_filter","id":"rejects","name":"Rejects","query":{"flag":"reject"}}
+    ]"#,
+    ]);
+    let project = workspace.0.join(PROJECT);
+    let before = fs::read(&project).unwrap();
+    let options = [
+        "--photos",
+        "cafe,alder,cafe",
+        "--columns",
+        "2",
+        "--rows",
+        "1",
+        "--paper",
+        "letter",
+        "--landscape",
+        "--if-revision",
+        "3",
+    ];
+    let preview = photo(&[&["preview-contact-sheet", PROJECT][..], &options].concat());
+    assert_eq!(preview["revision"], 3);
+    assert_eq!(preview["width"], 792.0);
+    assert_eq!(preview["height"], 612.0);
+    assert_eq!(preview["pixel_width"], 1584);
+    assert_eq!(preview["dpi"], 144);
+    assert_eq!(preview["pages"].as_array().unwrap().len(), 2);
+    assert_eq!(preview["pages"][0]["pictures"][0]["caption"], "Café.png");
+    assert_eq!(preview["pages"][0]["pictures"][1]["id"], "alder");
+    assert_eq!(preview["pages"][1]["pictures"][0]["id"], "cafe");
+    photo(
+        &[
+            &["preview-contact-sheet", PROJECT, "page.png", "--page", "2"][..],
+            &options,
+        ]
+        .concat(),
+    );
+    photo(
+        &[
+            &["export-contact-sheet", PROJECT, "sheet.pdf"][..],
+            &options,
+        ]
+        .concat(),
+    );
+    let png = fs::read(workspace.0.join("page.png")).unwrap();
+    let pdf = fs::read(workspace.0.join("sheet.pdf")).unwrap();
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    assert!(pdf.starts_with(b"%PDF-1.7"));
+    assert!(
+        pdf.windows(b"/Count 2".len())
+            .any(|part| part == b"/Count 2")
+    );
+    assert_eq!(
+        photo(&["preview-contact-sheet", PROJECT, "--album", "shortlist"])["pages"][0]["pictures"]
+            [0]["id"],
+        "alder"
+    );
+    assert_eq!(
+        photo(&["preview-contact-sheet", PROJECT, "--filter", "rejects"])["pages"][0]["pictures"]
+            [0]["id"],
+        "cafe"
+    );
+    for args in [
+        &["preview-contact-sheet", PROJECT, "--photos", "unknown"][..],
+        &[
+            "preview-contact-sheet",
+            PROJECT,
+            "--album",
+            "shortlist",
+            "--filter",
+            "rejects",
+        ],
+        &["preview-contact-sheet", PROJECT, "--columns", "9"],
+        &[
+            "preview-contact-sheet",
+            PROJECT,
+            "invalid.png",
+            "--page",
+            "5",
+        ],
+        &["preview-contact-sheet", PROJECT, "page.png"],
+        &["export-contact-sheet", PROJECT, "sheet.pdf"],
+        &[
+            "export-contact-sheet",
+            PROJECT,
+            "stale.pdf",
+            "--if-revision",
+            "2",
+        ],
+    ] {
+        fails(args);
+    }
+    assert!(!workspace.0.join("stale.pdf").exists());
+    assert!(!workspace.0.join("invalid.png").exists());
+    assert_eq!(fs::read(workspace.0.join("sheet.pdf")).unwrap(), pdf);
+    assert_eq!(fs::read(workspace.0.join("page.png")).unwrap(), png);
+    assert_eq!(fs::read(&project).unwrap(), before);
 }

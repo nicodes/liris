@@ -9,6 +9,7 @@ use super::{
     shape_line,
 };
 use skrifa::outline::{DrawSettings, OutlineGlyphCollection};
+use skrifa::raw::TableProvider;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -29,6 +30,9 @@ pub(crate) struct StoryFont<'a> {
     outlines: OutlineGlyphCollection<'a>,
     scale: f64,
     baseline: f64,
+    typographic_ascent: f64,
+    cap_height: f64,
+    x_height: f64,
     pub(crate) height: f64,
 }
 
@@ -58,11 +62,28 @@ impl<'a> StoryFont<'a> {
         if !scale.is_finite() || scale <= 0.0 || !height.is_finite() || height <= 0.0 {
             return Err("story font has invalid text metrics".into());
         }
+        let glyphs = face.glyph_metrics(Size::unscaled(), LocationRef::default());
+        let charmap = face.charmap();
+        let glyph_height = |character| {
+            glyphs
+                .bounds(charmap.map(character as u32)?)
+                .map(|bounds| bounds.y_max)
+        };
+        let resolve_height = |metric: Option<f32>, character| {
+            baseline_height(metric, || glyph_height(character), scale, baseline)
+        };
+        let typo = face
+            .os2()
+            .ok()
+            .map(|table| f32::from(table.s_typo_ascender()));
         Ok(Self {
             font,
             outlines: face.outline_glyphs(),
             scale,
             baseline,
+            typographic_ascent: resolve_height(typo, 'd'),
+            cap_height: resolve_height(metrics.cap_height, 'H'),
+            x_height: resolve_height(metrics.x_height, 'x'),
             height,
         })
     }
@@ -94,6 +115,18 @@ impl<'a> StoryFont<'a> {
 
     pub(crate) fn baseline(&self) -> f64 {
         self.baseline
+    }
+
+    pub(crate) fn typographic_ascent(&self) -> f64 {
+        self.typographic_ascent
+    }
+
+    pub(crate) fn cap_height(&self) -> f64 {
+        self.cap_height
+    }
+
+    pub(crate) fn x_height(&self) -> f64 {
+        self.x_height
     }
 
     pub(crate) fn outline_scaled(
@@ -146,5 +179,39 @@ impl<'a> StoryFont<'a> {
             path,
             width: line.width,
         }))
+    }
+}
+
+fn baseline_height(
+    metric: Option<f32>,
+    glyph: impl FnOnce() -> Option<f32>,
+    scale: f64,
+    fallback: f64,
+) -> f64 {
+    metric
+        .filter(|value| *value > 0.0)
+        .or_else(|| glyph().filter(|value| *value > 0.0))
+        .map_or(fallback, |value| f64::from(value) * scale)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    #[test]
+    fn story_baseline_metrics_use_the_embedded_face_or_glyph_fallback() {
+        let mut fonts = FontPool::default();
+        let bold = STANDARD.encode(include_bytes!("../docs/slides/fonts/DejaVuSerif-Bold.ttf"));
+        let id = fonts.add_base64(&bold).unwrap();
+        let sans = StoryFont::new(&fonts, None, 32.0).unwrap();
+        let serif = StoryFont::new(&fonts, Some(&id), 32.0).unwrap();
+        assert_eq!(sans.typographic_ascent(), 1556.0 / 64.0);
+        assert_eq!(serif.typographic_ascent(), 1556.0 / 64.0);
+        assert_ne!(serif.baseline(), sans.baseline());
+        assert_eq!(sans.x_height(), 1120.0 / 64.0);
+        assert_eq!(serif.x_height(), 1063.0 / 64.0);
+        assert_eq!(baseline_height(None, || Some(8.0), 2.0, 27.0), 16.0);
+        assert_eq!(baseline_height(Some(0.0), || None, 2.0, 27.0), 27.0);
     }
 }

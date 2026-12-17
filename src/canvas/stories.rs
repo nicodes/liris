@@ -25,6 +25,14 @@ const TEXT: (&str, &str, bool, &[&str]) = ("text", "unicode-text", false, &[]);
 const TEXT_FILE: (&str, &str, bool, &[&str]) = ("text-file", "utf8-file-or-stdin", false, &[]);
 const PAGE: (&str, &str, bool, &[&str]) = ("page", "publication-page-id", false, &[]);
 const RECT: (&str, &str, bool, &[&str]) = ("rect-mm", "x,y,width,height[,padding]", false, &[]);
+const FIRST_BASELINE: (&str, &str, bool, &[&str]) = (
+    "first-baseline",
+    "enum",
+    false,
+    &["legacy", "ascent", "cap-height", "x-height", "fixed"],
+);
+const BASELINE_MINIMUM: (&str, &str, bool, &[&str]) =
+    ("baseline-minimum-mm", "millimeters", false, &[]);
 
 pub(super) const COMMANDS: &[Command] = &[
     Command {
@@ -108,6 +116,8 @@ pub(super) const COMMANDS: &[Command] = &[
             ("page", PAGE.1, true, &[]),
             ("rect-mm", RECT.1, true, &[]),
             ("story", "story-id", false, &[]),
+            FIRST_BASELINE,
+            BASELINE_MINIMUM,
         ],
         example: "document.json first --name 'Opening column' --page page-1 --rect-mm 15,20,80,110,2 --story article",
     },
@@ -115,7 +125,7 @@ pub(super) const COMMANDS: &[Command] = &[
         verb: "set-story-frame",
         action: "set_frame",
         arguments: &[FRAME],
-        flags: &[LABEL, PAGE, RECT],
+        flags: &[LABEL, PAGE, RECT, FIRST_BASELINE, BASELINE_MINIMUM],
         example: "document.json first --rect-mm 15,20,80,120,2",
     },
     Command {
@@ -166,6 +176,7 @@ pub(crate) fn help() -> Value {
         "proof":"Proof export refuses any overset stories unless --allow-overset true was explicitly provided.",
         "paragraph_styles":"Assign a named style to a one-based paragraph. Omit --style to use the manuscript's default style.",
         "character_formatting":"Set fill and size independently on half-open Unicode scalar ranges. Use --clear-size true or --clear-fill true to inherit the paragraph value. Text replacements inherit formatting from the adjacent saved character.",
+        "first_baseline":"Set the first line's baseline relative to the frame's top inset. An optional minimum uses millimeters. Fixed uses that distance directly. Legacy restores the Canvas default.",
         "batch":{"op":"story","edit":{"action":"link_frame","from":"first","to":"continuation"}},
     })
 }
@@ -260,6 +271,24 @@ pub(super) fn run(
             return Err("--rect-mm accepts at most one padding value".into());
         }
         edit["rect"] = json!({"x_mm":x,"y_mm":y,"width_mm":width,"height_mm":height,"padding_mm":padding.first().copied().unwrap_or(0.0)});
+    }
+    let minimum = options
+        .remove("--baseline-minimum-mm")
+        .map(number)
+        .transpose()?;
+    match options.remove("--first-baseline") {
+        Some("legacy") if minimum.is_none() => {
+            if action == "set_frame" {
+                edit["clear_first_baseline"] = json!(true);
+            }
+        }
+        Some("legacy") | None if minimum.is_some() => {
+            return Err("--baseline-minimum-mm requires an explicit first baseline mode".into());
+        }
+        Some(mode) => {
+            edit["first_baseline"] = json!({"mode":mode,"minimum_mm":minimum.unwrap_or(0.0)});
+        }
+        None => {}
     }
     match (options.remove("--text"), options.remove("--text-file")) {
         (Some(_), Some(_)) => return Err("choose --text or --text-file".into()),

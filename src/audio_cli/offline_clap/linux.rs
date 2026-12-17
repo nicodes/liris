@@ -1,0 +1,296 @@
+mod abi;
+
+use std::{
+    env,
+    ffi::{CStr, CString, c_uint},
+    fs::{File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{fs::OpenOptionsExt, process::CommandExt},
+    },
+    path::Path,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use liris::plugin_bounce::{PLUGIN_BOUNCE_MAX_WAV, validate_offline_wav};
+use sha2::{Digest, Sha256};
+
+use crate::Result;
+
+pub(crate) const WORKER_ARGUMENT: &str = "--internal-offline-clap-worker";
+const MAX_PLUGIN: usize = 32 * 1024 * 1024;
+const DEADLINE: Duration = Duration::from_secs(12);
+const BWRAP: &str = "/usr/bin/bwrap";
+const LIBRARIES: &[(&str, &str)] = &[
+    ("/lib64/ld-linux-x86-64.so.2", "/lib64/ld-linux-x86-64.so.2"),
+    (
+        "/usr/lib/x86_64-linux-gnu/libc.so.6",
+        "/lib/x86_64-linux-gnu/libc.so.6",
+    ),
+    (
+        "/usr/lib/x86_64-linux-gnu/libm.so.6",
+        "/lib/x86_64-linux-gnu/libm.so.6",
+    ),
+    (
+        "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+        "/lib/x86_64-linux-gnu/libgcc_s.so.1",
+    ),
+];
+
+pub(super) fn process(
+    path: &Path,
+    expected_digest: &str,
+    effect: &str,
+    input: &[u8],
+    sample_rate: u32,
+    frames: u32,
+    bypass: bool,
+) -> Result<Vec<u8>> {
+    // Inspect the named inode before opening it for reading, avoiding device
+    // opens and ensuring a concurrent rename cannot substitute a different file.
+    let identity = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|error| format!("Cannot open local CLAP plug-in: {error}"))?;
+    if !identity.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("Offline CLAP requires a local regular .clap file".into());
+    }
+    let plugin = File::open(format!("/proc/self/fd/{}", identity.as_raw_fd()))
+        .map_err(|error| format!("Cannot read the selected CLAP plug-in: {error}"))?;
+    let bytes = bounded_read(plugin, MAX_PLUGIN)?;
+    if format!("{:x}", Sha256::digest(&bytes)) != expected_digest {
+        return Err("CLAP plug-in fails its SHA-256 integrity check".into());
+    }
+    if bypass {
+        return Ok(input.to_vec());
+    }
+    // The worker relies on a non-root real UID for its process limit.
+    if unsafe { libc::getuid() == 0 || libc::geteuid() == 0 } {
+        return Err("Offline CLAP requires a non-root Linux account".into());
+    }
+
+    let plugin = frozen_memfd(c"liris-clap", &bytes)?;
+    drop(bytes);
+    let source = frozen_memfd(c"liris-clap-input", input)?;
+    let executable = File::open("/proc/self/exe").map_err(|error| {
+        format!("Offline CLAP cannot identify the currently running Liris executable: {error}")
+    })?;
+    let stdout = memfd(c"liris-clap-output")?;
+    let stderr = memfd(c"liris-clap-errors")?;
+
+    let mounts = [
+        ("--ro-bind-fd", executable.as_raw_fd(), "/worker"),
+        ("--ro-bind-data", plugin.as_raw_fd(), "/plugin.clap"),
+        ("--ro-bind-data", source.as_raw_fd(), "/input.wav"),
+    ];
+    let mut command = Command::new(BWRAP);
+    command.env_clear().args([
+        "--unshare-all",
+        "--unshare-user",
+        "--unshare-net",
+        "--disable-userns",
+        "--assert-userns-disabled",
+        "--as-pid-1",
+        "--die-with-parent",
+        "--new-session",
+        "--clearenv",
+        "--cap-drop",
+        "ALL",
+    ]);
+    for (kind, fd, path) in mounts {
+        command.args([kind, &fd.to_string(), path]);
+    }
+    for &(host, target) in LIBRARIES {
+        command.args(["--ro-bind", host, target]);
+    }
+    command
+        .args([
+            "--remount-ro",
+            "/",
+            "--chdir",
+            "/",
+            "--",
+            "/worker",
+            WORKER_ARGUMENT,
+            effect,
+        ])
+        .args([sample_rate.to_string(), frames.to_string()])
+        .stdin(Stdio::null())
+        .stdout(stdout.try_clone().map_err(|e| e.to_string())?)
+        .stderr(stderr.try_clone().map_err(|e| e.to_string())?);
+    // The forked launcher passes only standard I/O and the three read-only
+    // mounts. No directory, project, service, or unrelated fd may cross exec.
+    unsafe {
+        command.pre_exec(move || {
+            close_inherited(libc::CLOSE_RANGE_CLOEXEC)?;
+            for (_, fd, _) in mounts {
+                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Offline CLAP could not start isolated Bubblewrap: {error}"))?;
+    let expires = Instant::now() + DEADLINE;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(status)) => {
+                let mut stderr = stderr;
+                rewind(&mut stderr)?;
+                let mut detail = Vec::new();
+                stderr
+                    .take(1536)
+                    .read_to_end(&mut detail)
+                    .map_err(|e| e.to_string())?;
+                let detail = String::from_utf8_lossy(&detail)
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .collect::<String>();
+                return Err(format!(
+                    "Isolated CLAP worker failed ({status}). {}",
+                    detail.trim()
+                ));
+            }
+            Ok(None) if Instant::now() < expires => thread::sleep(Duration::from_millis(15)),
+            outcome => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(match outcome {
+                    Err(error) => format!("Cannot wait for isolated CLAP worker: {error}"),
+                    _ => "Isolated CLAP worker reached its 12-second deadline".into(),
+                });
+            }
+        }
+    }
+    let mut stdout = stdout;
+    rewind(&mut stdout)?;
+    let output = bounded_read(stdout, PLUGIN_BOUNCE_MAX_WAV)?;
+    validate_offline_wav(&output, sample_rate, frames)?;
+    Ok(output)
+}
+
+fn rewind(file: &mut File) -> Result<()> {
+    file.seek(SeekFrom::Start(0))
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn bounded_read(file: File, max_bytes: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take(max_bytes as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > max_bytes {
+        return Err("Offline CLAP file exceeds its size limit".into());
+    }
+    Ok(bytes)
+}
+
+fn memfd(name: &CStr) -> Result<File> {
+    // memfd_create returns a new owned descriptor.
+    let fd =
+        unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) };
+    if fd < 0 {
+        return Err(format!(
+            "Cannot allocate isolated CLAP file: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+fn frozen_memfd(name: &CStr, bytes: &[u8]) -> Result<File> {
+    let mut file = memfd(name)?;
+    file.write_all(bytes).map_err(|e| e.to_string())?;
+    rewind(&mut file)?;
+    let seals = libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, seals) } < 0 {
+        return Err(format!(
+            "Cannot seal the offline CLAP input: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(file)
+}
+
+fn close_inherited(flags: c_uint) -> io::Result<()> {
+    if unsafe { libc::syscall(libc::SYS_close_range, 3_u32, c_uint::MAX, flags) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub(crate) fn worker(args: &[String]) -> Result<()> {
+    ensure_worker_environment()?;
+    let [effect, rate, frames] = args else {
+        return Err("Invalid offline CLAP worker arguments".into());
+    };
+    let rate = rate.parse().map_err(|_| "Invalid CLAP sample rate")?;
+    let frames = frames.parse().map_err(|_| "Invalid CLAP frame count")?;
+    let effect = CString::new(effect.as_bytes()).map_err(|_| "Invalid CLAP ID")?;
+    let mut input = bounded_read(
+        File::open("/input.wav").map_err(|error| error.to_string())?,
+        PLUGIN_BOUNCE_MAX_WAV,
+    )?;
+    let offset = validate_offline_wav(&input, rate, frames)?;
+    abi::process(&effect, rate, &mut input[offset..])?;
+    validate_offline_wav(&input, rate, frames)?;
+    io::stdout()
+        .lock()
+        .write_all(&input)
+        .map_err(|e| e.to_string())
+}
+
+fn ensure_worker_environment() -> Result<()> {
+    const ENTRY_ERROR: &str = "The internal CLAP worker requires its isolated Linux process";
+    if std::process::id() != 1
+        || env::args_os().next().as_deref() != Some("/worker".as_ref())
+        || env::vars_os().any(|(key, value)| key != "PWD" || value != "/")
+        || env::current_dir().ok().as_deref() != Some(Path::new("/"))
+        || unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0_u64, 0_u64, 0_u64, 0_u64) } != 1
+    {
+        return Err(ENTRY_ERROR.into());
+    }
+    for path in [c"/", c"/worker", c"/plugin.clap", c"/input.wav"] {
+        let mut fs = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // Each path must be in the worker's read-only mount namespace.
+        if unsafe { libc::statvfs(path.as_ptr(), fs.as_mut_ptr()) } != 0
+            || unsafe { fs.assume_init() }.f_flag & libc::ST_RDONLY == 0
+        {
+            return Err(ENTRY_ERROR.into());
+        }
+    }
+    // Bubblewrap sets PWD to its own working directory even with --clearenv.
+    // This worker has only its startup thread, and it has loaded no plug-in.
+    unsafe { env::remove_var("PWD") };
+    close_inherited(0).map_err(|error| format!("Cannot close CLAP worker descriptors: {error}"))?;
+    for (resource, maximum) in [
+        (libc::RLIMIT_CORE, 0),
+        (libc::RLIMIT_NPROC, 0),
+        (libc::RLIMIT_NOFILE, 32),
+        (libc::RLIMIT_CPU, 8),
+        (libc::RLIMIT_AS, 512 * 1024 * 1024),
+        (libc::RLIMIT_FSIZE, PLUGIN_BOUNCE_MAX_WAV as libc::rlim_t),
+    ] {
+        let limit = libc::rlimit {
+            rlim_cur: maximum,
+            rlim_max: maximum,
+        };
+        if unsafe { libc::setrlimit(resource, &limit) } != 0 {
+            return Err(format!(
+                "Cannot limit CLAP worker resources: {}",
+                io::Error::last_os_error()
+            ));
+        }
+    }
+    Ok(())
+}

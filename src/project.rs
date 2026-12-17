@@ -971,6 +971,25 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes a Photo contact sheet PDF or one PNG page to a new file.
+    pub fn write_photo_contact_sheet(
+        &self,
+        path: &Path,
+        options: &crate::PhotoContactSheetOptions,
+        page: Option<usize>,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = match page {
+            Some(page) => self.document.render_photo_contact_sheet(options, page),
+            None => self.document.export_photo_contact_sheet(options),
+        }
+        .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes a sampled composition as SVG without replacing a file.
     pub fn write_composition_svg(
         &self,

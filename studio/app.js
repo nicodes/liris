@@ -763,7 +763,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP details">
@@ -4751,6 +4751,10 @@ function storyFrameFields(frame) {
     ${frameField('x_mm','X from trim (mm)')}${frameField('y_mm','Y from trim (mm)')}
     ${frameField('width_mm','Width (mm)',1)}${frameField('height_mm','Height (mm)',1)}
     ${frameField('padding_mm','Inset (mm)')}
+    ${storySelect('first_baseline','First baseline',frame?.first_baseline?.mode ?? 'legacy',
+      [['legacy','Canvas default'],['ascent','Ascent'],['cap-height','Cap height'],['x-height','x-height'],['fixed','Fixed']])}
+    ${storyInput('minimum_baseline','Minimum baseline offset (mm)',frame?.first_baseline?.minimum_mm ?? 0,
+      `type="number" step="any" min="0" max="3048" required ${frame?.first_baseline ? '' : 'disabled'}`)}
     ${frame ? '' : storySelect('story','Manuscript','',[['','Unlinked'],...stories])}
   </div>
   ${story ? `<p class="muted">${escape(story.name)} · frame ${story.frames.indexOf(frame.id)+1} of ${story.frames.length} · ${frame.lines} lines</p>
@@ -4861,6 +4865,8 @@ function syncStoryEditor() {
   $('#story-apply').disabled=stale||session.working
   $('#story-review').disabled=unavailable || session.working || Boolean(session.id && !storyRecord(session.section,session.id))
   if(form) {
+    if(form.elements.first_baseline)
+      form.elements.minimum_baseline.disabled=form.elements.first_baseline.value==='legacy'
     for(const button of form.querySelectorAll('[data-story-command]'))
       button.setAttribute('aria-disabled',String(stale||session.working||button.disabled))
   }
@@ -4895,7 +4901,10 @@ function storyFormEdit(session, form) {
   }
   const story=values.get('story')
   const rect=Object.fromEntries(['x_mm','y_mm','width_mm','height_mm','padding_mm'].map(key=>[key,Number(values.get(key))]))
-  return {action:verb+'_frame',...common,page:values.get('page'),rect,...(story ? {story} : {})}
+  const mode=values.get('first_baseline')
+  const baseline=mode==='legacy' ? (id ? {clear_first_baseline:true} : {}) :
+    {first_baseline:{mode,minimum_mm:Number(values.get('minimum_baseline'))}}
+  return {action:verb+'_frame',...common,page:values.get('page'),rect,...baseline,...(story ? {story} : {})}
 }
 
 async function commitStoryEditor(edit,notice) {
@@ -4998,6 +5007,7 @@ function setupStoryEditor() {
   })
   dialog.addEventListener('input',event=>{
     if(event.target.name==='paragraph') showStoryParagraph()
+    if(event.target.name==='first_baseline') syncStoryEditor()
     if(event.target.closest('#story-form') && !['destination','after'].includes(event.target.name)) storySession.dirty=true
   })
   dialog.addEventListener('change',event=>{
@@ -17001,12 +17011,212 @@ function setupPhotoSlides() {
   })
 }
 
+let photoContactSession
+
+function photoContactDialog() {
+  return `<dialog id="photo-contact-dialog" aria-labelledby="photo-contact-heading">
+    <header class="photo-library-heading"><h2 id="photo-contact-heading">Contact sheet</h2>
+      <button type="button" id="photo-contact-close">Close</button></header>
+    <div class="photo-slides-body photo-contact-body">
+      <div class="photo-slides-controls photo-contact-controls">
+        <label class="photo-contact-source">Photos<select id="photo-contact-source"></select></label>
+        <fieldset id="photo-contact-selection" hidden><legend>Selected photos</legend><div id="photo-contact-photos"></div></fieldset>
+        <label>Paper<select id="photo-contact-paper"><option value="a4">A4</option><option value="letter">Letter</option></select></label>
+        <label>Orientation<select id="photo-contact-orientation"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
+        <label>Columns<select id="photo-contact-columns">${Array.from({length:8},(_,i)=>`<option>${i+1}</option>`).join('')}</select></label>
+        <label>Rows<select id="photo-contact-rows">${Array.from({length:10},(_,i)=>`<option>${i+1}</option>`).join('')}</select></label>
+        <label class="photo-slides-caption"><input id="photo-contact-captions" type="checkbox">Filename captions</label>
+        <label class="photo-slides-caption"><input id="photo-contact-page-numbers" type="checkbox">Page numbers</label>
+      </div>
+      <figure class="photo-contact-proof">
+        <div id="photo-contact-frame"><img id="photo-contact-art" hidden alt=""><p id="photo-contact-empty">Preview a sheet to see the printed page.</p></div>
+        <figcaption class="photo-library-actions">
+          <button type="button" id="photo-contact-prev" aria-label="Previous page">Previous</button>
+          <span id="photo-contact-page" role="status"></span>
+          <button type="button" id="photo-contact-next" aria-label="Next page">Next</button>
+        </figcaption>
+      </figure>
+    </div>
+    <footer class="photo-slides-footer">
+      <p id="photo-contact-status" role="status"></p>
+      <div class="photo-library-actions">
+        <button type="button" id="photo-contact-preview">Preview sheet</button>
+        <button type="button" id="photo-contact-png">Download page PNG</button>
+        <button type="button" id="photo-contact-pdf" class="cta">Download PDF</button>
+      </div>
+    </footer>
+  </dialog>`
+}
+
+const photoContactField = id => $('#photo-contact-' + id)
+
+function photoContactScope(session) {
+  const source=photoContactField('source').value
+  if (source==='selected') return session.ids.length ? {photos:session.ids} : null
+  return photoSlidesSource(source)
+}
+
+function photoContactOptions(scope) {
+  return {...scope,paper:photoContactField('paper').value,
+    landscape:photoContactField('orientation').value==='landscape',
+    columns:Number(photoContactField('columns').value),rows:Number(photoContactField('rows').value),
+    captions:photoContactField('captions').checked,page_numbers:photoContactField('page-numbers').checked}
+}
+
+function clearPhotoContact(session, plan=true) {
+  session.work?.abort()
+  session.work=undefined
+  if (session.image) URL.revokeObjectURL(session.image.url)
+  session.image=undefined
+  photoContactField('art').removeAttribute('src')
+  if (plan) session.result=undefined
+}
+
+function syncPhotoContact() {
+  const session=photoContactSession
+  if (!session) return
+  const source=photoContactField('source')
+  if (session.revision!==doc.revision || session.prefix!==projectPrefix) {
+    clearPhotoContact(session)
+    session.revision=doc.revision
+    session.prefix=projectPrefix
+    session.ids=session.ids.filter(id=>libraryPhoto(id))
+    session.message='The project changed. Preview the latest photos before downloading.'
+  }
+  const {photos,albums,filters}=photoLibraryState()
+  const options=[['','Whole library'],['selected','Selected photos'],
+    ...albums.map(item=>['album:'+item.id,'Album · '+item.name]),
+    ...filters.map(item=>['filter:'+item.id,'Filter · '+item.name])]
+  if (!options.some(([value])=>value===source.value)) options.push([source.value,'Source unavailable'])
+  libraryOptions(source,options,source.value)
+  const list=photoContactField('photos')
+  const markup=photos.map(photo=>`<label><input type="checkbox" value="${escape(photo.id)}"><span>${escape(photo.name)}${photo.flag==='reject'?' · Rejected':''}</span></label>`).join('')
+  if (session.markup!==markup) list.innerHTML=session.markup=markup
+  for (const input of list.querySelectorAll('input')) input.checked=session.ids.includes(input.value)
+  photoContactField('selection').hidden=source.value!=='selected'
+  const available=mode==='photo' && photos.length && photoContactScope(session)
+  const count=session.result?.plan.pages.length ?? 0
+  const page=session.image?.page ?? session.page
+  const art=photoContactField('art')
+  if (session.image && art.getAttribute('src')!==session.image.url) art.src=session.image.url
+  art.hidden=!session.image
+  art.alt=count?`Contact sheet page ${page} of ${count}`:''
+  photoContactField('empty').hidden=Boolean(session.image)
+  photoContactField('page').textContent=count?`Page ${page} of ${count}`:''
+  photoContactField('prev').disabled=!session.image || page<=1 || Boolean(session.work)
+  photoContactField('next').disabled=!session.image || page>=count || Boolean(session.work)
+  photoContactField('preview').disabled=!available || Boolean(session.work)
+  photoContactField('png').disabled=!available || !session.image || Boolean(session.work)
+  photoContactField('pdf').disabled=!available || !session.image || Boolean(session.work)
+  photoContactField('status').textContent=session.message || (!available ? 'Choose photos from the library to make a contact sheet.' : '')
+}
+
+async function photoContactRequest(session, endpoint, payload, work, binary=false) {
+  const url=session.prefix+'/'+endpoint
+  const options={method:'POST',signal:work.signal,headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}
+  if (!binary) return request(url,options)
+  const response=await fetch(url,options)
+  if (!response.ok) throw Error((await response.json().catch(()=>null))?.error || 'Could not render the contact sheet.')
+  return {blob:await response.blob(),name:response.headers.get('Content-Disposition')?.match(/filename="([a-z0-9._-]+)"/i)?.[1]}
+}
+
+async function previewPhotoContact(page=1, reuse=false) {
+  const session=photoContactSession, scope=session&&photoContactScope(session)
+  if (!scope || session.work) return
+  clearPhotoContact(session,!reuse)
+  const work=session.work=new AbortController()
+  const payload=session.result?.payload ?? {revision:session.revision,options:photoContactOptions(scope)}
+  const current=()=>photoContactSession===session && session.work===work && !work.signal.aborted && doc.revision===payload.revision
+  session.page=page
+  session.message='Rendering contact sheet…'
+  syncPhotoContact()
+  try {
+    const result=session.result ?? await photoContactRequest(session,'preview-photo-contact-sheet',payload,work)
+    if (!current()) return
+    const {blob}=await photoContactRequest(session,'render-photo-contact-sheet',{...payload,page},work,true)
+    if (!current()) return
+    session.result={...result,payload}
+    session.image={page,blob,url:URL.createObjectURL(blob)}
+    session.message=`${result.plan.photos} ${result.plan.photos===1?'photo':'photos'} · ${result.plan.pages.length} ${result.plan.pages.length===1?'page':'pages'}`
+  } catch (error) {
+    if (current()) session.message=error.message
+  } finally {
+    if (current()) {session.work=undefined;syncPhotoContact()}
+  }
+}
+
+async function downloadPhotoContact(pdf) {
+  const session=photoContactSession
+  if (!session?.result || !session.image || session.work) return
+  const work=session.work=new AbortController(), {payload}=session.result
+  const current=()=>photoContactSession===session && session.work===work && !work.signal.aborted && doc.revision===payload.revision
+  session.message=pdf?'Preparing the PDF…':'Preparing the PNG…'
+  syncPhotoContact()
+  try {
+    const file=pdf ? await photoContactRequest(session,'export-photo-contact-sheet',payload,work,true)
+      : {name:`contact-sheet-${session.image.page}.png`,blob:session.image.blob}
+    if (await downloadIsCurrent(payload.revision,current)) {
+      saveDownload(file.blob,file.name || 'contact-sheet.pdf')
+      session.message='Download started.'
+    }
+  } catch (error) {
+    if (current()) session.message=error.message
+  } finally {
+    if (current()) {session.work=undefined;syncPhotoContact()}
+  }
+}
+
+function setupPhotoContact() {
+  const dialog=photoContactField('dialog'), open=$('#photo-library-contact-open')
+  open.addEventListener('click',()=>{
+    const library=photoLibrarySession
+    if (mode!=='photo' || !library || library.draft || photoContactSession) return
+    const {albums,filters}=photoLibraryState()
+    const source=library.filter?'filter:'+library.filter:library.query.album?'album:'+library.query.album:''
+    libraryOptions(photoContactField('source'),[['','Whole library'],['selected','Selected photos'],
+      ...albums.map(item=>['album:'+item.id,'Album · '+item.name]),
+      ...filters.map(item=>['filter:'+item.id,'Filter · '+item.name])],source)
+    photoContactField('paper').value='a4'
+    photoContactField('orientation').value='portrait'
+    photoContactField('columns').value='3'
+    photoContactField('rows').value='4'
+    photoContactField('captions').checked=true
+    photoContactField('page-numbers').checked=false
+    photoContactSession={revision:doc.revision,prefix:projectPrefix,ids:library.photo?[library.photo]:[],page:1,message:''}
+    dialog.showModal()
+    photoContactField('source').focus()
+    previewPhotoContact()
+  })
+  dialog.addEventListener('change',event=>{
+    const session=photoContactSession
+    if (!session) return
+    if (event.target.closest('#photo-contact-photos')) {
+      const {checked,value}=event.target
+      session.ids=checked?[...session.ids,value]:session.ids.filter(id=>id!==value)
+    }
+    clearPhotoContact(session)
+    session.message=''
+    syncPhotoContact()
+  })
+  photoContactField('preview').addEventListener('click',()=>previewPhotoContact())
+  for (const [id,delta] of [['prev',-1],['next',1]]) photoContactField(id).addEventListener('click',()=>previewPhotoContact(photoContactSession.page+delta,true))
+  photoContactField('pdf').addEventListener('click',()=>downloadPhotoContact(true))
+  photoContactField('png').addEventListener('click',()=>downloadPhotoContact(false))
+  photoContactField('close').addEventListener('click',()=>dialog.close())
+  dialog.addEventListener('close',()=>{
+    if (photoContactSession) clearPhotoContact(photoContactSession)
+    photoContactSession=undefined
+    if (!open.disabled) open.focus({preventScroll:true})
+  })
+}
+
 function photoLibraryDialog() {
   return `<dialog id="photo-library-dialog" aria-labelledby="photo-library-heading">
     <header class="photo-library-heading">
       <div><h2 id="photo-library-heading">Photo library</h2><p id="photo-library-count" class="muted"></p></div>
       <div class="photo-library-actions"><button type="button" id="photo-library-choose" class="cta">Add photos…</button>
         <button type="button" id="photo-library-slides-open" aria-haspopup="dialog">Photo slides…</button>
+        <button type="button" id="photo-library-contact-open" aria-haspopup="dialog">Contact sheet…</button>
         <button type="button" id="photo-library-close">Close</button></div>
       <input type="file" id="photo-library-files" accept=".png,.jpg,.jpeg,.dng,.tif,.tiff,image/png,image/jpeg,image/tiff,image/x-adobe-dng" multiple hidden>
     </header>
@@ -17153,7 +17363,7 @@ function syncPhotoLibrary() {
   }
   $('#photo-library-count').textContent=shown.length===photos.length?`${photos.length} ${photos.length===1?'photo':'photos'}`:`${shown.length} of ${photos.length} photos`
   $('#photo-library-more').hidden=visible.length===shown.length
-  $('#photo-library-slides-open').disabled=allBlocked || Boolean(draft) || !photos.length
+  $('#photo-library-slides-open').disabled=$('#photo-library-contact-open').disabled=allBlocked || Boolean(draft) || !photos.length
   $('#photo-library-choose').disabled=allBlocked || Boolean(draft && draft.kind!=='files') || photos.length>=128
   $('#photo-library-upload').hidden=draft?.kind!=='files'
   const additionalFiles=draft?.kind==='files'?draft.files.length-1:0
@@ -17393,6 +17603,7 @@ async function commitPhotoLibrary(action) {
 
 function setupPhotoLibrary() {
   setupPhotoSlides()
+  setupPhotoContact()
   setupPhotoXmp()
   const dialog=$('#photo-library-dialog'), files=$('#photo-library-files')
   $('#photo-library-open').addEventListener('click',openPhotoLibrary)
@@ -27911,6 +28122,7 @@ function update(next) {
   photoDevelopmentChanged()
   syncPhotoXmp()
   syncPhotoSlides()
+  syncPhotoContact()
   syncVideoTracks()
   syncPrototypePreview()
   if (midiImport) syncMidiImport()

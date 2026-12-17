@@ -527,6 +527,35 @@ impl Document {
         )
     }
 
+    pub(crate) fn photos_for_contact_sheet(
+        &self,
+        album: Option<&str>,
+        filter: Option<&str>,
+        ids: Option<&[String]>,
+    ) -> Result<Vec<&Photo>, String> {
+        if usize::from(album.is_some()) + usize::from(filter.is_some()) + usize::from(ids.is_some())
+            > 1
+        {
+            return Err(
+                "Choose one contact sheet source: an album, saved filter or list of photos".into(),
+            );
+        }
+        let Some(ids) = ids else {
+            return self.photos_for_slides(album, filter);
+        };
+        if ids.len() > PHOTO_MAX_PHOTOS {
+            return Err(format!(
+                "A contact sheet supports up to {PHOTO_MAX_PHOTOS} photos"
+            ));
+        }
+        ids.iter()
+            .map(|id| {
+                let index = self.photo_library.photo_index(id)?;
+                Ok(&self.photo_library.photos[index])
+            })
+            .collect()
+    }
+
     fn selected_photos(
         &self,
         query: &PhotoQuery,

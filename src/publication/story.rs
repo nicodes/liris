@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::{Document, FontPool, typography::StoryAlign};
 
-use super::{Publication, label, scene::PublicationScene, wrap::WrapGeometry};
+use super::{CSS_PX_PER_MM, Publication, label, scene::PublicationScene, wrap::WrapGeometry};
 
 mod flow;
 pub(super) mod runs;
@@ -65,6 +65,37 @@ struct Frame {
     name: String,
     page: String,
     rect: StoryRect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_baseline: Option<FirstBaseline>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FirstBaseline {
+    pub(super) mode: BaselineMode,
+    #[serde(default)]
+    pub(super) minimum_mm: f64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum BaselineMode {
+    Ascent,
+    CapHeight,
+    XHeight,
+    Fixed,
+}
+
+impl FirstBaseline {
+    fn offset(self, font: &crate::typography::StoryFont<'_>, scale: f64) -> f64 {
+        let metric = match self.mode {
+            BaselineMode::Ascent => font.typographic_ascent(),
+            BaselineMode::CapHeight => font.cap_height(),
+            BaselineMode::XHeight => font.x_height(),
+            BaselineMode::Fixed => 0.0,
+        };
+        (metric * scale).max(self.minimum_mm * CSS_PX_PER_MM) - font.baseline() * scale
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -287,6 +318,8 @@ pub(crate) enum StoryEdit {
         rect: StoryRect,
         #[serde(default, deserialize_with = "crate::present")]
         story: Option<String>,
+        #[serde(default, deserialize_with = "crate::present")]
+        first_baseline: Option<FirstBaseline>,
     },
     SetFrame {
         id: String,
@@ -296,6 +329,10 @@ pub(crate) enum StoryEdit {
         page: Option<String>,
         #[serde(default, deserialize_with = "crate::present")]
         rect: Option<StoryRect>,
+        #[serde(default, deserialize_with = "crate::present")]
+        first_baseline: Option<FirstBaseline>,
+        #[serde(default)]
+        clear_first_baseline: bool,
     },
     RemoveFrame {
         id: String,
@@ -410,6 +447,11 @@ impl StoryBook {
             label(&frame.name)?;
             layout.page_index(&frame.page)?;
             let r = frame.rect;
+            if let Some(baseline) = frame.first_baseline
+                && !(0.0..=3048.0).contains(&baseline.minimum_mm)
+            {
+                return Err("first baseline minimum must be between 0 and 3048 mm".into());
+            }
             if !ids.insert(frame.id.as_str())
                 || ![r.x_mm, r.y_mm, r.width_mm, r.height_mm, r.padding_mm]
                     .iter()
@@ -640,6 +682,7 @@ impl StoryBook {
                 page,
                 rect,
                 story,
+                first_baseline,
             } => {
                 if let Some(story) = story {
                     let pos = self.story_index(&story)?;
@@ -650,6 +693,7 @@ impl StoryBook {
                     name,
                     page,
                     rect,
+                    first_baseline,
                 });
             }
             StoryEdit::SetFrame {
@@ -657,7 +701,12 @@ impl StoryBook {
                 name,
                 page,
                 rect,
+                first_baseline,
+                clear_first_baseline,
             } => {
+                if clear_first_baseline && first_baseline.is_some() {
+                    return Err("choose a first baseline mode or clear the frame setting".into());
+                }
                 let pos = self.frame_index(&id)?;
                 let frame = &mut self.frames[pos];
                 if let Some(name) = name {
@@ -668,6 +717,9 @@ impl StoryBook {
                 }
                 if let Some(rect) = rect {
                     frame.rect = rect;
+                }
+                if clear_first_baseline || first_baseline.is_some() {
+                    frame.first_baseline = first_baseline;
                 }
             }
             StoryEdit::RemoveFrame { id } => {

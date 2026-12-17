@@ -5,8 +5,8 @@ use roxmltree::Node;
 use crate::publication::story::{MAX_STORY_CHARS, MAX_STYLES, runs};
 
 use super::{
-    Artwork, BASE_STYLE, Frame, LIRIS_BODY, Layout, Margins, NONE, NS, PT_PER_MM, Page, Rect, Side,
-    Story, Style, Template,
+    Artwork, BASE_STYLE, BaselineMode, FirstBaseline, Frame, LIRIS_BODY, Layout, Margins, NONE, NS,
+    PT_PER_MM, Page, Rect, Side, Story, Style, Template,
     package::{Package, parse, valid_path},
 };
 
@@ -840,6 +840,7 @@ fn read_frame(
             .insert("Text frame locks, background paint, and text wrap settings omitted.".into());
     }
     let mut padding = 0.0;
+    let mut first_baseline = None;
     if let Some(set) = child(node, "TextFramePreference") {
         if number(set, "TextColumnCount", 1.0)? != 1.0
             || set
@@ -854,6 +855,26 @@ fn read_frame(
                     .into(),
             );
         }
+        let minimum = number(set, "MinimumFirstBaselineOffset", 0.0)?;
+        if !(0.0..=8640.0).contains(&minimum) {
+            return Err("IDML minimum first baseline offset must be between 0 and 8640 pt".into());
+        }
+        let baseline = match set.attribute("FirstBaselineOffset") {
+            Some("AscentOffset") => Some(BaselineMode::Ascent),
+            Some("CapHeight") => Some(BaselineMode::CapHeight),
+            Some("XHeight") => Some(BaselineMode::XHeight),
+            Some("FixedHeight") => Some(BaselineMode::Fixed),
+            None if minimum > 0.0 => Some(BaselineMode::Ascent),
+            None => None,
+            Some(_) => {
+                warnings.insert("Unsupported first baseline offset mode is omitted.".into());
+                None
+            }
+        };
+        first_baseline = baseline.map(|mode| FirstBaseline {
+            mode,
+            minimum_mm: minimum / PT_PER_MM,
+        });
         if let Some(insets) =
             child(set, "Properties").and_then(|props| child(props, "InsetSpacing"))
         {
@@ -884,6 +905,7 @@ fn read_frame(
             page,
             rect,
             padding,
+            first_baseline,
         },
         Link {
             story: reference("ParentStory"),

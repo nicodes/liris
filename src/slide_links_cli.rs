@@ -59,10 +59,24 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         }
         _ => return None,
     };
+    let model = match verb {
+        "add-slide-rectangle" => {
+            "Create a filled rectangle in slide points. Use its ID with set-slide-link --shape to make it a link."
+        }
+        "remove-slide-link" => {
+            "Remove a saved link by ID and leave the underlying shape or text intact."
+        }
+        "read-slide-links" => {
+            "List saved text and shape links with their web addresses or destination slide IDs."
+        }
+        _ => {
+            "Attach a link to one text range or shape. Use one HTTP/HTTPS URL or a saved slide ID. Text positions count Unicode scalar values. Offline slide jumps can target a hidden slide explicitly."
+        }
+    };
     Some(json!({
         "verb":verb,"syntax":format!("liris docs {verb} {syntax}"),
         "arguments":args,"options":opts,"examples":[format!("liris docs {verb} {example}")],
-        "model":"Attach a link to one text range or shape. Use one HTTP/HTTPS URL or a saved slide ID. Text positions count Unicode scalar values. Offline slide jumps can target a hidden slide explicitly.",
+        "model":model,
     }))
 }
 
@@ -98,7 +112,7 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         }
         snapshot
     } else {
-        let expected = revision.ok_or("Slide link edits require --if-revision N")?;
+        let expected = revision.ok_or_else(|| format!("{verb} requires --if-revision N"))?;
         let id = &args[2];
         let edit = match verb {
             "set-slide-link" => {

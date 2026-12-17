@@ -1,16 +1,24 @@
 //! Bounded audio interchange with a separately operated plug-in host.
-use std::io::{Cursor, Read};
+use std::{
+    io::{Cursor, Read},
+    path::Path,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zip::{CompressionMethod, ZipArchive, unstable::read::ZipIterable};
 
-use super::{BounceContainer, Document, WavDepth, WavPlacement, digest, stems::StemSource};
+use super::{
+    BounceContainer, Document, WavDepth, WavPlacement, digest,
+    stems::StemSource,
+    wav::{Format, header},
+};
 use crate::interchange::PackageWriter;
 
 pub const PLUGIN_BOUNCE_MAX_WAV: usize = 8 * 1024 * 1024;
 pub const PLUGIN_BOUNCE_MAX_PACKAGE: usize = PLUGIN_BOUNCE_MAX_WAV + 128 * 1024;
 const MAX_FRAMES: u32 = 1_000_000;
+const OFFLINE_MAX_AMPLITUDE: f32 = 64.0;
 const MAX_MANIFEST: usize = 4096;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -43,6 +51,17 @@ impl Request {
     fn frames(&self) -> u32 {
         self.end - self.start
     }
+
+    fn check(&self, document: &Document, revision: u64) -> Result<(), String> {
+        revision_is(revision, self.revision)?;
+        let (rate, current) = document.plugin_bounce_input(&self.track, self.start, self.end)?;
+        if rate != self.sample_rate || digest(&current) != self.input_sha256 {
+            return Err(
+                "External bounce request does not match the saved source track and range".into(),
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -73,7 +92,7 @@ impl PreparedPluginBounce {
         plug_in: &str,
         revision: u64,
     ) -> Result<Self, String> {
-        let request = read_package(packet)?;
+        let (request, _) = read_package(packet)?;
         revision_is(revision, request.revision)?;
         label(plug_in)?;
         if take.len() > PLUGIN_BOUNCE_MAX_WAV {
@@ -129,17 +148,65 @@ impl PreparedPluginBounce {
     }
 
     fn check(&self, document: &Document, revision: u64) -> Result<(), String> {
-        let request = &self.origin.request;
-        revision_is(revision, request.revision)?;
-        let (rate, current) =
-            document.plugin_bounce_input(&request.track, request.start, request.end)?;
-        if rate != request.sample_rate || digest(&current) != request.input_sha256 {
-            return Err(
-                "External bounce request does not match the saved source track and range".into(),
-            );
-        }
-        Ok(())
+        self.origin.request.check(document, revision)
     }
+}
+
+/// A request checked against a saved document, with its canonical stereo float audio.
+pub struct ReviewedPluginBounce {
+    request: Request,
+    input: Vec<u8>,
+}
+
+impl ReviewedPluginBounce {
+    pub fn read(packet: &[u8], document: &Document, revision: u64) -> Result<Self, String> {
+        let (request, input) = read_package(packet)?;
+        request.check(document, revision)?;
+        validate_offline_wav(&input, request.sample_rate, request.frames())?;
+        Ok(Self { request, input })
+    }
+
+    pub fn audio(&self) -> (&[u8], u32, u32) {
+        (&self.input, self.request.sample_rate, self.request.frames())
+    }
+
+    /// Rechecks the source and writes a new WAV without modifying its project.
+    pub fn write_return(
+        &self,
+        document: &Document,
+        revision: u64,
+        path: &Path,
+        output: &[u8],
+    ) -> Result<(), String> {
+        self.request.check(document, revision)?;
+        validate_offline_wav(output, self.request.sample_rate, self.request.frames())?;
+        crate::project::store(path, output, false).map_err(|error| error.to_string())
+    }
+}
+
+/// Validates the exact WAV format used by the offline worker and returns the sample offset.
+pub fn validate_offline_wav(wav: &[u8], sample_rate: u32, frames: u32) -> Result<usize, String> {
+    if !matches!(sample_rate, 44_100 | 48_000) || !(1..=MAX_FRAMES).contains(&frames) {
+        return Err("Offline CLAP requires 44.1 or 48 kHz and 1–1,000,000 sample frames".into());
+    }
+    let expected = header(Format {
+        sample_rate,
+        channels: 2,
+        frames,
+        depth: WavDepth::Float32,
+    });
+    if wav.len() != expected.len() + frames as usize * 8 || !wav.starts_with(&expected) {
+        return Err("Offline CLAP audio must be canonical stereo float WAV with the requested sample rate and length".into());
+    }
+    if wav[expected.len()..].chunks_exact(4).any(|sample| {
+        let sample = f32::from_le_bytes(sample.try_into().expect("32-bit sample"));
+        !sample.is_finite() || sample.abs() > OFFLINE_MAX_AMPLITUDE
+    }) {
+        return Err(
+            "Offline CLAP audio contains a non-finite sample or exceeds 64 times full scale".into(),
+        );
+    }
+    Ok(expected.len())
 }
 
 impl Document {
@@ -231,7 +298,7 @@ impl Document {
     }
 }
 
-fn read_package(bytes: &[u8]) -> Result<Request, String> {
+fn read_package(bytes: &[u8]) -> Result<(Request, Vec<u8>), String> {
     if bytes.len() > PLUGIN_BOUNCE_MAX_PACKAGE {
         return Err("External bounce package exceeds its size limit".into());
     }
@@ -252,7 +319,7 @@ fn read_package(bytes: &[u8]) -> Result<Request, String> {
     if digest(&input) != request.input_sha256 {
         return Err("External bounce input fails its SHA-256 integrity check".into());
     }
-    Ok(request)
+    Ok((request, input))
 }
 
 fn read_part(
@@ -328,6 +395,27 @@ mod tests {
     fn part(bytes: &[u8], name: &str) -> Vec<u8> {
         let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
         read_part(&mut zip, name, PLUGIN_BOUNCE_MAX_WAV).unwrap()
+    }
+
+    #[test]
+    fn plugin_bounce_offline_validates_canonical_finite_exact_length_audio() {
+        let (doc, _, packet) = fixture();
+        assert!(ReviewedPluginBounce::read(&packet, &doc, 8).is_err());
+        let reviewed = ReviewedPluginBounce::read(&packet, &doc, 7).unwrap();
+        let (input, rate, frames) = reviewed.audio();
+        assert_eq!(input, part(&packet, "input.wav"));
+        assert_eq!((rate, frames), (48_000, 32));
+        assert!(validate_offline_wav(input, 44_100, frames).is_err());
+        assert!(validate_offline_wav(input, rate, frames + 1).is_err());
+        let sample_offset = validate_offline_wav(input, rate, frames).unwrap();
+        let mut invalid = input.to_vec();
+        invalid.push(0);
+        assert!(validate_offline_wav(&invalid, rate, frames).is_err());
+        invalid.pop();
+        for sample in [f32::INFINITY, f32::NAN, 64.01] {
+            invalid[sample_offset..sample_offset + 4].copy_from_slice(&sample.to_le_bytes());
+            assert!(validate_offline_wav(&invalid, rate, frames).is_err());
+        }
     }
 
     #[test]

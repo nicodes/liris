@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
+use std::{collections::BTreeMap, fs::OpenOptions, io::Read, path::Path};
 
 use liris::{
     ProjectEdit, ProjectError, ProjectFile,
@@ -13,9 +13,13 @@ pub(crate) const VERBS: &[&str] = &[
     "export-plugin-bounce",
     "inspect-plugin-bounce",
     "import-plugin-bounce",
+    "process-plugin-bounce",
 ];
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
+    if verb == "process-plugin-bounce" {
+        return Some(super::offline_clap::describe());
+    }
     let (syntax, example, flags) = match verb {
         "plugin-bounce-tracks" => (
             "PROJECT --if-revision N",
@@ -115,6 +119,9 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
                 json!({"revision":revision,"output":files[0],"bytes":bytes}),
             ))
         }
+        "process-plugin-bounce" => {
+            super::offline_clap::run(project, snapshot, files, flags).map(Some)
+        }
         "inspect-plugin-bounce" | "import-plugin-bounce" => {
             let import = verb == "import-plugin-bounce";
             let approved = import && flags.remove("--approve") == Some("true");
@@ -145,7 +152,7 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
     }
 }
 
-fn required<'a>(flags: &mut BTreeMap<&str, &'a str>, key: &str) -> Result<&'a str> {
+pub(super) fn required<'a>(flags: &mut BTreeMap<&str, &'a str>, key: &str) -> Result<&'a str> {
     flags
         .remove(key)
         .ok_or_else(|| format!("External bounce requires {key}"))
@@ -155,20 +162,24 @@ fn frame(flags: &mut BTreeMap<&str, &str>, key: &str) -> Result<u32> {
         .parse()
         .map_err(|_| format!("Invalid sample frame for {key}"))
 }
-fn no_leftover(flags: BTreeMap<&str, &str>) -> Result<()> {
+pub(super) fn no_leftover(flags: BTreeMap<&str, &str>) -> Result<()> {
     if let Some(flag) = flags.keys().next() {
         return Err(format!("Unknown external bounce option {flag:?}"));
     }
     Ok(())
 }
-fn read(path: &str, maximum: usize) -> Result<Vec<u8>> {
-    if !std::fs::metadata(path)
-        .map_err(|e| e.to_string())?
-        .is_file()
+pub(super) fn read(path: &str, maximum: usize) -> Result<Vec<u8>> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
     {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("External bounce inputs must be regular files".into());
     }
-    let file = File::open(path).map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
     file.take(maximum as u64 + 1)
         .read_to_end(&mut bytes)

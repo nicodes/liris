@@ -205,6 +205,7 @@ pub use docs::{
     XLSX_IMPORT_MAX_BYTES,
 };
 use docs::{Docs, GridInput, Marks, ParagraphStyle, Run};
+pub use docs::{PhotoContactSheetOptions, PhotoContactSheetPaper, PhotoContactSheetPlan};
 use groups::{Group, Matrix};
 pub use jpeg_render::{JPEG_DEFAULT_QUALITY, JPEG_MAX_BYTES};
 use path::PathData;
