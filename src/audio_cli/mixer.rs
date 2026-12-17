@@ -7,11 +7,23 @@ use serde_json::{Value, json};
 use crate::{Result, argument, option};
 
 pub(crate) fn describe(verb: &str) -> (Vec<Value>, Vec<Value>, &'static str, String) {
+    let id = || argument("id", "bus-id", true);
+    if verb == "add-mix-bus" {
+        return (
+            vec![id()],
+            vec![option("name", "bus-name", true)],
+            "ID --name NAME",
+            "song.json room --name 'Room return'".into(),
+        );
+    }
+    if verb == "remove-mix-bus" {
+        return (vec![id()], vec![], "ID", "song.json room".into());
+    }
     if verb == "read-mixer" {
         (vec![], vec![], "", "song.json".into())
     } else {
         (
-            vec![argument("track", "audio:ID|beats:1-through-16|master", true)],
+            vec![argument("track", "audio:ID|beats:1-through-16|bus:ID|master", true)],
             vec![
                 option("gain-db", "number-minus-144-through-36", false),
                 option("pan", "number-minus-1-through-1", false),
@@ -21,8 +33,11 @@ pub(crate) fn describe(verb: &str) -> (Vec<Value>, Vec<Value>, &'static str, Str
                 option("pan-keys", "automation-key-array", false),
                 option("low-pass-hz", "number-500-through-12000-or-0-to-bypass", false),
                 option("echo", "echo-object-or-off", false),
+                option("output", "master|none|bus:ID", false),
+                option("sends", "send-array", false),
+                option("inserts", "ordered-insert-array", false),
             ],
-            "TRACK [--gain-db DB] [--pan N] [--mute BOOL] [--solo BOOL] [--gain-keys JSON] [--pan-keys JSON] [--low-pass-hz HZ] [--echo JSON|off]",
+            "TRACK [--gain-db DB] [--pan N] [--mute BOOL] [--solo BOOL] [--gain-keys JSON] [--pan-keys JSON] [--low-pass-hz HZ] [--echo JSON|off] [--output master|none|bus:ID] [--sends JSON] [--inserts JSON]",
             "song.json audio:audio-1 --gain-db -6 --pan -0.35 --echo '{\"delay_ms\":180,\"mix\":0.24}'".into(),
         )
     }
@@ -55,8 +70,11 @@ pub(crate) fn edit(args: &[String]) -> Result<Value> {
                     .map_err(|_| format!("{flag} requires an integer cutoff or 0 to bypass"))?
             ),
             "--echo" if raw == "off" => json!({"delay_ms":1,"mix":0}),
-            "--gain-keys" | "--pan-keys" | "--echo" => serde_json::from_str(raw)
-                .map_err(|error| format!("Invalid {flag} JSON: {error}"))?,
+            "--output" => json!(raw),
+            "--gain-keys" | "--pan-keys" | "--echo" | "--sends" | "--inserts" => {
+                serde_json::from_str(raw)
+                    .map_err(|error| format!("Invalid {flag} JSON: {error}"))?
+            }
             _ => return Err(format!("Unknown mixer option {flag}")),
         };
         if mix.insert(flag[2..].replace('-', "_"), value).is_some() {
@@ -74,6 +92,9 @@ pub(crate) fn help() -> Value {
         "automation":"Use absolute zero-based project sample frames. Interpolate linearly in dB or balance from the manual value at sample 0, then hold after the final key. Keys must be in strictly increasing order. An empty list clears a lane.",
         "automation_keys": [{"frame":0,"value":-12},{"frame":48000,"value":0}],
         "low_pass":"A finite causal low-pass filter, expressed in Hz. 0 bypasses it.",
+        "routing":"Add stereo aux returns with add-mix-bus. Set a track or bus output to master, bus:ID or none. Optional sends mix into additional buses. Pre-fader sends tap the ordered inserts before channel gain, balance and the legacy filter and echo. Mute silences a channel and its sends. Solo source channels to hear their returns. Routing cycles and removal of a bus with incoming routes are refused.",
+        "sends":[{"bus":"room","gain_db":-6,"pre_fader":true,"mute":false}],
+        "inserts":{"catalog":"liris audio read-mix-effects","example":[{"effect":{"kind":"gain","db":-6}},{"effect":{"kind":"invert"},"bypass":true}],"behavior":"Sends and inserts replace the whole array. Use an empty array to clear. Built-in inserts are ordered and bypassable. Additive stems require linear processors."},
         "echo":"A finite single repeat with integer delay_ms and wet mix from 0 to 1. Mix affects both the dry and the delayed signal. Use off or mix 0 to bypass.",
         "tails":"Default bounces and playback end at the arrangement endpoint, including muted material. Request a later explicit end to include effect tails. A range bounce warms up the effects from preceding samples.",
         "stems":"Post-mix stems include the same master gain, balance and linear effects as the whole mix. With an active mixer and saved audio tracks, track grouping exports each PCM track and each Beats track. Voice grouping keeps PCM clips separate.",
@@ -82,6 +103,7 @@ pub(crate) fn help() -> Value {
             "maximum_keys_per_lane":MIXER_MAX_KEYS,"maximum_frame_exclusive":AUDIO_MAX_END,
             "low_pass_hz":[MIXER_MIN_LOW_PASS_HZ,MIXER_MAX_LOW_PASS_HZ],
             "maximum_echo_ms":MIXER_MAX_ECHO_MS,"maximum_render_work":MIXER_MAX_RENDER_WORK
+            ,"maximum_buses":liris::MAX_MIX_BUSES,"maximum_sends_per_channel":liris::MAX_MIX_SENDS
         },
         "batch_example":[{"op":"set_mix_track","track":"audio:audio-1","mix":{"gain_db":-6,"pan":-0.35,"echo":{"delay_ms":180,"mix":0.24}}}]
     })

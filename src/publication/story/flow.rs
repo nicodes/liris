@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 
@@ -264,11 +264,31 @@ pub(super) fn compose(
     let mut work = 0;
     let mut line_count = 0;
     for story in &book.stories {
-        let style = book.style(&story.style)?;
-        let font = StoryFont::new(fonts, style.font.as_deref(), style.size)?;
+        let keys = std::iter::once(&story.style)
+            .chain(story.paragraph_styles.values())
+            .collect::<BTreeSet<_>>();
+        let formats = keys
+            .into_iter()
+            .map(|id| {
+                let style = book.style(id)?;
+                let font = StoryFont::new(fonts, style.font.as_deref(), style.size)?;
+                Ok::<_, String>((id, (style, font)))
+            })
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
+        let (style, font) = &formats[&story.style];
+        let paragraphs = story
+            .paragraph_styles
+            .iter()
+            .map(|(&number, id)| {
+                let (style, font) = &formats[id];
+                (number, (*style, font))
+            })
+            .collect();
         let mut writer = FrameWriter {
-            font: &font,
+            font,
             style,
+            default: (*style, font),
+            paragraphs,
             work: &mut work,
             line_count: &mut line_count,
             ink: &mut result.ink,
@@ -281,6 +301,13 @@ pub(super) fn compose(
             .map(|table| {
                 let anchor =
                     text_anchor(&story.text, table.anchor).ok_or("invalid saved table anchor")?;
+                writer.use_paragraph(
+                    story.text[..anchor]
+                        .bytes()
+                        .filter(|byte| *byte == b'\n')
+                        .count()
+                        + 1,
+                );
                 writer.plan_table(table, anchor)
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -288,6 +315,7 @@ pub(super) fn compose(
         let mut cursor = StoryCursor {
             text: &story.text,
             offset: 0,
+            paragraph: 1,
             next_table: 0,
             tables,
             reason: if story.frames.is_empty() {
@@ -328,6 +356,8 @@ pub(super) fn compose(
 struct FrameWriter<'a, 'b> {
     font: &'a StoryFont<'b>,
     style: &'a StoryStyle,
+    default: (&'a StoryStyle, &'a StoryFont<'b>),
+    paragraphs: BTreeMap<usize, (&'a StoryStyle, &'a StoryFont<'b>)>,
     work: &'a mut usize,
     line_count: &'a mut usize,
     ink: &'a mut Vec<Ink>,
@@ -337,12 +367,21 @@ struct FrameWriter<'a, 'b> {
 struct StoryCursor<'a> {
     text: &'a str,
     offset: usize,
+    paragraph: usize,
     next_table: usize,
     tables: Vec<TablePlan<'a>>,
     reason: Reason,
 }
 
 impl FrameWriter<'_, '_> {
+    fn use_paragraph(&mut self, paragraph: usize) {
+        (self.style, self.font) = self
+            .paragraphs
+            .get(&paragraph)
+            .copied()
+            .unwrap_or(self.default);
+    }
+
     fn line_step(&self) -> f64 {
         (self.style.size * self.style.leading).max(self.font.height)
     }
@@ -368,8 +407,6 @@ impl FrameWriter<'_, '_> {
         ];
         let top = (rect.y_mm + rect.padding_mm) * CSS_PX_PER_MM;
         let bottom = (rect.y_mm + rect.height_mm - rect.padding_mm) * CSS_PX_PER_MM;
-        let line_height = self.font.height;
-        let step = self.line_step();
         let mut y = top;
         let mut report = FrameFlow {
             start: cursor.offset,
@@ -381,6 +418,9 @@ impl FrameWriter<'_, '_> {
         let mut available = Vec::new();
         let mut blocked = Vec::new();
         while cursor.offset < cursor.text.len() || cursor.next_table < cursor.tables.len() {
+            self.use_paragraph(cursor.paragraph);
+            let line_height = self.font.height;
+            let step = self.line_step();
             let limit = cursor
                 .tables
                 .get(cursor.next_table)
@@ -478,7 +518,9 @@ impl FrameWriter<'_, '_> {
                 self.count_fragment()?;
                 report.fragments += 1;
                 cursor.reason = Reason::Capacity;
-                if cursor.offset == limit || remaining[..line.consumed].ends_with('\n') {
+                let paragraph_break = remaining[..line.consumed].ends_with('\n');
+                cursor.paragraph += usize::from(paragraph_break);
+                if cursor.offset == limit || paragraph_break {
                     break;
                 }
             }

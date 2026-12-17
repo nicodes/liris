@@ -86,11 +86,14 @@ mod presentation;
 mod project;
 mod publication;
 pub use publication::{
-    IDML_MAX_BYTES, IdmlReport, PRESS_PROFILE_MAX_BYTES, PreparedIdml, PublicationEditionFormat,
-    PublicationEditionOptions, PublicationEditionReport, PublicationOverset,
-    PublicationPressOptions, PublicationPressReport, PublicationProof, PublicationProofOptions,
+    IDML_MAX_BYTES, IdmlReport, InDesignInspection, PRESS_PROFILE_MAX_BYTES, PreparedIdml,
+    PublicationEditionFormat, PublicationEditionOptions, PublicationEditionReport,
+    PublicationOverset, PublicationPressOptions, PublicationPressReport, PublicationProof,
+    PublicationProofOptions, inspect_indesign, is_indesign_binary,
 };
 use publication::{Publication, PublicationEdit, StoryEdit};
+mod design_sketch;
+pub use design_sketch::{PreparedSketchDesign, SKETCH_DESIGN_MAX_BYTES, SketchDesignReport};
 mod penpot;
 mod prototype;
 use penpot::LibraryOrigins;
@@ -141,17 +144,17 @@ pub use artboards::Artboard;
 use artboards::BoardPatch;
 pub use audio::{
     AIFF_IMPORT_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END, AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB,
-    BEAT_SAMPLE_MAX_BYTES, BeatSample, BeatSampleOptions, FLAC_IMPORT_MAX_BYTES,
-    MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MIDI_IMPORT_MAX_BYTES, MIDI_MAX_BYTES,
-    MIXER_MAX_ECHO_MS, MIXER_MAX_KEYS, MIXER_MAX_LOW_PASS_HZ, MIXER_MAX_RENDER_WORK,
-    MIXER_MIN_LOW_PASS_HZ, MidiCapture, MidiDrums, MidiImport, MidiImportGroup, MidiImportSummary,
-    MidiOptions, MidiRecording, MidiSplit, MidiSplitMode, MidiTiming, PCM_CAPTURE_FORMATS,
-    PCM_CAPTURE_MAX_BYTES, PCM_CAPTURE_MAX_RATE, PCM_CAPTURE_MIN_RATE, PcmCapture,
-    RECORDING_MAX_SECONDS, SEQUENCE_MAX_BARS, SEQUENCE_MAX_EVENT_FRAMES,
-    SEQUENCE_MAX_EXPANDED_EVENTS, SEQUENCE_MAX_NAME_BYTES, SEQUENCE_MAX_NOTES,
-    SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS, SEQUENCE_TICKS_PER_BAR,
+    BEAT_SAMPLE_MAX_BYTES, BeatSample, BeatSampleOptions, FLAC_IMPORT_MAX_BYTES, MAX_MIX_BUSES,
+    MAX_MIX_SENDS, MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MIDI_IMPORT_MAX_BYTES,
+    MIDI_MAX_BYTES, MIXER_MAX_ECHO_MS, MIXER_MAX_KEYS, MIXER_MAX_LOW_PASS_HZ,
+    MIXER_MAX_RENDER_WORK, MIXER_MIN_LOW_PASS_HZ, MidiCapture, MidiDrums, MidiImport,
+    MidiImportGroup, MidiImportSummary, MidiOptions, MidiRecording, MidiSplit, MidiSplitMode,
+    MidiTiming, PCM_CAPTURE_FORMATS, PCM_CAPTURE_MAX_BYTES, PCM_CAPTURE_MAX_RATE,
+    PCM_CAPTURE_MIN_RATE, PcmCapture, RECORDING_MAX_SECONDS, SEQUENCE_MAX_BARS,
+    SEQUENCE_MAX_EVENT_FRAMES, SEQUENCE_MAX_EXPANDED_EVENTS, SEQUENCE_MAX_NAME_BYTES,
+    SEQUENCE_MAX_NOTES, SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS, SEQUENCE_TICKS_PER_BAR,
     SEQUENCE_TICKS_PER_QUARTER, STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES, SamplePlayback, StemsGroup,
-    StemsOptions, TEMPO_MAX_POINTS, WAV_IMPORT_MAX_BYTES, WavDepth,
+    StemsOptions, TEMPO_MAX_POINTS, WAV_IMPORT_MAX_BYTES, WavDepth, mixer_effect_catalog,
 };
 use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord};
 use boolean::BooleanMode;
@@ -1256,6 +1259,13 @@ enum Change {
     SaveTracks,
     SaveAudioTracks,
     SetMixTrack(audio::mixer::SetMixTrack),
+    AddMixBus {
+        id: String,
+        name: String,
+    },
+    RemoveMixBus {
+        id: String,
+    },
     AddTrack(AddTrack),
     SetTrack(SetTrack),
     RemoveTrack {
@@ -1678,6 +1688,8 @@ impl Change {
             | Self::SaveTracks
             | Self::SaveAudioTracks
             | Self::SetMixTrack(_)
+            | Self::AddMixBus { .. }
+            | Self::RemoveMixBus { .. }
             | Self::AddTrack(_)
             | Self::SetTrack(_)
             | Self::RemoveTrack { .. }
@@ -2907,6 +2919,8 @@ impl Document {
             Change::SaveTracks => self.save_video_tracks()?,
             Change::SaveAudioTracks => self.save_audio_tracks()?,
             Change::SetMixTrack(edit) => self.set_mix_track(edit)?,
+            Change::AddMixBus { id, name } => self.add_mix_bus(&id, &name)?,
+            Change::RemoveMixBus { id } => self.remove_mix_bus(&id)?,
             Change::AddTrack(edit) => self.add_video_track(edit)?,
             Change::SetTrack(edit) => self.set_video_track(edit)?,
             Change::RemoveTrack { id } => self.remove_video_track(&id)?,

@@ -474,7 +474,12 @@ pub(super) fn read(bytes: &[u8]) -> Result<Layout, String> {
     connect(&mut model, &links)?;
     retain_distinct_defaults(&mut model.styles, &model.stories);
     let has_native_body = model.styles.iter().any(|style| style.id == LIRIS_BODY);
-    if has_native_body && !model.stories.iter().any(|story| story.style == BASE_STYLE) {
+    if has_native_body
+        && !model
+            .stories
+            .iter()
+            .any(|story| story.uses_style(BASE_STYLE))
+    {
         model.styles.retain(|style| style.id != BASE_STYLE);
     }
     let has_body = model
@@ -506,7 +511,7 @@ fn retain_distinct_defaults(styles: &mut Vec<Style>, stories: &[Story]) {
     ] {
         if stories
             .iter()
-            .any(|s| s.style == builtin || s.style == alias)
+            .any(|s| s.uses_style(builtin) || s.uses_style(alias))
         {
             continue;
         }
@@ -892,6 +897,8 @@ fn read_story(node: Xml<'_, '_>, warnings: &mut BTreeSet<String>) -> Result<Stor
     }
     let mut text = String::new();
     let mut style = None;
+    let mut number = 1;
+    let mut paragraph_styles = BTreeMap::new();
     for paragraph in node.children().filter(Node::is_element) {
         match paragraph.tag_name().name() {
             "StoryPreference" => {
@@ -911,10 +918,8 @@ fn read_story(node: Xml<'_, '_>, warnings: &mut BTreeSet<String>) -> Result<Stor
             "Properties" | "InCopyExportOption" => {}
             "ParagraphStyleRange" => {
                 let id = attr(paragraph, "AppliedParagraphStyle")?;
-                if style.is_some_and(|previous| previous != id) {
-                    warnings.insert("Mixed paragraph formatting is normalized to the story's first named style.".into());
-                }
                 style.get_or_insert(id);
+                let initial = text.len();
                 if paragraph
                     .attributes()
                     .any(|a| a.name() != "AppliedParagraphStyle")
@@ -969,6 +974,17 @@ fn read_story(node: Xml<'_, '_>, warnings: &mut BTreeSet<String>) -> Result<Stor
                         }
                     }
                 }
+                let inserted = &text[initial..];
+                if inserted.is_empty() && (text.is_empty() || text.ends_with('\n')) {
+                    paragraph_styles.entry(number).or_insert(id);
+                }
+                for part in inserted.split_inclusive('\n') {
+                    let previous = *paragraph_styles.entry(number).or_insert(id);
+                    if id != previous && !part.trim_end_matches('\n').is_empty() {
+                        warnings.insert("Style changes within a single paragraph use its first paragraph style.".into());
+                    }
+                    number += usize::from(part.ends_with('\n'));
+                }
             }
             other => return Err(format!("unsupported IDML story content {other:?}")),
         }
@@ -978,6 +994,10 @@ fn read_story(node: Xml<'_, '_>, warnings: &mut BTreeSet<String>) -> Result<Stor
         name: label(node, "StoryTitle", "Story"),
         text,
         style: style.unwrap_or("").into(),
+        paragraph_styles: paragraph_styles
+            .into_iter()
+            .filter_map(|(index, id)| (Some(id) != style).then_some((index, id.to_owned())))
+            .collect(),
         order: Vec::new(),
     })
 }
@@ -1003,7 +1023,10 @@ fn connect(layout: &mut Layout, links: &BTreeMap<String, Link>) -> Result<(), St
             .filter(|(_, link)| link.story.as_ref() == Some(&story.id))
             .map(|(id, _)| id)
             .collect();
-        if !layout.styles.iter().any(|style| style.id == story.style) && !story.style.is_empty() {
+        if std::iter::once(&story.style)
+            .chain(story.paragraph_styles.values())
+            .any(|id| !id.is_empty() && !layout.styles.iter().any(|style| style.id == *id))
+        {
             layout.warnings.insert(
                 "A missing IDML paragraph style is replaced by the default story style.".into(),
             );
@@ -1192,6 +1215,7 @@ mod tests {
             name: "Sample".into(),
             text: "Title".into(),
             style: alias.into(),
+            paragraph_styles: BTreeMap::new(),
             order: vec![],
         };
         retain_distinct_defaults(&mut styles, &[story]);

@@ -21578,6 +21578,198 @@ fn canvas_idml_exchange_is_editable_and_guarded() {
 }
 
 #[test]
+fn canvas_idml_preserves_named_styles_in_mixed_stories_and_reviews_inline_loss() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("canvas", args);
+    fs::write(
+        workspace.0.join("styled.indd"),
+        support::idml::paragraph_fixture(false),
+    )
+    .unwrap();
+    let report = canvas(&["inspect-idml", "styled.indd"]);
+    assert_eq!(report["styled_paragraphs"], 2);
+    assert_eq!(report["warnings"], json!([]));
+    canvas(&["import-idml", PROJECT, "styled.indd"]);
+    let first = canvas(&["read-stories", PROJECT]);
+    let story = &first["stories"][0];
+    assert_eq!(story["text"], support::idml::TEXT);
+    let heading = first["styles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|style| style["name"] == "Harbor Heading")
+        .unwrap();
+    assert_eq!(heading["align"], "right");
+    assert_eq!(
+        story["paragraph_styles"],
+        json!({"2": heading["id"], "3": heading["id"]})
+    );
+    let id = story["id"].as_str().unwrap();
+    let style = heading["id"].as_str().unwrap();
+    let file = liris::ProjectFile::new(workspace.0.join(PROJECT));
+    let mut document = file.read().unwrap().document;
+    document.edit(&[
+        json!({"op":"story","edit":{"action":"set_story","id":id,"text":support::idml::TEXT.replace('水', "tide")}}),
+        json!({"op":"story","edit":{"action":"set_style","id":style,"fill":"#c13d67"}}),
+        json!({"op":"story","edit":{"action":"set_frame","id":"idml-frame-1","rect":{"x_mm":7,"y_mm":10,"width_mm":56,"height_mm":65}}}),
+    ]).unwrap();
+    let combined_ink = ["page-1", "page-2"]
+        .map(|page| document.publication_story_svg(page).unwrap())
+        .join("");
+    assert!(
+        combined_ink.contains("#c13d67"),
+        "the composed heading should use its paragraph color"
+    );
+    fails(&["remove-story-style", PROJECT, style]);
+    fails(&[
+        "set-story-paragraph-style",
+        PROJECT,
+        id,
+        "5",
+        "--style",
+        style,
+    ]);
+    let text = format!("Author's note\n{}", support::idml::TEXT);
+    canvas(&[
+        "set-story",
+        PROJECT,
+        id,
+        "--text",
+        &text,
+        "--if-revision",
+        "0",
+    ]);
+    let edited = canvas(&["read-stories", PROJECT]);
+    assert_eq!(
+        edited["stories"][0]["paragraph_styles"],
+        json!({"3": style, "4": style})
+    );
+    fails(&[
+        "set-story-paragraph-style",
+        PROJECT,
+        id,
+        "2",
+        "--style",
+        style,
+        "--if-revision",
+        "0",
+    ]);
+    canvas(&[
+        "set-story-paragraph-style",
+        PROJECT,
+        id,
+        "3",
+        "--if-revision",
+        "1",
+    ]);
+    canvas(&[
+        "export-idml",
+        PROJECT,
+        "roundtrip.idml",
+        "--if-revision",
+        "2",
+    ]);
+    canvas(&["import-idml", "roundtrip.json", "roundtrip.idml"]);
+    let reopened = canvas(&["read-stories", "roundtrip.json"]);
+    assert_eq!(reopened["stories"][0]["text"], text);
+    let reopened_heading = reopened["styles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|value| value["name"] == "Harbor Heading")
+        .unwrap();
+    assert_eq!(
+        reopened["stories"][0]["paragraph_styles"],
+        json!({"4": reopened_heading["id"]})
+    );
+
+    fs::write(
+        workspace.0.join("inline.idml"),
+        support::idml::paragraph_fixture(true),
+    )
+    .unwrap();
+    assert!(
+        canvas(&["inspect-idml", "inline.idml"])["warnings"]
+            .to_string()
+            .contains("single paragraph")
+    );
+    fails(&["import-idml", "consent.json", "inline.idml"]);
+    assert!(!workspace.0.join("consent.json").exists());
+    canvas(&[
+        "import-idml",
+        "consent.json",
+        "inline.idml",
+        "--allow-loss",
+        "true",
+    ]);
+}
+
+#[test]
+fn canvas_indd_preflights_bounded_native_metadata_and_guards_existing_projects() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("canvas", args);
+    let source = support::idml::native_envelope("PNG", &support::photo_png([22, 61, 143, 255]));
+    fs::write(workspace.0.join("native.indt"), &source).unwrap();
+    fs::write(workspace.0.join("truncated.indd"), &source[..16]).unwrap();
+    let inspected = canvas(&["inspect-indd", "native.indt"]);
+    assert_eq!(inspected["creator_tool"], "Fixture author");
+    assert_eq!(inspected["title"], "Tide & harbor");
+    assert_eq!(inspected["editable"], false);
+    assert_eq!(inspected["preview"]["media_type"], "image/png");
+    let data = inspected["preview"]["data"].as_str().unwrap();
+    assert!(STANDARD.decode(data).unwrap().starts_with(b"\x89PNG"));
+    let discovery = canvas(&["describe", "inspect-indd"]);
+    assert_eq!(discovery["syntax"], "SOURCE");
+    assert_eq!(discovery["arguments"].as_array().unwrap().len(), 1);
+    assert_eq!(discovery["options"], json!([]));
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+        .encode(&[22, 61, 143], 1, 1, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    fs::write(
+        workspace.0.join("jpeg.indd"),
+        support::idml::native_envelope("JPEG", &jpeg),
+    )
+    .unwrap();
+    let thumbnail = &canvas(&["inspect-indd", "jpeg.indd"])["preview"];
+    assert_eq!(thumbnail["width"], 1);
+    assert_eq!(thumbnail["media_type"], "image/png");
+    let mut big = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut big, 1025, 1);
+        encoder.set_color(png::ColorType::Rgb);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[0; 1025 * 3]).unwrap();
+    }
+    fs::write(
+        workspace.0.join("big.indd"),
+        support::idml::native_envelope("PNG", &big),
+    )
+    .unwrap();
+    assert!(canvas(&["inspect-indd", "big.indd"])["preview"].is_null());
+    fails(&["inspect-indd", "truncated.indd"]);
+    fails(&["import-idml", PROJECT, "native.indt"]);
+    assert!(!workspace.0.join(PROJECT).exists());
+    workspace.ok(&["new", PROJECT, "--width", "64", "--height", "32"]);
+    let saved = fs::read(workspace.0.join(PROJECT)).unwrap();
+    fails(&[
+        "place-idml",
+        PROJECT,
+        "native.indt",
+        "--if-revision",
+        "0",
+        "--allow-loss",
+        "true",
+    ]);
+    assert_eq!(saved, fs::read(workspace.0.join(PROJECT)).unwrap());
+    assert_eq!(source, fs::read(workspace.0.join("native.indt")).unwrap());
+}
+
+#[test]
 fn video_compositions_preserve_trimmed_imported_movie_handles_and_history() {
     let ws = Workspace::new();
     let video = |args: &[&str]| ws.workspace_ok("video", args);
@@ -26005,4 +26197,84 @@ fn canvas_penpot_refresh_keeps_link_ids_and_local_overrides() {
     let redone = canvas(&["inspect", PROJECT]);
     assert_eq!(redone["components"], state["components"]);
     assert_eq!(redone["penpot_libraries"], state["penpot_libraries"]);
+}
+
+#[test]
+fn canvas_sketch_file_interchange_reviews_losses_and_remains_editable() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let input = workspace.0.join("draft.sketch");
+    fs::write(&input, support::sketch_design_fixture()).unwrap();
+    let checked = canvas(&["inspect-sketch", "draft.sketch"]);
+    assert_eq!(checked["artboards"], 1);
+    assert_eq!(checked["shapes"], 1);
+    assert_eq!(checked["warnings"].as_array().unwrap().len(), 1);
+    workspace.workspace_fails("canvas", &["import-sketch", PROJECT, "draft.sketch"]);
+    assert!(!workspace.0.join(PROJECT).exists());
+    canvas(&[
+        "import-sketch",
+        PROJECT,
+        "draft.sketch",
+        "--allow-loss",
+        "true",
+    ]);
+    let state = canvas(&["inspect", PROJECT]);
+    assert_eq!(state["artboards"][0]["name"], "Badge review");
+    let source = state["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["name"] == "Badge")
+        .unwrap();
+    assert_eq!(source["fill"], "#336699");
+    canvas(&[
+        "apply",
+        PROJECT,
+        &json!([{"op":"set","id":source["id"],"width":56,"fill":"#562b72"}]).to_string(),
+        "--if-revision",
+        "0",
+    ]);
+    let report = canvas(&["inspect-sketch-export", PROJECT, "--if-revision", "1"]);
+    assert_eq!(report["report"]["warnings"], json!([]));
+    canvas(&[
+        "export-sketch",
+        PROJECT,
+        "edited.sketch",
+        "--if-revision",
+        "1",
+    ]);
+    workspace.workspace_fails("canvas", &["export-sketch", PROJECT, "edited.sketch"]);
+    workspace.workspace_fails(
+        "canvas",
+        &[
+            "export-sketch",
+            PROJECT,
+            "stale.sketch",
+            "--if-revision",
+            "0",
+        ],
+    );
+    assert!(!workspace.0.join("stale.sketch").exists());
+    let stdout = workspace
+        .workspace_command(
+            "canvas",
+            &["export-sketch", PROJECT, "-", "--if-revision", "1"],
+        )
+        .output()
+        .unwrap();
+    assert!(stdout.status.success());
+    assert_eq!(
+        stdout.stdout,
+        fs::read(workspace.0.join("edited.sketch")).unwrap()
+    );
+    canvas(&["import-sketch", "reopened.json", "edited.sketch"]);
+    let state = canvas(&["inspect", "reopened.json"]);
+    let updated = state["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["name"] == "Badge")
+        .unwrap();
+    assert_eq!(updated["width"], 56.0);
+    assert_eq!(updated["fill"], "#562b72");
 }

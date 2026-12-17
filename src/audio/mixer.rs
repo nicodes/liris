@@ -8,8 +8,14 @@ use serde_json::{Value, json};
 use super::{AUDIO_MAX_END, AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB, Audio, Document};
 use crate::{present, valid_layer_id};
 
+mod inserts;
 mod render;
+mod routing;
+use inserts::Insert;
+pub use inserts::mixer_effect_catalog;
 pub(super) use render::Render;
+use routing::{Bus, Send};
+pub use routing::{MAX_MIX_BUSES, MAX_MIX_SENDS};
 
 pub const MIXER_MAX_KEYS: usize = 128;
 pub const MIXER_MAX_ECHO_MS: u32 = 500;
@@ -25,6 +31,8 @@ pub(super) struct Mixer {
     audio: BTreeMap<String, Channel>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     beats: BTreeMap<u32, Channel>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    buses: BTreeMap<String, Bus>,
     #[serde(default, skip_serializing_if = "Channel::is_default")]
     master: Channel,
 }
@@ -43,6 +51,12 @@ struct Channel {
     low_pass_hz: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     echo: Option<Echo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sends: Vec<Send>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    inserts: Vec<Insert>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -85,6 +99,12 @@ struct ChannelPatch {
     low_pass_hz: Option<u32>,
     #[serde(default, deserialize_with = "present")]
     echo: Option<Echo>,
+    #[serde(default, deserialize_with = "present")]
+    output: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    sends: Option<Vec<Send>>,
+    #[serde(default, deserialize_with = "present")]
+    inserts: Option<Vec<Insert>>,
 }
 
 pub(crate) struct Route<'a> {
@@ -99,6 +119,7 @@ enum Address<'a> {
     Master,
     Audio(&'a str),
     Beats(u32),
+    Bus(&'a str),
 }
 
 impl<'a> Address<'a> {
@@ -109,6 +130,9 @@ impl<'a> Address<'a> {
         if let Some(id) = value.strip_prefix("audio:").filter(|id| valid_layer_id(id)) {
             return Ok(Self::Audio(id));
         }
+        if let Some(id) = value.strip_prefix("bus:").filter(|id| valid_layer_id(id)) {
+            return Ok(Self::Bus(id));
+        }
         if let Some(number) = value
             .strip_prefix("beats:")
             .and_then(|number| number.parse::<u32>().ok())
@@ -116,7 +140,7 @@ impl<'a> Address<'a> {
         {
             return Ok(Self::Beats(number - 1));
         }
-        Err("mixer track must be audio:ID, beats:1 through beats:16, or master".into())
+        Err("mixer track must be audio:ID, beats:1 through beats:16, bus:ID, or master".into())
     }
 }
 
@@ -175,6 +199,15 @@ impl Channel {
         if let Some(echo) = patch.echo {
             self.echo = Some(echo);
         }
+        if let Some(output) = patch.output {
+            self.output = (output != "master").then_some(output);
+        }
+        if let Some(sends) = patch.sends {
+            self.sends = sends;
+        }
+        if let Some(inserts) = patch.inserts {
+            self.inserts = inserts;
+        }
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -207,13 +240,16 @@ impl Channel {
                 "echo accepts delay from 1 to {MIXER_MAX_ECHO_MS} ms and wet mix from 0 to 1"
             ));
         }
-        Ok(())
+        inserts::validate(&self.inserts)
     }
 }
 
 impl Mixer {
     pub(super) fn is_default(&self) -> bool {
-        self.audio.is_empty() && self.beats.is_empty() && self.master.is_default()
+        self.audio.is_empty()
+            && self.beats.is_empty()
+            && self.buses.is_empty()
+            && self.master.is_default()
     }
 
     pub(super) fn validate(&self) -> Result<(), String> {
@@ -230,11 +266,12 @@ impl Mixer {
             .audio
             .values()
             .chain(self.beats.values())
+            .chain(self.buses.values().map(|bus| &bus.mix))
             .chain([&self.master])
         {
             channel.validate()?;
         }
-        Ok(())
+        self.validate_routing()
     }
 
     fn channel(&self, address: Address<'_>) -> &Channel {
@@ -243,6 +280,7 @@ impl Mixer {
             Address::Master => &self.master,
             Address::Audio(id) => self.audio.get(id).unwrap_or(&FLAT),
             Address::Beats(track) => self.beats.get(&track).unwrap_or(&FLAT),
+            Address::Bus(id) => self.buses.get(id).map_or(&FLAT, |bus| &bus.mix),
         }
     }
 
@@ -261,6 +299,7 @@ impl Mixer {
             Address::Beats(track) => {
                 self.beats.insert(track, channel);
             }
+            Address::Bus(id) => self.buses.get_mut(id).expect("validated mixer bus").mix = channel,
         }
     }
 
@@ -285,16 +324,31 @@ impl Document {
             self.require_audio_mix_track(id)?;
         }
         if matches!(address, Address::Master)
-            && (edit.mix.mute.is_some() || edit.mix.solo.is_some())
+            && (edit.mix.mute.is_some()
+                || edit.mix.solo.is_some()
+                || edit.mix.output.is_some()
+                || edit.mix.sends.is_some())
         {
-            return Err("master bus does not support mute or solo".into());
+            return Err("master bus does not support mute, solo, output routing or sends".into());
         }
         let audio = self.audio.get_or_insert_with(|| Audio::new(48_000));
+        if let Address::Bus(id) = address {
+            if !audio.mixer.buses.contains_key(id) {
+                return Err("unknown mixer bus".into());
+            }
+            if edit.mix.solo.is_some() {
+                return Err("solo source tracks feeding a bus".into());
+            }
+        }
+        let changes_routing = edit.mix.output.is_some() || edit.mix.sends.is_some();
         let mut channel = audio.mixer.channel(address).clone();
         channel.patch(edit.mix);
         channel.validate()?;
         channel.echo = channel.echo.filter(|echo| echo.mix > 0.0);
         audio.mixer.set_channel(address, channel);
+        if changes_routing {
+            audio.mixer.validate_routing()?;
+        }
         Ok(())
     }
 
@@ -352,11 +406,19 @@ impl Document {
                 "mix":mixer.channel(Address::Beats(track)),
             })
         }));
+        tracks.extend(mixer.buses.iter().map(|(id, bus)| {
+            json!({
+                "id":format!("bus:{id}"),"name":bus.name,"kind":"bus","mix":bus.mix,
+            })
+        }));
         tracks.push(json!({"id":"master","name":"Master","kind":"master","mix":mixer.master}));
         Ok(json!({
             "sample_rate": self.audio.as_ref().map_or(48_000, |audio| audio.sample_rate),
             "saved_tracks":self.tracks.is_some(),
             "tracks":tracks,
+            "insert_catalog":mixer_effect_catalog(),
+            "maximum_buses":MAX_MIX_BUSES,
+            "maximum_sends":MAX_MIX_SENDS,
         }))
     }
 }

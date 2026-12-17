@@ -11993,6 +11993,56 @@ fn studio_canvas_idml_requires_preflight_review_and_projects_retain_editable_thr
 }
 
 #[test]
+fn studio_canvas_indd_preview_is_read_only_and_idml_paragraph_edits_are_guarded() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let source = support::idml::native_envelope("PNG", &support::photo_png([32, 123, 170, 255]));
+    let post = |path: &str, bytes: &[u8], filename: &str| {
+        studio.raw(&format!(
+            "POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {2}\r\nX-Liris-Filename: {filename}\r\nContent-Length: {1}\r\n\r\n",
+            studio.authority, bytes.len(), support::idml::MEDIA
+        ),bytes)
+    };
+    let before = studio.get("/state").json();
+    let preview = post("/inspect-idml", &source, "Tide.INDD");
+    preview.assert_status(200);
+    assert_eq!(preview.json()["native_indesign"]["editable"], false);
+    assert_eq!(preview.json()["native_indesign"]["title"], "Tide & harbor");
+    assert_eq!(
+        preview.json()["native_indesign"]["preview"]["media_type"],
+        "image/png"
+    );
+    post("/inspect-idml", &source[..16], "Truncated.indt").assert_status(422);
+    post("/import-idml", &source, "Tide.indd").assert_status(422);
+    post(
+        "/place-idml?revision=0&allow_loss=true",
+        &source,
+        "Tide.indd",
+    )
+    .assert_status(422);
+    assert_eq!(studio.get("/state").json(), before);
+
+    let idml = support::idml::paragraph_fixture(false);
+    let info = post("/inspect-idml", &idml, "Tide.indd").json();
+    assert_eq!(info["report"]["styled_paragraphs"], 2);
+    post("/place-idml?revision=0", &idml, "Tide.indd").assert_status(200);
+    let edit = json!({"op":"story","edit":{"action":"set_paragraph_style","id":"idml-story-1","paragraph":2,"style":null}});
+    studio
+        .post("/apply", json!({"revision":0,"changes":[edit]}))
+        .assert_status(409);
+    studio
+        .post("/apply", json!({"revision":1,"changes":[edit]}))
+        .assert_status(200);
+    let output = studio.get("/export.idml?revision=2");
+    output.assert_status(200);
+    assert_eq!(
+        post("/inspect-idml", &output.body, "Edited.idml").json()["report"]["styled_paragraphs"],
+        1
+    );
+}
+
+#[test]
 fn studio_sbs_preview_and_edit_are_revision_guarded() {
     let workspace = Workspace::new();
     workspace.new_project("main.json");
@@ -14009,4 +14059,46 @@ fn studio_penpot_library_refresh_matches_cli_review_and_guards_revision() {
         .find(|layer| layer["fill"] == "#287e9b")
         .unwrap();
     assert_eq!(layer["width"], 42.0);
+}
+
+#[test]
+fn studio_sketch_design_requires_loss_review_and_uses_the_saved_revision() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let source = support::sketch_design_fixture();
+    let upload = |path: &str, data: &[u8]| {
+        studio.raw(
+        &format!("POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/vnd.sketch\r\nX-Liris-Filename: Fixture.sketch\r\nContent-Length: {1}\r\n\r\n",studio.authority,data.len()),data)
+    };
+    let preview = upload("/inspect-sketch", &source);
+    preview.assert_status(200);
+    assert_eq!(preview.json()["report"]["shapes"], 1);
+    upload("/import-sketch", &source).assert_status(422);
+    upload("/inspect-sketch", b"bad zip").assert_status(422);
+    let accepted = upload("/import-sketch?allow_loss=true", &source);
+    accepted.assert_status(201);
+    let accepted = accepted.json();
+    let path = accepted["project"]["url"].as_str().unwrap();
+    let state = studio.get(&format!("{path}state")).json();
+    assert_eq!(state["artboards"][0]["name"], "Badge review");
+    assert_eq!(state["revision"], 0);
+    studio
+        .get(&format!("{path}export.sketch?revision=1"))
+        .assert_status(409);
+    studio
+        .get(&format!("{path}export.sketch"))
+        .assert_status(400);
+    let result = studio.get(&format!("{path}export.sketch?revision=0"));
+    result.assert_status(200);
+    assert!(
+        result
+            .headers
+            .contains("content-type: application/vnd.sketch")
+    );
+    assert!(result.headers.contains("fixture.sketch"));
+    let check = liris::PreparedSketchDesign::read(&result.body).unwrap();
+    assert_eq!(check.report().shapes, 1);
+    assert_eq!(check.report().warnings.len(), 0);
+    assert_eq!(studio.get("/state").json()["revision"], 0);
 }

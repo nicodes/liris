@@ -763,6 +763,13 @@ pub(super) fn help() -> Value {
         "export":"GET [PROJECT_PREFIX]/export.idml?revision=N[&allow_loss=true]",
         "upload_media": IDML_MEDIA
     });
+    help["canvas_sketch"] = crate::canvas::sketch_design::help();
+    help["canvas_sketch_routes"] = json!({
+        "inspect_input":"POST /inspect-sketch",
+        "open":"POST /import-sketch[?allow_loss=true]",
+        "inspect_export":"GET [PROJECT_PREFIX]/sketch-info?revision=N",
+        "export":"GET [PROJECT_PREFIX]/export.sketch?revision=N[&allow_loss=true]"
+    });
     help["canvas_penpot"] = crate::canvas::penpot::help();
     help["canvas_penpot_routes"] = json!({
         "inspect_input":"POST /inspect-penpot",
@@ -2059,11 +2066,12 @@ impl Studio {
         attachment(media, body, &export_filename(&info.filename, None, suffix))
     }
 
-    fn penpot_export(
+    fn design_archive_export(
         &self,
         project: Option<&str>,
         revision: u64,
         allow_loss: Option<bool>,
+        sketch: bool,
         slot: OwnedSemaphorePermit,
     ) -> ApiResult<Reply> {
         let (info, path) = self.map_project(project)?;
@@ -2071,22 +2079,38 @@ impl Studio {
             .read()
             .map_err(ApiError::unavailable)?;
         check_penpot_revision(snapshot.revision, revision)?;
+        let doc = snapshot.document;
         let Some(allow_loss) = allow_loss else {
-            let report = snapshot.document.penpot_report().map_err(render_error)?;
+            let report = if sketch {
+                json!(doc.sketch_design_report().map_err(render_error)?)
+            } else {
+                json!(doc.penpot_report().map_err(render_error)?)
+            };
             return Ok(json_reply(
                 StatusCode::OK,
                 json!({"revision":revision,"report":report}),
             ));
         };
-        let (bytes, _) = snapshot
-            .document
-            .export_penpot(allow_loss)
-            .map_err(render_error)?;
+        let (bytes, media, extension) = if sketch {
+            (
+                doc.export_sketch_design(allow_loss)
+                    .map_err(render_error)?
+                    .0,
+                SKETCH_DESIGN_MEDIA,
+                ".sketch",
+            )
+        } else {
+            (
+                doc.export_penpot(allow_loss).map_err(render_error)?.0,
+                PENPOT_MEDIA,
+                ".penpot",
+            )
+        };
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
         attachment(
-            PENPOT_MEDIA,
+            media,
             body,
-            &export_filename(&info.filename, None, ".penpot"),
+            &export_filename(&info.filename, None, extension),
         )
     }
 
@@ -2928,6 +2952,22 @@ impl Studio {
                     self.library.create(name, document)?,
                 ))
             }
+            Post::SketchDesign(allow_loss) => {
+                let source = liris::PreparedSketchDesign::read(&body).map_err(render_error)?;
+                let report = source.report().clone();
+                if let Some(allow_loss) = allow_loss {
+                    let document = source.into_document(allow_loss).map_err(render_error)?;
+                    let project = self
+                        .library
+                        .create(imported_title(filename, ".sketch"), document)?;
+                    Ok(json_reply(
+                        StatusCode::CREATED,
+                        json!({"project":project,"report":report}),
+                    ))
+                } else {
+                    Ok(json_reply(StatusCode::OK, json!({"report":report})))
+                }
+            }
             Post::InspectPenpot => {
                 let report = Document::inspect_penpot(&body).map_err(render_error)?;
                 Ok(json_reply(StatusCode::OK, json!({"report":report})))
@@ -2993,6 +3033,24 @@ impl Studio {
                 }
             }
             Post::InspectIdml => {
+                let decoded = percent_decode_str(filename).decode_utf8_lossy();
+                let native_name = std::path::Path::new(decoded.as_ref())
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| {
+                        ["indd", "indt"]
+                            .iter()
+                            .any(|value| extension.eq_ignore_ascii_case(value))
+                    });
+                if liris::is_indesign_binary(&body)
+                    || native_name && !body.starts_with(b"PK\x03\x04")
+                {
+                    let report = liris::inspect_indesign(&body).map_err(render_error)?;
+                    return Ok(json_reply(
+                        StatusCode::OK,
+                        json!({"native_indesign": report}),
+                    ));
+                }
                 let prepared = liris::PreparedIdml::read(&body).map_err(render_error)?;
                 prepared.validate().map_err(render_error)?;
                 Ok(json_reply(
@@ -3004,9 +3062,10 @@ impl Studio {
                 let prepared = liris::PreparedIdml::read(&body).map_err(render_error)?;
                 let report = prepared.report();
                 let document = prepared.document(allow_loss).map_err(render_error)?;
-                let project = self
-                    .library
-                    .create(imported_title(filename, ".idml"), document)?;
+                let project = self.library.create(
+                    imported_title_with_extensions(filename, &[".idml", ".indd", ".indt"]),
+                    document,
+                )?;
                 Ok(json_reply(
                     StatusCode::CREATED,
                     json!({"project": project, "report": report}),
@@ -4070,6 +4129,7 @@ enum Post {
     DrawAnimation(draw_animation::Request),
     InspectIdml,
     InspectPenpot,
+    SketchDesign(Option<bool>),
     ImportPenpot(bool),
     PlacePenpot(Option<String>, u64, bool, Option<bool>),
     RefreshPenpotLibrary(Option<String>, u64, Option<bool>),
@@ -4193,6 +4253,17 @@ impl Post {
             "/inspect-vector-pdf" | "/import-vector-pdf" => {
                 vector_pdf::source(path, query).map(Self::VectorPdf)
             }
+            "/inspect-sketch" if query.is_none() => Ok(Self::SketchDesign(None)),
+            "/inspect-sketch" => Err(ApiError::invalid(
+                "Sketch input preflight takes no query options",
+            )),
+            "/import-sketch" => match query {
+                None | Some("allow_loss=false") => Ok(Self::SketchDesign(Some(false))),
+                Some("allow_loss=true") => Ok(Self::SketchDesign(Some(true))),
+                _ => Err(ApiError::invalid(
+                    "Sketch import accepts only allow_loss=true or allow_loss=false",
+                )),
+            },
             "/inspect-penpot" if query.is_none() => Ok(Self::InspectPenpot),
             "/inspect-penpot" => Err(ApiError::invalid(
                 "Penpot input preflight takes no query options",
@@ -4811,6 +4882,7 @@ fn revision_query_fields(
 }
 
 const PENPOT_MEDIA: &str = crate::canvas::penpot::MEDIA;
+const SKETCH_DESIGN_MEDIA: &str = crate::canvas::sketch_design::MEDIA;
 
 fn check_penpot_revision(current: u64, requested: u64) -> ApiResult<()> {
     if current != requested {
@@ -6480,6 +6552,11 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             liris::PDF_IMPORT_MAX_BYTES,
             "Choose an editable PDF or PDF-compatible AI file of at most 8 MiB",
         ),
+        Post::SketchDesign(_) => (
+            SKETCH_DESIGN_MEDIA,
+            liris::SKETCH_DESIGN_MAX_BYTES,
+            "Choose a Sketch package of at most 16 MiB",
+        ),
         Post::InspectPenpot
         | Post::ImportPenpot(_)
         | Post::PlacePenpot(..)
@@ -6918,9 +6995,38 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 })
                 .await;
             }
-            if matches!(endpoint, "penpot-info" | "export.penpot") {
-                let (revision, fields) = revision_query_fields(parts.uri.query(), "Penpot export")?;
-                let allow_loss = penpot_loss(fields, endpoint == "export.penpot")?;
+            if matches!(
+                endpoint,
+                "penpot-info" | "export.penpot" | "sketch-info" | "export.sketch"
+            ) {
+                let sketch = matches!(endpoint, "sketch-info" | "export.sketch");
+                let label = if sketch {
+                    "Sketch export"
+                } else {
+                    "Penpot export"
+                };
+                let (revision, mut fields) = revision_query_fields(parts.uri.query(), label)?;
+                let allow_loss = if sketch {
+                    let allow_loss = if endpoint == "export.sketch" {
+                        Some(match fields.remove("allow_loss").as_deref() {
+                            None | Some("false") => false,
+                            Some("true") => true,
+                            _ => {
+                                return Err(ApiError::invalid(
+                                    "Sketch allow_loss must be true or false",
+                                ));
+                            }
+                        })
+                    } else {
+                        None
+                    };
+                    if !fields.is_empty() {
+                        return Err(ApiError::invalid("Unrecognized Sketch query option"));
+                    }
+                    allow_loss
+                } else {
+                    penpot_loss(fields, endpoint == "export.penpot")?
+                };
                 let slot = Arc::clone(&studio.docs_exports)
                     .try_acquire_owned()
                     .map_err(|_| {
@@ -6928,7 +7034,13 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                     })?;
                 let project = project.map(str::to_owned);
                 return blocking(move || {
-                    studio.penpot_export(project.as_deref(), revision, allow_loss, slot)
+                    studio.design_archive_export(
+                        project.as_deref(),
+                        revision,
+                        allow_loss,
+                        sketch,
+                        slot,
+                    )
                 })
                 .await;
             }

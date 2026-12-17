@@ -403,3 +403,39 @@ pub mod idml;
 #[allow(dead_code)]
 pub mod aaf;
 pub mod workbook_fixture;
+
+pub fn sketch_design_fixture() -> Vec<u8> {
+    use serde_json::json;
+    use std::io::Write;
+    let page = "aadc1103-67ad-4fe5-988a-b262a49fd21b";
+    let archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut output = archive;
+    let frame = |x, y, w, h| json!({"_class":"rect","x":x,"y":y,"width":w,"height":h});
+    for (path, body) in [
+        ("meta.json".into(), json!({"version":136})),
+        (
+            "document.json".into(),
+            json!({"_class":"document","name":"Signal desk","pages":[{"_ref":format!("pages/{page}")}]}),
+        ),
+        (
+            format!("pages/{page}.json"),
+            json!({"_class":"page","name":"Signal desk","do_objectID":page,"layers":[{
+                "_class":"artboard","do_objectID":"9933bb0c-1232-4b5e-aec9-a474c277298c","name":"Badge review","frame":frame(20,18,144,90),
+                "layers":[{
+                    "_class":"rectangle","do_objectID":"62581725-461e-4821-b715-5ab24eda29ec","name":"Badge","frame":frame(6,9,42,26),
+                    "style":{"fills":[{"isEnabled":true,"fillType":0,"color":{"red":0.2,"green":0.4,"blue":0.6,"alpha":1.0}}]}
+                },{
+                    "_class":"symbolInstance","do_objectID":"326dcc0c-cbf0-4ef5-b38c-e00da1605200","name":"Detached symbol","frame":frame(70,10,12,12)
+                }]
+            }]}),
+        ),
+    ] {
+        output
+            .start_file(path, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        output
+            .write_all(&serde_json::to_vec(&body).unwrap())
+            .unwrap();
+    }
+    output.finish().unwrap().into_inner()
+}

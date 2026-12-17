@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6747b08657f1a7ed64b47312a3fd8fe3fae1d8c2f29f6c34ff0e3dd0f928281c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5bcf2e3df5bb7c7ca8aef519c3459691a238d4c672daeed6774ccd7d59c82dfd -->
 
 # Liris
 
@@ -534,7 +534,7 @@ Inspect `read-story-tables` for the row range and repeated header on each page. 
 
 ### Exchange an editable publication
 
-In Canvas, open the project menu and choose **Open IDML as project** or **Add IDML publication**. Adding a publication requires a project without one and can be undone. Choose **Export IDML** on the publication to inspect the editable contents and any conversion warnings.
+In Canvas, open the project menu and choose **Open InDesign file** or **Add IDML publication**. Adding a publication requires a project without one and can be undone. Choose **Export IDML** on the publication to inspect the editable contents and any conversion warnings.
 
 ```sh
 liris canvas new almanac.json --width 480 --height 640
@@ -556,7 +556,26 @@ liris canvas export-proof reflow.json spread.pdf --layout spreads
 
 The imported manuscript stays editable across two linked frames. The PDF shows the full spread. Review the warnings before using `--allow-loss true` for a conversion. For an existing project use `place-idml` with its current revision.
 
-The IDML subset covers uniform page sizes, facing pages, simple parent artwork, basic paragraph styles, text threads, rectangles and ellipses. A manuscript has one style. Font substitution and omitted artwork appear in the report. Other editors can rename stories or supply default styles. Linked media, broken frame threads and binary INDD files are unsupported.
+The IDML subset covers uniform page sizes, facing pages, simple parent artwork, named paragraph styles, text threads, rectangles and ellipses. A manuscript can have a default style with overrides on individual paragraphs. Font substitution and omitted artwork appear in the report. Other editors can rename stories or supply default styles. Linked media and broken frame threads are unsupported.
+
+To style one paragraph in the story editor, choose its number in **Paragraph style**, select the style and choose **Save paragraph style**. Count from one, including empty paragraphs. This example gives the heading a larger type size and a different ink.
+
+```sh
+liris canvas new herb-book.json --width 420 --height 520
+liris canvas start-publication herb-book.json --width-mm 105 --height-mm 148 --layout single
+liris canvas set-parent herb-book.json parent-a --folios false
+liris canvas add-story-style herb-book.json title --name 'Heading' --size 27 --leading 1.2 --fill '#a6503c'
+liris canvas add-story herb-book.json flora --name 'Field notes' --text "$(printf 'Rosemary\nThe long green leaves have a pale underside.')"
+liris canvas set-story-paragraph-style herb-book.json flora 1 --style title
+liris canvas add-story-frame herb-book.json opening --name 'Opening' --page page-1 --rect-mm 12,16,81,82 --story flora
+liris canvas export-idml herb-book.json plants.idml
+liris canvas import-idml planted.json plants.idml
+liris canvas read-stories planted.json
+```
+
+Omit `--style` from `set-story-paragraph-style` to return to the manuscript default.
+
+Use `liris canvas inspect-indd document.indd` or **Open InDesign file** for a read-only look at embedded metadata and a thumbnail in an INDD or INDT file. Some files have neither. To edit a binary InDesign document, export IDML from the source application. If a file with an INDD extension already contains an IDML package, Studio can open it for editing.
 
 ### Publish a book or a slide deck
 
@@ -644,6 +663,23 @@ liris canvas read-components signs.json
 ```
 
 A refresh is one undoable edit. Compatible instances retain their IDs and local overrides. Locally changed color values stay in place. Resolve conflicting component changes before retrying. If the project predates library tracking, supply the original archive once to establish its source, then inspect the replacement.
+
+### Exchange a Sketch design
+
+In Canvas, choose **Projects → Open Sketch as project** or **Export Sketch**. Review any warnings before saving. Modern Sketch ZIP files can carry artboards, groups, rectangles, ellipses, simple cubic paths, point text and embedded PNG or JPEG data. An import arranges multiple pages vertically. An export uses a single Sketch page.
+
+```sh
+liris canvas new badge-card.json --width 280 --height 180
+liris draw create badge-card.json rectangle paper --x 25 --y 18 --width 230 --height 144 --fill '#35565d'
+liris draw create badge-card.json ellipse seal --x 156 --y 40 --width 68 --height 68 --fill '#e9b17a'
+liris canvas inspect-sketch-export badge-card.json
+liris canvas export-sketch badge-card.json day-pass.sketch --if-revision 2
+liris canvas inspect-sketch day-pass.sketch
+liris canvas import-sketch delivered-pass.json day-pass.sketch
+liris canvas inspect delivered-pass.json
+```
+
+The inspector reports conversion changes before editing. Only pass `--allow-loss true` if you accept the listed differences.
 
 ## Link artboards and preview a prototype
 
@@ -1702,6 +1738,21 @@ liris audio export-stems automate.json phrase-stems.zip --group track --end 3600
 The placement's `--track` starts at zero. Mixer names start at one. Find the channel containing your placement ID in `read-mixer` or match its `placement_track` field. Here, track 2 feeds `beats:3`. Recorded clips route through `audio:ID` channels. The master processes their combined stereo output.
 
 Keys use absolute project sample frames and interpolate linearly in dB or pan. Supply `[]` to clear a lane. For a range export, the engine reads preceding samples to warm up effects. Extend `--end` beyond the last clip or pattern to include the echo tail.
+
+### Route a send through an effects bus
+
+In **Mixer**, open **Buses** to create a stereo return. Select a channel to edit **Output and sends** or reorder effects in the **Insert rack**. This example sends part of the phrase from the previous section to a short sample delay. The channel also plays through its original output.
+
+```sh
+liris audio read-mix-effects
+liris audio add-mix-bus automate.json room --name 'Short return' --if-revision 3
+liris audio set-mix-track automate.json beats:3 --sends '[{"bus":"room","gain_db":-6,"pre_fader":true}]' --if-revision 4
+liris audio set-mix-track automate.json bus:room --inserts '[{"effect":{"kind":"time_shift","samples":3600}},{"effect":{"kind":"gain","db":-4}}]' --if-revision 5
+liris audio read-mixer automate.json
+liris audio bounce automate.json room-return.wav --end 48000 --bit-depth 24
+```
+
+Set `--output` to `master`, `bus:room` or `none`. A pre-fader send taps the signal after the channel inserts and before gain, pan, filtering and echo. Mute silences the sends too. Each send list or insert list replaces the previous one. Pass `[]` to clear a list. The four built-in inserts adjust gain, invert polarity, delay samples or rectify the signal. Use linear processing when you need stems that add back up to the mix. Disconnect references before removing a bus.
 
 ### Export MIDI or separate WAV stems
 

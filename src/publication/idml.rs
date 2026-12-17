@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -32,6 +32,7 @@ pub struct IdmlReport {
     pub parents: usize,
     pub styles: usize,
     pub stories: usize,
+    pub styled_paragraphs: usize,
     pub frames: usize,
     pub artwork: usize,
     pub warnings: Vec<String>,
@@ -79,7 +80,14 @@ struct Story {
     name: String,
     text: String,
     style: String,
+    paragraph_styles: BTreeMap<usize, String>,
     order: Vec<String>,
+}
+
+impl Story {
+    fn uses_style(&self, id: &str) -> bool {
+        self.style == id || self.paragraph_styles.values().any(|style| style == id)
+    }
 }
 
 struct Frame {
@@ -122,6 +130,11 @@ impl Layout {
             parents: self.parents.len(),
             styles: self.styles.len(),
             stories: self.stories.len(),
+            styled_paragraphs: self
+                .stories
+                .iter()
+                .map(|story| story.paragraph_styles.len())
+                .sum(),
             frames: self.frames.len(),
             artwork: self.art.len(),
             warnings: self.warnings.iter().cloned().collect(),
@@ -145,6 +158,9 @@ pub struct PreparedIdml(Layout);
 impl PreparedIdml {
     /// Validates package structure and resolves the supported IDML publication model.
     pub fn read(bytes: &[u8]) -> Result<Self, String> {
+        if super::is_indesign_binary(bytes) {
+            return Err("Editable opening requires an IDML export. Use inspect-indd to review any embedded metadata and preview.".into());
+        }
         import::read(bytes).map(Self)
     }
 
@@ -258,9 +274,22 @@ impl PreparedIdml {
             let id = format!("idml-story-{}", index + 1);
             let style = style_map
                 .get(&story.style)
-                .map(String::as_str)
-                .unwrap_or("body");
-            edits.push(story_edit(json!({"action":"add_story","id":id,"name":story.name,"text":story.text,"style":style})));
+                .cloned()
+                .unwrap_or_else(|| "body".into());
+            let paragraph_styles = story
+                .paragraph_styles
+                .iter()
+                .filter_map(|(&paragraph, id)| {
+                    style_map.get(id).map(|style| (paragraph, style.clone()))
+                })
+                .collect();
+            edits.push(StoryEdit::AddStory {
+                id: id.clone(),
+                name: story.name.clone(),
+                text: story.text.clone(),
+                style,
+                paragraph_styles,
+            });
             for frame in &story.order {
                 edits.push(story_edit(
                     json!({"action":"attach_frame","story":id,"id":frames[frame]}),

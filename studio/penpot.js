@@ -1,12 +1,15 @@
-const penpotMedia = 'application/vnd.penpot'
-const penpotLimit = 16 * 1024 * 1024
+const designArchive = {
+  penpot: {name:'Penpot', media:'application/vnd.penpot'},
+  sketch: {name:'Sketch', media:'application/vnd.sketch'}
+}
+const designArchiveLimit = 16 * 1024 * 1024
 
 function canvasPenpotMarkup() {
   return `<dialog id="penpot-dialog" aria-labelledby="penpot-title">
     <form>
       <h2 id="penpot-title">Penpot exchange</h2>
       <p id="penpot-scope"></p>
-      <label id="penpot-file-label">Penpot file<input id="penpot-file" type="file" accept=".penpot,${penpotMedia}"></label>
+      <label id="penpot-file-label">Penpot file<input id="penpot-file" type="file" accept=".penpot,${designArchive.penpot.media}"></label>
       <label id="penpot-library-label" hidden><input id="penpot-library" type="checkbox">Import only component sources and color tokens</label>
       <section id="penpot-report" aria-labelledby="penpot-report-title" hidden>
         <h3 id="penpot-report-title">Preflight</h3>
@@ -81,6 +84,12 @@ function setupCanvasPenpot(context) {
       element('commit').textContent = tracking ? 'Track library' : 'Apply library refresh'
       list(changes, [...added.map(item => 'Add ' + item), ...updated.map(item => 'Update ' + item), ...retained])
       changes.hidden = !changes.children.length
+    } else if (session.format === 'sketch') {
+      element('counts').textContent = [
+        [report.pages, 'page'], [report.artboards, 'artboard'], [report.groups, 'group'],
+        [report.shapes, 'shape'], [report.texts, 'text layer'], [report.images, 'image']
+      ].filter(([count]) => count).map(([count, label]) => `${count} ${label}${count === 1 ? '' : 's'}`).join(' · ')
+      changes.hidden = true
     } else {
       element('counts').textContent = [
         [report.boards, 'screen'], [report.shapes, 'shape'], [report.components, 'component'],
@@ -97,9 +106,9 @@ function setupCanvasPenpot(context) {
     element('collisions').hidden = !collisions.length
   }
 
-  function upload(file, signal) {
+  function upload(file, signal, format) {
     return {method:'POST', body:file, signal, headers:{
-      'Content-Type':penpotMedia, 'X-Liris-Filename':encodeURIComponent(file.name)
+      'Content-Type':designArchive[format].media, 'X-Liris-Filename':encodeURIComponent(file.name)
     }}
   }
 
@@ -118,7 +127,7 @@ function setupCanvasPenpot(context) {
     if (!active || active.mutating) return
     active.controller?.abort()
     const controller = active.controller = new AbortController()
-    const {action, file} = active
+    const {action, file, format} = active
     active.revision = context.revision()
     active.stale = false
     active.working = false
@@ -127,8 +136,8 @@ function setupCanvasPenpot(context) {
     element('status').textContent = ''
     if (action !== 'export') {
       if (!file) { sync(); return }
-      if (!/\.penpot$/i.test(file.name) || !file.size || file.size > penpotLimit) {
-        active.error = 'Choose a .penpot archive of at most 16 MiB.'
+      if (!file.name.toLowerCase().endsWith('.' + format) || !file.size || file.size > designArchiveLimit) {
+        active.error = `Choose a .${format} archive of at most 16 MiB.`
         sync()
         return
       }
@@ -136,13 +145,13 @@ function setupCanvasPenpot(context) {
     const query = new URLSearchParams({revision:active.revision})
     if (action === 'place') query.set('library_only', element('library').checked)
     active.working = true
-    element('status').textContent = 'Checking Penpot package…'
+    element('status').textContent = `Checking ${designArchive[format].name} package…`
     sync()
     try {
       const result = action === 'export'
-        ? await request(`${context.prefix}/penpot-info?revision=${active.revision}`, {signal:controller.signal})
-        : await request(action === 'open' ? '/inspect-penpot' :
-          `${context.prefix}/inspect-penpot-${action}?${query}`, upload(file, controller.signal))
+        ? await request(`${context.prefix}/${format}-info?revision=${active.revision}`, {signal:controller.signal})
+        : await request(action === 'open' ? '/inspect-' + format :
+          `${context.prefix}/inspect-penpot-${action}?${query}`, upload(file, controller.signal, format))
       if (session !== active || controller.signal.aborted) return
       render(result)
       element('status').textContent = 'Preflight complete.'
@@ -164,7 +173,8 @@ function setupCanvasPenpot(context) {
     const active = session
     sync()
     if (!active || element('commit').disabled || !context.ready()) return
-    const {action, file, revision} = active
+    const {action, file, format, revision} = active
+    const archive = designArchive[format]
     const exporting = action === 'export'
     if (!exporting && context.hasDrafts()) {
       active.error = 'Save or discard your active edits before importing.'
@@ -183,19 +193,19 @@ function setupCanvasPenpot(context) {
     sync()
     try {
       if (exporting) {
-        const response = await fetch(`${context.prefix}/export.penpot?${query}`, {signal:controller.signal})
+        const response = await fetch(`${context.prefix}/export.${format}?${query}`, {signal:controller.signal})
         if (!response.ok) {
           active.stale = response.status === 409
           await context.jsonReply(response)
         }
-        if (response.headers.get('Content-Type')?.split(';')[0] !== penpotMedia) throw Error('Studio did not return a Penpot package.')
+        if (response.headers.get('Content-Type')?.split(';')[0] !== archive.media) throw Error(`Studio did not return a ${archive.name} package.`)
         const blob = await response.blob()
-        if (await blob.slice(0,4).text() !== 'PK\x03\x04') throw Error('The Penpot package was incomplete.')
+        if (await blob.slice(0,4).text() !== 'PK\x03\x04') throw Error(`The ${archive.name} package was incomplete.`)
         if (!await context.downloadCurrent(revision, () => session === active && !controller.signal.aborted)) return
-        context.download(blob, context.filename().replace(/\.[^.]+$/, '') + '.penpot')
-        element('status').textContent = 'Penpot downloaded.'
+        context.download(blob, context.filename().replace(/\.[^.]+$/, '') + '.' + format)
+        element('status').textContent = archive.name + ' downloaded.'
       } else if (action === 'open') {
-        const created = await request('/import-penpot?' + new URLSearchParams({allow_loss}), upload(file, controller.signal))
+        const created = await request('/import-' + format + '?' + new URLSearchParams({allow_loss}), upload(file, controller.signal, format))
         const url = created.project?.url
         if (!/^\/projects\/[a-f0-9]{32}\/$/.test(url)) throw Error('Studio did not return a valid project.')
         context.openProject(url)
@@ -204,7 +214,7 @@ function setupCanvasPenpot(context) {
         const libraryOnly = element('library').checked
         if (!refreshing) query.set('library_only', libraryOnly)
         const endpoint = refreshing ? 'refresh-penpot-library' : 'place-penpot'
-        const result = await request(`${context.prefix}/${endpoint}?${query}`, upload(file, controller.signal))
+        const result = await request(`${context.prefix}/${endpoint}?${query}`, upload(file, controller.signal, format))
         await context.reload()
         active.mutating = false
         dialog.close()
@@ -225,19 +235,22 @@ function setupCanvasPenpot(context) {
     }
   }
 
-  function open(action, opener) {
+  function open(action, opener, format = 'penpot') {
     if (!context.ready() || dialog.open) return
     context.beforeOpen()
-    session = {action, opener, revision:context.revision()}
-    element('title').textContent = {open:'Open Penpot',place:'Add Penpot design or library',refresh:'Refresh Penpot library',export:'Export Penpot'}[action]
+    session = {action, opener, format, revision:context.revision()}
+    const archive = designArchive[format]
+    element('title').textContent = {open:'Open ' + archive.name,place:'Add Penpot design or library',refresh:'Refresh Penpot library',export:'Export ' + archive.name}[action]
     element('scope').textContent = {
-      open:'Open a Penpot 2.x archive as a new editable Canvas project.',
+      open:`Open a ${archive.name} archive as a new editable Canvas project.`,
       place:'Add design artwork or copy just its local component library into this project.',
       refresh:'Choose a newer archive from the same Penpot file. For an older imported copy, track its original archive first.',
-      export:'Download a Penpot 2.x archive for editable design exchange.'
+      export:`Download a ${archive.name} archive for editable design exchange.`
     }[action]
-    element('commit').textContent = {open:'Open project',place:'Add to project',refresh:'Apply library refresh',export:'Download Penpot'}[action]
+    element('commit').textContent = {open:'Open project',place:'Add to project',refresh:'Apply library refresh',export:'Download ' + archive.name}[action]
     element('file').value = ''
+    element('file').accept = '.' + format + ',' + archive.media
+    element('file-label').firstChild.textContent = archive.name + ' file'
     element('library').checked = false
     element('file-label').hidden = action === 'export'
     element('library-label').hidden = action !== 'place'

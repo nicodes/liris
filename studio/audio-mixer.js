@@ -13,6 +13,27 @@ function audioMixerDialog() {
         <label>Echo delay (ms)<input id="audio-mixer-echo-delay" name="echo_delay" type="number" min="1" max="500" step="1" required></label>
         <label>Echo wet (%)<input id="audio-mixer-echo-mix" name="echo_mix" type="number" min="0" max="100" step="any" required></label>
       </fieldset>
+      <details id="audio-mixer-signal">
+        <summary>Output and sends</summary>
+        <fieldset id="audio-mixer-signal-controls" class="mix-section">
+          <label>Output <select id="audio-mixer-output"></select></label>
+          <div id="audio-mixer-send-list"></div>
+          <div class="mix-route">
+            <label>Send to <select id="audio-mixer-send-target"></select></label>
+            <button type="button" id="audio-mixer-add-send">Add send</button>
+          </div>
+        </fieldset>
+      </details>
+      <details id="audio-mixer-rack">
+        <summary>Insert rack</summary>
+        <fieldset id="audio-mixer-rack-controls" class="mix-section">
+          <div id="audio-mixer-insert-list"></div>
+          <div class="mix-route">
+            <label>Built-in effect <select id="audio-mixer-effect"></select></label>
+            <button type="button" id="audio-mixer-add-insert">Add insert</button>
+          </div>
+        </fieldset>
+      </details>
       <fieldset id="audio-mixer-keys">
         <legend>Automation</legend>
         <div class="mix-fields">
@@ -44,6 +65,14 @@ function audioMixerDialog() {
         <button type="button" id="audio-mixer-add-track">Add audio track</button>
       </div>
     </details>
+    <details id="audio-mixer-buses">
+      <summary>Buses</summary>
+      <div class="mix-route">
+        <label>Bus name <input id="audio-mixer-new-bus" maxlength="80"></label>
+        <button type="button" id="audio-mixer-add-bus">Add bus</button>
+      </div>
+      <button type="button" id="audio-mixer-remove-bus" hidden>Remove selected bus</button>
+    </details>
     <div class="mix-actions mix-footer">
       <button type="button" id="audio-mixer-preview">Play saved mix</button>
       <button type="button" id="audio-mixer-close">Close</button>
@@ -62,11 +91,16 @@ function createAudioMixer(hooks) {
   const saved = () => chosen()?.mix
   const values = () => ({...saved(), ...pending()?.patch})
   const keyChanges = () => values()[lane.value] || []
+  const sends = () => values().sends || []
+  const inserts = () => values().inserts || []
+  const catalog = () => state?.insert_catalog?.effects || []
+  const buses = () => state?.tracks.filter(track=>track.kind==='bus') || []
 
   function mark(key, value) {
     if (!chosen() || chosen().locked || state.revision !== hooks.revision()) return
     const draft = pending() || {revision:state.revision, patch:{}}
-    if (JSON.stringify(value) === JSON.stringify(saved()[key])) delete draft.patch[key]
+    const fallback = {output:'master', sends:[], inserts:[]}
+    if (JSON.stringify(value) === JSON.stringify(saved()[key] ?? fallback[key])) delete draft.patch[key]
     else draft.patch[key] = value
     if (Object.keys(draft.patch).length) drafts.set(select.value,draft)
     else drafts.delete(select.value)
@@ -79,6 +113,7 @@ function createAudioMixer(hooks) {
     const stale = state && (state.revision !== hooks.revision() || draft && draft.revision !== hooks.revision())
     const disabled = busy || !channel || channel.locked || Boolean(stale)
     node('settings').disabled = node('keys').disabled = disabled
+    node('signal-controls').disabled = node('rack-controls').disabled = disabled
     node('apply').disabled = disabled || !draft
     node('review').hidden = !stale
     node('discard').hidden = !draft
@@ -87,7 +122,115 @@ function createAudioMixer(hooks) {
     node('preview').textContent = hooks.playing() ? 'Stop playback' : 'Play saved mix'
     node('move-clip').disabled = disabled || Boolean(draft) || channel?.kind !== 'audio' || !node('clip').value
     node('add-track').disabled = busy || !state || Boolean(stale)
+    node('add-bus').disabled = busy || !state || Boolean(stale) || buses().length >= state.maximum_buses
+    node('remove-bus').hidden = channel?.kind !== 'bus'
+    node('remove-bus').disabled = disabled || Boolean(draft)
     if (stale && !busy) report('The project changed. Review the latest mixer before applying.')
+  }
+
+  function button(text, label, handler) {
+    const result = document.createElement('button')
+    result.type = 'button'
+    result.textContent = text
+    result.setAttribute('aria-label', label)
+    result.addEventListener('click', handler)
+    return result
+  }
+
+  function field(label, type, value, change, options = {}) {
+    const wrapper = document.createElement('label')
+    const input = document.createElement(type === 'select' ? 'select' : 'input')
+    if (type === 'select') {
+      input.replaceChildren(...options.choices.map(choice=>new Option(choice.label, choice.value)))
+      input.value = value
+    } else {
+      input.type = type
+      if (type === 'checkbox') {
+        wrapper.className = 'mix-check'
+        input.checked = value
+      } else {
+        input.value = value
+        Object.assign(input, options)
+        input.required = true
+      }
+    }
+    input.addEventListener(type === 'number' ? 'input' : 'change', ()=>{
+      if (!input.checkValidity()) return
+      change(type === 'number' ? input.valueAsNumber : type === 'checkbox' ? input.checked : input.value)
+    })
+    if (type === 'checkbox') wrapper.append(input, label)
+    else wrapper.append(label, input)
+    return wrapper
+  }
+
+  function updateRow(key, index, update) {
+    const current = key === 'sends' ? sends() : inserts()
+    mark(key, current.map((row, i)=>i === index ? update(row) : row))
+  }
+
+  function paintSignal() {
+    node('signal').hidden = chosen()?.kind === 'master'
+    const choices = buses().filter(bus=>bus.id!==select.value)
+    const output = node('output')
+    output.replaceChildren(new Option('Master','master'), new Option('Disconnected','none'),
+      ...choices.map(bus=>new Option(bus.name, bus.id)))
+    const selected = values().output ?? 'master'
+    if (![...output.options].some(option=>option.value===selected)) output.add(new Option('Unavailable bus',selected))
+    output.value = selected
+    const available = choices.filter(bus=>!sends().some(send=>'bus:'+send.bus===bus.id))
+    node('send-target').replaceChildren(...available.map(bus=>new Option(bus.name,bus.id.slice(4))))
+    node('add-send').disabled = !available.length || sends().length >= (state?.maximum_sends ?? 0)
+    node('send-list').replaceChildren(...sends().map((send,index)=>{
+      const row = document.createElement('div'), header = document.createElement('div'), fields = document.createElement('div')
+      row.className = 'mix-card'; header.className = 'mix-card-heading'; fields.className = 'mix-fields'
+      const name = buses().find(bus=>bus.id==='bus:'+send.bus)?.name ?? send.bus
+      const title = document.createElement('strong'); title.textContent = name
+      header.append(title, button('Remove',`Remove send to ${name}`,()=>{
+        mark('sends',sends().filter((_,i)=>i!==index)); paintSignal()
+      }))
+      const change = (key,value) => updateRow('sends',index,row=>({...row,[key]:value}))
+      fields.append(field('Gain (dB)','number',send.gain_db,value=>change('gain_db',value),{min:-144,max:12,step:'any'}),
+        field('Pre-fader','checkbox',send.pre_fader,value=>change('pre_fader',value)),
+        field('Mute send','checkbox',send.mute,value=>change('mute',value)))
+      row.append(header,fields)
+      return row
+    }))
+  }
+
+  function paintRack() {
+    const chosenEffect = node('effect').value
+    node('effect').replaceChildren(...catalog().map(effect=>new Option(effect.label,effect.kind)))
+    if (catalog().some(effect=>effect.kind===chosenEffect)) node('effect').value=chosenEffect
+    const rack = inserts()
+    node('add-insert').disabled = !catalog().length || rack.length >= (state?.insert_catalog?.maximum_inserts ?? 0)
+    node('insert-list').replaceChildren(...rack.map((insert,index)=>{
+      const definition = catalog().find(effect=>effect.kind===insert.effect.kind)
+      const row = document.createElement('div'), heading = document.createElement('div'), fields = document.createElement('div')
+      row.className='mix-card'; heading.className='mix-card-heading'; fields.className='mix-fields'
+      const title = document.createElement('strong'); title.textContent = `${index+1}. ${definition?.label ?? insert.effect.kind}`
+      const label = `insert ${index+1}`
+      const move = step=>{
+        const next = inserts().slice(), target = index+step
+        if (target<0 || target>=next.length) return
+        const moving = next[index]
+        next[index] = next[target]
+        next[target] = moving
+        mark('inserts',next); paintRack()
+      }
+      const up = button('↑',`Move ${label} up`,()=>move(-1)), down = button('↓',`Move ${label} down`,()=>move(1))
+      up.disabled = index===0; down.disabled = index===rack.length-1
+      heading.append(title,up,down,button('Remove',`Remove ${label}`,()=>{
+        mark('inserts',inserts().filter((_,i)=>i!==index)); paintRack()
+      }))
+      fields.append(field('Bypass','checkbox',insert.bypass,bypass=>updateRow('inserts',index,row=>({...row,bypass}))))
+      for (const parameter of definition?.parameters || []) {
+        fields.append(field(parameter.label,parameter.choices?'select':'number',insert.effect[parameter.id],value=>
+          updateRow('inserts',index,row=>({...row,effect:{...row.effect,[parameter.id]:value}})),
+          parameter.choices ? {choices:parameter.choices} : {min:parameter.min,max:parameter.max,step:parameter.step}))
+      }
+      row.append(heading,fields)
+      return row
+    }))
   }
 
   function paintKeys() {
@@ -126,7 +269,7 @@ function createAudioMixer(hooks) {
     for (const key of ['gain_db','pan','low_pass_hz']) form.elements[key].value = mix[key] ?? 0
     for (const key of ['mute','solo']) {
       form.elements[key].checked = Boolean(mix[key])
-      form.elements[key].closest('label').hidden = channel?.kind === 'master'
+      form.elements[key].closest('label').hidden = channel?.kind === 'master' || key === 'solo' && channel?.kind === 'bus'
     }
     form.elements.echo_delay.value = mix.echo?.delay_ms ?? 120
     form.elements.echo_mix.value = (mix.echo?.mix ?? 0)*100
@@ -139,11 +282,13 @@ function createAudioMixer(hooks) {
     node('key-frame').value = hooks.frame()
     node('key-value').value = lane.value === 'gain_keys' ? mix.gain_db ?? 0 : mix.pan ?? 0
     paintKeys()
+    paintSignal()
+    paintRack()
     sync()
   }
 
-  async function load(review = false) {
-    const ticket = ++epoch, current = select.value
+  async function load(review = false, nextSelection) {
+    const ticket = ++epoch, current = nextSelection ?? select.value
     busy = true
     report(review ? 'Reading the latest mixer…' : 'Reading mixer…')
     sync()
@@ -170,7 +315,7 @@ function createAudioMixer(hooks) {
     }
   }
 
-  async function commit(changes, editedId) {
+  async function commit(changes, editedId, nextSelection) {
     if (!state || busy || state.revision !== hooks.revision()) {sync();return}
     busy = true
     sync()
@@ -179,7 +324,7 @@ function createAudioMixer(hooks) {
       const ok = await hooks.apply(changes,state.revision,error=>{failure=error})
       if (ok) {
         if (editedId) drafts.delete(editedId)
-        await load()
+        await load(false,nextSelection)
         if (dialog.open) report('Mixer changes saved.')
       } else report(failure || 'The mixer change could not be saved.')
     } finally {busy=false;sync()}
@@ -199,6 +344,29 @@ function createAudioMixer(hooks) {
     event.preventDefault()
     const draft=pending()
     if (draft?.revision===hooks.revision()) commit([{op:'set_mix_track',track:select.value,mix:draft.patch}],select.value)
+  })
+  node('output').addEventListener('change',event=>mark('output',event.target.value))
+  node('add-send').addEventListener('click',()=>{
+    const bus = node('send-target').value
+    if (!bus) return
+    mark('sends',[...sends(),{bus,gain_db:-144,pre_fader:false,mute:false}]); paintSignal()
+  })
+  node('add-insert').addEventListener('click',()=>{
+    const definition = catalog().find(effect=>effect.kind===node('effect').value)
+    if (!definition) return
+    const effect = {kind:definition.kind,...Object.fromEntries(definition.parameters.map(p=>[p.id,p.default]))}
+    mark('inserts',[...inserts(),{effect,bypass:false}]); paintRack()
+  })
+  node('add-bus').addEventListener('click',()=>{
+    const name = node('new-bus').value.trim()
+    if (!name) {report('Enter a name for the new bus.');return}
+    let number=1
+    while (buses().some(bus=>bus.id==='bus:return-'+number)) number++
+    const id = 'return-'+number
+    commit([{op:'add_mix_bus',id,name}],undefined,'bus:'+id)
+  })
+  node('remove-bus').addEventListener('click',()=>{
+    if (chosen()?.kind==='bus') commit([{op:'remove_mix_bus',id:select.value.slice(4)}])
   })
   select.addEventListener('change',paint)
   lane.addEventListener('change',paint)

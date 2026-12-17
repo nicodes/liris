@@ -113,6 +113,23 @@ impl Snapshot {
         Ok((data.len(), report))
     }
 
+    /// Writes an editable Sketch design without replacing an existing file.
+    pub fn write_sketch_design(
+        &self,
+        path: &Path,
+        allow_loss: bool,
+    ) -> Result<(usize, crate::SketchDesignReport), ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let (bytes, report) = self
+            .document
+            .export_sketch_design(allow_loss)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok((bytes.len(), report))
+    }
+
     /// Writes this Smart Object's editable contents to a new native project file.
     pub fn write_smart_object(&self, id: &str, path: &Path) -> Result<usize, ProjectError> {
         let bytes = self

@@ -245,6 +245,13 @@ fn stroke_style_help() -> Value {
 }
 
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
+    if workspace == Workspace::Audio && verb == "read-mix-effects" {
+        return Ok(json!({
+            "verb":"read-mix-effects","syntax":"liris audio read-mix-effects",
+            "arguments":[],"options":[],"examples":["liris audio read-mix-effects"],
+            "catalog":liris::mixer_effect_catalog(),
+        }));
+    }
     if workspace == Workspace::Docs
         && let Some(value) = pdf_cli::describe(verb)
             .or_else(|| report_cli::describe(verb))
@@ -826,7 +833,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "sound.json voice voice.wav --start 4800".into(),
         ),
         "record-pcm" | "record-midi" => audio::recording::describe(verb),
-        "read-mixer" | "set-mix-track" => audio::mixer::describe(verb),
+        "read-mixer" | "set-mix-track" | "add-mix-bus" | "remove-mix-bus" => audio::mixer::describe(verb),
         "scan-fonts" => (
             vec![argument("directory", "local-directory", true)],
             vec![option("sample", "sample-string", false)],
@@ -3372,7 +3379,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if workspace == Workspace::Audio && matches!(verb, "record-pcm" | "record-midi") {
         description["recording"] = audio::recording::help();
     }
-    if workspace == Workspace::Audio && matches!(verb, "read-mixer" | "set-mix-track") {
+    if workspace == Workspace::Audio
+        && matches!(
+            verb,
+            "read-mixer" | "set-mix-track" | "add-mix-bus" | "remove-mix-bus"
+        )
+    {
         description["mixer"] = audio::mixer::help();
     }
     match verb {
@@ -3531,6 +3543,7 @@ fn help(workspace: Workspace) -> Value {
         help["color_tokens"] = canvas::color_help();
         help["palette_export"] = canvas::palette_help();
         help["palette_import"] = canvas::palette_import_help();
+        help["sketch_exchange"] = canvas::sketch_design::help();
         help["coordinates"] =
             json!("Artboard origins are in document pixels. Reorder index 0 is the first board.");
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
@@ -3974,6 +3987,14 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             return Ok(vec![json!({"op":"save_audio_tracks"})]);
         }
         ("set-mix-track", _) => audio::mixer::edit(a)?,
+        ("add-mix-bus", [id, flag, name]) if flag == "--name" => json!({"id":id,"name":name}),
+        ("add-mix-bus", _) => {
+            return Err("Expected liris audio add-mix-bus PROJECT ID --name NAME".into());
+        }
+        ("remove-mix-bus", [id]) => json!({"id":id}),
+        ("remove-mix-bus", _) => {
+            return Err("Expected liris audio remove-mix-bus PROJECT ID".into());
+        }
         ("save-tracks" | "add-track" | "set-track" | "remove-track" | "move-to-track", _) => {
             video::tracks::change(op, a)?
         }
@@ -4564,11 +4585,16 @@ fn run() -> Result<Option<Value>> {
     if workspace == Workspace::Draw && vector_pdf_cli::VERBS.contains(&input[0].as_str()) {
         return vector_pdf_cli::run(&input[0], &input[1..]);
     }
+    if workspace == Workspace::Canvas && input[0] == "inspect-sketch" {
+        return canvas::sketch_design::inspect(&input[1..]);
+    }
     if workspace == Workspace::Canvas && input[0] == "inspect-penpot" {
         return canvas::penpot::inspect(&input[1..]);
     }
-    if workspace == Workspace::Canvas && input[0] == "inspect-idml" {
-        return canvas::idml::inspect(&input[1..]);
+    if workspace == Workspace::Canvas
+        && matches!(input[0].as_str(), "inspect-idml" | "inspect-indd")
+    {
+        return canvas::idml::inspect(&input[0], &input[1..]);
     }
     if workspace == Workspace::Canvas && fonts_cli::VERBS.contains(&input[0].as_str()) {
         return fonts_cli::run(&input[0], &input[1..]);
@@ -4601,6 +4627,13 @@ fn run() -> Result<Option<Value>> {
             return Err("Expected liris video codec-status".into());
         }
         return Ok(Some(liris::CodecTools::availability()));
+    }
+    if workspace == Workspace::Audio && input[0] == "read-mix-effects" {
+        return if input.len() == 1 {
+            Ok(Some(liris::mixer_effect_catalog()))
+        } else {
+            Err("Expected liris audio read-mix-effects".into())
+        };
     }
     if workspace == Workspace::Video
         && video::animation_exchange::VERBS.contains(&input[0].as_str())
@@ -4781,6 +4814,8 @@ fn run() -> Result<Option<Value>> {
             | "add-layer"
             | "set-photo"
             | "set-mix-track"
+            | "add-mix-bus"
+            | "remove-mix-bus"
             | "remove-photo"
             | "add-album"
             | "set-album"

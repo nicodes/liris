@@ -2748,9 +2748,13 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 .mix-key-actions{margin:7px 0}
 .mix-key-row{display:flex;align-items:center;gap:5px;padding-top:4px;font-size:11px}
 .mix-key-row span{flex:1}
-#audio-mixer-routing{margin:12px 0;border-top:1px solid var(--line);padding-top:7px;font-size:12px}
+#audio-mixer-dialog details{margin:12px 0;border-top:1px solid var(--line);padding-top:7px;font-size:12px}
 #audio-mixer-members{margin:6px 0;overflow-wrap:anywhere}
 .mix-route{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:end;margin:6px 0}
+.mix-section{min-width:0;border:0;padding:0;margin:7px 0}
+.mix-card{padding:7px;border:1px solid var(--line);border-radius:5px;margin-top:7px}
+.mix-card-heading{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-bottom:6px}
+.mix-card-heading strong{flex:1 1 5rem;min-width:0;overflow-wrap:anywhere}
 .mix-footer{margin-top:10px}
 .publication-start,.publication-nav{border-bottom:1px solid var(--line)}
 .publication-start{padding:9px}
@@ -2921,9 +2925,12 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #idml-dialog label:not([hidden]){display:flex;gap:8px;align-items:baseline}
 #idml-dialog input[type=file]{display:block;width:100%;min-width:0;margin-top:5px}
 #idml-dialog #idml-file-label:not([hidden]){display:block}
-#idml-report:not([hidden]){display:grid;gap:9px;padding:12px;border:1px solid var(--line);border-radius:8px}
-#idml-warnings{margin:0;padding-inline-start:20px;overflow-wrap:anywhere}
-#idml-warnings li+li{margin-top:6px}
+#idml-report:not([hidden]),#idml-native:not([hidden]){display:grid;gap:9px;padding:12px;border:1px solid var(--line);border-radius:8px}
+#idml-native-preview{max-width:100%;max-height:230px;object-fit:contain;object-position:left}
+#idml-warnings,#idml-native-warnings{margin:0;padding-inline-start:20px;overflow-wrap:anywhere}
+#idml-warnings li+li,#idml-native-warnings li+li{margin-top:6px}
+#story-paragraph-fields{min-width:0;margin:12px 0 0;padding:10px;border:1px solid var(--line);border-radius:8px}
+#story-paragraph-text{overflow-wrap:anywhere}
 #idml-error{color:#ffc1cd}
 #idml-status:empty{display:none}
 #idml-dialog footer{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}

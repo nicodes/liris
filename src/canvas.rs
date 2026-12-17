@@ -2,6 +2,7 @@ pub(crate) mod component_cli;
 pub(crate) mod idml;
 pub(crate) mod penpot;
 pub(crate) mod publication;
+pub(crate) mod sketch_design;
 pub(crate) mod stories;
 pub(crate) mod tables;
 

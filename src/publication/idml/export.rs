@@ -98,6 +98,12 @@ pub(super) fn model(document: &Document) -> Result<Layout, String> {
             name: string(story, "name"),
             text: string(story, "text"),
             style: string(story, "style"),
+            paragraph_styles: story
+                .get("paragraph_styles")
+                .map(|styles| {
+                    serde_json::from_value(styles.clone()).expect("native paragraph styles")
+                })
+                .unwrap_or_default(),
             order: story["frames"]
                 .as_array()
                 .expect("native story thread")
@@ -500,12 +506,17 @@ impl<'a> Writer<'a> {
     fn stories(&mut self) {
         for story in &self.model.stories {
             let id = self.ids[&("story", story.id.as_str())].clone();
-            let style = self.style_id(&story.style);
             let mut xml = root("Story");
             writeln!(xml,"<Story Self=\"{id}\" AppliedTOCStyle=\"n\" TrackChanges=\"false\" StoryTitle=\"{}\"><StoryPreference StoryOrientation=\"Horizontal\" StoryDirection=\"LeftToRightDirection\"/>",esc(&story.name)).unwrap();
             let lines = story.text.split('\n');
             let count = lines.clone().count();
             for (index, line) in lines.enumerate() {
+                let style = self.style_id(
+                    story
+                        .paragraph_styles
+                        .get(&(index + 1))
+                        .unwrap_or(&story.style),
+                );
                 write!(xml,"<ParagraphStyleRange AppliedParagraphStyle=\"{style}\"><CharacterStyleRange AppliedCharacterStyle=\"CharacterStyle/$ID/[No character style]\"><Content>{}</Content>",esc(line)).unwrap();
                 if index + 1 < count {
                     xml.push_str("<Br/>");

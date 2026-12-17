@@ -255,6 +255,7 @@ pub(crate) fn verbs() -> impl Iterator<Item = &'static str> {
         .chain(super::idml::COMMANDS)
         .chain(super::tables::COMMANDS)
         .chain(super::penpot::COMMANDS)
+        .chain(super::sketch_design::COMMANDS)
         .chain(super::component_cli::COMMANDS)
         .map(|command| command.verb)
 }
@@ -266,6 +267,7 @@ fn command(verb: &str) -> Option<&'static Command> {
         .chain(super::idml::COMMANDS)
         .chain(super::tables::COMMANDS)
         .chain(super::penpot::COMMANDS)
+        .chain(super::sketch_design::COMMANDS)
         .chain(super::component_cli::COMMANDS)
         .find(|command| command.verb == verb)
 }
@@ -291,7 +293,12 @@ fn syntax(command: &Command) -> String {
 pub(crate) fn describe(verb: &str) -> Option<Value> {
     let command = command(verb)?;
     let arguments: Vec<_> = std::iter::once(("file", "project-file"))
-        .filter(|_| !matches!(verb, "inspect-idml" | "inspect-penpot"))
+        .filter(|_| {
+            !matches!(
+                verb,
+                "inspect-indd" | "inspect-idml" | "inspect-penpot" | "inspect-sketch"
+            )
+        })
         .chain(command.arguments.iter().copied())
         .map(|(name, kind)| crate::argument(name, kind, true))
         .collect();
@@ -310,7 +317,13 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             .filter(|_| {
                 !matches!(
                     verb,
-                    "inspect-idml" | "import-idml" | "inspect-penpot" | "import-penpot"
+                    "inspect-indd"
+                        | "inspect-idml"
+                        | "import-idml"
+                        | "inspect-penpot"
+                        | "import-penpot"
+                        | "inspect-sketch"
+                        | "import-sketch"
                 )
             }),
         )
@@ -330,6 +343,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "idml":super::idml::help(),
         "tables":super::tables::help(),
         "penpot":super::penpot::help(),
+        "sketch":super::sketch_design::help(),
         "components":super::component_cli::help()
     }))
 }
@@ -369,6 +383,12 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
         }
     }
     let revision = optional_number::<u64>(&mut options, "--if-revision")?;
+    if super::sketch_design::COMMANDS
+        .iter()
+        .any(|item| item.verb == verb)
+    {
+        return super::sketch_design::run(project, command, positionals, options, revision);
+    }
     if super::penpot::COMMANDS.iter().any(|item| item.verb == verb) {
         return super::penpot::run(project, command, positionals, options, revision);
     }

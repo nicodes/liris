@@ -376,11 +376,13 @@ function mount() {
         <button type="button" data-action="draw-appearance-open" aria-haspopup="dialog" hidden>${icon('paintbrush')}Patterns and live effects…</button>
         <button type="button" data-action="draw-compounds-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Compounds and Pathfinder…</button>
         <button type="button" data-action="canvas-components-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Components…</button>
+        <button type="button" data-action="sketch-design-open" aria-haspopup="dialog" hidden>${icon('folder-open')}Open Sketch as project…</button>
+        <button type="button" data-action="sketch-design-export" aria-haspopup="dialog" hidden>${icon('download')}Export Sketch…</button>
         <button type="button" data-action="penpot-open" aria-haspopup="dialog" hidden>${icon('folder-open')}Open Penpot as project…</button>
         <button type="button" data-action="penpot-place" aria-haspopup="dialog" hidden>${icon('plus')}Add Penpot design or library…</button>
         <button type="button" data-action="penpot-refresh" aria-haspopup="dialog" hidden>${icon('rotate-ccw')}Refresh Penpot library…</button>
         <button type="button" data-action="penpot-export" aria-haspopup="dialog" hidden>${icon('download')}Export Penpot…</button>
-        <button type="button" data-action="idml-open" aria-haspopup="dialog" hidden>${icon('book-open')}Open IDML as project…</button>
+        <button type="button" data-action="idml-open" aria-haspopup="dialog" hidden>${icon('book-open')}Open InDesign file…</button>
         <button type="button" data-action="idml-place" aria-haspopup="dialog" hidden>${icon('plus')}Add IDML publication…</button>
         <button type="button" data-action="publication-wrap-menu" aria-haspopup="dialog" hidden>${icon('art-text')}Publication text wrap…</button>
         <button type="button" data-action="publication-tables-menu" aria-haspopup="dialog" hidden>${icon('grid-2x2')}Publication tables…</button>
@@ -4382,7 +4384,7 @@ function syncWorkspace() {
   $('#project-menu [data-action="draw-compounds-open"]').hidden = mode !== 'draw'
   $('#project-menu [data-action="draw-appearance-open"]').hidden = mode !== 'draw'
   for (const control of document.querySelectorAll('[data-vector-pdf], [data-draw-animation]')) control.hidden=mode!=='draw'
-  for (const action of ['penpot-open','penpot-place','penpot-refresh','penpot-export']) {
+  for (const action of ['penpot-open','penpot-place','penpot-refresh','penpot-export','sketch-design-open','sketch-design-export']) {
     $(`[data-action="${action}"]`).hidden = mode !== 'canvas'
   }
   $('[data-action="idml-open"]').hidden = mode !== 'canvas'
@@ -4490,6 +4492,31 @@ function storyManuscriptFields(story) {
     ${story ? `<p class="muted">${names ? `Frame order · ${escape(names)}` : 'No frames assigned.'}</p>${overset}` : '<p class="muted">Create a text frame to place this manuscript on a page.</p>'}`
 }
 
+function storyParagraphFields(story) {
+  const count = story.text.split('\n').length
+  const styles = publicationText().styles.map(style => [style.id,style.name])
+  return `<fieldset id="story-paragraph-fields">
+    <legend>Paragraph style</legend>
+    <div class="story-field-grid">
+      ${storyInput('paragraph','Paragraph number',1,`type="number" min="1" max="${count}"`)}
+      ${storySelect('paragraph-style','Style',story.paragraph_styles?.[1] ?? '',[['','Use manuscript style'],...styles])}
+    </div>
+    <p id="story-paragraph-text" class="muted"></p>
+    <button type="button" data-story-command="paragraph-style">Save paragraph style</button>
+  </fieldset>`
+}
+
+function showStoryParagraph() {
+  const fields=$('#story-paragraph-fields')
+  if (!fields) return
+  const story=storyById(storySession.id)
+  const input=fields.querySelector('[name=paragraph]')
+  const text=story?.text.split('\n')[input.valueAsNumber-1]
+  $('#story-paragraph-text').textContent=text === undefined ? 'Choose a paragraph number.' :
+    text.length > 120 ? text.slice(0,120) + '…' : text || 'Empty paragraph'
+  fields.querySelector('[name=paragraph-style]').value=story?.paragraph_styles?.[input.valueAsNumber] ?? ''
+}
+
 function storyFrameFields(frame) {
   const model=publicationText()
   const session=storySession
@@ -4557,6 +4584,7 @@ function renderStoryEditor() {
     button.setAttribute('aria-pressed',String(button.dataset.storySection===section))
   const content=storyEditorContent(section,id)
   $('#story-content').replaceChildren(...content.childNodes)
+  showStoryParagraph()
   session.original=publicationValues($('#story-form'))
   syncStoryEditor()
 }
@@ -4569,7 +4597,7 @@ function storyEditorContent(section,id) {
     <form id="story-form">${fields}
     <div class="story-form-actions">${id && !(section==='styles' && id==='body') ? `<button type="button" data-story-command="remove">Remove ${storySingular[section]}…</button>` : ''}
       <button type="submit" class="cta" id="story-apply">${id ? 'Save' : 'Create'} ${storySingular[section]}</button>
-    </div></form>`
+    </div></form>${section==='stories' && entry ? storyParagraphFields(entry) : ''}`
   if(section==='stories') content.querySelector('textarea').value=entry?.text ?? ''
   return content
 }
@@ -4585,6 +4613,7 @@ function reviewStoryEditor() {
   const merged=mergePublicationFields($('#story-form'),content.querySelector('form'),original)
   if(!merged) return storyMessage('','A selected item was removed. Change the selection or copy your draft before closing.')
   $('#story-content').replaceChildren(...content.childNodes)
+  showStoryParagraph()
   session.original=merged.latest
   session.revision=doc.revision
   syncStoryEditor()
@@ -4608,6 +4637,8 @@ function syncStoryEditor() {
   const unavailable=session.project!==projectPrefix||!publicationText()
   const stale=unavailable||session.revision!==doc.revision
   const form=$('#story-form')
+  const paragraphs=$('#story-paragraph-fields')
+  if(paragraphs) paragraphs.disabled=stale||session.working
   $('#story-review-box').hidden=!stale
   $('#story-close').disabled=session.working
   $('#story-apply').disabled=stale||session.working
@@ -4670,7 +4701,11 @@ async function commitStoryEditor(edit,notice) {
   if(edit.action.startsWith('remove_')) session.id=''
   renderStoryEditor()
   storyMessage(notice)
-  focusControl($('#story-apply'))
+  if(edit.action==='set_paragraph_style') {
+    $('#story-paragraph-fields [name=paragraph]').value=edit.paragraph
+    showStoryParagraph()
+    focusControl($('#story-paragraph-fields [data-story-command=paragraph-style]'))
+  } else focusControl($('#story-apply'))
 }
 
 async function storyTool(command) {
@@ -4683,6 +4718,13 @@ async function storyTool(command) {
     $('#story-dialog').close()
     changeView('canvas',frame.page,'pushState')
     return
+  }
+  if(command==='paragraph-style') {
+    if(session.dirty) return storyMessage('','Save manuscript changes before setting a paragraph style.')
+    const paragraph=$('#story-paragraph-fields [name=paragraph]')
+    if(!paragraph.value || !paragraph.reportValidity()) return
+    const style=$('#story-paragraph-fields [name=paragraph-style]').value || null
+    return commitStoryEditor({action:'set_paragraph_style',id,paragraph:paragraph.valueAsNumber,style},'Paragraph style saved.')
   }
   if(session.dirty) return storyMessage('','Save or discard form changes before adjusting the thread.')
   const frame=frameById(id), owner=storyById(frame?.story)
@@ -4713,6 +4755,7 @@ function setupStoryEditor() {
     focusControl(opener)||focusControl(opener?.dataset.action ? $(attributeSelector('data-action',opener.dataset.action)) : null)||focusControl($('#stage'))
   })
   dialog.addEventListener('input',event=>{
+    if(event.target.name==='paragraph') showStoryParagraph()
     if(event.target.closest('#story-form') && !['destination','after'].includes(event.target.name)) storySession.dirty=true
   })
   dialog.addEventListener('change',event=>{
@@ -4872,12 +4915,18 @@ function idmlDialog() {
     <form>
       <h2 id="idml-title">IDML exchange</h2>
       <p id="idml-scope"></p>
-      <label id="idml-file-label">IDML file<input id="idml-file" type="file" accept=".idml,${idmlMedia}"></label>
+      <label id="idml-file-label">InDesign file<input id="idml-file" type="file" accept=".idml,.indd,.indt,${idmlMedia}"></label>
       <section id="idml-report" aria-labelledby="idml-report-title" hidden>
         <h3 id="idml-report-title">Preflight</h3>
         <p id="idml-counts"></p>
         <ul id="idml-warnings" hidden></ul>
         <label id="idml-consent-label" hidden><input id="idml-consent" type="checkbox">I accept the listed changes.</label>
+      </section>
+      <section id="idml-native" aria-labelledby="idml-native-title" hidden>
+        <h3 id="idml-native-title"></h3>
+        <p id="idml-native-tool" hidden></p>
+        <img id="idml-native-preview" alt="Embedded InDesign preview" hidden>
+        <ul id="idml-native-warnings"></ul>
       </section>
       <p id="idml-status" role="status" aria-live="polite" tabindex="-1"></p>
       <p id="idml-error" role="alert" hidden></p>
@@ -4915,6 +4964,8 @@ function showIdmlReport(report) {
   session.report = report
   $('#idml-report').hidden = !report
   $('#idml-consent').checked = false
+  $('#idml-native').hidden = true
+  $('#idml-native-preview').removeAttribute('src')
   if (!report) return
   const size = value => new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format(value)
   const count = (value, singular, plural = singular + 's') => `${value} ${value === 1 ? singular : plural}`
@@ -4923,6 +4974,7 @@ function showIdmlReport(report) {
     report.facing ? 'Facing pages' : 'Single pages',
     count(report.pages,'page'),count(report.parents,'parent'),count(report.stories,'story','stories'),
     count(report.frames,'text frame'),count(report.styles,'style'),count(report.artwork,'artwork item'),
+    ...(report.styled_paragraphs ? [count(report.styled_paragraphs,'paragraph override')] : []),
   ].join(' · ')
   const warnings = $('#idml-warnings')
   warnings.replaceChildren(...report.warnings.map(message => {
@@ -4933,6 +4985,22 @@ function showIdmlReport(report) {
   warnings.hidden = $('#idml-consent-label').hidden = !report.warnings.length
 }
 
+function showNativeInDesign(report) {
+  $('#idml-native-title').textContent = report.title || 'InDesign file preview'
+  const tool = $('#idml-native-tool')
+  tool.textContent = report.creator_tool || ''
+  tool.hidden = !report.creator_tool
+  const preview = $('#idml-native-preview')
+  preview.hidden = report.preview?.media_type !== 'image/png'
+  if (!preview.hidden) preview.src = 'data:image/png;base64,' + report.preview.data
+  $('#idml-native-warnings').replaceChildren(...report.warnings.map(message => {
+    const item = document.createElement('li')
+    item.textContent = message
+    return item
+  }))
+  $('#idml-native').hidden = false
+}
+
 function openIdmlDialog(action, control) {
   const dialog = $('#idml-dialog')
   if (dialog.open || mode !== 'canvas' || busy || importing || drag) return
@@ -4941,9 +5009,9 @@ function openIdmlDialog(action, control) {
   if (menu.matches(':popover-open')) menu.hidePopover()
   idmlSession = {action, opener:control, revision:doc.revision}
   const exportLayout = action === 'export'
-  $('#idml-title').textContent = {open:'Open IDML',place:'Add IDML publication',export:'Export IDML'}[action]
+  $('#idml-title').textContent = {open:'Open InDesign file',place:'Add IDML publication',export:'Export IDML'}[action]
   $('#idml-scope').textContent = {
-    open:'Review an IDML package before opening it as a new editable Canvas project. Up to 16 MiB.',
+    open:'Open an editable project from IDML or preview embedded INDD or INDT metadata. Up to 16 MiB.',
     place:'Review an IDML package before adding its publication here. Existing artwork stays on its original boards.',
     export:'Review the current publication before exporting pages, parent artwork and editable text stories.',
   }[action]
@@ -4972,29 +5040,34 @@ async function preflightIdml() {
   showIdmlReport(null)
   $('#idml-status').textContent = ''
   const exporting = session.action === 'export', file = session.file
-  if (!exporting && (!file || !/\.idml$/i.test(file.name) || !file.size || file.size > idmlLimit)) {
+  if (!exporting && (!file || !/\.(idml|indd|indt)$/i.test(file.name) || !file.size || file.size > idmlLimit)) {
     session.working = false
-    if (file) session.error = 'Choose a nonempty IDML file of at most 16 MiB.'
+    if (file) session.error = 'Choose a nonempty IDML, INDD or INDT file of at most 16 MiB.'
     syncIdmlDialog()
     return
   }
   const controller = new AbortController()
   session.controller = controller
   session.working = true
-  $('#idml-status').textContent = 'Checking IDML…'
+  $('#idml-status').textContent = 'Checking InDesign file…'
   syncIdmlDialog()
   try {
     const result = exporting ? await request(`${projectPrefix}/idml-info?revision=${session.revision}`,{signal:controller.signal}) :
       await request('/inspect-idml',idmlUpload(file,controller.signal))
     if (idmlSession !== session || controller.signal.aborted) return
-    showIdmlReport(result.report)
-    $('#idml-status').textContent = 'Preflight complete.'
+    if (result.native_indesign) {
+      showNativeInDesign(result.native_indesign)
+      $('#idml-status').textContent = 'Choose an IDML export to continue.'
+    } else {
+      showIdmlReport(result.report)
+      $('#idml-status').textContent = 'Preflight complete.'
+    }
   } catch (error) {
     if (!controller.signal.aborted && idmlSession === session) session.error = error.message
   } finally {
     if (idmlSession === session && session.controller === controller && !controller.signal.aborted) {
       session.working = false
-      if (!session.report) $('#idml-status').textContent = ''
+      if (session.error) $('#idml-status').textContent = ''
       syncIdmlDialog()
     }
   }
@@ -27933,6 +28006,7 @@ document.addEventListener('click', async event => {
     AafStudio.open($('.project-name'))
   }
   else if (action === 'open-png' || action === 'place-png') choosePhotoFile(action)
+  else if (['sketch-design-open','sketch-design-export'].includes(action)) canvasPenpotPanel?.open(action.slice(14),control,'sketch')
   else if (['penpot-open','penpot-place','penpot-refresh','penpot-export'].includes(action)) canvasPenpotPanel?.open(action.slice(7),control)
   else if (action==='canvas-components-open') canvasComponentsPanel?.open(control)
   else if (['idml-open','idml-place','idml-export'].includes(action)) openIdmlDialog(action.slice(5),control)

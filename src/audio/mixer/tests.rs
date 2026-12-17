@@ -247,3 +247,98 @@ fn mixer_rejects_invalid_automation_and_track_edits_without_changing_legacy_stat
         .unwrap(),
     );
 }
+
+#[test]
+fn stereo_buses_chain_prefader_sends_and_keep_delay_across_range_boundaries() {
+    let input = wave(48_000, 2, &[[0.4, -0.2], [0.2, 0.1], [0.0, 0.0]]);
+    let mut doc = Document::from_wav(&input, "take").unwrap();
+    doc.edit(&[
+        json!({"op":"add_mix_bus","id":"a","name":"Return A"}),
+        json!({"op":"add_mix_bus","id":"b","name":"Return B"}),
+        json!({"op":"set_mix_track","track":"audio:audio-1","mix":{"output":"none","gain_db":-36,"sends":[{"bus":"a","gain_db":-6,"pre_fader":true}]}}),
+        json!({"op":"set_mix_track","track":"bus:a","mix":{"output":"bus:b","inserts":[{"effect":{"kind":"invert"}}]}}),
+        json!({"op":"set_mix_track","track":"bus:b","mix":{"inserts":[{"effect":{"kind":"time_shift","samples":3}},{"effect":{"kind":"gain","db":-6}}]}}),
+    ]).unwrap();
+    let result = take(&doc, None, Some(8));
+    assert_eq!(&result[..3], &[[0.0; 2]; 3]);
+    near(result[3][0], -0.4 * 10_f64.powf(-12.0 / 20.0));
+    near(result[3][1], 0.2 * 10_f64.powf(-12.0 / 20.0));
+    assert_eq!(take(&doc, Some(4), Some(8)), result[4..]);
+    let archive = doc
+        .export_stems(StemsOptions {
+            group: StemsGroup::Track,
+            start: None,
+            end: Some(8),
+            depth: WavDepth::Float32,
+        })
+        .unwrap();
+    let mut zip = ZipArchive::new(Cursor::new(archive)).unwrap();
+    let mut pcm = Vec::new();
+    let name = zip
+        .file_names()
+        .filter_map(Result::ok)
+        .find(|name| name.ends_with(".wav"))
+        .unwrap()
+        .into_owned();
+    zip.by_name(&name).unwrap().read_to_end(&mut pcm).unwrap();
+    assert_eq!(float_frames(&pcm), result);
+
+    doc.edit(&[json!({"op":"set_mix_track","track":"audio:audio-1","mix":{"mute":true}})])
+        .unwrap();
+    assert!(
+        take(&doc, None, Some(8))
+            .iter()
+            .all(|frame| *frame == [0.0; 2])
+    );
+}
+
+#[test]
+fn rack_order_bypass_and_rejections_share_the_atomic_project_edit() {
+    let input = wave(48_000, 2, &[[0.4, -0.2], [-0.1, 0.2], [0.0, 0.0]]);
+    let mut doc = Document::from_wav(&input, "take").unwrap();
+    let invert = json!({"effect":{"kind":"invert"}});
+    let rectifier = json!({"effect":{"kind":"rectifier","mode":"half","mix":1,"output_db":0}});
+    doc.edit(&[
+        json!({"op":"add_mix_bus","id":"return","name":"Return"}),
+        json!({"op":"set_mix_track","track":"audio:audio-1","mix":{"output":"bus:return"}}),
+        json!({"op":"set_mix_track","track":"bus:return","mix":{"inserts":[invert,rectifier]}}),
+    ])
+    .unwrap();
+    let first = take(&doc, None, Some(8));
+    near(first[0][0], 0.0);
+    near(first[0][1], 0.2);
+    assert_eq!(take(&doc, Some(2), Some(8)), first[2..]);
+    assert!(
+        doc.export_stems(StemsOptions::default())
+            .unwrap_err()
+            .contains("nonlinear")
+    );
+    doc.edit(&[
+        json!({"op":"set_mix_track","track":"bus:return","mix":{"inserts":[rectifier,invert]}}),
+    ])
+    .unwrap();
+    let second = take(&doc, None, Some(8));
+    near(second[0][0], -0.4);
+    near(second[0][1], 0.0);
+    assert_ne!(first, second);
+    let before = doc.inspect();
+    for change in [
+        json!({"op":"set_mix_track","track":"bus:return","mix":{"output":"bus:return"}}),
+        json!({"op":"remove_mix_bus","id":"return"}),
+        json!({"op":"set_mix_track","track":"bus:return","mix":{"inserts":[{"effect":{"kind":"vst3","path":"arbitrary"}}]}}),
+        json!({"op":"set_mix_track","track":"audio:audio-1","mix":{"sends":[{"bus":"absent","gain_db":0}]}}),
+        json!({"op":"set_mix_track","track":"master","mix":{"output":"none"}}),
+    ] {
+        assert!(doc.edit(std::slice::from_ref(&change)).is_err(), "{change}");
+        assert_eq!(doc.inspect(), before);
+    }
+    let mut bypass = rectifier;
+    bypass["bypass"] = json!(true);
+    doc.edit(&[
+        json!({"op":"set_mix_track","track":"bus:return","mix":{"inserts":[bypass,invert]}}),
+    ])
+    .unwrap();
+    let clean = take(&doc, None, None);
+    near(clean[0][0], -0.4);
+    near(clean[0][1], 0.2);
+}

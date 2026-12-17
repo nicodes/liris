@@ -15,8 +15,8 @@ mod lanes;
 pub(crate) mod mixer;
 pub(crate) use lanes::AudioLane;
 pub use mixer::{
-    MIXER_MAX_ECHO_MS, MIXER_MAX_KEYS, MIXER_MAX_LOW_PASS_HZ, MIXER_MAX_RENDER_WORK,
-    MIXER_MIN_LOW_PASS_HZ,
+    MAX_MIX_BUSES, MAX_MIX_SENDS, MIXER_MAX_ECHO_MS, MIXER_MAX_KEYS, MIXER_MAX_LOW_PASS_HZ,
+    MIXER_MAX_RENDER_WORK, MIXER_MIN_LOW_PASS_HZ, mixer_effect_catalog,
 };
 mod linked;
 pub(crate) use linked::ImportedAudio;

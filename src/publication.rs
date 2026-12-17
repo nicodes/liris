@@ -7,10 +7,12 @@ use crate::{Artboard, Document, presentation};
 
 pub(crate) mod edition;
 mod idml;
+mod indesign;
 mod press;
 pub use edition::{PublicationEditionFormat, PublicationEditionOptions, PublicationEditionReport};
 mod proof;
 pub use idml::{IDML_MAX_BYTES, IdmlReport, PreparedIdml};
+pub use indesign::{InDesignInspection, inspect_indesign, is_indesign_binary};
 mod scene;
 mod story;
 mod wrap;

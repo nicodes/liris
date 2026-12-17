@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -73,7 +73,35 @@ struct Story {
     name: String,
     text: String,
     style: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    paragraph_styles: BTreeMap<usize, String>,
     frames: Vec<String>,
+}
+
+impl Story {
+    fn remap_paragraph_styles(&mut self, text: &str) {
+        if self.paragraph_styles.is_empty() {
+            return;
+        }
+        let old = self.text.split('\n').collect::<Vec<_>>();
+        let new = text.split('\n').collect::<Vec<_>>();
+        let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        let suffix = old[prefix..]
+            .iter()
+            .rev()
+            .zip(new[prefix..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let current = std::mem::take(&mut self.paragraph_styles);
+        for (paragraph, style) in current {
+            if paragraph > old.len() - suffix {
+                self.paragraph_styles
+                    .insert(new.len() - (old.len() - paragraph), style);
+            } else if paragraph <= new.len() - suffix {
+                self.paragraph_styles.insert(paragraph, style);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -211,6 +239,8 @@ pub(crate) enum StoryEdit {
         text: String,
         #[serde(default = "default_style")]
         style: String,
+        #[serde(skip)]
+        paragraph_styles: BTreeMap<usize, String>,
     },
     SetStory {
         id: String,
@@ -219,6 +249,11 @@ pub(crate) enum StoryEdit {
         #[serde(default, deserialize_with = "crate::present")]
         text: Option<String>,
         #[serde(default, deserialize_with = "crate::present")]
+        style: Option<String>,
+    },
+    SetParagraphStyle {
+        id: String,
+        paragraph: usize,
         style: Option<String>,
     },
     RemoveStory {
@@ -380,6 +415,15 @@ impl StoryBook {
             key(&story.id)?;
             label(&story.name)?;
             self.style(&story.style)?;
+            let paragraphs = story.text.split('\n').count();
+            for (&paragraph, style) in &story.paragraph_styles {
+                self.style(style)?;
+                if !(1..=paragraphs).contains(&paragraph) {
+                    return Err(
+                        "paragraph style must address an existing one-based paragraph".into(),
+                    );
+                }
+            }
             text_bytes += story.text.len();
             if !ids.insert(story.id.as_str())
                 || story.text.chars().count() > MAX_STORY_CHARS
@@ -464,7 +508,12 @@ impl StoryBook {
                 }
             }
             StoryEdit::RemoveStyle { id } => {
-                if id == "body" || self.stories.iter().any(|story| story.style == id) {
+                if id == "body"
+                    || self.stories.iter().any(|story| {
+                        story.style == id
+                            || story.paragraph_styles.values().any(|style| style == &id)
+                    })
+                {
                     return Err(
                         "reassign stories before removing their style; Body is required".into(),
                     );
@@ -477,11 +526,13 @@ impl StoryBook {
                 name,
                 text,
                 style,
+                paragraph_styles,
             } => self.stories.push(Story {
                 id,
                 name,
                 text,
                 style,
+                paragraph_styles,
                 frames: Vec::new(),
             }),
             StoryEdit::SetStory {
@@ -497,10 +548,32 @@ impl StoryBook {
                 }
                 if let Some(text) = text {
                     tables::remap_anchors(&mut self.tables, &story.id, &story.text, &text)?;
+                    story.remap_paragraph_styles(&text);
                     story.text = text;
                 }
                 if let Some(style) = style {
                     story.style = style;
+                }
+            }
+            StoryEdit::SetParagraphStyle {
+                id,
+                paragraph,
+                style,
+            } => {
+                let position = self.story_index(&id)?;
+                if let Some(style) = &style {
+                    self.style(style)?;
+                }
+                let story = &mut self.stories[position];
+                if !(1..=story.text.split('\n').count()).contains(&paragraph) {
+                    return Err(
+                        "paragraph style must address an existing one-based paragraph".into(),
+                    );
+                }
+                if let Some(style) = style {
+                    story.paragraph_styles.insert(paragraph, style);
+                } else {
+                    story.paragraph_styles.remove(&paragraph);
                 }
             }
             StoryEdit::RemoveStory { id } => {

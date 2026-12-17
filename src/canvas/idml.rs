@@ -16,6 +16,13 @@ const LOSS: (&str, &str, bool, &[&str]) = ("allow-loss", "boolean", false, &["tr
 
 pub(super) const COMMANDS: &[Command] = &[
     Command {
+        verb: "inspect-indd",
+        action: "inspect-native",
+        arguments: &[("source", "indd-or-indt-file-or-stdin")],
+        flags: &[],
+        example: "book.indd",
+    },
+    Command {
         verb: "inspect-idml",
         action: "inspect",
         arguments: &[SOURCE],
@@ -57,24 +64,31 @@ pub(crate) fn help() -> Value {
         "commands":COMMANDS.iter().map(|command|command.verb).collect::<Vec<_>>(),
         "maximum_bytes":IDML_MAX_BYTES,
         "media_type":MEDIA,
-        "scope":"Editable uniform-size publication pages, facing spreads, simple parent artwork, ordered text threads, plain Unicode text with line breaks, basic paragraph styles, and top-level rectangle and ellipse artwork.",
+        "scope":"Editable IDML publication pages, facing spreads, simple parent artwork, ordered text threads, named paragraph styles, and top-level rectangle and ellipse artwork. INDD and INDT inspection reads bounded embedded XMP metadata and thumbnails.",
         "losses":"Inspect source or project first. If the report contains warnings, exchange requires --allow-loss true. Linked graphics, unsafe ZIP paths and invalid thread links are refused.",
         "revision":"Placing IDML into an existing project is one undoable revision. The project must have no publication. Import creates a new project and output paths never overwrite existing files."
     })
 }
 
-pub(crate) fn inspect(args: &[String]) -> Result<Option<Value>> {
+pub(crate) fn inspect(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let [source] = args else {
-        return Err("Expected liris canvas inspect-idml INPUT.idml|-".into());
+        return Err(format!("Expected liris canvas {verb} INPUT|-"));
     };
+    if verb == "inspect-indd" {
+        return Ok(Some(json!(liris::inspect_indesign(&read_source(source)?)?)));
+    }
     let prepared = load(source)?;
     prepared.validate()?;
     Ok(Some(json!(prepared.report())))
 }
 
 fn load(source: &str) -> Result<PreparedIdml> {
-    let bytes = if source == "-" {
-        read(io::stdin().lock())?
+    PreparedIdml::read(&read_source(source)?)
+}
+
+fn read_source(source: &str) -> Result<Vec<u8>> {
+    if source == "-" {
+        read(io::stdin().lock())
     } else {
         let file = File::open(source).map_err(|error| error.to_string())?;
         if !file
@@ -82,11 +96,10 @@ fn load(source: &str) -> Result<PreparedIdml> {
             .map_err(|error| error.to_string())?
             .is_file()
         {
-            return Err("IDML input must be a regular file or stdin".into());
+            return Err("InDesign input must be a regular file or stdin".into());
         }
-        read(file)?
-    };
-    PreparedIdml::read(&bytes)
+        read(file)
+    }
 }
 
 fn read(input: impl Read) -> Result<Vec<u8>> {
@@ -96,7 +109,7 @@ fn read(input: impl Read) -> Result<Vec<u8>> {
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() > IDML_MAX_BYTES {
-        return Err("IDML input exceeds 16 MiB".into());
+        return Err("InDesign input exceeds 16 MiB".into());
     }
     Ok(bytes)
 }

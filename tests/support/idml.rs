@@ -1,6 +1,7 @@
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
 
-use zip::{ZipWriter, write::SimpleFileOptions};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 pub const MEDIA: &str = "application/vnd.adobe.indesign-idml-package";
 pub const TEXT: &str = "Harbor & hill — café 水\n\n\tTide < three.\n";
@@ -87,4 +88,59 @@ pub fn fixture(broken_thread: bool, outside: bool) -> Vec<u8> {
         ("Spreads/Second.xml", &second),
         ("Stories/Tide.xml", &story),
     ])
+}
+
+pub fn paragraph_fixture(inline_change: bool) -> Vec<u8> {
+    let mut input = ZipArchive::new(Cursor::new(fixture(false, false))).unwrap();
+    let mut parts = Vec::new();
+    for index in 1..input.len() {
+        let mut entry = input.by_index(index).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        let mut xml = String::new();
+        entry.read_to_string(&mut xml).unwrap();
+        match name.as_str() {
+            "Resources/Styles.xml" => {
+                xml = xml.replace("</RootParagraphStyleGroup>", concat!(
+                    r#"<ParagraphStyle Self="ParagraphStyle/heading" Name="Harbor Heading" PointSize="19" Justification="RightAlign"><Properties><AppliedFont type="string">DejaVu Sans</AppliedFont><Leading type="unit">22</Leading></Properties></ParagraphStyle>"#,
+                    "</RootParagraphStyleGroup>"
+                ));
+            }
+            "Stories/Tide.xml" => {
+                let continuation = if inline_change { "" } else { "<Br/>" };
+                xml = wrapped(
+                    "Story",
+                    &format!(
+                        r#"<Story Self="tide" StoryTitle="Tide notes">
+<ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/tide"><CharacterStyleRange><Content>Harbor &amp; hill — café 水</Content><Br/></CharacterStyleRange></ParagraphStyleRange>
+<ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/heading"><CharacterStyleRange><Br/><Content>&#9;Tide &lt; three.</Content>{continuation}</CharacterStyleRange></ParagraphStyleRange>
+<ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/tide"><CharacterStyleRange><Content>{}</Content></CharacterStyleRange></ParagraphStyleRange>
+</Story>"#,
+                        if inline_change { " Continued." } else { "" }
+                    ),
+                );
+            }
+            _ => {}
+        }
+        parts.push((name, xml));
+    }
+    package(
+        &parts
+            .iter()
+            .map(|(name, xml)| (name.as_str(), xml.as_str()))
+            .collect::<Vec<_>>(),
+    )
+}
+
+pub fn native_envelope(format: &str, image: &[u8]) -> Vec<u8> {
+    let mut source = [0; 37].to_vec();
+    source[..16]
+        .copy_from_slice(b"\x06\x06\xed\xf5\xd8\x1d\x46\xe5\xbd\x31\xef\xe7\xfe\x74\xb7\x1d");
+    source[24] = 1;
+    let data = STANDARD.encode(image);
+    write!(source, r##"<?xpacket begin=""?><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:image="http://ns.adobe.com/xap/1.0/g/img/">
+<rdf:Description xmp:CreatorTool="Fixture author">
+<dc:title><rdf:Alt><rdf:li xml:lang="fr">Côte</rdf:li><rdf:li xml:lang="x-default">Tide &amp; harbor</rdf:li></rdf:Alt></dc:title>
+<xmp:Thumbnails><rdf:Alt><rdf:li rdf:parseType="Resource"><image:format>{format}</image:format><image:image>{data}</image:image></rdf:li></rdf:Alt></xmp:Thumbnails>
+</rdf:Description></rdf:RDF><?xpacket end="w"?>"##).unwrap();
+    source
 }

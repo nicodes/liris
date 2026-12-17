@@ -56,6 +56,13 @@ pub(super) const COMMANDS: &[Command] = &[
         example: "document.json article",
     },
     Command {
+        verb: "set-story-paragraph-style",
+        action: "set_paragraph_style",
+        arguments: &[STORY, ("paragraph", "one-based-paragraph")],
+        flags: &[STYLE_FLAG],
+        example: "document.json article 2 --style feature --if-revision 4",
+    },
+    Command {
         verb: "add-story-style",
         action: "add_style",
         arguments: &[STYLE],
@@ -141,6 +148,7 @@ pub(crate) fn help() -> Value {
         "workflow":"Add a manuscript, place a story frame on a publication page, then link empty continuation frames. Frame geometry is in millimeters; sizes are in CSS pixels. Empty frames may remain unlinked. Moving or removing a frame, unlinking it, and changing page order retain the original manuscript.",
         "wrapping":"Text flows at whitespace and hard line breaks using the chosen embedded font. Oversized unbroken words and unsupported glyphs stay in the manuscript. Inspection reports exact unplaced text and visible ranges in Unicode scalar offsets.",
         "proof":"Proof export refuses any overset stories unless --allow-overset true was explicitly provided.",
+        "paragraph_styles":"Assign a named style to a one-based paragraph. Omit --style to use the manuscript's default style.",
         "batch":{"op":"story","edit":{"action":"link_frame","from":"first","to":"continuation"}},
     })
 }
@@ -180,6 +188,13 @@ pub(super) fn run(
                 args[1]
                     .parse::<usize>()
                     .map_err(|_| "invalid frame position")?
+            );
+        }
+        if action == "set_paragraph_style" {
+            edit["paragraph"] = json!(
+                args[1]
+                    .parse::<usize>()
+                    .map_err(|_| "invalid paragraph position")?
             );
         }
     }
