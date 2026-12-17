@@ -262,9 +262,9 @@ pub(super) fn set_mesh(args: &[String]) -> Result<Value> {
 
 pub(super) const GLB_MEDIA_TYPE: &str = "model/gltf-binary";
 pub(super) const USDZ_MEDIA_TYPE: &str = "model/vnd.usdz+zip";
-const EXPORT_FORMATS: &[&str] = &["obj", "glb", "usdz"];
-pub(super) const EXPORT_SYNTAX: &str =
-    "OUTPUT.obj|OUTPUT.glb|OUTPUT.usdz|- [--format obj|glb|usdz] [--if-revision N]";
+pub(super) const USD_ZIP_MEDIA_TYPE: &str = "application/zip";
+const EXPORT_FORMATS: &[&str] = &["obj", "glb", "usdz", "usd", "usda"];
+pub(super) const EXPORT_SYNTAX: &str = "OUTPUT.obj|OUTPUT.glb|OUTPUT.usd|OUTPUT.usda|OUTPUT.usdz|- [--format obj|glb|usd|usda|usdz] [--if-revision N]";
 
 pub(super) fn glb_help() -> Value {
     json!({
@@ -275,6 +275,19 @@ pub(super) fn glb_help() -> Value {
         "file_response":["revision","output","bytes","format"],
         "scope":"Exports transformed mesh geometry with material groups and embedded PNG atlases. Base-color alpha is baked over the fallback material color for opaque output. Roughness and metallic are exported as linear data in the green and blue channels of a packed PNG when a scalar channel is present.",
         "formats":"A .glb filename selects binary glTF. Raw stdout defaults to OBJ. Use --format glb with - for binary glTF on stdout. Existing destinations are protected."
+    })
+}
+
+pub(super) fn usd_help() -> Value {
+    json!({
+        "studio_route":"GET [PROJECT_PREFIX]/export.usd.zip?revision=N",
+        "studio_media_type":USD_ZIP_MEDIA_TYPE,
+        "encodings":{"usd":"usda","usda":"usda"},
+        "maximum_output_bytes":liris::USD_MAX_BYTES,
+        "atlas_limits":{"maximum_side_pixels":8192,"maximum_total_pixels":16_777_216,"includes_all_maps":true},
+        "file_response":["revision","output","bytes","format","assets"],
+        "scope":"Writes an editable standalone USDA scene with evaluated Y-up mesh geometry, normals, UVs, material bindings, opaque base color, roughness, metallic and assigned tangent normals and occlusion. PNG textures are saved in a relative companion directory when present. The normal and occlusion atlases retain 16-bit linear samples.",
+        "formats":"Use a .usd or .usda destination. Use --format usd with - for a mesh that has no texture assets. Studio downloads a ZIP of model.usd and any companion textures. Extract it before opening the layer. Existing destinations are protected."
     })
 }
 
@@ -311,19 +324,33 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
             .copied()
             .find(|format| ext.eq_ignore_ascii_case(format))
     });
+    let canonical = |format| if format == "usda" { "usd" } else { format };
     if explicit
-        .zip(known_extension)
+        .map(canonical)
+        .zip(known_extension.map(canonical))
         .is_some_and(|(requested, inferred)| requested != inferred)
     {
         return Err("--format conflicts with the output extension".into());
     }
-    let format = explicit.or(known_extension).unwrap_or("obj");
+    let format = canonical(explicit.or(known_extension).unwrap_or("obj"));
     if target == "-" {
         return match format {
             "glb" => crate::write_binary_stdout(&snapshot.document.export_glb()?),
             "usdz" => crate::write_binary_stdout(&snapshot.document.export_usdz()?),
+            "usd" => crate::write_binary_stdout(&snapshot.document.export_usd()?),
             _ => crate::write_binary_stdout(snapshot.document.export_obj()?.as_bytes()),
         };
+    }
+    if format == "usd" {
+        if known_extension.is_none() {
+            return Err("Standalone USD requires a .usd or .usda filename".into());
+        }
+        let (bytes, assets) = snapshot
+            .write_usd(path)
+            .map_err(|error| error.to_string())?;
+        return Ok(Some(
+            json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":format,"assets":assets}),
+        ));
     }
     let bytes = match format {
         "glb" => snapshot.write_glb(path),

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: df16b2f362ce1edc4c028585f97acaceb0b83af96e0060b3fb1dccd41407abdf -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5fc650924ab1bd9f51e8c0063fd0b7d60f4cb6c27302e8187a9715600f3d0432 -->
 
 # Liris
 
@@ -1387,12 +1387,12 @@ Choose **Export video** in Video or the arrow beside **Export SVG** in Draw to d
 ```sh
 liris video render scene.json frame-9.jpg --frame 9 --quality 95
 liris video render scene.json motion.png --format apng
-liris video render scene.json badge.gif --format gif --loop 2 --background '#ffffff'
+liris video render scene.json badge.gif --loop 2 --background '#ffffff'
 liris video render scene.json excerpt.png --format apng --from 6 --to 9 --scale 2 --background '#ffffff' --loop 3
 liris draw render scene.json sequence --format sequence --from 6 --to 9
 ```
 
-Both endpoints are inclusive and zero-based. Omit them for the full timeline. Use `-` as the GIF or APNG output to write binary data to standard output. For individual PNGs, give the CLI a new directory. Sequence filenames count from one, so frames 6 through 9 produce `frame_00007.png` through `frame_00010.png`. Existing files and directories are protected. An interruption may leave an incomplete sequence.
+The .gif and .apng suffixes select their encoders in Draw and Video, ignoring case. An explicit format must agree with either suffix. Both endpoints are inclusive and zero-based. Omit them for the full timeline. Use `-` as the GIF or APNG output to write binary data to standard output. For individual PNGs, give the CLI a new directory. Sequence filenames count from one, so frames 6 through 9 produce `frame_00007.png` through `frame_00010.png`. Existing files and directories are protected. An interruption may leave an incomplete sequence.
 
 GIF stores one image per frame with a palette of up to 256 colors. A transparent background reserves one palette entry. Pixels below half opacity become transparent and the rest become opaque. Choose a solid background to blend translucent artwork against that color. Use APNG to preserve partial transparency.
 
@@ -1744,7 +1744,7 @@ MOV stores each frame as a JPEG. Quality ranges from 1 to 100 and defaults to 90
 
 ### Open a short QuickTime movie
 
-In Video choose **Open MOV**. Liris creates a new local project and embeds the decoded frames and sound. The original movie can then be moved. Multi-frame footage becomes one timed image sequence. A one-frame movie opens as a timed still. If present, the sound opens as a clip named `soundtrack` in Audio. Liris links that clip to multi-frame footage when their full source durations match within one sample frame. Other soundtracks remain independent.
+In Video choose **Open movie**. Liris creates a new local project and embeds the decoded frames and sound. The original movie can then be moved. Multi-frame footage becomes one timed image sequence. A one-frame movie opens as a timed still. If present, the sound opens as a clip named `soundtrack` in Audio. Liris links that clip to multi-frame footage when their full source durations match within one sample frame. Other soundtracks remain independent.
 
 ```sh
 liris video import review.json cut.mov --id take
@@ -1756,7 +1756,30 @@ liris video import picture.json - --format mov < silent.mov
 
 The image layer defaults to `video`. For a movie on standard input, specify `--format mov`. Standard input otherwise expects SVG.
 
-Use a self-contained, fixed-rate QuickTime file with one Motion JPEG video track and optional stereo 16-bit little-endian PCM at 44.1 or 48 kHz. H.264, AAC, edit lists, rotated footage and external media references are unsupported. Import accepts 1 to 128 frames, 72 million decoded pixels in total and files up to 32 MiB. Unique normalized images and the WAV asset each have a 16 MiB limit. The saved project must also fit in 32 MiB. For larger projects, export a shorter range or use a smaller artboard.
+Use a self-contained, fixed-rate QuickTime file with one Motion JPEG video track and optional stereo 16-bit little-endian PCM at 44.1 or 48 kHz. This built-in reader rejects edit lists, rotated footage and external media references. For H.264 and AAC see the optional media tools below. Import accepts 1 to 128 frames, 72 million decoded pixels in total and files up to 32 MiB. Unique normalized images and the WAV asset each have a 16 MiB limit. The saved project must also fit in 32 MiB. For larger projects, export a shorter range or use a smaller artboard.
+
+### Exchange H.264 video and AAC audio
+
+The optional codec path uses locally installed FFmpeg and FFprobe. Encoding H.264 requires a build with libx264. Put both tools on your executable search path or set `LIRIS_FFMPEG` and `LIRIS_FFPROBE` to trusted absolute executable paths before starting Liris. The status command reports discovery. It does not run either tool or check the available encoders.
+
+```sh
+liris video codec-status
+```
+
+When the tools are available, try a short excerpt from the scene above. These commands render an inclusive range of frames and a separate range of audio samples with an exclusive end.
+
+```sh
+  liris video render scene.json opening.mp4 --from 0 --to 5 --quality 90
+  liris video import watch-cut.json opening.mp4
+  liris video lanes watch-cut.json
+  liris audio bounce scene.json opening.m4a --start 0 --end 12000
+  liris audio import listen.json opening.m4a
+  liris audio inspect listen.json
+```
+
+In Video, **Open movie** creates a project. **Place movie** adds footage to an existing timeline. Use **Export video** to download an MP4. In Audio, choose **Open audio** or **Place audio** for M4A and **Bounce** for AAC export. Compressed media is decoded locally. Reopening the native project does not require the codec tools.
+
+Use self-contained, fixed-rate H.264 in MP4 or MOV, with 8-bit 4:2:0 SDR picture, square pixels and no rotation. Video import accepts up to 128 frames, 72 million pixels and 32 MiB. MP4 output needs even dimensions. Movie audio uses stereo AAC-LC at 44.1 or 48 kHz. M4A also accepts mono. To read compressed movie bytes on standard input, specify `--format mp4`. For native exchange without these tools use Motion JPEG MOV and PCM WAV.
 
 ### Keep sound with the picture
 
@@ -1793,7 +1816,7 @@ By default, timed layers starting at or after the original edge move with their 
 
 ### Place a movie in the current project
 
-Use **Place MOV** in Video to add a shot to an existing timeline. Choose **Append** to start at the end, **Use playhead** to start at the current frame or enter a frame number. To use part of the movie, choose **Excerpt** and enter the first and last source frames. Both are included. Frame numbers start at zero.
+Use **Place movie** in Video to add a shot to an existing timeline. Choose **Append** to start at the end, **Use playhead** to start at the current frame or enter a frame number. To use part of the movie, choose **Excerpt** and enter the first and last source frames. Both are included. Frame numbers start at zero.
 
 The example below appends the last two frames of the three-frame movie to the edit above. The second command overlays the same movie without sound starting at frame 1.
 
@@ -2238,11 +2261,14 @@ Choose **Sculpt → Model → Download GLB** or **Download USDZ** to save the tr
 liris sculpt export stripe.json painted.glb --if-revision 3
 liris sculpt export stripe.json - --format glb > streamed.glb
 liris sculpt export stripe.json painted.usdz --if-revision 3
+liris sculpt export stripe.json painted.usd --if-revision 3
 ```
 
 A `.glb` filename selects binary glTF 2.0. A `.usdz` filename or `--format usdz` selects a self-contained USD package with a USDA scene, Y-up geometry in meters and embedded textures. Open the exported package in a USD viewer. Liris imports OBJ and GLB. Standard output defaults to OBJ. File export refuses to replace an existing file.
 
-Both formats pack the color tiles for each material into a PNG atlas. Tiles use the largest assigned width and height for that material. Sculpt fills gaps and transparent areas with the material color, so exported surfaces are opaque. Viewers can blend adjacent tile edges during filtering. The output includes base color, any saved roughness and metallic maps, positions, normals, triangle indices and texture coordinates. Keep the original project for editable strokes, assigned normal and occlusion maps, and history.
+For editable USD text choose **Download standalone USD** in Studio. Extract the ZIP and keep `model.usd` alongside its texture folder. In the CLI, use a new `.usd` or `.usda` path. Both select USDA text with Y-up geometry in metres. Companion textures go into a separate folder named for the destination. Move the scene and folder together. A standalone scene can include tangent-space normal and ambient occlusion maps. Streaming to `-` requires a scene with no texture files.
+
+These formats pack the color tiles for each material into a PNG atlas. Tiles use the largest assigned width and height for that material. Sculpt fills gaps and transparent areas with the material color, so exported surfaces are opaque. Viewers can blend adjacent tile edges during filtering. The output includes base color, any saved roughness and metallic maps, positions, normals, triangle indices and texture coordinates. Keep the original project for editable strokes, assigned normal and occlusion maps, and history.
 
 Each atlas is limited to 8,192 pixels per side, with 16,777,216 pixels total across atlases and 32 MiB for each exported file. Widely separated UV tiles can exceed these limits. If the coordinates lose precision and a triangle collapses at export, move the model closer to the origin or use OBJ.
 
@@ -2898,7 +2924,16 @@ liris docs remove-slide-clip harbor.json visits cue --if-revision 6
 
 Slides support fades, left and right wipes, appearance, fade-in, fade-out and pulse. To include animation in a GIF, pass `--sample-fps` from 1 to 20. Without sampling the GIF holds each slide as a still. Supported PowerPoint transitions and object effects can be reopened and edited.
 
-Attach 16-bit PCM WAV (up to 120 seconds) or VP8/VP9 WebM up to 4 MiB per file and 12 MiB per presentation. In the slide show, use the media controls to play the clip. GIFs and PDFs omit live playback. Remove clips before exporting to PowerPoint.
+Attach 16-bit PCM WAV (up to 120 seconds) or VP8/VP9 WebM up to 4 MiB per file and 12 MiB per presentation. In the slide show, use the media controls to play the clip. GIFs and PDFs omit live playback. PPTX, POTX and PPSX preserve supported sound, video and poster images. Liris adds a play symbol if the file has no poster. Use manual playback without trim, fades, external links, overlapping media or poster effects. Playback compatibility depends on the receiving presentation app.
+
+To exchange the sound cue, attach it again and open the exported presentation.
+
+```sh
+liris docs place-slide-clip harbor.json visits cue visit-cue.wav --if-revision 7
+liris docs export-slides harbor.json visits-with-audio.pptx
+liris docs import audible.json visits-with-audio.pptx
+liris docs read-slide-playback audible.json slide-1
+```
 
 ### Export a PowerPoint presentation
 

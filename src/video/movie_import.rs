@@ -13,13 +13,13 @@ use crate::{Result, import_svg};
 
 pub(crate) const DEFAULT_ID: &str = "video";
 pub(crate) const MEDIA_TYPE: &str = "video/quicktime";
-pub(crate) const PLACE_SYNTAX: &str =
-    "ID SOURCE.mov|- [--start FRAME] [--from FRAME] [--to FRAME] [--silent]";
-pub(crate) const SYNTAX: &str =
-    "SOURCE.mov|SOURCE.zip|SOURCE.svg|- [--format mov|otio|fcpxml|svg] [--id ID] [--allow-loss]";
+pub(crate) const MP4_MEDIA_TYPE: &str = "video/mp4";
+pub(crate) const PLACE_SYNTAX: &str = "ID SOURCE.mov|SOURCE.mp4|- [--format mov|mp4] [--start FRAME] [--from FRAME] [--to FRAME] [--silent]";
+pub(crate) const SYNTAX: &str = "SOURCE.mov|SOURCE.mp4|SOURCE.zip|SOURCE.svg|- [--format mov|mp4|otio|fcpxml|svg] [--id ID] [--allow-loss]";
 
 enum ImportFormat {
     Mov,
+    Mp4,
     Otio,
     Fcpxml,
     TimelineZip,
@@ -30,6 +30,8 @@ impl ImportFormat {
     fn infer(source: &str) -> Self {
         if super::quicktime::has_extension(source) {
             Self::Mov
+        } else if super::quicktime::has_mp4_extension(source) {
+            Self::Mp4
         } else if Path::new(source)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
@@ -66,6 +68,7 @@ pub(crate) fn help() -> Value {
         "behavior":"Open a new project without overwriting an existing file. A .mov suffix selects QuickTime case-insensitively. A .zip suffix selects a timeline package by its contents. Other inputs, including stdin, default to editable SVG. Use --format mov to read QuickTime from stdin.",
         "default_mov_layer":DEFAULT_ID,
         "maximum_mov_bytes":MOV_IMPORT_MAX_BYTES,
+        "mp4_scope":"Imports self-contained H.264 MP4 or MOV with optional stereo AAC-LC. Use --format mp4 for compressed MOV or stdin. Requires local ffmpeg and ffprobe. Picture must be fixed-rate SDR. Matching sound becomes linked PCM16.",
         "mov_scope":"Imports supported QuickTime Motion JPEG as a timed raster layer of up to 128 embedded frames, with optional stereo PCM16 soundtrack. Matching multi-frame footage and soundtrack are linked."
     })
 }
@@ -101,10 +104,15 @@ pub(crate) fn import(project: &ProjectFile, args: &[String]) -> Result<(Document
             ("--format", [value, tail @ ..]) if format.is_none() => {
                 format = Some(match value.as_str() {
                     "mov" => ImportFormat::Mov,
+                    "mp4" => ImportFormat::Mp4,
                     "otio" => ImportFormat::Otio,
                     "fcpxml" => ImportFormat::Fcpxml,
                     "svg" => ImportFormat::Svg,
-                    _ => return Err("Video import format must be mov, otio, fcpxml, or svg".into()),
+                    _ => {
+                        return Err(
+                            "Video import format must be mov, mp4, otio, fcpxml, or svg".into()
+                        );
+                    }
                 });
                 flags = tail;
             }
@@ -124,10 +132,15 @@ pub(crate) fn import(project: &ProjectFile, args: &[String]) -> Result<(Document
         }
     }
     let format = format.unwrap_or_else(|| ImportFormat::infer(source));
-    if !matches!(format, ImportFormat::Mov) && id.is_some() {
-        return Err("--id is only available for QuickTime import".into());
+    if !matches!(format, ImportFormat::Mov | ImportFormat::Mp4) && id.is_some() {
+        return Err("--id is only available for movie import".into());
     }
-    if allow_loss && matches!(format, ImportFormat::Mov | ImportFormat::Svg) {
+    if allow_loss
+        && matches!(
+            format,
+            ImportFormat::Mov | ImportFormat::Mp4 | ImportFormat::Svg
+        )
+    {
         return Err("--allow-loss is only available for timeline ZIP import".into());
     }
     if matches!(format, ImportFormat::Svg) {
@@ -136,12 +149,14 @@ pub(crate) fn import(project: &ProjectFile, args: &[String]) -> Result<(Document
     project
         .check_new_destination()
         .map_err(|error| error.to_string())?;
-    if matches!(format, ImportFormat::Mov) {
-        let document = Document::from_mov(
-            &read_source(source, MOV_IMPORT_MAX_BYTES, "QuickTime")?,
-            id.unwrap_or(DEFAULT_ID),
-        )?;
-        return Ok((document, None));
+    if matches!(format, ImportFormat::Mov | ImportFormat::Mp4) {
+        let bytes = read_source(source, MOV_IMPORT_MAX_BYTES, "Movie")?;
+        let id = id.unwrap_or(DEFAULT_ID);
+        if matches!(format, ImportFormat::Mp4) || liris::CodecTools::is_h264_container(&bytes) {
+            let prepared = liris::CodecTools::discover()?.read_movie(&bytes, id, true)?;
+            return Ok((prepared.document, Some(prepared.report)));
+        }
+        return Ok((Document::from_mov(&bytes, id)?, None));
     }
     let expected = match format {
         ImportFormat::Otio => Some("otio"),
@@ -163,6 +178,7 @@ pub(crate) fn placement_help() -> Value {
         "audio":"Compatible aligned PCM16 sound is placed as a linked audio clip with the same ID. Use --silent to discard sound if its sample rate or timing is incompatible or the source movie has only one frame.",
         "maximum_input_bytes":MOV_IMPORT_MAX_BYTES,
         "media_type":MEDIA_TYPE,
+        "mp4":"Select an .mp4 source or pass --format mp4 for H.264 from .mov or stdin. Requires local ffmpeg and ffprobe.",
         "response":{"revision":"integer","action":"place-mov"}
     })
 }
@@ -173,17 +189,29 @@ pub(crate) fn place(args: &[String]) -> Result<ProjectEdit> {
             "Expected liris video place-mov PROJECT {PLACE_SYNTAX}"
         ));
     };
-    if source != "-" && !super::quicktime::has_extension(source) {
-        return Err("QuickTime placement requires a .mov filename or -".into());
+    if source != "-"
+        && !super::quicktime::has_extension(source)
+        && !super::quicktime::has_mp4_extension(source)
+    {
+        return Err("Movie placement requires a .mov or .mp4 filename or -".into());
     }
     let mut start = None;
     let mut from = None;
     let mut to = None;
     let mut silent = false;
+    let mut compressed = None;
     let mut flags = flags.iter();
     while let Some(flag) = flags.next() {
         if flag == "--silent" && !silent {
             silent = true;
+            continue;
+        }
+        if flag == "--format" && compressed.is_none() {
+            compressed = Some(match flags.next().map(String::as_str) {
+                Some("mp4") => true,
+                Some("mov") => false,
+                _ => return Err("Movie placement format must be mov or mp4".into()),
+            });
             continue;
         }
         let target = match flag.as_str() {
@@ -200,8 +228,13 @@ pub(crate) fn place(args: &[String]) -> Result<ProjectEdit> {
             .ok_or_else(|| format!("Missing value for {flag}"))?;
         *target = Some(super::frame_number(value)?);
     }
-    ProjectEdit::place_mov(
-        &read_source(source, MOV_IMPORT_MAX_BYTES, "QuickTime")?,
+    let edit = if compressed.unwrap_or_else(|| super::quicktime::has_mp4_extension(source)) {
+        ProjectEdit::place_mp4
+    } else {
+        ProjectEdit::place_mov
+    };
+    edit(
+        &read_source(source, MOV_IMPORT_MAX_BYTES, "Movie")?,
         id,
         start.unwrap_or(0),
         from.unwrap_or(0),

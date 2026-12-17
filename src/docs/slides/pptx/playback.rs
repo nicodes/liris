@@ -196,6 +196,11 @@ pub(super) fn read(
                 return Err("duplicate PowerPoint slide animation timing".into());
             }
             seen_timing = true;
+            if child.descendants().any(|node| is_p(node, "cMediaNode")) {
+                return Err(
+                    "PowerPoint automatic or customized media playback is unsupported".into(),
+                );
+            }
             for node in child
                 .descendants()
                 .filter(|node| is_p(*node, "cTn") && node.attribute("presetID").is_some())

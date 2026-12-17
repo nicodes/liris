@@ -8677,6 +8677,49 @@ fn studio_slide_masters_guard_resolved_preview_and_editable_exchange() {
 }
 
 #[test]
+fn studio_slide_clip_exchange_retains_video_and_poster_across_projects() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let video = include_bytes!("support/slide-exchange.webm");
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"add_slide","id":"ridge","layout":"blank"},
+        {"op":"edit_slide_av","edit":{"kind":"place","slide":"ridge","id":"field","name":"field.webm","data":STANDARD.encode(video)}}
+    ]})).assert_status(200);
+    let output = studio.get("/slides.ppsx?revision=1&visible=false");
+    output.assert_status(200);
+    let imported = studio.raw(
+        &format!(
+            "POST /import-ppsx HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/vnd.openxmlformats-officedocument.presentationml.slideshow\r\nX-Liris-Filename: Field.ppsx\r\nContent-Length: {1}\r\n\r\n",
+            studio.authority, output.body.len()
+        ),
+        &output.body,
+    );
+    imported.assert_status(201);
+    let info = imported.json();
+    let url = info["url"].as_str().unwrap();
+    let clip = studio.get(&format!(
+        "{url}slide-clip?revision=0&slide=slide-1&clip=field"
+    ));
+    clip.assert_status(200);
+    assert!(clip.headers.contains("content-type: video/webm"));
+    assert_eq!(clip.body, video.as_slice());
+    let poster = studio.get(&format!(
+        "{url}slide-clip-poster?revision=0&slide=slide-1&clip=field"
+    ));
+    poster.assert_status(200);
+    assert!(poster.headers.contains("content-type: image/png"));
+    assert!(poster.body.starts_with(b"\x89PNG"));
+    studio
+        .get(&format!(
+            "{url}slide-clip-poster?revision=1&slide=slide-1&clip=field"
+        ))
+        .assert_status(409);
+    assert_eq!(studio.get("/state").json()["revision"], 1);
+}
+
+#[test]
 fn studio_slide_media_guards_layout_and_chart_edits_and_shared_exports() {
     let workspace = Workspace::new();
     workspace.new_project("main.json");
@@ -13708,4 +13751,63 @@ fn sculpt_dwg_upload_and_physical_png_plot_have_revision_guards() {
         .post("/undo", json!({"revision":3}))
         .assert_status(200);
     assert!(studio.get("/state").json().get("sketch").is_none());
+}
+
+#[test]
+fn studio_standalone_usd_download_contains_the_cli_scene_and_companions() {
+    use std::io::Read;
+    let workspace = Workspace::new();
+    fs::write(workspace.0.join("tri.obj"), support::TRIANGLE_OBJ).unwrap();
+    for args in [
+        vec!["sculpt", "import", "main.json", "tri.obj"],
+        vec![
+            "sculpt",
+            "create-texture",
+            "main.json",
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--width",
+            "2",
+            "--height",
+            "2",
+            "--background",
+            "#804020",
+        ],
+        vec![
+            "sculpt",
+            "export",
+            "main.json",
+            "model.usd",
+            "--if-revision",
+            "1",
+        ],
+    ] {
+        let result = workspace.liris().args(args).output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let studio = workspace.serve(&["main.json", "--title", "Mesh Study"]);
+    studio.get("/export.usd.zip").assert_status(400);
+    studio.get("/export.usd.zip?revision=0").assert_status(409);
+    let reply = studio.get("/export.usd.zip?revision=1");
+    reply.assert_status(200);
+    assert!(reply.headers.contains("content-type: application/zip"));
+    assert!(reply.headers.contains("mesh-study-usd.zip"));
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(reply.body)).unwrap();
+    assert_eq!(zip.len(), 2);
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).unwrap();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        assert_eq!(
+            bytes,
+            fs::read(workspace.0.join(entry.name().unwrap().as_ref())).unwrap()
+        );
+    }
+    assert_eq!(studio.get("/state").json()["revision"], 1);
 }

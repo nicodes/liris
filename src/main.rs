@@ -284,6 +284,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if workspace == Workspace::Video && verb == "read-timeline" {
         return Ok(video::movie_import::timeline_read_help());
     }
+    if workspace == Workspace::Video && verb == "codec-status" {
+        return Ok(
+            json!({"verb":"codec-status","syntax":"liris video codec-status","examples":["liris video codec-status"],"arguments":[],"options":[],"behavior":"Reports whether local ffmpeg and ffprobe executables can be located without running them."}),
+        );
+    }
     if workspace == Workspace::Video
         && let Some(description) = video::multicam::describe(verb)
             .or_else(|| video::motion_scene::describe(verb))
@@ -496,8 +501,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "scene.json --x 3 --scale 2 --rotate-z 90".into(),
         ),
         "export" if workspace == Workspace::Sculpt => (
-            vec![argument("output", "obj-glb-usdz-file-or-stdout", true)],
-            vec![option("format","obj|glb|usdz",false)],
+            vec![argument("output", "obj-glb-usd-usda-usdz-file-or-stdout", true)],
+            vec![option("format","obj|glb|usd|usda|usdz",false)],
             sculpt_cli::EXPORT_SYNTAX,
             "scene.json evaluated.obj".into(),
         ),
@@ -802,21 +807,22 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "drawing.json --width 192.5 --height 96.25".into(),
         ),
         "import" if workspace == Workspace::Audio => (
-            vec![argument("source", "wav-aiff-flac-midi-file-or-stdin", true)],
+            vec![argument("source", "wav-aiff-flac-m4a-midi-file-or-stdin", true)],
             vec![
-                json!({"name":"--id","type":"new-clip-id","required":false,"default":audio::DEFAULT_ID,"scope":"WAV, AIFF or FLAC"}),
+                json!({"name":"--id","type":"new-clip-id","required":false,"default":audio::DEFAULT_ID,"scope":"WAV, AIFF, FLAC or M4A"}),
                 option("split", "track|channel|single", false),
+                option("format", "m4a", false),
             ],
-            "SOURCE.wav|SOURCE.bwf|SOURCE.aiff|SOURCE.flac|SOURCE.mid|- [--id ID | --split track|channel|single]",
+            "SOURCE.wav|SOURCE.bwf|SOURCE.aiff|SOURCE.flac|SOURCE.m4a|SOURCE.mid|- [--id ID] [--format m4a | --split track|channel|single]",
             "sound.json voice.wav --id voice".into(),
         ),
         "place" if workspace == Workspace::Audio => (
             vec![
                 argument("id", "new-clip-id", true),
-                argument("source", "wav-aiff-flac-file-or-stdin", true),
+                argument("source", "wav-aiff-flac-m4a-file-or-stdin", true),
             ],
             vec![sample("start", true)],
-            "ID SOURCE.wav|SOURCE.bwf|SOURCE.aiff|SOURCE.flac|- --start N",
+            "ID SOURCE.wav|SOURCE.bwf|SOURCE.aiff|SOURCE.flac|SOURCE.m4a|- --start N",
             "sound.json voice voice.wav --start 4800".into(),
         ),
         "record-pcm" | "record-midi" => audio::recording::describe(verb),
@@ -941,10 +947,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 sample("start", false),
                 sample("end", false),
                 audio::depth_option(),
-                json!({"name":"--format","type":"enum","values":["wav","aiff","flac","bwf"],"required":false}),
+                json!({"name":"--format","type":"enum","values":["wav","aiff","flac","bwf","m4a"],"required":false}),
                 json!({"name":"--bwf-from","type":"clip-id","required":false,"scope":"Broadcast Wave output"}),
             ],
-            "OUTPUT.wav|OUTPUT.aiff|OUTPUT.flac|OUTPUT.bwf|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff|flac|bwf] [--bwf-from ID]",
+            "OUTPUT.wav|OUTPUT.aiff|OUTPUT.flac|OUTPUT.bwf|OUTPUT.m4a|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff|flac|bwf|m4a] [--bwf-from ID]",
             "sound.json mix.wav --start 3600 --end 12000".into(),
         ),
         "import" if workspace == Workspace::Photo => (
@@ -1002,8 +1008,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "import" if workspace == Workspace::Video => (
             vec![argument("source", "mov-timeline-zip-or-svg-file-or-stdin", true)],
             vec![
-                json!({"name":"--format","type":"enum","values":["mov","otio","fcpxml","svg"],"required":false}),
-                json!({"name":"--id","type":"new-layer-id","required":false,"default":video::movie_import::DEFAULT_ID,"formats":["mov"]}),
+                json!({"name":"--format","type":"enum","values":["mov","mp4","otio","fcpxml","svg"],"required":false}),
+                json!({"name":"--id","type":"new-layer-id","required":false,"default":video::movie_import::DEFAULT_ID,"formats":["mov","mp4"]}),
                 json!({"name":"--allow-loss","type":"switch","required":false,"formats":["otio","fcpxml"]}),
             ],
             video::movie_import::SYNTAX,
@@ -1544,12 +1550,13 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "scene.json --fps 12 --frames 24".into(),
         ),
         "place-mov" => (
-            vec![argument("id","new-layer-id",true),argument("source","quicktime-file-or-stdin",true)],
+            vec![argument("id","new-layer-id",true),argument("source","mov-mp4-file-or-stdin",true)],
             vec![
                 json!({"name":"--start","type":"zero-based-frame","required":false,"default":0}),
                 json!({"name":"--from","type":"zero-based-frame","required":false,"default":0}),
                 option("to","inclusive-source-frame",false),
                 json!({"name":"--silent","type":"switch","required":false,"default":false}),
+                option("format","mov|mp4",false),
             ],
             video::movie_import::PLACE_SYNTAX,
             "scene.json footage clip.mov --start 12 --from 3 --to 10".into(),
@@ -1826,6 +1833,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 let mut formats = vec!["apng", "gif", "sequence", "sprite-sheet", "lottie", "jpeg", "jpg", "png"];
                 if workspace == Workspace::Video {
                     formats.push("mov");
+                    formats.push("mp4");
                 }
                 options.extend([
                     frame(false),
@@ -1835,8 +1843,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     json!({"name":"--loop","type":"nonnegative-integer","required":false,"default":0,"maximum":u32::MAX}),
                 ]);
                 if workspace == Workspace::Video {
-                    options.push(json!({"name":"--audio","type":"enum","values":video::quicktime::AUDIO_MODES,"required":false,"default":"auto","requires_format":"mov"}));
-                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.mov|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|sequence|sprite-sheet|lottie|mov] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--audio auto|none] [--burn-captions TRACK]"
+                    options.push(json!({"name":"--audio","type":"enum","values":video::quicktime::AUDIO_MODES,"required":false,"default":"auto","formats":["mov","mp4"]}));
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.mov|OUTPUT.mp4|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|sequence|sprite-sheet|lottie|mov|mp4] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--audio auto|none] [--burn-captions TRACK]"
                 } else {
                     "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|sequence|sprite-sheet|lottie] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N]"
                 }
@@ -2436,12 +2444,13 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "export" if workspace == Workspace::Sculpt => {
             description["behavior"] = json!(
-                "Writes evaluated geometry as OBJ, binary glTF or portable USDZ. Use .glb or .usdz to select a binary format for a file, and --format glb or --format usdz for binary stdout. Stdout defaults to raw OBJ."
+                "Writes evaluated geometry as OBJ, binary glTF, standalone USD or portable USDZ. The filename extension selects the format. Textured standalone USD writes relative companion assets. Stdout defaults to raw OBJ."
             );
             description["scope"] = json!(sculpt_cli::SCOPE);
             description["file_response"] = json!(["revision", "output", "bytes"]);
             description["glb"] = sculpt_cli::glb_help();
             description["usdz"] = sculpt_cli::usdz_help();
+            description["usd"] = sculpt_cli::usd_help();
         }
         "new" if workspace == Workspace::Docs => {
             description["behavior"] = json!(
@@ -2714,6 +2723,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             };
             description["aiff"] = audio::aiff_help();
             description["flac"] = audio::flac_help();
+            description["aac"] = audio::aac_help();
             description["bwf"] = audio::bwf_help();
             description["limits"] = json!({
                 "maximum_input_bytes": WAV_IMPORT_MAX_BYTES,
@@ -2786,6 +2796,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "bounce" => {
             description["aiff"] = audio::aiff_help();
             description["flac"] = audio::flac_help();
+            description["aac"] = audio::aac_help();
             description["bwf"] = audio::bwf_help();
             description["behavior"] = json!(
                 "Mixes clips into stereo WAV, AIFF, FLAC or Broadcast Wave. Range boundaries are integer sample frames with an inclusive start and exclusive end. Defaults are zero and the last clip end. Explicit ranges may include tail silence. Use - for raw bytes on stdout."
@@ -3069,6 +3080,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 )));
             if workspace == Workspace::Video {
                 description["quicktime"] = video::quicktime::help();
+                description["mp4"] = video::quicktime::mp4_help();
                 description["examples"].as_array_mut().unwrap().push(json!(
                     "liris video render scene.json movie.mov --from 4 --to 15 --quality 85 --audio none"
                 ));
@@ -3080,7 +3092,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     "The default renders the base artwork. Supply --frame N to evaluate an existing timeline at a zero-based frame below the frame count."
                 );
                 description["animation_behavior"] = json!(
-                    "With --format apng, gif, or sequence, export the whole timeline or an inclusive zero-based range. Each frame uses the same fractional dimension rounding as PNG. APNG and GIF use --loop for total plays, with 0 repeating forever. Use - for APNG or GIF bytes on stdout. Sequences require a new directory and use one-based filenames such as frame_00001.png."
+                    "Use the .apng or .gif suffix (case insensitive) or set --format apng, gif, or sequence to export the whole timeline or an inclusive zero-based range. An explicit format must agree with .apng and .gif. Each frame uses the same fractional dimension rounding as PNG. APNG and GIF use --loop for total plays, with 0 repeating forever. Use - for APNG or GIF bytes on stdout. Sequences require a new directory and use one-based filenames such as frame_00001.png."
                 );
                 description["animation_limits"] = json!({
                     "maximum_frames": ANIMATION_MAX_FRAMES,
@@ -3473,6 +3485,7 @@ fn help(workspace: Workspace) -> Value {
         help["tracks"] = video::tracks::help();
         help["linked_clips"] = video::link_help();
         help["quicktime"] = video::quicktime::help();
+        help["mp4"] = video::quicktime::mp4_help();
         help["captions"] = video::captions::help();
         help["quicktime_import"] = video::movie_import::help();
         help["otio_import"] = video::movie_import::otio_import_help();
@@ -3534,6 +3547,7 @@ fn help(workspace: Workspace) -> Value {
         help["mesh_import"] = sculpt_cli::mesh_import_help();
         help["glb"] = sculpt_cli::glb_help();
         help["usdz"] = sculpt_cli::usdz_help();
+        help["usd"] = sculpt_cli::usd_help();
         help["texture_layers"] = sculpt_cli::texture_layer_help();
         help["texture_masks"] = sculpt_cli::texture_mask_help();
         help["texture_channels"] = sculpt_cli::texture_channel_help();
@@ -4018,7 +4032,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
     v["op"] = json!(op.replace('-', "_"));
     Ok(vec![v])
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum AnimationFormat {
     Apng,
     Gif,
@@ -4066,6 +4080,8 @@ fn render_image(
     let mut jpeg = jpeg_cli::has_jpeg_extension(target);
     let mov_extension = video::quicktime::has_extension(target);
     let mut mov = mov_extension;
+    let mp4_extension = video::quicktime::has_mp4_extension(target);
+    let mut mp4 = mp4_extension;
     let mut include_audio = None;
     let mut burn_captions = None;
     let mut quality = None;
@@ -4108,16 +4124,17 @@ fn render_image(
                 explicit_format = true;
                 jpeg = matches!(value, "jpeg" | "jpg");
                 mov = value == "mov" && workspace == Workspace::Video;
+                mp4 = value == "mp4" && workspace == Workspace::Video;
                 sprite_sheet = animated && value == "sprite-sheet";
                 lottie = animated && value == "lottie";
-                if value != "png" && !jpeg && !mov && !sprite_sheet && !lottie {
+                if value != "png" && !jpeg && !mov && !mp4 && !sprite_sheet && !lottie {
                     animation = Some(match value {
                         "apng" if animated => AnimationFormat::Apng,
                         "gif" if animated => AnimationFormat::Gif,
                         "sequence" if animated => AnimationFormat::Sequence,
                         _ if workspace == Workspace::Video => {
                             return Err(
-                                "Render format must be png, jpeg, jpg, apng, gif, sequence, sprite-sheet, lottie, or mov"
+                                "Render format must be png, jpeg, jpg, apng, gif, sequence, sprite-sheet, lottie, mov, or mp4"
                                     .into(),
                             );
                         }
@@ -4152,12 +4169,27 @@ fn render_image(
             flag => return Err(format!("Unknown render option {flag}")),
         }
     }
+    let suffix = Path::new(target).extension();
+    let inferred = match suffix {
+        Some(ext) if ext.eq_ignore_ascii_case("gif") => Some(AnimationFormat::Gif),
+        Some(ext) if ext.eq_ignore_ascii_case("apng") => Some(AnimationFormat::Apng),
+        _ => None,
+    };
+    if let Some(format) = inferred {
+        if !animated {
+            return Err("GIF and APNG timeline exports require Draw or Video".into());
+        }
+        if explicit_format && animation != Some(format) {
+            return Err("The render format conflicts with the animation file extension".into());
+        }
+        animation = Some(format);
+    }
     options.scale = scale.unwrap_or(1);
     if burn_captions.is_some()
-        && !mov
+        && !(mov || mp4)
         && (frame.is_none() || animation.is_some() || lottie || sprite_sheet)
     {
-        return Err("--burn-captions requires a still --frame or QuickTime MOV output".into());
+        return Err("--burn-captions requires a still --frame, MOV or MP4 output".into());
     }
     if lottie {
         if frame.is_some()
@@ -4194,12 +4226,12 @@ fn render_image(
     if sheet_columns.is_some() || sheet_padding.is_some() {
         return Err("--columns and --padding require --format sprite-sheet".into());
     }
-    if mov {
+    if mov || mp4 {
         if workspace != Workspace::Video {
-            return Err("QuickTime rendering is available in the Video workspace".into());
+            return Err("Movie rendering is available in the Video workspace".into());
         }
         if frame.is_some() || loops.is_some() {
-            return Err("--frame and --loop are unavailable for QuickTime rendering".into());
+            return Err("--frame and --loop are unavailable for movie rendering".into());
         }
         return video::quicktime::render(
             &snapshot,
@@ -4208,13 +4240,17 @@ fn render_image(
             quality,
             include_audio,
             burn_captions,
+            mp4,
         );
     }
     if mov_extension {
         return Err("The .mov extension requires QuickTime rendering".into());
     }
+    if mp4_extension {
+        return Err("The .mp4 extension requires H.264 MP4 rendering".into());
+    }
     if include_audio.is_some() {
-        return Err("--audio is only available for QuickTime rendering".into());
+        return Err("--audio is only available for MOV and MP4 rendering".into());
     }
     jpeg_cli::check_extension(target, jpeg)?;
     if !jpeg && quality.is_some() {
@@ -4559,6 +4595,12 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Video && input[0] == "read-timeline" {
         return video::movie_import::read_timeline(&input[1..]).map(Some);
+    }
+    if workspace == Workspace::Video && input[0] == "codec-status" {
+        if input.len() != 1 {
+            return Err("Expected liris video codec-status".into());
+        }
+        return Ok(Some(liris::CodecTools::availability()));
     }
     if workspace == Workspace::Video
         && video::animation_exchange::VERBS.contains(&input[0].as_str())

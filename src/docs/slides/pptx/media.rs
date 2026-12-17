@@ -8,6 +8,7 @@ use crate::{
     docs::slides::media::{Chart, ChartKind, Content, Legend, Object},
 };
 
+mod av;
 mod chart;
 pub(super) const CHART_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
 
@@ -16,6 +17,7 @@ pub(super) struct Parts {
     binary: Vec<(String, Vec<u8>)>,
     images: usize,
     charts: usize,
+    clips: usize,
 }
 
 impl Parts {

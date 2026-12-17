@@ -1,6 +1,8 @@
 //! Bounded import of self-contained QuickTime JPEG and PCM footage.
 
 mod atom;
+mod local_container;
+pub(crate) use local_container::check_local_codec_container;
 mod placement;
 pub(crate) use placement::MovPlacement;
 mod samples;

@@ -42,6 +42,8 @@ pub(super) struct ReadBudget {
     slide_count: usize,
     pixels: u64,
     slide_pixels: u64,
+    av_count: usize,
+    av_bytes: usize,
 }
 
 impl ReadBudget {
@@ -55,6 +57,15 @@ impl ReadBudget {
         self.slide_count += 1;
         if self.count > DECK_FRAME_COUNT || self.slide_count > FRAME_COUNT {
             return Err("PowerPoint media exceeds the slide or deck object limit".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn clip(&mut self, bytes: usize) -> Result<(), String> {
+        self.av_count += 1;
+        self.av_bytes += bytes;
+        if self.av_count > 64 || self.av_bytes > crate::docs::slides::playback::av::MAX_DECK_BYTES {
+            return Err("PowerPoint exceeds 64 clips or 12 MiB of audiovisual assets".into());
         }
         Ok(())
     }
@@ -104,14 +115,7 @@ pub(super) fn read_object(
         let embed = relation_attribute(blip, "embed")?;
         check_relations(object, blip, "embed")?;
         let target = package.relations(slide)?.get(embed, "image")?.to_owned();
-        let bytes = package.image(&target)?;
-        budget.image(&bytes)?;
-        let media = Picture::from_bytes(&bytes)?;
-        let jpeg = target.to_ascii_lowercase().ends_with(".jpeg")
-            || target.to_ascii_lowercase().ends_with(".jpg");
-        if jpeg != (media.kind().extension() == "jpeg") {
-            return Err("PowerPoint image type does not match its internal extension".into());
-        }
+        let media = read_picture(package, &target, budget)?;
         if definition.children().any(|node| is_a(node, "tile")) {
             return Err("tiled PowerPoint pictures are unsupported".into());
         }
@@ -191,7 +195,23 @@ fn check_relations(root: Node<'_, '_>, allowed: Node<'_, '_>, key: &str) -> Resu
     Ok(())
 }
 
-fn relation_attribute<'a>(node: Node<'a, '_>, name: &str) -> Result<&'a str, String> {
+pub(super) fn read_picture(
+    package: &mut Package<'_>,
+    path: &str,
+    budget: &mut ReadBudget,
+) -> Result<Picture, String> {
+    let bytes = package.image(path)?;
+    budget.image(&bytes)?;
+    let picture = Picture::from_bytes(&bytes)?;
+    let path = path.to_ascii_lowercase();
+    let jpeg = path.ends_with(".jpeg") || path.ends_with(".jpg");
+    if jpeg != (picture.kind().extension() == "jpeg") {
+        return Err("PowerPoint image type does not match its internal extension".into());
+    }
+    Ok(picture)
+}
+
+pub(super) fn relation_attribute<'a>(node: Node<'a, '_>, name: &str) -> Result<&'a str, String> {
     node.attribute((RELATIONS, name))
         .or_else(|| node.attribute((STRICT_REL, name)))
         .ok_or_else(|| format!("PowerPoint shape is missing r:{name}"))
@@ -206,7 +226,7 @@ fn read_percent(value: &str) -> Result<f32, String> {
         .map_err(|_| "invalid PowerPoint crop fraction".into())
 }
 
-fn read_frame(node: Node<'_, '_>, scale: [f64; 2]) -> Result<[f32; 4], String> {
+pub(super) fn read_frame(node: Node<'_, '_>, scale: [f64; 2]) -> Result<[f32; 4], String> {
     if ["rot", "flipH", "flipV"].into_iter().any(|key| {
         node.attribute(key)
             .is_some_and(|v| !matches!(v, "false" | "0"))

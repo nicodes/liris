@@ -7,9 +7,10 @@ use roxmltree::{Document, Node, ParsingOptions};
 use zip::{CompressionMethod, ZipArchive};
 
 use super::{
-    super::{MAX_XML_BYTES, PACKAGE_RELS, PowerPointFormat, RELATIONS},
+    super::{MAX_XML_BYTES, OFFICE_MEDIA_REL, PACKAGE_RELS, PowerPointFormat, RELATIONS},
     PPTX_IMPORT_MAX_BYTES,
 };
+use crate::docs::slides::playback::av::{MAX_DECK_BYTES, SLIDE_AV_MAX_BYTES};
 
 const MAX_ENTRIES: usize = 4096;
 const MAX_RELATIONSHIPS: usize = 32_768;
@@ -76,6 +77,7 @@ impl<'a> Package<'a> {
         let mut rels = Vec::new();
         let mut xml_bytes = 0_u64;
         let mut binary_bytes = 0_u64;
+        let mut av_bytes = 0_u64;
         for index in 0..archive.len() {
             let part = archive.by_index_raw(index).map_err(zip_error)?;
             let name = part.name().map_err(zip_error)?;
@@ -102,12 +104,14 @@ impl<'a> Package<'a> {
                 continue;
             }
             let image = media_path(clean);
+            let av = av_mime(clean).is_some();
             let chart = chart_path(clean);
             let workbook = workbook_path(clean);
             let related_chart = clean
                 .strip_prefix("ppt/charts/_rels/")
                 .is_some_and(|name| !name.contains('/') && name.ends_with(".xml.rels"));
             if !(image
+                || av
                 || chart
                 || workbook
                 || related_chart
@@ -128,13 +132,17 @@ impl<'a> Package<'a> {
             {
                 return Err(format!("unsupported PPTX package part {name:?}"));
             }
-            let (budget, used) = if image || workbook {
+            let (budget, used) = if av {
+                (MAX_DECK_BYTES, &mut av_bytes)
+            } else if image || workbook {
                 (16 * 1024 * 1024, &mut binary_bytes)
             } else {
                 (MAX_XML_BYTES, &mut xml_bytes)
             };
             *used = used.checked_add(part.size()).ok_or("oversized PPTX ZIP")?;
-            let limit = if image {
+            let limit = if av {
+                SLIDE_AV_MAX_BYTES
+            } else if image {
                 crate::docs::SLIDE_PICTURE_MAX_BYTES
             } else {
                 MAX_XML_PART
@@ -190,7 +198,9 @@ impl<'a> Package<'a> {
                 .rsplit_once('.')
                 .map_or("", |(_, extension)| extension)
                 .to_ascii_lowercase();
-            let expected = if media_path(path) {
+            let expected = if let Some(av) = av_mime(path) {
+                Some(av)
+            } else if media_path(path) {
                 Some(if extension == "png" {
                     "image/png"
                 } else {
@@ -203,13 +213,13 @@ impl<'a> Package<'a> {
             } else {
                 None
             };
-            if expected.is_some()
-                && expected
-                    != overrides
-                        .get(path.as_str())
-                        .copied()
-                        .or_else(|| defaults.get(&extension).copied())
-            {
+            let actual = overrides
+                .get(path.as_str())
+                .copied()
+                .or_else(|| defaults.get(&extension).copied());
+            let wav_alias = expected == Some("audio/wav")
+                && matches!(actual, Some("audio/x-wav" | "audio/wave"));
+            if expected.is_some() && expected != actual && !wav_alias {
                 return Err(format!(
                     "unsupported or missing PPTX content type for {path:?}"
                 ));
@@ -267,6 +277,13 @@ impl<'a> Package<'a> {
         self.read_bytes(path, crate::docs::SLIDE_PICTURE_MAX_BYTES)
     }
 
+    pub(super) fn clip(&mut self, path: &str, mime: &str) -> Result<Vec<u8>, String> {
+        if av_mime(path) != Some(mime) {
+            return Err("PowerPoint clip does not match its media relationship".into());
+        }
+        self.read_bytes(path, SLIDE_AV_MAX_BYTES)
+    }
+
     fn read_bytes(&mut self, path: &str, limit: usize) -> Result<Vec<u8>, String> {
         let part = self
             .archive
@@ -307,9 +324,11 @@ impl<'a> Package<'a> {
     }
 
     pub(super) fn has_media(&self) -> bool {
-        self.relationships
-            .values()
-            .any(|rels| rels.count("image") != 0 || rels.count("chart") != 0)
+        self.relationships.values().any(|rels| {
+            ["image", "chart", "audio", "video", "media"]
+                .iter()
+                .any(|kind| rels.count(kind) != 0)
+        })
     }
 }
 
@@ -323,6 +342,17 @@ fn media_path(path: &str) -> bool {
                 Some("png" | "jpg" | "jpeg")
             )
     })
+}
+
+fn av_mime(path: &str) -> Option<&'static str> {
+    let name = path
+        .strip_prefix("ppt/media/")
+        .filter(|name| !name.contains('/'))?;
+    match name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "wav" => Some("audio/wav"),
+        "webm" => Some("video/webm"),
+        _ => None,
+    }
 }
 
 fn chart_path(path: &str) -> bool {
@@ -341,6 +371,9 @@ fn supported_media_relationship(kind: &str, owner: &str, path: &str) -> bool {
         .is_some_and(|part| !part.contains('/') && part.ends_with(".xml"));
     match kind {
         "image" => slide && media_path(path),
+        "audio" => slide && av_mime(path) == Some("audio/wav"),
+        "video" => slide && av_mime(path) == Some("video/webm"),
+        "media" => slide && av_mime(path).is_some(),
         "chart" => slide && chart_path(path),
         "package" => chart_path(owner) && workbook_path(path),
         _ => false,
@@ -435,6 +468,7 @@ fn read_relations(
                 uri.strip_prefix(PACKAGE_RELS)
                     .and_then(|name| name.strip_prefix("/metadata/"))
             })
+            .or_else(|| (uri == OFFICE_MEDIA_REL).then_some("media"))
             .ok_or_else(|| format!("unsupported PPTX relationship {uri:?}"))?;
         if !matches!(
             kind,

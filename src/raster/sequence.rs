@@ -200,6 +200,38 @@ impl SequencePlacement {
         Self::finish(id, (0.0, 0.0), 0, dimensions, digests, assets)
     }
 
+    pub(crate) fn from_decoded_movie(
+        reader: &mut impl std::io::Read,
+        id: &str,
+        (width, height): (u32, u32),
+        count: u32,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Self, String> {
+        if !valid_layer_id(id) || !(1..=SEQUENCE_MAX_FRAMES as u32).contains(&count) {
+            return Err("decoded movie requires a valid layer ID and 1 to 128 frames".into());
+        }
+        validate_dimensions(width, height)?;
+        let pixels = pixel_count(width, height);
+        if pixels * u64::from(count) > SEQUENCE_MAX_PIXELS {
+            return Err("decoded movie exceeds the sequence pixel limit".into());
+        }
+        let mut assets = Assets::default();
+        let mut bytes = 0;
+        let mut digests = Vec::with_capacity(count as usize);
+        for index in 0..count {
+            if cancelled() {
+                return Err("compressed movie import cancelled".into());
+            }
+            let mut rgba = vec![0; pixels as usize * 4];
+            reader
+                .read_exact(&mut rgba)
+                .map_err(|error| format!("cannot read decoded movie frame {index}: {error}"))?;
+            let image = encode_image(width, height, rgba)?;
+            digests.push(pack_frame(&mut assets, &mut bytes, image)?);
+        }
+        Self::finish(id, (0.0, 0.0), 0, (width, height), digests, assets)
+    }
+
     fn finish(
         id: &str,
         (x, y): (f64, f64),

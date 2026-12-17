@@ -122,7 +122,8 @@ impl Buffer {
     ) -> Result<usize, String> {
         let mut pbr = json!({"metallicFactor":0,"roughnessFactor":1});
         if let Some(atlas) = atlas {
-            pbr["baseColorTexture"] = json!({"index": self.texture(name, &atlas.png)?});
+            let color = atlas.png.as_deref().expect("GLB atlas has a color map");
+            pbr["baseColorTexture"] = json!({"index": self.texture(name, color)?});
             if let Some(packed) = &atlas.packed {
                 let index = self.texture(&format!("{name} metallic roughness"), packed)?;
                 pbr["metallicRoughnessTexture"] = json!({"index": index});
@@ -318,7 +319,10 @@ impl Document {
                 mesh.material_srgb(index),
                 primitive.vertices.iter().map(|&i| mesh.uvs[i as usize]),
                 &mut pixels_left,
-                buffer.remaining(),
+                atlas::Options {
+                    bytes_left: buffer.remaining(),
+                    include_mesh_maps: false,
+                },
             )?;
             primitive.encode(&mut buffer, &mesh, index, atlas.as_ref())?;
         }

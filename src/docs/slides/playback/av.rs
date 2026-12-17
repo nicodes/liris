@@ -2,11 +2,14 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::super::{Document, Slide, media::validate_bounds};
+use super::super::{
+    Document, Slide,
+    media::{Picture, validate_bounds},
+};
 use crate::valid_layer_id;
 
 pub const SLIDE_AV_MAX_BYTES: usize = 4 * 1024 * 1024;
-const MAX_DECK_BYTES: usize = 12 * 1024 * 1024;
+pub(in crate::docs::slides) const MAX_DECK_BYTES: usize = 12 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -27,11 +30,53 @@ impl Kind {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::docs::slides) struct Clip {
-    id: String,
-    name: String,
+    pub(in crate::docs::slides) id: String,
+    pub(in crate::docs::slides) name: String,
     kind: Kind,
-    bounds: Option<[f32; 4]>,
+    pub(in crate::docs::slides) bounds: Option<[f32; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::docs::slides) audio_frame: Option<[f32; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::docs::slides) poster: Option<Picture>,
     data: String,
+}
+
+impl Clip {
+    pub(in crate::docs::slides) fn from_bytes(
+        id: String,
+        name: String,
+        bounds: Option<[f32; 4]>,
+        bytes: Vec<u8>,
+    ) -> Result<Self, String> {
+        let (kind, bytes) = validate_kind(bytes, false)?;
+        let bounds = match (kind, bounds) {
+            (Kind::Webm, None) => Some([144.0, 81.0, 672.0, 378.0]),
+            (_, value) => value,
+        };
+        Ok(Self {
+            id,
+            name,
+            kind,
+            bounds,
+            audio_frame: None,
+            poster: None,
+            data: STANDARD.encode(bytes),
+        })
+    }
+
+    pub(in crate::docs::slides) fn encoded(&self) -> Result<Vec<u8>, String> {
+        decode(&self.data)
+    }
+
+    pub(in crate::docs::slides) fn mime(&self) -> &'static str {
+        self.kind.mime()
+    }
+
+    pub(in crate::docs::slides) fn powerpoint_frame(&self) -> [f32; 4] {
+        self.bounds
+            .or(self.audio_frame)
+            .unwrap_or([456.0, 246.0, 48.0, 48.0])
+    }
 }
 
 #[derive(Deserialize)]
@@ -222,6 +267,15 @@ pub(in crate::docs::slides) fn validate_slide(slide: &Slide) -> Result<(), Strin
                 );
             }
         }
+        if let Some(frame) = clip.audio_frame {
+            if kind != Kind::Wave {
+                return Err("only slide audio has a separate artwork frame".into());
+            }
+            validate_bounds(frame)?;
+        }
+        if let Some(poster) = &clip.poster {
+            poster.encoded()?;
+        }
     }
     Ok(())
 }
@@ -231,7 +285,7 @@ pub(in crate::docs::slides) fn validate_deck(slides: &[Slide]) -> Result<(), Str
     let bytes = slides
         .iter()
         .flat_map(|slide| &slide.clips)
-        .map(|clip| clip.data.len())
+        .map(|clip| clip.data.len() + clip.poster.as_ref().map_or(0, Picture::encoded_len))
         .sum::<usize>();
     if count > 64 || bytes > MAX_DECK_BYTES.div_ceil(3) * 4 {
         return Err("slide deck exceeds 64 playback clips or 12 MiB of audio/video".into());
@@ -240,7 +294,7 @@ pub(in crate::docs::slides) fn validate_deck(slides: &[Slide]) -> Result<(), Str
 }
 
 pub(super) fn clips(slide: &Slide) -> Vec<Value> {
-    slide.clips.iter().map(|clip| json!({"id":clip.id,"name":clip.name,"media_type":clip.kind.mime(),"bounds":clip.bounds})).collect()
+    slide.clips.iter().map(|clip| json!({"id":clip.id,"name":clip.name,"media_type":clip.mime(),"bounds":clip.bounds,"has_poster":clip.poster.is_some()})).collect()
 }
 
 impl Document {
@@ -259,18 +313,9 @@ impl Document {
                 data,
                 ..
             } => {
-                let (kind, bytes) = validate_kind(decode(&data)?, false)?;
-                let bounds = match (kind, bounds) {
-                    (Kind::Webm, None) => Some([144.0, 81.0, 672.0, 378.0]),
-                    (_, value) => value,
-                };
-                slide.clips.push(Clip {
-                    id,
-                    name,
-                    kind,
-                    bounds,
-                    data: STANDARD.encode(bytes),
-                });
+                slide
+                    .clips
+                    .push(Clip::from_bytes(id, name, bounds, decode(&data)?)?);
             }
             SlideAvEdit::Remove { id, .. } => {
                 let at = slide
@@ -285,19 +330,37 @@ impl Document {
         validate_deck(&deck.slides)
     }
 
-    /// Reads a saved local clip as audio or video.
-    pub fn slide_clip(&self, slide: &str, id: &str) -> Result<(&'static str, Vec<u8>), String> {
+    fn saved_slide_clip(&self, slide: &str, id: &str) -> Result<&Clip, String> {
         let deck = self
             .docs
             .as_ref()
             .and_then(|docs| docs.deck.as_ref())
             .ok_or("document has no slide deck")?;
         let slide = &deck.slides[deck.index(slide)?];
-        let clip = slide
+        slide
             .clips
             .iter()
             .find(|clip| clip.id == id)
-            .ok_or("unknown slide clip")?;
-        Ok((clip.kind.mime(), decode(&clip.data)?))
+            .ok_or_else(|| "unknown slide clip".into())
+    }
+
+    /// Reads a saved local clip as audio or video.
+    pub fn slide_clip(&self, slide: &str, id: &str) -> Result<(&'static str, Vec<u8>), String> {
+        let clip = self.saved_slide_clip(slide, id)?;
+        Ok((clip.mime(), clip.encoded()?))
+    }
+
+    /// Reads a saved preview image from an imported slide clip.
+    pub fn slide_clip_poster(
+        &self,
+        slide: &str,
+        id: &str,
+    ) -> Result<(&'static str, Vec<u8>), String> {
+        let poster = self
+            .saved_slide_clip(slide, id)?
+            .poster
+            .as_ref()
+            .ok_or("slide clip has no poster")?;
+        Ok((poster.kind().mime(), poster.encoded()?))
     }
 }

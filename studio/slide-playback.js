@@ -289,6 +289,7 @@ const SlidePlayback = (() => {
           current.media.push(player)
           if(kind==='video') {
             const [x,y,w,h]=clip.bounds
+            if(clip.has_poster)player.poster=url(current,'slide-clip-poster',{clip:clip.id})
             player.style.cssText=`left:${x/9.6}%;top:${y/5.4}%;width:${w/9.6}%;height:${h/5.4}%`
             player.className='slides-playback-video';player.playsInline=true
             next.append(player)

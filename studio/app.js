@@ -393,7 +393,7 @@ function mount() {
         <button type="button" data-action="open-png" title="JPEG, PNG, OpenRaster, PSD or PSB">${icon('image')}Open image as project…</button>
         <button type="button" data-action="place-png" title="JPEG or PNG">${icon('plus')}Place image…</button>
         <button type="button" data-action="place-smart" hidden>${icon('layers-3')}Place Smart Object…</button>
-        <button type="button" id="project-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open MOV as project…</button>
+        <button type="button" id="project-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open movie as project…</button>
         <button type="button" id="studio-animation-open" data-action="import-animation" hidden>${icon('folder-open')}Import animation…</button>
         <button type="button" id="studio-aaf-export-open" data-action="export-aaf" hidden>${icon('download')}Export AAF…</button>
         <button type="button" id="studio-aaf-open" data-action="import-aaf" hidden>${icon('folder-open')}Import AAF…</button>
@@ -415,9 +415,9 @@ function mount() {
     <input id="open-png-file" type="file" accept=".jpg,.jpeg,.png,.ora,.psd,.psb,image/jpeg,image/png,${ORA_MEDIA},${PHOTOSHOP_MEDIA}" hidden>
     <input id="place-png-file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" hidden>
     <input id="place-smart-file" type="file" accept="${smartFileAccept}" hidden>
-    <input id="open-mov-file" type="file" accept=".mov,video/quicktime" hidden>
-    <input id="open-wav-file" type="file" accept=".wav,.bwf,.aif,.aiff,.aifc,.flac,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff,audio/flac,audio/x-flac" hidden>
-    <input id="place-wav-file" type="file" accept=".wav,.bwf,.aif,.aiff,.aifc,.flac,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff,audio/flac,audio/x-flac" hidden>
+    <input id="open-mov-file" type="file" accept=".mov,.mp4,video/quicktime,video/mp4" hidden>
+    <input id="open-wav-file" type="file" accept=".wav,.bwf,.aif,.aiff,.aifc,.flac,.m4a,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff,audio/flac,audio/x-flac,audio/mp4" hidden>
+    <input id="place-wav-file" type="file" accept=".wav,.bwf,.aif,.aiff,.aifc,.flac,.m4a,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff,audio/flac,audio/x-flac,audio/mp4" hidden>
     <input id="sculpt-texture-file" type="file" accept=".png,image/png" hidden>
     <input id="sculpt-mesh-map-file" type="file" accept=".png,image/png" hidden>
     <input id="open-obj-file" type="file" accept=".obj,.glb,model/obj,model/gltf-binary" hidden>
@@ -444,6 +444,10 @@ function mount() {
           <button type="button" class="cta" id="sculpt-export-glb" data-action="sculpt-export:glb">${icon('download')}Download GLB</button>
           <button type="button" class="cta" id="sculpt-export-usdz" data-action="sculpt-export:usdz">${icon('download')}Download USDZ</button>
           <p>Embeds saved color, roughness and metallic maps. Texture layers and masks are composited into the exported maps.</p>
+        </div>
+        <div class="sculpt-model-option">
+          <button type="button" id="sculpt-export-usd" data-action="sculpt-export:usd">${icon('download')}Download standalone USD</button>
+          <p>ZIP with a USD scene and its saved texture maps. Extract it before opening the scene.</p>
         </div>
         <div class="sculpt-model-option">
           <button type="button" id="sculpt-export" data-action="sculpt-export">${icon('download')}Download OBJ</button>
@@ -484,7 +488,7 @@ function mount() {
         <h2 id="audio-bounce-title">Export audio</h2>
         <form id="audio-bounce-form">
           <label class="wav-depth" for="audio-bounce-format">Format<select id="audio-bounce-format">
-            <option value="wav">WAV mix</option><option value="bwf">Broadcast Wave</option><option value="aiff">AIFF mix</option><option value="flac">FLAC mix</option>
+            <option value="wav">WAV mix</option><option value="bwf">Broadcast Wave</option><option value="aiff">AIFF mix</option><option value="flac">FLAC mix</option><option value="m4a">AAC mix (M4A)</option>
             <option value="midi">MIDI</option><option value="stems">Stems (ZIP)</option>
           </select></label>
           ${wavDepthField('audio-bounce-depth')}
@@ -549,7 +553,7 @@ function mount() {
       <form id="png-form">
         <div class="png-field" id="png-format-field" hidden>
           <label for="png-format">Output</label>
-          <select id="png-format" autofocus><option value="still">PNG</option><option value="jpeg">JPEG</option><option value="apng">Animated PNG</option><option value="gif">Animated GIF</option><option value="sprite-sheet">Sprite sheet (ZIP)</option><option value="lottie">Lottie JSON</option><option value="mov">QuickTime (MOV)</option><option value="otio">OpenTimelineIO (ZIP)</option><option value="fcpxml">Final Cut Pro XML (ZIP)</option></select>
+          <select id="png-format" autofocus><option value="still">PNG</option><option value="jpeg">JPEG</option><option value="apng">Animated PNG</option><option value="gif">Animated GIF</option><option value="sprite-sheet">Sprite sheet (ZIP)</option><option value="lottie">Lottie JSON</option><option value="mov">QuickTime (MOV)</option><option value="mp4">H.264 (MP4)</option><option value="otio">OpenTimelineIO (ZIP)</option><option value="fcpxml">Final Cut Pro XML (ZIP)</option></select>
         </div>
         <fieldset id="apng-options" hidden disabled>
           <div class="apng-range">
@@ -7780,7 +7784,7 @@ function videoTransport() {
         <p class="muted">Open a movie or timeline as a new project, or create a timeline here.</p>
       </div>
       <div class="video-empty-actions">
-        <button type="button" class="cta" id="video-empty-open-mov" data-action="video-open-mov">${icon('folder-open')}Open MOV…</button>
+        <button type="button" class="cta" id="video-empty-open-mov" data-action="video-open-mov">${icon('folder-open')}Open movie…</button>
         <button type="button" id="video-empty-open-timeline" data-action="video-open-timeline">Open timeline ZIP…</button>
         <button type="button" data-action="video-settings">Create timeline…</button>
       </div>
@@ -7808,9 +7812,9 @@ function videoTransport() {
         ${onionControls()}
       </div>
       <div class="video-media-actions">
-        <button type="button" id="video-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open MOV…</button>
+        <button type="button" id="video-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open movie…</button>
         <button type="button" id="video-open-timeline" data-action="video-open-timeline">Open timeline ZIP…</button>
-        <button type="button" id="video-place-mov" data-action="video-place-mov-open" title="Place a MOV on the current timeline">${icon('plus')}Place MOV…</button>
+        <button type="button" id="video-place-mov" data-action="video-place-mov-open" title="Place a movie on the current timeline">${icon('plus')}Place movie…</button>
         <button type="button" data-action="video-sequence-open" aria-label="Place PNG sequence">${icon('file-image')}Place PNGs</button>
       </div>
     </div>
@@ -8720,7 +8724,10 @@ function setupVideoLanes() {
 
 const movImportMedia = 'video/quicktime'
 const movImportMaxBytes = 32 * 1024 * 1024
-const movImportScope = 'Open a Motion JPEG MOV as a new project. Supports optional stereo PCM16, 1–128 frames, and files up to 32 MiB.'
+const movImportScope = 'Open MOV or H.264 MP4 as a new project. H.264 requires local ffmpeg and ffprobe. Up to 128 frames and 32 MiB.'
+const isMp4File = file => /\.mp4$/i.test(file.name) || file.type === 'video/mp4'
+const isMovieFile = file => /\.mov$/i.test(file.name) || file.type === movImportMedia || isMp4File(file)
+const isMovieExport = format => format === 'mov' || format === 'mp4'
 
 function chooseMov() {
   if (busy || importing || drag) return
@@ -8741,26 +8748,27 @@ async function importMov(event) {
   const input = event.currentTarget, file = input.files[0]
   input.value = ''
   if (!file || importing || busy || drag) return
-  if (!/\.mov$/i.test(file.name) && file.type !== movImportMedia) {
-    movImportStatus('Choose a QuickTime MOV file.', true)
+  if (!isMovieFile(file)) {
+    movImportStatus('Choose a MOV or MP4 file.', true)
     return
   }
   if (!file.size || file.size > movImportMaxBytes) {
-    movImportStatus('Choose a nonempty MOV file of at most 32 MiB.', true)
+    movImportStatus('Choose a nonempty movie file of at most 32 MiB.', true)
     return
   }
   importing = true
   const controls = document.querySelectorAll('[data-action="video-open-mov"]')
   for (const control of controls) control.disabled = true
-  movImportStatus('Opening MOV…')
+  movImportStatus('Opening movie…')
   try {
-    const created = await request('/import-mov', {method: 'POST',
-      headers: {'Content-Type': movImportMedia, 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file})
+    const compressed = isMp4File(file)
+    const created = await request(compressed ? '/import-mp4' : '/import-mov', {method: 'POST',
+      headers: {'Content-Type': compressed ? 'video/mp4' : movImportMedia, 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file})
     if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
     movImportStatus('')
     location.assign(created.url + boardHash('video'))
   } catch (error) {
-    movImportStatus(error.message || 'Could not open this MOV file.', true)
+    movImportStatus(error.message || 'Could not open this movie file.', true)
   } finally {
     importing = false
     for (const control of controls) control.disabled = false
@@ -8939,10 +8947,10 @@ let moviePlacement
 function moviePlacementDialog() {
   return `<dialog id="video-place-mov-dialog" aria-labelledby="video-place-mov-heading">
     <form id="video-place-mov-form" novalidate>
-      <h2 id="video-place-mov-heading">Place MOV</h2>
+      <h2 id="video-place-mov-heading">Place movie</h2>
       <p id="video-place-mov-scope" class="muted"></p>
       <label for="video-place-mov-file">Movie file</label>
-      <input id="video-place-mov-file" type="file" accept=".mov,video/quicktime" required>
+      <input id="video-place-mov-file" type="file" accept=".mov,.mp4,video/quicktime,video/mp4" required>
       <div class="video-place-mov-fields">
         <label for="video-place-mov-id">Layer ID<input id="video-place-mov-id" type="text" spellcheck="false" required></label>
         <label for="video-place-mov-start">Timeline start<input id="video-place-mov-start" type="number" min="0" max="999999" step="1" required></label>
@@ -8968,7 +8976,7 @@ function moviePlacementDialog() {
       <div class="video-sequence-actions">
         <button type="button" data-action="video-place-mov-cancel">Cancel</button>
         <button type="button" data-action="video-place-mov-review" hidden>Review latest</button>
-        <button class="cta" type="submit" id="video-place-mov-submit">Place MOV</button>
+        <button class="cta" type="submit" id="video-place-mov-submit">Place movie</button>
       </div>
     </form>
   </dialog>`
@@ -8989,9 +8997,9 @@ function moviePlacementInput() {
   const count = to === null ? 0 : to - from + 1
   let problem = ''
   if (!doc.timeline) problem = 'Create a timeline before placing footage.'
-  else if (!file) problem = 'Choose a Motion JPEG MOV, up to 32 MiB.'
-  else if ((!/\.mov$/i.test(file.name) && file.type !== movImportMedia) || !file.size || file.size > movImportMaxBytes) {
-    problem = 'Choose a nonempty MOV file of at most 32 MiB.'
+  else if (!file) problem = 'Choose a MOV or MP4, up to 32 MiB.'
+  else if (!isMovieFile(file) || !file.size || file.size > movImportMaxBytes) {
+    problem = 'Choose a nonempty movie file of at most 32 MiB.'
   } else if (!/^[a-z_][a-z0-9_.-]*$/i.test(id)) problem = 'Use a layer ID starting with a letter or underscore, with letters, numbers, periods, hyphens, or underscores.'
   else if (layers.has(id) || groups.has(id)) problem = 'That layer ID is already in use.'
   else if (moviePlacement?.append && start >= 1_000_000) problem = 'The timeline is full. Choose an earlier start frame.'
@@ -9014,8 +9022,8 @@ function syncMoviePlacement() {
   const note = $('#video-place-mov-scope')
   const fps = doc.timeline?.fps
   note.textContent = fps
-    ? `Timeline: ${doc.timeline.frames.toLocaleString()} frames at ${Number(fps.toFixed(8))} fps. Place a Motion JPEG MOV of 1–128 frames at the same rate.`
-    : 'Create a video timeline to place a MOV.'
+    ? `${doc.timeline.frames.toLocaleString()} timeline frames at ${Number(fps.toFixed(8))} fps. Place a MOV or MP4 of 1–128 frames at the same rate.`
+    : 'Create a video timeline to place a movie.'
   note.title = fps ? `Exact timeline rate: ${fps} fps` : ''
   $('#video-place-mov-excerpt').hidden = !excerpt
   for (const input of form.querySelectorAll('input, select')) input.disabled = Boolean(placing || reviewing)
@@ -9029,7 +9037,7 @@ function syncMoviePlacement() {
   review.disabled = Boolean(placing || reviewing)
   const submit = $('#video-place-mov-submit')
   submit.disabled = Boolean(stale || problem || placing || reviewing || busy)
-  submit.textContent = placing ? 'Placing…' : 'Place MOV'
+  submit.textContent = placing ? 'Placing…' : 'Place movie'
   const status = $('#video-place-mov-status')
   const placement = count ? `${count} ${count === 1 ? 'frame' : 'frames'} at ${start}–${start + count - 1} on the timeline.`
     : `Starts at frame ${start}. The timeline extends if needed.`
@@ -9070,15 +9078,16 @@ async function placeMovie(event) {
   syncMoviePlacement()
   let placed = false
   try {
-    const response = await fetch(projectPrefix + '/place-mov?' + query, {method: 'POST',
-      headers: {'Content-Type': movImportMedia}, body: file})
+    const compressed = isMp4File(file)
+    const response = await fetch(projectPrefix + (compressed ? '/place-mp4?' : '/place-mov?') + query, {method: 'POST',
+      headers: {'Content-Type': compressed ? 'video/mp4' : movImportMedia}, body: file})
     if (response.status === 409) target.conflict = true
     await jsonReply(response)
     placed = true
     await reloadState()
     $('#video-place-mov-dialog').close()
     if (mode === 'video') seekVideo(start)
-    say(`Placed MOV at frame ${start}.`)
+    say(`Placed movie at frame ${start}.`)
   } catch (error) {
     if (placed) {
       $('#video-place-mov-dialog').close()
@@ -13399,6 +13408,7 @@ async function audioSignature(file) {
   if (container===0x664c6143) return 'flac'
   if (header.byteLength<12) return ''
   const type=header.getUint32(8)
+  if (header.getUint32(4)===0x66747970 && container >= 16) return 'm4a'
   if (container === 0x52494646 && type === 0x57415645) return 'wav'
   if (container === 0x464f524d && type === 0x41494646) return 'aiff'
   if (container === 0x464f524d && type === 0x41494643) return 'aifc'
@@ -13416,7 +13426,8 @@ async function readAudioMix(path, signal, format, bitDepth) {
   const signature = await audioSignature(blob)
   const container=format==='bwf'?'wav':format
   const expected = format === 'aiff' && bitDepth === '32f' ? 'aifc' : container
-  if (blob.type.split(';')[0] !== 'audio/' + container || signature !== expected) {
+  const mediaType = container === 'm4a' ? 'audio/mp4' : 'audio/' + container
+  if (blob.type.split(';')[0] !== mediaType || signature !== expected) {
     throw new Error(`Studio did not receive a valid ${label} mix`)
   }
   return blob
@@ -13560,15 +13571,16 @@ function audioExportOptions() {
       note:'ZIP with stereo WAVs, one per clip and per voice or track. Muted sources are silent. ZIP limit 64 MiB.'}
   }
   const selectedDepth=$('#audio-bounce-depth').value
-  const depth=format==='flac' && selectedDepth==='32f' ? audioFlacDepth : selectedDepth
+  const depth = format === 'm4a' ? '16' : format === 'flac' && selectedDepth === '32f' ? audioFlacDepth : selectedDepth
   const label = audioBounceLabel(format, depth)
   const selectedSource=$('#audio-bwf-from').value
   const source=format==='bwf' && audioBwfRevision===doc.revision &&
     audioClips().some(clip=>clip.id===selectedSource && clip.bwf)?selectedSource:''
   return {format, label, depth, options:{bit_depth:depth,...(source?{bwf_from:source}:{})}, frames:mixEnd,
     warning: !mixEnd ? 'Add a pattern or clip to export a mix.' :
+      format === 'm4a' && codecWarning ? codecWarning :
       mixEnd > audioBounceMaxFrames(format, depth) ? 'This mix exceeds 32 MiB at this depth. Choose a lower depth.' : '',
-    note: format==='flac' ? 'Lossless stereo FLAC supports 16- and 24-bit PCM.' : label==='AIFF-C' ? '32-bit float uses the AIFF-C container.' : ''}
+    note: format==='m4a' ? 'Stereo AAC-LC at 192 kbps.' : format==='flac' ? 'Lossless stereo FLAC supports 16- and 24-bit PCM.' : label==='AIFF-C' ? '32-bit float uses the AIFF-C container.' : ''}
 }
 
 function syncAudioBwfSource(reset=false) {
@@ -13613,7 +13625,7 @@ function updateAudioBounce() {
   const downloading = Boolean(audioDownload)
   const info = $('#audio-bounce-info'), help = $('#audio-bounce-format-note'), limit = $('#audio-bounce-limit')
   const depth = $('#audio-bounce-depth')
-  depth.closest('label').hidden = format === 'midi' || format === 'stems'
+  depth.closest('label').hidden = format === 'midi' || format === 'stems' || format === 'm4a'
   depth.disabled = downloading || depth.closest('label').hidden
   $('#audio-bounce-format').disabled = downloading
   $('#audio-midi-fields').hidden = format !== 'midi'
@@ -13641,10 +13653,28 @@ function updateAudioBounce() {
   control.disabled = downloading || stale || Boolean(warning)
 }
 
+let codecCheck = 0
+let codecWarning = ''
+async function checkLocalCodecs(popover, updateOptions) {
+  const check = ++codecCheck
+  codecWarning = 'Checking local media tools…'
+  let problem = ''
+  try {
+    const tools = await request('/codec-status', {cache:'no-store',signal:AbortSignal.timeout(5000)})
+    if (!tools.available) problem = 'Install FFmpeg and FFprobe locally, then restart Studio.'
+  } catch {
+    // If discovery is unavailable the export itself can still report a specific error.
+  }
+  if (check !== codecCheck) return
+  codecWarning = problem
+  if (popover.matches(':popover-open')) updateOptions()
+}
+
 function setupAudioBounce() {
   const popover = $('#audio-bounce-export')
   popover.addEventListener('beforetoggle', event => {
     if (event.newState === 'open') {
+      checkLocalCodecs(popover, updateAudioBounce)
       audioExportRevision = doc.revision
       syncAudioBwfSource(true)
       syncMidiPatternOptions()
@@ -13720,7 +13750,7 @@ async function downloadBounce(event) {
     if (latest && latest.next.revision > doc.revision) acceptState(latest)
     if (doc.revision !== revision || (latest && latest.next.revision !== revision))
       throw Object.assign(new Error('The project changed. Review the saved revision before exporting.'), {status:409})
-    const name = project.filename.replace(/\.(svg|wav|bwf|aiff?|aifc|flac)$/i, '')
+    const name = project.filename.replace(/\.(svg|wav|bwf|aiff?|aifc|flac|m4a)$/i, '')
     const suffix = format === 'midi' ? '.mid' : format === 'stems' ? '-stems.zip' : '.' + format
     saveDownload(file.blob, file.filename || name + suffix)
     popover.hidePopover()
@@ -13773,15 +13803,16 @@ async function loadAudioFile(event, place) {
   const placement = audioPlacement
   if (place) audioPlacement = null
   if (!file || importing || busy || place && !placement) return
-  if (!file.size || file.size > AUDIO_FILE_MAX_BYTES) { say('Choose a WAV, BWF, AIFF or FLAC file of at most 16 MiB.'); return }
+  if (!file.size || file.size > 2 * AUDIO_FILE_MAX_BYTES) { say('Choose a nonempty recording of at most 32 MiB.'); return }
   importing = true
   let placing = false
   try {
     const signature = await audioSignature(file)
-    if (!signature) { say('Could not read the audio header. Choose a WAV, BWF, AIFF or FLAC file.'); return }
+    if (!signature) { say('Could not read the audio header. Choose WAV, BWF, AIFF, FLAC or M4A.'); return }
+    if (signature !== 'm4a' && file.size > AUDIO_FILE_MAX_BYTES) { say('Choose a recording of at most 16 MiB.'); return }
     if (busy || drag) return
     const format = signature==='aifc'?'aiff':signature
-    const options = {method: 'POST', headers: {'Content-Type': 'audio/' + format}, body: file}
+    const options = {method: 'POST', headers: {'Content-Type': format === 'm4a' ? 'audio/mp4' : 'audio/' + format}, body: file}
     if (!place) {
       options.headers['X-Liris-Filename'] = encodeURIComponent(file.name)
       const created = await request('/import-' + format, options)
@@ -20356,7 +20387,7 @@ function slidesExportDialog() {
     </div>
     <div class="slides-export-body" id="slides-export-pptx-panel">
       <label>PowerPoint format <select id="slides-powerpoint-format"><option value="pptx">Presentation (.pptx)</option><option value="potx">Template (.potx)</option><option value="ppsx">Slideshow (.ppsx)</option></select></label>
-      <p id="slides-export-help">Download an editable presentation, template or slideshow from the saved deck.</p>
+      <p id="slides-export-help">Download an editable presentation, template or slideshow with the saved clips and transitions.</p>
       <section class="slides-export-option" aria-labelledby="slides-export-visible-title">
         <h3 id="slides-export-visible-title">Visible slides</h3>
         <p>For sharing. Leaves out hidden slides and all speaker notes.</p>
@@ -21136,8 +21167,8 @@ function slidesImportDialog() {
     <h2 id="slides-import-title">Open PowerPoint</h2>
     <div class="slides-import-body">
       <p>Open a .pptx, .potx or .ppsx file as a new editable Slides project. Up to 32 MiB.</p>
-      <p>Supported widescreen decks include text placeholders, themes, masters, layouts, speaker notes and hidden slides.</p>
-      <p>Use horizontal text layouts. Imported fonts use the bundled sans and serif families.</p>
+      <p>Supported widescreen decks include text, themes, masters, notes, pictures, charts and manually played PCM WAV or VP8/VP9 WebM clips.</p>
+      <p>Imported fonts use the bundled sans and serif families. Media trim, fades and automatic playback cause import to stop.</p>
       <p id="slides-import-status" role="status" hidden></p>
     </div>
     <footer class="slides-import-footer">
@@ -23795,7 +23826,7 @@ function syncSculptStage() {
   const mesh = doc.sculpt
   $('#sculpt-model-settings').disabled = !mesh
   for (const [selector, label] of [
-    ['#sculpt-export', 'Wavefront OBJ'], ['#sculpt-export-glb', 'binary glTF'], ['#sculpt-export-usdz', 'USDZ'],
+    ['#sculpt-export', 'Wavefront OBJ'], ['#sculpt-export-glb', 'binary glTF'], ['#sculpt-export-usdz', 'USDZ'], ['#sculpt-export-usd', 'standalone USD'],
   ]) {
     const button = $(selector)
     button.disabled = !mesh || Boolean(sculptDownload)
@@ -24001,14 +24032,15 @@ async function importSculptMesh(event, place) {
 }
 
 async function exportSculptModel(format) {
-  if (!doc.sculpt || sculptDownload || mode!=='sculpt' || !['obj','glb','usdz'].includes(format)) return
+  if (!doc.sculpt || sculptDownload || mode!=='sculpt' || !['obj','glb','usdz','usd'].includes(format)) return
   const controller=new AbortController(), revision=doc.revision
   sculptModelMessage='Preparing ' + format.toUpperCase() + '…'
   sculptDownload = controller
   sculptError = ''
   syncSculptStage()
   try {
-    const response=await fetch(`${projectPrefix}/export.${format}?revision=${revision}`,{signal:controller.signal})
+    const extension = format === 'usd' ? 'usd.zip' : format
+    const response=await fetch(`${projectPrefix}/export.${extension}?revision=${revision}`,{signal:controller.signal})
     if (response.status===409) throw Error('The project changed. Download again from the latest revision.')
     if (!response.ok) await jsonReply(response)
     const blob=await response.blob()
@@ -24019,11 +24051,11 @@ async function exportSculptModel(format) {
     if (doc.revision!==revision || current && current.next.revision!==revision)
       throw Error('The project changed. Download again from the latest revision.')
     const disposition=response.headers.get('Content-Disposition') ?? ''
-    const mediaType = {glb:'model/gltf-binary', usdz:'model/vnd.usdz+zip'}[format]
+    const mediaType = {glb:'model/gltf-binary', usdz:'model/vnd.usdz+zip', usd:'application/zip'}[format]
     if (mediaType && (!blob.size || blob.type.split(';')[0]!==mediaType || !/^attachment\b/i.test(disposition)))
-      throw Error(format === 'usdz' ? 'Studio did not return a USDZ file.' : 'Studio did not return a binary glTF file.')
-    const name=new RegExp('filename="([a-z0-9][a-z0-9._-]*[.]'+format+')"','i').exec(disposition)?.[1]
-    saveDownload(blob,name || project.filename.replace(/\.svg$/i,'')+'.'+format)
+      throw Error('Studio did not return the requested 3D export.')
+    const name=/filename="([a-z0-9][a-z0-9._-]*)"/i.exec(disposition)?.[1]
+    saveDownload(blob,name || project.filename.replace(/\.svg$/i,'')+'.'+extension)
     sculptModelMessage='Download started.'
   } catch (error) {
     if (!controller.signal.aborted) sculptModelMessage=error.message || 'Could not export the 3D model.'
@@ -25840,7 +25872,7 @@ const timelinePackageFormats = {
 const GIF_PLAYBACK_FPS = 50
 const gifMaxPlays = 65_536
 const spriteExport = 'sprite-sheet'
-const timedExportLabels = {apng: 'Animated PNG', gif: 'Animated GIF', mov: 'QuickTime', lottie: 'Lottie JSON', [spriteExport]: 'Sprite sheet'}
+const timedExportLabels = {apng: 'Animated PNG', gif: 'Animated GIF', mov: 'QuickTime', mp4: 'H.264 MP4', lottie: 'Lottie JSON', [spriteExport]: 'Sprite sheet'}
 const apngRangeTouched = {from: false, to: false}
 let imageExportController = null
 
@@ -25901,7 +25933,7 @@ function syncImageExportBoard(prefix) {
 
 function syncImageEncodingControls(output, busy) {
   for (const prefix of ['jpeg', 'mov']) {
-    const active = output === prefix
+    const active = prefix === 'mov' ? isMovieExport(output) : output === prefix
     const custom = $('#' + prefix + '-background').value === 'custom'
     syncImageExportBoard(prefix)
     $('#' + prefix + '-options').hidden = !active
@@ -25909,14 +25941,14 @@ function syncImageEncodingControls(output, busy) {
     $('#' + prefix + '-color-field').hidden = !custom
     $('#' + prefix + '-hex').disabled = !custom
   }
-  if (output === 'mov') {
+  if (isMovieExport(output)) {
     $('#mov-audio').options[0].text = doc.audio ? 'Saved stereo mix' : 'Automatic'
-    $('#mov-note').textContent = !doc.audio
-      ? 'Motion JPEG · No saved audio · Up to 32 MiB.'
-      : $('#mov-audio').value === 'none' ? 'Motion JPEG · No audio track · Up to 32 MiB.'
-        : 'Motion JPEG · 16-bit stereo PCM · Up to 32 MiB.'
+    const compressed = output === 'mp4'
+    const codec = compressed ? 'H.264' : 'Motion JPEG'
+    const sound = !doc.audio ? 'No saved audio' : $('#mov-audio').value === 'none' ? 'No audio track' : compressed ? 'Stereo AAC' : '16-bit stereo PCM'
+    $('#mov-note').textContent = `${codec} · ${sound} · Up to 32 MiB.${compressed ? ' Requires local ffmpeg and ffprobe.' : ''}`
   }
-  const opaque = output === 'jpeg' || output === 'mov'
+  const opaque = output === 'jpeg' || isMovieExport(output)
   $('#png-background-field').hidden = opaque
   $('#png-background').disabled = opaque || busy
   const pngSolid = !opaque && $('#png-background').value === 'solid'
@@ -25949,7 +25981,7 @@ function updatePngSize() {
   format.options[1].text = animation ? 'Still JPEG' : 'JPEG'
   const output = format.value
   const timed = Object.hasOwn(timedExportLabels, output)
-  const jpeg = output === 'jpeg', gif = output === 'gif', movie = output === 'mov', sprite = output === spriteExport
+  const jpeg = output === 'jpeg', gif = output === 'gif', movie = isMovieExport(output), sprite = output === spriteExport
   const lottie = output === 'lottie'
   const lottieMode = lottie ? $('#lottie-mode').value : null
   const hasLoop = timed && !movie && !sprite && !lottie
@@ -26051,6 +26083,8 @@ function updatePngSize() {
   else if (rangesInvalid) problem = `Enter an inclusive range from 0 to ${doc.timeline.frames - 1}.`
   else if (hasLoop && !options.validLoop) problem = `Enter a whole play count from 0 to ${gif ? '65,536' : '4,294,967,295'}.`
   else if (framesExceeded) problem = `${label} supports up to 600 frames. Shorten the range.`
+  else if (output === 'mp4' && codecWarning) problem = codecWarning
+  else if (output === 'mp4' && (width % 2 || height % 2 || width < 2 || height < 2)) problem = 'H.264 MP4 requires even width and height.'
   else if (sheet?.problem) problem = sheet.problem
   else if (sheetSizeExceeded) problem = 'The sheet exceeds 16,384 px per side or 9,000,000 pixels. Use fewer frames, less padding or a smaller scale.'
   else if (canvasSizeExceeded) problem = 'Use a smaller scale or artboard. Limits are 16,384 px per side and 9,000,000 pixels per frame.'
@@ -26061,7 +26095,7 @@ function updatePngSize() {
   control.disabled = Boolean(problem) || busy
   if (!busy && control.dataset.format !== output) {
     control.dataset.format = output
-    control.innerHTML = icon('download') + 'Download ' + (sprite ? 'ZIP' : lottie ? 'JSON' : movie ? 'MOV' : gif ? 'GIF' : timed ? 'APNG' : label)
+    control.innerHTML = icon('download') + 'Download ' + (sprite ? 'ZIP' : lottie ? 'JSON' : movie ? output.toUpperCase() : gif ? 'GIF' : timed ? 'APNG' : label)
   }
   return problem ? null : {output, label, timed, options, encoding: settings, board, sheet, lottieMode}
 }
@@ -26084,13 +26118,13 @@ async function validImageExport(blob, output) {
     const header = new DataView(await blob.slice(0, 4).arrayBuffer())
     return header.getUint32(0) === 0x504b0304
   }
-  if (output === 'mov') {
-    if (blob.size < 32 || blob.type.split(';')[0] !== 'video/quicktime') return false
+  if (isMovieExport(output)) {
+    if (blob.size < 32 || blob.type.split(';')[0] !== (output === 'mp4' ? 'video/mp4' : 'video/quicktime')) return false
     const data = await blob.slice(0, 12).arrayBuffer()
     const decoder = new TextDecoder()
     const typeAndBrand = decoder.decode(data.slice(4))
     let offset = new DataView(data).getUint32(0)
-    if (offset < 16 || offset > blob.size || typeAndBrand !== 'ftypqt  ') return false
+    if (offset < 16 || offset > blob.size || !typeAndBrand.startsWith('ftyp') || output === 'mov' && typeAndBrand !== 'ftypqt  ') return false
     let media = false, movie = false
     for (let atoms = 0; offset + 8 <= blob.size && atoms < 16; atoms++) {
       const header = await blob.slice(offset, offset + 8).arrayBuffer()
@@ -26141,7 +26175,10 @@ function setupPngExport() {
   const clearError = () => { error.hidden = status.hidden = true }
   popover.addEventListener('beforetoggle', event => {
     if (event.newState === 'open' && doc) {
-      if (mode === 'video') stopVideo()
+      if (mode === 'video') {
+        stopVideo()
+        checkLocalCodecs(popover, updatePngSize)
+      }
       for (const prefix of ['jpeg', 'mov']) $('#' + prefix + '-board').value = activeBoard().id
       updatePngSize()
     } else if (event.newState === 'closed') imageExportController?.abort()
@@ -26192,12 +26229,12 @@ async function downloadPng(event) {
   const settings = updatePngSize()
   if (!settings) return
   const {output, label, timed, options, encoding, board, interchange, sheet, lottieMode} = settings
-  const movie = output === 'mov'
+  const movie = isMovieExport(output)
   const burnCaptions = $('#video-caption-burn').value
   const controller = timed || encoding || interchange || burnCaptions ? new AbortController() : null
   const cancel = $('#apng-cancel'), status = $('#png-status')
   const error = $('#png-error'), control = $('#png-download')
-  const extension = sheet ? 'sprite-sheet.zip' : lottieMode ? 'lottie.json' : movie ? 'mov' : output === 'jpeg' ? 'jpg' : output === 'gif' ? 'gif' : 'png'
+  const extension = sheet ? 'sprite-sheet.zip' : lottieMode ? 'lottie.json' : movie ? output : output === 'jpeg' ? 'jpg' : output === 'gif' ? 'gif' : 'png'
   const filename = interchange ? timelinePackageFilename(output) : imageFilename(extension, board)
   const params = new URLSearchParams()
   if (controller) params.set('revision', String(doc.revision))
@@ -27211,6 +27248,7 @@ function cliCommands(cli, filePath, shell) {
       command('export', 'mesh.obj'),
       command('export', 'mesh.glb', '--if-revision', String(doc.revision)),
       command('export', 'mesh.usdz', '--if-revision', String(doc.revision)),
+      command('export', 'mesh.usd', '--if-revision', String(doc.revision)),
       ...((() => {
         const {material, tile, texture} = sculptTextureSlot()
         if (tile == null) return []

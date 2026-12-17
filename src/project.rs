@@ -407,6 +407,48 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes a standalone USD layer and its relative textures without replacing files.
+    pub fn write_usd(&self, path: &Path) -> Result<(usize, Vec<String>), ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let filename = path
+            .file_name()
+            .ok_or(ProjectError::InvalidPath("Expected a USD filename"))?;
+        let directory = crate::sculpt::usd_texture_directory(filename);
+        let scene = self
+            .document
+            .build_usd(&directory, true)
+            .map_err(ProjectError::InvalidDocument)?;
+        let mut assets = Vec::new();
+        let size = scene.layer.len();
+        if scene.assets.is_empty() {
+            store(path, &scene.layer, false)?;
+            return Ok((size, assets));
+        }
+        let directory_path = path.with_file_name(&directory);
+        let mut output = SequenceDirectory::create(&directory_path)?;
+        for (name, bytes) in &scene.assets {
+            output.write_output(name, bytes)?;
+            assets.push(format!("{directory}/{name}"));
+        }
+        let identity = store_tracked(path, &scene.layer, false)?;
+        if !output_matches(path, &identity)
+            || !output.is_current()
+            || !output
+                .files
+                .iter()
+                .all(|(file, identity)| output_matches(file, identity))
+        {
+            remove_tracked_output(path, &identity);
+            return Err(ProjectError::InvalidPath(
+                "USD texture files changed during export",
+            ));
+        }
+        output.completed = true;
+        Ok((size, assets))
+    }
+
     /// Writes a Sculpt OBJ export without replacing an existing file.
     pub fn write_obj(&self, path: &Path) -> Result<usize, ProjectError> {
         let obj = self
@@ -936,6 +978,51 @@ impl Snapshot {
         Ok(summary)
     }
 
+    /// Writes a compressed MP4 without replacing an existing file.
+    pub fn write_mp4(
+        &self,
+        path: &Path,
+        options: AnimationOptions<'_>,
+        quality: u8,
+        include_audio: bool,
+        track: Option<&str>,
+    ) -> Result<AnimationExport, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let (bytes, summary) = crate::CodecTools::discover()
+            .and_then(|tools| {
+                tools.render_mp4(
+                    &self.document,
+                    options,
+                    quality,
+                    include_audio,
+                    track,
+                    || false,
+                )
+            })
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(summary)
+    }
+
+    /// Writes an AAC mix in an M4A without replacing an existing file.
+    pub fn write_aac(
+        &self,
+        path: &Path,
+        start: Option<u32>,
+        end: Option<u32>,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = crate::CodecTools::discover()
+            .and_then(|tools| tools.render_aac(&self.document, start, end, || false))
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes a raw audio AAF or Video AAF ZIP for the immutable snapshot.
     pub fn write_aaf(
         &self,
@@ -1374,7 +1461,25 @@ impl ProjectEdit {
         to: Option<u32>,
         silent: bool,
     ) -> Result<Self, ProjectError> {
+        if crate::CodecTools::is_h264_container(bytes) {
+            return Self::place_mp4(bytes, id, start, from, to, silent);
+        }
         MovPlacement::new(bytes, id, start, from, to, silent)
+            .map(Box::new)
+            .map(Self::PlaceMov)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares an H.264 MP4 or MOV source range for the existing timeline.
+    pub fn place_mp4(
+        bytes: &[u8],
+        id: &str,
+        start: u32,
+        from: u32,
+        to: Option<u32>,
+        silent: bool,
+    ) -> Result<Self, ProjectError> {
+        MovPlacement::compressed(bytes, id, start, from, to, silent)
             .map(Box::new)
             .map(Self::PlaceMov)
             .map_err(ProjectError::InvalidEdit)

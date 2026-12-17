@@ -55,6 +55,26 @@ use wav::{Format, Wave, header};
 
 /// Maximum input or normalized size of an imported WAV.
 pub const WAV_IMPORT_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+pub(crate) fn recording_pcm16_wav(
+    sample_rate: u32,
+    channels: u16,
+    frames: u32,
+    pcm: &[u8],
+) -> Result<Vec<u8>, String> {
+    let expected = u64::from(frames) * u64::from(channels) * 2;
+    if pcm.len() as u64 != expected || expected + 44 > WAV_IMPORT_MAX_BYTES as u64 {
+        return Err("invalid decoded recording size".into());
+    }
+    let mut wav = header(Format {
+        sample_rate,
+        frames,
+        channels,
+        depth: WavDepth::Pcm16,
+    });
+    wav.extend_from_slice(pcm);
+    Ok(wav)
+}
 /// Last exclusive sample index supported by a 32 MiB stereo PCM16 bounce.
 pub const AUDIO_MAX_END: u32 = WavDepth::Pcm16.max_frames();
 /// Maximum number of clips in one document.

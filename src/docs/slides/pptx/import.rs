@@ -10,6 +10,7 @@ use super::{
     DRAWING, PRESENTATION, RELATIONS,
 };
 
+mod av;
 mod mastered;
 mod media;
 mod package;

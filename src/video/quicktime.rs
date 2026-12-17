@@ -21,6 +21,19 @@ pub(crate) fn has_extension(path: &str) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("mov"))
 }
 
+pub(crate) fn has_mp4_extension(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("mp4"))
+}
+
+pub(crate) fn mp4_help() -> Value {
+    json!({"format":"mp4","media_type":"video/mp4","video_codec":"H.264","audio_codec":"AAC-LC",
+        "behavior":"Renders an inclusive zero-based range to 8-bit SDR H.264 with optional AAC sound. Use an .mp4 filename or --format mp4 with - for stdout. Requires local FFmpeg with libx264 and FFprobe.",
+        "availability":liris::CodecTools::availability(),"maximum_bytes":MOV_MAX_BYTES,
+        "audio":{"values":AUDIO_MODES,"default":"auto"},"quality":jpeg_cli::quality_info()})
+}
+
 pub(crate) fn help() -> Value {
     json!({
         "format":"mov",
@@ -46,13 +59,35 @@ pub(crate) fn render(
     quality: Option<u8>,
     include_audio: Option<bool>,
     burn_captions: Option<&str>,
+    compressed: bool,
 ) -> Result<Option<Value>> {
-    if target != "-" && !has_extension(target) {
-        return Err("QuickTime output requires a .mov filename or -".into());
+    let matches_extension = if compressed {
+        has_mp4_extension(target)
+    } else {
+        has_extension(target)
+    };
+    if target != "-" && !matches_extension {
+        return Err(if compressed {
+            "MP4 output requires an .mp4 filename or -"
+        } else {
+            "QuickTime output requires a .mov filename or -"
+        }
+        .into());
     }
     let quality = quality.unwrap_or(JPEG_DEFAULT_QUALITY);
     let include_audio = include_audio.unwrap_or(true);
     if target == "-" {
+        if compressed {
+            let (bytes, _) = liris::CodecTools::discover()?.render_mp4(
+                &snapshot.document,
+                options,
+                quality,
+                include_audio,
+                burn_captions,
+                || false,
+            )?;
+            return write_binary_stdout(&bytes);
+        }
         let bytes = match burn_captions {
             Some(track) => snapshot.document.render_mov_with_captions_cancellable(
                 options,
@@ -70,23 +105,28 @@ pub(crate) fn render(
     let audio_track = snapshot
         .document
         .mov_audio_track(options.from, options.to, include_audio)?;
-    let report = snapshot
-        .write_mov_with_captions(
-            Path::new(target),
-            options,
-            quality,
-            include_audio,
-            burn_captions,
-        )
-        .map_err(|error| error.to_string())?;
+    let path = Path::new(target);
+    let report = if compressed {
+        snapshot.write_mp4(path, options, quality, include_audio, burn_captions)
+    } else {
+        snapshot.write_mov_with_captions(path, options, quality, include_audio, burn_captions)
+    }
+    .map_err(|error| error.to_string())?;
     let mut result = json!(report);
     result["revision"] = json!(snapshot.revision);
     result["output"] = json!(target);
-    result["format"] = json!("mov");
+    result["format"] = json!(if compressed { "mp4" } else { "mov" });
     result["scale"] = json!(options.scale);
     result["quality"] = json!(quality);
     result["audio"] = json!(if include_audio { "auto" } else { "none" });
-    result["audio_track"] = json!(audio_track);
+    result["audio_track"] = if compressed {
+        audio_track.map_or(Value::Null, |audio| json!({"codec":"aac","channels":audio.channels,"sample_rate":audio.sample_rate,"sample_frames":audio.sample_frames}))
+    } else {
+        json!(audio_track)
+    };
+    if compressed {
+        result["video_codec"] = json!("h264");
+    }
     if let Some(track) = burn_captions {
         result["burn_captions"] = json!(track);
     }

@@ -24,6 +24,33 @@ impl MovPlacement {
         to: Option<u32>,
         silent: bool,
     ) -> Result<Self, String> {
+        Self::prepare(id, start, from, to, || {
+            Document::read_mov(bytes, id, !silent)
+        })
+    }
+
+    pub(crate) fn compressed(
+        bytes: &[u8],
+        id: &str,
+        start: u32,
+        from: u32,
+        to: Option<u32>,
+        silent: bool,
+    ) -> Result<Self, String> {
+        Self::prepare(id, start, from, to, || {
+            crate::CodecTools::discover()?
+                .read_movie(bytes, id, !silent)
+                .map(|movie| movie.document)
+        })
+    }
+
+    fn prepare(
+        id: &str,
+        start: u32,
+        from: u32,
+        to: Option<u32>,
+        read: impl FnOnce() -> Result<Document, String>,
+    ) -> Result<Self, String> {
         if !valid_layer_id(id) {
             return Err(format!("invalid MOV layer ID {id:?}"));
         }
@@ -35,7 +62,7 @@ impl MovPlacement {
         {
             return Err("invalid inclusive MOV source range".into());
         }
-        let mut source = Document::read_mov(bytes, id, !silent)?;
+        let mut source = read()?;
         let timeline = source.require_timeline()?;
         let to = to.unwrap_or(timeline.frames - 1);
         if from > to || to >= timeline.frames {

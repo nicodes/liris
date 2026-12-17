@@ -1,0 +1,140 @@
+use std::{
+    env,
+    fs::{self, DirBuilder, File},
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+pub(super) const LOG_LIMIT: u64 = 128 * 1024;
+const TIME_LIMIT: Duration = Duration::from_secs(90);
+
+pub(super) fn executable(variable: &str, name: &str) -> Option<PathBuf> {
+    fn absolute_file(path: &Path) -> Option<PathBuf> {
+        if !path.is_absolute() || !path.is_file() {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if path.metadata().ok()?.permissions().mode() & 0o111 == 0 {
+                return None;
+            }
+        }
+        fs::canonicalize(path).ok()
+    }
+    if let Some(path) = env::var_os(variable) {
+        return absolute_file(Path::new(&path));
+    }
+    let name = format!("{name}{}", env::consts::EXE_SUFFIX);
+    env::split_paths(&env::var_os("PATH")?)
+        .find_map(|directory| absolute_file(&directory.join(&name)))
+}
+
+pub(super) struct Scratch(PathBuf);
+
+impl Scratch {
+    pub(super) fn new() -> Result<Self, String> {
+        let path = fs::canonicalize(env::temp_dir())
+            .map_err(io_error)?
+            .join(format!("liris-codec-{}", uuid::Uuid::new_v4().simple()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            DirBuilder::new()
+                .mode(0o700)
+                .create(&path)
+                .map_err(io_error)?;
+        }
+        #[cfg(not(unix))]
+        DirBuilder::new().create(&path).map_err(io_error)?;
+        Ok(Self(path))
+    }
+
+    pub(super) fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    pub(super) fn write(&self, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+        let path = self.path(name);
+        fs::write(&path, bytes).map_err(io_error)?;
+        Ok(path)
+    }
+
+    /// Waits for a child while bounding elapsed time, diagnostics and output size.
+    /// The child receives generated paths and fixed options, without a shell.
+    pub(super) fn run(
+        &self,
+        command: &mut Command,
+        stdout: Option<(&Path, u64)>,
+        output: Option<(&Path, u64)>,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<(), String> {
+        let diagnostics = self.path("stderr.log");
+        let stdout_pipe = match stdout {
+            Some((path, _)) => Stdio::from(File::create(path).map_err(io_error)?),
+            None => Stdio::null(),
+        };
+        let mut child = command
+            .current_dir(&self.0)
+            .stdin(Stdio::null())
+            .stdout(stdout_pipe)
+            .stderr(File::create(&diagnostics).map_err(io_error)?)
+            .spawn()
+            .map_err(|error| format!("cannot start the configured media tool: {error}"))?;
+        let requested = Instant::now();
+        loop {
+            let status = child.try_wait();
+            let limit = [stdout, output, Some((&diagnostics, LOG_LIMIT))]
+                .into_iter()
+                .flatten()
+                .any(|(path, limit)| fs::metadata(path).is_ok_and(|file| file.len() > limit));
+            let failure = if cancelled() {
+                Some("compressed media operation cancelled")
+            } else if limit {
+                Some("compressed media operation exceeded its byte limit")
+            } else if requested.elapsed() > TIME_LIMIT {
+                Some("compressed media operation timed out")
+            } else {
+                None
+            };
+            if let Some(failure) = failure {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(failure.into());
+            }
+            match status {
+                Ok(Some(status)) if status.success() => return Ok(()),
+                Ok(Some(_)) => {
+                    let mut message = Vec::new();
+                    if let Ok(file) = File::open(&diagnostics) {
+                        let _ = file.take(4096).read_to_end(&mut message);
+                    }
+                    let message = String::from_utf8_lossy(&message);
+                    let detail = message
+                        .trim()
+                        .replace(&self.0.to_string_lossy().to_string(), "media");
+                    return Err(format!("media tool failed: {detail}"));
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(12)),
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(io_error(error));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(super) fn io_error(error: std::io::Error) -> String {
+    format!("compressed media I/O error: {error}")
+}

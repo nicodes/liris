@@ -166,6 +166,10 @@ pub(crate) enum MediaEdit {
 }
 
 impl Picture {
+    pub(super) fn encoded_len(&self) -> usize {
+        self.data.len()
+    }
+
     pub(super) fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         let (kind, size) = image_info(bytes)?;
         let picture = Self {

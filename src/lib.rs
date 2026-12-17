@@ -24,6 +24,7 @@ mod audio;
 mod boolean;
 mod bounded_output;
 mod bounds;
+mod codecs;
 mod components;
 mod compound;
 mod draw_appearance;
@@ -36,6 +37,7 @@ use draw_appearance::{
 };
 pub use draw_appearance::{MAX_DRAW_EFFECTS, MAX_DRAW_PATTERNS};
 mod color_tokens;
+pub use codecs::{CODEC_INPUT_MAX_BYTES, CodecAudio, CodecMovie, CodecTools};
 mod pdf_file;
 mod vector_pdf;
 pub use color_tokens::{
@@ -195,7 +197,7 @@ pub use sculpt::{
     SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS, SCULPT_TEXTURE_MAX_COUNT,
     SCULPT_TEXTURE_MAX_DIMENSION, SCULPT_TEXTURE_MAX_LAYERS, SCULPT_TEXTURE_MAX_PIXELS,
     SCULPT_TEXTURE_MAX_TILE, SculptBakeMap, SculptBakeOptions, SculptMeshMap, SculptRenderOptions,
-    TexturePlacement, USDZ_MAX_BYTES, is_valid_sculpt_material_name,
+    TexturePlacement, USD_MAX_BYTES, USDZ_MAX_BYTES, is_valid_sculpt_material_name,
 };
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 use timeline::captions::CaptionTracks;

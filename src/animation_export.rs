@@ -114,7 +114,7 @@ impl<'a> AnimationPlan<'a> {
         self.frame_pixels_with_captions(document, frame, None)
     }
 
-    fn frame_pixels_with_captions(
+    pub(crate) fn frame_pixels_with_captions(
         &mut self,
         document: &Document,
         frame: u32,

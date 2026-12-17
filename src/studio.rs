@@ -91,6 +91,7 @@ const JPEG: &str = "image/jpeg";
 const APNG: &str = "image/apng";
 const GIF: &str = "image/gif";
 const MOV: &str = "video/quicktime";
+const MP4: &str = crate::video::movie_import::MP4_MEDIA_TYPE;
 const WAV: &str = "audio/wav";
 const HTML: &str = "text/html; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
@@ -427,6 +428,7 @@ pub(super) fn help() -> Value {
     help["slide_masters"]["formats"] = json!({"import":"POST /import-pptx, /import-potx or /import-ppsx","export":"GET [PROJECT_PREFIX]/slides.pptx, slides.potx or slides.ppsx with revision=N&visible=true|false"});
 
     help["glb_export"] = crate::sculpt_cli::glb_help();
+    help["usd_export"] = crate::sculpt_cli::usd_help();
     help["mesh_import"] = crate::sculpt_cli::mesh_import_help();
     help["slide_export"] = crate::docs_cli::slide_export_help();
     help["slide_render"] = crate::docs_cli::slide_render_help();
@@ -697,6 +699,13 @@ pub(super) fn help() -> Value {
         "maximum_bytes":liris::INTERCHANGE_MAX_BYTES,
         "scope":crate::video::movie_import::timeline_import_help(),
     });
+    help["compressed_media"] = json!({
+        "availability":"GET /codec-status",
+        "import":"POST /import-mp4 with video/mp4 bytes",
+        "place":"POST [PROJECT_PREFIX]/place-mp4 with the same placement query as place-mov",
+        "export":"GET [PROJECT_PREFIX]/export.mp4 with the same export query as export.mov",
+        "scope":crate::video::quicktime::mp4_help(),
+    });
     help["otio_export"] = json!({
         "route":"GET [PROJECT_PREFIX]/export.otio.zip?revision=N",
         "scope":crate::video::InterchangeFormat::Otio.help()
@@ -926,6 +935,12 @@ impl Studio {
         if path == "/projects" {
             return Ok(json_reply(StatusCode::OK, self.library.list(&self.info)?));
         }
+        if path == "/codec-status" && query.is_none() {
+            return Ok(json_reply(
+                StatusCode::OK,
+                liris::CodecTools::availability(),
+            ));
+        }
         let (id, endpoint) = project_route(path);
         if photo_depth::matches(endpoint) {
             let (info, path) = self.map_project(id)?;
@@ -972,6 +987,7 @@ impl Studio {
                 | "slide-playback"
                 | "slide-layer.png"
                 | "slide-clip"
+                | "slide-clip-poster"
                 | "report"
                 | "report-page.svg"
                 | "report.pdf"
@@ -1043,7 +1059,8 @@ impl Studio {
                     &export_filename(&info.filename, None, "-redacted.pdf"),
                 )
             }
-            "slide-media" | "slide-playback" | "slide-layer.png" | "slide-clip" => {
+            "slide-media" | "slide-playback" | "slide-layer.png" | "slide-clip"
+            | "slide-clip-poster" => {
                 let (revision, mut fields) = revision_query_fields(query, "Slide media")?;
                 let slide = fields
                     .remove("slide")
@@ -1053,7 +1070,7 @@ impl Studio {
                 } else {
                     None
                 };
-                let clip = if endpoint == "slide-clip" {
+                let clip = if matches!(endpoint, "slide-clip" | "slide-clip-poster") {
                     fields.remove("clip")
                 } else {
                     None
@@ -1069,12 +1086,14 @@ impl Studio {
                         current_revision: snapshot.revision,
                     }));
                 }
-                if endpoint == "slide-clip" {
+                if matches!(endpoint, "slide-clip" | "slide-clip-poster") {
                     let clip = clip.ok_or_else(|| ApiError::invalid("Expected clip ID"))?;
-                    let (media, bytes) = snapshot
-                        .document
-                        .slide_clip(&slide, &clip)
-                        .map_err(render_error)?;
+                    let (media, bytes) = if endpoint == "slide-clip-poster" {
+                        snapshot.document.slide_clip_poster(&slide, &clip)
+                    } else {
+                        snapshot.document.slide_clip(&slide, &clip)
+                    }
+                    .map_err(render_error)?;
                     return Ok(response(StatusCode::OK, media, bytes));
                 }
                 if endpoint == "slide-layer.png" {
@@ -1874,6 +1893,26 @@ impl Studio {
                         }
                         .map_err(render_error)?,
                     ),
+                    AnimationRender::Mp4 {
+                        quality,
+                        include_audio,
+                    } => (
+                        MP4,
+                        ".mp4",
+                        liris::CodecTools::discover()
+                            .and_then(|tools| {
+                                tools.render_mp4(
+                                    document,
+                                    animation,
+                                    quality,
+                                    include_audio,
+                                    burn_captions,
+                                    cancelled,
+                                )
+                            })
+                            .map_err(render_error)?
+                            .0,
+                    ),
                 }
             }
         };
@@ -2532,6 +2571,7 @@ impl Studio {
                 .into_bytes(),
             MeshOutput::Glb => snapshot.document.export_glb().map_err(render_error)?,
             MeshOutput::Usdz => snapshot.document.export_usdz().map_err(render_error)?,
+            MeshOutput::UsdZip => snapshot.document.export_usd_zip().map_err(render_error)?,
             MeshOutput::Json => {
                 let mesh = snapshot.document.mesh_json().map_err(render_error)?;
                 serde_json::to_vec(&mesh).map_err(|_| {
@@ -2547,6 +2587,7 @@ impl Studio {
             MeshOutput::Obj => (OBJ, ".obj"),
             MeshOutput::Glb => (crate::sculpt_cli::GLB_MEDIA_TYPE, ".glb"),
             MeshOutput::Usdz => (crate::sculpt_cli::USDZ_MEDIA_TYPE, ".usdz"),
+            MeshOutput::UsdZip => (crate::sculpt_cli::USD_ZIP_MEDIA_TYPE, "-usd.zip"),
             MeshOutput::Json => return Ok(response(StatusCode::OK, JSON, body)),
         };
         attachment(
@@ -2725,6 +2766,7 @@ impl Studio {
         project: Option<&str>,
         options: AudioBounce,
         slot: OwnedSemaphorePermit,
+        cancelled: &AtomicBool,
     ) -> ApiResult<Reply> {
         let (info, path) = self.map_project(project)?;
         let snapshot = ProjectFile::new(path)
@@ -2745,16 +2787,22 @@ impl Studio {
                 (Some(range.start), Some(range.end), "-video.wav")
             }
         };
-        let bytes = options
-            .format
-            .render(
+        let bytes = if matches!(options.format, AudioFormat::M4a) {
+            liris::CodecTools::discover().and_then(|tools| {
+                tools.render_aac(&snapshot.document, start, end, || {
+                    cancelled.load(Ordering::Relaxed)
+                })
+            })
+        } else {
+            options.format.render(
                 &snapshot.document,
                 start,
                 end,
                 options.depth,
                 options.bwf_from.as_deref(),
             )
-            .map_err(render_error)?;
+        }
+        .map_err(render_error)?;
         let filename = export_filename(&info.filename, None, suffix);
         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
         attachment(options.format.media_type(), body, &filename)
@@ -2991,7 +3039,17 @@ impl Studio {
             }
             Post::PlaceMov(project, options) => {
                 let (_, path) = self.map_project(project.as_deref())?;
-                let edit = ProjectEdit::place_mov(
+                let project = ProjectFile::new(path);
+                let prepare = if options.compressed || liris::CodecTools::is_h264_container(&body) {
+                    let current_revision = project.read().map_err(ApiError::edit)?.revision;
+                    if current_revision != options.revision {
+                        return Err(ApiError::edit(ProjectError::Conflict { current_revision }));
+                    }
+                    ProjectEdit::place_mp4
+                } else {
+                    ProjectEdit::place_mov
+                };
+                let edit = prepare(
                     &body,
                     &options.id,
                     options.start,
@@ -3000,7 +3058,7 @@ impl Studio {
                     options.silent,
                 )
                 .map_err(ApiError::edit)?;
-                let saved = ProjectFile::new(path)
+                let saved = project
                     .update(Some(options.revision), edit)
                     .map_err(ApiError::edit)?;
                 Ok(json_reply(
@@ -3244,13 +3302,32 @@ impl Studio {
                 let info = self.library.create(title, document)?;
                 Ok(json_reply(StatusCode::CREATED, info))
             }
-            Post::ImportMov => {
+            Post::ImportMov if !liris::CodecTools::is_h264_container(&body) => {
                 let document = Document::from_mov(&body, crate::video::movie_import::DEFAULT_ID)
                     .map_err(render_error)?;
                 let info = self
                     .library
                     .create(imported_title(filename, ".mov"), document)?;
                 Ok(json_reply(StatusCode::CREATED, info))
+            }
+            Post::ImportMov | Post::ImportMp4 => {
+                let movie = liris::CodecTools::discover()
+                    .and_then(|tools| {
+                        tools.read_movie_cancellable(
+                            &body,
+                            crate::video::movie_import::DEFAULT_ID,
+                            true,
+                            || cancelled.load(Ordering::Relaxed),
+                        )
+                    })
+                    .map_err(render_error)?;
+                let info = self.library.create(
+                    imported_title_with_extensions(filename, &[".mp4", ".mov"]),
+                    movie.document,
+                )?;
+                let mut result = json!(info);
+                result["report"] = movie.report;
+                Ok(json_reply(StatusCode::CREATED, result))
             }
             Post::ImportMidi(split) => {
                 let document = Document::from_midi(&body, split).map_err(render_error)?;
@@ -3289,12 +3366,28 @@ impl Studio {
                 ))
             }
             Post::ImportAudio(format) => {
+                if matches!(format, AudioFormat::M4a) {
+                    let audio = liris::CodecTools::discover()
+                        .and_then(|tools| {
+                            tools.read_aac_cancellable(&body, || cancelled.load(Ordering::Relaxed))
+                        })
+                        .map_err(render_error)?;
+                    let document = Document::from_wav(&audio.wav, crate::audio::DEFAULT_ID)
+                        .map_err(render_error)?;
+                    let info = self
+                        .library
+                        .create(imported_title(filename, ".m4a"), document)?;
+                    let mut result = json!(info);
+                    result["report"] = audio.report;
+                    return Ok(json_reply(StatusCode::CREATED, result));
+                }
                 let document = match format {
                     AudioFormat::Wav | AudioFormat::Bwf => {
                         Document::from_wav(&body, crate::audio::DEFAULT_ID)
                     }
                     AudioFormat::Aiff => Document::from_aiff(&body, crate::audio::DEFAULT_ID),
                     AudioFormat::Flac => Document::from_flac(&body, crate::audio::DEFAULT_ID),
+                    AudioFormat::M4a => unreachable!(),
                 }
                 .map_err(render_error)?;
                 let title = match format {
@@ -3302,6 +3395,7 @@ impl Studio {
                         imported_title_with_extensions(filename, &[".wav", ".bwf"])
                     }
                     AudioFormat::Flac => imported_title(filename, ".flac"),
+                    AudioFormat::M4a => unreachable!(),
                     AudioFormat::Aiff => {
                         imported_title_with_extensions(filename, &[".aiff", ".aif", ".aifc"])
                     }
@@ -3317,6 +3411,25 @@ impl Studio {
                     }
                     AudioFormat::Aiff => ProjectEdit::place_aiff(&body, &options.id, options.start),
                     AudioFormat::Flac => ProjectEdit::place_flac(&body, &options.id, options.start),
+                    AudioFormat::M4a => {
+                        let current_revision = ProjectFile::new(&path)
+                            .read()
+                            .map_err(ApiError::edit)?
+                            .revision;
+                        if current_revision != options.revision {
+                            return Err(ApiError::edit(ProjectError::Conflict {
+                                current_revision,
+                            }));
+                        }
+                        let audio = liris::CodecTools::discover()
+                            .and_then(|tools| {
+                                tools.read_aac_cancellable(&body, || {
+                                    cancelled.load(Ordering::Relaxed)
+                                })
+                            })
+                            .map_err(render_error)?;
+                        ProjectEdit::place_wav(&audio.wav, &options.id, options.start)
+                    }
                 }
                 .map_err(ApiError::edit)?;
                 let saved = ProjectFile::new(path)
@@ -3894,6 +4007,7 @@ enum Post {
     SetBeatSample(Option<String>, BeatSampleRequest),
     RecordAudio(Option<String>, audio_recording::RecordingRequest),
     ImportMov,
+    ImportMp4,
     ImportOtio,
     InspectTimeline,
     ImportTimeline(bool),
@@ -4088,7 +4202,9 @@ impl Post {
             "/import-wav" if query.is_none() => Ok(Self::ImportAudio(AudioFormat::Wav)),
             "/import-aiff" if query.is_none() => Ok(Self::ImportAudio(AudioFormat::Aiff)),
             "/import-flac" if query.is_none() => Ok(Self::ImportAudio(AudioFormat::Flac)),
+            "/import-m4a" if query.is_none() => Ok(Self::ImportAudio(AudioFormat::M4a)),
             "/import-mov" if query.is_none() => Ok(Self::ImportMov),
+            "/import-mp4" if query.is_none() => Ok(Self::ImportMp4),
             "/import-otio" if query.is_none() => Ok(Self::ImportOtio),
             "/read-timeline" if query.is_none() => Ok(Self::InspectTimeline),
             "/import-timeline" => match query {
@@ -4306,10 +4422,10 @@ impl Post {
                     }
                     return Ok(Self::PreviewEdit(id.map(str::to_owned)));
                 }
-                if operation == "place-mov" {
+                if matches!(operation, "place-mov" | "place-mp4") {
                     return Ok(Self::PlaceMov(
                         id.map(str::to_owned),
-                        parse_mov_placement(query)?,
+                        parse_mov_placement(query, operation == "place-mp4")?,
                     ));
                 }
                 if operation == "place-sequence" {
@@ -4362,10 +4478,14 @@ impl Post {
                         },
                     ));
                 }
-                if matches!(operation, "place-wav" | "place-aiff" | "place-flac") {
+                if matches!(
+                    operation,
+                    "place-wav" | "place-aiff" | "place-flac" | "place-m4a"
+                ) {
                     let format = match operation {
                         "place-flac" => AudioFormat::Flac,
                         "place-aiff" => AudioFormat::Aiff,
+                        "place-m4a" => AudioFormat::M4a,
                         _ => AudioFormat::Wav,
                     };
                     let options = parse_audio_query(query, WavOperation::Place, format)?;
@@ -4401,9 +4521,10 @@ struct MovPlacement {
     from: u32,
     to: Option<u32>,
     silent: bool,
+    compressed: bool,
 }
 
-fn parse_mov_placement(query: Option<&str>) -> ApiResult<MovPlacement> {
+fn parse_mov_placement(query: Option<&str>, compressed: bool) -> ApiResult<MovPlacement> {
     let missing = || ApiError::invalid("MOV placement requires revision and id");
     let mut revision = None;
     let mut id = None;
@@ -4447,6 +4568,7 @@ fn parse_mov_placement(query: Option<&str>) -> ApiResult<MovPlacement> {
         from: from.unwrap_or(0),
         to,
         silent,
+        compressed,
     })
 }
 
@@ -4904,6 +5026,7 @@ fn parse_audio_query(
         AudioFormat::Aiff => "AIFF",
         AudioFormat::Flac => "FLAC",
         AudioFormat::Bwf => "BWF",
+        AudioFormat::M4a => "M4A",
     };
     let placing = operation == WavOperation::Place;
     let (first, last) = match operation {
@@ -5310,6 +5433,7 @@ enum MeshOutput {
     Obj,
     Glb,
     Usdz,
+    UsdZip,
 }
 
 struct SlottedBody {
@@ -5328,6 +5452,7 @@ enum AnimatedImage {
     Apng,
     Gif,
     Mov,
+    Mp4,
     SpriteSheet,
     Lottie,
 }
@@ -5338,6 +5463,7 @@ impl AnimatedImage {
             Self::Apng => "APNG",
             Self::Gif => "GIF",
             Self::Mov => "QuickTime",
+            Self::Mp4 => "H.264 MP4",
             Self::SpriteSheet => "Sprite sheet",
             Self::Lottie => "Lottie",
         }
@@ -5350,6 +5476,7 @@ enum AnimationRender {
     SpriteSheet { columns: Option<u32>, padding: u32 },
     Lottie(liris::LottieMode),
     Mov { quality: u8, include_audio: bool },
+    Mp4 { quality: u8, include_audio: bool },
 }
 
 enum ImageSource {
@@ -5601,7 +5728,7 @@ fn parse_image_query(
     jpeg: bool,
 ) -> ApiResult<ImageOptions> {
     let animated = animation.is_some();
-    let mov = animation == Some(AnimatedImage::Mov);
+    let mov = matches!(animation, Some(AnimatedImage::Mov | AnimatedImage::Mp4));
     let sprite_sheet = animation == Some(AnimatedImage::SpriteSheet);
     let lottie = animation == Some(AnimatedImage::Lottie);
     let media = if jpeg {
@@ -5775,6 +5902,10 @@ fn parse_image_query(
             },
             AnimatedImage::Lottie => AnimationRender::Lottie(lottie_mode.unwrap_or_default()),
             AnimatedImage::Mov => AnimationRender::Mov {
+                quality: quality.unwrap_or(liris::JPEG_DEFAULT_QUALITY),
+                include_audio: include_audio.unwrap_or(true),
+            },
+            AnimatedImage::Mp4 => AnimationRender::Mp4 {
                 quality: quality.unwrap_or(liris::JPEG_DEFAULT_QUALITY),
                 include_audio: include_audio.unwrap_or(true),
             },
@@ -6287,6 +6418,17 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
             liris::OTIO_MAX_BYTES,
             "Choose an OpenTimelineIO ZIP package of at most 64 MiB",
         ),
+        Post::ImportMp4
+        | Post::PlaceMov(
+            _,
+            MovPlacement {
+                compressed: true, ..
+            },
+        ) => (
+            MP4,
+            liris::CODEC_INPUT_MAX_BYTES,
+            "Choose an MP4 or compressed QuickTime file of at most 32 MiB",
+        ),
         Post::ImportMov | Post::PlaceMov(..) => (
             crate::video::movie_import::MEDIA_TYPE,
             liris::MOV_IMPORT_MAX_BYTES,
@@ -6311,6 +6453,7 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
                 AudioFormat::Wav | AudioFormat::Bwf => WAV_IMPORT_MAX_BYTES,
                 AudioFormat::Aiff => liris::AIFF_IMPORT_MAX_BYTES,
                 AudioFormat::Flac => liris::FLAC_IMPORT_MAX_BYTES,
+                AudioFormat::M4a => liris::CODEC_INPUT_MAX_BYTES,
             },
             match format {
                 AudioFormat::Wav | AudioFormat::Bwf => {
@@ -6318,6 +6461,7 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
                 }
                 AudioFormat::Aiff => "Choose a valid AIFF upload within the input byte limit",
                 AudioFormat::Flac => "Choose a valid FLAC upload within the input byte limit",
+                AudioFormat::M4a => "Choose an AAC M4A upload of at most 32 MiB",
             },
         ),
         Post::PlaceSequence(..) => (
@@ -6494,6 +6638,7 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                 "export.obj" => Some(MeshOutput::Obj),
                 "export.glb" => Some(MeshOutput::Glb),
                 "export.usdz" => Some(MeshOutput::Usdz),
+                "export.usd.zip" => Some(MeshOutput::UsdZip),
                 _ => None,
             } {
                 let revision = required_revision(parts.uri.query(), "Mesh read")?;
@@ -6858,6 +7003,7 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                     | "export.gif"
                     | "export.jpg"
                     | "export.mov"
+                    | "export.mp4"
                     | "export.sprite-sheet.zip"
                     | "export.lottie.json"
             ) {
@@ -6865,6 +7011,7 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                     "export.apng" => Some(AnimatedImage::Apng),
                     "export.gif" => Some(AnimatedImage::Gif),
                     "export.mov" => Some(AnimatedImage::Mov),
+                    "export.mp4" => Some(AnimatedImage::Mp4),
                     "export.sprite-sheet.zip" => Some(AnimatedImage::SpriteSheet),
                     "export.lottie.json" => Some(AnimatedImage::Lottie),
                     _ => None,
@@ -6911,7 +7058,12 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
             }
             if matches!(
                 endpoint,
-                "bounce.wav" | "bounce.aiff" | "bounce.flac" | "bounce.bwf" | "video.wav"
+                "bounce.wav"
+                    | "bounce.aiff"
+                    | "bounce.flac"
+                    | "bounce.bwf"
+                    | "bounce.m4a"
+                    | "video.wav"
             ) {
                 let operation = if endpoint == "video.wav" {
                     WavOperation::Video
@@ -6922,6 +7074,7 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                     "bounce.flac" => AudioFormat::Flac,
                     "bounce.bwf" => AudioFormat::Bwf,
                     "bounce.aiff" => AudioFormat::Aiff,
+                    "bounce.m4a" => AudioFormat::M4a,
                     _ => AudioFormat::Wav,
                 };
                 let options = parse_audio_query(parts.uri.query(), operation, format)?;
@@ -6948,8 +7101,12 @@ async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<
                     revision: options.revision,
                     depth: options.depth,
                 };
-                return blocking(move || studio.bounce_audio(project.as_deref(), bounce, slot))
-                    .await;
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
+                return blocking(move || {
+                    studio.bounce_audio(project.as_deref(), bounce, slot, &cancelled)
+                })
+                .await;
             }
             if matches!(endpoint, "motion" | "motion.png") {
                 let (revision, mut fields) =

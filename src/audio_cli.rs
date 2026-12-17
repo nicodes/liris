@@ -86,7 +86,7 @@ pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"move_clip","id":"clip-1","star
 pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
     let [source, flags @ ..] = args else {
         return Err(
-            "Expected liris audio import PROJECT SOURCE.wav|SOURCE.bwf|SOURCE.aiff|SOURCE.flac|SOURCE.mid|-"
+            "Expected liris audio import PROJECT SOURCE.wav|SOURCE.bwf|SOURCE.aiff|SOURCE.flac|SOURCE.m4a|SOURCE.mid|-"
                 .into(),
         );
     };
@@ -94,12 +94,27 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
     let split_requested = options.contains_key("--split");
     let split = midi_import::extract_split(&mut options)?;
     let id = options.remove("--id");
+    let aac = options.remove("--format");
+    if aac.is_some_and(|format| format != "m4a") {
+        return Err("Use --format m4a for AAC in an M4A container".into());
+    }
     if !options.is_empty() {
-        return Err("audio import accepts only --id for recordings or --split for MIDI".into());
+        return Err(
+            "audio import accepts --id for recordings, --format m4a for AAC, or --split for MIDI"
+                .into(),
+        );
     }
     project
         .check_new_destination()
         .map_err(|error| error.to_string())?;
+    if aac.is_some() || is_m4a(source) {
+        if split_requested {
+            return Err("--split requires Standard MIDI input".into());
+        }
+        let bytes = read_input(source, liris::CODEC_INPUT_MAX_BYTES, true)?;
+        let recording = liris::CodecTools::discover()?.read_aac(&bytes)?;
+        return Document::from_wav(&recording.wav, id.unwrap_or(DEFAULT_ID));
+    }
     let bytes = read_input(
         source,
         WAV_IMPORT_MAX_BYTES
@@ -125,7 +140,7 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
 pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
     let [id, source, flag, start] = args else {
         return Err(
-            "Expected liris audio place PROJECT ID SOURCE.wav|SOURCE.bwf|SOURCE.aiff|SOURCE.flac|- --start N"
+            "Expected liris audio place PROJECT ID SOURCE.wav|SOURCE.bwf|SOURCE.aiff|SOURCE.flac|SOURCE.m4a|- --start N"
                 .into(),
         );
     };
@@ -133,6 +148,12 @@ pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
         return Err("Audio placement requires --start N".into());
     }
     let start = sample_frame(start)?;
+    if is_m4a(source) {
+        let bytes = read_input(source, liris::CODEC_INPUT_MAX_BYTES, true)?;
+        let recording = liris::CodecTools::discover()?.read_aac(&bytes)?;
+        return ProjectEdit::place_wav(&recording.wav, id, start)
+            .map_err(|error| error.to_string());
+    }
     ProjectEdit::place_audio(&read_audio(source)?, id, start).map_err(|error| error.to_string())
 }
 
@@ -196,11 +217,20 @@ pub(crate) enum AudioFormat {
     Aiff,
     Flac,
     Bwf,
+    M4a,
+}
+
+fn is_m4a(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case("m4a"))
 }
 
 impl AudioFormat {
     fn infer(target: &str) -> Self {
-        if Path::new(target)
+        if is_m4a(target) {
+            Self::M4a
+        } else if Path::new(target)
             .extension()
             .is_some_and(|suffix| suffix.eq_ignore_ascii_case("bwf"))
         {
@@ -226,6 +256,7 @@ impl AudioFormat {
             Self::Wav | Self::Bwf => "audio/wav",
             Self::Aiff => "audio/aiff",
             Self::Flac => "audio/flac",
+            Self::M4a => "audio/mp4",
         }
     }
 
@@ -235,12 +266,18 @@ impl AudioFormat {
             Self::Aiff => ".aiff",
             Self::Flac => ".flac",
             Self::Bwf => ".bwf",
+            Self::M4a => ".m4a",
         }
     }
 
     pub(crate) fn validate_depth(self, depth: WavDepth) -> Result<()> {
         if matches!(self, Self::Flac) && matches!(depth, WavDepth::Float32) {
             return Err("FLAC bounce requires bit depth 16 or 24".into());
+        }
+        if matches!(self, Self::M4a) && !matches!(depth, WavDepth::Pcm16) {
+            return Err(
+                "M4A uses AAC encoding from the PCM16 mix. Omit --bit-depth or use 16.".into(),
+            );
         }
         Ok(())
     }
@@ -258,6 +295,7 @@ impl AudioFormat {
             Self::Aiff => document.bounce_aiff_with_depth(start, end, depth),
             Self::Flac => document.bounce_flac_with_depth(start, end, depth),
             Self::Bwf => document.bounce_bwf_with_depth(start, end, depth, bwf_from),
+            Self::M4a => liris::CodecTools::discover()?.render_aac(document, start, end, || false),
         }
     }
 }
@@ -292,6 +330,14 @@ pub(crate) fn flac_help() -> Value {
             "16":WavDepth::Pcm16.max_flac_frames(),
             "24":WavDepth::Pcm24.max_flac_frames()
         }
+    })
+}
+
+pub(crate) fn aac_help() -> Value {
+    json!({
+        "input":"Import or place .m4a AAC-LC at 44.1 or 48 kHz. Import accepts --format m4a for stdin. Prepared audio is embedded PCM16 and honors the audio edit list.",
+        "output":"Audio bounce accepts an .m4a output or --format m4a with stdout. AAC-LC output uses the stereo saved mix and preserves the requested audible sample count.",
+        "availability":liris::CodecTools::availability(),
     })
 }
 
@@ -369,7 +415,8 @@ fn parse_bounce(
                 "aiff" => AudioFormat::Aiff,
                 "flac" => AudioFormat::Flac,
                 "bwf" => AudioFormat::Bwf,
-                _ => return Err("Bounce format must be wav, aiff, flac or bwf".into()),
+                "m4a" => AudioFormat::M4a,
+                _ => return Err("Bounce format must be wav, aiff, flac, bwf or m4a".into()),
             });
             continue;
         }
@@ -389,7 +436,7 @@ fn parse_bounce(
 pub(super) fn bounce(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
     let [target, flags @ ..] = args else {
         return Err(
-            "Expected liris audio bounce PROJECT OUTPUT.wav|OUTPUT.aiff|OUTPUT.flac|OUTPUT.bwf|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff|flac|bwf] [--bwf-from ID]".into(),
+            "Expected liris audio bounce PROJECT OUTPUT.wav|OUTPUT.aiff|OUTPUT.flac|OUTPUT.bwf|OUTPUT.m4a|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff|flac|bwf|m4a] [--bwf-from ID]".into(),
         );
     };
     let options = parse_bounce(flags, "--start", "--end", sample_frame, true)?;
@@ -439,6 +486,7 @@ fn bounce_output_as(
         AudioFormat::Wav => snapshot.write_wav_bounce_with_depth(path, start, end, output_depth),
         AudioFormat::Aiff => snapshot.write_aiff_bounce_with_depth(path, start, end, output_depth),
         AudioFormat::Flac => snapshot.write_flac_bounce_with_depth(path, start, end, output_depth),
+        AudioFormat::M4a => snapshot.write_aac(path, start, end),
         AudioFormat::Bwf => {
             snapshot.write_bwf_bounce_with_depth(path, start, end, output_depth, bwf_from)
         }
@@ -450,6 +498,10 @@ fn bounce_output_as(
         AudioFormat::Aiff => output["format"] = json!("aiff"),
         AudioFormat::Flac => output["format"] = json!("flac"),
         AudioFormat::Bwf => output["format"] = json!("bwf"),
+        AudioFormat::M4a => {
+            output["format"] = json!("m4a");
+            output["audio_codec"] = json!("aac");
+        }
     }
     if let Some(id) = bwf_from {
         output["bwf_from"] = json!(id);

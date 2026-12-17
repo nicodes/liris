@@ -1,4 +1,7 @@
-use std::io::{self, Cursor, Write};
+use std::{
+    collections::HashSet,
+    io::{self, Cursor, Write},
+};
 
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
@@ -7,25 +10,87 @@ use crate::bounded_output::LimitedOutput;
 
 /// Maximum packaged Sculpt USDZ output size, in bytes.
 pub const USDZ_MAX_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum combined standalone USD scene and asset size, in bytes.
+pub const USD_MAX_BYTES: usize = USDZ_MAX_BYTES;
+pub(crate) const USD_DOWNLOAD_ROOT: &str = "model.usd";
 const ROOT: &str = "model.usda";
 const MATERIALS: &str = "/Model/Materials";
 
 struct Material {
+    id: String,
     faces: Vec<usize>,
     atlas: Option<atlas::Atlas>,
+}
+
+pub(crate) struct UsdScene {
+    pub(crate) layer: Vec<u8>,
+    pub(crate) directory: String,
+    pub(crate) assets: Vec<(String, Vec<u8>)>,
+}
+
+pub(crate) fn usd_texture_directory(filename: &std::ffi::OsStr) -> String {
+    let digest = crate::raster::digest(filename.as_encoded_bytes());
+    format!("textures-{}", &digest[..16])
 }
 
 impl Document {
     /// Packages a transformed Sculpt mesh and its material textures as a self-contained USDZ.
     pub fn export_usdz(&self) -> Result<Vec<u8>, String> {
+        let scene = self.build_usd("textures", false)?;
+        package(ROOT, scene, CompressionMethod::Stored, 64)
+    }
+
+    /// Writes a standalone USDA scene that needs no external texture files.
+    pub fn export_usd(&self) -> Result<Vec<u8>, String> {
+        let scene = self.build_usd("textures", true)?;
+        if !scene.assets.is_empty() {
+            return Err("Textured USD needs a file destination for its companion textures".into());
+        }
+        Ok(scene.layer)
+    }
+
+    /// Bundles a standalone USD and its companion textures in a regular ZIP.
+    pub fn export_usd_zip(&self) -> Result<Vec<u8>, String> {
+        let directory = usd_texture_directory(std::ffi::OsStr::new(USD_DOWNLOAD_ROOT));
+        package(
+            USD_DOWNLOAD_ROOT,
+            self.build_usd(&directory, true)?,
+            CompressionMethod::Deflated,
+            1,
+        )
+    }
+
+    pub(crate) fn build_usd(&self, directory: &str, standalone: bool) -> Result<UsdScene, String> {
         let mesh = self.evaluated_mesh()?;
         let sculpt = self.sculpt.as_ref().ok_or("document has no Sculpt mesh")?;
+        let mut reserved = HashSet::new();
+        if standalone {
+            reserved.extend(
+                mesh.materials
+                    .iter()
+                    .filter(|name| valid_identifier(name))
+                    .map(String::as_str),
+            );
+        }
         let mut materials: Vec<_> = mesh
             .materials
             .iter()
-            .map(|_| Material {
-                faces: Vec::new(),
-                atlas: None,
+            .enumerate()
+            .map(|(index, name)| {
+                let id = if reserved.contains(name.as_str()) {
+                    name.clone()
+                } else {
+                    let mut candidate = format!("Material_{index}");
+                    while reserved.contains(candidate.as_str()) {
+                        candidate.push('_');
+                    }
+                    candidate
+                };
+                Material {
+                    id,
+                    faces: Vec::new(),
+                    atlas: None,
+                }
             })
             .collect();
         for (face, &material) in mesh.material_indices.iter().enumerate() {
@@ -49,23 +114,58 @@ impl Document {
                 mesh.material_srgb(index),
                 uvs,
                 &mut pixels_left,
-                bytes_left,
+                atlas::Options {
+                    bytes_left,
+                    include_mesh_maps: standalone,
+                },
             )?;
             if let Some(atlas) = &material.atlas {
-                bytes_left -= atlas.png.len() + atlas.packed.as_ref().map_or(0, Vec::len);
+                bytes_left -= [&atlas.png, &atlas.packed, &atlas.normal, &atlas.occlusion]
+                    .into_iter()
+                    .flatten()
+                    .map(Vec::len)
+                    .sum::<usize>();
             }
         }
 
-        let mut layer = LimitedOutput::new(bytes_left as u64, "USDZ scene layer");
-        write_layer(&mut layer, &mesh, &materials).map_err(|error| error.to_string())?;
-        package(&layer.bytes, &materials)
+        let mut layer = LimitedOutput::new(bytes_left as u64, "USD scene layer");
+        write_layer(&mut layer, &mesh, &materials, directory).map_err(|error| error.to_string())?;
+        let mut assets = Vec::new();
+        for (index, material) in materials.into_iter().enumerate() {
+            if let Some(atlas) = material.atlas {
+                for (kind, bytes) in [
+                    (Texture::BaseColor, atlas.png),
+                    (Texture::MetallicRoughness, atlas.packed),
+                    (Texture::Normal, atlas.normal),
+                    (Texture::Occlusion, atlas.occlusion),
+                ] {
+                    if let Some(bytes) = bytes {
+                        assets.push((kind.filename(index), bytes));
+                    }
+                }
+            }
+        }
+        Ok(UsdScene {
+            layer: layer.bytes,
+            directory: directory.into(),
+            assets,
+        })
     }
+}
+
+fn valid_identifier(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 fn write_layer(
     out: &mut LimitedOutput,
     mesh: &EvaluatedMesh<'_>,
     materials: &[Material],
+    directory: &str,
 ) -> io::Result<()> {
     let positions: Vec<_> = mesh
         .positions
@@ -96,7 +196,7 @@ fn write_layer(
         .iter()
         .enumerate()
         .filter(|(_, m)| !m.faces.is_empty());
-    let (first, _) = used_materials
+    let (_, first) = used_materials
         .next()
         .expect("validated mesh has a material");
     let single = used_materials.next().is_none();
@@ -163,18 +263,15 @@ def Xform "Model" {
     if single {
         writeln!(
             out,
-            "        rel material:binding = <{MATERIALS}/Material_{first}>"
+            "        rel material:binding = <{MATERIALS}/{}>",
+            first.id
         )?;
     } else {
         out.write_all(
             b"        uniform token subsetFamily:materialBind:familyType = \"partition\"\n",
         )?;
-        for (index, material) in materials
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| !m.faces.is_empty())
-        {
-            write_subset(out, index, &material.faces)?;
+        for material in materials.iter().filter(|m| !m.faces.is_empty()) {
+            write_subset(out, &material.id, &material.faces)?;
         }
     }
 
@@ -184,7 +281,7 @@ def Xform "Model" {
         .enumerate()
         .filter(|(_, m)| !m.faces.is_empty())
     {
-        write_material(out, mesh, material, index)?;
+        write_material(out, mesh, material, index, directory)?;
     }
     out.write_all(b"    }\n}\n")
 }
@@ -221,10 +318,10 @@ fn write_array<T>(
     out.write_all(b"\n        ]")
 }
 
-fn write_subset(out: &mut LimitedOutput, index: usize, faces: &[usize]) -> io::Result<()> {
+fn write_subset(out: &mut LimitedOutput, id: &str, faces: &[usize]) -> io::Result<()> {
     write!(
         out,
-        r#"        def GeomSubset "Material_{index}" (
+        r#"        def GeomSubset "{id}" (
             prepend apiSchemas = ["MaterialBindingAPI"]
         ) {{
             uniform token elementType = "face"
@@ -240,7 +337,7 @@ fn write_subset(out: &mut LimitedOutput, index: usize, faces: &[usize]) -> io::R
     }
     writeln!(
         out,
-        "]\n            rel material:binding = <{MATERIALS}/Material_{index}>\n        }}"
+        "]\n            rel material:binding = <{MATERIALS}/{id}>\n        }}"
     )
 }
 
@@ -249,14 +346,16 @@ fn write_material(
     mesh: &EvaluatedMesh<'_>,
     material: &Material,
     index: usize,
+    directory: &str,
 ) -> io::Result<()> {
-    let path = format!("{MATERIALS}/Material_{index}");
+    let id = &material.id;
+    let path = format!("{MATERIALS}/{id}");
     let name = &mesh.materials[index];
     // JSON's quoted string syntax matches USDA for valid Sculpt material names.
     let name = serde_json::to_string(name).map_err(io::Error::other)?;
     write!(
         out,
-        r#"        def Material "Material_{index}" (
+        r#"        def Material "{id}" (
             displayName = {name}
         ) {{
             token outputs:surface.connect = <{path}/Surface.outputs:surface>
@@ -264,7 +363,9 @@ fn write_material(
                 uniform token info:id = "UsdPreviewSurface"
 "#
     )?;
-    if material.atlas.is_some() {
+    let atlas = material.atlas.as_ref();
+    let has_color = atlas.is_some_and(|atlas| atlas.png.is_some());
+    if has_color {
         writeln!(
             out,
             "                color3f inputs:diffuseColor.connect = <{path}/BaseColor.outputs:rgb>"
@@ -282,10 +383,9 @@ fn write_material(
             "                color3f inputs:diffuseColor = ({r:?}, {g:?}, {b:?})"
         )?;
     }
-    let packed = material
-        .atlas
-        .as_ref()
-        .is_some_and(|atlas| atlas.packed.is_some());
+    let packed = atlas.is_some_and(|atlas| atlas.packed.is_some());
+    let normal = atlas.is_some_and(|atlas| atlas.normal.is_some());
+    let occlusion = atlas.is_some_and(|atlas| atlas.occlusion.is_some());
     if packed {
         writeln!(
             out,
@@ -298,6 +398,18 @@ fn write_material(
     } else {
         out.write_all(b"                float inputs:roughness = 1\n                float inputs:metallic = 0\n")?;
     }
+    if normal {
+        writeln!(
+            out,
+            "                normal3f inputs:normal.connect = <{path}/Normal.outputs:rgb>"
+        )?;
+    }
+    if occlusion {
+        writeln!(
+            out,
+            "                float inputs:occlusion.connect = <{path}/Occlusion.outputs:r>"
+        )?;
+    }
     out.write_all(b"                token outputs:surface\n            }\n")?;
     if material.atlas.is_some() {
         out.write_all(
@@ -308,44 +420,67 @@ fn write_material(
             }
 "#,
         )?;
-        write_texture(out, &path, index, false)?;
-        if packed {
-            write_texture(out, &path, index, true)?;
+        for (present, kind) in [
+            (has_color, Texture::BaseColor),
+            (packed, Texture::MetallicRoughness),
+            (normal, Texture::Normal),
+            (occlusion, Texture::Occlusion),
+        ] {
+            if present {
+                write_texture(out, &path, directory, index, kind)?;
+            }
         }
     }
     out.write_all(b"        }\n")
 }
 
-fn texture_path(index: usize, packed: bool) -> String {
-    let map = if packed {
-        "metallic-roughness"
-    } else {
-        "base-color"
-    };
-    format!("textures/{map}-{index}.png")
+#[derive(Clone, Copy)]
+enum Texture {
+    BaseColor,
+    MetallicRoughness,
+    Normal,
+    Occlusion,
+}
+
+impl Texture {
+    fn filename(self, index: usize) -> String {
+        let map = match self {
+            Self::BaseColor => "base-color",
+            Self::MetallicRoughness => "metallic-roughness",
+            Self::Normal => "normal",
+            Self::Occlusion => "occlusion",
+        };
+        format!("{map}-{index}.png")
+    }
 }
 
 fn write_texture(
     out: &mut LimitedOutput,
     path: &str,
+    directory: &str,
     index: usize,
-    packed: bool,
+    kind: Texture,
 ) -> io::Result<()> {
-    let file = texture_path(index, packed);
-    let (name, space, outputs) = if packed {
-        (
+    let file = kind.filename(index);
+    let (name, space, outputs) = match kind {
+        Texture::BaseColor => ("BaseColor", "sRGB", "float3 outputs:rgb"),
+        Texture::MetallicRoughness => (
             "MetallicRoughness",
             "raw",
             "float outputs:g\n                float outputs:b",
-        )
-    } else {
-        ("BaseColor", "sRGB", "float3 outputs:rgb")
+        ),
+        Texture::Normal => (
+            "Normal",
+            "raw",
+            "float4 inputs:scale = (2, 2, 2, 1)\n                float4 inputs:bias = (-1, -1, -1, 0)\n                float3 outputs:rgb",
+        ),
+        Texture::Occlusion => ("Occlusion", "raw", "float outputs:r"),
     };
     write!(
         out,
         r#"            def Shader "{name}" {{
                 uniform token info:id = "UsdUVTexture"
-                asset inputs:file = @{file}@
+                asset inputs:file = @{directory}/{file}@
                 token inputs:sourceColorSpace = "{space}"
                 float2 inputs:st.connect = <{path}/Texcoord.outputs:result>
                 token inputs:wrapS = "clamp"
@@ -356,34 +491,34 @@ fn write_texture(
     )
 }
 
-fn package(layer: &[u8], materials: &[Material]) -> Result<Vec<u8>, String> {
+fn package(
+    root: &str,
+    scene: UsdScene,
+    compression: CompressionMethod,
+    alignment: u16,
+) -> Result<Vec<u8>, String> {
     // Seekable writing patches local headers in-place and avoids ZIP data descriptors.
     let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Stored)
+        .compression_method(compression)
         .last_modified_time(zip::DateTime::default())
-        .with_alignment(64);
+        .with_alignment(alignment);
     let mut add = |path: &str, data: &[u8]| -> Result<(), String> {
         archive
             .start_file(path, options)
             .map_err(|error| error.to_string())?;
         archive.write_all(data).map_err(|error| error.to_string())
     };
-    add(ROOT, layer)?;
-    for (index, material) in materials.iter().enumerate() {
-        if let Some(atlas) = &material.atlas {
-            add(&texture_path(index, false), &atlas.png)?;
-            if let Some(packed) = &atlas.packed {
-                add(&texture_path(index, true), packed)?;
-            }
-        }
+    add(root, &scene.layer)?;
+    for (name, bytes) in &scene.assets {
+        add(&format!("{}/{name}", scene.directory), bytes)?;
     }
     let bytes = archive
         .finish()
         .map_err(|error| error.to_string())?
         .into_inner();
     if bytes.len() > USDZ_MAX_BYTES {
-        return Err("encoded USDZ exceeds 32 MiB".into());
+        return Err("encoded USD archive exceeds 32 MiB".into());
     }
     Ok(bytes)
 }

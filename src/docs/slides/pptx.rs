@@ -23,6 +23,9 @@ const DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const PRESENTATION: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
 const RELATIONS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const PACKAGE_RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+const OFFICE_MEDIA_REL: &str = "http://schemas.microsoft.com/office/2007/relationships/media";
+const OFFICE_MEDIA_NS: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+const OFFICE_MEDIA_EXT: &str = "{DAA4B4D4-6D71-4841-9C94-3DE7FCFB9230}";
 const CONTENT: &str = "application/vnd.openxmlformats-officedocument.presentationml";
 
 const WIDTH: u32 = 960 * 12_700;
@@ -124,14 +127,11 @@ impl Document {
         if slides.is_empty() && format != PowerPointFormat::Template {
             return Err("PPTX export requires at least one selected slide".into());
         }
-        if slides.iter().any(|slide| !slide.clips.is_empty()) {
-            return Err("PowerPoint exchange supports slide transitions and object effects. Use the native project for decks with attached WAV or WebM clips.".into());
-        }
         let notes = !visible && slides.iter().any(|slide| !slide.notes.is_empty());
         if !deck.masters.is_empty()
-            || slides
-                .iter()
-                .any(|slide| !slide.objects.is_empty() || !slide.playback.is_default())
+            || slides.iter().any(|slide| {
+                !slide.objects.is_empty() || !slide.clips.is_empty() || !slide.playback.is_default()
+            })
             || format != PowerPointFormat::Presentation
         {
             return mastered::encode(deck, &slides, notes, format);

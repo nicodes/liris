@@ -357,20 +357,36 @@ fn read_slide(
     };
     let mut keys = HashSet::new();
     let mut shape_ids = BTreeMap::new();
+    let mut media_ids = HashSet::new();
     for shape in super::media::slide_shapes(root)? {
         if !super::is_p(shape, "sp") {
-            let object = super::media::read_object(package, path, shape, scale, media_budget)?;
             let properties = shape
                 .descendants()
                 .find(|node| super::is_p(*node, "cNvPr"))
                 .ok_or("missing slide shape ID")?;
             let shape_id = properties.attribute("id").ok_or("missing slide shape ID")?;
-            if shape_ids
-                .insert(shape_id.to_owned(), object.id.clone())
-                .is_some()
-            {
+            if !media_ids.insert(shape_id) {
                 return Err("duplicate PowerPoint shape ID".into());
             }
+            if let Some(clip) = super::av::read_clip(package, path, shape, scale, media_budget)? {
+                if slide.clips.len() >= 4 {
+                    return Err("PowerPoint slide exceeds four playback clips".into());
+                }
+                slide.clips.push(clip);
+                continue;
+            }
+            let object = super::media::read_object(package, path, shape, scale, media_budget)?;
+            if slide
+                .clips
+                .iter()
+                .any(|clip| frames_overlap(clip.powerpoint_frame(), object.bounds))
+            {
+                return Err(
+                    "PowerPoint pictures and charts above overlapping media clips are unsupported"
+                        .into(),
+                );
+            }
+            shape_ids.insert(shape_id.to_owned(), object.id.clone());
             slide.objects.push(object);
             continue;
         }
@@ -411,6 +427,10 @@ fn read_slide(
     slide.custom = Some(local);
     slide.playback = super::super::playback::read(root, &shape_ids)?;
     Ok(slide)
+}
+
+fn frames_overlap([a_x, a_y, a_w, a_h]: [f32; 4], [b_x, b_y, b_w, b_h]: [f32; 4]) -> bool {
+    a_x < b_x + b_w && b_x < a_x + a_w && a_y < b_y + b_h && b_y < a_y + a_h
 }
 
 fn placeholder_kind(shape: Node<'_, '_>) -> Result<Option<(String, Kind)>, String> {

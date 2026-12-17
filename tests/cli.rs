@@ -3140,7 +3140,8 @@ fn renders_an_animated_range_and_one_based_png_sequence_from_the_same_snapshot()
             "jpeg",
             "jpg",
             "png",
-            "mov"
+            "mov",
+            "mp4"
         ])
     );
     assert_eq!(help["animation_limits"]["maximum_frames"], 600);
@@ -3261,6 +3262,41 @@ fn renders_an_animated_range_and_one_based_png_sequence_from_the_same_snapshot()
     assert_eq!(fs::read(workspace.0.join("animated.png")).unwrap(), data);
     workspace.fails(&["render", PROJECT, "frames", "--format", "sequence"]);
     assert_eq!(fs::read_dir(directory).unwrap().count(), 4);
+}
+
+#[test]
+fn animated_filename_selects_the_encoder_before_any_output_is_written() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", PROJECT, "--width", "144", "--height", "96"]);
+    video(&["apply", PROJECT, support::ANIMATED_BADGE]);
+    let original = fs::read(workspace.0.join(PROJECT)).unwrap();
+
+    for (mode, file, format, other) in [
+        ("video", "sky.GiF", "gif", "apng"),
+        ("draw", "test.APNG", "apng", "gif"),
+    ] {
+        for wrong in [other, "png", "jpeg", "lottie"] {
+            workspace.workspace_fails(mode, &["render", PROJECT, file, "--format", wrong]);
+            assert!(!workspace.0.join(file).exists());
+        }
+        let report = workspace.workspace_ok(
+            mode,
+            &[
+                "render", PROJECT, file, "--loop", "2", "--from", "6", "--to", "8",
+            ],
+        );
+        assert_eq!(report["format"], format);
+        let bytes = fs::read(workspace.0.join(file)).unwrap();
+        if format == "gif" {
+            assert_eq!(support::read_gif(&bytes).1.len(), 3);
+        } else {
+            assert_eq!(support::read_apng(&bytes).1.len(), 3);
+        }
+        workspace.workspace_fails(mode, &["render", PROJECT, file]);
+        assert_eq!(fs::read(workspace.0.join(file)).unwrap(), bytes);
+    }
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), original);
 }
 
 #[test]
@@ -15375,6 +15411,118 @@ fn docs_import_pptx_reopens_editable_deck_from_file_and_stdin() {
 }
 
 #[test]
+fn docs_slides_round_trip_embedded_clips_in_powerpoint_variants() {
+    use std::io::{Cursor, Read};
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let wav = support::pulse_wav(1, 48_000);
+    let video = include_bytes!("support/slide-exchange.webm");
+    fs::write(workspace.0.join("tone.wav"), &wav).unwrap();
+    fs::write(workspace.0.join("field.webm"), video).unwrap();
+    docs(&["new", PROJECT]);
+    docs(&["add-slide", PROJECT, "front", "--title", "Field test"]);
+    docs(&["add-slide", PROJECT, "private", "--hidden", "true"]);
+    docs(&["place-slide-clip", PROJECT, "front", "tone", "tone.wav"]);
+    docs(&[
+        "place-slide-clip",
+        PROJECT,
+        "front",
+        "motion",
+        "field.webm",
+        "--bounds",
+        "64,48,640,360",
+    ]);
+    docs(&["place-slide-clip", PROJECT, "private", "secret", "tone.wav"]);
+    let saved = fs::read(workspace.0.join(PROJECT)).unwrap();
+    for (extension, kind) in [
+        ("pptx", "presentation"),
+        ("potx", "template"),
+        ("ppsx", "slideshow"),
+    ] {
+        let output = format!("slides.{extension}");
+        docs(&[
+            "export-slides",
+            PROJECT,
+            &output,
+            "--visible",
+            "--if-revision",
+            "5",
+        ]);
+        let package = fs::read(workspace.0.join(&output)).unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(&package)).unwrap();
+        let mut content_types = String::new();
+        archive
+            .by_name("[Content_Types].xml")
+            .unwrap()
+            .read_to_string(&mut content_types)
+            .unwrap();
+        assert!(content_types.contains(&format!("presentationml.{kind}.main+xml")));
+        for (part, expected) in [
+            ("ppt/media/clip-1.wav", wav.as_slice()),
+            ("ppt/media/clip-2.webm", video.as_slice()),
+        ] {
+            let mut bytes = Vec::new();
+            archive
+                .by_name(part)
+                .unwrap()
+                .read_to_end(&mut bytes)
+                .unwrap();
+            assert_eq!(bytes, expected);
+        }
+        assert!(archive.by_name("ppt/media/clip-3.wav").is_err());
+        let imported = format!("reopened-{extension}.json");
+        docs(&["import", &imported, &output]);
+        let clips = docs(&["read-slide-playback", &imported, "slide-1"])["clips"].clone();
+        assert_eq!(clips.as_array().unwrap().len(), 2);
+        assert_eq!(clips[0]["id"], "tone");
+        assert_eq!(clips[0]["name"], "tone.wav");
+        assert_eq!(clips[0]["has_poster"], true);
+        assert_eq!(clips[1]["id"], "motion");
+        assert_eq!(clips[1]["media_type"], "video/webm");
+        assert_eq!(clips[1]["bounds"], json!([64.0, 48.0, 640.0, 360.0]));
+        assert_eq!(clips[1]["has_poster"], true);
+        workspace.workspace_fails("docs", &["export-slides", PROJECT, &output]);
+        assert_eq!(fs::read(workspace.0.join(output)).unwrap(), package);
+    }
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), saved);
+
+    let package = fs::read(workspace.0.join("slides.pptx")).unwrap();
+    let mut source = zip::ZipArchive::new(Cursor::new(package)).unwrap();
+    let mut trimmed = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..source.len() {
+        let mut part = source.by_index(index).unwrap();
+        let name = part.name().unwrap().into_owned();
+        let mut data = Vec::new();
+        part.read_to_end(&mut data).unwrap();
+        if name == "ppt/slides/slide1.xml" {
+            let xml = String::from_utf8(data).unwrap();
+            let changed = xml.replace(
+                r#"r:embed="rId4"/></p:ext>"#,
+                r#"r:embed="rId4"><p14:trim st="100" end="120"/></p14:media></p:ext>"#,
+            );
+            assert_ne!(changed, xml);
+            data = changed.into_bytes();
+        }
+        trimmed
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        trimmed.write_all(&data).unwrap();
+    }
+    fs::write(
+        workspace.0.join("trimmed.pptx"),
+        trimmed.finish().unwrap().into_inner(),
+    )
+    .unwrap();
+    let failure = workspace
+        .workspace_command("docs", &["import", "trimmed.json", "trimmed.pptx"])
+        .output()
+        .unwrap();
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("trim"));
+    assert!(!workspace.0.join("trimmed.json").exists());
+}
+
+#[test]
 fn docs_outline_previews_and_imports_as_one_guarded_edit() {
     let workspace = Workspace::new();
     let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
@@ -25391,4 +25539,69 @@ fn xfl_import_preserves_static_motion_guide_and_nested_graphic_exposure() {
     assert!(!frame(0).contains("#4c8574"));
     assert!(frame(2).contains("#4c8574"));
     assert!(!frame(2).contains("xfl-1-0-1"));
+}
+
+#[test]
+fn sculpt_standalone_usd_preserves_assets_and_refuses_unsafe_outputs() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    fs::write(workspace.0.join("tri.obj"), support::TRIANGLE_OBJ).unwrap();
+    sculpt(&["import", PROJECT, "tri.obj"]);
+    let report = sculpt(&["export", PROJECT, "raw.usda", "--format", "usd"]);
+    assert_eq!(report["assets"], json!([]));
+    let stdout = workspace
+        .workspace_command("sculpt", &["export", PROJECT, "-", "--format", "usd"])
+        .output()
+        .unwrap();
+    assert!(stdout.status.success());
+    assert_eq!(
+        stdout.stdout,
+        fs::read(workspace.0.join("raw.usda")).unwrap()
+    );
+
+    sculpt(&[
+        "create-texture",
+        PROJECT,
+        "--material",
+        "Stone",
+        "--tile",
+        "1001",
+        "--width",
+        "2",
+        "--height",
+        "2",
+        "--background",
+        "#804020",
+    ]);
+    let path = workspace.0.join(PROJECT);
+    let native = fs::read(&path).unwrap();
+    let report = sculpt(&["export", PROJECT, "é [model].usd", "--if-revision", "1"]);
+    assert_eq!(report["format"], "usd");
+    let sidecar = report["assets"][0].as_str().unwrap();
+    let layer = fs::read_to_string(workspace.0.join("é [model].usd")).unwrap();
+    assert!(layer.starts_with("#usda 1.0"));
+    assert!(layer.contains(&format!("@{sidecar}@")));
+    let asset = workspace.0.join(sidecar);
+    let original = fs::read(&asset).unwrap();
+    assert!(original.starts_with(b"\x89PNG\r\n\x1a\n"));
+    workspace.workspace_fails("sculpt", &["export", PROJECT, "é [model].usd"]);
+    fs::remove_file(workspace.0.join("é [model].usd")).unwrap();
+    workspace.workspace_fails("sculpt", &["export", PROJECT, "é [model].usd"]);
+    assert_eq!(fs::read(asset).unwrap(), original);
+    assert!(!workspace.0.join("é [model].usd").exists());
+    for args in [
+        vec!["export", PROJECT, "stale.usd", "--if-revision", "0"],
+        vec!["export", PROJECT, "conflict.usd", "--format", "glb"],
+        vec!["export", PROJECT, "wrong.txt", "--format", "usd"],
+    ] {
+        workspace.workspace_fails("sculpt", &args);
+        assert!(!workspace.0.join(args[2]).exists());
+    }
+    let stdout = workspace
+        .workspace_command("sculpt", &["export", PROJECT, "-", "--format", "usd"])
+        .output()
+        .unwrap();
+    assert!(!stdout.status.success());
+    assert!(stdout.stdout.is_empty());
+    assert_eq!(fs::read(path).unwrap(), native);
 }
