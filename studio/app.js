@@ -1,5 +1,6 @@
 const $ = selector => document.querySelector(selector)
-const icon = name => `<svg aria-hidden="true" class="i"><use href="/icons.svg#${name}"/></svg>`
+const iconSource = location.protocol === 'liris-studio:' ? '#liris-studio-icon-' : '/icons.svg#'
+const icon = name => `<svg aria-hidden="true" class="i"><use href="${iconSource}${name}"/></svg>`
 const button = (action, glyph, title, classes = '') =>
   `<button type="button" class="icon ${classes}" data-action="${action}" aria-label="${title}" title="${title}">${icon(glyph)}</button>`
 const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
@@ -27,6 +28,7 @@ function title(layer) {
 const projectPrefix = location.pathname.match(/^\/projects\/[0-9a-f]{32}\/?$/)?.[0].replace(/\/$/, '') || ''
 let project, importing = false
 let openInspection
+let openPluginBounce
 let canvasComponentsPanel, canvasPenpotPanel, drawCompoundPanel, drawAppearancePanel, vectorPdfPanel, drawAnimationImportPanel
 let doc, busy = false, drag, preview, pen, toastTimer, polling = false, symbolStudio, compositionEditor
 let stateTag = null, stateReadEpoch = 0
@@ -385,6 +387,7 @@ function mount() {
       <div id="project-list" role="group" aria-label="Local projects"></div>
       <p id="project-list-status" role="status" hidden></p>
       <div class="project-actions">
+        <button type="button" data-action="plugin-bounce-open" hidden>External plug-in bounce…</button>
         <button type="button" data-action="inspection-open">Inspect app…</button>
         <button type="button" data-action="preferences-open">Preferences…</button>
         <button type="button" id="open-new-project">${icon('plus')}New project…</button>
@@ -738,7 +741,7 @@ function mount() {
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP details">
@@ -790,6 +793,10 @@ function mount() {
     session:()=>({grid,overridden:sessionGridOverride!==null}),
     sessionGrid:value=>{sessionGridOverride=value;applyGridPreference();draw()},
     focus:()=>focusControl($('.project-name')),
+  })
+  openPluginBounce=setupPluginBounce({
+    prefix:projectPrefix,revision:()=>doc?.revision,reply:jsonReply,current:downloadIsCurrent,
+    reload:reloadState,download:saveDownload,focus:()=>focusControl($('.project-name')),
   })
   setupArrange()
   setupPublication()
@@ -4417,6 +4424,7 @@ function syncWorkspace() {
   imageExport.classList.toggle('photo-export-primary', photo)
   imageExport.innerHTML = photo ? icon('download') + 'Export image' : icon('chevron-down')
   $('.export-actions > [data-board-export]').hidden = photo || video || audio || docs || sculpt
+  $('#project-menu [data-action="plugin-bounce-open"]').hidden = mode !== 'audio'
   $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
   $('#project-menu [data-action="place-smart"]').hidden = !photo
   $('#project-menu [data-action="draw-compounds-open"]').hidden = mode !== 'draw'
@@ -4790,7 +4798,11 @@ function setupStoryEditor() {
   dialog.addEventListener('close',()=>{
     const opener=storySession?.opener
     storySession=undefined
-    focusControl(opener)||focusControl(opener?.dataset.action ? $(attributeSelector('data-action',opener.dataset.action)) : null)||focusControl($('#stage'))
+    if (focusControl(opener)) return
+    const action = opener?.dataset.action
+    if (action && [...document.querySelectorAll(attributeSelector('data-action', action))]
+        .some(control => focusControl(control, false))) return
+    focusControl($('#stage'))
   })
   dialog.addEventListener('input',event=>{
     if(event.target.name==='paragraph') showStoryParagraph()
@@ -25154,7 +25166,7 @@ function focusInspector() {
   setInspectorOpen(true)
   const panel = $('#inspector')
   const tabButton = [...panel.querySelectorAll('.tabs button')].find(controlCanFocus)
-  if (!focusControl(tabButton) && !focusControl(panel)) focusWorkspace()
+  if (!focusControl(tabButton, false) && !focusControl(panel, false)) focusWorkspace()
 }
 
 function toggleInspector() {
@@ -25175,19 +25187,20 @@ function pickInPanel(panel) {
 function focusProjectItems(priorSelector) {
   const left = $('#layers'), right = $('#inspector')
   if (controlCanFocus(left)) {
-    focusControl(pickInPanel(left) || left)
+    focusControl(pickInPanel(left) || left, false)
     return
   }
   const special = mode === 'audio' && audioView === 'beats' ? $('#beats-pattern-select')
     : mode === 'docs' && docsView === 'sheets' ? $('#sheet-tabs [aria-pressed="true"]')
     : mode === 'docs' && docsView === 'slides' ? $('#slides-navigator [aria-pressed="true"]') : null
-  if (focusControl(special)) return
+  if (focusControl(special, false)) return
   if (['draw', 'photo', 'video', 'audio', 'canvas', 'docs'].includes(mode) && !special) {
     tab = 'layers'
     panels()
     setInspectorOpen(true)
     const prior = priorSelector && right.querySelector(priorSelector)
-    if (focusControl(prior) || focusControl(pickInPanel(right)) || focusControl(right.querySelector('[data-action="tab:layers"]'))) return
+    if (focusControl(prior, false) || focusControl(pickInPanel(right), false)
+        || focusControl(right.querySelector('[data-action="tab:layers"]'), false)) return
   }
   focusInspector()
 }
@@ -25273,6 +25286,7 @@ function setupStudioKeyboard() {
     region.addEventListener('keydown', event => moveListFocus(event, region, selector))
   }
   const left = $('#layers'), right = $('#inspector')
+  const narrowInspectorOpen = () => right.classList.contains('show') && controlCanFocus($('[data-action="panel"]'))
   for (const panel of [left, right]) panel.addEventListener('keydown', event => {
     const list = event.target.closest('.layerlist, .board-list, .audio-clip-list, .docs-outline')
     if (list) moveListFocus(event, list, projectItemControls)
@@ -25280,15 +25294,18 @@ function setupStudioKeyboard() {
   right.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing
       || event.target.closest('input, select, textarea, [contenteditable]')) return
-    if (right.classList.contains('show') && controlCanFocus($('[data-action="panel"]'))) {
+    if (narrowInspectorOpen()) {
       event.preventDefault()
       toggleInspector()
     }
   })
   let panelFocus, previousWidth
   document.addEventListener('focusin', event => {
-    const panel = event.target.closest('#layers, #inspector')
-    panelFocus = panel ? {panel, control: event.target, selector: controlSelector(event.target)} : null
+    const control = event.target
+    const panel = control.closest('#layers, #inspector')
+    if (!panel && control.closest('.workspace') && !control.closest('dialog[open], [popover]:popover-open')
+        && narrowInspectorOpen()) setInspectorOpen(false)
+    panelFocus = panel ? {panel, control, selector: controlSelector(control)} : null
   })
   new ResizeObserver(([entry]) => {
     const width = entry.contentRect.width
@@ -26932,7 +26949,12 @@ function syncLayeredPhotoButtons() {
     else if (!link.hasAttribute('href')) link.href = svgExportURL(activeBoard())
   }
   for (const {key, projectOnly} of photoFormats) {
-    if (projectOnly) $('#photo-export-' + key).disabled = smart || Boolean(layeredPhotoDownload) || key === 'ora' && masked
+    if (!projectOnly) continue
+    const control = $('#photo-export-' + key)
+    control.disabled = smart || key === 'ora' && masked
+    // Keep the focused download control in the tab order until the request finishes.
+    if (layeredPhotoDownload) control.setAttribute('aria-disabled', 'true')
+    else control.removeAttribute('aria-disabled')
   }
 }
 
@@ -28006,6 +28028,9 @@ document.addEventListener('click', async event => {
   } else if (action === 'preferences-open') {
     $('#project-menu').hidePopover()
     preferencesPanel.open()
+  } else if (action === 'plugin-bounce-open') {
+    $('#project-menu').hidePopover()
+    openPluginBounce()
   } else if (action === 'select-board') {
     if (mode === 'canvas' && tab === 'pages') tab = 'design'
     changeView(mode, value, 'pushState')

@@ -11,12 +11,13 @@ gitleaks = "8.30.1"
 task.run_auto_install = false
 
 [env]
+LIRIS_ELECTRON_VERSION = "45.8.1"
 CARGO_INCREMENTAL = "0"
 CARGO_TARGET_DIR = ".artifacts/rust-target"
 
 [tasks.help]
 description = "List local developer tasks"
-run = "echo 'mise run setup | build | test | test:lint | test:unit | test:security | fmt | clean'"
+run = "echo 'mise run setup | build | test | test:lint | test:unit | test:security | setup:desktop | build:desktop | e2e:desktop | e2e:keyboard | fmt | clean'"
 
 [tasks.setup]
 description = "Install locked tools and fetch Cargo dependencies"
@@ -37,13 +38,29 @@ test -n "$version"
 test "$(".artifacts/build/$binary" --version | tr -d '\r')" = "liris $version"
 '''
 
+[tasks."setup:desktop"]
+description = "Cache the verified Electron archive for this platform"
+run = "bash studio/desktop/task.sh setup"
+
+[tasks."build:desktop"]
+description = "Package Studio with the already built native CLI"
+run = "bash studio/desktop/task.sh build"
+
+[tasks."e2e:desktop"]
+description = "Exercise an existing packaged Studio in a native window"
+run = "bash studio/desktop/task.sh smoke"
+
+[tasks."e2e:keyboard"]
+description = "Check keyboard editing and saved outputs with local Playwright CLI and Chromium"
+run = "bash studio/desktop/task.sh keyboard"
+
 [tasks.test]
 description = "Run all implemented checks with the pinned Akros recipe"
 run = "akros recipe test"
 
 [tasks."test:lint"]
 description = "Check project configuration, workflows, formatting and Rust diagnostics"
-run = ["akros check", "actionlint", "cargo fmt --all --check", "cargo clippy --locked --workspace --all-targets -- -D warnings"]
+run = ["akros check", "actionlint", "shellcheck -x studio/desktop/package.sh studio/desktop/runtime.sh studio/desktop/setup.sh studio/desktop/task.sh tests/studio-desktop/smoke.sh tests/studio-keyboard/run.sh", "cargo fmt --all --check", "cargo clippy --locked --workspace --all-targets -- -D warnings"]
 
 [tasks."test:unit"]
 description = "Run Rust library, CLI and Studio tests"

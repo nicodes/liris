@@ -1,0 +1,7 @@
+{
+  "name": "liris-studio",
+  "productName": "Liris Studio",
+  "version": "0.1.0",
+  "private": true,
+  "main": "main.cjs"
+}

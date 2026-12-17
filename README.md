@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 427213d6a9f56f16fbe9fd8a8e5bb098baf88eba4c7849ce9847a0e59afa1a92 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f0a63121ea842df1227ddadc0f299e762fc62890cf96662a928abe854a242988 -->
 
 # Liris
 
@@ -43,6 +43,29 @@ Open the workspace menu in the top left and choose **Canvas** to add or reframe 
 Use the selection tool to resize an unlocked shape or group from a corner. Hold Shift to keep its proportions or Alt to resize around the center. Drag the round handle to rotate. Hold Shift to snap to 15° increments. Escape cancels the preview. Each completed gesture saves a single edit. The inspector also accepts numeric transforms.
 
 The project menu can create drawings, import SVG, JPEG, PNG, ORA, PSD, PSB, WAV, BWF, AIFF, FLAC or MIDI and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options.
+
+### Open the desktop editor
+
+The desktop window and the browser use the same Studio controls. The desktop app starts its own Rust engine on a private pipe. It opens no listening port. Device access is disabled in this build. Use browser Studio to record from a microphone or MIDI input. Your agent can edit the same file with the CLI. A stale edit prompts you to reload the current project.
+
+To package a local build, run `mise run setup` and `mise run build` first. Then run these commands from the repository root on x86-64 Linux, Apple silicon or x86-64 Windows with Bash. The setup step downloads and verifies the pinned Electron runtime. The packaging step uses the CLI you already built.
+
+```sh
+mise run setup:desktop
+mise run build:desktop
+```
+
+The build prints the executable path. Open it to choose a project, or pass the path to an existing JSON project. For example, on Linux you can open the drawing from Getting started with a separate project library.
+
+```sh
+editor=".artifacts/desktop/$(cat .artifacts/desktop/linux-x64.current)/editor"
+mkdir -p studio-library
+"$editor/liris-studio" lake.json --library studio-library --title "Lake study"
+```
+
+For macOS the bundle is `Liris Studio.app`. For Windows, launch `Liris Studio.exe`. These are development builds. The macOS build uses an ad hoc signature.
+
+To check a package with a graphical session, use `mise run e2e:desktop`. It edits a disposable drawing, makes a concurrent CLI edit, checks the export and reopens the file. On Linux you can use `xvfb-run -a mise run e2e:desktop` with a working Chromium sandbox. For the separate browser keyboard check, install Playwright CLI and Chromium and run `mise run e2e:keyboard`. Set `LIRIS_PLAYWRIGHT_CONFIG` for a custom browser configuration and `LIRIS_KEYBOARD_PORT` to change the default port of 4508.
 
 ### Set local and project preferences
 
@@ -1843,6 +1866,26 @@ Tempo accepts 10 to 522 BPM. CLI swing and velocity run from 0 to 1. Studio show
 Without placements, the first pattern plays. Once you place a pattern, all unmuted placements play alongside recorded clips. Overlapping sounds mix together. Use `set-placement` to move or mute one occurrence. CLI tracks 0 through 15 correspond to tracks 1 through 16 in Studio. Remove placements before removing a pattern. A new sequence uses the existing project sample rate or starts at 48 kHz.
 
 A sequence holds up to 32 patterns of 1 to 16 bars each, 4,096 notes in total and 128 placements. Playback allows up to 65,536 sounding notes after repetition and 32 million sample frames summed over those notes. The project audio duration limit also applies. WAV, AIFF and QuickTime mixes include the sequence. OTIO and FCPXML exports reject projects containing patterns.
+
+### Process a track in an external plug-in host
+
+In **Audio**, open the project menu and choose **External plug-in bounce**. Select a track and a range in sample frames. The ZIP includes `input.wav` and a request that identifies the revision, range and audio. Process the stereo WAV in your own host. Return a stereo WAV at the same sample rate with exactly the original frame count. Keep the ZIP unchanged. Liris reads the audio and request without loading the plug-in.
+
+This example uses `mix.wav` from the earlier clip edit. It sends 8,400 frames to an external app. To try a round trip with only the CLI, the second project below simulates the return by applying a quieter gain to the same audio.
+
+```sh
+liris audio import original.json mix.wav --id voice
+liris audio plugin-bounce-tracks original.json --if-revision 0
+liris audio export-plugin-bounce original.json processing.zip --track audio-1 --from 0 --to 8400 --if-revision 0
+liris audio import gain-test.json mix.wav --id voice
+liris audio set-clip gain-test.json voice --gain-db -6 --if-revision 0
+liris audio bounce gain-test.json return.wav --bit-depth 24
+liris audio inspect-plugin-bounce original.json processing.zip return.wav --id quieter --plugin "Gain test" --if-revision 0
+liris audio import-plugin-bounce original.json processing.zip return.wav --id quieter --plugin "Gain test" --if-revision 0 --approve true
+liris audio inspect original.json quieter
+```
+
+Inspect the return before approving it. The new clip starts muted at the requested position so the original mix stays audible. Mute the original and unmute the new clip to audition this full-length example. If the project has changed, export a fresh request. A request covers up to one million sample frames.
 
 ### Automate a mix
 

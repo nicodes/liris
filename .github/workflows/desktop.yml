@@ -1,0 +1,51 @@
+name: desktop
+run-name: Validate packaged Studio at ${{ github.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Expected source commit on main
+        type: string
+        required: true
+permissions: {}
+jobs:
+  packaged:
+    permissions:
+      contents: read
+    if: github.ref == 'refs/heads/main'
+    name: Studio (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Confirm source
+        env:
+          EXPECTED: ${{ inputs.source }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - uses: ./.akros
+        with:
+          cache: cargo
+      - name: Prepare Rust and the pinned desktop runtime
+        run: |
+          mise run setup
+          mise run setup:desktop
+      - name: Build the CLI and package Studio
+        run: |
+          mise run build
+          mise run build:desktop
+      - name: Exercise the editor and reopen the project
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a mise run e2e:desktop
+          else
+            mise run e2e:desktop
+          fi

@@ -2,6 +2,7 @@ pub(crate) mod beat_export;
 pub(crate) mod instruments;
 pub(crate) mod midi_import;
 pub(crate) mod mixer;
+pub(crate) mod plugin_bounce;
 pub(crate) mod recording;
 
 use std::{
@@ -69,6 +70,10 @@ pub(super) const VERBS: &[&str] = &[
     "bounce",
     "export-midi",
     "export-stems",
+    "plugin-bounce-tracks",
+    "export-plugin-bounce",
+    "inspect-plugin-bounce",
+    "import-plugin-bounce",
     "apply",
     "undo",
     "redo",

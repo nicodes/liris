@@ -21,6 +21,7 @@ pub use draw_animation_import::{
 mod arrange;
 mod artboards;
 mod audio;
+pub use audio::plugin_bounce;
 mod boolean;
 mod bounded_output;
 mod bounds;

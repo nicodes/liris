@@ -1,5 +1,6 @@
 mod action_recipes;
 mod asset_links;
+mod desktop;
 mod draw_animation;
 mod extensions;
 mod revisions;
@@ -14,6 +15,7 @@ mod inspection;
 mod library;
 mod material;
 mod photo_depth;
+mod plugin_bounce;
 mod preferences;
 mod sbs;
 
@@ -35,7 +37,7 @@ use std::{
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Method, Request, Response, StatusCode,
-    body::{Bytes, Incoming},
+    body::{Body, Bytes},
     header::{
         CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, HOST, HeaderMap,
         HeaderName, HeaderValue, IF_NONE_MATCH, ORIGIN, TRANSFER_ENCODING, X_CONTENT_TYPE_OPTIONS,
@@ -422,6 +424,7 @@ pub(super) fn help() -> Value {
         "photo_routes":photo_routes,
         "examples":["liris studio drawing.json", "liris studio drawing.json --port 4391 --title Drawing"]
     });
+    help["desktop_bridge"] = json!("liris studio --stdio PROJECT [--library DIR] [--title NAME]");
     help["png_export"] = json!(
         "GET [PROJECT_PREFIX]/export.png with optional revision, board, frame, scale and background query options. A supplied revision must match the current project revision."
     );
@@ -828,6 +831,15 @@ pub(super) fn help() -> Value {
         "project":"GET or POST [PROJECT_PREFIX]/preferences-project",
         "write":"Provide revision and either a changes object or reset:true."
     });
+
+    help["plugin_bounce_routes"] = json!({
+        "tracks":"GET [PROJECT_PREFIX]/plugin-bounce-tracks?revision=N",
+        "prepare":"GET [PROJECT_PREFIX]/plugin-bounce.zip?revision=N&track=ID&from=START&to=END",
+        "preview":"POST [PROJECT_PREFIX]/plugin-bounce-preview",
+        "import":"POST [PROJECT_PREFIX]/plugin-bounce-import",
+        "body":"Provide revision, id, plugin, packet_base64 and take_base64. Import also requires approved:true.",
+        "scope":"Process the request WAV in a trusted external plug-in host. Studio embeds the approved returned WAV as a muted alternate."
+    });
     help["canvas_penpot_routes"] = json!({
         "inspect_input":"POST /inspect-penpot",
         "open":"POST /import-penpot[?allow_loss=true]",
@@ -877,15 +889,34 @@ pub(super) fn run(args: &[String]) -> Result<Option<Value>, String> {
     if args.is_empty() || matches!(args, [flag] if flag == "--help" || flag == "-h") {
         return Ok(Some(help()));
     }
+    let (native, args) = if args.first().is_some_and(|argument| argument == "--stdio") {
+        (true, &args[1..])
+    } else {
+        (false, args)
+    };
+    if native
+        && args
+            .get(1..)
+            .unwrap_or_default()
+            .chunks_exact(2)
+            .any(|pair| matches!(pair[0].as_str(), "--port" | "--progress-port"))
+    {
+        return Err("The Studio desktop bridge does not accept network ports".into());
+    }
     let options = parse_options(args)?;
     let (studio, port) = Studio::open(options).map_err(|error| error.message)?;
-    tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .max_blocking_threads(4)
         .build()
-        .map_err(|error| error.to_string())?
-        .block_on(serve(studio, port))
         .map_err(|error| error.to_string())?;
+    if native {
+        desktop::serve(studio, &runtime).map_err(|error| error.to_string())?;
+    } else {
+        runtime
+            .block_on(serve(studio, port))
+            .map_err(|error| error.to_string())?;
+    }
     Ok(None)
 }
 
@@ -1020,6 +1051,9 @@ impl Studio {
         }
         if endpoint == "extensions" {
             return extensions::list(self, query);
+        }
+        if matches!(endpoint, "plugin-bounce-tracks" | "plugin-bounce.zip") {
+            return plugin_bounce::get(self, id, endpoint, query);
         }
         if revisions::matches(endpoint) {
             return revisions::get(self, id, endpoint, query);
@@ -2964,6 +2998,7 @@ impl Studio {
         cancelled: &AtomicBool,
     ) -> ApiResult<Reply> {
         match action {
+            Post::PluginBounce(request) => request.execute(self, &body),
             Post::PdfVerify(project) => {
                 self.map_project(project.as_deref())?;
                 let _slot = self.png_exports.try_acquire().map_err(|_| {
@@ -4423,6 +4458,7 @@ enum Post {
     AssetLink(asset_links::Request),
     Preferences(preferences::Request),
     Extension(extensions::Request),
+    PluginBounce(plugin_bounce::Import),
     PdfRecognize(Option<String>),
     RevisionReview(Option<String>, bool),
     ActionRecipe(action_recipes::Request),
@@ -4547,6 +4583,9 @@ impl Post {
         let (project, endpoint) = project_route(path);
         if let Some(request) = extensions::Request::parse(project, endpoint, query) {
             return request.map(Self::Extension);
+        }
+        if matches!(endpoint, "plugin-bounce-preview" | "plugin-bounce-import") {
+            return plugin_bounce::Import::parse(project, endpoint, query).map(Self::PluginBounce);
         }
         if matches!(
             endpoint,
@@ -6705,6 +6744,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/inspection.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/plugin-bounce.js" => (
+            include_bytes!("../studio/plugin-bounce.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/penpot.js" => (
             include_bytes!("../studio/penpot.js"),
             "text/javascript; charset=utf-8",
@@ -6919,13 +6962,22 @@ fn font_axes_header(headers: &HeaderMap) -> ApiResult<liris::FontAxes> {
         .map(Option::unwrap_or_default)
 }
 
-async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> ApiResult<Bytes> {
+async fn bounded_body<B>(action: &Post, headers: &HeaderMap, body: B) -> ApiResult<Bytes>
+where
+    B: Body<Data = Bytes>,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     // Empty text and delimited files produce an empty paragraph or sheet.
     let minimum = usize::from(!matches!(
         action,
         Post::ImportTxt | Post::ImportDelimited(_) | Post::ImportSheet(..)
     ));
     let (media, limit, error) = match action {
+        Post::PluginBounce(_) => (
+            JSON,
+            plugin_bounce::MAX_BODY,
+            "Expected an external bounce request package and returned WAV in JSON",
+        ),
         Post::Inspection(_) => (
             JSON,
             liris::inspection::MAX_INPUT_BYTES,
@@ -7244,14 +7296,33 @@ async fn bounded_body(action: &Post, headers: &HeaderMap, body: Incoming) -> Api
     Ok(bytes)
 }
 
-async fn dispatch(studio: Arc<Studio>, request: Request<Incoming>) -> ApiResult<Reply> {
+#[derive(Clone, Copy)]
+enum Transport {
+    Loopback,
+    Desktop,
+}
+
+async fn dispatch<B>(
+    studio: Arc<Studio>,
+    request: Request<B>,
+    transport: Transport,
+) -> ApiResult<Reply>
+where
+    B: Body<Data = Bytes>,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     let (parts, body) = request.into_parts();
     let is_post = parts.method == Method::POST;
-    if !permitted(&studio, &parts.headers, is_post) {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            format!("Open Studio at http://{}", studio.authority),
-        ));
+    let allowed = match transport {
+        Transport::Loopback => permitted(&studio, &parts.headers, is_post),
+        Transport::Desktop => desktop::permitted(&parts.headers, is_post),
+    };
+    if !allowed {
+        let message = match transport {
+            Transport::Loopback => format!("Open Studio at http://{}", studio.authority),
+            Transport::Desktop => "Open Studio in the packaged editor".into(),
+        };
+        return Err(ApiError::new(StatusCode::FORBIDDEN, message));
     }
     let path = parts.uri.path();
     if parts.uri.authority().is_some()
@@ -8118,7 +8189,7 @@ async fn serve(mut studio: Studio, port: u16) -> io::Result<()> {
             let service = service_fn(move |request| {
                 let studio = Arc::clone(&studio);
                 async move {
-                    let reply = dispatch(studio, request)
+                    let reply = dispatch(studio, request, Transport::Loopback)
                         .await
                         .unwrap_or_else(ApiError::into_reply);
                     Ok::<_, Infallible>(reply)

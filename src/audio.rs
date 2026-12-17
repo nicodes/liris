@@ -21,6 +21,7 @@ pub use mixer::{
 mod linked;
 pub(crate) use linked::ImportedAudio;
 pub(crate) use linked::LinkedAudioEdit;
+pub mod plugin_bounce;
 mod pool;
 mod sequence;
 mod stems;
@@ -128,6 +129,8 @@ struct Clip {
         skip_serializing_if = "Option::is_none"
     )]
     bwf: Option<Bwf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    external_bounce: Option<plugin_bounce::ExternalBounceOrigin>,
     #[serde(
         default,
         deserialize_with = "super::present",
@@ -150,6 +153,9 @@ struct Clip {
 
 impl Clip {
     fn validate(&self) -> Result<(), String> {
+        if let Some(origin) = &self.external_bounce {
+            origin.validate()?;
+        }
         validate_id(&self.id)?;
         if let Some(name) = &self.name {
             crate::presentation::validate_name(name)?;
@@ -413,6 +419,7 @@ impl WavPlacement {
             track_locked: false,
             linked_layer: None,
             bwf,
+            external_bounce: None,
             fade_in: None,
             fade_out: None,
         };
@@ -764,6 +771,7 @@ impl Document {
                 track_locked: false,
                 linked_layer: None,
                 bwf: None,
+                external_bounce: None,
                 fade_in: None,
                 fade_out: None,
             },

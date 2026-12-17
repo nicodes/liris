@@ -27616,3 +27616,92 @@ fn extension_manifest_registry_review_replay_and_run_last_require_both_revisions
         json!([])
     );
 }
+
+#[test]
+fn plugin_bounce_cli_round_trips_muted_audio_with_undo() {
+    use std::io::Read;
+    let ws = Workspace::new();
+    fs::write(ws.0.join("dry.wav"), support::pulse_wav(2, 48000)).unwrap();
+    ws.workspace_ok("audio", &["import", PROJECT, "dry.wav"]);
+    let metadata = ws.workspace_ok(
+        "audio",
+        &["plugin-bounce-tracks", PROJECT, "--if-revision", "0"],
+    );
+    let track = metadata["tracks"][0]["id"].as_str().unwrap();
+    ws.workspace_ok(
+        "audio",
+        &[
+            "export-plugin-bounce",
+            PROJECT,
+            "request.zip",
+            "--track",
+            track,
+            "--from",
+            "4",
+            "--to",
+            "36",
+            "--if-revision",
+            "0",
+        ],
+    );
+    let mut zip = zip::ZipArchive::new(fs::File::open(ws.0.join("request.zip")).unwrap()).unwrap();
+    let mut data = Vec::new();
+    zip.by_name("input.wav")
+        .unwrap()
+        .read_to_end(&mut data)
+        .unwrap();
+    fs::write(ws.0.join("wet.wav"), data).unwrap();
+    let inspect = ws.workspace_ok(
+        "audio",
+        &[
+            "inspect-plugin-bounce",
+            PROJECT,
+            "request.zip",
+            "wet.wav",
+            "--id",
+            "return",
+            "--plugin",
+            "Local gain",
+            "--if-revision",
+            "0",
+        ],
+    );
+    assert_eq!(inspect["take"]["frames"], 32);
+    assert_eq!(inspect["new_clip_muted"], true);
+    let before = fs::read(ws.0.join(PROJECT)).unwrap();
+    let mut insert = vec![
+        "import-plugin-bounce",
+        PROJECT,
+        "request.zip",
+        "wet.wav",
+        "--id",
+        "return",
+        "--plugin",
+        "Local gain",
+        "--if-revision",
+        "0",
+    ];
+    ws.workspace_fails("audio", &insert);
+    assert_eq!(fs::read(ws.0.join(PROJECT)).unwrap(), before);
+    insert.extend(["--approve", "true"]);
+    assert_eq!(ws.workspace_ok("audio", &insert)["revision"], 1);
+    ws.workspace_fails("audio", &insert);
+    let saved = ws.workspace_ok("audio", &["inspect", PROJECT]);
+    let clip = saved["audio"]["clips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|clip| clip["id"] == "return")
+        .unwrap();
+    assert_eq!(clip["start"], 4);
+    assert_eq!(clip["muted"], true);
+    assert_eq!(clip["external_bounce"]["plug_in"], "Local gain");
+    ws.workspace_ok("audio", &["undo", PROJECT, "--if-revision", "1"]);
+    assert_eq!(
+        ws.workspace_ok("audio", &["inspect", PROJECT])["audio"]["clips"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}

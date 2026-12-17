@@ -266,6 +266,111 @@ impl Reply {
 }
 
 #[test]
+fn studio_desktop_frames_share_project_revisions_and_export() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let mut running = Running(
+        workspace
+            .liris()
+            .args(["studio", "--stdio", "main.json"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut exchange = |method: &str, target: &str, origin: &str, body: Option<Value>| {
+        let header = serde_json::to_vec(&json!({
+            "method":method,"target":target,
+            "headers":[["origin",origin],["content-type","application/json"]]
+        }))
+        .unwrap();
+        let body = body
+            .map(|data| serde_json::to_vec(&data).unwrap())
+            .unwrap_or_default();
+        let input = running.0.stdin.as_mut().unwrap();
+        for data in [
+            &(header.len() as u32).to_be_bytes()[..],
+            &(body.len() as u32).to_be_bytes()[..],
+            &header,
+            &body,
+        ] {
+            input.write_all(data).unwrap();
+        }
+        input.flush().unwrap();
+        let stdout = running.0.stdout.as_mut().unwrap();
+        let mut prefix = [0; 8];
+        stdout.read_exact(&mut prefix).unwrap();
+        let mut reply = vec![0; u32::from_be_bytes(prefix[..4].try_into().unwrap()) as usize];
+        let mut bytes = vec![0; u32::from_be_bytes(prefix[4..].try_into().unwrap()) as usize];
+        stdout.read_exact(&mut reply).unwrap();
+        stdout.read_exact(&mut bytes).unwrap();
+        let reply: Value = serde_json::from_slice(&reply).unwrap();
+        (reply["status"].as_u64().unwrap(), bytes)
+    };
+    let origin = "liris-studio://editor";
+    assert_eq!(exchange("GET", "//external.test/app", origin, None).0, 400);
+    assert_eq!(
+        exchange(
+            "POST",
+            "/undo",
+            "https://external.test",
+            Some(json!({"revision":0}))
+        )
+        .0,
+        403
+    );
+    let (_, original) = exchange("GET", "/state", origin, None);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&original).unwrap()["revision"],
+        0
+    );
+    workspace.draw(&[
+        "create",
+        "main.json",
+        "rectangle",
+        "original",
+        "--x",
+        "5",
+        "--y",
+        "6",
+        "--width",
+        "10",
+        "--height",
+        "8",
+    ]);
+    assert_eq!(
+        exchange("POST", "/undo", origin, Some(json!({"revision":0}))).0,
+        409
+    );
+    assert_eq!(
+        exchange("POST", "/undo", origin, Some(json!({"revision":1}))).0,
+        200
+    );
+    assert_eq!(
+        exchange("POST", "/redo", origin, Some(json!({"revision":2}))).0,
+        200
+    );
+    let (status, svg) = exchange("GET", "/export.svg?revision=3", origin, None);
+    assert_eq!(status, 200);
+    let cli = workspace
+        .liris()
+        .args([
+            "draw",
+            "export",
+            "main.json",
+            "expected.svg",
+            "--if-revision",
+            "3",
+        ])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    assert_eq!(svg, fs::read(workspace.0.join("expected.svg")).unwrap());
+    drop(running.0.stdin.take());
+    assert!(running.0.wait().unwrap().success());
+}
+
+#[test]
 fn studio_sculpt_drafting_shares_atomic_constraints_with_the_cli() {
     let workspace = Workspace::new();
     workspace.new_project("main.json");
@@ -14618,4 +14723,72 @@ fn studio_extension_manifest_persists_and_rejects_registry_conflicts() {
         .post("/extensions/clear-last", json!({"registry_revision":2}))
         .assert_status(200);
     assert!(reopened.get("/extensions").json()["last"].is_null());
+}
+
+#[test]
+fn studio_plugin_bounce_checks_revision_and_explicit_approval() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::io::Cursor;
+    let workspace = Workspace::new();
+    fs::write(workspace.0.join("source.wav"), support::pulse_wav(2, 48000)).unwrap();
+    let created = workspace
+        .liris()
+        .args(["audio", "import", "main.json", "source.wav"])
+        .output()
+        .unwrap();
+    assert!(created.status.success());
+    let studio = workspace.serve(&["main.json"]);
+    let tracks = studio.get("/plugin-bounce-tracks?revision=0").json();
+    let id = tracks["tracks"][0]["id"].as_str().unwrap();
+    let packet = studio.get(&format!(
+        "/plugin-bounce.zip?revision=0&track={id}&from=4&to=36"
+    ));
+    packet.assert_status(200);
+    let cli = workspace
+        .liris()
+        .args([
+            "audio",
+            "export-plugin-bounce",
+            "main.json",
+            "-",
+            "--track",
+            id,
+            "--from",
+            "4",
+            "--to",
+            "36",
+            "--if-revision",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    assert_eq!(cli.stdout, packet.body);
+    let mut zip = zip::ZipArchive::new(Cursor::new(&packet.body)).unwrap();
+    let mut wet = Vec::new();
+    zip.by_name("input.wav")
+        .unwrap()
+        .read_to_end(&mut wet)
+        .unwrap();
+    let mut request = json!({"revision":0,"id":"wet","plugin":"Trusted return","packet_base64":STANDARD.encode(&packet.body),"take_base64":STANDARD.encode(wet)});
+    studio
+        .post("/plugin-bounce-preview", request.clone())
+        .assert_status(200);
+    studio
+        .post("/plugin-bounce-import", request.clone())
+        .assert_status(400);
+    assert_eq!(studio.get("/state").json()["revision"], 0);
+    request["approved"] = json!(true);
+    studio
+        .post("/plugin-bounce-import", request.clone())
+        .assert_status(200);
+    studio
+        .post("/plugin-bounce-import", request)
+        .assert_status(409);
+    let state = studio.get("/state").json();
+    assert_eq!(state["audio"]["clips"][1]["muted"], true);
+    assert_eq!(
+        state["audio"]["clips"][1]["external_bounce"]["request"]["start"],
+        4
+    );
 }

@@ -66,6 +66,22 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes a stereo external-processing request ZIP without replacing an existing file.
+    pub fn write_plugin_bounce(
+        &self,
+        path: &Path,
+        track: &str,
+        start: u32,
+        end: u32,
+    ) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .export_plugin_bounce(self.revision, track, start, end)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes a CMYK press PDF without replacing an existing file.
     pub fn write_publication_press(
         &self,
@@ -1431,6 +1447,7 @@ pub enum ProjectEdit {
     PlaceSequence(SequencePlacement),
     PlaceMov(Box<MovPlacement>),
     PlaceWav(WavPlacement),
+    ImportPluginBounce(Box<crate::plugin_bounce::PreparedPluginBounce>, bool),
     SetBeatSample(crate::BeatSample),
     PlaceAaf(Box<crate::AafImport>),
     PlaceMidi(MidiImport, String, u32),
@@ -2160,6 +2177,18 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 import
                     .attach(&mut edited)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::ImportPluginBounce(take, approved) => {
+                if !approved || expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit("External plug-in bounce import requires approval and the expected revision".into()));
+                }
+                let mut edited = project.document.clone();
+                take.apply(&mut edited, project.revision)
+                    .map_err(ProjectError::InvalidEdit)?;
+                edited
+                    .reconcile_saved_tracks()
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }

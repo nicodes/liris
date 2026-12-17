@@ -251,6 +251,11 @@ fn stroke_style_help() -> Value {
 }
 
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
+    if workspace == Workspace::Audio
+        && let Some(description) = audio::plugin_bounce::describe(verb)
+    {
+        return Ok(description);
+    }
     if matches!(workspace, Workspace::Draw | Workspace::Canvas)
         && let Some(description) = extensions_cli::describe(workspace.name(), verb)
     {
@@ -4706,6 +4711,10 @@ fn run() -> Result<Option<Value>> {
             return Err("Expected liris video codec-status".into());
         }
         return Ok(Some(liris::CodecTools::availability()));
+    }
+
+    if workspace == Workspace::Audio && audio::plugin_bounce::VERBS.contains(&input[0].as_str()) {
+        return audio::plugin_bounce::run(&input);
     }
     if workspace == Workspace::Audio && input[0] == "read-mix-effects" {
         return if input.len() == 1 {
