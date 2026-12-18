@@ -20,6 +20,8 @@ pub const PROTOTYPE_HTML_MAX_PIXELS: u64 = 64_000_000;
 pub const PROTOTYPE_HTML_MAX_BYTES: usize = 32 * 1024 * 1024;
 
 const TEMPLATE: &str = include_str!("../../studio/prototype.html");
+const INPUT_SCRIPT: &str = include_str!("../../studio/prototype-input.js");
+const INPUT_SLOT: &str = "__LIRIS_INPUT__";
 const HASH_SLOT: &str = "__LIRIS_HASH__";
 const DATA_SLOT: &str = "__LIRIS_DATA__";
 
@@ -52,7 +54,7 @@ impl Serialize for ImageData<'_> {
 }
 
 impl Document {
-    /// Exports all artboards and their active click geometry in a self-contained HTML player.
+    /// Exports all artboards and their active hotspot geometry in a self-contained HTML player.
     pub fn export_prototype_html(&self, start: Option<&str>) -> Result<Vec<u8>, String> {
         let artboards = self.artboards();
         let start = start.map_or(Ok(&artboards[0]), |id| find_board(&artboards, id))?;
@@ -86,7 +88,7 @@ impl Document {
             .map(|board| (board.id.as_str(), board))
             .collect();
         let routes = self.prototype_routes(&boards)?;
-        let template = prepare_template(TEMPLATE)?;
+        let template = prepare_template(&TEMPLATE.replace(INPUT_SLOT, INPUT_SCRIPT))?;
         let (prefix, suffix) = template
             .split_once(DATA_SLOT)
             .ok_or("missing prototype data slot")?;

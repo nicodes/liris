@@ -786,7 +786,7 @@ function mount() {
       <button type="button" data-action="view-fit:artboard"><span>Fit artboard</span><kbd>0</kbd></button>
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
     </div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -7144,10 +7144,10 @@ function boardFitTools(board, dirty) {
   </section>`
 }
 
-const prototypePicks = new Map(), prototypeDrafts = new Map(), prototypeSections = new Map()
-const prototypeKey = (board,id) => JSON.stringify([board,id])
-const prototypeSaved = (board,id) => (doc.interactions ?? []).find(link=>link.board===board && link.id===id)
-let prototypeError = '', prototypeSession, prototypeDownload, prototypeDownloadMessage
+const prototypePicks = new Map(), prototypeTriggers = new Map(), prototypeDrafts = new Map(), prototypeSections = new Map()
+const prototypeKey = (board,id,trigger) => JSON.stringify([board,id,trigger])
+const prototypeSaved = (board,id,trigger) => (doc.interactions ?? []).find(link=>link.board===board && link.id===id && link.trigger===trigger)
+let prototypeError = '', prototypeSession, prototypeDownload, prototypeDownloadMessage, prototypePreviewInput
 window.addEventListener('beforeunload',event=>{
   if (!prototypeDrafts.size) return
   event.preventDefault()
@@ -7165,7 +7165,8 @@ function missingPrototypeDrafts() {
 function prototypeEditor(board) {
   const layers = doc.layers, picked = prototypePicks.get(board.id) ?? doc.selection
   const layer = layers.find(item=>item.id===picked) ?? layers[0]
-  const key = prototypeKey(board.id,layer?.id), saved = prototypeSaved(board.id,layer?.id)
+  const trigger = prototypeTriggers.get(board.id) ?? 'click'
+  const key = prototypeKey(board.id,layer?.id,trigger), saved = prototypeSaved(board.id,layer?.id,trigger)
   const draft = prototypeDrafts.get(key), stale = draft && draft.revision !== doc.revision
   const values = {...(saved ?? {action:'navigate',target:''}),...draft?.fields}
   const targets = artboards()
@@ -7182,9 +7183,13 @@ function prototypeEditor(board) {
     ${layer ? `<label class="prototype-field">Hotspot layer<select id="prototype-layer">
       ${layers.map(item=>`<option value="${escape(item.id)}" ${item.id===layer.id?'selected':''}>${escape(title(item))}${item.visible?'':' (hidden)'}</option>`).join('')}
     </select></label>
-    <form id="prototype-form" data-board="${escape(board.id)}" data-id="${escape(layer.id)}" data-revision="${draft?.revision ?? doc.revision}">
+    <label class="prototype-field">Trigger<select id="prototype-trigger">
+      ${[['click','Click'],['hover','Hover'],['press','Press']].map(([value,label])=>
+        `<option value="${value}" ${value===trigger?'selected':''}>${label}${prototypeSaved(board.id,layer.id,value)?' · linked':''}</option>`).join('')}
+    </select></label>
+    <form id="prototype-form" data-board="${escape(board.id)}" data-id="${escape(layer.id)}" data-trigger="${trigger}" data-revision="${draft?.revision ?? doc.revision}">
       <fieldset>
-        <label class="prototype-field">On click<select id="prototype-action" name="action">
+        <label class="prototype-field">Action<select id="prototype-action" name="action">
           <option value="navigate" ${values.action==='navigate'?'selected':''}>Go to artboard</option>
           <option value="back" ${values.action==='back'?'selected':''}>Go back</option>
         </select></label>
@@ -7202,7 +7207,7 @@ function prototypeEditor(board) {
       </fieldset>
       <p class="muted" id="prototype-status" role="status" ${status?'':'hidden'}>${escape(status)}
         ${stale ? escape(saved?.action === 'back' ? ' Saved link goes back.' : saved ? ` Saved destination ${artboards().find(item=>item.id===saved.target)?.name ?? saved.target}.` : ' No link is saved.') : ''}</p>
-    </form>` : '<p class="muted">Add a layer to create a clickable hotspot.</p>'}
+    </form>` : '<p class="muted">Add a layer to create a hotspot.</p>'}
   </details>`
 }
 
@@ -7227,17 +7232,19 @@ function prototypeDialog() {
 }
 
 function editPrototypeField(input) {
-  if (input.id === 'prototype-layer') {
+  if (input.id === 'prototype-layer' || input.id === 'prototype-trigger') {
     if (mode === 'canvas' && !busy) {
-      prototypePicks.set(activeBoard().id,input.value)
+      const picks = input.id === 'prototype-layer' ? prototypePicks : prototypeTriggers
+      picks.set(activeBoard().id,input.value)
       prototypeError = ''
       panels()
+      document.getElementById(input.id)?.focus({preventScroll:true})
     }
     return true
   }
   const form = input.closest('#prototype-form')
   if (!form || !input.name || busy) return Boolean(form)
-  const {board,id,revision} = form.dataset, key = prototypeKey(board,id)
+  const {board,id,trigger,revision} = form.dataset, key = prototypeKey(board,id,trigger)
   const draft = prototypeDrafts.get(key) ?? {revision:Number(revision),fields:{}}
   draft.fields = {action:form.elements.action.value,target:form.elements.target.value}
   prototypeDrafts.set(key,draft)
@@ -7259,15 +7266,15 @@ function editPrototypeField(input) {
 
 async function applyPrototypeLink(form,clear = false) {
   if (mode !== 'canvas' || busy || drag || !form) return
-  const {board,id,revision} = form.dataset, key = prototypeKey(board,id)
-  const draft = prototypeDrafts.get(key), saved = prototypeSaved(board,id)
+  const {board,id,trigger,revision} = form.dataset, key = prototypeKey(board,id,trigger)
+  const draft = prototypeDrafts.get(key), saved = prototypeSaved(board,id,trigger)
   if (Number(revision)!==doc.revision || board!==activeBoard().id || !layers.has(id)) return
   if (clear ? !saved || draft : !draft) return
-  const change = {op:clear?'clear_interaction':'set_interaction',board,id}
+  const change = {op:clear?'clear_interaction':'set_interaction',board,id,trigger}
   if (!clear) {
     const {action,target} = {action:'navigate',...saved,...draft.fields}
     if (action === 'navigate' && !artboards().some(item=>item.id===target)) return
-    Object.assign(change,{trigger:'click',action},action==='navigate'?{target}:{})
+    Object.assign(change,{action},action==='navigate'?{target}:{})
   }
   prototypeError = ''
   if (await apply([change],Number(revision),error=>{prototypeError=error})) prototypeDrafts.delete(key)
@@ -7282,7 +7289,7 @@ function prototypeAuthorAction(action) {
   }
   const form = $('#prototype-form')
   if (!form || busy) return
-  const key = prototypeKey(form.dataset.board,form.dataset.id), draft = prototypeDrafts.get(key)
+  const key = prototypeKey(form.dataset.board,form.dataset.id,form.dataset.trigger), draft = prototypeDrafts.get(key)
   if (action === 'prototype-clear') { applyPrototypeLink(form,true); return }
   if (!draft) return
   if (action === 'prototype-discard') prototypeDrafts.delete(key)
@@ -7360,41 +7367,28 @@ function syncPrototypePreview() {
   const session = prototypeSession
   if (!session) return
   const stale = session.revision !== doc.revision || session.stale
-  const capped = session.clicks.length >= 128
-  for (const button of $('#prototype-hotspots').children) {
-    const disabled = Boolean(session.read || stale || capped || button.dataset.unavailable)
-    if (button.disabled !== disabled) button.disabled = disabled
-  }
+  const capped = session.events.length >= 128
+  prototypePreviewInput.disabled(Boolean(session.read || stale || capped))
   if (stale) prototypePreviewStatus('The project changed. Restart to preview the latest revision.')
-  else if (capped) prototypePreviewStatus('128 clicks reached. Restart to continue.')
+  else if (capped) prototypePreviewStatus('128 events reached. Restart to continue.')
 }
 
 function paintPrototypeHotspots(session, result) {
   const board = session.boards.get(result.board), parent = $('#prototype-hotspots')
-  parent.replaceChildren()
-  for (const hit of result.hotspots) {
-    if (typeof hit.id !== 'string' || ![hit.x,hit.y,hit.width,hit.height].every(Number.isFinite)
-      || hit.width<=0 || hit.height<=0) continue
-    const item = document.createElement('button')
-    item.type = 'button'
-    item.dataset.hotspot = hit.id
-    if (hit.action === 'back' && !result.history.length) item.dataset.unavailable = 'Back has no previous artboard'
+  const {active, hint} = prototypePreviewInput.render(board, result.hotspots, hit => {
     const target = session.boards.get(hit.target)?.name ?? hit.target
     const label = hit.action === 'back' ? 'Go back' : `Go to ${target}`
-    item.setAttribute('aria-label',`${session.names.get(hit.id) ?? hit.id}. ${label}`)
-    item.title = item.dataset.unavailable || label
-    Object.assign(item.style,{left:100*hit.x/board.width+'%',top:100*hit.y/board.height+'%',
-      width:100*hit.width/board.width+'%',height:100*hit.height/board.height+'%'})
-    parent.append(item)
-  }
+    return {label:`${session.names.get(hit.id) ?? hit.id}. ${label}`,
+      available:hit.action !== 'back' || result.history.length!==0}
+  })
   $('#prototype-preview-board').textContent = board.name
-  const count = parent.querySelectorAll(':not([data-unavailable])').length
-  prototypePreviewStatus(count ? `${count} clickable ${count===1?'layer':'layers'}`
-    : parent.childElementCount ? 'Back is available after visiting another artboard.' : 'No clickable layers on this artboard.')
+  prototypePreviewStatus(active ? `${active} interactive ${active===1?'layer':'layers'}.${hint}`
+    : parent.childElementCount ? 'Back is available after visiting another artboard.' : 'No interactive layers on this artboard.')
   fitPrototypePreview()
+  prototypePreviewInput.settlePointer()
 }
 
-async function runPrototypePreview(session, clicks) {
+async function runPrototypePreview(session, events) {
   session.read?.abort()
   const controller = new AbortController()
   session.read = controller
@@ -7404,7 +7398,7 @@ async function runPrototypePreview(session, clicks) {
   syncPrototypePreview()
   try {
     const response = await prototypeResponse('/prototype',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({revision:session.revision,start:session.start,clicks}),signal:controller.signal})
+      body:JSON.stringify({revision:session.revision,start:session.start,events}),signal:controller.signal})
     const result = await response.json()
     if (!current()) return
     if (result.revision!==session.revision || !session.boards.has(result.board) || !Array.isArray(result.hotspots) || !Array.isArray(result.history))
@@ -7426,7 +7420,7 @@ async function runPrototypePreview(session, clicks) {
       session.imageUrl = url
     }
     session.board = result.board
-    session.clicks = clicks
+    session.events = events
     sheet.hidden = false
     paintPrototypeHotspots(session,result)
     $('#prototype-preview-heading').focus({preventScroll:true})
@@ -7452,7 +7446,7 @@ function startPrototypePreview(opener, start = activeBoard().id) {
   prior?.read?.abort()
   if (prior?.imageUrl) URL.revokeObjectURL(prior.imageUrl)
   if (!artboards().some(board=>board.id===start)) start = activeBoard().id
-  const session = {start,revision:doc.revision,clicks:[],opener:opener ?? prior?.opener,
+  const session = {start,revision:doc.revision,events:[],opener:opener ?? prior?.opener,
     boards:new Map(artboards().map(board=>[board.id,board])),
     names:new Map(doc.layers.map(layer=>[layer.id,title(layer)]))}
   prototypeSession = session
@@ -7471,10 +7465,10 @@ function setupPrototypePreview() {
   $('#prototype-show-hotspots').addEventListener('input',event=>{
     hotspots.classList.toggle('prototype-outlines-off',!event.target.checked)
   })
-  hotspots.addEventListener('click',event=>{
-    const button = event.target.closest('[data-hotspot]'), session = prototypeSession
-    if (!button || !session || session.read || session.stale || session.revision!==doc.revision || session.clicks.length>=128) return
-    runPrototypePreview(session,[...session.clicks,button.dataset.hotspot])
+  prototypePreviewInput = prototypeInput(hotspots, (hit, trigger) => {
+    const session = prototypeSession
+    if (!session || session.read || session.stale || session.revision!==doc.revision || session.events.length>=128) return
+    runPrototypePreview(session,[...session.events,{id:hit.id,trigger}])
   })
   dialog.addEventListener('close',()=>{
     const session = prototypeSession
@@ -8967,6 +8961,127 @@ let videoTrackSession
 function itemLocked(item) {return Boolean(item?.locked || item?.track_locked)}
 const trackKindName=kind=>kind==='video'?'Video':'Audio'
 const videoTrackRows=()=>doc?.tracks ?? null
+
+function audioKeysDialog() {
+  return `<dialog id="audio-keys-dialog" aria-labelledby="audio-keys-heading">
+    <header class="video-track-heading"><h2 id="audio-keys-heading">Audio to keyframes</h2>
+      <button type="button" data-audio-keys-close>Close</button></header>
+    <p id="audio-keys-target"></p>
+    <form>
+      <label>From frame<input name="from" type="number" min="0" step="1" required></label>
+      <label>Until frame (exclusive)<input name="until" type="number" min="1" step="1" required></label>
+      <label>Property<select name="property"><option value="opacity">Opacity</option><option value="x">X position</option><option value="y">Y position</option><option value="rotation">Rotation</option></select></label>
+      <label>Audio channel<select name="channel"><option value="both">Both channels</option><option value="left">Left</option><option value="right">Right</option></select></label>
+      <label>Value at silence<input name="silence" type="number" step="any" value="0" required></label>
+      <label>Value at full amplitude<input name="full" type="number" step="any" value="1" required></label>
+      <button type="submit">Preview keys</button>
+    </form>
+    <p role="status" id="audio-keys-status"></p>
+    <div id="audio-keys-results" hidden>
+      <p class="muted">New keys can change interpolation outside this range.</p>
+      <div class="audio-keys-table" tabindex="0" aria-label="Audio levels by frame">
+        <table><thead><tr><th>Frame</th><th>Left %</th><th>Right %</th><th>Both %</th><th>Key value</th></tr></thead>
+        <tbody></tbody></table>
+      </div>
+      <label data-audio-keys-replace hidden><input type="checkbox"> Replace existing keys and easing for this property</label>
+      <button type="button" class="cta" data-audio-keys-bake disabled>Bake keys</button>
+    </div>
+  </dialog>`
+}
+
+function openAudioKeys() {
+  const layer = videoLayer()
+  if (!layer || !doc.timeline || !doc.audio || busy || lockedNodes.has(layer.id) || itemLocked(layer)) return
+  stopVideo()
+  const dialog = $('#audio-keys-dialog')
+  const form = dialog.querySelector('form')
+  const status = $('#audio-keys-status')
+  const results = $('#audio-keys-results')
+  const table = results.querySelector('tbody')
+  const replaceLabel = dialog.querySelector('[data-audio-keys-replace]')
+  const replace = replaceLabel.querySelector('input')
+  const bake = dialog.querySelector('[data-audio-keys-bake]')
+  const initial = videoLayerSpan(layer) || {start:0,end:doc.timeline.frames}
+  let plan = null, pending = false, sequence = 0
+  form.reset()
+  form.elements.from.value = initial.start
+  form.elements.until.value = Math.min(initial.end, initial.start + 1024)
+  $('#audio-keys-target').textContent = title(layer)
+  function invalidate() {
+    sequence++
+    plan = null
+    results.hidden = true
+    bake.disabled = true
+    status.textContent = ''
+  }
+  invalidate()
+  function updateBake() {
+    bake.disabled = pending || !plan || (!replaceLabel.hidden && !replace.checked)
+  }
+  function showError(error) {
+    status.textContent = error.message
+  }
+  async function send(action, payload) {
+    return request(projectPrefix + '/' + action, {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload),
+    })
+  }
+  form.oninput = invalidate
+  replace.onchange = updateBake
+  dialog.querySelector('[data-audio-keys-close]').onclick = () => dialog.close()
+  dialog.onclose = invalidate
+  form.onsubmit = async event => {
+    event.preventDefault()
+    invalidate()
+    const ticket = sequence
+    const submit = form.querySelector('[type=submit]')
+    submit.disabled = true
+    status.textContent = 'Measuring audio…'
+    try {
+      await reloadState()
+      if (!dialog.open || sequence !== ticket) return
+      const fields = form.elements
+      const payload = {revision:doc.revision,options:{
+        target:layer.id, property:fields.property.value, channel:fields.channel.value,
+        from:fields.from.valueAsNumber, until:fields.until.valueAsNumber,
+        silence:fields.silence.valueAsNumber, full:fields.full.valueAsNumber,
+      }}
+      const response = await send('preview-audio-keys', payload)
+      if (!dialog.open || sequence !== ticket) return
+      const {frames,replace_frames} = response.plan
+      plan = payload
+      table.innerHTML = frames.map(row => `<tr><td>${row.frame}</td><td>${row.left}</td><td>${row.right}</td><td>${row.both}</td><td>${Number(row.value.toPrecision(7))}</td></tr>`).join('')
+      replaceLabel.hidden = replace_frames.length === 0
+      replace.checked = false
+      results.hidden = false
+      status.textContent = replace_frames.length ?
+        `${frames.length} keys. ${replace_frames.length} existing keys or easing values would be replaced.` :
+        `${frames.length} keys ready to bake.`
+      updateBake()
+    } catch (error) {
+      if (dialog.open && sequence === ticket) showError(error)
+    } finally {
+      submit.disabled = false
+    }
+  }
+  bake.onclick = async () => {
+    if (!plan || pending || busy) return
+    pending = true
+    updateBake()
+    try {
+      await send('bake-audio-keys', {...plan,replace:replace.checked})
+      dialog.close()
+      await reloadState()
+    } catch (error) {
+      invalidate()
+      showError(error)
+    } finally {
+      pending = false
+      updateBake()
+    }
+  }
+  dialog.showModal()
+}
 
 function videoTracksDialog() {
   return `<dialog id="video-tracks-dialog" aria-labelledby="video-tracks-heading">
@@ -11603,7 +11718,8 @@ document.addEventListener('visibilitychange', () => {
 
 function videoAction(action, value, control, event) {
   if (mode !== 'video') return
-  if (action.startsWith('video-place-mov-')) moviePlacementAction(action)
+  if (action === 'video-audio-keys-open') openAudioKeys()
+  else if (action.startsWith('video-place-mov-')) moviePlacementAction(action)
   else if (action.startsWith('video-cut-')) videoCutAction(action, value)
   else if (action==='video-speed-open') openVideoSpeed()
   else if (action === 'video-sequence-open') openVideoSequence()
@@ -12241,6 +12357,7 @@ function videoInspector() {
       <button type="submit" class="cta">${doc.timeline ? 'Apply timeline' : 'Create timeline'}</button>
       <button type="button" id="video-settings-discard" data-action="video-discard-settings" ${draft ? '' : 'hidden'}>Discard draft</button>
     </form>
+    ${layer && doc.timeline && doc.audio ? `<button type="button" data-action="video-audio-keys-open" ${lockedNodes.has(layer.id) || itemLocked(layer) ? 'disabled' : ''}>Audio to keyframes</button>` : ''}
     ${clock ? `<p class="muted" id="video-timeline-clock">Saved movie clock ${clock.numerator}/${clock.denominator} fps</p>` : ''}
     ${revision !== doc.revision ? '<p class="muted" role="status">Timeline changed while editing.</p><button type="button" data-action="video-review-settings">Use latest revision</button>' : ''}
     ${linked ? '<p id="video-linked-fps" class="muted">Unlink all paired clips to change the frame rate.</p>' : ''}

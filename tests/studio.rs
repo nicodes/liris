@@ -8525,7 +8525,9 @@ fn studio_canvas_prototype_preview_is_revision_guarded_and_read_only() {
         {"op":"create","id":"open","kind":"rectangle","x":15,"y":10,"width":20,"height":10},
         {"op":"create","id":"home","kind":"rectangle","x":2015,"y":105,"width":12,"height":6},
         {"op":"set_interaction","id":"open","board":"main","trigger":"click","action":"navigate","target":"detail"},
-        {"op":"set_interaction","id":"home","board":"detail","trigger":"click","action":"back"}
+        {"op":"set_interaction","id":"home","board":"detail","trigger":"click","action":"back"},
+        {"op":"set_interaction","id":"open","board":"main","trigger":"press","action":"navigate","target":"detail"},
+        {"op":"set_interaction","id":"home","board":"detail","trigger":"hover","action":"back"}
     ]})).assert_status(200);
     let pinned_png = studio.get("/export.png?board=detail&revision=1");
     pinned_png.assert_status(200);
@@ -8570,6 +8572,36 @@ fn studio_canvas_prototype_preview_is_revision_guarded_and_read_only() {
     studio
         .post("/prototype", json!({"revision":1,"clicks":"open"}))
         .assert_status(400);
+    let events = json!([{"trigger":"press","id":"open"},{"trigger":"hover","id":"home"}]);
+    let response = studio.post("/prototype", json!({"revision":1,"events":events}));
+    response.assert_status(200);
+    assert_eq!(response.json()["board"], "main");
+    let command = workspace
+        .liris()
+        .args([
+            "canvas",
+            "preview",
+            "main.json",
+            "--press",
+            "open",
+            "--hover",
+            "home",
+        ])
+        .output()
+        .unwrap();
+    assert!(command.status.success());
+    assert_eq!(
+        response.json(),
+        serde_json::from_slice::<Value>(&command.stdout).unwrap()
+    );
+    for malformed in [
+        json!({"revision":1,"clicks":[],"events":[]}),
+        json!({"revision":1,"events":null}),
+        json!({"revision":1,"events":[{"trigger":"delay","id":"open"}]}),
+        json!({"revision":1}),
+    ] {
+        studio.post("/prototype", malformed).assert_status(400);
+    }
     assert_eq!(studio.get("/state").json(), state);
 }
 

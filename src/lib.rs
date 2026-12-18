@@ -126,7 +126,8 @@ pub use penpot::{LibraryRefreshReport, PENPOT_MAX_BYTES, PenpotReport, PreparedP
 use prototype::Interaction;
 pub use prototype::{
     PROTOTYPE_HTML_MAX_BOARDS, PROTOTYPE_HTML_MAX_BYTES, PROTOTYPE_HTML_MAX_PIXELS,
-    PROTOTYPE_MAX_CLICKS, PROTOTYPE_MAX_INTERACTIONS,
+    PROTOTYPE_MAX_CLICKS, PROTOTYPE_MAX_EVENTS, PROTOTYPE_MAX_INTERACTIONS, PrototypeEvent,
+    Trigger as PrototypeTrigger,
 };
 use raster::depth::{DepthEdit, DepthPhoto};
 pub use raster::depth::{DepthExport, DepthFormat, PHOTO_DEPTH_MAX_BYTES};
@@ -269,6 +270,10 @@ use timeline::saved_tracks::{AddTrack, SavedTracks, SetTrack};
 use timeline::symbols::{Instance, SymbolLibrary};
 pub use timeline::symbols::{
     MAX_COMPOSITION_PIXELS, MAX_SYMBOL_DEPTH, MAX_SYMBOL_FRAMES, MAX_SYMBOL_NODES, MAX_SYMBOLS,
+};
+pub use timeline::{
+    AUDIO_KEY_MAX_FRAMES, AudioKeyChannel, AudioKeyFrame, AudioKeyOptions, AudioKeyPlan,
+    AudioKeyProperty, AudioKeyRequest,
 };
 use timeline::{KeyEasing, KeyProperty, Keyframe, Timeline};
 pub use timeline::{
@@ -1582,6 +1587,8 @@ enum Change {
     ClearInteraction {
         board: String,
         id: String,
+        #[serde(default)]
+        trigger: PrototypeTrigger,
     },
     ReorderBoard {
         id: String,
@@ -3210,7 +3217,9 @@ impl Document {
             Change::FitBoard { id, target } => self.fit_board(&id, target.as_deref())?,
             Change::RemoveBoard { id } => self.remove_board(&id)?,
             Change::SetInteraction(interaction) => self.set_interaction(interaction)?,
-            Change::ClearInteraction { board, id } => self.clear_interaction(&board, &id)?,
+            Change::ClearInteraction { board, id, trigger } => {
+                self.clear_interaction(&board, &id, trigger)?
+            }
             Change::ReorderBoard { id, index } => self.reorder_board(&id, index)?,
             Change::AddColor { id, name, value } => self.add_color(id, name, value)?,
             Change::SetColor {

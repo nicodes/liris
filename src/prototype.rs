@@ -14,13 +14,32 @@ use super::{
     present,
 };
 
-pub const PROTOTYPE_MAX_CLICKS: usize = 128;
+pub const PROTOTYPE_MAX_EVENTS: usize = 128;
+pub const PROTOTYPE_MAX_CLICKS: usize = PROTOTYPE_MAX_EVENTS;
 pub const PROTOTYPE_MAX_INTERACTIONS: usize = 4096;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
+)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Trigger {
+pub enum Trigger {
+    #[default]
     Click,
+    Hover,
+    Press,
+}
+
+impl Trigger {
+    fn is_click(&self) -> bool {
+        *self == Self::Click
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrototypeEvent {
+    pub trigger: Trigger,
+    pub id: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -72,6 +91,8 @@ struct Hotspot<'a> {
     y: f64,
     width: f64,
     height: f64,
+    #[serde(skip_serializing_if = "Trigger::is_click")]
+    trigger: Trigger,
     action: Action,
     #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<&'a str>,
@@ -94,9 +115,9 @@ impl Document {
         let mut keys = HashSet::new();
         for interaction in &self.interactions {
             interaction.validate(&boards, layers)?;
-            if !keys.insert((&interaction.board, &interaction.id)) {
+            if !keys.insert((&interaction.board, &interaction.id, interaction.trigger)) {
                 return Err(format!(
-                    "duplicate interaction for layer {:?} on artboard {:?}",
+                    "duplicate trigger for layer {:?} on artboard {:?}",
                     interaction.id, interaction.board
                 ));
             }
@@ -120,11 +141,11 @@ impl Document {
             &artboards.iter().map(|board| board.id.as_str()).collect(),
             &HashSet::from([interaction.id.as_str()]),
         )?;
-        if let Some(old) = self
-            .interactions
-            .iter_mut()
-            .find(|old| old.board == interaction.board && old.id == interaction.id)
-        {
+        if let Some(old) = self.interactions.iter_mut().find(|old| {
+            old.board == interaction.board
+                && old.id == interaction.id
+                && old.trigger == interaction.trigger
+        }) {
             *old = interaction;
         } else {
             if self.interactions.len() == PROTOTYPE_MAX_INTERACTIONS {
@@ -143,10 +164,16 @@ impl Document {
         });
     }
 
-    pub(super) fn clear_interaction(&mut self, board: &str, id: &str) -> Result<(), String> {
+    pub(super) fn clear_interaction(
+        &mut self,
+        board: &str,
+        id: &str,
+        trigger: Trigger,
+    ) -> Result<(), String> {
         self.check_interaction_edit(board, id)?;
-        self.interactions
-            .retain(|interaction| interaction.board != board || interaction.id != id);
+        self.interactions.retain(|interaction| {
+            interaction.board != board || interaction.id != id || interaction.trigger != trigger
+        });
         Ok(())
     }
 
@@ -161,9 +188,36 @@ impl Document {
                 "prototype preview allows at most {PROTOTYPE_MAX_CLICKS} clicks"
             ));
         }
+        self.replay_prototype(start, clicks.iter().map(|id| (Trigger::Click, id.as_str())))
+    }
+
+    /// Replays explicit hotspot events in order, without writing project state.
+    pub fn preview_prototype_events(
+        &self,
+        start: Option<&str>,
+        events: &[PrototypeEvent],
+    ) -> Result<Value, String> {
+        if events.len() > PROTOTYPE_MAX_EVENTS {
+            return Err(format!(
+                "prototype preview allows at most {PROTOTYPE_MAX_EVENTS} events"
+            ));
+        }
+        self.replay_prototype(
+            start,
+            events
+                .iter()
+                .map(|event| (event.trigger, event.id.as_str())),
+        )
+    }
+
+    fn replay_prototype<'a>(
+        &self,
+        start: Option<&str>,
+        events: impl ExactSizeIterator<Item = (Trigger, &'a str)>,
+    ) -> Result<Value, String> {
         let artboards = self.artboards();
         let mut board = start.map_or(Ok(&artboards[0]), |start| find_board(&artboards, start))?;
-        if self.interactions.is_empty() && clicks.is_empty() {
+        if self.interactions.is_empty() && events.len() == 0 {
             return Ok(json!({"board":board.id,"history":[],"hotspots":[]}));
         }
         let boards: HashMap<_, _> = artboards
@@ -174,13 +228,18 @@ impl Document {
         let hotspots =
             |board: &Artboard| routes.get(board.id.as_str()).map_or(&[][..], Vec::as_slice);
         let mut history: Vec<&Artboard> = Vec::new();
-        for (index, click) in clicks.iter().enumerate() {
+        for (index, (trigger, id)) in events.enumerate() {
             let hotspot = hotspots(board)
                 .iter()
-                .find(|hotspot| hotspot.id == click)
+                .find(|hotspot| hotspot.id == id && hotspot.trigger == trigger)
                 .ok_or_else(|| {
+                    let kind = match trigger {
+                        Trigger::Click => "click",
+                        Trigger::Hover => "hover",
+                        Trigger::Press => "press",
+                    };
                     format!(
-                        "click {}: inactive or unknown hotspot {click:?} on artboard {:?}",
+                        "{kind} {}: inactive or unknown hotspot {id:?} on artboard {:?}",
                         index + 1,
                         board.id
                     )
@@ -230,6 +289,7 @@ impl Document {
                         y: clipped.min[1] - artboard.y,
                         width: clipped.max[0] - clipped.min[0],
                         height: clipped.max[1] - clipped.min[1],
+                        trigger: interaction.trigger,
                         action: interaction.action,
                         target: interaction.target.as_deref(),
                     },
@@ -239,7 +299,7 @@ impl Document {
         Ok(routes
             .into_iter()
             .map(|(board, mut hotspots)| {
-                hotspots.sort_unstable_by_key(|(index, _)| *index);
+                hotspots.sort_unstable_by_key(|(index, hotspot)| (*index, hotspot.trigger));
                 (
                     board,
                     hotspots.into_iter().map(|(_, hotspot)| hotspot).collect(),
@@ -434,7 +494,7 @@ mod tests {
         let old = doc.inspect();
         for edit in [
             json!({"op":"clear_interaction","board":"main","id":"open"}),
-            json!({"op":"set_interaction","board":"detail","id":"home","trigger":"hover","action":"back"}),
+            json!({"op":"set_interaction","board":"detail","id":"home","trigger":"unknown","action":"back"}),
             json!({"op":"set_interaction","board":"detail","id":"home","trigger":"click","action":"back","target":"main"}),
             json!({"op":"set_interaction","board":"detail","id":"home","trigger":"click","action":"navigate"}),
             json!({"op":"set_interaction","board":"detail","id":"home","trigger":"click","action":"back","extra":false}),

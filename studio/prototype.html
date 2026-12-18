@@ -50,7 +50,9 @@ footer{border-top:1px solid #34364c;color:#c7c4d9;font-size:13px}
 <footer><p id="status" role="status">Loading prototype…</p></footer>
 <script id="prototype-data" type="application/json">__LIRIS_DATA__</script>
 <script>
-(() => {
+__LIRIS_INPUT__
+
+;(() => {
   'use strict'
   const get = id => document.getElementById(id)
   const stage = get('stage'), sheet = get('sheet'), art = get('art'), hotspots = get('hotspots')
@@ -67,7 +69,17 @@ footer{border-top:1px solid #34364c;color:#c7c4d9;font-size:13px}
   if (!boards.has(data.start)) { status.textContent = 'The starting artboard is missing.'; return }
 
   const history = []
-  let current
+  let current, events = 0
+  const limit = 128
+  const input = prototypeInput(hotspots, hit => {
+    if (events >= limit) return
+    events++
+    if (hit.action === 'back') goBack()
+    else {
+      history.push(current.id)
+      showBoard(hit.target)
+    }
+  })
   function fit() {
     if (!current) return
     const style = getComputedStyle(stage)
@@ -88,42 +100,19 @@ footer{border-top:1px solid #34364c;color:#c7c4d9;font-size:13px}
     document.title = board.name + ' · Prototype'
     art.alt = 'Artwork for ' + board.name
     back.disabled = history.length === 0
-    hotspots.replaceChildren()
-    let count = 0, unavailableBack = false
-    for (const hit of board.hotspots) {
-      if (typeof hit?.id !== 'string' || ![hit.x,hit.y,hit.width,hit.height].every(Number.isFinite) ||
-        hit.width <= 0 || hit.height <= 0) continue
+    const {active, hint} = input.render(board, board.hotspots, hit => {
       const isBack = hit.action === 'back', target = hit.action === 'navigate' && boards.get(hit.target)
-      if (!isBack && !target) continue
+      if (!isBack && !target) return
       const action = isBack ? 'Go back' : 'Go to ' + target.name
-      const button = document.createElement('button')
-      button.type = 'button'
-      button.className = 'hotspot'
-      button.dataset.hotspot = hit.id
-      button.title = action
-      button.setAttribute('aria-label', action + ' (' + hit.id + ')')
-      button.disabled = isBack && !history.length
-      if (button.disabled) {
-        unavailableBack = true
-        button.title = 'Back needs a previous artboard'
-      } else count++
-      Object.assign(button.style, {
-        left: 100 * hit.x / board.width + '%', top: 100 * hit.y / board.height + '%',
-        width: 100 * hit.width / board.width + '%', height: 100 * hit.height / board.height + '%',
-      })
-      button.addEventListener('click', () => {
-        if (isBack) goBack()
-        else {
-          history.push(current.id)
-          showBoard(target.id)
-        }
-      })
-      hotspots.append(button)
-    }
-    status.textContent = count ? count + ' clickable ' + (count === 1 ? 'area' : 'areas')
-      : unavailableBack ? 'Back is available after visiting another artboard.' : 'No clickable areas on this artboard.'
+      return {label:action + ' (' + hit.id + ')', available:!isBack || history.length !== 0}
+    }, 'hotspot')
+    input.disabled(events >= limit)
+    status.textContent = events >= limit ? '128 events reached. Restart to continue.'
+      : active ? active + ' interactive ' + (active === 1 ? 'area.' : 'areas.') + hint
+      : hotspots.childElementCount ? 'Back is available after visiting another artboard.' : 'No interactive areas on this artboard.'
     sheet.hidden = false
     fit()
+    input.settlePointer()
     if (focus) screen.focus({preventScroll: true})
   }
 
@@ -133,6 +122,7 @@ footer{border-top:1px solid #34364c;color:#c7c4d9;font-size:13px}
   back.addEventListener('click', goBack)
   get('restart').addEventListener('click', () => {
     history.length = 0
+    events = 0
     showBoard(data.start)
   })
   get('show').addEventListener('input', event => hotspots.classList.toggle('show', event.target.checked))

@@ -942,6 +942,12 @@ pub(super) fn help() -> Value {
         "cli_describe":"liris photo describe heal"
     });
     help["audio_recording"] = audio_recording::help();
+    help["audio_keys"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-audio-keys",
+        "accept":"POST [PROJECT_PREFIX]/bake-audio-keys",
+        "payload":"{revision,options:{from,until,target,property,channel,silence,full},replace?}",
+        "cli_describe":"liris video describe preview-audio-keys",
+    });
     help["audio_mixer"] = crate::audio::mixer::help();
     help["otio_import"] = json!({
         "route":"POST /import-otio",
@@ -3424,6 +3430,19 @@ impl Studio {
             Post::RevisionReview(project, comment) => {
                 revisions::update(self, project.as_deref(), comment, &body)
             }
+            Post::AudioKeys(project, preview) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let file = ProjectFile::new(path);
+                let request: liris::AudioKeyRequest = decode(&body, "Invalid audio key options")?;
+                let result = if preview {
+                    let plan = file.preview_audio_keys(&request).map_err(ApiError::edit)?;
+                    json!({"revision":request.revision,"plan":plan})
+                } else {
+                    let saved = file.accept_audio_keys(request).map_err(ApiError::edit)?;
+                    json!({"revision":saved.revision})
+                };
+                Ok(json_reply(StatusCode::OK, result))
+            }
             Post::SimplifyPath(project, preview) => {
                 let (_, path) = self.map_project(project.as_deref())?;
                 let file = ProjectFile::new(path);
@@ -4526,11 +4545,20 @@ impl Studio {
                         current_revision: snapshot.revision,
                     }));
                 }
-                let output = crate::canvas::preview_prototype(
-                    &snapshot,
-                    request.start.as_deref(),
-                    &request.clicks,
-                )
+                let start = request.start.as_deref();
+                let output = match (request.clicks, request.events) {
+                    (None, Some(events)) => {
+                        crate::canvas::preview_prototype_events(&snapshot, start, &events)
+                    }
+                    (Some(clicks), None) => {
+                        crate::canvas::preview_prototype(&snapshot, start, &clicks)
+                    }
+                    _ => {
+                        return Err(ApiError::invalid(
+                            "Provide exactly one of clicks or events for a prototype preview.",
+                        ));
+                    }
+                }
                 .map_err(render_error)?;
                 Ok(json_reply(StatusCode::OK, output))
             }
@@ -4695,7 +4723,18 @@ struct PhotoPerspectivePreview {
 struct PrototypeRequest {
     revision: u64,
     start: Option<String>,
-    clicks: Vec<String>,
+    #[serde(default, deserialize_with = "present_sequence")]
+    clicks: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "present_sequence")]
+    events: Option<Vec<liris::PrototypeEvent>>,
+}
+
+fn present_sequence<'de, T, D>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Vec::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize, serde::Serialize)]
@@ -4980,6 +5019,7 @@ enum Post {
     NamedVersion(Option<String>),
     SelectionTransfer(Option<String>, SelectionTransfer),
     SimplifyPath(Option<String>, bool),
+    AudioKeys(Option<String>, bool),
     ActionRecipe(action_recipes::Request),
     PdfUnlock(Option<String>),
     PdfProtect(Option<String>),
@@ -5183,6 +5223,15 @@ impl Post {
                 ));
             }
             return Ok(Self::ProjectHandoff(project.map(str::to_owned)));
+        }
+        if matches!(endpoint, "preview-audio-keys" | "bake-audio-keys") {
+            if query.is_some() {
+                return Err(ApiError::invalid("Audio keys take a guarded JSON body"));
+            }
+            return Ok(Self::AudioKeys(
+                project.map(str::to_owned),
+                endpoint == "preview-audio-keys",
+            ));
         }
         if matches!(endpoint, "preview-simplify-path" | "simplify-path") {
             if query.is_some() {
@@ -7591,6 +7640,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/expression-studio.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/prototype-input.js" => (
+            include_bytes!("../studio/prototype-input.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/motion-scene.js" => (
             include_bytes!("../studio/motion-scene.js"),
             "text/javascript; charset=utf-8",
@@ -8062,6 +8115,7 @@ where
             liris::MAX_SELECTION_BYTES + 1024,
             "Expected an 8 MiB Liris selection",
         ),
+        Post::AudioKeys(..) => (JSON, 4096, "Expected bounded audio key options"),
         Post::SimplifyPath(..) => (JSON, 4096, "Expected bounded path simplification options"),
         Post::RevisionReview(..) | Post::NamedVersion(..) => (
             JSON,

@@ -793,6 +793,54 @@ impl Document {
         source.bounce_wav_checked(Some(0), Some(format.frames), WavDepth::Pcm16, check)
     }
 
+    pub(crate) fn audio_frame_levels(
+        &self,
+        frames: std::ops::Range<u32>,
+        fps_numerator: u32,
+        fps_denominator: u32,
+    ) -> Result<Vec<[f64; 2]>, String> {
+        let rate = self
+            .current_audio_rate()
+            .ok_or("Place audio in the project before generating audio keys")?;
+        let samples_per_second = u128::from(rate) * u128::from(fps_denominator);
+        let divisor = u128::from(fps_numerator);
+        // Fixed sample windows start at each frame's floor sample. At a
+        // fractional rate adjacent windows can share or skip one sample.
+        let window = ((samples_per_second + divisor / 2) / divisor) as u64;
+        let boundary = |frame: u32| (u128::from(frame) * samples_per_second / divisor) as u64;
+        let start = boundary(frames.start);
+        let end = (boundary(frames.end - 1) + window).min(u64::from(AUDIO_MAX_END));
+        let depth = WavDepth::Float32;
+        let wave = if start < end {
+            Some(self.bounce_wav_with_depth(Some(start as u32), Some(end as u32), depth)?)
+        } else {
+            None
+        };
+        let samples = wave
+            .as_deref()
+            .map_or(&[][..], |wav| &wav[depth.header_bytes()..]);
+        let levels = frames
+            .map(|frame| {
+                let first = boundary(frame);
+                let next = first + window;
+                let mut sum = [0.0, 0.0];
+                if first < end {
+                    let section = &samples
+                        [(first - start) as usize * 8..(next.min(end) - start) as usize * 8];
+                    for stereo in section.chunks_exact(8) {
+                        for (sum, sample) in sum.iter_mut().zip(stereo.chunks_exact(4)) {
+                            *sum += f64::from(f32::from_le_bytes(sample.try_into().unwrap()))
+                                .abs()
+                                .min(1.0);
+                        }
+                    }
+                }
+                sum.map(|value| value / window as f64)
+            })
+            .collect();
+        Ok(levels)
+    }
+
     /// Mixes into a stereo PCM16 WAV at the project sample rate.
     /// The start is inclusive and the end exclusive, in sample frames.
     pub fn bounce_wav(&self, start: Option<u32>, end: Option<u32>) -> Result<Vec<u8>, String> {

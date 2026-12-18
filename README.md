@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0cb55107529dc7cda7e562c5f7c45bd392803bb8466d8e47bb7d00b6584cfb34 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8329b864b68ed3e4c66246cf341f4858b3110224475e7f683036849bafed3d99 -->
 
 # Liris
 
@@ -1119,7 +1119,7 @@ The inspector reports conversion changes before editing. Only pass `--allow-loss
 
 ## Link artboards and preview a prototype
 
-In Canvas, open **Artboard → Prototype**. Choose the layer to click, then choose **Go to artboard** and a destination, or **Go back**. Save the link. Open **Preview artboard** to test clicks without changing the editor’s artboard or selection. Hotspots can also receive keyboard focus. Restart after another client edits the project.
+In Canvas, open **Artboard → Prototype**. Choose a layer and its trigger, then choose **Go to artboard** and a destination, or **Go back**. Save the link. Open **Preview artboard** to test navigation without changing the editor’s artboard or selection. Hotspots can also receive keyboard focus. Restart after another client edits the project.
 
 Create two screens with a button in the same place on each. Their artboards use different document origins.
 
@@ -1136,17 +1136,32 @@ liris canvas preview tour.json --start main --click open
 liris canvas preview tour.json --start main --click open --click home
 ```
 
-Each preview starts fresh on the specified artboard or the first artboard. It returns the revision, current board, history and active hotspots in paint order, back to front. Replay up to 128 clicks by layer ID. Back with empty history stays on the same artboard. A click on an inactive layer fails. Preview leaves the project unchanged.
+Each preview starts fresh on the specified artboard or the first artboard. It returns the revision, current board, history and active hotspots in paint order, back to front. Replay up to 128 events by layer ID, in command order. Back with empty history stays on the same artboard. An event without an active binding fails. Preview leaves the project unchanged.
 
-Use `liris canvas clear-interaction tour.json open --board main` to remove one link. Each layer can have one click action per artboard, up to 4,096 links in a project. Removing a layer or artboard removes its links. Undo restores them.
+Use `liris canvas clear-interaction tour.json open --board main` to remove the click link. Specify `--trigger hover` or `--trigger press` to clear a different binding. Each layer can have one action per trigger on each artboard, up to 4,096 links in a project. Removing a layer or artboard removes its links. Undo restores them.
 
 Hotspots use rectangular geometry bounds clipped to the artboard and enclosing mask bounds. Coordinates in preview are local to the displayed artboard. Hidden layers and clip masks are inactive. Transparent artwork can still act as a button. A shape’s unpainted corners inside its bounding box can respond to clicks. SVG and PNG exports show the artwork alone. The native project preserves the links.
+
+### Preview hover and press interactions
+
+**Hover** runs when the pointer moves onto a hotspot. **Press** runs on the primary pointer or touch down. If that changes screens, releasing does not click the next screen. Use separate hotspots when the same pointer gesture could trigger competing destinations. In the Studio preview and downloaded HTML player, focus a hotspot and press H for hover or P for press. Enter activates the first available action.
+
+```sh
+liris canvas set-interaction tour.json open --board main --trigger hover --target detail
+liris canvas set-interaction tour.json home --board detail --trigger press --back
+liris canvas preview tour.json --hover open --press home --click open
+liris canvas export-prototype tour.json pointer.html
+liris canvas clear-interaction tour.json open --board main --trigger hover
+liris canvas clear-interaction tour.json home --board detail --trigger press
+```
+
+The three events open the detail board, go back and open it again. Omitting `--trigger` when creating a link selects click.
 
 ### Download an offline prototype
 
 In **Artboard → Prototype**, choose **Download player** to start on the active artboard. Open the HTML file in a browser. Use Tab and Enter or click a hotspot to navigate. **Back** returns to the previous screen, **Restart** clears history, and **Hotspots** toggles the hints.
 
-**The file includes every artboard, even unlinked ones.** Review the full artboard list before sharing. The file contains PNGs, artboard names and IDs, and active click targets with their layer IDs. Keep the project for editing.
+**The file includes every artboard, even unlinked ones.** Review the full artboard list before sharing. The file contains PNGs, artboard names and IDs, and active interaction targets with their triggers and layer IDs. Keep the project for editing.
 
 ```sh
 liris canvas boards tour.json
@@ -1774,6 +1789,24 @@ liris video set-keep-area stretch.json patch --enabled false
 ```
 
 At frame 4 the width is about 141.42% and the height is about 70.71%. Both return to ordinary interpolation when you turn the option off. The layer keeps its original keys. When both axes have multiple keys, their magnitudes interpolate geometrically after easing, so the area can change if their products or timings differ. Scale changes to or through zero use ordinary interpolation. At exactly zero the layer disappears. Here the uniform stroke stays two pixels wide as long as the area stays constant.
+
+### Turn audio levels into animation keys
+
+Select an unlocked visual layer in a Video project with audio. Open **Audio to keyframes** in the timeline inspector, choose a channel and review the values. Choose **Bake keys** to apply them as editable keys. Undo reverses the whole change.
+
+```sh
+liris video new pulse.json --width 220 --height 144
+liris video set-timeline pulse.json --fps 24 --frames 12
+liris draw create pulse.json ellipse light --x 62 --y 24 --width 96 --height 96 --fill '#f7ac35'
+liris audio place pulse.json music source.wav --start 0
+liris video preview-audio-keys pulse.json '{"target":"light","property":"opacity","from":0,"until":12,"channel":"both","silence":0.15,"full":1}' --if-revision 3
+liris video bake-audio-keys pulse.json '{"target":"light","property":"opacity","from":0,"until":12,"channel":"both","silence":0.15,"full":1}' --if-revision 3
+liris video sample pulse.json --frame 3
+```
+
+The preview reports mean absolute levels in percent for the mixed left and right channels and their average. `silence` and `full` map zero and full scale to property values. Choose `x`, `y`, `opacity` or `rotation`. The interval starts at `from` and ends just before `until`, with at most 1,024 frames.
+
+If the preview lists keys that would be replaced, review them before adding `--replace` to the bake command. Other properties stay intact. Interpolation outside this interval can change. Saved keys remain independent of later changes to the audio.
 
 ### Control timing between keyframes
 

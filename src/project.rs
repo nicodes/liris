@@ -1584,6 +1584,7 @@ pub enum ProjectEdit {
     RefreshPenpotLibrary(Box<crate::PreparedPenpot>, bool),
     Batch(EditBatch),
     SimplifyPath(String, crate::SimplifyPathOptions),
+    AudioKeys(crate::AudioKeyOptions, bool),
     Preferences(crate::preferences::ProjectPreferences),
     PlacePng(Placement),
     AssetLink(Box<crate::AssetLinkEdit>),
@@ -2422,6 +2423,19 @@ impl ProjectFile {
                     .document
                     .edited_changes(changes.into_iter().map(Ok))
                     .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::AudioKeys(options, replace) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Audio keys require an expected revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .bake_audio_keys(&options, replace)
+                    .map_err(ProjectError::InvalidEdit)?;
+                edited.validate().map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }
             ProjectEdit::SimplifyPath(id, options) => {

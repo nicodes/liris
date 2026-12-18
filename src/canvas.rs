@@ -600,13 +600,16 @@ pub(super) fn prototype_help() -> Value {
     json!({
         "state":"interactions",
         "trigger":"click",
+        "triggers":["click","hover","press"],
         "actions":["navigate","back"],
-        "scope":"Each board and layer pair may have one interaction. Preview starts on the first board by default. Back with empty history stays on the current board.",
+        "scope":"Each board and layer pair may have one interaction per trigger. Hover uses pointer entry and press uses primary pointer down. Preview starts on the first board by default. Back with empty history stays on the current board. The event limit applies to the combined sequence.",
         "hotspots":"Visible hotspots are clipped to the board and returned in bottom-to-top paint order using board-local coordinates.",
         "maximum_clicks":liris::PROTOTYPE_MAX_CLICKS,
+        "maximum_events":liris::PROTOTYPE_MAX_EVENTS,
         "maximum_interactions":liris::PROTOTYPE_MAX_INTERACTIONS,
         "route":"POST [PROJECT_PREFIX]/prototype",
         "request":{"revision":0,"start":"main","clicks":["open"]},
+        "event_request":{"revision":0,"start":"main","events":[{"trigger":"hover","id":"open"}]},
         "response":["revision","board","history","hotspots"],
         "navigate_example":{"op":"set_interaction","id":"open","board":"main","trigger":"click","action":"navigate","target":"detail"},
         "back_example":{"op":"set_interaction","id":"home","board":"detail","trigger":"click","action":"back"}
@@ -628,10 +631,10 @@ pub(super) fn interaction(verb: &str, args: &[String]) -> Result<Value> {
             "--board" if board.is_none() => {
                 board = Some(flags.next().ok_or("Missing --board value")?)
             }
-            "--trigger" if setting && trigger.is_none() => {
+            "--trigger" if trigger.is_none() => {
                 let value = flags.next().ok_or("Missing --trigger value")?;
-                if value != "click" {
-                    return Err("Interaction trigger must be click".into());
+                if !matches!(value.as_str(), "click" | "hover" | "press") {
+                    return Err("Interaction trigger must be click, hover or press".into());
                 }
                 trigger = Some(value);
             }
@@ -643,14 +646,15 @@ pub(super) fn interaction(verb: &str, args: &[String]) -> Result<Value> {
         }
     }
     let board = board.ok_or("Interaction requires --board BOARD")?;
+    let trigger = trigger.map_or("click", String::as_str);
     if !setting {
-        return Ok(json!({"id":id,"board":board}));
+        return Ok(json!({"id":id,"board":board,"trigger":trigger}));
     }
     match (target, back) {
         (Some(target), false) => {
-            Ok(json!({"id":id,"board":board,"trigger":"click","action":"navigate","target":target}))
+            Ok(json!({"id":id,"board":board,"trigger":trigger,"action":"navigate","target":target}))
         }
-        (None, true) => Ok(json!({"id":id,"board":board,"trigger":"click","action":"back"})),
+        (None, true) => Ok(json!({"id":id,"board":board,"trigger":trigger,"action":"back"})),
         _ => Err("Provide exactly one of --target BOARD and --back".into()),
     }
 }
@@ -665,27 +669,55 @@ pub(crate) fn preview_prototype(
     Ok(preview)
 }
 
+pub(crate) fn preview_prototype_events(
+    snapshot: &Snapshot,
+    start: Option<&str>,
+    events: &[liris::PrototypeEvent],
+) -> Result<Value> {
+    let mut preview = snapshot.document.preview_prototype_events(start, events)?;
+    preview["revision"] = json!(snapshot.revision);
+    Ok(preview)
+}
+
 pub(super) fn prototype_args(snapshot: &Snapshot, flags: &[String]) -> Result<Value> {
     if !flags.len().is_multiple_of(2) {
         return Err("Provide a value for each preview option".into());
     }
     let mut start = None;
-    let mut clicks = Vec::new();
-    for pair in flags.chunks_exact(2) {
-        match pair[0].as_str() {
-            "--start" if start.is_none() => start = Some(pair[1].as_str()),
-            "--click" => clicks.push(pair[1].clone()),
+    let mut events = Vec::new();
+    for [flag, value] in flags.as_chunks::<2>().0 {
+        use liris::PrototypeTrigger;
+        let trigger = match flag.as_str() {
+            "--start" if start.is_none() => {
+                start = Some(value.as_str());
+                continue;
+            }
+            "--click" => PrototypeTrigger::Click,
+            "--hover" => PrototypeTrigger::Hover,
+            "--press" => PrototypeTrigger::Press,
             flag => return Err(format!("Unknown or repeated preview option {flag}")),
-        }
+        };
+        events.push(liris::PrototypeEvent {
+            trigger,
+            id: value.clone(),
+        });
     }
-    preview_prototype(snapshot, start, &clicks)
+    if events
+        .iter()
+        .all(|event| event.trigger == liris::PrototypeTrigger::Click)
+    {
+        let clicks = events.into_iter().map(|event| event.id).collect::<Vec<_>>();
+        preview_prototype(snapshot, start, &clicks)
+    } else {
+        preview_prototype_events(snapshot, start, &events)
+    }
 }
 
 pub(super) fn prototype_export_help() -> Value {
     json!({
         "route":"GET [PROJECT_PREFIX]/prototype.html?revision=N[&start=BOARD]",
         "media_type":"text/html; charset=utf-8",
-        "scope":"Exports a single offline HTML player. Every board, including unlinked boards, is included as an embedded PNG with its click hotspots. The first board opens by default.",
+        "scope":"Exports a single offline HTML player. Every board, including unlinked boards, is included as an embedded PNG with its click, hover and press hotspots. The first board opens by default.",
         "maximum_boards":liris::PROTOTYPE_HTML_MAX_BOARDS,
         "maximum_total_pixels":liris::PROTOTYPE_HTML_MAX_PIXELS,
         "maximum_output_bytes":liris::PROTOTYPE_HTML_MAX_BYTES,

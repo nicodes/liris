@@ -7,8 +7,13 @@ use serde_json::Value;
 
 use super::{AUDIO_MAX_END, Document, Layer, Matrix, Shape, present};
 
+mod audio_keys;
 pub(crate) mod captions;
 mod cuts;
+pub use audio_keys::{
+    AUDIO_KEY_MAX_FRAMES, AudioKeyChannel, AudioKeyFrame, AudioKeyOptions, AudioKeyPlan,
+    AudioKeyProperty, AudioKeyRequest,
+};
 mod keep_area;
 mod lanes;
 mod navigation;

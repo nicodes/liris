@@ -15729,6 +15729,104 @@ fn canvas_prototype_navigates_read_only_with_board_local_hotspots() {
 }
 
 #[test]
+fn canvas_prototype_events_replay_independent_bindings_and_undo() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.ok(&["new", PROJECT, "--width", "100", "--height", "100"]);
+    canvas(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"add_board","id":"detail","name":"Detail","x":100,"y":0,"width":100,"height":100},
+        {"op":"add_board","id":"ridge","name":"Ridge","x":200,"y":0,"width":100,"height":100},
+        {"op":"create","id":"open","kind":"rectangle","x":5,"y":5,"width":20,"height":20},
+        {"op":"create","id":"back","kind":"rectangle","x":105,"y":5,"width":20,"height":20},
+        {"op":"set_interaction","board":"main","id":"open","trigger":"click","action":"navigate","target":"detail"},
+        {"op":"set_interaction","board":"main","id":"open","trigger":"hover","action":"navigate","target":"ridge"},
+        {"op":"set_interaction","board":"detail","id":"back","trigger":"press","action":"back"}
+    ]"#,
+    ]);
+    canvas(&[
+        "set-interaction",
+        PROJECT,
+        "open",
+        "--board",
+        "main",
+        "--trigger",
+        "press",
+        "--target",
+        "main",
+        "--if-revision",
+        "1",
+    ]);
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let open = canvas(&["preview", PROJECT]);
+    assert_eq!(open["hotspots"].as_array().unwrap().len(), 3);
+    assert!(open["hotspots"][0].get("trigger").is_none());
+    assert_eq!(open["hotspots"][1]["trigger"], "hover");
+    assert_eq!(open["hotspots"][2]["trigger"], "press");
+    let preview = canvas(&[
+        "preview", PROJECT, "--press", "open", "--click", "open", "--press", "back", "--hover",
+        "open",
+    ]);
+    assert_eq!(preview["board"], "ridge");
+    assert_eq!(preview["history"], json!(["main", "main"]));
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    workspace.workspace_fails(
+        "canvas",
+        &["preview", PROJECT, "--click", "open", "--hover", "back"],
+    );
+    let mut looped = vec!["preview", PROJECT];
+    for _ in 0..128 {
+        looped.extend(["--press", "open"]);
+    }
+    assert_eq!(canvas(&looped)["history"].as_array().unwrap().len(), 128);
+    looped.extend(["--press", "open"]);
+    workspace.workspace_fails("canvas", &looped);
+    workspace.workspace_fails(
+        "canvas",
+        &[
+            "clear-interaction",
+            PROJECT,
+            "open",
+            "--board",
+            "main",
+            "--trigger",
+            "hover",
+            "--if-revision",
+            "1",
+        ],
+    );
+    canvas(&[
+        "clear-interaction",
+        PROJECT,
+        "open",
+        "--board",
+        "main",
+        "--trigger",
+        "hover",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(
+        canvas(&["preview", PROJECT])["hotspots"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        canvas(&["preview", PROJECT, "--click", "open"])["board"],
+        "detail"
+    );
+    canvas(&["undo", PROJECT]);
+    assert_eq!(
+        canvas(&["preview", PROJECT, "--hover", "open"])["board"],
+        "ridge"
+    );
+}
+
+#[test]
 fn canvas_export_prototype_writes_all_boards_without_overwrite() {
     let workspace = Workspace::new();
     let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
@@ -33548,4 +33646,94 @@ fn frame_rate_cli_keeps_decimal_and_fraction_clocks_distinct_through_movie_round
         video(&["import", &reopened, &movie]);
         assert_eq!(video(&["inspect", &reopened])["timeline_clock"], clock);
     }
+}
+
+#[test]
+fn video_audio_keys_preview_replace_undo_and_redo_preserve_other_properties() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    workspace.create_dot();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    video(&["set-timeline", PROJECT, "--fps", "24", "--frames", "8"]);
+    fs::write(
+        workspace.0.join("stereo.wav"),
+        support::constant_stereo_wav(),
+    )
+    .unwrap();
+    audio(&["place", PROJECT, "sample", "stereo.wav", "--start", "0"]);
+    video(&[
+        "set-key",
+        PROJECT,
+        "dot",
+        "--frame",
+        "0",
+        "--x",
+        "7",
+        "--opacity",
+        "0.2",
+    ]);
+    let initial = workspace.inspect();
+    let revision = initial["revision"].to_string();
+    let project = workspace.0.join(PROJECT);
+    let original = fs::read(&project).unwrap();
+    let options = json!({
+        "target":"dot","from":0,"until":8,"channel":"right","property":"opacity","silence":0,"full":1,
+    }).to_string();
+    let preview = video(&[
+        "preview-audio-keys",
+        PROJECT,
+        &options,
+        "--if-revision",
+        &revision,
+    ]);
+    let plan = &preview["plan"];
+    assert_eq!(plan["replace_frames"], json!([0]));
+    let frames = plan["frames"].as_array().unwrap();
+    assert_eq!(frames.len(), 8);
+    assert_eq!(frames[0]["left"], json!(73.24));
+    assert_eq!(frames[0]["right"], json!(48.83));
+    assert_eq!(frames[0]["both"], json!(61.04));
+    assert_eq!(frames[7]["value"], json!(0.0));
+    for args in [
+        vec![
+            "bake-audio-keys",
+            PROJECT,
+            &options,
+            "--if-revision",
+            &revision,
+        ],
+        vec![
+            "bake-audio-keys",
+            PROJECT,
+            &options,
+            "--if-revision",
+            "0",
+            "--replace",
+        ],
+    ] {
+        workspace.workspace_fails("video", &args);
+    }
+    assert_eq!(fs::read(project).unwrap(), original);
+    let saved = video(&[
+        "bake-audio-keys",
+        PROJECT,
+        &options,
+        "--if-revision",
+        &revision,
+        "--replace",
+    ]);
+    assert_eq!(
+        saved["revision"].as_u64().unwrap(),
+        initial["revision"].as_u64().unwrap() + 1
+    );
+    let baked = workspace.inspect();
+    let keys = &baked["layers"][0]["keyframes"];
+    assert_eq!(keys[0]["x"], json!(7.0));
+    assert!((keys[0]["opacity"].as_f64().unwrap() - 0.4883).abs() < 1e-12);
+    assert_eq!(keys[7]["opacity"], json!(0.0));
+    video(&["undo", PROJECT]);
+    assert_eq!(workspace.inspect()["layers"], initial["layers"]);
+    video(&["redo", PROJECT]);
+    assert_eq!(workspace.inspect()["layers"], baked["layers"]);
 }

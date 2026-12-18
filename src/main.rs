@@ -4,6 +4,7 @@ mod appearance_cli;
 mod arrange_cli;
 mod asset_links_cli;
 mod audio_cli;
+mod audio_keys_cli;
 mod canvas;
 mod compound_cli;
 mod discovery_cli;
@@ -281,6 +282,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     }
     if matches!(workspace, Workspace::Draw | Workspace::Canvas)
         && let Some(description) = selection_cli::describe(workspace.name(), verb)
+    {
+        return Ok(description);
+    }
+    if workspace == Workspace::Video
+        && let Some(description) = audio_keys_cli::describe(verb)
     {
         return Ok(description);
     }
@@ -1660,18 +1666,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "set-interaction" => (
             vec![layer()],
-            vec![option("board","board-id",true),option("trigger","click",false),option("target","board-id",false),json!({"name":"--back","type":"switch","required":false})],
-            "ID --board BOARD [--trigger click] (--target BOARD | --back)",
+            vec![option("board","board-id",true),option("trigger","click|hover|press",false),option("target","board-id",false),json!({"name":"--back","type":"switch","required":false})],
+            "ID --board BOARD [--trigger click|hover|press] (--target BOARD | --back)",
             "drawing.json open --board main --target detail".into(),
         ),
         "clear-interaction" => (
-            vec![layer()], vec![option("board","board-id",true)],
-            "ID --board BOARD", "drawing.json open --board main".into(),
+            vec![layer()], vec![option("board","board-id",true),option("trigger","click|hover|press",false)],
+            "ID --board BOARD [--trigger click|hover|press]", "drawing.json open --board main".into(),
         ),
         "preview" => (
             vec![],
-            vec![option("start","board-id",false),json!({"name":"--click","type":"layer-id","required":false,"repeatable":true,"maximum_count":liris::PROTOTYPE_MAX_CLICKS})],
-            "[--start BOARD] [--click ID]...",
+            std::iter::once(option("start","board-id",false)).chain(["--click","--hover","--press"].map(|name| json!({"name":name,"type":"layer-id","required":false,"repeatable":true,"maximum_count":liris::PROTOTYPE_MAX_EVENTS}))).collect(),
+            "[--start BOARD] [--click ID | --hover ID | --press ID]...",
             "drawing.json --start main --click open --click home".into(),
         ),
         "export-prototype" => (
@@ -5224,6 +5230,9 @@ fn run() -> Result<Option<Value>> {
         && aaf_cli::VERBS.contains(&input[0].as_str())
     {
         return aaf_cli::run(workspace.name(), &input[0], &input[1..]);
+    }
+    if workspace == Workspace::Video && audio_keys_cli::VERBS.contains(&input[0].as_str()) {
+        return audio_keys_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Video && input[0] == "read-timeline" {
         return video::movie_import::read_timeline(&input[1..]).map(Some);

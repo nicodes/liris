@@ -110,6 +110,8 @@ pub(super) const VERBS: &[&str] = &[
     "roll",
     "slide",
     "preview-edit",
+    "preview-audio-keys",
+    "bake-audio-keys",
     "lanes",
     "seek",
     "read-captions",
