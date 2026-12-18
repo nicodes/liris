@@ -28,6 +28,8 @@ pub(super) const VERBS: &[&str] = &[
     "reorder-board",
     "fit-board",
     "add-frame",
+    "suggest-layout",
+    "apply-layout-suggestion",
     "set-frame",
     "clear-frame",
     "set-frame-item",
@@ -413,6 +415,47 @@ pub(super) fn add_frame(args: &[String]) -> Result<Vec<Value>> {
         json!({"op":"group","id":id,"members":members}),
         frame_edit(id, flags, None)?,
     ])
+}
+
+pub(super) fn layout_suggestion(
+    project: &liris::ProjectFile,
+    verb: &str,
+    args: &[String],
+    expected: Option<u64>,
+) -> Result<Option<Value>> {
+    let (ids, flags) = args.split_at(frame_option_start(args));
+    let [id, members @ ..] = ids else {
+        return Err("Expected a frame ID and optional sibling member IDs".into());
+    };
+    let mut change = json!({"op":"apply_layout_suggestion","id":id,"members":members});
+    match flags {
+        [] => {}
+        [flag, direction]
+            if flag == "--direction" && ["row", "column", "grid"].contains(&direction.as_str()) =>
+        {
+            change["direction"] = json!(direction);
+        }
+        _ => return Err("Use --direction row, column, or grid".into()),
+    }
+    let snapshot = project.read().map_err(|error| error.to_string())?;
+    if expected.is_some_and(|revision| revision != snapshot.revision) {
+        return Err(liris::ProjectError::Conflict {
+            current_revision: snapshot.revision,
+        }
+        .to_string());
+    }
+    let mut report = snapshot.document.preview_edit(change.clone())?;
+    let revision = if verb == "apply-layout-suggestion" {
+        let batch = liris::EditBatch::try_from(vec![change]).map_err(|error| error.to_string())?;
+        project
+            .update(Some(snapshot.revision), liris::ProjectEdit::Batch(batch))
+            .map_err(|error| error.to_string())?
+            .revision
+    } else {
+        snapshot.revision
+    };
+    report["revision"] = json!(revision);
+    Ok(Some(report))
 }
 
 pub(super) fn set_frame(snapshot: &Snapshot, args: &[String]) -> Result<Vec<Value>> {

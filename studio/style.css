@@ -2328,6 +2328,13 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 .sheet-pivot-section .muted{margin:0;font-size:11px;line-height:1.35}
 .sheet-pivot-picker,.sheet-pivot-inline{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px;align-items:end}
 .sheet-pivot-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+#sheet-pivot-options>summary,.sheet-pivot-items>summary{cursor:pointer;font-size:12px;font-weight:650;color:var(--ink)}
+#sheet-pivot-options>summary{margin-bottom:3px}
+.sheet-pivot-items{min-width:0;padding:6px 0;border-top:1px solid var(--line)}
+.sheet-pivot-items>summary span{margin-left:4px;font-weight:400;color:var(--muted)}
+.sheet-pivot-items[open]>:not(summary){margin-top:6px}
+.sheet-pivot-item-list{display:flex;gap:4px;flex-wrap:wrap}
+.sheet-pivot-item-list button{max-width:100%;overflow-wrap:anywhere}
 .sheet-pivot-title-row{display:flex;justify-content:space-between;align-items:center}
 #sheet-pivot-dialog #sheet-pivot-goto{min-height:24px;font-family:var(--mono);padding:2px 6px}
 .sheet-pivot-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
@@ -3873,3 +3880,9 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #path-simplify-preview figcaption{margin-top:6px}
 #path-simplify-preview figcaption span::before{content:'';display:inline-block;width:14px;margin-right:5px;border-top:2px solid #a3b8cf;vertical-align:middle}
 #path-simplify-preview figcaption span+span::before{border-top:2px dashed #dfc5ff}
+
+#canvas-layout-suggestion{inline-size:min(38rem,calc(100vw - 1.5rem));max-block-size:calc(100dvh - 1.5rem);overflow:auto}
+#canvas-layout-suggestion label{display:flex;align-items:center;gap:.5rem;margin:.5rem 0}
+#canvas-layout-suggestion-members{list-style:none;padding:0;max-block-size:18rem;overflow:auto}
+#canvas-layout-suggestion-members li{display:grid;gap:.25rem;padding:.45rem 0;border-bottom:1px solid #475c62;overflow-wrap:anywhere}
+#canvas-layout-suggestion-members small{color:#b7c7cc}

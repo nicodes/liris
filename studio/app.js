@@ -768,7 +768,7 @@ function mount() {
     ${StencilEditor.markup()}
     <aside id="inspector" aria-label="Inspector" tabindex="-1"></aside>
   </div>
-  ${videoTransport()}${symbolLibraryMarkup()}${videoCompositionDialog()}
+  ${videoTransport()}${symbolLibraryMarkup()}${videoCompositionDialog()}${layoutSuggestionDialog()}
   <footer class="foot"><div class="cluster">${icon('hard-drive')}<span id="rev"></span></div>${separator}
     <span class="cluster location">${icon('layers')}<span id="count"></span></span>
     <label id="board-switcher" class="cluster" hidden>${icon('frame')}<select aria-label="Active artboard" id="active-board"></select></label>
@@ -1150,6 +1150,7 @@ function mount() {
   setupSelectionTransfer()
   setupPathSimplify()
   setupCanvasFrames()
+  setupLayoutSuggestion()
   setupSculptPng()
   let paperWidth
   new ResizeObserver(([entry]) => {
@@ -1352,6 +1353,7 @@ function groupTools() {
     <button type="button" data-action="group-mode" aria-pressed="${grouping}">${icon('layers-3')}${grouping ? 'Done' : 'Select multiple'}</button>
     ${grouping ? `${canGroup ? `<button type="button" data-action="group-create" title="${escape(problem || 'Group selected items')}" ${problem ? 'disabled' : ''}>Group</button>` : ''}
       ${mode === 'canvas' ? `<button type="button" id="canvas-frame-create" data-action="canvas-frame-create" title="${escape(problem || 'Arrange selected items in a frame')}" ${problem ? 'disabled' : ''}>Create frame</button>` : ''}
+      ${mode === 'canvas' ? `<button type="button" data-action="canvas-layout-suggest" aria-haspopup="dialog" ${problem ? 'disabled' : ''}>Suggest layout…</button>` : ''}
       ${supportsArrange() ? `<button type="button" data-action="arrange-open" aria-haspopup="dialog" ${count ? '' : 'disabled'}>Arrange…</button>` : ''}${drawTools}
       <p class="muted" role="status">${escape(hint)}</p>` : ''}
   </div>${operands ? booleanTools(operands) : ''}`
@@ -2058,6 +2060,7 @@ function canvasFrameInspector(group) {
   return `<section class="block canvas-frame-inspector" aria-label="Frame layout">
     <h3 id="canvas-frame-heading" tabindex="-1">${escape(nodeTitle(group))}</h3>
     <p class="muted">${group.frame ? group.members.length + ' direct items' : 'Add layout to this group to arrange its direct items.'}</p>
+    ${group.frame?'':`<button type="button" data-action="canvas-layout-suggest" aria-haspopup="dialog" ${locked?'disabled':''}>Suggest layout…</button>`}
     ${canvasFrameItemInspector(group)}
     <form id="canvas-frame-form" data-id="${escape(group.id)}" data-revision="${draft?.revision ?? doc.revision}">
       <fieldset ${locked ? 'disabled' : ''}>
@@ -2208,6 +2211,147 @@ async function createCanvasFrame() {
     groupPicks.clear()
     focusGroup(id)
   }
+}
+
+let canvasLayoutSuggestion
+
+function layoutSuggestionDialog() {
+  return `<dialog id="canvas-layout-suggestion" aria-labelledby="canvas-layout-suggestion-title">
+    <h2 id="canvas-layout-suggestion-title">Suggest layout</h2>
+    <label>Direction<select id="canvas-layout-direction">
+      <option value="">Automatic</option><option value="row">Row</option>
+      <option value="column">Column</option><option value="grid">Grid</option>
+    </select></label>
+    <p id="canvas-layout-suggestion-status" role="status"></p>
+    <ul id="canvas-layout-suggestion-members" aria-label="Member position preview" hidden></ul>
+    <div class="png-actions">
+      <button type="button" id="canvas-layout-suggestion-close">Close</button>
+      <button type="button" id="canvas-layout-suggestion-review" hidden>Review latest</button>
+      <button type="button" id="canvas-layout-suggestion-preview">Preview layout</button>
+      <button type="button" id="canvas-layout-suggestion-apply" class="cta" disabled>Apply suggestion</button>
+    </div>
+  </dialog>`
+}
+
+function openLayoutSuggestion(opener) {
+  if(mode!=='canvas' || busy || drag || pen) return
+  const group=groups.get(focusedGroup)
+  const members=grouping?[...groupPicks]:[]
+  if(grouping ? groupingProblem() : !group || group.frame || lockedNodes.has(group.id)) return
+  canvasLayoutSuggestion={id:grouping?uniqueLayerId('layout'):group.id,members,opener,
+    project:projectPrefix,revision:doc.revision}
+  $('#canvas-layout-direction').value=''
+  $('#canvas-layout-suggestion').showModal()
+  syncLayoutSuggestion()
+}
+
+function layoutSuggestionChange(session) {
+  const direction=$('#canvas-layout-direction').value
+  return {op:'apply_layout_suggestion',id:session.id,members:session.members,...(direction?{direction}:{})}
+}
+
+function syncLayoutSuggestion() {
+  const session=canvasLayoutSuggestion
+  if(!session) return
+  const dialog=$('#canvas-layout-suggestion')
+  if(mode!=='canvas' || session.project!==projectPrefix) {dialog.close();return}
+  const stale=session.revision!==doc.revision || session.conflict
+  const change=layoutSuggestionChange(session)
+  const report=!stale && session.signature===JSON.stringify(change)?session.report:null
+  $('#canvas-layout-direction').disabled=Boolean(session.working)
+  $('#canvas-layout-suggestion-close').disabled=Boolean(session.working)
+  $('#canvas-layout-suggestion-preview').disabled=Boolean(session.working || stale)
+  $('#canvas-layout-suggestion-review').hidden=!stale
+  $('#canvas-layout-suggestion-review').disabled=Boolean(session.working)
+  $('#canvas-layout-suggestion-apply').disabled=Boolean(session.working || !report)
+  const count=report?.members.filter(item=>Math.abs(item.dx)>.005 || Math.abs(item.dy)>.005).length
+  $('#canvas-layout-suggestion-status').textContent=stale?'This project changed. Review the latest revision to refresh the preview.':
+    session.error || (report?`${report.direction[0].toUpperCase()+report.direction.slice(1)} · ${count} of ${report.members.length} members move`:'')
+  const list=$('#canvas-layout-suggestion-members')
+  list.hidden=!report
+  const number=value=>Object.is(value,-0)?'0':String(value)
+  list.replaceChildren(...(report?.members ?? []).map(member=>{
+    const row=document.createElement('li'), title=document.createElement('strong')
+    title.textContent=nodeTitle(layers.get(member.id) ?? groups.get(member.id) ?? {id:member.id})
+    const detail=document.createElement('span')
+    detail.textContent=`(${number(member.before.x)}, ${number(member.before.y)}) → (${number(member.after.x)}, ${number(member.after.y)}) · Δ (${number(member.dx)}, ${number(member.dy)}) px`
+    const reason=document.createElement('small')
+    reason.textContent=member.reason
+    row.append(title,detail,reason)
+    return row
+  }))
+}
+
+function setupLayoutSuggestion() {
+  const dialog=$('#canvas-layout-suggestion')
+  const action=key=>$(`#canvas-layout-suggestion-${key}`)
+  action('close').addEventListener('click',()=>dialog.close())
+  dialog.addEventListener('cancel',event=>{if(canvasLayoutSuggestion?.working) event.preventDefault()})
+  dialog.addEventListener('close',()=>{
+    const opener=canvasLayoutSuggestion?.opener
+    canvasLayoutSuggestion=null
+    if(opener?.isConnected) focusControl(opener)
+  })
+  $('#canvas-layout-direction').addEventListener('change',()=>{
+    if(!canvasLayoutSuggestion) return
+    canvasLayoutSuggestion.report=null
+    canvasLayoutSuggestion.error=''
+    syncLayoutSuggestion()
+  })
+  action('review').addEventListener('click',async()=>{
+    const session=canvasLayoutSuggestion
+    if(!session || session.working) return
+    session.working=true
+    syncLayoutSuggestion()
+    try {
+      await reloadState()
+      if(session!==canvasLayoutSuggestion) return
+      session.revision=doc.revision
+      session.conflict=false
+      session.report=null
+      session.error=''
+    } catch(error) { session.error=error.message }
+    finally { session.working=false; syncLayoutSuggestion() }
+  })
+  action('preview').addEventListener('click',async()=>{
+    const session=canvasLayoutSuggestion
+    if(!session || busy || action('preview').disabled) return
+    const change=layoutSuggestionChange(session)
+    session.working=true
+    session.report=null
+    session.error=''
+    syncLayoutSuggestion()
+    try {
+      const response=await fetch(projectPrefix+'/preview-edit',{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:session.revision,change}),
+      })
+      if(response.status===409) session.conflict=true
+      const report=await jsonReply(response)
+      if(session!==canvasLayoutSuggestion || report.revision!==doc.revision) return
+      session.report=report
+      session.signature=JSON.stringify(change)
+    } catch(error) { session.error=error.message }
+    finally { session.working=false; syncLayoutSuggestion() }
+  })
+  action('apply').addEventListener('click',async()=>{
+    const session=canvasLayoutSuggestion
+    syncLayoutSuggestion()
+    if(!session || busy || action('apply').disabled) return
+    session.working=true
+    syncLayoutSuggestion()
+    const saved=await apply([layoutSuggestionChange(session)],session.revision,error=>{
+      session.error=error
+      session.conflict=/revision conflict/i.test(error)
+    })
+    session.working=false
+    if(session!==canvasLayoutSuggestion) return
+    if(saved) {
+      dialog.close()
+      grouping=false
+      groupPicks.clear()
+      focusGroup(session.id)
+    } else syncLayoutSuggestion()
+  })
 }
 
 function canvasFrameAction(action) {
@@ -20430,6 +20574,23 @@ function sheetTableCellClasses(table,col,row) {
 const sheetPivotFunctions = {sum:'Sum',count:'Count',average:'Average',min:'Minimum',max:'Maximum',product:'Product','count-numbers':'Count numbers','distinct-count':'Distinct count'}
 let sheetPivot
 
+const sheetPivotSorts = {'label-asc':'Label ascending','label-desc':'Label descending',source:'Source order','total-asc':'Value ascending','total-desc':'Value descending'}
+
+function pivotItemPicker(axis) {
+  const label=axis==='row'?'Row':'Column'
+  return `<details class="sheet-pivot-items" id="sheet-pivot-${axis}-filter">
+    <summary>${label} items <span id="sheet-pivot-${axis}-item-count">All</span></summary>
+    <label>Find ${axis} items<input id="sheet-pivot-${axis}-search" type="search" autocomplete="off"></label>
+    <div class="sheet-pivot-inline">
+      <label>Include ${axis} item<select id="sheet-pivot-${axis}-choices"></select></label>
+      <button type="button" id="sheet-pivot-${axis}-include">Include</button>
+    </div>
+    <p class="muted" id="sheet-pivot-${axis}-item-limit" hidden>Search to find more items.</p>
+    <div id="sheet-pivot-${axis}-selected" class="sheet-pivot-item-list"></div>
+    <button type="button" id="sheet-pivot-${axis}-all" hidden>Include all ${axis} items</button>
+  </details>`
+}
+
 function sheetPivotDialog() {
   return `<dialog id="sheet-pivot-dialog" aria-labelledby="sheet-pivot-heading">
     <header class="sheet-chart-heading"><h2 id="sheet-pivot-heading">Pivot reports</h2><button type="button" id="sheet-pivot-close">Close</button></header>
@@ -20451,6 +20612,16 @@ function sheetPivotDialog() {
           <label>Calculation<select id="sheet-pivot-function" name="function">${Object.entries(sheetPivotFunctions).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label>
         </div>
       </section>
+      <details class="sheet-pivot-section" id="sheet-pivot-options">
+        <summary>Sort, filter and totals</summary>
+        <div class="sheet-pivot-pair">
+          <label>Sort rows<select name="row_sort">${Object.entries(sheetPivotSorts).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label>
+          <label id="sheet-pivot-column-sort-label">Sort columns<select name="column_sort">${Object.entries(sheetPivotSorts).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label>
+        </div>
+        <label>Grand totals<select name="grand_totals"></select></label>
+        ${pivotItemPicker('row')}
+        ${pivotItemPicker('column')}
+      </details>
       <section class="sheet-pivot-section" aria-labelledby="sheet-pivot-output-title">
         <div class="sheet-pivot-title-row"><h3 id="sheet-pivot-output-title">Output</h3><button type="button" id="sheet-pivot-goto" hidden></button></div>
         <div class="sheet-pivot-inline"><label>First cell<input id="sheet-pivot-at" name="at" placeholder="F2" required spellcheck="false" autocapitalize="characters"></label>
@@ -20462,6 +20633,7 @@ function sheetPivotDialog() {
     <footer class="sheet-pivot-actions">
       <button type="submit" form="sheet-pivot-form" class="cta" id="sheet-pivot-save">Create report</button>
       <button type="button" id="sheet-pivot-refresh" aria-label="Refresh report" hidden>Refresh</button>
+      <button type="button" id="sheet-pivot-details" hidden>Show details</button>
       <button type="button" id="sheet-pivot-review" hidden>Review latest</button>
       <button type="button" id="sheet-pivot-discard" hidden>Discard changes</button>
       <button type="button" id="sheet-pivot-remove" aria-label="Remove report" hidden>Remove</button>
@@ -20478,7 +20650,8 @@ function pivotSaved(session) {
 }
 
 function pivotFields(session) {
-  return {range:session.selection,at:session.suggestion,rows:'',columns:'',values:'',function:'sum',...pivotSaved(session),...session.fields}
+  return {range:session.selection,at:session.suggestion,rows:'',columns:'',values:'',function:'sum',
+    row_sort:'label-asc',column_sort:'label-asc',grand_totals:'on',row_items:[],column_items:[],...pivotSaved(session),...session.fields}
 }
 
 function pivotSourceHeaders(sheet,range) {
@@ -20523,6 +20696,82 @@ function syncPivotOptions(select,options,currentValue) {
   if (select.value!==currentValue) select.value=currentValue
 }
 
+function pivotFilterLabels(sheet, range, field) {
+  const bounds=sheetTableBounds(range)
+  if (!sheet || !bounds || !field || (bounds.bottom-bounds.top+1)*(bounds.right-bounds.left+1)>sheetRangeLimit) return []
+  let column=null
+  for (let index=bounds.left;index<=bounds.right;index++) {
+    const header=sheet.cells[sheetAddress([index,bounds.top])]?.value
+    if (typeof header==='string' && header.toLowerCase()===field.toLowerCase()) {
+      column=index
+      break
+    }
+  }
+  if (column===null) return []
+  const labels=new Map()
+  for (let row=bounds.top+1;row<=bounds.bottom;row++) {
+    let populated=false
+    for (let index=bounds.left;index<=bounds.right;index++) {
+      const cell=sheet.cells[sheetAddress([index,row])]
+      if (cell?.error || (cell?.value!=null && cell.value!=='')) {
+        populated=true
+        break
+      }
+    }
+    if (!populated) continue
+    const cell=sheet.cells[sheetAddress([column,row])], value=cell?.value
+    const label=cell?.error || (value==null || value==='' ? '(blank)'
+      : typeof value==='number' && value!==0 && (Math.abs(value)<1e-15 || Math.abs(value)>=1e16)
+        ? value.toExponential().replace('e+','e')
+        : typeof value==='boolean' ? String(value).toUpperCase() : String(value))
+    const key=label.toLowerCase()
+    if (!labels.has(key)) labels.set(key,label)
+  }
+  return [...labels.values()].sort((a,b)=>a.localeCompare(b))
+}
+
+function syncPivotItems(axis,sheet,fields,disabled) {
+  const block=$('#sheet-pivot-'+axis+'-filter')
+  block.hidden=!fields[axis+'s']
+  const selected=fields[axis+'_items']
+  $('#sheet-pivot-'+axis+'-item-count').textContent=selected.length?selected.length+' included':'All'
+  const list=$('#sheet-pivot-'+axis+'-selected')
+  const signature=JSON.stringify(selected)
+  if (list.dataset.items!==signature) {
+    list.dataset.items=signature
+    list.replaceChildren(...selected.map(label=>{
+      const button=document.createElement('button')
+      button.type='button'
+      button.dataset.excludeItem=label
+      button.textContent=label+' ×'
+      button.setAttribute('aria-label','Remove filter item '+label)
+      return button
+    }))
+  }
+  for (const button of list.children) button.disabled=disabled
+  const clear=$('#sheet-pivot-'+axis+'-all')
+  clear.hidden=!selected.length
+  clear.disabled=disabled
+  if (!block.open || block.hidden) return
+  const q=$('#sheet-pivot-'+axis+'-search').value.toLowerCase()
+  const included=new Set(selected.map(label=>label.toLowerCase()))
+  const labels=pivotFilterLabels(sheet,fields.range,fields[axis+'s']).filter(label=>
+    label.toLowerCase().includes(q) && !included.has(label.toLowerCase()))
+  const select=$('#sheet-pivot-'+axis+'-choices')
+  const options=labels.slice(0,80).map(label=>[label,label])
+  syncPivotOptions(select,options.length?options:[['','No available items']],options.some(([label])=>label===select.value)?select.value:options[0]?.[0] ?? '')
+  select.disabled=disabled || !options.length
+  $('#sheet-pivot-'+axis+'-include').disabled=select.disabled
+  $('#sheet-pivot-'+axis+'-item-limit').hidden=labels.length<=80
+}
+
+function pivotDetailCell(sheet,pivot) {
+  const area=sheetTableBounds(pivot.output_range), [col,row]=sheetActive
+  if (!area || col<=area.left || col>area.right || row<area.top+(pivot.columns?2:1) || row>area.bottom) return null
+  const cell=sheetAddress(sheetActive)
+  return sheet.cells[cell] ? cell : null
+}
+
 function syncSheetPivot() {
   const session=sheetPivot
   if (!session) return
@@ -20544,11 +20793,19 @@ function syncSheetPivot() {
     if (value && !canonical) options.push([value,`${value} (missing)`])
     syncPivotOptions(form.elements.namedItem(key),options,canonical ?? value)
   }
-  for (const key of ['range','at','function']) {
+  for (const key of ['range','at','function','row_sort','column_sort']) {
     const input=form.elements.namedItem(key)
     if (input.value!==fields[key]) input.value=fields[key]
   }
+  const totals=fields.columns
+    ? [['on','Rows and columns'],['off','Off'],['rows','Rows · at right'],['columns','Columns · at bottom']]
+    : [[fields.grand_totals==='columns'?'columns':'on','Below report'],[fields.grand_totals==='rows'?'rows':'off','Off']]
+  syncPivotOptions(form.elements.grand_totals,totals,fields.grand_totals)
   for (const control of form.elements) control.disabled=blocked || missing || stale
+  const disabled=blocked || missing || stale
+  $('#sheet-pivot-column-sort-label').hidden=!fields.columns
+  form.elements.column_sort.disabled=disabled || !fields.columns
+  for (const axis of ['row','column']) syncPivotItems(axis,sheet,fields,disabled)
   const jump=$('#sheet-pivot-goto')
   jump.hidden=!saved
   jump.disabled=blocked || pending
@@ -20563,6 +20820,10 @@ function syncSheetPivot() {
     control.hidden=!saved
     control.disabled=blocked || pending
   }
+  const details=$('#sheet-pivot-details'), cell=saved && pivotDetailCell(sheet,saved)
+  details.hidden=!cell
+  details.disabled=blocked || pending
+  details.setAttribute('aria-label',cell?'Show details for '+cell:'Show details')
   $('#sheet-pivot-discard').hidden=!pending
   $('#sheet-pivot-discard').disabled=session.saving
   $('#sheet-pivot-review').hidden=!stale || missing || !same
@@ -20595,6 +20856,14 @@ function openSheetPivots() {
 function changePivotFields(fields) {
   if (!sheetPivot || sheetPivot.saving) return
   sheetPivot.revision ??= doc.revision
+  for (const axis of ['row','column']) {
+    const field=axis+'s'
+    if (Object.hasOwn(fields,field) && fields[field].toLowerCase()!==pivotFields(sheetPivot)[field].toLowerCase()) {
+      fields[axis+'_items']=[]
+      fields[axis+'_sort']='label-asc'
+      $('#sheet-pivot-'+axis+'-search').value=''
+    }
+  }
   Object.assign(sheetPivot.fields,fields)
   if (!sheetPivot.id && !Object.hasOwn(sheetPivot.fields,'at') && ('range' in fields || 'columns' in fields)) {
     const next=pivotFields(sheetPivot)
@@ -20617,6 +20886,15 @@ async function editSheetPivot(action) {
   }
   if (action==='remove' && !window.confirm(`Remove the pivot report at ${saved.output_range}? Its source cells will stay.`)) return
   let change={op:action+'_pivot',sheet:session.sheet,id:saved?.id}
+  if (action==='details') {
+    const cell=pivotDetailCell(sheet,saved)
+    if (!cell) return
+    const sheets=workbookSheets()
+    let number=1
+    while (sheets.some(item=>item.id==='pivot-details-'+number || item.name.trim().toLowerCase()==='pivot details '+number)) number++
+    change={op:'show_pivot_details',sheet:session.sheet,id:saved.id,cell,
+      into:'pivot-details-'+number,name:'Pivot details '+number}
+  }
   if (action==='save') {
     const range=sheetTableBounds(fields.range), at=parseSheetAddress(fields.at)
     const headers=pivotSourceHeaders(sheet,fields.range).map(header=>header.toLowerCase())
@@ -20632,6 +20910,11 @@ async function editSheetPivot(action) {
     let number=1
     while (ids.has('pivot-'+number)) number++
     const patch=saved?{...session.fields}:{range:rangeText,at:sheetAddress(at),rows:fields.rows,values:fields.values,function:fields.function,...(fields.columns?{columns:fields.columns}:{})}
+    if (!saved) {
+      for (const key of ['row_sort','column_sort','row_items','column_items','grand_totals']) {
+        if (Object.hasOwn(session.fields,key)) patch[key]=session.fields[key]
+      }
+    }
     if (Object.hasOwn(patch,'range')) patch.range=rangeText
     if (Object.hasOwn(patch,'at')) patch.at=sheetAddress(at)
     change={op:saved?'set_pivot':'add_pivot',sheet:session.sheet,id:saved?.id ?? 'pivot-'+number,...patch}
@@ -20642,6 +20925,11 @@ async function editSheetPivot(action) {
   const ok=await apply([change],session.revision ?? doc.revision,error=>{session.message=error})
   if (sheetPivot!==session) return
   session.saving=false
+  if (ok && action==='details') {
+    $('#sheet-pivot-dialog').close()
+    switchSheet(change.into)
+    return
+  }
   if (ok) {
     session.id=action==='remove'?'':change.id
     session.fields={}
@@ -20681,6 +20969,29 @@ function setupSheetPivots() {
     if (name) changePivotFields({[name]:value})
   })
   form.addEventListener('submit',event=>{event.preventDefault();editSheetPivot('save')})
+  for (const axis of ['row','column']) {
+    const key=axis+'_items', get=part=>$('#sheet-pivot-'+axis+'-'+part)
+    const update=()=>syncSheetPivot()
+    get('filter').addEventListener('toggle',update)
+    get('search').addEventListener('input',update)
+    get('search').addEventListener('keydown',event=>{if (event.key==='Enter') event.preventDefault()})
+    get('include').addEventListener('click',()=>{
+      const selected=get('choices').value
+      if (selected) changePivotFields({[key]:[...pivotFields(sheetPivot)[key],selected]})
+    })
+    get('selected').addEventListener('click',event=>{
+      const button=event.target.closest('[data-exclude-item]')
+      if (button) {
+        changePivotFields({[key]:pivotFields(sheetPivot)[key].filter(label=>label!==button.dataset.excludeItem)})
+        get('choices').focus()
+      }
+    })
+    get('all').addEventListener('click',()=>{
+      changePivotFields({[key]:[]})
+      get('choices').focus()
+    })
+  }
+  $('#sheet-pivot-details').addEventListener('click',()=>editSheetPivot('details'))
   $('#sheet-pivot-refresh').addEventListener('click',()=>editSheetPivot('refresh'))
   $('#sheet-pivot-remove').addEventListener('click',()=>editSheetPivot('remove'))
   $('#sheet-pivot-review').addEventListener('click',()=>{
@@ -21466,7 +21777,12 @@ function renderSheetGrid() {
   $('#sheet-columns').innerHTML = heading.join('')
   const tables=(sheet.tables ?? []).map(definition=>({definition,area:sheetTableBounds(definition.range)}))
     .filter(({area})=>area && area.left<=lastCol && area.right>=firstCol && area.top<=lastRow && area.bottom>=firstRow)
-  const pivots=(sheet.pivots ?? []).map(item=>sheetTableBounds(item.output_range)).filter(Boolean)
+  const pivots=(sheet.pivots ?? []).flatMap(item=>{
+    const area=sheetTableBounds(item.output_range)
+    const totals=item.grand_totals ?? 'on'
+    return area?[{...area,headerEnd:area.top+(item.columns?1:0),hasBottom:totals==='on'||totals==='columns',
+      hasRight:Boolean(item.columns)&&(totals==='on'||totals==='rows')}]:[]
+  })
   const invalid = new Set(sheet.list_validation_invalid ?? [])
   const rows = [], labels = []
   for (let row = firstRow; row <= lastRow; row++) {
@@ -21480,7 +21796,9 @@ function renderSheetGrid() {
       const table=rowTables.find(({area})=>col>=area.left && col<=area.right)
       const tableClass=sheetTableCellClasses(table,col,row)
       const pivot=rowPivots.find(area=>col>=area.left && col<=area.right)
-      const pivotClass=pivot ? ` sheet-pivot-cell${row===pivot.top?' sheet-pivot-header':''}${row===pivot.bottom?' sheet-pivot-total':''}` : ''
+      const pivotHeader=pivot && row<=pivot.headerEnd
+      const pivotTotal=pivot && (pivot.hasBottom && row===pivot.bottom || pivot.hasRight && col===pivot.right && row>pivot.headerEnd)
+      const pivotClass=pivot ? ` sheet-pivot-cell${pivotHeader?' sheet-pivot-header':''}${pivotTotal?' sheet-pivot-total':''}` : ''
       const address = sheetAddress([col, row]), cell = sheetCell(sheet, address)
       const selected = col >= left && col <= right && row >= top && row <= bottom
       const active = col === sheetActive[0] && row === sheetActive[1]
@@ -27333,6 +27651,7 @@ function setupStudioKeyboard() {
 }
 
 function panels() {
+  syncLayoutSuggestion()
   syncVideoSpeed()
   AafStudio.sync()
   AafExportStudio.sync()
@@ -30755,6 +31074,7 @@ document.addEventListener('click', async event => {
     syncArrange()
     $('#arrange-apply:not(:disabled), #arrange-operation')?.focus({preventScroll: true})
   } else if (action === 'canvas-frame-create') createCanvasFrame()
+  else if(action==='canvas-layout-suggest') openLayoutSuggestion(control)
   else if (action.startsWith('project-color-')) projectColorAction(action,value,control)
   else if (action === 'prototype-preview') startPrototypePreview(control)
   else if (action === 'prototype-download') downloadPrototypePlayer()

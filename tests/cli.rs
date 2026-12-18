@@ -15093,6 +15093,169 @@ fn canvas_frame_cli_groups_and_patches_layout_in_guarded_history() {
 }
 
 #[test]
+fn canvas_layout_suggestion_guards_preview_reflow_and_history() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.ok(&["new", PROJECT, "--width", "180", "--height", "100"]);
+    canvas(&[
+        "apply",
+        PROJECT,
+        r##"[
+            {"op":"create","kind":"rectangle","id":"a","x":12,"y":16,"width":20,"height":12,"fill":"#d39358"},
+            {"op":"create","kind":"rectangle","id":"b","x":41,"y":19,"width":30,"height":15,"fill":"#9ac9b4"},
+            {"op":"create","kind":"rectangle","id":"c","x":85,"y":18,"width":21,"height":9,"fill":"#4894da"},
+            {"op":"create","kind":"rectangle","id":"sticker","x":96,"y":9,"width":8,"height":14,"fill":"#fcce47"}
+        ]"##,
+    ]);
+    let geometry = |id| {
+        let mut geometry = workspace.ok(&["bounds", PROJECT, id]);
+        geometry.as_object_mut().unwrap().remove("revision");
+        geometry
+    };
+    let read = || canvas(&["inspect", PROJECT]);
+    let before = read();
+    let suggest = |verb, revision| {
+        [
+            verb,
+            PROJECT,
+            "cards",
+            "c",
+            "sticker",
+            "a",
+            "b",
+            "--if-revision",
+            revision,
+        ]
+    };
+    let preview = canvas(&suggest("suggest-layout", "1"));
+    assert_eq!(preview, canvas(&suggest("suggest-layout", "1")));
+    assert_eq!(read(), before);
+    assert_eq!(preview["direction"], "row");
+    let entries = preview["members"].as_array().unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .map(|member| &member["id"])
+            .collect::<Vec<_>>(),
+        [&json!("a"), &json!("b"), &json!("c"), &json!("sticker")]
+    );
+    assert_eq!(entries[1]["dy"].as_f64(), Some(-3.0));
+    assert_eq!(entries[2]["dx"].as_f64(), Some(-5.0));
+    assert_eq!(entries[3]["before"], entries[3]["after"]);
+    assert!(entries[3]["reason"].as_str().unwrap().contains("absolute"));
+    workspace.ok(&["select", PROJECT, "a"]);
+    let changed = read();
+    for verb in ["suggest-layout", "apply-layout-suggestion"] {
+        workspace.workspace_fails("canvas", &suggest(verb, "1"));
+    }
+    assert_eq!(read(), changed);
+    let refreshed = canvas(&suggest("suggest-layout", "2"));
+    assert_eq!(preview["members"], refreshed["members"]);
+    let applied = canvas(&suggest("apply-layout-suggestion", "2"));
+    assert_eq!(applied["members"], preview["members"]);
+    let committed = read();
+    assert_eq!(
+        committed["groups"][0]["members"],
+        json!(["a", "b", "c", "sticker"])
+    );
+    assert_eq!(
+        committed["groups"][0]["frame_items"]["sticker"]["absolute"],
+        true
+    );
+    for member in entries {
+        assert_eq!(geometry(member["id"].as_str().unwrap()), member["after"]);
+    }
+    workspace.workspace_fails("canvas", &suggest("apply-layout-suggestion", "2"));
+    workspace.workspace_fails("canvas", &["suggest-layout", PROJECT, "cards"]);
+    assert_eq!(read(), committed);
+    canvas(&["set-frame", PROJECT, "cards", "--gap", "13"]);
+    assert_eq!(geometry("c")["x"].as_f64(), Some(88.0));
+    assert_eq!(geometry("sticker"), entries[3]["before"]);
+    let laid_out = read();
+    canvas(&["clear-frame", PROJECT, "cards"]);
+    assert_eq!(read()["layers"], laid_out["layers"]);
+    canvas(&["undo", PROJECT]);
+    canvas(&["undo", PROJECT]);
+    assert_eq!(read()["groups"], committed["groups"]);
+    canvas(&["undo", PROJECT]);
+    assert_eq!(read()["groups"], changed["groups"]);
+    assert_eq!(read()["layers"], changed["layers"]);
+}
+
+#[test]
+fn canvas_layout_suggestion_keeps_grid_order_and_rejects_unsafe_selections() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.ok(&["new", PROJECT, "--width", "180", "--height", "100"]);
+    canvas(&[
+        "apply",
+        PROJECT,
+        r##"[
+            {"op":"create","kind":"rectangle","id":"sw","x":12,"y":36,"width":20,"height":12,"fill":"#d39358"},
+            {"op":"create","kind":"rectangle","id":"ne","x":44,"y":16,"width":23,"height":12,"fill":"#9ac9b4"},
+            {"op":"create","kind":"rectangle","id":"nw","x":12,"y":16,"width":20,"height":12,"fill":"#4894da"},
+            {"op":"create","kind":"rectangle","id":"se","x":44,"y":36,"width":23,"height":12,"fill":"#fcce47"},
+            {"op":"create","kind":"rectangle","id":"locked","x":80,"y":60,"width":15,"height":15,"fill":"#333333"},
+            {"op":"set","id":"locked","locked":true}
+        ]"##,
+    ]);
+    let read = || canvas(&["inspect", PROJECT]);
+    let before = read();
+    for invalid in [
+        vec!["suggest-layout", PROJECT, "frame", "ne", "se"],
+        vec!["apply-layout-suggestion", PROJECT, "frame", "se", "locked"],
+        vec!["apply-layout-suggestion", PROJECT, "frame", "ne", "ne"],
+        vec![
+            "suggest-layout",
+            PROJECT,
+            "frame",
+            "ne",
+            "nw",
+            "se",
+            "--direction",
+            "free",
+        ],
+    ] {
+        workspace.workspace_fails("canvas", &invalid);
+    }
+    assert_eq!(read(), before);
+    workspace.ok(&["group", PROJECT, "tiles", "sw", "ne", "nw", "se"]);
+    let grouped = read();
+    workspace.workspace_fails(
+        "canvas",
+        &["apply-layout-suggestion", PROJECT, "mixed", "sw", "tiles"],
+    );
+    assert_eq!(read(), grouped);
+    let grid = canvas(&["suggest-layout", PROJECT, "tiles"]);
+    assert_eq!(grid["direction"], "grid");
+    for member in grid["members"].as_array().unwrap() {
+        assert_eq!(member["before"], member["after"]);
+    }
+    canvas(&[
+        "apply-layout-suggestion",
+        PROJECT,
+        "tiles",
+        "--direction",
+        "grid",
+    ]);
+    let saved = read();
+    assert_eq!(
+        saved["groups"][0]["members"],
+        json!(["sw", "ne", "nw", "se"])
+    );
+    assert_eq!(saved["groups"][0]["frame_items"]["sw"]["row"], 1);
+    assert_eq!(saved["groups"][0]["frame_items"]["ne"]["column"], 1);
+    assert_eq!(
+        saved["groups"][0]["frame"]["column_tracks"],
+        json!([20.0, 23.0])
+    );
+    assert_eq!(
+        saved["groups"][0]["frame"]["row_tracks"],
+        json!([12.0, 12.0])
+    );
+}
+
+#[test]
 fn canvas_frame_item_patches_fill_limits_and_absolute_history() {
     let workspace = Workspace::new();
     let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
@@ -32712,4 +32875,246 @@ fn path_simplification_cli_checks_transformed_error_revision_and_undo() {
         workspace.ok(&["inspect", PROJECT])["layers"][0]["d"],
         plan["simplification"]["original"]
     );
+}
+
+#[test]
+fn docs_pivot_controls_safely_drill_into_typed_groups_at_sheet_bounds() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let rejects = |args: &[&str]| {
+        let path = workspace.0.join(PROJECT);
+        let before = fs::read(&path).unwrap();
+        workspace.workspace_fails("docs", args);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    };
+    docs(&["new", PROJECT]);
+    docs(&["add-sheet", PROJECT, "orders"]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"set_range","sheet":"orders","start":"M65526","values":[
+            ["District","Quarter","Amount","Ticket"],
+            ["=IF(Q65526=10,\"Dune\",\"Hill\")","Jun",10,"clé"],
+            ["Bay","May",7,"no"],
+            ["Cove","Jun",-3,"no"],
+            ["Dune","=IF(Q65526=10,\"May\",\"Jun\")","=1+4","yes"],
+            ["dune","May",null,"'=literal"]
+        ]},
+        {"op":"set_cell","sheet":"orders","cell":"Q65526","input":"10"},
+        {"op":"set_cell","sheet":"orders","cell":"IV65534","input":"Keep"}
+    ]"#,
+    ]);
+    docs(&[
+        "add-pivot",
+        PROJECT,
+        "orders",
+        "report",
+        "--range",
+        "M65526:P65531",
+        "--at",
+        "IS65530",
+        "--rows",
+        "District",
+        "--columns",
+        "Quarter",
+        "--values",
+        "Amount",
+        "--row-sort",
+        "total-desc",
+        "--column-sort",
+        "total-asc",
+        "--row-items",
+        r#"["dune","BAY"]"#,
+        "--grand-totals",
+        "rows",
+        "--if-revision",
+        "2",
+    ]);
+    let read = || docs(&["read-pivot", PROJECT, "orders", "report"]);
+    let original = read();
+    assert_eq!(original["pivot"]["output_range"], "IS65530:IV65533");
+    assert_eq!(original["pivot"]["row_sort"], "total-desc");
+    assert_eq!(original["pivot"]["row_items"], json!(["dune", "BAY"]));
+    let report = &original["rows"];
+    assert_eq!(report[1][1]["value"], "Jun");
+    assert_eq!(report[1][2]["value"], "May");
+    assert_eq!(report[2][0]["value"], "Dune");
+    assert_eq!(report[2][3]["value"].as_f64(), Some(15.0));
+    assert_eq!(report[3][0]["value"], "Bay");
+    assert!(report[3][1].is_null());
+
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    let details = docs(&[
+        "read-pivot-details",
+        PROJECT,
+        "orders",
+        "report",
+        "IU65532",
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(details["source"], "M65526:P65531");
+    assert_eq!(details["headers"][1]["value"], "Quarter");
+    let records = details["records"].as_array().unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["row"], 65530);
+    assert_eq!(records[0]["cells"][2]["value"].as_f64(), Some(5.0));
+    assert_eq!(records[1]["cells"][3]["value"], "=literal");
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    rejects(&["read-pivot-details", PROJECT, "orders", "report", "IT65533"]);
+    rejects(&["read-pivot-details", PROJECT, "orders", "report", "IT65531"]);
+    rejects(&["read-pivot-details", PROJECT, "orders", "report", "IV65534"]);
+    rejects(&[
+        "set-pivot",
+        PROJECT,
+        "orders",
+        "report",
+        "--row-items",
+        r#"[""]"#,
+    ]);
+    rejects(&[
+        "set-pivot",
+        PROJECT,
+        "orders",
+        "report",
+        "--column-items",
+        r#"[true]"#,
+    ]);
+    rejects(&[
+        "set-pivot",
+        PROJECT,
+        "orders",
+        "report",
+        "--grand-totals",
+        "on",
+        "--if-revision",
+        "3",
+    ]);
+    rejects(&[
+        "show-pivot-details",
+        PROJECT,
+        "orders",
+        "report",
+        "IV65532",
+        "--into",
+        "records",
+    ]);
+    rejects(&[
+        "show-pivot-details",
+        PROJECT,
+        "orders",
+        "report",
+        "IV65532",
+        "--into",
+        "records",
+        "--if-revision",
+        "2",
+    ]);
+    rejects(&[
+        "show-pivot-details",
+        PROJECT,
+        "orders",
+        "report",
+        "IV65532",
+        "--into",
+        "orders",
+        "--if-revision",
+        "3",
+    ]);
+    rejects(&[
+        "show-pivot-details",
+        PROJECT,
+        "orders",
+        "report",
+        "IV65532",
+        "--into",
+        "unused",
+        "--name",
+        "orders",
+        "--if-revision",
+        "3",
+    ]);
+
+    let description = docs(&["describe", "show-pivot-details"]);
+    assert!(
+        description["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|option| option["name"] == "--if-revision" && option["required"] == true)
+    );
+    docs(&[
+        "show-pivot-details",
+        PROJECT,
+        "orders",
+        "report",
+        "IV65532",
+        "--into",
+        "records",
+        "--if-revision",
+        "3",
+    ]);
+    let sheet = docs(&["read-range", PROJECT, "records", "A1:D4"]);
+    assert_eq!(sheet["rows"][1][0]["value"], "Dune");
+    assert_eq!(sheet["rows"][2][2]["input"], "5");
+    assert_eq!(sheet["rows"][3][3]["value"], "=literal");
+    docs(&["undo", PROJECT, "--if-revision", "4"]);
+    rejects(&["read-range", PROJECT, "records", "A1"]);
+    assert_eq!(read()["pivot"], original["pivot"]);
+
+    docs(&[
+        "set-cell",
+        PROJECT,
+        "orders",
+        "Q65526",
+        "--input",
+        "9",
+        "--if-revision",
+        "5",
+    ]);
+    assert_eq!(read()["rows"], original["rows"]);
+    let failed = workspace
+        .workspace_command(
+            "docs",
+            &["read-pivot-details", PROJECT, "orders", "report", "IV65532"],
+        )
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("Refresh it"));
+    rejects(&["read-pivot-details", PROJECT, "orders", "report", "IV65532"]);
+    rejects(&[
+        "show-pivot-details",
+        PROJECT,
+        "orders",
+        "report",
+        "IV65532",
+        "--into",
+        "records",
+        "--if-revision",
+        "6",
+    ]);
+    docs(&[
+        "refresh-pivot",
+        PROJECT,
+        "orders",
+        "report",
+        "--if-revision",
+        "6",
+    ]);
+    let refreshed = read();
+    assert_eq!(
+        refreshed["pivot"]["row_items"],
+        original["pivot"]["row_items"]
+    );
+    assert_eq!(refreshed["rows"][2][3]["value"].as_f64(), Some(7.0));
+    assert_eq!(refreshed["rows"][3][3]["value"].as_f64(), Some(5.0));
+    docs(&["export", PROJECT, "flat.xlsx", "--if-revision", "7"]);
+    docs(&["import", "opened.json", "flat.xlsx"]);
+    let flat = docs(&["read-range", "opened.json", "sheet-1", "IS65530:IV65533"]);
+    assert_eq!(flat["rows"], refreshed["rows"]);
+    workspace.workspace_fails("docs", &["read-pivot", "opened.json", "sheet-1", "report"]);
 }

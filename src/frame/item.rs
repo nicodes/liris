@@ -203,7 +203,7 @@ pub(crate) fn deserialize_items<'de, D: Deserializer<'de>>(
 pub(crate) struct SetFrameItem {
     pub(crate) id: String,
     #[serde(flatten)]
-    rule: FrameItem,
+    pub(super) rule: FrameItem,
 }
 
 pub(crate) struct AbsoluteAnchor {

@@ -133,6 +133,7 @@ impl Document {
             }) => {
                 return self.preview_note_tool(pattern, notes, *tool);
             }
+            Change::ApplyLayoutSuggestion(args) => return self.preview_layout_suggestion(args),
             Change::SetSpan { id, start, end } => {
                 return self.preview_span(
                     id,

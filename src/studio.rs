@@ -675,6 +675,7 @@ pub(super) fn help() -> Value {
         "add_example":{"op":"add_pivot","sheet":"sales","id":"report","range":"A1:D8","at":"F2","rows":"Region","columns":"Product","values":"Sales"},
         "set_example":{"op":"set_pivot","sheet":"sales","id":"report","at":"F12","columns":""},
         "refresh_example":{"op":"refresh_pivot","sheet":"sales","id":"report"},
+        "details_example":{"op":"show_pivot_details","sheet":"sales","id":"report","cell":"G4","into":"records"},
         "remove_example":{"op":"remove_pivot","sheet":"sales","id":"report"},
         "scope":crate::docs_cli::pivot::help()
     });

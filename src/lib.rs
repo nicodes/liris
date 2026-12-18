@@ -1037,6 +1037,7 @@ enum Change {
         members: Vec<String>,
     },
     SetFrame(frame::SetFrame),
+    ApplyLayoutSuggestion(frame::LayoutSuggestion),
     SetFrameItem(frame::SetFrameItem),
     ClearFrameItem {
         id: String,
@@ -1133,6 +1134,14 @@ enum Change {
     RefreshPivot {
         sheet: String,
         id: String,
+    },
+    ShowPivotDetails {
+        sheet: String,
+        id: String,
+        cell: String,
+        into: String,
+        #[serde(default, deserialize_with = "present")]
+        name: Option<String>,
     },
     RemovePivot {
         sheet: String,
@@ -1752,6 +1761,7 @@ impl Change {
             | Self::RemoveFilter { .. }
             | Self::AddRaster(_)
             | Self::SetFrame(_)
+            | Self::ApplyLayoutSuggestion(_)
             | Self::ClearFrame { .. }
             | Self::Align(_)
             | Self::Distribute(_)
@@ -1778,6 +1788,7 @@ impl Change {
             | Self::AddPivot(_)
             | Self::SetPivot(_)
             | Self::RefreshPivot { .. }
+            | Self::ShowPivotDetails { .. }
             | Self::RemovePivot { .. }
             | Self::FormatRange(_)
             | Self::AddHighlightRule(_)
@@ -2085,6 +2096,7 @@ impl Document {
                         | Change::Duplicate { .. }
                         | Change::Reorder { .. }
                         | Change::Group { .. }
+                        | Change::ApplyLayoutSuggestion(_)
                         | Change::Ungroup { .. }
                         | Change::Clip { .. }
                         | Change::Unclip { .. }
@@ -2804,6 +2816,7 @@ impl Document {
             }
             Change::Group { id, members } => self.group(id, members)?,
             Change::SetFrame(args) => self.set_frame(args)?,
+            Change::ApplyLayoutSuggestion(args) => self.apply_layout_suggestion(args)?,
             Change::SetFrameItem(args) => self.set_frame_item(args)?,
             Change::ClearFrameItem { id } => self.clear_frame_item(&id)?,
             Change::ClearFrame { id } => self.clear_frame(&id)?,
@@ -2851,6 +2864,13 @@ impl Document {
             Change::RefreshPivot { sheet, id } => {
                 self.refresh_pivot(&sheet, &id, grid_recalculations)?
             }
+            Change::ShowPivotDetails {
+                sheet,
+                id,
+                cell,
+                into,
+                name,
+            } => self.show_pivot_details(&sheet, &id, &cell, into, name, grid_recalculations)?,
             Change::RemovePivot { sheet, id } => self.remove_pivot(&sheet, &id)?,
             Change::FormatRange(edit) => self.format_range(edit, format_work)?,
             Change::AddHighlightRule(edit) => self.add_highlight_rule(edit)?,

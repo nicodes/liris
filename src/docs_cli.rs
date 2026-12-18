@@ -143,6 +143,8 @@ pub(super) const VERBS: &[&str] = &[
     "refresh-pivot",
     "remove-pivot",
     "read-pivot",
+    "read-pivot-details",
+    "show-pivot-details",
     "export-chart",
     "preview-merge",
     "merge",

@@ -12,8 +12,10 @@ use crate::{
 
 mod grid;
 mod item;
+mod suggest;
 pub(crate) use item::{FrameItem, SetFrameItem, deserialize_items};
 use item::{filled, shared_size};
+pub(crate) use suggest::LayoutSuggestion;
 
 const MAX_DIMENSION: f64 = u32::MAX as f64;
 const MAX_WORK: usize = 32 * 1024 * 1024;
@@ -162,6 +164,7 @@ impl Change {
                 | Self::Compound { .. }
                 | Self::Envelope { .. }
                 | Self::SetFrame(_)
+                | Self::ApplyLayoutSuggestion(_)
                 | Self::ClearFrame { .. }
                 | Self::SetFrameItem(_)
                 | Self::ClearFrameItem { .. }

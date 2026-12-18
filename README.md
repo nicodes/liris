@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 99ee21336fded0316a71955df528b8cf39ddd82bdbe430e235417d9dbf8d485a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ec16e7d7d4590081932cac0988f8f1ec370a84471fa7f1672cae6bb87d53705a -->
 
 # Liris
 
@@ -625,6 +625,23 @@ Fill works on rectangles, ellipses and nested frames with translation only. A ne
 Fixed gaps reserve space before distribution. Automatic spacing divides the space left after sizing. Each filled axis accepts a nonnegative minimum and a positive maximum. Use `none` to remove a limit. Turning off Fill clears limits on that axis. When switching a stretching item to absolute positioning, also turn off its filled axes.
 
 `set-frame-item` edits individual settings. Batch changes use `set_frame_item` to replace settings and `clear_frame_item` to remove them. Both accept `@selection` for the selected child. Use `liris canvas describe set-frame-item` for an example.
+
+### Suggest a layout from artwork
+
+In **Canvas**, select sibling layers or an ordinary group and choose **Suggest layout**. Preview the positions and review which elements would stay fixed. **Apply suggestion** turns the arrangement into editable frames. Change the gap to see the contents move together.
+
+```sh
+liris canvas new trio.json --width 480 --height 180
+liris draw create trio.json rectangle berry --x 30 --y 30 --width 96 --height 96 --fill '#a6364c'
+liris draw create trio.json ellipse honey --x 140 --y 30 --width 96 --height 96 --fill '#dba24e'
+liris draw create trio.json rectangle pine --x 264 --y 30 --width 96 --height 96 --fill '#205349'
+liris canvas suggest-layout trio.json trio berry honey pine --direction row --if-revision 3
+liris canvas apply-layout-suggestion trio.json trio berry honey pine --direction row --if-revision 3
+liris canvas set-frame trio.json trio --gap 35 --if-revision 4
+liris canvas render trio.json spacing.png
+```
+
+Omit the direction to infer a layout. The preview reports the original and proposed bounds for each item. A row or column starts with the shortest gap. Grids use explicit tracks. Locked items, mixed parents, framed targets and inseparable overlaps may prevent a suggestion. A stale revision needs a new preview.
 
 ### Wrap a frame into rows or columns
 
@@ -3327,6 +3344,25 @@ liris docs undo inventory.json --if-revision 5
 New rules have first priority. Each color comes from its first matching rule. Use `--stop-if-true true` to skip lower rules on a match. Clearing a range removes each entire rule that intersects it. The calculated colors stay separate from the cell's direct style and update as formulas change.
 
 The eight comparisons are `greater_than`, `greater_than_or_equal`, `less_than`, `less_than_or_equal`, `equal`, `not_equal`, `between` and `not_between`. Blanks compare as zero, text and booleans sort above numbers, and errors do not match. Between comparisons take ordered inclusive bounds. A sheet holds up to 64 rules, covering at most 65,536 cell positions across the workbook in total. XLSX import rejects unsupported rule types, multi-area rules, formula thresholds and unsupported styles.
+
+### Inspect records behind a pivot value
+
+Use the pivot report controls in **Docs → Sheets** to include selected labels, sort by aggregate or label and choose which grand totals to keep. Select a value or a total and choose **Show details** to copy its contributing records into a sheet. For agents, `read-pivot-details` returns current row numbers and calculated values without changing the project.
+
+```sh
+liris docs new markets.json
+liris docs add-sheet markets.json orders
+liris docs set-range markets.json orders A1 --values '[["District","Month","Crates"],["Cove","May",6],["Cove","May",4],["Bay","June",12],["Bay","May",18],["Hill","June",20]]'
+liris docs add-pivot markets.json orders crates --range A1:C6 --at F2 --rows District --columns Month --values Crates --function sum --if-revision 2
+liris docs set-pivot markets.json orders crates --row-sort total-desc --column-sort label-desc --row-items '["Cove","Bay"]' --grand-totals columns --if-revision 3
+liris docs read-pivot markets.json orders crates
+liris docs read-pivot-details markets.json orders crates G4 --if-revision 4
+liris docs show-pivot-details markets.json orders crates G4 --into receipts --name 'Source rows' --if-revision 4
+liris docs read-range markets.json receipts A1:C2
+liris docs undo markets.json --if-revision 5
+```
+
+Use `--row-items all` or `--column-items all` to remove an inclusion filter. Filter matching ignores letter case. Grouping preserves typed values. Aggregate errors sort last. Refresh stale reports before drilling down. The new sheet contains calculated values in source order and sits immediately before the source sheet.
 
 ### Summarize a range with a pivot report
 

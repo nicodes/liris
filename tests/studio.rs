@@ -16190,3 +16190,54 @@ fn path_simplification_studio_preview_matches_cli_and_apply() {
         "M 0 0 L 10 0.2 L 20 0"
     );
 }
+
+#[test]
+fn studio_pivot_controls_create_details_atomically_with_revision_checks() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let state = || studio.get("/state").json();
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"add_sheet","id":"data"},
+        {"op":"set_range","sheet":"data","start":"A1","values":[["District","Quarter","Paid"],["Alpha","Q1",3],["Beta","Q2",4],["Beta","Q1","=C3+4"],["Zulu","Q1",10]]},
+        {"op":"add_pivot","sheet":"data","id":"rollup","range":"A1:C5","at":"F2","rows":"District","columns":"Quarter","values":"Paid",
+            "row_items":["alpha","Beta"],"row_sort":"total-desc","column_sort":"label-desc","grand_totals":"columns"}
+    ]})).assert_status(200);
+    let before = state();
+    let bytes = fs::read(&studio.project).unwrap();
+    let sheet = &before["docs"]["sheets"][0];
+    assert_eq!(sheet["pivots"][0]["output_range"], "F2:H6");
+    assert_eq!(sheet["cells"]["F4"]["value"], "Beta");
+    assert_eq!(sheet["cells"]["G3"]["value"], "Q2");
+    assert_eq!(sheet["cells"]["H6"]["value"].as_f64(), Some(11.0));
+
+    let show = json!({"op":"show_pivot_details","sheet":"data","id":"rollup","cell":"H4","into":"detail","name":"Behind Beta"});
+    studio
+        .post("/apply", json!({"revision":0,"changes":[show]}))
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set_cell","sheet":"data","cell":"B4","input":"Q9"},
+                show
+            ]}),
+        )
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), bytes);
+    assert_eq!(state(), before);
+
+    studio
+        .post("/apply", json!({"revision":1,"changes":[show]}))
+        .assert_status(200);
+    let shown = state();
+    let details = &shown["docs"]["sheets"][0];
+    assert_eq!(details["id"], "detail");
+    assert_eq!(details["name"], "Behind Beta");
+    assert_eq!(details["cells"]["C2"]["input"], "8");
+    assert_eq!(shown["docs"]["sheets"][1], *sheet);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(state()["docs"], before["docs"]);
+}

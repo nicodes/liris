@@ -709,22 +709,31 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 if *name == "function" {
                     json!({"name":"--function","type":"enum","values":docs_cli::pivot::FUNCTIONS,
                            "required":false})
+                } else if matches!(*name, "row-sort" | "column-sort" | "grand-totals") {
+                    let values = if *name == "grand-totals" { docs_cli::pivot::TOTALS } else { docs_cli::pivot::SORTS };
+                    json!({"name":format!("--{name}"),"type":"enum","values":values,"required":false})
                 } else {
                     option(name, kind, verb == "add-pivot" && matches!(*name, "at" | "rows" | "values"))
                 }
             }).collect(),
             if verb == "add-pivot" {
-                "SHEET ID (--range RANGE | --table TABLE_ID) --at CELL --rows FIELD --values FIELD [--columns FIELD] [--function FUNCTION]"
+                "SHEET ID (--range RANGE | --table TABLE_ID) --at CELL --rows FIELD --values FIELD [--columns FIELD] [--function FUNCTION] [--row-sort ORDER] [--column-sort ORDER] [--row-items JSON|all] [--column-items JSON|all] [--grand-totals MODE]"
             } else {
-                "SHEET ID [--range RANGE | --table TABLE_ID] [--at CELL] [--rows FIELD] [--values FIELD] [--columns FIELD] [--function FUNCTION]"
+                "SHEET ID [--range RANGE | --table TABLE_ID] [--at CELL] [--rows FIELD] [--values FIELD] [--columns FIELD] [--function FUNCTION] [--row-sort ORDER] [--column-sort ORDER] [--row-items JSON|all] [--column-items JSON|all] [--grand-totals MODE]"
             },
-            if verb == "add-pivot" { "story.json sales report --range A1:D8 --at F2 --rows Region --values Sales --columns Product" } else { "story.json sales report --function average --columns ''" }.into(),
+            if verb == "add-pivot" { "story.json sales report --range A1:D8 --at F2 --rows Region --values Sales --columns Product" } else { "story.json sales report --function average --row-sort total-desc --grand-totals rows" }.into(),
         ),
         "refresh-pivot" | "remove-pivot" | "read-pivot" => (
             vec![argument("sheet", "sheet-id", true), argument("id", "pivot-id", true)],
             vec![],
             "SHEET ID",
             "story.json sales report".into(),
+        ),
+        "read-pivot-details" | "show-pivot-details" => (
+            vec![argument("sheet", "sheet-id", true), argument("id", "pivot-id", true), argument("cell", "cell-address", true)],
+            if verb == "show-pivot-details" { vec![option("into", "new-sheet-id", true), option("name", "new-sheet-name", false)] } else { vec![] },
+            if verb == "show-pivot-details" { "SHEET ID CELL --into NEW_SHEET [--name TITLE] --if-revision N" } else { "SHEET ID CELL" },
+            if verb == "show-pivot-details" { "story.json sales report G4 --into records --name 'Sales records' --if-revision 3" } else { "story.json sales report G4 --if-revision 3" }.into(),
         ),
         "add-table" | "set-table" => (
             vec![argument("sheet", "sheet-id", true), argument("id", "table-id", true)],
@@ -1631,6 +1640,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             };
             (args, options, syntax, example.into())
         }
+        "suggest-layout" | "apply-layout-suggestion" if workspace == Workspace::Canvas => (
+            vec![argument("frame", "existing-group-or-new-frame-id", true), json!({"name":"members","type":"sibling-node-id","required":false,"variadic":true,"minimum_when_present":2})],
+            vec![json!({"name":"--direction","type":"enum","values":["row","column","grid"],"required":false})],
+            "FRAME [MEMBER ...] [--direction row|column|grid]",
+            "design.json feature-cards card-a card-b card-c --if-revision 4".into(),
+        ),
         "clear-frame" => (vec![group()], vec![], "ID", "drawing.json cards".into()),
         "set-frame-item" => (
             vec![argument("child", "frame-child-id-or-selection", true)],
@@ -2130,7 +2145,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         options.push(option(
             "if-revision",
             "nonnegative-integer",
-            verb == "preview-repair",
+            matches!(verb, "preview-repair" | "show-pivot-details"),
         ));
     }
     let example = format!("liris {namespace} {verb} {example}");
@@ -2842,7 +2857,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "Inline list choices match literal cell values without ASCII case sensitivity. Stop rejects an invalid edit. Warn allows the edit and reports saved violations. Changing rules leaves values, formulas and styles intact."
             );
         }
-        "add-pivot" | "set-pivot" | "refresh-pivot" | "remove-pivot" | "read-pivot" => {
+        "add-pivot" | "set-pivot" | "refresh-pivot" | "remove-pivot" | "read-pivot"
+        | "read-pivot-details" | "show-pivot-details" => {
             description["pivot"] = docs_cli::pivot::help();
             match verb {
                 "add-pivot" => {
@@ -2860,6 +2876,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     description["batch_example"] = json!([{
                         "op":verb.replace('-', "_"),"sheet":"sales","id":"report"
                     }])
+                }
+                "show-pivot-details" => {
+                    description["batch_example"] = json!([{
+                        "op":"show_pivot_details","sheet":"sales","id":"report","cell":"G4","into":"records","name":"Sales records"
+                    }]);
+                }
+                "read-pivot-details" => {
+                    description["response"] = json!({
+                        "revision":"integer","sheet":"sheet-id","pivot":"pivot-id","cell":"report cell",
+                        "source":"source range","headers":["calculated cell or null"],
+                        "records":[{"row":"one-based source row","cells":["calculated cell or null"]}]
+                    });
                 }
                 _ => {
                     description["response"] = json!({
@@ -3627,6 +3655,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "add_pivot",
                 "set_pivot",
                 "refresh_pivot",
+                "show_pivot_details",
                 "remove_pivot",
                 "set_mesh",
                 "remove_mesh",
@@ -5378,6 +5407,10 @@ fn run() -> Result<Option<Value>> {
     } else if op == "render-slide" || (workspace == Workspace::Docs && op == "export-slides") {
         let start = if op == "render-slide" { 2 } else { 1 };
         (start..input.len()).find(|&i| input[i] == "--if-revision")
+    } else if matches!(op.as_str(), "read-pivot-details" | "show-pivot-details") {
+        (3..input.len())
+            .step_by(2)
+            .find(|&i| input[i] == "--if-revision")
     } else if matches!(
         op.as_str(),
         "set-cell"
@@ -5533,6 +5566,11 @@ fn run() -> Result<Option<Value>> {
     if workspace == Workspace::Audio && matches!(op.as_str(), "note-tool" | "preview-note-tool") {
         return audio::run_note_tool(&project, &op, args, expected);
     }
+    if workspace == Workspace::Canvas
+        && matches!(op.as_str(), "suggest-layout" | "apply-layout-suggestion")
+    {
+        return canvas::layout_suggestion(&project, &op, args, expected);
+    }
     if workspace == Workspace::Audio && matches!(op.as_str(), "record-pcm" | "record-midi") {
         return audio::recording::run(&project, &op, args, expected).map(Some);
     }
@@ -5572,6 +5610,7 @@ fn run() -> Result<Option<Value>> {
             | "read-captions"
             | "export-captions"
             | "read-pivot"
+            | "read-pivot-details"
             | "font-collections"
             | "photos"
             | "read-smart"
@@ -5722,6 +5761,7 @@ fn run() -> Result<Option<Value>> {
             }
             "read-highlight-rules" => docs_cli::read_highlight_rules(&snapshot, args).map(Some),
             "read-pivot" => docs_cli::pivot::read(&snapshot, args).map(Some),
+            "read-pivot-details" => docs_cli::pivot::details(&snapshot, args).map(Some),
             "read-table" => docs_cli::table::read(&snapshot, args).map(Some),
             "read-mixer" if args.is_empty() => {
                 let mut mixer = snapshot.document.read_mixer()?;
@@ -5803,6 +5843,10 @@ fn run() -> Result<Option<Value>> {
             };
             ProjectEdit::Batch(EditBatch::try_from(changes).map_err(|error| error.to_string())?)
         }
+        ("show-pivot-details", _) => ProjectEdit::Batch(
+            EditBatch::try_from(vec![docs_cli::pivot::show_details(args, expected)?])
+                .map_err(|error| error.to_string())?,
+        ),
         ("add-pivot" | "set-pivot" | "refresh-pivot" | "remove-pivot", _) => ProjectEdit::Batch(
             EditBatch::try_from(vec![docs_cli::pivot::change(
                 &project,
