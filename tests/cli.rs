@@ -29783,6 +29783,82 @@ fn plugin_bounce_cli_round_trips_muted_audio_with_undo() {
         assert_eq!(processed["frames"], 32);
         assert_eq!(fs::read(output).unwrap(), data);
         ws.workspace_fails("audio", &command);
+        std::os::unix::fs::symlink("effect.clap", ws.0.join("link.clap")).unwrap();
+        command[3] = "link.wav";
+        command[5] = "link.clap";
+        let refused = ws.workspace_command("audio", &command).output().unwrap();
+        assert!(!refused.status.success());
+        assert!(
+            String::from_utf8_lossy(&refused.stderr)
+                .contains("Offline CLAP requires a local regular .clap file")
+        );
+        assert!(!ws.0.join("link.wav").exists());
+
+        let contents = ws.0.join("Marker.vst3/Contents");
+        fs::create_dir_all(contents.join("Resources")).unwrap();
+        fs::create_dir_all(contents.join("x86_64-linux")).unwrap();
+        let class = "00000000000000000000000000000001";
+        fs::write(
+            contents.join("Resources/moduleinfo.json"),
+            serde_json::to_vec(&json!({"Classes":[{"CID":class,"Name":"Marker",
+                "Category":"Audio Module Class","Sub Categories":["Fx"]}]}))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut marker = [0; 64];
+        marker[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        marker[16] = 3;
+        marker[18] = 62;
+        fs::write(contents.join("x86_64-linux/Marker.so"), marker).unwrap();
+        let digest = format!("{:x}", Sha256::digest(marker));
+        let mut vst = vec![
+            "process-plugin-bounce",
+            PROJECT,
+            "request.zip",
+            "vst-bypass.wav",
+            "--vst3",
+            "Marker.vst3",
+            "--if-revision",
+            "0",
+            "--bypass",
+            "true",
+        ];
+        for flags in [
+            vec!["--sha256", &digest, "--class-id", class],
+            vec!["--execute", "true", "--class-id", class],
+            vec!["--execute", "true", "--sha256", &digest],
+            vec![
+                "--execute",
+                "true",
+                "--class-id",
+                class,
+                "--sha256",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+            ],
+            vec![
+                "--execute",
+                "true",
+                "--class-id",
+                "00000000000000000000000000000002",
+                "--sha256",
+                &digest,
+            ],
+        ] {
+            let mut refusal = vst.clone();
+            refusal.extend(flags);
+            ws.workspace_fails("audio", &refusal);
+            assert!(!ws.0.join("vst-bypass.wav").exists());
+        }
+        vst.extend([
+            "--execute",
+            "true",
+            "--class-id",
+            class,
+            "--sha256",
+            &digest,
+        ]);
+        assert_eq!(ws.workspace_ok("audio", &vst)["bypassed"], true);
+        assert_eq!(fs::read(ws.0.join("vst-bypass.wav")).unwrap(), data);
     }
     let inspect = ws.workspace_ok(
         "audio",
@@ -31366,6 +31442,189 @@ fn audio_inspects_explicit_vst3_bundle_identity_without_loading_code() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[ignore = "requires Linux x86-64 and unprivileged Bubblewrap namespaces"]
+fn audio_vst3_worker_processes_only_the_pinned_effect_and_keeps_failed_outputs_absent() {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let ws = Workspace::new();
+    let bundle = ws.0.join("Fixture.vst3/Contents");
+    fs::create_dir_all(bundle.join("Resources")).unwrap();
+    fs::create_dir_all(bundle.join("x86_64-linux")).unwrap();
+    let classes: Vec<_> = (1..=4).map(|index| json!({
+        "CID":format!("{index:032X}"),"Category":"Audio Module Class","Name":"Fixture Gain","Sub Categories":["Fx"]
+    })).collect();
+    fs::write(
+        bundle.join("Resources/moduleinfo.json"),
+        serde_json::to_vec(&json!({"Classes":classes})).unwrap(),
+    )
+    .unwrap();
+    let sysroot = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()
+        .unwrap();
+    assert!(sysroot.status.success());
+    let sysroot = String::from_utf8(sysroot.stdout).unwrap();
+    let linker = std::path::Path::new(sysroot.trim())
+        .join("lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld");
+    let module = bundle.join("x86_64-linux/Fixture.so");
+    let compile = Command::new("rustc")
+        .args([
+            "--crate-name",
+            "fixture_vst3",
+            "--edition",
+            "2024",
+            "--crate-type",
+            "cdylib",
+            "-C",
+            "panic=abort",
+            "-C",
+            "linker-flavor=ld.lld",
+            "-O",
+        ])
+        .arg(format!("-Clinker={}", linker.display()))
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/vst3_gain_fixture.rs"
+        ))
+        .arg("-o")
+        .arg(&module)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let digest = format!("{:x}", Sha256::digest(fs::read(&module).unwrap()));
+
+    fs::write(ws.0.join("dry.wav"), support::pulse_wav(2, 48000)).unwrap();
+    ws.workspace_ok("audio", &["import", PROJECT, "dry.wav"]);
+    let tracks = ws.workspace_ok(
+        "audio",
+        &["plugin-bounce-tracks", PROJECT, "--if-revision", "0"],
+    );
+    let track = tracks["tracks"][0]["id"].as_str().unwrap();
+    ws.workspace_ok(
+        "audio",
+        &[
+            "export-plugin-bounce",
+            PROJECT,
+            "request.zip",
+            "--track",
+            track,
+            "--from",
+            "4",
+            "--to",
+            "36",
+            "--if-revision",
+            "0",
+        ],
+    );
+    let mut zip = zip::ZipArchive::new(fs::File::open(ws.0.join("request.zip")).unwrap()).unwrap();
+    let mut input = Vec::new();
+    zip.by_name("input.wav")
+        .unwrap()
+        .read_to_end(&mut input)
+        .unwrap();
+    let run = |output: &str, id: u8, hash: &str, revision: &str, bypass: &str, execute: &str| {
+        ws.workspace_command(
+            "audio",
+            &[
+                "process-plugin-bounce",
+                PROJECT,
+                "request.zip",
+                output,
+                "--vst3",
+                "Fixture.vst3",
+                "--class-id",
+                &format!("{id:032X}"),
+                "--sha256",
+                hash,
+                "--if-revision",
+                revision,
+                "--bypass",
+                bypass,
+                "--execute",
+                execute,
+            ],
+        )
+        .output()
+        .unwrap()
+    };
+    let wet = run("wet.wav", 1, &digest, "0", "false", "true");
+    assert!(
+        wet.status.success(),
+        "{}",
+        String::from_utf8_lossy(&wet.stderr)
+    );
+    let mut expected = input.clone();
+    let offset = liris::plugin_bounce::validate_offline_wav(&expected, 48000, 32).unwrap();
+    for sample in expected[offset..].chunks_exact_mut(4) {
+        let gain = f32::from_le_bytes(sample.try_into().unwrap()) * 0.5;
+        sample.copy_from_slice(&gain.to_le_bytes());
+    }
+    assert_eq!(fs::read(ws.0.join("wet.wav")).unwrap(), expected);
+    let bypass = run("bypass.wav", 1, &digest, "0", "true", "true");
+    assert!(
+        bypass.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bypass.stderr)
+    );
+    assert_eq!(fs::read(ws.0.join("bypass.wav")).unwrap(), input);
+    for (file, id, hash, revision, execute, error) in [
+        (
+            "unapproved.wav",
+            1,
+            digest.as_str(),
+            "0",
+            "false",
+            "--execute",
+        ),
+        (
+            "mismatch.wav",
+            1,
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0",
+            "true",
+            "SHA-256",
+        ),
+        (
+            "wrong-class.wav",
+            4,
+            digest.as_str(),
+            "0",
+            "true",
+            "selected ID",
+        ),
+        ("stale.wav", 1, digest.as_str(), "1", "true", "revision"),
+        (
+            "crashed.wav",
+            2,
+            digest.as_str(),
+            "0",
+            "true",
+            "worker failed",
+        ),
+        (
+            "timed-out.wav",
+            3,
+            digest.as_str(),
+            "0",
+            "true",
+            "12-second deadline",
+        ),
+    ] {
+        let result = run(file, id, hash, revision, "false", execute);
+        assert!(!result.status.success(), "{file} unexpectedly succeeded");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(stderr.contains(error), "{file}: {stderr}");
+        assert!(!ws.0.join(file).exists(), "{file} appeared after failure");
+    }
+}
+
+#[test]
 fn cli_descriptions_cover_advertised_commands_in_every_workspace_without_project_io() {
     let workspace = Workspace::new();
     for (namespace, detailed_aliases) in [
@@ -31398,6 +31657,7 @@ fn cli_descriptions_cover_advertised_commands_in_every_workspace_without_project
                 "inspect-plugin-bounce",
                 "import-plugin-bounce",
                 "process-plugin-bounce",
+                "inspect-vst3",
             ],
         ),
         ("sculpt", &["inspect"]),
@@ -31500,13 +31760,7 @@ fn cli_descriptions_cover_advertised_commands_in_every_workspace_without_project
             "audio",
             "process-plugin-bounce",
             &[("project", true), ("request", true), ("output", true)],
-            &[
-                "--clap",
-                "--sha256",
-                "--effect",
-                "--execute",
-                "--if-revision",
-            ],
+            &["--sha256", "--execute", "--if-revision"],
         ),
     ] {
         let description = workspace.workspace_ok(namespace, &["describe", verb]);
@@ -31534,6 +31788,12 @@ fn cli_descriptions_cover_advertised_commands_in_every_workspace_without_project
             "{namespace} {verb}"
         );
         assert_eq!(flags.as_slice(), required_flags, "{namespace} {verb}");
+        if verb == "process-plugin-bounce" {
+            assert_eq!(
+                description["required_option_groups"],
+                json!([["--clap", "--effect"], ["--vst3", "--class-id"]])
+            );
+        }
     }
     assert!(fs::read_dir(&workspace.0).unwrap().next().is_none());
 }
@@ -33976,4 +34236,162 @@ fn video_audio_keys_preview_replace_undo_and_redo_preserve_other_properties() {
     assert_eq!(workspace.inspect()["layers"], initial["layers"]);
     video(&["redo", PROJECT]);
     assert_eq!(workspace.inspect()["layers"], baked["layers"]);
+}
+
+#[test]
+fn video_level_controls_reuse_edit_and_unlink_preserves_native_keys() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    workspace.create_dot();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "other",
+        "--x",
+        "8",
+        "--y",
+        "4",
+        "--width",
+        "20",
+        "--height",
+        "20",
+    ]);
+    video(&["set-timeline", PROJECT, "--fps", "24", "--frames", "8"]);
+    video(&["set-key", PROJECT, "dot", "--frame", "2", "--x", "17"]);
+    let file = workspace.0.join(PROJECT);
+    let revision = || workspace.inspect()["revision"].to_string();
+    let edit = |change: Value| {
+        video(&[
+            "edit-level-controls",
+            PROJECT,
+            &change.to_string(),
+            "--if-revision",
+            &revision(),
+        ])
+    };
+    let read = || video(&["read-level-controls", PROJECT, "--if-revision", &revision()]);
+    let sample = |frame: &str| video(&["sample", PROJECT, "--frame", frame]);
+    let capture = json!({"id":"beat","name":"Beat","from":2,"until":4});
+    let original = fs::read(&file).unwrap();
+    let plan = video(&[
+        "preview-level-control",
+        PROJECT,
+        &capture.to_string(),
+        "--if-revision",
+        &revision(),
+    ]);
+    assert_eq!(
+        plan["control"]["levels"],
+        json!([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+    );
+    assert_eq!(fs::read(&file).unwrap(), original);
+    let mut capture_edit = capture;
+    capture_edit["action"] = json!("capture");
+    edit(capture_edit);
+    let link = |layer: &str, property: &str, full: f64| {
+        edit(
+            json!({"action":"link","layer":layer,"property":property,"link":{"control":"beat","channel":"both","silence":0,"full":full}}),
+        )
+    };
+    link("dot", "x", 100.0);
+    link("dot", "opacity", 1.0);
+    link("other", "opacity", 1.0);
+    let before_sample_revision = revision();
+    edit(json!({"action":"sample","id":"beat","frame":2,"channel":"both","value":37}));
+    let first = sample("2");
+    let held = sample("0");
+    assert_eq!(first["layers"][0]["x"], json!(37.0));
+    assert_eq!(first["layers"][0]["opacity"], json!(0.37));
+    assert_eq!(first["layers"][1]["opacity"], json!(0.37));
+    assert_eq!(first["layers"][0]["keyframes"][0]["x"], json!(17.0));
+    assert_eq!(first["layers"], held["layers"]);
+    assert_eq!(
+        read()["controls"]["beat"]["levels"][0],
+        json!([0.0, 0.0, 37.0])
+    );
+    assert_eq!(read()["links"]["other"]["opacity"]["control"], "beat");
+    let snapshot = fs::read(&file).unwrap();
+    let current_revision = revision();
+    for args in [
+        vec![
+            "edit-level-controls",
+            PROJECT,
+            r#"{"action":"remove","id":"beat"}"#,
+            "--if-revision",
+            &current_revision,
+        ],
+        vec![
+            "edit-level-controls",
+            PROJECT,
+            r#"{"action":"sample","id":"beat","frame":2,"channel":"left","value":101}"#,
+            "--if-revision",
+            &current_revision,
+        ],
+        vec![
+            "edit-level-controls",
+            PROJECT,
+            r#"{"action":"sample","id":"beat","frame":2,"channel":"left","value":50}"#,
+            "--if-revision",
+            &before_sample_revision,
+        ],
+        vec!["set-timeline", PROJECT, "--fps", "24", "--frames", "3"],
+        vec![
+            "precompose",
+            PROJECT,
+            "nested",
+            "instance",
+            "--layer",
+            "dot",
+            "--name",
+            "Nested",
+            "--if-revision",
+            &current_revision,
+        ],
+        vec![
+            "render",
+            PROJECT,
+            "levels-lottie.json",
+            "--format",
+            "lottie",
+            "--from",
+            "0",
+            "--to",
+            "7",
+        ],
+    ] {
+        workspace.workspace_fails("video", &args);
+    }
+    assert_eq!(fs::read(&file).unwrap(), snapshot);
+
+    let mut corrupted: Value = serde_json::from_slice(&snapshot).unwrap();
+    corrupted["document"]["expressions"]["dot"]["level_links"]["x"]["control"] = json!("ghost");
+    fs::write(
+        workspace.0.join("hostile.json"),
+        serde_json::to_vec(&corrupted).unwrap(),
+    )
+    .unwrap();
+    workspace.workspace_fails("video", &["inspect", "hostile.json"]);
+    edit(json!({"action":"rename","id":"beat","name":"Renamed beat"}));
+    assert_eq!(read()["controls"]["beat"]["name"], "Renamed beat");
+    video(&[
+        "set-timeline",
+        PROJECT,
+        "--fps",
+        "30000/1001",
+        "--frames",
+        "12",
+    ]);
+    assert_eq!(read()["controls"]["beat"]["fps"], json!(24.0));
+    assert_eq!(sample("2")["layers"][0]["x"], json!(37.0));
+    edit(json!({"action":"unlink","layer":"dot","property":"x"}));
+    assert_eq!(sample("2")["layers"][0]["x"], json!(17.0));
+    video(&["undo", PROJECT]);
+    assert_eq!(sample("2")["layers"][0]["x"], json!(37.0));
+    video(&["redo", PROJECT]);
+    edit(json!({"action":"unlink","layer":"dot","property":"opacity"}));
+    edit(json!({"action":"unlink","layer":"other","property":"opacity"}));
+    edit(json!({"action":"remove","id":"beat"}));
+    assert_eq!(read()["controls"], json!({}));
 }

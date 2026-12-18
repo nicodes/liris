@@ -15,6 +15,11 @@ pub use audio_keys::{
     AudioKeyProperty, AudioKeyRequest,
 };
 mod keep_area;
+pub(crate) mod level_controls;
+pub use level_controls::{
+    LevelCapture, LevelControl, LevelControlEdit, LevelLink, LevelProperty, MAX_LEVEL_CONTROL_ROWS,
+    MAX_LEVEL_CONTROLS,
+};
 mod lanes;
 mod navigation;
 pub use navigation::{VideoSeekMatch, VideoSeekOptions, VideoSeekResult, VideoSeekTarget};
@@ -743,6 +748,7 @@ impl Document {
         });
         right.id = new_id.clone();
         self.append(right)?;
+        self.copy_linked_level_state(id, &new_id);
         self.split_linked_audio(index, frame, &new_id)?;
         self.layers[index].span = Some(LayerSpan {
             start: span.start,
@@ -966,7 +972,7 @@ impl Document {
             layer.y = sample.y;
             layer.opacity = sample.opacity;
             if let Some(expression) = expression
-                && let Some(blur) = expression.evaluate(layer, frame, timeline.fps)?
+                && let Some(blur) = expression.evaluate(self, layer, frame, timeline.fps)?
             {
                 evaluated.expression_blur.insert(layer.id.clone(), blur);
             }

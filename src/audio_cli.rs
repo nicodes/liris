@@ -6,7 +6,7 @@ mod offline_clap;
 pub(crate) mod plugin_bounce;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 pub(crate) use offline_clap::linux::{
-    WORKER_ARGUMENT as CLAP_WORKER_ARGUMENT, worker as run_clap_worker,
+    VST3_WORKER_ARGUMENT, WORKER_ARGUMENT as CLAP_WORKER_ARGUMENT, worker as run_plugin_worker,
 };
 pub(crate) mod recording;
 pub(crate) mod strip_silence;

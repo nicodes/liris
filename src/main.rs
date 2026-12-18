@@ -17,6 +17,7 @@ mod gradient_presets_cli;
 mod handoff_cli;
 mod inspection_cli;
 mod jpeg_cli;
+mod level_controls_cli;
 mod markers_cli;
 mod master_cli;
 mod material_cli;
@@ -287,7 +288,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         return Ok(description);
     }
     if workspace == Workspace::Video
-        && let Some(description) = audio_keys_cli::describe(verb)
+        && let Some(description) =
+            audio_keys_cli::describe(verb).or_else(|| level_controls_cli::describe(verb))
     {
         return Ok(description);
     }
@@ -5055,11 +5057,14 @@ fn run() -> Result<Option<Value>> {
     let mut input = env::args().skip(1).collect::<Vec<_>>();
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
     if env::args_os().next().as_deref() == Some(std::ffi::OsStr::new("/worker"))
-        && input
-            .first()
-            .is_some_and(|arg| arg == audio::CLAP_WORKER_ARGUMENT)
+        && input.first().is_some_and(|arg| {
+            matches!(
+                arg.as_str(),
+                audio::CLAP_WORKER_ARGUMENT | audio::VST3_WORKER_ARGUMENT
+            )
+        })
     {
-        return audio::run_clap_worker(&input[1..]).map(|()| None);
+        return audio::run_plugin_worker(&input).map(|()| None);
     }
     if input.first().is_some_and(|arg| arg == "commands") {
         return discovery_cli::run(&input[1..]).map(Some);
@@ -5231,6 +5236,9 @@ fn run() -> Result<Option<Value>> {
         && aaf_cli::VERBS.contains(&input[0].as_str())
     {
         return aaf_cli::run(workspace.name(), &input[0], &input[1..]);
+    }
+    if workspace == Workspace::Video && level_controls_cli::VERBS.contains(&input[0].as_str()) {
+        return level_controls_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Video && audio_keys_cli::VERBS.contains(&input[0].as_str()) {
         return audio_keys_cli::run(&input[0], &input[1..]);

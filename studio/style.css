@@ -3955,3 +3955,11 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 .audio-keys-table table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 .audio-keys-table td,.audio-keys-table th{text-align:right;padding:4px}
 #audio-keys-results [data-audio-keys-bake]{display:block;margin-top:8px}
+
+#level-controls-dialog{width:min(540px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto}
+#level-controls-dialog fieldset{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:0 0 9px;padding:10px;border:1px solid var(--line);min-width:0}
+#level-controls-dialog fieldset[hidden]{display:none}
+#level-controls-dialog label{display:grid;gap:4px;min-width:0}
+#level-controls-dialog :is(input,select):not([type="checkbox"]){width:100%;min-width:0}
+#level-controls-dialog :is([data-level-target],.level-link-help,.level-confirm){grid-column:1/-1;margin:0}
+#level-controls-dialog .level-confirm:not([hidden]){display:flex;align-items:center;gap:6px}

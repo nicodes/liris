@@ -948,6 +948,12 @@ pub(super) fn help() -> Value {
         "payload":"{revision,options:{from,until,target,property,channel,silence,full},replace?}",
         "cli_describe":"liris video describe preview-audio-keys",
     });
+    help["level_controls"] = json!({
+        "saved_data":"GET [PROJECT_PREFIX]/state (level_controls and expressions.layer_id.level_links)",
+        "preview":"POST [PROJECT_PREFIX]/preview-level-control with {revision,capture}",
+        "edit":"POST [PROJECT_PREFIX]/edit-level-controls with {revision,edit}",
+        "cli_describe":"liris video describe edit-level-controls",
+    });
     help["audio_mixer"] = crate::audio::mixer::help();
     help["otio_import"] = json!({
         "route":"POST /import-otio",
@@ -3430,6 +3436,39 @@ impl Studio {
             Post::RevisionReview(project, comment) => {
                 revisions::update(self, project.as_deref(), comment, &body)
             }
+            Post::LevelControls(project, preview) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let file = ProjectFile::new(path);
+                let result = if preview {
+                    #[derive(Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Request {
+                        revision: u64,
+                        capture: liris::LevelCapture,
+                    }
+                    let request: Request = decode(&body, "Invalid level capture")?;
+                    let control = file
+                        .preview_level_control(request.revision, &request.capture)
+                        .map_err(ApiError::edit)?;
+                    json!({"revision":request.revision,"control":control})
+                } else {
+                    #[derive(Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Request {
+                        revision: u64,
+                        edit: liris::LevelControlEdit,
+                    }
+                    let request: Request = decode(&body, "Invalid level control edit")?;
+                    let saved = file
+                        .update(
+                            Some(request.revision),
+                            ProjectEdit::LevelControls(request.edit),
+                        )
+                        .map_err(ApiError::edit)?;
+                    json!({"revision":saved.revision})
+                };
+                Ok(json_reply(StatusCode::OK, result))
+            }
             Post::AudioKeys(project, preview) => {
                 let (_, path) = self.map_project(project.as_deref())?;
                 let file = ProjectFile::new(path);
@@ -5020,6 +5059,7 @@ enum Post {
     SelectionTransfer(Option<String>, SelectionTransfer),
     SimplifyPath(Option<String>, bool),
     AudioKeys(Option<String>, bool),
+    LevelControls(Option<String>, bool),
     ActionRecipe(action_recipes::Request),
     PdfUnlock(Option<String>),
     PdfProtect(Option<String>),
@@ -5223,6 +5263,17 @@ impl Post {
                 ));
             }
             return Ok(Self::ProjectHandoff(project.map(str::to_owned)));
+        }
+        if matches!(endpoint, "preview-level-control" | "edit-level-controls") {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Audio level controls take a guarded JSON body",
+                ));
+            }
+            return Ok(Self::LevelControls(
+                project.map(str::to_owned),
+                endpoint == "preview-level-control",
+            ));
         }
         if matches!(endpoint, "preview-audio-keys" | "bake-audio-keys") {
             if query.is_some() {
@@ -8115,6 +8166,7 @@ where
             liris::MAX_SELECTION_BYTES + 1024,
             "Expected an 8 MiB Liris selection",
         ),
+        Post::LevelControls(..) => (JSON, 4096, "Expected bounded audio level control options"),
         Post::AudioKeys(..) => (JSON, 4096, "Expected bounded audio key options"),
         Post::SimplifyPath(..) => (JSON, 4096, "Expected bounded path simplification options"),
         Post::RevisionReview(..) | Post::NamedVersion(..) => (

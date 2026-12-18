@@ -211,6 +211,15 @@ impl Document {
             if !seen.insert(id) {
                 return Err(format!("duplicate precompose layer {id:?}"));
             }
+            if self
+                .expressions
+                .get(id)
+                .is_some_and(|state| state.has_level_links())
+            {
+                return Err(format!(
+                    "Unlink audio level controls from {id:?} before precomposing it"
+                ));
+            }
             self.require_root_layer(id, "precompose")?;
             let index = self.unlocked_index(id)?;
             let layer = &self.layers[index];

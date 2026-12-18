@@ -786,7 +786,7 @@ function mount() {
       <button type="button" data-action="view-fit:artboard"><span>Fit artboard</span><kbd>0</kbd></button>
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
     </div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -8962,6 +8962,191 @@ function itemLocked(item) {return Boolean(item?.locked || item?.track_locked)}
 const trackKindName=kind=>kind==='video'?'Video':'Audio'
 const videoTrackRows=()=>doc?.tracks ?? null
 
+function levelControlsDialog() {
+  return `<dialog id="level-controls-dialog" aria-labelledby="level-controls-heading">
+    <header class="video-track-heading"><h2 id="level-controls-heading">Audio level controls</h2>
+      <button type="button" data-level-action="close">Close</button></header>
+    <form data-level-capture>
+      <fieldset>
+        <legend>Capture a control</legend>
+        <label>Control ID<input name="id" maxlength="64" pattern="[A-Za-z_][A-Za-z0-9_.\-]*" required></label>
+        <label>Control name<input name="name" maxlength="160" required></label>
+        <label>From frame<input name="from" type="number" min="0" step="1" required></label>
+        <label>Until frame (exclusive)<input name="until" type="number" min="1" step="1" required></label>
+        <button type="submit">Preview capture</button>
+        <button type="button" data-level-action="capture" disabled>Save control</button>
+      </fieldset>
+    </form>
+    <div id="level-capture-preview" hidden>
+      <label>Preview frame<input data-level-preview-frame type="number" step="1"></label>
+      <p data-level-preview-values></p>
+    </div>
+    <label>Saved control<select data-level-picker></select></label>
+    <fieldset data-level-saved hidden>
+      <legend>Edit saved samples</legend>
+      <label>Saved name<input data-level-name maxlength="160"></label>
+      <button type="button" data-level-action="rename">Rename control</button>
+      <label>Channel<select data-level-channel><option value="left">Left</option><option value="right">Right</option><option value="both">Both</option></select></label>
+      <label>Sample frame<input data-level-frame type="number" step="1"></label>
+      <label>Level (%)<input data-level-value type="number" min="0" max="100" step="any"></label>
+      <button type="button" data-level-action="sample">Save sample</button>
+      <button type="button" data-level-action="remove">Remove control</button>
+    </fieldset>
+    <fieldset data-level-links hidden>
+      <legend>Link a layer property</legend>
+      <p data-level-target></p>
+      <p class="level-link-help">The link drives the property while its keys stay editable. Unlink to restore the keyed value.</p>
+      <label>Property<select data-level-property><option value="x">X position</option><option value="y">Y position</option><option value="opacity">Opacity</option></select></label>
+      <label>Value at silence<input data-level-silence type="number" step="any" value="0"></label>
+      <label>Value at full amplitude<input data-level-full type="number" step="any" value="1"></label>
+      <label class="level-confirm" hidden><input data-level-replace type="checkbox"> Replace current level link</label>
+      <button type="button" data-level-action="link">Link property</button>
+      <button type="button" data-level-action="unlink">Unlink property</button>
+    </fieldset>
+    <p id="level-controls-status" role="status"></p>
+    <button type="button" data-level-action="refresh">Reload controls</button>
+  </dialog>`
+}
+
+function openLevelControls() {
+  if (!doc.timeline || busy) return
+  stopVideo()
+  const layer = videoLayer()
+  const dialog = $('#level-controls-dialog')
+  const field = name => dialog.querySelector('[data-level-' + name + ']')
+  const button = action => dialog.querySelector('[data-level-action="' + action + '"]')
+  const form = field('capture')
+  const status = $('#level-controls-status')
+  const preview = $('#level-capture-preview')
+  const previewFrame = field('preview-frame')
+  const picker = field('picker')
+  const channel = field('channel')
+  const frame = field('frame')
+  const property = field('property')
+  const confirmation = dialog.querySelector('.level-confirm')
+  let revision = doc.revision, snapshot = doc, capture = null, reviewed = null, pending = false
+  form.reset()
+  form.elements.from.value = videoFrame
+  form.elements.until.value = Math.min(doc.timeline.frames,videoFrame + 24)
+  field('target').textContent = layer ? title(layer) : ''
+  function invalidate() {
+    capture = null
+    reviewed = null
+    preview.hidden = true
+    button('capture').disabled = true
+  }
+  function showPreviewFrame() {
+    const row = reviewed?.levels[previewFrame.valueAsNumber - reviewed.from]
+    field('preview-values').textContent = row
+      ? `${reviewed.levels.length} frames. Frame ${previewFrame.value} · Left ${row[0]}%, Right ${row[1]}%, Both ${row[2]}%.`
+      : 'Enter a frame within the preview range.'
+  }
+  previewFrame.oninput = showPreviewFrame
+  function currentLink() { return snapshot.expressions?.[layer?.id]?.level_links?.[property.value] }
+  function updateLink() {
+    const link = currentLink()
+    confirmation.hidden = !link
+    button('unlink').disabled = !link
+    button('link').disabled = !picker.value || (link && !field('replace').checked)
+  }
+  function updateSample() {
+    const control = picked()
+    const index = ['left','right','both'].indexOf(channel.value)
+    const row = control?.levels[frame.valueAsNumber - control.from]
+    field('value').value = row?.[index] ?? ''
+  }
+  function picked() { return snapshot.level_controls?.[picker.value] }
+  function updatePicked() {
+    const control = picked()
+    field('saved').hidden = !control
+    field('links').hidden = !layer || itemLocked(layer) || lockedNodes.has(layer.id)
+    if (control) {
+      field('name').value = control.name
+      frame.min = control.from
+      frame.max = control.from + control.levels.length - 1
+      frame.value = control.from
+    }
+    field('replace').checked = false
+    updateSample()
+    updateLink()
+  }
+  function render(preferred) {
+    picker.replaceChildren(new Option('Choose a control',''))
+    for (const [id,control] of Object.entries(snapshot.level_controls || {})) {
+      picker.add(new Option(control.name,id))
+    }
+    picker.value = preferred && snapshot.level_controls?.[preferred] ? preferred : (picker.options[1]?.value || '')
+    updatePicked()
+  }
+  async function refresh(preferred) {
+    const previous = picker.value
+    const previousFrame = frame.valueAsNumber
+    await reloadState()
+    snapshot = doc
+    revision = snapshot.revision
+    invalidate()
+    render(preferred)
+    if (picker.value === previous && previousFrame >= Number(frame.min) && previousFrame <= Number(frame.max)) {
+      frame.value = previousFrame
+      updateSample()
+    }
+  }
+  async function post(action,payload) {
+    return request(projectPrefix+'/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
+  }
+  async function edit(change) {
+    await post('edit-level-controls',{revision,edit:change})
+    await refresh(change.id ?? picker.value)
+    status.textContent = 'Saved.'
+  }
+  async function run(work) {
+    if (pending) return
+    pending = true
+    try { await work() } catch (error) { status.textContent = error.message }
+    finally { pending = false }
+  }
+  form.oninput = invalidate
+  form.onsubmit = event => {
+    event.preventDefault()
+    invalidate()
+    run(async () => {
+      const data = {id:form.elements.id.value,name:form.elements.name.value,from:form.elements.from.valueAsNumber,until:form.elements.until.valueAsNumber}
+      const fingerprint = JSON.stringify(data), requestRevision = revision
+      const {control} = await post('preview-level-control',{revision:requestRevision,capture:data})
+      const current = {id:form.elements.id.value,name:form.elements.name.value,from:form.elements.from.valueAsNumber,until:form.elements.until.valueAsNumber}
+      if (fingerprint !== JSON.stringify(current) || !dialog.open || requestRevision !== revision) return
+      capture = data
+      reviewed = control
+      previewFrame.min = control.from
+      previewFrame.max = control.from + control.levels.length - 1
+      previewFrame.value = control.from
+      showPreviewFrame()
+      preview.hidden = false
+      button('capture').disabled = false
+      status.textContent = 'Capture preview ready.'
+    })
+  }
+  picker.onchange = updatePicked
+  frame.oninput = updateSample
+  channel.onchange = updateSample
+  property.onchange = () => { field('replace').checked = false; updateLink() }
+  field('replace').onchange = updateLink
+  button('close').onclick = () => dialog.close()
+  dialog.onclose = invalidate
+  button('refresh').onclick = () => run(async () => { await refresh(picker.value); status.textContent = 'Controls reloaded.' })
+  button('capture').onclick = () => run(() => capture && edit({action:'capture',...capture}))
+  button('rename').onclick = () => run(() => edit({action:'rename',id:picker.value,name:field('name').value}))
+  button('remove').onclick = () => run(() => edit({action:'remove',id:picker.value}))
+  button('sample').onclick = () => run(() => edit({action:'sample',id:picker.value,frame:frame.valueAsNumber,channel:channel.value,value:field('value').valueAsNumber}))
+  button('link').onclick = () => run(() => edit({action:'link',layer:layer.id,property:property.value,replace:field('replace').checked,
+    link:{control:picker.value,channel:channel.value,silence:field('silence').valueAsNumber,full:field('full').valueAsNumber}}))
+  button('unlink').onclick = () => run(() => edit({action:'unlink',layer:layer.id,property:property.value}))
+  status.textContent = ''
+  invalidate()
+  render()
+  dialog.showModal()
+}
+
 function audioKeysDialog() {
   return `<dialog id="audio-keys-dialog" aria-labelledby="audio-keys-heading">
     <header class="video-track-heading"><h2 id="audio-keys-heading">Audio to keyframes</h2>
@@ -11718,7 +11903,8 @@ document.addEventListener('visibilitychange', () => {
 
 function videoAction(action, value, control, event) {
   if (mode !== 'video') return
-  if (action === 'video-audio-keys-open') openAudioKeys()
+  if (action === 'video-level-controls-open') openLevelControls()
+  else if (action === 'video-audio-keys-open') openAudioKeys()
   else if (action.startsWith('video-place-mov-')) moviePlacementAction(action)
   else if (action.startsWith('video-cut-')) videoCutAction(action, value)
   else if (action==='video-speed-open') openVideoSpeed()
@@ -12358,6 +12544,7 @@ function videoInspector() {
       <button type="button" id="video-settings-discard" data-action="video-discard-settings" ${draft ? '' : 'hidden'}>Discard draft</button>
     </form>
     ${layer && doc.timeline && doc.audio ? `<button type="button" data-action="video-audio-keys-open" ${lockedNodes.has(layer.id) || itemLocked(layer) ? 'disabled' : ''}>Audio to keyframes</button>` : ''}
+    ${doc.timeline ? '<button type="button" data-action="video-level-controls-open">Audio level controls</button>' : ''}
     ${clock ? `<p class="muted" id="video-timeline-clock">Saved movie clock ${clock.numerator}/${clock.denominator} fps</p>` : ''}
     ${revision !== doc.revision ? '<p class="muted" role="status">Timeline changed while editing.</p><button type="button" data-action="video-review-settings">Use latest revision</button>' : ''}
     ${linked ? '<p id="video-linked-fps" class="muted">Unlink all paired clips to change the frame rate.</p>' : ''}

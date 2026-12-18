@@ -26,8 +26,8 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             "options": [],
             "examples": ["liris audio inspect-vst3 ./Filter.vst3"],
             "scope": "Inspect a selected bundle's declared audio classes and module files. No system scan, factory validation or plug-in loading.",
-            "limits": {"manifest_bytes": MAX_METADATA, "module_bytes": MAX_MODULE, "classes": MAX_CLASSES},
-            "processing": "For offline processing, export a plug-in bounce request, process its WAV in a trusted host, then review and import the muted take."
+            "limits": {"manifest_bytes": MAX_METADATA, "module_bytes": MAX_MODULE, "execution_module_bytes": 32 * 1024 * 1024, "classes": MAX_CLASSES},
+            "processing": "On supported x86-64 GNU/Linux hosts, use process-plugin-bounce with the trusted module's explicit SHA-256 and class ID. On any platform, process the exported WAV in a trusted external host, then review and import the muted take."
         })
     })
 }
@@ -56,6 +56,47 @@ struct Class {
     sdk_version: String,
     #[serde(default, rename(deserialize = "Sub Categories"))]
     sub_categories: Vec<String>,
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+pub(super) fn offline_module(path: &Path, class_id: &str) -> Result<PathBuf> {
+    if path
+        .extension()
+        .is_none_or(|ext| !ext.eq_ignore_ascii_case("vst3"))
+    {
+        return Err("Choose a local .vst3 bundle directory".into());
+    }
+    let contents = path.join("Contents");
+    let resources = contents.join("Resources");
+    let architecture = contents.join(TARGETS[0].directory);
+    for directory in [path, &contents, &resources, &architecture] {
+        if !check_directory(directory)? {
+            return Err(
+                "VST3 processing requires a standard Linux x86-64 bundle and moduleinfo.json"
+                    .into(),
+            );
+        }
+    }
+    let manifest = inspect_manifest(&resources.join("moduleinfo.json"))?;
+    if !manifest["classes"].as_array().is_some_and(|classes| {
+        classes.iter().any(|class| {
+            class["class_id"] == class_id
+                && class["is_instrument"] == false
+                && class["sub_categories"]
+                    .as_array()
+                    .is_some_and(|categories| categories.iter().any(|category| category == "Fx"))
+        })
+    }) {
+        return Err(
+            "The selected VST3 class ID must declare an audio effect in moduleinfo.json".into(),
+        );
+    }
+    let mut executable = path
+        .file_stem()
+        .ok_or("VST3 bundle needs a filename")?
+        .to_os_string();
+    executable.push(TARGETS[0].suffix);
+    Ok(architecture.join(executable))
 }
 
 impl Class {
@@ -118,7 +159,8 @@ pub(crate) fn inspect(args: &[String]) -> Result<Value> {
         "limitations": [
             "Class IDs and names come only from moduleinfo.json. Plug-in factories are never queried.",
             "Module reports check standard bundle paths and native file headers. Dependencies and loadability are not verified.",
-            "Use a trusted external host with export-plugin-bounce, inspect-plugin-bounce and import-plugin-bounce to process and review a take."
+            "Inspection reads modules up to 128 MiB. The isolated GNU/Linux process-plugin-bounce path executes modules up to 32 MiB and requires an explicitly trusted SHA-256 and class ID.",
+            "On any platform, use a trusted external host with export-plugin-bounce, inspect-plugin-bounce and import-plugin-bounce to process and review a take."
         ]
     }))
 }

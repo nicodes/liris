@@ -1585,6 +1585,7 @@ pub enum ProjectEdit {
     Batch(EditBatch),
     SimplifyPath(String, crate::SimplifyPathOptions),
     AudioKeys(crate::AudioKeyOptions, bool),
+    LevelControls(crate::LevelControlEdit),
     Preferences(crate::preferences::ProjectPreferences),
     PlacePng(Placement),
     AssetLink(Box<crate::AssetLinkEdit>),
@@ -2461,6 +2462,18 @@ impl ProjectFile {
                 let edited = project
                     .document
                     .edited_changes(changes.into_iter().map(Ok))
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::LevelControls(edit) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Audio level control edits require an expected revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .edit_level_controls(edit)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: eb900b5b69569474629a28fcbbcaf834caba329a5779de08307c320516f1301f -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c21740fa1bfbedd1cdc5327139c2c929150360c030ddfc4a7372b366e5599f9e -->
 
 # Liris
 
@@ -1808,6 +1808,30 @@ The preview reports mean absolute levels in percent for the mixed left and right
 
 If the preview lists keys that would be replaced, review them before adding `--replace` to the bake command. Other properties stay intact. Interpolation outside this interval can change. Saved keys remain independent of later changes to the audio.
 
+### Drive several properties from an audio level
+
+In **Video → Audio level controls**, preview and save a set of levels. Link properties to its left, right or combined channel. Editing one sample changes all properties linked to that channel at that frame. The other two channels keep their own samples.
+
+```sh
+liris video new meter.json --width 220 --height 144
+liris video set-timeline meter.json --fps 24 --frames 12
+liris draw create meter.json ellipse glow --x 36 --y 40 --width 64 --height 64 --fill '#f05c39'
+liris draw create meter.json ellipse echo --x 120 --y 40 --width 64 --height 64 --fill '#138579'
+liris audio place meter.json sound source.wav --start 0
+liris video preview-level-control meter.json '{"id":"song","name":"Song","from":0,"until":12}' --if-revision 4
+liris video edit-level-controls meter.json '{"action":"capture","id":"song","name":"Song","from":0,"until":12}' --if-revision 4
+liris video edit-level-controls meter.json '{"action":"link","layer":"glow","property":"opacity","link":{"control":"song","channel":"both","silence":0,"full":1}}' --if-revision 5
+liris video edit-level-controls meter.json '{"action":"link","layer":"echo","property":"opacity","link":{"control":"song","channel":"both","silence":0,"full":1}}' --if-revision 6
+liris video edit-level-controls meter.json '{"action":"sample","id":"song","frame":3,"channel":"both","value":37}' --if-revision 7
+liris video read-level-controls meter.json --if-revision 8
+liris video sample meter.json --frame 3
+liris video edit-level-controls meter.json '{"action":"unlink","layer":"glow","property":"opacity"}' --if-revision 8
+```
+
+Both layers reach 37% opacity at frame 3. Each link maps levels from 0 through 100 to the chosen `silence` and `full` values. Supported properties are `x`, `y` and `opacity`. Any existing formula receives that mapped value as its input. Removing a link restores the previous property input, including its keyframes.
+
+The capture runs from `from` up to but excluding `until`. Outside that range, links hold the nearest end sample. Captures stay at their original frame numbers across later audio or timing edits. A set can hold up to 1,024 frames. Each project can hold 16 sets and up to 8,192 rows in total. Unlink every property before removing a set. Use a native project or render frames to retain the effect.
+
 ### Control timing between keyframes
 
 In Studio, select the layer in Video, move to the first key or a frame between the two keys and open **Easing**. Choose a channel and check the frame range above the curve. Choose a preset or enter two control points for a custom curve. The graph and artwork preview your changes. Select **Apply easing** to use the new timing in playback and exports.
@@ -2363,6 +2387,18 @@ The CLI reports declared audio classes from `Contents/Resources/moduleinfo.json`
 
 In **Audio → External plug-in bounce → Inspect VST3 identity**, choose the manifest or module file to view its digest locally. The browser reads the files without uploading or executing them. Inspecting metadata leaves the bounce approval unchanged. The manifest limit is 256 KiB and 256 class declarations. Each module can be up to 128 MiB.
 
+### Process a trusted VST3 effect offline
+
+The optional offline worker supports one stereo effect on x86-64 GNU/Linux with the same isolation requirements as the CLAP worker below. Start with a fresh exported bounce request. Inspect the local bundle and independently verify the module’s SHA-256. Use a declared effect class ID, the 64-digit lowercase **module** digest and the project revision from the request.
+
+```text
+liris audio process-plugin-bounce original.json processing.zip wet.wav --vst3 "./Local Filter.vst3" --class-id EFFECT_CLASS_ID --sha256 VERIFIED_MODULE_SHA256 --execute true --if-revision 0
+```
+
+This command runs plug-in code. Only use a trusted effect. It must have a declared `Fx` class, a standard Linux x86-64 module no larger than 32 MiB, one stereo input and output, 32-bit floating-point processing, and no reported latency or tail. The worker uses default settings. Modules requiring a UI, extra resources or other libraries may fail. A recognized manifest or matching header alone does not verify an effect.
+
+Use `--bypass true` for a dry copy after identity checks. Processing leaves the project unchanged. Review `wet.wav` with `inspect-plugin-bounce` or in Studio before importing it. The approved take starts muted.
+
 ### Process one local CLAP effect offline
 
 You can use a trusted CLAP effect instead of a separate host to produce the return WAV. This optional command runs on x86-64 GNU/Linux as a non-root user. It needs `/usr/bin/bwrap` with file descriptor mounts and user namespace restrictions, and the supported glibc library layout. If isolation is unavailable the command fails. Studio never scans for or launches plug-ins.
@@ -2377,7 +2413,7 @@ First export the request shown above. Select the plug-in file yourself and verif
 liris audio process-plugin-bounce original.json processing.zip processed.wav --clap ./effect.clap --effect EFFECT_ID --sha256 VERIFIED_SHA256 --execute true --if-revision 0
 ```
 
-The effect processes one stereo stream at 44.1 or 48 kHz, using default settings and at most one million sample frames. Use a regular `.clap` file up to 32 MiB. The worker has a 12-second deadline. It requires zero reported latency and returns the same length without a tail. `--bypass true` verifies the selected file and copies the original audio without loading it. Live audio, plug-in controls, state, automation and VST are outside this workflow.
+The effect processes one stereo stream at 44.1 or 48 kHz, using default settings and at most one million sample frames. Use a regular `.clap` file up to 32 MiB. The worker has a 12-second deadline. It requires zero reported latency and returns the same length without a tail. `--bypass true` verifies the selected file and copies the original audio without loading it. Live audio, plug-in controls, state and automation are outside this workflow.
 
 Use `inspect-plugin-bounce` to review the WAV, then approve it with `import-plugin-bounce` or in Studio. Processing alone leaves the saved project unchanged. An approved return starts as a muted take.
 

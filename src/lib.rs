@@ -278,6 +278,10 @@ pub use timeline::{
 };
 use timeline::{KeyEasing, KeyProperty, Keyframe, Timeline};
 pub use timeline::{
+    LevelCapture, LevelControl, LevelControlEdit, LevelLink, LevelProperty, MAX_LEVEL_CONTROL_ROWS,
+    MAX_LEVEL_CONTROLS,
+};
+pub use timeline::{
     TimelineClock, VIDEO_MAX_TRACKS_PER_KIND, VIDEO_TRACK_MAX_NAME_CHARS, VideoAudioRange,
     VideoSeekMatch, VideoSeekOptions, VideoSeekResult, VideoSeekTarget,
 };
@@ -321,6 +325,7 @@ pub struct Document {
     motion_scene: Option<Arc<timeline::motion_scene::MotionScene>>,
     motion_frame: Option<timeline::motion_scene::MotionFrame>,
     expressions: Arc<std::collections::BTreeMap<String, timeline::expression::LayerExpressions>>,
+    level_controls: Arc<std::collections::BTreeMap<String, LevelControl>>,
     expression_blur: std::collections::BTreeMap<String, f64>,
     selection: Option<String>,
     assets: Assets,
@@ -393,6 +398,8 @@ struct DocumentData {
     motion_scene: Option<timeline::motion_scene::MotionScene>,
     #[serde(default)]
     expressions: std::collections::BTreeMap<String, timeline::expression::LayerExpressions>,
+    #[serde(default)]
+    level_controls: std::collections::BTreeMap<String, LevelControl>,
     selection: Option<String>,
     #[serde(default)]
     assets: Vec<AssetRecord>,
@@ -559,6 +566,7 @@ impl DocumentData {
             motion_scene: data.motion_scene.map(Arc::new),
             motion_frame: None,
             expressions: Arc::new(data.expressions),
+            level_controls: Arc::new(data.level_controls),
             expression_blur: Default::default(),
             selection: data.selection,
             assets,
@@ -643,6 +651,8 @@ struct DocumentView<'a> {
     motion_scene: Option<&'a timeline::motion_scene::MotionScene>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     expressions: &'a std::collections::BTreeMap<String, timeline::expression::LayerExpressions>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    level_controls: &'a std::collections::BTreeMap<String, LevelControl>,
     selection: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assets: Option<&'a Assets>,
@@ -1966,6 +1976,7 @@ impl Document {
             multicam: None,
             motion_scene: None,
             expressions: Default::default(),
+            level_controls: Default::default(),
             selection: None,
             assets: Vec::new(),
             audio: None,
@@ -2203,6 +2214,7 @@ impl Document {
         candidate.validate_captions()?;
         candidate.validate_multicam()?;
         candidate.validate_motion()?;
+        candidate.validate_level_controls()?;
         candidate.validate_expressions()?;
         candidate.refresh_multicam_base()?;
         candidate.validate_symbols()?;
@@ -2295,6 +2307,7 @@ impl Document {
             multicam: self.multicam.as_deref(),
             motion_scene: self.motion_scene.as_deref(),
             expressions: &self.expressions,
+            level_controls: &self.level_controls,
             selection: self.selection.as_deref(),
             assets: (include_assets && !self.assets.is_empty()).then_some(&self.assets),
             audio: self.audio.as_ref(),
@@ -2823,8 +2836,9 @@ impl Document {
                 self.require_root_layer(&id, "duplicate")?;
                 let index = self.unlocked_index(&id)?;
                 let mut layer = self.layers[index].clone();
-                layer.id = new_id;
+                layer.id = new_id.clone();
                 self.append(layer)?;
+                self.copy_linked_level_state(&id, &new_id);
             }
             Change::Reorder { id, index } => {
                 self.require_root_layer(&id, "reorder")?;
@@ -3270,6 +3284,13 @@ impl Document {
             return Err(format!("layer {id:?} has linked audio; unlink it first"));
         }
         let index = self.unlocked_index(id)?;
+        if self
+            .expressions
+            .get(id)
+            .is_some_and(|state| state.has_level_links())
+        {
+            Arc::make_mut(&mut self.expressions).remove(id);
+        }
         self.layers.remove(index);
         self.interactions.retain(|interaction| interaction.id != id);
         if self.selection.as_deref() == Some(id) {
@@ -3332,6 +3353,7 @@ impl Document {
             info.validate()?;
         }
         self.validate_motion_guides()?;
+        self.validate_level_controls()?;
         self.validate_timeline()?;
         if let Some(audio) = &self.audio {
             audio.validate()?;

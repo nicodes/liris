@@ -1,4 +1,5 @@
 mod abi;
+mod vst3;
 
 use std::{
     env,
@@ -18,9 +19,11 @@ use std::{
 use liris::plugin_bounce::{PLUGIN_BOUNCE_MAX_WAV, validate_offline_wav};
 use sha2::{Digest, Sha256};
 
+use super::Format;
 use crate::Result;
 
 pub(crate) const WORKER_ARGUMENT: &str = "--internal-offline-clap-worker";
+pub(crate) const VST3_WORKER_ARGUMENT: &str = "--internal-offline-vst3-worker";
 const MAX_PLUGIN: usize = 32 * 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(12);
 const BWRAP: &str = "/usr/bin/bwrap";
@@ -41,36 +44,53 @@ const LIBRARIES: &[(&str, &str)] = &[
 ];
 
 pub(super) fn process(
+    format: Format,
     path: &Path,
     expected_digest: &str,
     effect: &str,
-    input: &[u8],
-    sample_rate: u32,
-    frames: u32,
+    (input, sample_rate, frames): (&[u8], u32, u32),
     bypass: bool,
 ) -> Result<Vec<u8>> {
+    let label = format.name();
+    let (module_path, argument, installed_path) = match format {
+        Format::Clap => (path.to_owned(), WORKER_ARGUMENT, c"/plugin.clap"),
+        Format::Vst3 => (
+            crate::audio::vst3::offline_module(path, effect)?,
+            VST3_WORKER_ARGUMENT,
+            c"/plugin.so",
+        ),
+    };
     // Inspect the named inode before opening it for reading, avoiding device
     // opens and ensuring a concurrent rename cannot substitute a different file.
     let identity = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|error| format!("Cannot open local CLAP plug-in: {error}"))?;
+        .open(module_path)
+        .map_err(|error| format!("Cannot open local {label} plug-in: {error}"))?;
     if !identity.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err("Offline CLAP requires a local regular .clap file".into());
+        return Err(match format {
+            Format::Clap => "Offline CLAP requires a local regular .clap file",
+            Format::Vst3 => "Offline VST3 requires a regular module file",
+        }
+        .into());
     }
     let plugin = File::open(format!("/proc/self/fd/{}", identity.as_raw_fd()))
-        .map_err(|error| format!("Cannot read the selected CLAP plug-in: {error}"))?;
+        .map_err(|error| format!("Cannot read the selected {label} plug-in: {error}"))?;
     let bytes = bounded_read(plugin, MAX_PLUGIN)?;
     if format!("{:x}", Sha256::digest(&bytes)) != expected_digest {
-        return Err("CLAP plug-in fails its SHA-256 integrity check".into());
+        return Err(format!("{label} plug-in fails its SHA-256 integrity check"));
+    }
+    if matches!(format, Format::Vst3)
+        && !(bytes.starts_with(b"\x7fELF\x02\x01\x01") && bytes.get(16..20) == Some(&[3, 0, 62, 0]))
+    {
+        return Err("Offline VST3 requires a Linux x86-64 shared object".into());
     }
     if bypass {
         return Ok(input.to_vec());
     }
     // The worker relies on a non-root real UID for its process limit.
     if unsafe { libc::getuid() == 0 || libc::geteuid() == 0 } {
-        return Err("Offline CLAP requires a non-root Linux account".into());
+        return Err(format!("Offline {label} requires a non-root Linux account"));
     }
 
     let plugin = frozen_memfd(c"liris-clap", &bytes)?;
@@ -84,7 +104,11 @@ pub(super) fn process(
 
     let mounts = [
         ("--ro-bind-fd", executable.as_raw_fd(), "/worker"),
-        ("--ro-bind-data", plugin.as_raw_fd(), "/plugin.clap"),
+        (
+            "--ro-bind-data",
+            plugin.as_raw_fd(),
+            installed_path.to_str().expect("fixed ASCII mount"),
+        ),
         ("--ro-bind-data", source.as_raw_fd(), "/input.wav"),
     ];
     let mut command = Command::new(BWRAP);
@@ -115,7 +139,7 @@ pub(super) fn process(
             "/",
             "--",
             "/worker",
-            WORKER_ARGUMENT,
+            argument,
             effect,
         ])
         .args([sample_rate.to_string(), frames.to_string()])
@@ -138,7 +162,7 @@ pub(super) fn process(
 
     let mut child = command
         .spawn()
-        .map_err(|error| format!("Offline CLAP could not start isolated Bubblewrap: {error}"))?;
+        .map_err(|error| format!("Offline {label} could not start isolated Bubblewrap: {error}"))?;
     let expires = Instant::now() + DEADLINE;
     loop {
         match child.try_wait() {
@@ -156,7 +180,7 @@ pub(super) fn process(
                     .filter(|ch| !ch.is_control())
                     .collect::<String>();
                 return Err(format!(
-                    "Isolated CLAP worker failed ({status}). {}",
+                    "Isolated {label} worker failed ({status}). {}",
                     detail.trim()
                 ));
             }
@@ -165,8 +189,8 @@ pub(super) fn process(
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(match outcome {
-                    Err(error) => format!("Cannot wait for isolated CLAP worker: {error}"),
-                    _ => "Isolated CLAP worker reached its 12-second deadline".into(),
+                    Err(error) => format!("Cannot wait for isolated {label} worker: {error}"),
+                    _ => format!("Isolated {label} worker reached its 12-second deadline"),
                 });
             }
         }
@@ -230,19 +254,28 @@ fn close_inherited(flags: c_uint) -> io::Result<()> {
 }
 
 pub(crate) fn worker(args: &[String]) -> Result<()> {
-    ensure_worker_environment()?;
-    let [effect, rate, frames] = args else {
-        return Err("Invalid offline CLAP worker arguments".into());
+    let [argument, effect, rate, frames] = args else {
+        return Err("Invalid offline plug-in worker arguments".into());
     };
-    let rate = rate.parse().map_err(|_| "Invalid CLAP sample rate")?;
-    let frames = frames.parse().map_err(|_| "Invalid CLAP frame count")?;
-    let effect = CString::new(effect.as_bytes()).map_err(|_| "Invalid CLAP ID")?;
+    let module_path = match argument.as_str() {
+        WORKER_ARGUMENT => c"/plugin.clap",
+        VST3_WORKER_ARGUMENT => c"/plugin.so",
+        _ => return Err("Invalid offline plug-in worker format".into()),
+    };
+    ensure_worker_environment(module_path)?;
+    let rate = rate.parse().map_err(|_| "Invalid plug-in sample rate")?;
+    let frames = frames.parse().map_err(|_| "Invalid plug-in frame count")?;
     let mut input = bounded_read(
         File::open("/input.wav").map_err(|error| error.to_string())?,
         PLUGIN_BOUNCE_MAX_WAV,
     )?;
     let offset = validate_offline_wav(&input, rate, frames)?;
-    abi::process(&effect, rate, &mut input[offset..])?;
+    if argument == WORKER_ARGUMENT {
+        let effect = CString::new(effect.as_bytes()).map_err(|_| "Invalid CLAP ID")?;
+        abi::process(&effect, rate, &mut input[offset..])?;
+    } else {
+        vst3::render(effect, rate, &mut input[offset..])?;
+    }
     validate_offline_wav(&input, rate, frames)?;
     io::stdout()
         .lock()
@@ -250,8 +283,8 @@ pub(crate) fn worker(args: &[String]) -> Result<()> {
         .map_err(|e| e.to_string())
 }
 
-fn ensure_worker_environment() -> Result<()> {
-    const ENTRY_ERROR: &str = "The internal CLAP worker requires its isolated Linux process";
+fn ensure_worker_environment(module: &CStr) -> Result<()> {
+    const ENTRY_ERROR: &str = "The internal plug-in worker requires its isolated Linux process";
     if std::process::id() != 1
         || env::args_os().next().as_deref() != Some("/worker".as_ref())
         || env::vars_os().any(|(key, value)| key != "PWD" || value != "/")
@@ -260,7 +293,7 @@ fn ensure_worker_environment() -> Result<()> {
     {
         return Err(ENTRY_ERROR.into());
     }
-    for path in [c"/", c"/worker", c"/plugin.clap", c"/input.wav"] {
+    for path in [c"/", c"/worker", module, c"/input.wav"] {
         let mut fs = std::mem::MaybeUninit::<libc::statvfs>::uninit();
         // Each path must be in the worker's read-only mount namespace.
         if unsafe { libc::statvfs(path.as_ptr(), fs.as_mut_ptr()) } != 0

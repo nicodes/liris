@@ -13,6 +13,42 @@ pub enum AudioKeyChannel {
     Both,
 }
 
+impl AudioKeyChannel {
+    pub(super) const fn index(self) -> usize {
+        match self {
+            Self::Left => 0,
+            Self::Right => 1,
+            Self::Both => 2,
+        }
+    }
+}
+
+pub(super) fn audio_levels(
+    doc: &Document,
+    frames: std::ops::Range<u32>,
+    allow_silence: bool,
+) -> Result<Vec<[f64; 3]>, String> {
+    let timeline = doc.require_timeline()?;
+    if frames.end > timeline.frames
+        || frames.is_empty()
+        || frames.end - frames.start > AUDIO_KEY_MAX_FRAMES
+    {
+        return Err(format!(
+            "Audio levels require 1–{AUDIO_KEY_MAX_FRAMES} frames within the timeline"
+        ));
+    }
+    if allow_silence && doc.current_audio_rate().is_none() {
+        return Ok(vec![[0.0; 3]; frames.len()]);
+    }
+    let (num, den) = crate::animation_export::frame_rate(timeline.fps);
+    let raw = doc.audio_frame_levels(frames, num, den)?;
+    let percent = |value: f64| (value * 10_000.0).round() / 100.0;
+    Ok(raw
+        .into_iter()
+        .map(|[left, right]| [percent(left), percent(right), percent((left + right) / 2.0)])
+        .collect())
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AudioKeyProperty {
@@ -126,19 +162,11 @@ impl Document {
             audio_key(options.from, property, value).validate(layer)?;
         }
 
-        let (numerator, denominator) = crate::animation_export::frame_rate(timeline.fps);
-        let raw = self.audio_frame_levels(options.from..options.until, numerator, denominator)?;
+        let raw = audio_levels(self, options.from..options.until, false)?;
         let frames = (options.from..options.until)
             .zip(raw)
-            .map(|(frame, [left, right])| {
-                let percent = |value: f64| (value * 10_000.0).round() / 100.0;
-                let both = percent((left + right) / 2.0);
-                let (left, right) = (percent(left), percent(right));
-                let amount = match options.channel {
-                    AudioKeyChannel::Left => left,
-                    AudioKeyChannel::Right => right,
-                    AudioKeyChannel::Both => both,
-                } / 100.0;
+            .map(|(frame, levels @ [left, right, both])| {
+                let amount = levels[options.channel.index()] / 100.0;
                 AudioKeyFrame {
                     frame,
                     left,

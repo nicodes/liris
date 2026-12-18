@@ -1,4 +1,4 @@
-use crate::{Document, Layer};
+use crate::{Document, Layer, LevelLink, LevelProperty};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
@@ -244,15 +244,26 @@ pub(crate) struct LayerExpressions {
     blur: Option<f64>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     bindings: BTreeMap<Property, Formula>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    level_links: BTreeMap<LevelProperty, LevelLink>,
 }
 
 impl LayerExpressions {
     pub(crate) fn evaluate(
         &self,
+        document: &Document,
         layer: &mut Layer,
         frame: u32,
         fps: f64,
     ) -> Result<Option<f64>, String> {
+        for (property, link) in &self.level_links {
+            let value = link.value(document, frame);
+            match property {
+                LevelProperty::X => layer.x = value,
+                LevelProperty::Y => layer.y = value,
+                LevelProperty::Opacity => layer.opacity = value,
+            }
+        }
         let mut blur = self.blur;
         for (property, formula) in &self.bindings {
             let value = match property {
@@ -280,8 +291,42 @@ impl LayerExpressions {
         Ok(blur.filter(|radius| *radius > 0.0))
     }
 
+    pub(crate) fn uses_control(&self, id: &str) -> bool {
+        self.level_links.values().any(|link| link.control == id)
+    }
+
+    pub(super) fn level_links(&self) -> &BTreeMap<LevelProperty, LevelLink> {
+        &self.level_links
+    }
+
+    pub(crate) fn has_level_links(&self) -> bool {
+        !self.level_links.is_empty()
+    }
+
+    pub(super) fn link_level(
+        &mut self,
+        property: LevelProperty,
+        link: LevelLink,
+        replace: bool,
+    ) -> Result<(), String> {
+        if !replace && self.level_links.contains_key(&property) {
+            return Err(
+                "This property already has an audio level link. Confirm replacement first.".into(),
+            );
+        }
+        self.level_links.insert(property, link);
+        Ok(())
+    }
+
+    pub(super) fn unlink_level(&mut self, property: LevelProperty) -> Result<(), String> {
+        self.level_links
+            .remove(&property)
+            .map(|_| ())
+            .ok_or_else(|| "This property has no audio level link".into())
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
-        self.blur.is_none() && self.bindings.is_empty()
+        self.blur.is_none() && self.bindings.is_empty() && self.level_links.is_empty()
     }
 }
 
@@ -304,6 +349,17 @@ pub(crate) enum ExpressionEdit {
 }
 
 impl Document {
+    pub(crate) fn copy_linked_level_state(&mut self, source: &str, target: &str) {
+        if let Some(state) = self
+            .expressions
+            .get(source)
+            .filter(|state| state.has_level_links())
+            .cloned()
+        {
+            Arc::make_mut(&mut self.expressions).insert(target.to_owned(), state);
+        }
+    }
+
     pub(crate) fn edit_expression(&mut self, edit: ExpressionEdit) -> Result<(), String> {
         let id = match &edit {
             ExpressionEdit::Set { layer, .. }
@@ -346,7 +402,17 @@ impl Document {
             ));
         }
         for (id, state) in self.expressions.iter() {
-            self.layer_index(id)?;
+            let layer = &self.layers[self.layer_index(id)?];
+            for (property, link) in &state.level_links {
+                link.validate(self, *property)?;
+                if matches!(property, LevelProperty::X | LevelProperty::Y)
+                    && layer.keyframes.iter().any(|key| key.motion_path.is_some())
+                {
+                    return Err(
+                        "A motion path and an audio level link cannot both drive position".into(),
+                    );
+                }
+            }
             self.require_root_layer(id, "add expressions and blur to")?;
             if state.blur.is_some() && self.is_motion_matte_source(id) {
                 return Err(
@@ -373,6 +439,9 @@ impl Document {
     }
 
     pub(crate) fn require_no_expression_exchange(&self) -> Result<(), String> {
+        if !self.level_controls.is_empty() {
+            return Err("Editable exchange cannot preserve audio level controls. Render finished frames or a movie.".into());
+        }
         if self.expressions.is_empty() {
             Ok(())
         } else {
