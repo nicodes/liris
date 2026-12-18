@@ -6,6 +6,7 @@ use super::{
 };
 
 mod fit;
+pub use fit::ViewBounds;
 
 /// Axis-aligned geometry bounds in document coordinates.
 #[derive(Clone, Debug, PartialEq, Serialize)]

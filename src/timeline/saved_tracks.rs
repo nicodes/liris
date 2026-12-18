@@ -158,6 +158,10 @@ fn check_position(requested: usize, count: usize) -> Result<usize, String> {
 }
 
 impl SavedTracks {
+    pub(super) fn ids(&self, kind: TrackKind) -> impl Iterator<Item = &str> {
+        self.tracks(kind).iter().map(|track| track.id.as_str())
+    }
+
     fn tracks(&self, kind: TrackKind) -> &[SavedTrack] {
         match kind {
             TrackKind::Video => &self.video,

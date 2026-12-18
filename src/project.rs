@@ -5219,7 +5219,7 @@ pub(crate) mod tests {
         remote.create(Document::new(20, 20).unwrap()).unwrap();
         let directory = workspace.0.join("shared");
         fs::create_dir(&directory).unwrap();
-        let sync = SyncFolder::open(&directory).unwrap();
+        let sync = SyncFolder::open(fs::canonicalize(directory).unwrap()).unwrap();
         let published = sync
             .publish(
                 &remote,

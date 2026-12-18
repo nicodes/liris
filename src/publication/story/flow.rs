@@ -12,7 +12,7 @@ use crate::{
 };
 
 use super::{
-    Frame, LineSpacing, StoryBook, StoryStyle,
+    BaselineMode, Frame, LineSpacing, StoryBook, StoryStyle,
     runs::{self, Appearance},
     tables::text_anchor,
 };
@@ -290,12 +290,14 @@ pub(super) fn compose(
             })
             .collect();
         let spans = runs::byte_spans(&story.text, &story.runs);
+        let paint_spans = runs::paint_spans(&spans);
         let mut writer = FrameWriter {
             font,
             style,
             default: (*style, font),
             paragraphs,
             spans: &spans,
+            paint_spans: &paint_spans,
             work: &mut work,
             line_count: &mut line_count,
             ink: &mut result.ink,
@@ -366,6 +368,7 @@ struct FrameWriter<'a, 'b> {
     default: (&'a StoryStyle, &'a StoryFont<'b>),
     paragraphs: BTreeMap<usize, (&'a StoryStyle, &'a StoryFont<'b>)>,
     spans: &'a [(usize, usize, &'a Appearance)],
+    paint_spans: &'a [(usize, usize, &'a Appearance)],
     work: &'a mut usize,
     line_count: &'a mut usize,
     ink: &'a mut Vec<Ink>,
@@ -386,27 +389,84 @@ struct MixedLine<'a, 'b> {
     font: &'a StoryFont<'b>,
     style: &'a StoryStyle,
     spans: &'a [(usize, usize, &'a Appearance)],
+    paint_spans: &'a [(usize, usize, &'a Appearance)],
+}
+
+#[derive(Clone, Copy)]
+struct RowMetrics {
+    scale: f64,
+    leading: f64,
+    has_override: bool,
+}
+
+impl RowMetrics {
+    fn merge(self, other: Self) -> Self {
+        Self {
+            scale: self.scale.max(other.scale),
+            leading: self.leading.max(other.leading),
+            has_override: self.has_override || other.has_override,
+        }
+    }
+}
+
+fn intersects(spans: &[(usize, usize, &Appearance)], start: usize, end: usize) -> bool {
+    let index = spans.partition_point(|(_, to, _)| *to <= start);
+    spans.get(index).is_some_and(|(from, _, _)| *from < end)
 }
 
 impl MixedLine<'_, '_> {
-    fn intersects(&self, start: usize, end: usize) -> bool {
-        let index = self.spans.partition_point(|(_, to, _)| *to <= start);
-        self.spans
-            .get(index)
-            .is_some_and(|(from, _, _)| *from < end)
-    }
-
     fn ratio(&self, appearance: Option<&Appearance>) -> f64 {
         appearance
             .and_then(|value| value.size)
             .map_or(1.0, |size| size / self.style.size)
     }
 
-    fn scale(&self, start: usize, end: usize) -> f64 {
+    fn metrics(&self, start: usize, fit: &Fit<'_>) -> RowMetrics {
+        let visible_end = start + fit.visible.len();
+        let next = start + fit.consumed;
+        if !self.has_local_leading(start, next) {
+            let scale = runs::pieces(self.text, start, visible_end, self.spans)
+                .map(|(_, appearance)| self.ratio(appearance))
+                .reduce(f64::max)
+                .unwrap_or(1.0);
+            return RowMetrics {
+                scale,
+                leading: self.style.leading_at(scale),
+                has_override: false,
+            };
+        }
+
+        // Trailing spaces drop out of line leading. A hard paragraph break has its own format.
+        let trimmed_end = start + fit.visible.trim_end_matches(breakable).len();
+        runs::pieces(self.text, start, trimmed_end, self.spans)
+            .chain(runs::pieces(self.text, visible_end, next, self.spans))
+            .map(|(_, appearance)| {
+                let scale = self.ratio(appearance);
+                RowMetrics {
+                    scale,
+                    leading: match appearance.and_then(|value| value.leading) {
+                        Some(runs::Leading::Auto) => self.style.automatic_leading_at(scale),
+                        Some(runs::Leading::Fixed(leading)) => leading,
+                        None => self.style.leading_at(scale),
+                    },
+                    has_override: true,
+                }
+            })
+            .reduce(RowMetrics::merge)
+            .unwrap_or_else(|| self.base_metrics())
+    }
+
+    fn has_local_leading(&self, start: usize, end: usize) -> bool {
         runs::pieces(self.text, start, end, self.spans)
-            .map(|(_, appearance)| self.ratio(appearance))
-            .reduce(f64::max)
-            .unwrap_or(1.0)
+            .any(|(_, appearance)| appearance.is_some_and(|value| value.leading.is_some()))
+    }
+
+    fn base_metrics(&self) -> RowMetrics {
+        RowMetrics {
+            scale: 1.0,
+            leading: self.style.leading_at(1.0),
+            has_override: false,
+        }
     }
 
     fn fit(
@@ -417,10 +477,10 @@ impl MixedLine<'_, '_> {
         work: &mut usize,
     ) -> Result<Result<Fit<'_>, Reason>, String> {
         fit_line_with(&self.text[start..limit], width, |text| {
-            if !self.intersects(start, start + text.len()) {
+            if !intersects(self.paint_spans, start, start + text.len()) {
                 return self.font.width(&tab_display(text), work);
             }
-            runs::pieces(self.text, start, start + text.len(), self.spans)
+            runs::pieces(self.text, start, start + text.len(), self.paint_spans)
                 .map(|(piece, appearance)| {
                     self.font
                         .width_scaled(&tab_display(piece), self.ratio(appearance), work)
@@ -533,14 +593,20 @@ impl FrameWriter<'_, '_> {
                 style: self.style,
                 font: self.font,
                 spans: self.spans,
+                paint_spans: self.paint_spans,
             };
             let paragraph_end = cursor.offset
                 + cursor.text[cursor.offset..limit]
                     .find('\n')
                     .unwrap_or(limit - cursor.offset);
-            let mixed = formatter.intersects(cursor.offset, paragraph_end);
-            let line_top = |scale| {
-                let leading = self.style.leading_at(scale);
+            let metrics_end = paragraph_end + usize::from(paragraph_end < limit);
+            let mixed = intersects(self.spans, cursor.offset, metrics_end);
+            let leading_band = style_spacing
+                || mixed
+                    && first_baseline
+                        .is_some_and(|baseline| matches!(baseline.mode, BaselineMode::Leading))
+                    && formatter.has_local_leading(cursor.offset, metrics_end);
+            let line_top = |RowMetrics { scale, leading, .. }| {
                 if let Some(previous) = previous_baseline {
                     previous + leading - self.font.baseline() * scale
                 } else {
@@ -548,53 +614,54 @@ impl FrameWriter<'_, '_> {
                         .map_or(0.0, |baseline| baseline.offset(self.font, scale, leading))
                 }
             };
-            let line_band = |scale| {
-                let start = line_top(scale);
-                [start.max(top), start + self.font.height * scale]
+            let line_band = |metrics: RowMetrics| {
+                let start = line_top(metrics);
+                [start.max(top), start + self.font.height * metrics.scale]
             };
-            let mut estimate = 1.0;
+            let mut estimate = formatter.base_metrics();
             let mut band = [f64::INFINITY, f64::NEG_INFINITY];
-            let scale = loop {
+            let metrics = loop {
                 let proposed = line_band(estimate);
-                band = if style_spacing {
+                band = if leading_band {
                     [band[0].min(proposed[0]), band[1].max(proposed[1])]
                 } else {
                     proposed
                 };
                 row_intervals(obstacles, horizontal, band, &mut blocked, &mut available);
                 if !mixed {
-                    break 1.0;
+                    break estimate;
                 }
                 let mut offset = cursor.offset;
-                let mut tallest = None::<f64>;
+                let mut measured = None::<RowMetrics>;
                 for &[left, right] in &available {
                     let fit = match formatter.fit(offset, limit, right - left, self.work)? {
                         Ok(fit) => fit,
                         Err(Reason::WordTooWide) if !blocked.is_empty() => continue,
                         Err(_) => break,
                     };
-                    let scale = formatter.scale(offset, offset + fit.visible.len());
-                    tallest = Some(tallest.map_or(scale, |prior| prior.max(scale)));
+                    let metrics = formatter.metrics(offset, &fit);
+                    measured = Some(measured.map_or(metrics, |prior| prior.merge(metrics)));
                     let next = offset + fit.consumed;
                     if next == limit || cursor.text[offset..next].ends_with('\n') {
                         break;
                     }
                     offset = next;
                 }
-                let tallest = tallest.unwrap_or(1.0);
-                let settled = if style_spacing {
-                    let fitted = line_band(tallest);
+                let measured = measured.unwrap_or_else(|| formatter.base_metrics());
+                let settled = if leading_band {
+                    let fitted = line_band(measured);
                     fitted[0] >= band[0] && fitted[1] <= band[1]
                 } else {
-                    tallest <= estimate
+                    measured.scale <= estimate.scale
                 };
                 if settled || obstacles.is_empty() {
-                    break tallest;
+                    break measured;
                 }
-                estimate = tallest;
+                estimate = measured;
             };
+            let scale = metrics.scale;
             let line_height = self.font.height * scale;
-            let line_top = line_top(scale);
+            let line_top = line_top(metrics);
             if line_top + line_height > bottom + 1e-7 {
                 break;
             }
@@ -620,7 +687,7 @@ impl FrameWriter<'_, '_> {
                     StoryAlign::Right => 1.0,
                 };
                 let end = cursor.offset + line.visible.len();
-                if !formatter.intersects(cursor.offset, end) {
+                if !intersects(self.paint_spans, cursor.offset, end) {
                     if let Some(ink) = self.font.outline(&tab_display(line.visible), self.work)? {
                         let delta = (width - ink.width).max(0.0) * align;
                         self.ink.push(Ink {
@@ -640,7 +707,7 @@ impl FrameWriter<'_, '_> {
                     let mut pieces = Vec::new();
                     let mut advance = 0.0;
                     for (text, appearance) in
-                        runs::pieces(cursor.text, cursor.offset, end, self.spans)
+                        runs::pieces(cursor.text, cursor.offset, end, self.paint_spans)
                     {
                         let ratio = formatter.ratio(appearance);
                         let shown = tab_display(text);
@@ -683,8 +750,8 @@ impl FrameWriter<'_, '_> {
                     break;
                 }
             }
-            let row_step = if self.style.fixed_leading.is_some() {
-                self.style.leading_at(scale).max(line_height)
+            let row_step = if metrics.has_override || self.style.fixed_leading.is_some() {
+                metrics.leading.max(line_height)
             } else {
                 base_step * scale
             };

@@ -527,6 +527,7 @@ impl<'a> Writer<'a> {
             None | Some(BaselineMode::Ascent) => "AscentOffset",
             Some(BaselineMode::CapHeight) => "CapHeight",
             Some(BaselineMode::XHeight) => "XHeight",
+            Some(BaselineMode::EmBox) => "EmboxHeight",
             Some(BaselineMode::Fixed) => "FixedHeight",
             Some(BaselineMode::Leading) => "LeadingOffset",
         };
@@ -584,6 +585,13 @@ impl<'a> Writer<'a> {
                         }
                         if let Some(fill) = &appearance.fill {
                             write!(xml, " FillColor=\"{}\"", self.paint(fill)).unwrap();
+                        }
+                        match appearance.leading {
+                            Some(runs::Leading::Auto) => xml.push_str(" Leading=\"Auto\""),
+                            Some(runs::Leading::Fixed(leading)) => {
+                                write!(xml, " Leading=\"{}\"", leading / PX_PER_PT).unwrap();
+                            }
+                            None => {}
                         }
                     }
                     let visible = text.strip_suffix('\n').unwrap_or(text);

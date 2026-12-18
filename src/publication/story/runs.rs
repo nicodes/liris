@@ -9,6 +9,15 @@ pub(crate) struct Appearance {
     pub(crate) size: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) fill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) leading: Option<Leading>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Leading {
+    Auto,
+    Fixed(f64),
 }
 
 impl Appearance {
@@ -20,6 +29,11 @@ impl Appearance {
                 .is_some_and(|fill| !crate::valid_hex_paint(fill))
         {
             return Err("character formatting needs a 6–144 px size and a hex fill".into());
+        }
+        if let Some(Leading::Fixed(leading)) = self.leading
+            && !(0.0..=super::MAX_FIXED_LEADING).contains(&leading)
+        {
+            return Err("fixed character leading must be within 0–432 px".into());
         }
         Ok(())
     }
@@ -96,18 +110,21 @@ pub(super) fn apply(
     count: usize,
     selection: std::ops::Range<usize>,
     appearance: Appearance,
-    (clear_size, clear_fill): (bool, bool),
+    (clear_size, clear_fill, clear_leading): (bool, bool, bool),
 ) -> Result<Vec<Run>, String> {
     if selection.is_empty() || selection.end > count {
         return Err(
             "character formatting requires a nonempty Unicode scalar range in the story".into(),
         );
     }
-    if appearance.size.is_some() && clear_size || appearance.fill.is_some() && clear_fill {
+    if appearance.size.is_some() && clear_size
+        || appearance.fill.is_some() && clear_fill
+        || appearance.leading.is_some() && clear_leading
+    {
         return Err("set or inherit each character property separately".into());
     }
-    if appearance == Appearance::default() && !clear_size && !clear_fill {
-        return Err("set or inherit a character size or fill".into());
+    if appearance == Appearance::default() && !clear_size && !clear_fill && !clear_leading {
+        return Err("set or inherit a character size, fill, or leading".into());
     }
     let mut values = expand(runs, count);
     for value in &mut values[selection] {
@@ -116,6 +133,9 @@ pub(super) fn apply(
         }
         if appearance.fill.is_some() || clear_fill {
             value.fill.clone_from(&appearance.fill);
+        }
+        if appearance.leading.is_some() || clear_leading {
+            value.leading = appearance.leading;
         }
     }
     let result = compress(values);
@@ -166,6 +186,27 @@ pub(crate) fn byte_spans<'a>(text: &str, runs: &'a [Run]) -> Vec<(usize, usize, 
         .collect()
 }
 
+pub(super) fn paint_spans<'a>(
+    spans: &[(usize, usize, &'a Appearance)],
+) -> Vec<(usize, usize, &'a Appearance)> {
+    let mut combined: Vec<(usize, usize, &Appearance)> = Vec::new();
+    for &(start, end, appearance) in spans {
+        if appearance.size.is_none() && appearance.fill.is_none() {
+            continue;
+        }
+        if let Some((_, previous_end, previous)) = combined.last_mut()
+            && *previous_end == start
+            && previous.size == appearance.size
+            && previous.fill == appearance.fill
+        {
+            *previous_end = end;
+        } else {
+            combined.push((start, end, appearance));
+        }
+    }
+    combined
+}
+
 pub(crate) fn pieces<'a, 'b>(
     text: &'a str,
     start: usize,
@@ -207,8 +248,9 @@ mod tests {
             Appearance {
                 size: Some(24.0),
                 fill: Some("#cc4488".into()),
+                leading: Some(Leading::Fixed(26.0)),
             },
-            (false, false),
+            (false, false, false),
         )
         .unwrap();
         let runs = apply(
@@ -216,14 +258,17 @@ mod tests {
             count,
             1..2,
             Appearance {
-                size: None,
                 fill: Some("#113366".into()),
+                leading: Some(Leading::Auto),
+                ..Appearance::default()
             },
-            (false, false),
+            (false, false, false),
         )
         .unwrap();
         assert_eq!(runs[0].appearance.size, Some(24.0));
         assert_eq!(runs[1].appearance.fill.as_deref(), Some("#cc4488"));
+        assert_eq!(runs[0].appearance.leading, Some(Leading::Auto));
+        assert_eq!(runs[1].appearance.leading, Some(Leading::Fixed(26.0)));
         let revised = "A😀海é B";
         let remapped = remap(&runs, before, revised);
         assert_eq!((remapped[0].start, remapped[0].end), (1, 3));
@@ -240,9 +285,9 @@ mod tests {
                 1..7,
                 Appearance {
                     size: Some(14.0),
-                    fill: None
+                    ..Appearance::default()
                 },
-                (false, false)
+                (false, false, false)
             )
             .is_err()
         );

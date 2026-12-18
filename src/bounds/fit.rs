@@ -1,22 +1,102 @@
 use crate::stroke_style::Join;
 use kurbo::{ParamCurve, PathEl, PathSeg, Shape as _, StrokeOpts};
+use serde::Serialize;
 
 use super::{Document, Extent, Hierarchy, Layer, Matrix, Node, Point, Shape, layer_extent, point};
 use crate::Artboard;
 
-pub(crate) struct FitViewport {
-    pub(crate) x: f64,
-    pub(crate) y: f64,
-    pub(crate) width: f64,
-    pub(crate) height: f64,
+/// World-space rectangle used by the editor camera.
+#[derive(Serialize)]
+pub struct ViewBounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 impl Document {
+    /// Reads fit bounds without editing the artboard or selecting geometry.
+    ///
+    /// Targets are `all`, `artboard`, `selection`, or `selection:ID[,ID…]`.
+    pub fn view_bounds(&self, board: Option<&str>, target: &str) -> Result<ViewBounds, String> {
+        let boards = self.artboards();
+        let board = match board {
+            None => &boards[0],
+            Some(id) => boards
+                .iter()
+                .find(|board| board.id == id)
+                .ok_or_else(|| format!("unknown artboard {id:?}"))?,
+        };
+        let artboard = ViewBounds {
+            x: board.x,
+            y: board.y,
+            width: board.width,
+            height: board.height,
+        };
+        // Publication page artwork is already cropped to its page in Studio.
+        if target == "artboard" || target == "all" && self.managed_publication_board(&board.id) {
+            return Ok(artboard);
+        }
+        let hierarchy = Hierarchy::new(self)?;
+        let mut union = None;
+        if target == "all" {
+            self.validate_dash_work()?;
+            for id in hierarchy.roots(self)? {
+                if let Some(extent) = fit_extent(
+                    self,
+                    &hierarchy,
+                    hierarchy.nodes[id],
+                    Matrix::IDENTITY,
+                    true,
+                )? {
+                    union = Some(merge(union, extent)?);
+                }
+            }
+        } else {
+            let ids = if target == "selection" {
+                self.resolve_selection("@selection")?
+            } else {
+                target
+                    .strip_prefix("selection:")
+                    .ok_or("unknown view bounds target")?
+            };
+            if ids.len() > 8192 || ids.split(',').count() > 128 {
+                return Err("too many selections to fit".into());
+            }
+            for id in ids.split(',') {
+                let node = hierarchy
+                    .nodes
+                    .get(id)
+                    .ok_or_else(|| format!("unknown layer or group {id:?}"))?;
+                let parent = super::parent_transform(self, &hierarchy, id)?;
+                union = Some(merge(
+                    union,
+                    super::node_extent(self, &hierarchy, *node, parent)?,
+                )?);
+            }
+        }
+        let Some(extent) = union else {
+            return Ok(artboard);
+        };
+        let [x, y] = extent.min;
+        let [right, bottom] = extent.max;
+        let (width, height) = (right - x, bottom - y);
+        if ![width, height].into_iter().all(f64::is_finite) {
+            return Err("viewport bounds exceed the numeric range".into());
+        }
+        Ok(ViewBounds {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+
     pub(crate) fn fit_viewport(
         &self,
         board: &Artboard,
         target: Option<&str>,
-    ) -> Result<FitViewport, String> {
+    ) -> Result<ViewBounds, String> {
         // A fit can be part of the same batch that supplies new dash geometry.
         self.validate_dash_work()?;
         let hierarchy = Hierarchy::new(self)?;
@@ -49,7 +129,7 @@ impl Document {
                 union.ok_or("artboard has no overlapping painted artwork")?
             }
         };
-        Ok(FitViewport {
+        Ok(ViewBounds {
             x: extent.min[0],
             y: extent.min[1],
             width: fit_dimension(extent.max[0] - extent.min[0])?,
@@ -372,6 +452,45 @@ mod tests {
         let boards = doc.artboards();
         let board = &boards[0];
         (board.x, board.y, board.width, board.height)
+    }
+
+    #[test]
+    fn viewport_bounds_measures_pasteboard_selection_and_artboard_without_editing() {
+        let mut doc = Document::new(4096, 2304).unwrap();
+        let empty = doc.view_bounds(None, "all").unwrap();
+        assert_eq!(
+            (empty.x, empty.y, empty.width, empty.height),
+            (0.0, 0.0, 4096.0, 2304.0)
+        );
+        doc.edit(&[
+            rect("rose", -1100.0, -450.0, 360.0, 280.0),
+            rect("mint", 1820.0, 930.0, 210.0, 160.0),
+            rect("hidden", -5000.0, -3000.0, 50.0, 50.0),
+            json!({"op":"set","id":"hidden","visible":false}),
+            json!({"op":"add_board","id":"side","name":"Side","x":-1150.5,"y":-500.25,"width":460,"height":400}),
+            json!({"op":"select","id":"mint"}),
+        ]).unwrap();
+        let before = doc.inspect();
+        let all = doc.view_bounds(None, "all").unwrap();
+        assert_eq!(
+            (all.x, all.y, all.width, all.height),
+            (-1100.0, -450.0, 3130.0, 1540.0)
+        );
+        let selection = doc.view_bounds(None, "selection").unwrap();
+        assert_eq!(
+            (selection.x, selection.y, selection.width, selection.height),
+            (1820.0, 930.0, 210.0, 160.0)
+        );
+        let multiple = doc.view_bounds(None, "selection:rose,mint").unwrap();
+        assert_eq!((multiple.x, multiple.width), (-1100.0, 3130.0));
+        let board = doc.view_bounds(Some("side"), "artboard").unwrap();
+        assert_eq!(
+            (board.x, board.y, board.width, board.height),
+            (-1150.5, -500.25, 460.0, 400.0)
+        );
+        assert!(doc.view_bounds(Some("absent"), "all").is_err());
+        assert!(doc.view_bounds(None, "selection:absent").is_err());
+        assert_eq!(doc.inspect(), before);
     }
 
     #[test]

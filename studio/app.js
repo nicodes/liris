@@ -48,7 +48,9 @@ const artboards = () => doc.artboards || [{
 const activeBoard = () => artboards().find(board => board.id === boardId) || artboards()[0]
 const workspaceNames = {canvas: 'Canvas', draw: 'Draw', photo: 'Photo', video: 'Video', audio: 'Audio', docs: 'Docs', sculpt: 'Sculpt'}
 const workspaceTitle = () => workspaceNames[mode]
-let videoFrame = 0, playback = null, videoSettingsDraft = null, videoAnchorPoint, videoCaptions
+let videoFrame = 0, videoAtEnd = false, playback = null, videoSettingsDraft = null, videoAnchorPoint, videoCaptions
+let videoSeekRead, videoNavigationClip
+const videoSeekQueue = []
 let videoMuted = false, videoSoundStatus = '', videoWavDownload = null
 const videoWavTouched = {from: false, to: false}
 let videoChannels = new Map(), videoShapeSegments = new Map()
@@ -126,6 +128,9 @@ function changeView(nextMode, nextId, method) {
     colorExportRequest=undefined
     colorExportStatus=''
   }
+  viewportRequest++
+  finishViewportPan()
+  setViewportSpace(false)
   cancelCanvasFrameResize()
   if (onionMarkerDrag) finishOnionMarkerDrag(false)
   clearOnionPreview()
@@ -139,6 +144,9 @@ function changeView(nextMode, nextId, method) {
   imageExportController?.abort()
   if ($('#png-export').matches(':popover-open')) $('#png-export').hidePopover()
   if (mode === 'video') {
+    cancelVideoSeek()
+    const navigation = $('#video-navigation')
+    if (navigation.matches(':popover-open')) navigation.hidePopover()
     endVideoSpanGesture()
     stopVideoLanesRead()
     if (nextMode !== 'video') videoCaptions?.reset()
@@ -333,7 +341,7 @@ function toolbar() {
       + button('fit', 'maximize', 'Fit artboard (0)')
   }
   if (mode === 'canvas') {
-    return button('tool:hand', 'hand', 'Pan (H)', tool === 'hand' ? 'active' : '')
+    return button('tool:hand', 'hand', 'Pan (H or hold Space)', tool === 'hand' ? 'active' : '')
       + button('tool:zoom', 'zoom-in', 'Zoom (Z)', tool === 'zoom' ? 'active' : '')
       + button('tool:text', 'art-text', 'Text (T)', tool === 'text' ? 'active' : '')
       + separator + button('grid', 'grid-2x2', 'Toggle grid (G)', grid ? 'active' : '')
@@ -341,7 +349,7 @@ function toolbar() {
   }
   return ['select', 'direct', 'pen', 'hand', 'rectangle', 'ellipse', 'text', 'zoom'].map((name, index) => button(
     'tool:' + name, ['mouse-pointer-2', 'spline', 'pen-tool', 'hand', 'square', 'circle', 'art-text', 'zoom-in'][index],
-    ['Select and move (V)', 'Direct select (A)', 'Draw path (P)', 'Pan (H)', 'Draw rectangle (R)', 'Draw ellipse (E)', 'Text (T)', 'Zoom (Z)'][index],
+    ['Select and move (V)', 'Direct select (A)', 'Draw path (P)', 'Pan (H or hold Space)', 'Draw rectangle (R)', 'Draw ellipse (E)', 'Text (T)', 'Zoom (Z)'][index],
     tool === name ? 'active' : '',
   )).join('') + separator + button('bounds', 'scan', 'Toggle selection bounds (B)', bounds ? 'active' : '')
     + button('grid', 'grid-2x2', 'Toggle grid (G)', grid ? 'active' : '') + button('fit', 'maximize', 'Fit artboard (0)')
@@ -763,7 +771,17 @@ function mount() {
     <label id="board-switcher" class="cluster" hidden>${icon('frame')}<select aria-label="Active artboard" id="active-board"></select></label>
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
-    <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}<button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>${button('plus', 'plus', 'Zoom in')}</div>
+    <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}
+      <button class="pct" type="button" data-action="fit" aria-label="Fit artboard" title="Fit artboard"></button>
+      <button class="pct" id="viewport-zoom" type="button" popovertarget="viewport-options" aria-label="Zoom options" hidden></button>
+      ${button('plus', 'plus', 'Zoom in')}
+    </div>
+    <div id="viewport-options" popover aria-label="Viewport">
+      <button type="button" data-action="view-fit:all"><span>Fit all artwork</span><kbd>Shift+1</kbd></button>
+      <button type="button" data-action="view-fit:selection"><span>Fit selection</span><kbd>Shift+2</kbd></button>
+      <button type="button" data-action="view-fit:artboard"><span>Fit artboard</span><kbd>0</kbd></button>
+      <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
+    </div>
   </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
@@ -1086,6 +1104,7 @@ function mount() {
   })
   setupSculptBake()
   setupSculptMeshMaps()
+  setupArtworkViewport()
   setupCanvasFrames()
   setupSculptPng()
   let paperWidth
@@ -1132,7 +1151,19 @@ function mount() {
   setupBeats()
   setupMidiImport()
   $('#video-scrub').addEventListener('input', event => seekVideo(Number(event.target.value)))
-  $('#video-frame').addEventListener('change', event => seekVideo(event.target.valueAsNumber))
+  $('#video-frame').addEventListener('change', event => {
+    const frame = event.target.valueAsNumber
+    if (Number.isInteger(frame) && frame >= 0 && frame <= doc.timeline?.frames) requestVideoSeek(frame)
+    else event.target.value = videoPosition()
+  })
+  const navigation = $('#video-navigation')
+  navigation.addEventListener('toggle', () => {
+    syncVideoLanes()
+    if (navigation.matches(':popover-open')) syncVideoNavigationPosition()
+  })
+  navigation.addEventListener('keydown', event => {
+    if (!event.target.matches('select') && videoNavigationShortcut(event)) event.stopPropagation()
+  })
   $('#active-board').addEventListener('change', event => {
     changeView(mode, event.target.value, 'pushState')
   })
@@ -4566,6 +4597,9 @@ function syncWorkspace() {
   syncDraftingDisplay()
   $('#stage').hidden = audio || docs || sculpt
   $('#artwork-zoom').hidden = audio || docs || sculpt
+  $('#viewport-zoom').hidden = !hasArtworkViewport()
+  $('#artwork-zoom [data-action="fit"]').hidden = hasArtworkViewport()
+  if ($('#viewport-options').matches(':popover-open')) $('#viewport-options').hidePopover()
   $('#video-transport').hidden = !video
   $('#video-export').hidden = !video
   const photo = mode === 'photo', imageExport = $('#png-settings')
@@ -4711,17 +4745,48 @@ function storyParagraphFields(story) {
 function storyRunFields() {
   return `<fieldset id="story-run-fields">
     <legend>Character formatting</legend>
-    <p class="muted">Select text in the saved manuscript. Enter a size, a color, or both.</p>
+    <p class="muted">Select text in the saved manuscript to change its formatting.</p>
     <div class="story-field-grid">
       ${storyInput('run-size','Size (px)','','type="number" step="any" min="6" max="144"')}
       ${storyInput('run-fill','Hex color','','pattern="#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})" placeholder="#495cc4"')}
+      ${storySelect('run-leading','Character leading','',[['','Keep current'],['auto','Automatic'],['fixed','Fixed']])}
+      ${storyInput('run-fixed-leading','Fixed character leading (px)','','type="number" step="any" min="0" max="432" disabled')}
     </div>
+    <p id="story-run-leading-status" class="muted" aria-live="polite"></p>
     <div class="publication-actions">
       <button type="button" data-story-command="format-run">Apply to selection</button>
       <button type="button" data-story-command="inherit-run-size">Inherit size</button>
       <button type="button" data-story-command="inherit-run-fill">Inherit color</button>
+      <button type="button" data-story-command="inherit-run-leading">Inherit leading</button>
     </div>
   </fieldset>`
+}
+
+function storySelection(editor) {
+  return [editor.selectionStart,editor.selectionEnd].map(offset=>[...editor.value.slice(0,offset)].length)
+}
+
+function showStoryRunLeading() {
+  const status=$('#story-run-leading-status'), editor=$('#story-manuscript')
+  if(!storySession || !status || !editor) return
+  const story=storyById(storySession.id)
+  if(editor.value!==story?.text) {
+    status.textContent='Save manuscript changes to inspect character leading.'
+    return
+  }
+  const [start,end]=storySelection(editor), modes=new Set()
+  if(start<end) {
+    let covered=0
+    for(const run of story.runs ?? []) {
+      const overlap=Math.min(run.end,end)-Math.max(run.start,start)
+      if(overlap<=0 || run.leading==null) continue
+      covered+=overlap
+      modes.add(run.leading==='auto' ? 'automatic' : `${run.leading.fixed} px`)
+    }
+    if(covered<end-start) modes.add('inherited')
+  }
+  status.textContent=modes.size>1 ? 'Selection has mixed leading.' :
+    modes.size===1 ? `Selection leading: ${[...modes][0]}.` : ''
 }
 
 function showStoryParagraph() {
@@ -4755,7 +4820,7 @@ function storyFrameFields(frame) {
     ${frameField('width_mm','Width (mm)',1)}${frameField('height_mm','Height (mm)',1)}
     ${frameField('padding_mm','Inset (mm)')}
     ${storySelect('first_baseline','First baseline',frame?.first_baseline?.mode ?? 'legacy',
-      [['legacy','Canvas default'],['ascent','Ascent'],['cap-height','Cap height'],['x-height','x-height'],['fixed','Fixed'],['leading','Leading']])}
+      [['legacy','Canvas default'],['ascent','Ascent'],['cap-height','Cap height'],['x-height','x-height'],['em-box','Em box'],['fixed','Fixed'],['leading','Leading']])}
     ${storyInput('minimum_baseline','Minimum baseline offset (mm)',frame?.first_baseline?.minimum_mm ?? 0,
       `type="number" step="any" min="0" max="3048" required ${frame?.first_baseline ? '' : 'disabled'}`)}
     ${storySelect('line_spacing','Line spacing',frame?.line_spacing ?? 'legacy',
@@ -4867,7 +4932,11 @@ function syncStoryEditor() {
   const paragraphs=$('#story-paragraph-fields')
   if(paragraphs) paragraphs.disabled=stale||session.working
   const runs=$('#story-run-fields')
-  if(runs) runs.disabled=stale||session.working
+  if(runs) {
+    runs.disabled=stale||session.working
+    runs.querySelector('[name=run-fixed-leading]').disabled=runs.querySelector('[name=run-leading]').value!=='fixed'
+    showStoryRunLeading()
+  }
   $('#story-review-box').hidden=!stale
   $('#story-close').disabled=session.working
   $('#story-apply').disabled=stale||session.working
@@ -4952,6 +5021,7 @@ async function commitStoryEditor(edit,notice) {
     const chars=[...editor.value]
     focusControl(editor, false)
     editor.setSelectionRange(chars.slice(0,edit.start).join('').length, chars.slice(0,edit.end).join('').length)
+    showStoryRunLeading()
   } else focusControl($('#story-apply'))
 }
 
@@ -4973,20 +5043,23 @@ async function storyTool(command) {
     const style=$('#story-paragraph-fields [name=paragraph-style]').value || null
     return commitStoryEditor({action:'set_paragraph_style',id,paragraph:paragraph.valueAsNumber,style},'Paragraph style saved.')
   }
-  if(['format-run','inherit-run-size','inherit-run-fill'].includes(command)) {
+  if(['format-run','inherit-run-size','inherit-run-fill','inherit-run-leading'].includes(command)) {
     if(session.dirty) return storyMessage('','Save manuscript changes before formatting selected text.')
     const editor=$('#story-manuscript')
-    const start=[...editor.value.slice(0,editor.selectionStart)].length
-    const end=[...editor.value.slice(0,editor.selectionEnd)].length
+    const [start,end]=storySelection(editor)
     if(start===end) return storyMessage('','Select text in the manuscript first.')
     const edit={action:'set_story_run',id,start,end}
     if(command==='format-run') {
       const size=$('#story-run-fields [name=run-size]'), fill=$('#story-run-fields [name=run-fill]')
-      if(!size.reportValidity() || !fill.reportValidity()) return
-      if(!size.value && !fill.value) return storyMessage('','Enter a size or color.')
+      const leading=$('#story-run-fields [name=run-leading]').value
+      const fixed=$('#story-run-fields [name=run-fixed-leading]')
+      if(!size.reportValidity() || !fill.reportValidity() || !fixed.reportValidity()) return
+      if(leading==='fixed' && !fixed.value) return storyMessage('','Enter a fixed character leading.')
+      if(!size.value && !fill.value && !leading) return storyMessage('','Enter a size, color, or character leading.')
       if(size.value) edit.size=size.valueAsNumber
       if(fill.value) edit.fill=fill.value
-    } else edit[command==='inherit-run-size'?'clear_size':'clear_fill']=true
+      if(leading) edit.leading=leading==='auto' ? 'auto' : {fixed:fixed.valueAsNumber}
+    } else edit['clear_'+command.slice('inherit-run-'.length)]=true
     return commitStoryEditor(edit,'Character formatting saved.')
   }
   if(session.dirty) return storyMessage('','Save or discard form changes before adjusting the thread.')
@@ -5023,8 +5096,12 @@ function setupStoryEditor() {
   })
   dialog.addEventListener('input',event=>{
     if(event.target.name==='paragraph') showStoryParagraph()
-    if(['first_baseline','leading_mode'].includes(event.target.name)) syncStoryEditor()
+    if(event.target.name==='manuscript') showStoryRunLeading()
+    if(['first_baseline','leading_mode','run-leading'].includes(event.target.name)) syncStoryEditor()
     if(event.target.closest('#story-form') && !['destination','after'].includes(event.target.name)) storySession.dirty=true
+  })
+  dialog.addEventListener('select',event=>{
+    if(event.target.id==='story-manuscript') showStoryRunLeading()
   })
   dialog.addEventListener('change',event=>{
     if(event.target.name!=='selected')return
@@ -8407,7 +8484,7 @@ function videoTransport() {
         ${button('video-previous', 'chevron-left', 'Previous keyframe')}
         ${button('video-play', 'play', 'Play')}
         ${button('video-next', 'chevron-right', 'Next keyframe')}
-        ${button('video-end', 'arrow-right', 'Last frame')}
+        ${button('video-end', 'arrow-right', 'End of timeline')}
       </div>
       <label class="video-frame-entry">Frame <input id="video-frame" type="number" min="0" max="0" step="1" value="0"></label>
       <output id="video-time" aria-label="Frame time"></output>
@@ -8421,6 +8498,7 @@ function videoTransport() {
         <button type="button" id="video-wav-settings" popovertarget="video-wav-export" aria-haspopup="dialog"
           aria-label="Export Video WAV">${icon('download')}Export WAV</button>
         ${onionControls()}
+        <button type="button" popovertarget="video-navigation" aria-haspopup="dialog">Navigate</button>
       </div>
       <div class="video-media-actions">
         <button type="button" id="video-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open movie…</button>
@@ -8429,6 +8507,23 @@ function videoTransport() {
         <button type="button" data-action="video-sequence-open" aria-label="Place PNG sequence">${icon('file-image')}Place PNGs</button>
       </div>
     </div>
+    <section id="video-navigation" class="video-wav" popover role="dialog" aria-labelledby="video-navigation-title">
+      <h2 id="video-navigation-title">Navigate timeline</h2>
+      <label>Track <select id="video-navigation-track"><option value="">All tracks</option></select></label>
+      <div class="video-navigation-actions">
+        ${[
+          ['previous-edit', 'ArrowUp', 'Previous edit'],
+          ['next-edit', 'ArrowDown', 'Next edit'],
+          ['previous-edit-all', 'Shift+ArrowUp', 'Previous across all tracks'],
+          ['next-edit-all', 'Shift+ArrowDown', 'Next across all tracks'],
+          ['clip-start', 'Shift+Home', 'Selected clip start'],
+          ['clip-end', 'Shift+End', 'Selected clip end'],
+        ].map(([action, shortcut, label]) =>
+          `<button type="button" data-action="video-seek:${action}" aria-keyshortcuts="${shortcut}">${label}</button>`
+        ).join('')}
+      </div>
+      <output id="video-navigation-position" role="status"></output>
+    </section>
     <section id="video-wav-export" class="video-wav" popover role="dialog" aria-labelledby="video-wav-title">
       <h2 id="video-wav-title">Export Video WAV</h2>
       <p class="muted">Bounce the saved mix over an inclusive frame range.</p>
@@ -8924,13 +9019,14 @@ function renderVideoLanes(projection) {
 }
 
 function syncVideoLaneSelection() {
-  const id = videoLayer()?.id || ''
-  if (videoLanes.selection === id) return
-  videoLanes.selection = id
+  const id = videoLayer()?.id || '', selected = videoNavigationClip || id
+  if (videoLanes.selection === selected) return
+  videoLanes.selection = selected
   for (const button of $('#video-lanes-rows').querySelectorAll('[data-video-lane-id]')) {
     const {videoLaneKind: kind, videoLaneId: clip} = button.dataset
     const item = videoLanes.items.get(`${kind}:${clip}`)
-    const current = Boolean(id && (kind === 'video' ? clip === id : item?.linked_layer === id))
+    const current = videoNavigationClip ? `${kind}:${clip}` === videoNavigationClip
+      : Boolean(id && (kind === 'video' ? clip === id : item?.linked_layer === id))
     if (current) button.setAttribute('aria-current', 'true')
     else button.removeAttribute('aria-current')
   }
@@ -8938,12 +9034,13 @@ function syncVideoLaneSelection() {
 
 function syncVideoLanePlayhead(reveal = false) {
   const frames = videoLanes.projection?.frames
-  if (!frames || !reveal && videoLanes.frame === videoFrame) return
-  videoLanes.frame = videoFrame
-  const position = videoLanePosition(Math.min(videoFrame, frames - 1), frames)
+  const frame = videoPosition()
+  if (!frames || !reveal && videoLanes.frame === frame) return
+  videoLanes.frame = frame
+  const position = videoLanePosition(Math.min(frame, frames), frames)
   const grid = $('#video-lanes-grid'), scroll = $('#video-lanes-scroll')
   grid.style.setProperty('--lane-playhead', `${position}%`)
-  $('[data-video-lane-playhead]').dataset.frame = videoFrame
+  $('[data-video-lane-playhead]').dataset.frame = frame
   if (scroll.scrollWidth > scroll.clientWidth) {
     const label = $('#video-lanes-ruler .video-lane-name').offsetWidth
     const x = label + grid.querySelector('.video-lane-track').offsetWidth * position / 100
@@ -8956,20 +9053,22 @@ function syncVideoLanePlayhead(reveal = false) {
 async function readVideoLanes(revision) {
   stopVideoLanesRead()
   const controller = new AbortController()
+  const prefix = projectPrefix
   const request = {revision, controller}
   videoLanes.read = request
   try {
     const response = await fetch(projectPrefix + '/video-lanes?' + new URLSearchParams({revision}),
       {signal: controller.signal, cache: 'no-store'})
     const projection = await jsonReply(response)
-    if (videoLanes.read !== request || controller.signal.aborted || mode !== 'video' || !$('#video-lanes-view').open) return
-    if (revision !== doc.revision) return
+    if (videoLanes.read !== request || controller.signal.aborted || mode !== 'video' || !videoLanesNeeded()) return
+    if (revision !== doc.revision || prefix !== projectPrefix) return
     if (projection.revision !== doc.revision) {
       videoLanes.failed = {revision, message: 'Waiting for the latest saved timeline.'}
       return
     }
     renderVideoLanes(projection)
     videoLanes.projection = projection
+    syncVideoNavigationTracks(projection)
     videoLanes.frame = null
     syncVideoTracks()
   } catch (error) {
@@ -8984,20 +9083,44 @@ async function readVideoLanes(revision) {
   }
 }
 
+function syncVideoNavigationTracks(projection) {
+  const select = $('#video-navigation-track'), selected = select.value
+  const options = [new Option('All tracks', '')]
+  for (const kind of ['video', 'audio']) {
+    const saved = projection.tracks?.[kind]
+    const label = kind === 'video' ? 'V' : 'A'
+    const tracks = saved ?? Array.from(new Set(projection[kind].map(clip => clip.lane)))
+      .sort((a, b) => a - b).map(lane => ({id: `${kind}-${lane}`, lane}))
+    tracks.forEach((track, index) => {
+      const name = `${label}${track.lane ?? index + 1}`
+      options.push(new Option(track.name ? `${name} · ${track.name}` : name, track.id))
+    })
+  }
+  select.replaceChildren(...options)
+  if (options.some(option => option.value === selected)) select.value = selected
+  select.disabled = false
+}
+
+function videoLanesNeeded() {
+  return $('#video-lanes-view').open || $('#video-navigation').matches(':popover-open')
+    || Boolean($('#video-navigation-track').value)
+}
+
 function syncVideoLanes() {
   const panel = $('#video-lanes-view')
   const available = mode === 'video' && Boolean(doc?.timeline)
+  const revision = doc?.revision, fresh = videoLanes.projection?.revision === revision
+  $('#video-navigation-track').disabled = !available || !fresh
   panel.hidden = !available
   if (available && !videoLanes.initialized) {
     videoLanes.initialized = true
     panel.open = !matchMedia('(max-height: 500px)').matches
   }
-  if (!available || !panel.open) { endVideoSpanGesture(); stopVideoLanesRead(); return }
+  if (!available || !panel.open) endVideoSpanGesture()
+  if (!available || !videoLanesNeeded()) { stopVideoLanesRead(); return }
   if (videoSpanGesture && !videoSpanGestureCurrent(videoSpanGesture)) {
     endVideoSpanGesture('The timeline changed. Try the timing edit again.', true)
   }
-  const revision = doc.revision
-  const fresh = videoLanes.projection?.revision === revision
   const failed = videoLanes.failed?.revision === revision ? videoLanes.failed : null
   panel.toggleAttribute('data-stale', !fresh)
   $('#video-lanes-retry').hidden = !failed
@@ -9035,7 +9158,11 @@ async function activateVideoLane(event) {
   const frame = event.detail ? Math.max(item.start, Math.min(item.end - 1,
     videoLanePointerFrame(event, track, projection.frames))) : item.start
   const layer = kind === 'video' ? id : item.linked_layer
-  if (!layer) { seekVideo(frame); return }
+  if (!layer) {
+    videoNavigationClip = `${kind}:${id}`
+    seekVideo(frame)
+    return
+  }
   if (!layers.has(layer)) return
   if (doc.selection !== layer) {
     stopVideo(false)
@@ -9046,6 +9173,7 @@ async function activateVideoLane(event) {
     focusedGroup = null
     panels()
   }
+  videoNavigationClip = kind === 'audio' ? `audio:${id}` : undefined
   seekVideo(frame)
   syncVideoLaneSelection()
 }
@@ -10575,13 +10703,14 @@ function selectedVideoKeys() {
 }
 
 function adjacentVideoKeys(keys = selectedVideoKeys()) {
+  const position = videoPosition()
   let low = 0, high = keys.length
   while (low < high) {
     const middle = (low + high) >> 1
-    if (keys[middle].frame < videoFrame) low = middle + 1
+    if (keys[middle].frame < position) low = middle + 1
     else high = middle
   }
-  return [keys[low - 1]?.frame, keys[keys[low]?.frame === videoFrame ? low + 1 : low]?.frame]
+  return [keys[low - 1]?.frame, keys[keys[low]?.frame === position ? low + 1 : low]?.frame]
 }
 
 function setupSymbolStudio() {
@@ -10652,11 +10781,11 @@ function setupVideoCaptions() {
 function updateVideoTransport() {
   MulticamStudio.sync()
   const timeline = doc.timeline
-  const end = (timeline?.frames || 1) - 1
+  const end = timeline?.frames ?? 0, position = videoPosition()
   for (const id of ['video-frame', 'video-scrub']) {
     const input = $('#' + id)
     input.max = end
-    input.value = videoFrame
+    input.value = position
     input.disabled = !timeline
   }
   const keys = selectedVideoKeys()
@@ -10666,8 +10795,8 @@ function updateVideoTransport() {
   $('#video-empty-timeline').hidden = Boolean(timeline)
   const [previous, next] = adjacentVideoKeys(keys)
   const controls = {
-    start: videoFrame === 0, previous: previous === undefined,
-    next: next === undefined, end: videoFrame === end,
+    start: position === 0, previous: previous === undefined,
+    next: next === undefined, end: position === end,
   }
   for (const [name, disabled] of Object.entries(controls)) {
     transport.querySelector(`[data-action="video-${name}"]`).disabled = !timeline || disabled
@@ -10692,12 +10821,12 @@ function updateVideoTransport() {
   const sound = playback?.controller ? 'Loading saved mix…' : videoSoundStatus || (audioLength() ? '' : 'No audio in this project')
   const soundStatus = $('#video-sound-status')
   if (soundStatus.textContent !== sound) soundStatus.textContent = sound
-  $('#video-time').textContent = timeline ? `${(videoFrame / timeline.fps).toFixed(3)} s` : 'Set a timeline to start'
+  $('#video-time').textContent = timeline ? `${(position / timeline.fps).toFixed(3)} s${videoAtEnd ? ' · End' : ''}` : 'Set a timeline to start'
   $('#video-key-count').textContent = keys.length ? `${keys.length} ${keys.length === 1 ? 'keyframe' : 'keyframes'}` : ''
   const markers = $('#video-markers')
   markers.querySelector('[aria-current]')?.removeAttribute('aria-current')
-  markers.querySelector(`[data-action="video-marker:${videoFrame}"]`)?.setAttribute('aria-current', 'true')
-  markers.style.setProperty('--playhead', `${end ? 100 * videoFrame / end : 0}%`)
+  markers.querySelector(`[data-action="video-marker:${position}"]`)?.setAttribute('aria-current', 'true')
+  markers.style.setProperty('--playhead', `${end ? 100 * position / end : 0}%`)
   const layer = videoLayer()
   syncVideoSpan(layer, timeline && layer ? videoLayerSpan(layer) : null)
   syncSequencePlacement()
@@ -10829,7 +10958,7 @@ async function downloadVideoWav(event) {
 }
 
 function renderVideoMarkers() {
-  const end = (doc.timeline?.frames || 1) - 1
+  const end = doc.timeline?.frames ?? 0
   const markers = $('#video-markers'), positions = new Set()
   markers.replaceChildren()
   for (const {frame} of selectedVideoKeys()) {
@@ -10879,13 +11008,102 @@ function renderVideoKeys() {
   }
 }
 
-function seekVideo(frame) {
-  if (mode !== 'video' || !doc.timeline || !Number.isFinite(frame)) return
+function videoPosition() {
+  return videoAtEnd && doc?.timeline ? doc.timeline.frames : videoFrame
+}
+
+function cancelVideoSeek() {
+  videoSeekQueue.length = 0
+  videoSeekRead?.abort()
+  videoSeekRead = null
+}
+
+function syncVideoNavigationPosition() {
+  const frame = videoPosition()
+  $('#video-navigation-position').value = videoAtEnd ? `End of timeline, frame ${frame}` : `Frame ${frame}`
+}
+
+function setVideoPosition(frame, preview) {
   stopVideo(false)
-  videoFrame = Math.min(doc.timeline.frames - 1, Math.max(0, Math.trunc(frame)))
+  videoAtEnd = frame === doc.timeline.frames
+  videoFrame = preview
+  syncVideoNavigationPosition()
   updateVideoTransport()
   renderVideoKeys()
   draw()
+}
+
+function seekVideo(frame) {
+  if (mode !== 'video' || !doc.timeline || !Number.isFinite(frame)) return
+  cancelVideoSeek()
+  const end = doc.timeline.frames, position = Math.min(end, Math.max(0, Math.trunc(frame)))
+  setVideoPosition(position, Math.min(position, end - 1))
+}
+
+function videoNavigationShortcut(event) {
+  if (mode !== 'video' || !doc.timeline || event.ctrlKey || event.metaKey || event.altKey) return false
+  const target = (event.shiftKey ? {
+    ArrowLeft: 'back-5', ArrowRight: 'forward-5', ArrowUp: 'previous-edit-all',
+    ArrowDown: 'next-edit-all', Home: 'clip-start', End: 'clip-end',
+  } : {
+    ArrowLeft: 'back', ArrowRight: 'forward', ArrowUp: 'previous-edit',
+    ArrowDown: 'next-edit', Home: 'start', End: 'end',
+  })[event.key]
+  if (!target) return false
+  event.preventDefault()
+  requestVideoSeek(target)
+  return true
+}
+
+function requestVideoSeek(target) {
+  if (mode !== 'video' || !doc.timeline || target === undefined || videoSeekQueue.length >= 64) return
+  stopVideo()
+  const query = new URLSearchParams({revision: doc.revision, to: target})
+  if (target === 'previous-edit' || target === 'next-edit') {
+    const track = $('#video-navigation-track')
+    if (track.value) {
+      if (track.disabled) {
+        say('Waiting for the latest timeline tracks.')
+        return
+      }
+      query.set('track', track.value)
+    }
+  }
+  if ((target === 'clip-start' || target === 'clip-end') && videoNavigationClip) {
+    query.set('clip', videoNavigationClip)
+  }
+  videoSeekQueue.push(query)
+  readVideoSeek()
+}
+
+async function readVideoSeek() {
+  if (videoSeekRead || !videoSeekQueue.length) return
+  const query = videoSeekQueue.shift(), revision = doc.revision, prefix = projectPrefix
+  if (query.get('revision') !== String(revision)) { cancelVideoSeek(); return }
+  const controller = new AbortController()
+  videoSeekRead = controller
+  query.set('from', videoPosition())
+  const current = () => videoSeekRead === controller && mode === 'video'
+    && projectPrefix === prefix && doc.revision === revision
+  try {
+    const response = await fetch(prefix + '/video-seek?' + query, {signal: controller.signal, cache: 'no-store'})
+    if (!current()) return
+    if (response.status === 409) {
+      videoSeekQueue.length = 0
+      say('The timeline changed. Try navigating again.', true)
+      await reloadState()
+      return
+    }
+    const result = await jsonReply(response)
+    if (current() && result.revision === revision) setVideoPosition(result.frame, result.preview_frame)
+  } catch (error) {
+    if (current()) { updateVideoTransport(); say(error.message, true) }
+  } finally {
+    if (videoSeekRead === controller) {
+      videoSeekRead = null
+      readVideoSeek()
+    }
+  }
 }
 
 function stopVideo(updateControls = true) {
@@ -10911,6 +11129,8 @@ function stopVideo(updateControls = true) {
 async function toggleVideo() {
   if (mode !== 'video' || !doc.timeline || busy || drag) return
   if (playback) { stopVideo(); return }
+  cancelVideoSeek()
+  videoAtEnd = false
   const {fps, frames} = doc.timeline, revision = doc.revision, end = frames - 1
   if (videoFrame === end) videoFrame = 0
   const startFrame = videoFrame, duration = (frames - startFrame) / fps
@@ -11025,11 +11245,12 @@ function videoAction(action, value, control, event) {
     videoMuted = !videoMuted
     if (playback?.gain) playback.gain.gain.value = videoMuted ? 0 : 1
     updateVideoTransport()
-  } else if (action === 'video-start') seekVideo(0)
-  else if (action === 'video-end') seekVideo((doc.timeline?.frames || 1) - 1)
-  else if (action === 'video-marker') seekVideo(Number(value))
-  else if (action === 'video-next') seekVideo(adjacentVideoKeys()[1])
-  else if (action === 'video-previous') seekVideo(adjacentVideoKeys()[0])
+  } else if (action === 'video-start') requestVideoSeek('start')
+  else if (action === 'video-end') requestVideoSeek('end')
+  else if (action === 'video-seek') requestVideoSeek(value)
+  else if (action === 'video-marker') requestVideoSeek(Number(value))
+  else if (action === 'video-next') requestVideoSeek(adjacentVideoKeys()[1])
+  else if (action === 'video-previous') requestVideoSeek(adjacentVideoKeys()[0])
   else if (action === 'video-remove') removeVideoKey()
   else if (action === 'video-discard-settings' && videoSettingsDraft && !busy) {
     videoSettingsDraft = null
@@ -27256,13 +27477,181 @@ function closeTo(anchor, point, unit, pixels) {
   return anchor && Math.hypot(anchor.x - point.x, anchor.y - point.y) <= unit * pixels
 }
 
-function view() {
+const viewportStorageKey = 'liris.artworkView'
+const viewportLimit = 40
+let viewportViews = new Map(), viewportStorageTimer, viewportRequest = 0
+let viewportGesture, viewportSpace = false
+
+function hasArtworkViewport() {
+  return mode === 'draw' || mode === 'canvas'
+}
+
+function viewportKey() {
+  return JSON.stringify([projectPrefix, project.project, mode, activeBoard().id])
+}
+
+function validViewport(view) {
+  return view && Number.isFinite(view.scale) && view.scale > 0 && view.scale <= 64
+    && Number.isFinite(view.x) && Number.isFinite(view.y)
+}
+
+function persistViewport() {
+  clearTimeout(viewportStorageTimer)
+  try { sessionStorage.setItem(viewportStorageKey, JSON.stringify([...viewportViews])) } catch {}
+}
+
+function defaultViewport() {
+  const board = activeBoard(), plot = $('#plot').getBoundingClientRect()
+  return {
+    x: board.x + board.width / 2, y: board.y + board.height / 2,
+    scale: Math.min(plot.width / board.width, plot.height / board.height, 64),
+  }
+}
+
+function cameraView() {
+  return viewportViews.get(viewportKey()) || defaultViewport()
+}
+
+function setViewport(view) {
+  if (!validViewport(view)) return false
+  const board = activeBoard()
+  // Keep CSS transforms inside the browser's coordinate range.
+  if (Math.abs((board.x + board.width / 2 - view.x) * view.scale) > 8_000_000
+    || Math.abs((board.y + board.height / 2 - view.y) * view.scale) > 8_000_000) return false
+  const key = viewportKey()
+  viewportViews.delete(key)
+  viewportViews.set(key, view)
+  if (viewportViews.size > viewportLimit) viewportViews.delete(viewportViews.keys().next().value)
+  clearTimeout(viewportStorageTimer)
+  viewportStorageTimer = setTimeout(persistViewport, 120)
+  viewArtwork()
+  return true
+}
+
+function resetViewport() {
+  viewportViews.delete(viewportKey())
+  persistViewport()
+  viewArtwork()
+}
+
+function viewportZoom(factor, point) {
+  if (drag || viewportGesture || canvasFrameGesture || envelopeDrag || !Number.isFinite(factor)) return
+  viewportRequest++
+  const camera = cameraView()
+  const plot = $('#plot').getBoundingClientRect()
+  const x = (point?.clientX ?? plot.left + plot.width / 2) - (plot.left + plot.width / 2)
+  const y = (point?.clientY ?? plot.top + plot.height / 2) - (plot.top + plot.height / 2)
+  const scale = Math.min(64, Math.max(Math.min(camera.scale, .000000001), camera.scale * factor))
+  const keep = 1 / camera.scale - 1 / scale
+  setViewport({scale, x: camera.x + x * keep, y: camera.y + y * keep})
+}
+
+async function fitArtworkViewport(target) {
+  if (!hasArtworkViewport() || drag || viewportGesture || canvasFrameGesture || envelopeDrag) return
+  const menu = $('#viewport-options')
+  if (menu.matches(':popover-open')) { menu.hidePopover(); focusControl($('#viewport-zoom')) }
+  const epoch = ++viewportRequest
+  if (target === 'artboard') { resetViewport(); return }
+  const key = viewportKey(), revision = doc.revision
+  const picks = grouping ? [...groupPicks] : [activeDrawGroup() || doc.selection].filter(Boolean)
+  if (target === 'selection' && !picks.length) { say('Select an object to fit'); return }
+  const current = () => epoch === viewportRequest && hasArtworkViewport()
+    && key === viewportKey() && revision === doc.revision && !drag && !viewportGesture
+  const board = activeBoard()
+  try {
+    const query = new URLSearchParams({revision, board: board.id,
+      target: target === 'selection' ? 'selection:' + picks.join(',') : target})
+    const bounds = await request(projectPrefix + '/view-bounds?' + query)
+    if (!current()) return
+    const plot = $('#plot').getBoundingClientRect()
+    const scale = Math.min(64, plot.width / Math.max(1, bounds.width), plot.height / Math.max(1, bounds.height))
+    if (!setViewport({scale, x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2})) {
+      say('These bounds exceed the interactive viewport range')
+    }
+  } catch (error) {
+    if (current()) say(error.message)
+  }
+}
+
+function setViewportSpace(pressed) {
+  viewportSpace = pressed
+  $('#stage')?.toggleAttribute('data-view-space', pressed)
+}
+
+function finishViewportPan(event) {
+  const stage = $('#stage')
+  if (!viewportGesture || event && event.pointerId !== viewportGesture.pointer) return
+  const {pointer} = viewportGesture
+  viewportGesture = null
+  stage.removeAttribute('data-view-panning')
+  if (stage.hasPointerCapture(pointer)) stage.releasePointerCapture(pointer)
+}
+
+function setupArtworkViewport() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(viewportStorageKey))
+    for (const [key, value] of saved?.slice(-viewportLimit) || []) {
+      if (typeof key === 'string' && validViewport(value)) viewportViews.set(key, value)
+    }
+  } catch {}
+  const stage = $('#stage')
+  const workspaceSurface = event => !event.target.closest('button, input, select, textarea, a, [contenteditable], .tools')
+  window.addEventListener('pagehide', persistViewport)
+  window.addEventListener('blur', () => { setViewportSpace(false); finishViewportPan() })
+  stage.addEventListener('wheel', event => {
+    if (!doc || !hasArtworkViewport() || !workspaceSurface(event) || !event.deltaY || drag || viewportGesture
+      || canvasFrameGesture || envelopeDrag) return
+    event.preventDefault()
+    const distance = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientHeight : 1)
+    viewportZoom(Math.exp(Math.max(-1, Math.min(1, -distance / 320))), event)
+  }, {passive: false})
+  stage.addEventListener('pointerdown', event => {
+    const handle = event.target.closest('[data-handle], [data-action=canvas-frame-resize]')
+    if (!doc || !hasArtworkViewport() || drag || viewportGesture || canvasFrameGesture || envelopeDrag
+      || (!handle && !workspaceSurface(event))
+      || (event.button !== 1 && (event.button !== 0 || !viewportSpace && tool !== 'hand'))) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    viewportRequest++
+    viewportGesture = {pointer: event.pointerId, x: event.clientX, y: event.clientY, camera: cameraView()}
+    stage.setPointerCapture(event.pointerId)
+    stage.setAttribute('data-view-panning', '')
+  }, true)
+  stage.addEventListener('pointermove', event => {
+    if (viewportGesture?.pointer !== event.pointerId) return
+    const {camera, x, y} = viewportGesture
+    setViewport({scale: camera.scale, x: camera.x - (event.clientX - x) / camera.scale,
+      y: camera.y - (event.clientY - y) / camera.scale})
+  })
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    stage.addEventListener(type, finishViewportPan)
+  }
+  new ResizeObserver(() => { if (doc && hasArtworkViewport()) viewArtwork() }).observe($('#plot'))
+}
+
+function viewArtwork() {
   const sheet = $('#sheet')
-  sheet.style.setProperty('--px', pan[0] + 'px')
-  sheet.style.setProperty('--py', pan[1] + 'px')
-  sheet.style.setProperty('--zoom', zoom)
+  let viewScale = zoom, translation = pan
+  if (hasArtworkViewport()) {
+    const board = activeBoard(), camera = cameraView()
+    const layout = getComputedStyle(sheet)
+    const base = Math.min(parseFloat(layout.width) / board.width, parseFloat(layout.height) / board.height)
+    if (validViewport(camera) && Number.isFinite(base) && base > 0) {
+      viewScale = camera.scale / base
+      translation = [(board.x + board.width / 2 - camera.x) * camera.scale,
+        (board.y + board.height / 2 - camera.y) * camera.scale]
+      const percent = camera.scale * 100
+      const label = percent < .1 ? '<0.1%' : `${Number(percent.toFixed(percent < 10 ? 1 : 0))}%`
+      const menu = $('#viewport-zoom')
+      menu.textContent = label
+      menu.setAttribute('aria-label', `Zoom options, ${label}`)
+    }
+  }
+  sheet.style.setProperty('--px', translation[0] + 'px')
+  sheet.style.setProperty('--py', translation[1] + 'px')
+  sheet.style.setProperty('--zoom', viewScale)
   updateFixedStrokes()
-  $('.pct').textContent = Math.round(zoom * 100) + '%'
+  $('#artwork-zoom [data-action="fit"]').textContent = Math.round(zoom * 100) + '%'
   drawPathOverlay()
   showPhotoBrushCursor()
 }
@@ -27282,6 +27671,8 @@ function draw() {
   }
   const board = activeBoard()
   const {width, height} = board
+  const stage = $('#stage')
+  stage.toggleAttribute('data-pasteboard', hasArtworkViewport() && !publicationPage() && !publicationParent())
   const art = $('#art'), sheet = $('#sheet'), box = $('#box')
   sheet.style.aspectRatio = `${width} / ${height}`
   sheet.style.width = `min(100cqw, ${100 * width / height}cqh)`
@@ -27358,7 +27749,8 @@ function draw() {
       geometry = geometryBounds(layer, target, art)
     }
     const [x, y, boxWidth, boxHeight] = geometry
-    if (x + boxWidth < board.x || x > board.x + width || y + boxHeight < board.y || y > board.y + height) box.hidden = true
+    if (!stage.hasAttribute('data-pasteboard')
+      && (x + boxWidth < board.x || x > board.x + width || y + boxHeight < board.y || y > board.y + height)) box.hidden = true
     Object.assign(box.style, {left: (x - board.x) / width * 100 + '%', top: (y - board.y) / height * 100 + '%',
       width: boxWidth / width * 100 + '%', height: boxHeight / height * 100 + '%'})
     const id = selectionGroup || layer?.id
@@ -27371,7 +27763,7 @@ function draw() {
     if (showHandles) selectionFrame = {id, x, y, width: boxWidth, height: boxHeight}
     box.querySelector('small').textContent = `${Math.round(boxWidth)} × ${Math.round(boxHeight)}`
   }
-  view()
+  viewArtwork()
 }
 
 const PNG_MAX_SIDE = 16_384
@@ -28267,6 +28659,11 @@ function update(next) {
   if (doc && next.selection !== doc.selection) focusedGroup = null
   if (doc && next.revision !== doc.revision) {
     if (drag?.brush) endPhotoStroke(false)
+    cancelVideoSeek()
+    if (next.timeline?.frames !== doc.timeline?.frames) videoAtEnd = false
+    if (next.selection !== doc.selection || !next.audio?.clips?.some(clip => `audio:${clip.id}` === videoNavigationClip)) {
+      videoNavigationClip = undefined
+    }
     stopVideo(false)
     stopAudio(false)
     audioMix = null
@@ -29191,9 +29588,10 @@ function setTool(value) {
   $('.tools').innerHTML = toolbar()
   draw()
 }
-function changeZoom(factor) {
+function changeZoom(factor, point) {
+  if (hasArtworkViewport()) { viewportZoom(factor, point); return }
   zoom = Math.min(4, Math.max(.25, zoom * factor))
-  view()
+  viewArtwork()
 }
 
 document.addEventListener('click', async event => {
@@ -29468,7 +29866,15 @@ document.addEventListener('click', async event => {
     $('.tools').innerHTML = toolbar()
     if (restoreFocus) focusControl($(`.tools [data-action="${action}"]`))
     draw()
-  } else if (action === 'fit') { zoom = 1; pan = [0, 0]; view() }
+  } else if (action === 'view-fit') fitArtworkViewport(value)
+  else if (action === 'view-actual') {
+    $('#viewport-options').hidePopover()
+    focusControl($('#viewport-zoom'))
+    if (hasArtworkViewport()) viewportZoom(1 / cameraView().scale)
+  } else if (action === 'fit') {
+    if (hasArtworkViewport()) fitArtworkViewport('artboard')
+    else { zoom = 1; pan = [0, 0]; viewArtwork() }
+  }
   else if (action === 'plus' || action === 'minus') changeZoom(action === 'plus' ? 1.2 : 1 / 1.2)
 })
 
@@ -29599,6 +30005,38 @@ document.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.target.closest('form')) event.target.blur()
     return
   }
+  if (hasArtworkViewport() && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    if (key === ' ' && !event.target.closest('button, a')) {
+      if (!drag) { setViewportSpace(true); event.preventDefault() }
+      return
+    }
+    if (key === 'escape' && viewportGesture) {
+      finishViewportPan()
+      event.preventDefault()
+      return
+    }
+    const target = event.shiftKey ? {Digit1: 'all', Digit2: 'selection'}[event.code] : key === '0' ? 'artboard' : undefined
+    if (target) {
+      event.preventDefault()
+      if (!event.repeat) fitArtworkViewport(target)
+      return
+    }
+    if (event.shiftKey && event.code === 'Digit0') {
+      event.preventDefault()
+      if (!event.repeat) viewportZoom(1 / cameraView().scale)
+      return
+    }
+    if (event.target.id === 'stage' && !drag && !viewportGesture) {
+      const delta = {arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1]}[key]
+      if (delta) {
+        event.preventDefault()
+        viewportRequest++
+        const camera = cameraView(), step = (event.shiftKey ? 128 : 48) / camera.scale
+        setViewport({...camera, x: camera.x + delta[0] * step, y: camera.y + delta[1] * step})
+        return
+      }
+    }
+  }
   if (event.key === 'Escape' && cancelCanvasFrameResize()) {
     event.preventDefault()
     draw()
@@ -29631,15 +30069,19 @@ document.addEventListener('keydown', event => {
   if (shapeTool() && event.target.id === 'stage' && key === 'enter' && !event.repeat
     && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
     event.preventDefault()
-    const board = activeBoard(), width = board.width / 4, height = board.height / 4
-    addShape(tool, {x: board.x + (board.width - width) / 2, y: board.y + (board.height - height) / 2, width, height})
+    const board = activeBoard(), camera = cameraView(), plot = $('#plot').getBoundingClientRect()
+    const width = Math.min(board.width, plot.width / camera.scale) / 4
+    const height = Math.min(board.height, plot.height / camera.scale) / 4
+    addShape(tool, {x: camera.x - width / 2, y: camera.y - height / 2, width, height})
     return
   }
   if (supportsType() && tool === 'text' && event.target.id === 'stage' && key === 'enter'
     && !event.ctrlKey && !event.metaKey && !event.altKey) {
     event.preventDefault()
     const board = activeBoard()
-    openTypeEditor({x: board.x + board.width / 2, y: board.y + board.height / 2})
+    const {x, y} = hasArtworkViewport() ? cameraView()
+      : {x: board.x + board.width / 2, y: board.y + board.height / 2}
+    openTypeEditor({x, y})
     return
   }
   if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey &&
@@ -29666,16 +30108,15 @@ document.addEventListener('keydown', event => {
     toggleAudio()
     return
   }
-  if (mode === 'video' && !event.ctrlKey && !event.metaKey && !event.altKey && [' ', 'arrowleft', 'arrowright'].includes(key)) {
-    if (key !== ' ' || !event.target.closest('button, a')) {
-      event.preventDefault()
-      if (key === ' ') toggleVideo()
-      else seekVideo(videoFrame + (key === 'arrowright' ? 1 : -1))
-    }
+  if (videoNavigationShortcut(event)) return
+  if (mode === 'video' && !event.ctrlKey && !event.metaKey && !event.altKey && key === ' '
+    && !event.target.closest('button, a')) {
+    event.preventDefault()
+    toggleVideo()
     return
   }
   let action = {v: 'tool:select', a: 'tool:direct', p: 'tool:pen', h: 'tool:hand', r: 'tool:rectangle', e: 'tool:ellipse', z: 'tool:zoom',
-    g: 'grid', b: 'bounds', '0': 'fit', '+': 'plus', '-': 'minus'}[key]
+    g: 'grid', b: 'bounds', '0': 'fit', '=': 'plus', '+': 'plus', '-': 'minus'}[key]
   if (supportsType() && key === 't') action = 'tool:text'
   if (mode === 'photo') action = {p: 'tool:brush', e: 'tool:eraser', s: 'tool:clone', j: event.shiftKey ? 'tool:repair' : 'tool:heal'}[key] ?? action
   if (primary) action = key === 'z' ? (event.shiftKey ? 'redo' : 'undo')
@@ -29768,6 +30209,7 @@ function updateHandleModifiers(event) {
   if (last) moveHandle(last.clientX, last.clientY, event.shiftKey, event.altKey)
 }
 document.addEventListener('keyup', event => {
+  if (event.code === 'Space') setViewportSpace(false)
   if (event.key === 'Shift' || event.key === 'Alt') updateHandleModifiers(event)
 })
 
@@ -29784,9 +30226,11 @@ function endHandle(commit) {
 
 document.addEventListener('pointerdown', event => {
   const stage = event.target.closest('#stage'), sheet = event.target.closest('#sheet')
-  if (!doc || !stage || busy || drag || event.button !== 0 || event.target.closest('.tools')) return
+  if (!doc || !stage || busy || drag || event.button !== 0
+    || event.target.closest('.tools, input, textarea, select, a, button:not([data-handle])')) return
+  const editableSurface = sheet || stage.hasAttribute('data-pasteboard')
   if (supportsType() && tool === 'text') {
-    if (sheet) {
+    if (editableSurface) {
       const node = event.target.closest('[data-layer]')
       const layer = node && layers.get(node.dataset.layer)
       const screen = $('#art').getScreenCTM()
@@ -29811,7 +30255,7 @@ document.addEventListener('pointerdown', event => {
     if (tool === 'select') startHandle(event, handle.dataset.handle, stage)
     return
   }
-  if (tool === 'zoom') { changeZoom(event.shiftKey ? .8 : 1.25); return }
+  if (tool === 'zoom') { changeZoom(event.shiftKey ? .8 : 1.25, event); return }
   const hit = event.target.closest('.point-hit')
   const shape = event.target.closest('[data-layer], [data-mask-stroke]')
   const id = hit ? doc.selection : shape?.dataset.layer || shape?.dataset.maskStroke
@@ -29841,8 +30285,8 @@ document.addEventListener('pointerdown', event => {
     if (layer) focusLeaf(layer.id)
     return
   }
-  if ((tool === 'pen' && !sheet) || (hit && itemLocked(layer))) return
-  const creating = sheet && (tool === 'rectangle' || tool === 'ellipse')
+  if ((tool === 'pen' && !editableSurface) || (hit && itemLocked(layer))) return
+  const creating = editableSurface && (tool === 'rectangle' || tool === 'ellipse')
   if (tool !== 'hand' && tool !== 'pen' && !creating && !layer) return
   const inverse = layer && worldMatrices.get(layer.id).inverse()
   if (!creating && layer && (hit || tool === 'select') && !matrixValues(inverse).every(Number.isFinite)) {
@@ -29850,11 +30294,12 @@ document.addEventListener('pointerdown', event => {
     return
   }
   if (tool !== 'hand') focusedGroup = null
-  const rect = $('#sheet').getBoundingClientRect(), board = activeBoard()
-  const pixel = board.width / rect.width
+  const screen = $('#art').getScreenCTM()?.inverse()
+  if (!screen || !matrixValues(screen).every(Number.isFinite)) return
+  const {x, y} = new DOMPoint(event.clientX, event.clientY).matrixTransform(screen)
+  const pixel = Math.hypot(screen.a, screen.b)
   drag = {pointer: event.pointerId, sx: event.clientX, sy: event.clientY, pixel, revision: doc.revision,
-    id: layer?.id, layer, inverse, creating, hand: tool === 'hand', pan: [...pan],
-    x: board.x + (event.clientX - rect.left) * pixel, y: board.y + (event.clientY - rect.top) * pixel}
+    id: layer?.id, layer, inverse, creating, hand: tool === 'hand', pan: [...pan], x, y}
   if (tool === 'pen') {
     pen ||= {anchors: [], revision: doc.revision}
     drag.penAnchor = {x: drag.x, y: drag.y}
@@ -29880,7 +30325,7 @@ document.addEventListener('pointermove', event => {
     return
   }
   const dx = event.clientX - drag.sx, dy = event.clientY - drag.sy
-  if (drag.hand) { pan = [drag.pan[0] + dx, drag.pan[1] + dy]; view(); return }
+  if (drag.hand) { pan = [drag.pan[0] + dx, drag.pan[1] + dy]; viewArtwork(); return }
   if (drag.penAnchor) {
     if (!drag.closePen && Math.hypot(dx, dy) >= 3) drag.penAnchor.tangent = [dx * drag.pixel, dy * drag.pixel]
     drawPathOverlay()

@@ -66,7 +66,6 @@ aside{background:var(--surface);flex:none;overflow:auto;scrollbar-width:thin;scr
 #sheet>svg{width:100%;height:100%;display:block;user-select:none;overflow:hidden}
 #sheet>svg g{cursor:move}
 #sheet[data-tool="hand"],#sheet[data-tool="hand"] g{cursor:grab}
-#sheet[data-tool="zoom-in"] g{cursor:zoom-in}
 .boardlabel{position:absolute;top:-24px;font-size:11px;left:0;right:0;color:var(--muted);pointer-events:none;display:flex;justify-content:space-between}
 .boardlabel span:last-child{font-family:var(--mono)}
 #box{position:absolute;pointer-events:none;outline:1.5px solid var(--select);outline-offset:0}
@@ -593,9 +592,14 @@ dialog button{background:#ffffff0d}
 .video-sound-row button .i{width:13px;height:13px}
 .video-sound-row button[aria-pressed="true"]{color:var(--accent)}
 #video-sound-status{font-size:11px;min-width:0;overflow-wrap:anywhere}
-#video-wav-export{inset:auto 12px 91px auto;margin:0;width:min(288px,calc(100vw - 24px));max-height:calc(100dvh - 99px);
+#video-navigation,#video-wav-export{inset:auto 12px 91px auto;margin:0;width:min(288px,calc(100vw - 24px));max-height:calc(100dvh - 99px);
   overflow:auto;padding:12px;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 30px #0007}
-#video-wav-export h2{font-size:14px;margin-bottom:4px}
+#video-navigation h2,#video-wav-export h2{font-size:14px;margin-bottom:4px}
+#video-navigation label{display:flex;align-items:center;gap:8px;font-size:12px;margin:7px 0}
+#video-navigation select{min-width:0;flex:1;padding:4px;border:1px solid var(--line);border-radius:5px;background:var(--input);color:var(--ink)}
+.video-navigation-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+.video-navigation-actions button{padding:5px 7px;min-height:30px;background:var(--input);justify-content:flex-start;text-align:left}
+#video-navigation-position{display:block;margin-top:8px;color:var(--muted);font:11px var(--mono)}
 #video-wav-export p{font-size:11px;line-height:1.5;margin-bottom:6px}
 #video-wav-form{display:grid;gap:6px}
 #video-wav-form input{min-width:0;width:100%;padding:5px 6px;border:1px solid var(--line);border-radius:5px;
@@ -605,7 +609,7 @@ dialog button{background:#ffffff0d}
 #video-wav-form .png-actions button{padding:6px 8px}
 #video-wav-cancel{background:var(--input)}
 @container (max-width:640px){
-  #video-wav-export{right:8px;width:min(288px,calc(100vw - 16px))}
+  #video-navigation,#video-wav-export{right:8px;width:min(288px,calc(100vw - 16px))}
   .video-sound-row button{padding:3px 6px}
 }
 
@@ -3731,3 +3735,30 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #project-version-dialog button{justify-self:start}
 .project-version-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 #project-version-error{color:#ffc1cd}
+
+#stage[data-pasteboard] #art,
+#stage[data-pasteboard] :is(#point-overlay, #type-baseline-overlay){overflow:visible}
+:is(#stage[data-view-space],#stage:has(#sheet[data-tool=hand])):not([data-transforming]){cursor:grab}
+#stage[data-view-space] #sheet :is(svg, [data-layer], [data-handle]){cursor:grab}
+#stage[data-view-panning],#stage[data-view-panning] #sheet *{cursor:grabbing}
+#sheet[data-tool=zoom] :is(svg,g,[data-layer]){cursor:zoom-in}
+#viewport-options{position:fixed;inset:auto 12px 42px auto;margin:0;width:min(240px,calc(100vw - 24px));
+  padding:5px;border:1px solid #454650;border-radius:8px;background:#24252c;color:#eeeef3;box-shadow:0 8px 24px #0006}
+#viewport-options button{display:flex;align-items:center;justify-content:space-between;width:100%;
+  min-height:34px;padding:5px 8px;gap:8px;text-align:left}
+#viewport-options kbd{color:#b5b5c4;font-size:11px;white-space:nowrap}
+#editor:is([data-workspace=draw],[data-workspace=canvas]) #box{outline:none}
+#editor:is([data-workspace=draw],[data-workspace=canvas]) #box::before{content:"";position:absolute;top:0;left:0;
+  width:calc(100% * var(--zoom,1));height:calc(100% * var(--zoom,1));
+  transform:scale(calc(1 / var(--zoom,1)));transform-origin:top left;outline:1.5px solid var(--select)}
+#editor:is([data-workspace=draw],[data-workspace=canvas]) #box.locked::before{outline-style:dashed}
+#editor:is([data-workspace=draw],[data-workspace=canvas]) #box small{top:calc(100% + 8px / var(--zoom,1));
+  transform:translateX(-50%) scale(calc(1 / var(--zoom,1)));transform-origin:center top}
+#editor:is([data-workspace=draw],[data-workspace=canvas]) #box .transform-handle{width:23px;height:23px;
+  transform:translate(-50%,-50%) scale(calc(1 / var(--zoom,1)))}
+#editor:is([data-workspace=draw],[data-workspace=canvas]) #box .transform-handle::after{width:8px;height:8px;
+  outline-width:1.5px}
+#editor:is([data-workspace=draw],[data-workspace=canvas]) #box .transform-handle.rotate::before{height:24px;width:1px}
+@media (pointer:coarse){
+  #editor:is([data-workspace=draw],[data-workspace=canvas]) #box .transform-handle{width:29px;height:29px}
+}

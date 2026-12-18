@@ -11382,6 +11382,137 @@ fn video_lanes_projects_shared_timings_without_editing_the_project() {
 }
 
 #[test]
+fn video_seek_resolves_track_edits_selections_and_terminal_without_writing() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    video(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    video(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"set_timeline","fps":12,"frames":10},
+        {"op":"create","id":"main","kind":"rectangle","x":1,"y":1,"width":4,"height":4,"fill":"#227799"},
+        {"op":"set_span","id":"main","start":2,"end":6},
+        {"op":"create","id":"over","kind":"rectangle","x":2,"y":2,"width":4,"height":4,"fill":"#113399"},
+        {"op":"set_span","id":"over","start":4,"end":8},
+        {"op":"set","id":"over","visible":false},
+        {"op":"select","id":"over"}
+    ]"##,
+    ]);
+    fs::write(workspace.0.join("tone.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    audio(&["place", PROJECT, "cue", "tone.wav", "--start", "32001"]);
+    audio(&["place", PROJECT, "outside", "tone.wav", "--start", "40000"]);
+    audio(&["set-clip", PROJECT, "cue", "--muted", "true"]);
+
+    let seek = |from, to, options: &[&str]| {
+        let mut args = vec!["seek", PROJECT, "--from", from, "--to", to];
+        args.extend(options);
+        video(&args)
+    };
+    assert_eq!(seek("3", "next-edit", &["--track", "video-2"])["frame"], 4);
+    video(&["save-tracks", PROJECT]);
+    video(&[
+        "set-track",
+        PROJECT,
+        "video-2",
+        "--locked",
+        "true",
+        "--sync-lock",
+        "false",
+    ]);
+    video(&[
+        "add-track",
+        PROJECT,
+        "empty",
+        "--kind",
+        "video",
+        "--name",
+        "Empty",
+    ]);
+    let path = workspace.0.join(PROJECT);
+    let original = fs::read(&path).unwrap();
+    let before = video(&["lanes", PROJECT]);
+
+    let describe = video(&["describe", "seek"]);
+    assert_eq!(describe["arguments"][0]["name"], "file");
+    let options = describe["options"].as_array().unwrap();
+    for flag in ["--from", "--to", "--track", "--clip", "--if-revision"] {
+        assert!(
+            options.iter().any(|option| option["name"] == flag),
+            "{describe}"
+        );
+    }
+    assert!(describe["examples"].as_array().unwrap().len() >= 3);
+    for (from, to, frame, preview) in [
+        ("5", "start", 0, 0),
+        ("3", "end", 10, 9),
+        ("3", "10", 10, 9),
+        ("9", "forward", 10, 9),
+        ("9", "forward-5", 10, 9),
+        ("10", "back", 9, 9),
+        ("3", "back-5", 0, 0),
+        ("4", "next-edit-all", 6, 6),
+        ("6", "previous-edit-all", 4, 4),
+        ("10", "next-edit-all", 10, 9),
+        ("2", "previous-edit-all", 2, 2),
+        ("0", "clip-start", 4, 4),
+        ("0", "clip-end", 7, 7),
+    ] {
+        let result = seek(from, to, &[]);
+        assert_eq!(result["frame"], frame, "{from} {to}");
+        assert_eq!(result["preview_frame"], preview);
+        assert_eq!(result["revision"], before["revision"]);
+    }
+    let target = seek("4", "next-edit", &["--track", "video-2"]);
+    assert_eq!(target["frame"], 8);
+    assert_eq!(target["tracks"], json!(["video-2"]));
+    assert_eq!(
+        target["matches"][0],
+        json!({
+            "id":"over","kind":"video","track":"video-2","edge":"end","start":4,"end":8
+        })
+    );
+    let audio_end = seek("8", "next-edit", &["--track", "audio-1"]);
+    assert_eq!(audio_end["frame"], 10);
+    assert_eq!(audio_end["preview_frame"], 9);
+    assert_eq!(audio_end["matches"][0]["id"], "cue");
+    assert_eq!(seek("5", "next-edit", &["--track", "empty"])["frame"], 5);
+    assert_eq!(
+        seek("2", "clip-start", &["--clip", "video:main,audio:cue"])["frame"],
+        2
+    );
+    assert_eq!(
+        seek("2", "clip-end", &["--clip", "video:main,audio:cue"])["frame"],
+        9
+    );
+    for options in [
+        &["--from", "0", "--to", "end", "--if-revision", "0"][..],
+        &["--from", "11", "--to", "start"],
+        &["--from", "0", "--to", "11"],
+        &["--from", "0", "--to", "next-edit", "--track", "missing"],
+        &[
+            "--from",
+            "0",
+            "--to",
+            "next-edit",
+            "--track",
+            "video-1,video-1",
+        ],
+        &["--from", "0", "--to", "next-edit-all", "--track", "video-1"],
+        &["--from", "0", "--to", "clip-end", "--clip", "audio:outside"],
+        &["--from", "0", "--to", "clip-end", "--clip", "audio:"],
+        &["--from", "0", "--to", "clip-end", "--from", "1"],
+        &["--from", "0"],
+    ] {
+        let mut args = vec!["seek", PROJECT];
+        args.extend(options);
+        workspace.workspace_fails("video", &args);
+    }
+    assert_eq!(fs::read(path).unwrap(), original);
+}
+
+#[test]
 fn video_lanes_and_bounce_share_integral_ntsc_sample_boundaries() {
     let workspace = Workspace::new();
     let video = |args: &[&str]| workspace.workspace_ok("video", args);
@@ -22597,6 +22728,148 @@ fn canvas_story_incoming_leading_survives_idml_and_preserves_history() {
 }
 
 #[test]
+fn canvas_character_leading_reflows_a_thread_and_survives_idml() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let read = |project: &str| canvas(&["read-stories", project]);
+    workspace.create_project();
+    canvas(&[
+        "start-publication",
+        PROJECT,
+        "--width-mm",
+        "80",
+        "--height-mm",
+        "80",
+    ]);
+    canvas(&["add-page", PROJECT, "page-2", "--name", "Continuation"]);
+    for page in ["page-1", "page-2"] {
+        canvas(&["set-page", PROJECT, page, "--folio", "hidden"]);
+    }
+    canvas(&[
+        "set-story-style",
+        PROJECT,
+        "body",
+        "--size",
+        "12",
+        "--leading",
+        "1",
+        "--fixed-leading",
+        "18",
+    ]);
+    canvas(&[
+        "add-story",
+        PROJECT,
+        "article",
+        "--name",
+        "Article",
+        "--text",
+        "HI\nHI HI\nHI",
+    ]);
+    for (id, page, rect) in [
+        ("first", "page-1", "10,10,50,10"),
+        ("next", "page-2", "10,10,50,30"),
+    ] {
+        canvas(&[
+            "add-story-frame",
+            PROJECT,
+            id,
+            "--name",
+            id,
+            "--page",
+            page,
+            "--rect-mm",
+            rect,
+            "--story",
+            "article",
+            "--line-spacing",
+            "leading",
+            "--first-baseline",
+            "em-box",
+        ]);
+    }
+    let original = read(PROJECT);
+    assert_eq!(original["frames"][0]["visible_text"], "HI\nHI HI\n");
+    assert_eq!(original["frames"][1]["visible_text"], "HI");
+    canvas(&[
+        "set-story-run",
+        PROJECT,
+        "article",
+        "3",
+        "6",
+        "--fill",
+        "#336699",
+        "--fixed-leading",
+        "40",
+    ]);
+    canvas(&[
+        "set-story-run",
+        PROJECT,
+        "article",
+        "6",
+        "8",
+        "--fill",
+        "#336699",
+        "--auto-leading",
+        "true",
+    ]);
+    let changed = read(PROJECT);
+    assert_eq!(changed["frames"][0]["visible_text"], "HI\n");
+    assert_eq!(changed["frames"][1]["visible_text"], "HI HI\nHI");
+    assert_eq!(
+        changed["stories"][0]["runs"],
+        json!([
+            {"start":3,"end":6,"fill":"#336699","leading":{"fixed":40.0}},
+            {"start":6,"end":8,"fill":"#336699","leading":"auto"}
+        ])
+    );
+    canvas(&["export-idml", PROJECT, "character.idml"]);
+    canvas(&["import-idml", "reopened.json", "character.idml"]);
+    let reopened = read("reopened.json");
+    assert_eq!(
+        reopened["stories"][0]["runs"],
+        changed["stories"][0]["runs"]
+    );
+    assert_eq!(reopened["frames"][1]["visible_text"], "HI HI\nHI");
+    assert_eq!(reopened["frames"][1]["first_baseline"]["mode"], "em-box");
+    assert_eq!(
+        reopened["styles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|style| style["id"] == "body")
+            .unwrap()["leading"],
+        1.0
+    );
+    for flags in [
+        &["--fixed-leading", "433"][..],
+        &["--auto-leading", "true", "--fixed-leading", "40"][..],
+        &["--auto-leading", "true", "--clear-leading", "true"][..],
+    ] {
+        let mut args = vec!["set-story-run", PROJECT, "article", "3", "6"];
+        args.extend(flags);
+        workspace.workspace_fails("canvas", &args);
+    }
+    assert_eq!(read(PROJECT)["revision"], changed["revision"]);
+    canvas(&[
+        "set-story-run",
+        PROJECT,
+        "article",
+        "3",
+        "8",
+        "--clear-leading",
+        "true",
+    ]);
+    let cleared = read(PROJECT);
+    assert_eq!(cleared["frames"][0]["visible_text"], "HI\nHI HI\n");
+    assert_eq!(
+        cleared["stories"][0]["runs"],
+        json!([{"start":3,"end":8,"fill":"#336699"}])
+    );
+    canvas(&["undo", PROJECT]);
+    assert_eq!(read(PROJECT)["frames"][0]["visible_text"], "HI\n");
+}
+
+#[test]
 fn canvas_indd_preflights_bounded_native_metadata_and_guards_existing_projects() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 
@@ -30963,4 +31236,39 @@ fn named_versions_are_discoverable_in_every_workspace_and_guard_mutations() {
         workspace.ok(&["list-versions", PROJECT])["versions"],
         json!([])
     );
+}
+
+#[test]
+fn viewport_bounds_are_discoverable_guarded_and_read_only_in_draw_and_canvas() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    workspace.ok(&[
+        "apply",
+        PROJECT,
+        r##"[{"op":"create","kind":"rectangle","id":"remote","x":-470.5,"y":1020,"width":90,"height":72,"fill":"#416385"},{"op":"select","id":"remote"}]"##,
+    ]);
+    let path = workspace.0.join(PROJECT);
+    let saved = fs::read(&path).unwrap();
+    for namespace in ["draw", "canvas"] {
+        let help = workspace.workspace_ok(namespace, &["view-bounds", "--help"]);
+        assert_eq!(help["verb"], "view-bounds");
+        let selection = workspace.workspace_ok(
+            namespace,
+            &["view-bounds", PROJECT, "selection", "--if-revision", "1"],
+        );
+        assert_eq!(
+            selection,
+            json!({"x":-470.5,"y":1020.0,"width":90.0,"height":72.0,"revision":1})
+        );
+        assert_eq!(
+            workspace.workspace_ok(namespace, &["view-bounds", PROJECT, "all"]),
+            selection,
+        );
+        workspace.workspace_fails(
+            namespace,
+            &["view-bounds", PROJECT, "all", "--if-revision", "0"],
+        );
+        workspace.workspace_fails(namespace, &["view-bounds", PROJECT, "selection:missing"]);
+    }
+    assert_eq!(fs::read(path).unwrap(), saved);
 }

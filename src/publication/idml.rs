@@ -86,6 +86,7 @@ impl Style {
         self.size == other.size
             && self.leading == other.leading
             && self.fixed_leading == other.fixed_leading
+            && self.automatic_leading == other.automatic_leading
             && self.align == other.align
             && self.fill == other.fill
     }
@@ -279,6 +280,7 @@ impl PreparedIdml {
             });
             if let Some(leading) = style.fixed_leading {
                 edit["fixed_leading"] = json!(leading * PX_PER_PT);
+                edit["leading"] = json!(style.automatic_leading.clamp(0.8, 3.0));
             }
             edits.push(story_edit(edit));
         }

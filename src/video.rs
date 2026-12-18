@@ -6,6 +6,7 @@ pub(crate) mod lottie;
 pub(crate) mod motion_scene;
 pub(crate) mod movie_import;
 pub(crate) mod multicam;
+pub(crate) mod navigation;
 pub(crate) mod onion;
 pub(crate) mod quicktime;
 pub(crate) mod sequence;
@@ -103,6 +104,7 @@ pub(super) const VERBS: &[&str] = &[
     "slide",
     "preview-edit",
     "lanes",
+    "seek",
     "read-captions",
     "add-caption-track",
     "set-caption-track",

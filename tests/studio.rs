@@ -6084,6 +6084,70 @@ fn studio_video_lanes_matches_cli_and_optionally_pins_revision() {
 }
 
 #[test]
+fn studio_video_seek_matches_cli_and_checks_revision_without_editing_history() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .get("/video-seek?revision=0&from=0&to=end")
+        .assert_status(422);
+    let created = studio.post("/new", json!({"name":"Cut","width":64,"height":32}));
+    created.assert_status(201);
+    let info = created.json();
+    let url = info["url"].as_str().unwrap();
+    studio.post(&format!("{url}apply"), json!({"revision":0,"changes":[
+        {"op":"set_timeline","fps":24,"frames":20},
+        {"op":"create","kind":"rectangle","id":"title","x":1,"y":2,"width":8,"height":6,"fill":"#2244aa"},
+        {"op":"set_span","id":"title","start":3,"end":20},
+        {"op":"select","id":"title"}
+    ]})).assert_status(200);
+    let setup = studio.get(&format!("{url}setup")).json();
+    let path = setup["project"].as_str().unwrap();
+    let before = fs::read(path).unwrap();
+    let seek = |query: &str| studio.get(&format!("{url}video-seek?{query}"));
+    let response = seek("revision=1&from=4&to=next-edit&track=video-1");
+    response.assert_status(200);
+    let body = response.json();
+    assert_eq!(body["frame"], 20);
+    assert_eq!(body["preview_frame"], 19);
+    assert_eq!(body["matches"][0]["id"], "title");
+    let output = workspace
+        .liris()
+        .args([
+            "video",
+            "seek",
+            path,
+            "--from",
+            "4",
+            "--to",
+            "next-edit",
+            "--track",
+            "video-1",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        body
+    );
+    let clip = seek("revision=1&from=4&to=clip-end&clip=video%3Atitle");
+    clip.assert_status(200);
+    assert_eq!(clip.json()["frame"], 19);
+    seek("revision=0&from=4&to=next-edit").assert_status(409);
+    seek("from=4&to=next-edit").assert_status(400);
+    seek("revision=1&from=4&from=2&to=next-edit").assert_status(400);
+    seek("revision=1&from=4&to=next-edit&track=nope").assert_status(422);
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
 fn studio_span_preview_matches_cli_and_rejects_stale_and_invalid_edits() {
     let workspace = Workspace::new();
     workspace.new_project("main.json");
@@ -15717,4 +15781,48 @@ fn studio_named_versions_follow_write_guards_and_shared_project_history() {
         studio.get("/project-versions?revision=4").json()["versions"][0]["id"],
         "first"
     );
+}
+
+#[test]
+fn studio_viewport_bounds_share_cli_world_coordinates_and_reject_stale_reads() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post("/apply", json!({"revision":0,"changes":[
+            {"op":"create","id":"outside","kind":"rectangle","x":-1100.0,"y":-450.0,"width":360,"height":280}
+        ]}))
+        .assert_status(200);
+    let before = fs::read(&studio.project).unwrap();
+    studio
+        .get("/view-bounds?revision=0&target=all")
+        .assert_status(409);
+    studio
+        .get("/view-bounds?revision=1&target=selection:missing")
+        .assert_status(400);
+    studio.get("/view-bounds?target=all").assert_status(400);
+    let response = studio.get("/view-bounds?revision=1&board=main&target=all");
+    response.assert_status(200);
+    let cli = workspace
+        .liris()
+        .args([
+            "canvas",
+            "view-bounds",
+            "main.json",
+            "all",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(
+        response.json(),
+        serde_json::from_slice::<Value>(&cli.stdout).unwrap()
+    );
+    assert_eq!(fs::read(studio.project).unwrap(), before);
 }

@@ -52,7 +52,11 @@ impl StoryStyle {
 
     fn leading_at(&self, scale: f64) -> f64 {
         self.fixed_leading
-            .unwrap_or(self.size * self.leading * scale)
+            .unwrap_or_else(|| self.automatic_leading_at(scale))
+    }
+
+    fn automatic_leading_at(&self, scale: f64) -> f64 {
+        self.size * self.leading * scale
     }
 }
 
@@ -108,6 +112,7 @@ pub(super) enum BaselineMode {
     Ascent,
     CapHeight,
     XHeight,
+    EmBox,
     Fixed,
     Leading,
 }
@@ -118,6 +123,7 @@ impl FirstBaseline {
             BaselineMode::Ascent => font.typographic_ascent() * scale,
             BaselineMode::CapHeight => font.cap_height() * scale,
             BaselineMode::XHeight => font.x_height() * scale,
+            BaselineMode::EmBox => font.em_box_top() * scale,
             BaselineMode::Fixed => 0.0,
             BaselineMode::Leading => leading,
         };
@@ -334,10 +340,14 @@ pub(crate) enum StoryEdit {
         size: Option<f64>,
         #[serde(default, deserialize_with = "crate::present")]
         fill: Option<String>,
+        #[serde(default, deserialize_with = "crate::present")]
+        leading: Option<runs::Leading>,
         #[serde(default)]
         clear_size: bool,
         #[serde(default)]
         clear_fill: bool,
+        #[serde(default)]
+        clear_leading: bool,
     },
     RemoveStory {
         id: String,
@@ -679,8 +689,10 @@ impl StoryBook {
                 end,
                 size,
                 fill,
+                leading,
                 clear_size,
                 clear_fill,
+                clear_leading,
             } => {
                 let position = self.story_index(&id)?;
                 let story = &mut self.stories[position];
@@ -688,8 +700,12 @@ impl StoryBook {
                     &story.runs,
                     story.text.chars().count(),
                     start..end,
-                    runs::Appearance { size, fill },
-                    (clear_size, clear_fill),
+                    runs::Appearance {
+                        size,
+                        fill,
+                        leading,
+                    },
+                    (clear_size, clear_fill, clear_leading),
                 )?;
             }
             StoryEdit::SetParagraphStyle {

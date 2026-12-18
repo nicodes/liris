@@ -9,6 +9,8 @@ pub(crate) mod captions;
 mod cuts;
 mod keep_area;
 mod lanes;
+mod navigation;
+pub use navigation::{VideoSeekMatch, VideoSeekOptions, VideoSeekResult, VideoSeekTarget};
 pub(crate) mod multicam;
 pub(crate) mod saved_tracks;
 pub(crate) mod symbols;

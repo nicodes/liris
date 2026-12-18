@@ -35,6 +35,7 @@ const FIRST_BASELINE: (&str, &str, bool, &[&str]) = (
         "ascent",
         "cap-height",
         "x-height",
+        "em-box",
         "fixed",
         "leading",
     ],
@@ -91,10 +92,13 @@ pub(super) const COMMANDS: &[Command] = &[
         flags: &[
             SIZE,
             FILL,
+            FIXED_LEADING,
+            ("auto-leading", "boolean", false, &["true", "false"]),
             ("clear-size", "boolean", false, &["true", "false"]),
             ("clear-fill", "boolean", false, &["true", "false"]),
+            ("clear-leading", "boolean", false, &["true", "false"]),
         ],
-        example: "document.json article 8 14 --size 21 --fill '#495cc4' --if-revision 4",
+        example: "document.json article 8 14 --size 21 --fixed-leading 26 --if-revision 4",
     },
     Command {
         verb: "add-story-style",
@@ -196,6 +200,7 @@ pub(crate) fn help() -> Value {
         "character_formatting":"Set fill and size independently on half-open Unicode scalar ranges. Use --clear-size true or --clear-fill true to inherit the paragraph value. Text replacements inherit formatting from the adjacent saved character.",
         "first_baseline":"Set the first line's baseline relative to the frame's top inset. An optional minimum uses millimeters. Fixed uses that distance directly. Legacy restores the Canvas default.",
         "line_spacing":"Leading advances each baseline by the incoming line's effective leading. Legacy advances by Canvas line boxes. Set --fixed-leading in CSS pixels or use --leading for a type-size multiplier.",
+        "character_leading":"Use --fixed-leading in CSS pixels or --auto-leading true for the paragraph's automatic multiplier. Use --clear-leading true to inherit the paragraph's current leading mode.",
         "batch":{"op":"story","edit":{"action":"link_frame","from":"first","to":"continuation"}},
     })
 }
@@ -252,13 +257,23 @@ pub(super) fn run(
                         .map_err(|_| format!("invalid character range {key}"))?
                 );
             }
-            for key in ["clear-size", "clear-fill"] {
+            for key in ["clear-size", "clear-fill", "clear-leading"] {
                 if let Some(value) = options.remove(format!("--{key}").as_str()) {
                     let value = value
                         .parse::<bool>()
                         .map_err(|_| format!("--{key} requires true or false"))?;
                     edit[key.replace('-', "_")] = json!(value);
                 }
+            }
+            if let Some(value) = options.remove("--auto-leading")
+                && value
+                    .parse::<bool>()
+                    .map_err(|_| "--auto-leading requires true or false")?
+            {
+                if options.contains_key("--fixed-leading") {
+                    return Err("choose --auto-leading or --fixed-leading".into());
+                }
+                edit["leading"] = json!("auto");
             }
         }
     }
@@ -273,7 +288,11 @@ pub(super) fn run(
         }
     }
     if let Some(leading) = options.remove("--fixed-leading") {
-        edit["fixed_leading"] = json!(number(leading)?);
+        if action == "set_story_run" {
+            edit["leading"] = json!({"fixed":number(leading)?});
+        } else {
+            edit["fixed_leading"] = json!(number(leading)?);
+        }
     }
     if let Some(spacing) = options.remove("--line-spacing") {
         edit["line_spacing"] = json!(spacing);

@@ -32,6 +32,7 @@ pub(crate) struct StoryFont<'a> {
     baseline: f64,
     typographic_ascent: f64,
     cap_height: f64,
+    em_box_top: f64,
     x_height: f64,
     pub(crate) height: f64,
 }
@@ -76,13 +77,15 @@ impl<'a> StoryFont<'a> {
             .os2()
             .ok()
             .map(|table| f32::from(table.s_typo_ascender()));
+        let cap_height = resolve_height(metrics.cap_height, 'H');
         Ok(Self {
             font,
             outlines: face.outline_glyphs(),
             scale,
             baseline,
             typographic_ascent: resolve_height(typo, 'd'),
-            cap_height: resolve_height(metrics.cap_height, 'H'),
+            cap_height,
+            em_box_top: (size + cap_height) * 0.5,
             x_height: resolve_height(metrics.x_height, 'x'),
             height,
         })
@@ -123,6 +126,10 @@ impl<'a> StoryFont<'a> {
 
     pub(crate) fn cap_height(&self) -> f64 {
         self.cap_height
+    }
+
+    pub(crate) fn em_box_top(&self) -> f64 {
+        self.em_box_top
     }
 
     pub(crate) fn x_height(&self) -> f64 {

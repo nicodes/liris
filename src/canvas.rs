@@ -18,6 +18,7 @@ pub(super) const VERBS: &[&str] = &[
     "import",
     "inspect",
     "boards",
+    "view-bounds",
     "add-board",
     "set-board",
     "remove-board",

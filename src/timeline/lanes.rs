@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{LayerSpan, layer_sequence, saved_tracks::TrackKind};
+use super::{LayerSpan, Timeline, layer_sequence, saved_tracks::TrackKind};
 use crate::Document;
 
 #[derive(Serialize)]
@@ -28,6 +28,22 @@ impl Document {
     /// Projects the current timeline into compact picture and audio lanes without editing it.
     pub fn video_lanes(&self) -> Result<Value, String> {
         let timeline = self.require_timeline()?;
+        let (video, audio) = self.assigned_video_lanes(timeline)?;
+        let mut value = json!({
+            "frames":timeline.frames,"fps":timeline.fps,
+            "sample_rate":self.audio.as_ref().map(|audio| audio.sample_rate),
+            "video":video,"audio":audio,
+        });
+        if let Some(tracks) = &self.tracks {
+            value["tracks"] = tracks.view();
+        }
+        Ok(value)
+    }
+
+    pub(super) fn assigned_video_lanes(
+        &self,
+        timeline: Timeline,
+    ) -> Result<(Vec<VideoLane<'_>>, Vec<crate::audio::AudioLane<'_>>), String> {
         let mut video = self.video_lane_items()?;
         let mut audio = self.audio_lane_items(&video, timeline.fps)?;
         if let Some(tracks) = &self.tracks {
@@ -48,15 +64,7 @@ impl Document {
             video.sort_by_key(|item| (item.lane, item.start));
             audio.sort_by_key(|item| (item.lane, item.sample_start));
         }
-        let mut value = json!({
-            "frames":timeline.frames,"fps":timeline.fps,
-            "sample_rate":self.audio.as_ref().map(|audio| audio.sample_rate),
-            "video":video,"audio":audio,
-        });
-        if let Some(tracks) = &self.tracks {
-            value["tracks"] = tracks.view();
-        }
-        Ok(value)
+        Ok((video, audio))
     }
 
     pub(crate) fn video_lane_items(&self) -> Result<Vec<VideoLane<'_>>, String> {

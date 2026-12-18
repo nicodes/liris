@@ -195,7 +195,7 @@ impl<'a> Edition<'a> {
         } else if options.format == PublicationEditionFormat::Epub {
             if layout.stories.has_character_formatting() {
                 report.losses.push(
-                    "Reflowable EPUB omits manuscript character size and color overrides.".into(),
+                    "Reflowable EPUB omits manuscript character formatting overrides.".into(),
                 );
             }
             report

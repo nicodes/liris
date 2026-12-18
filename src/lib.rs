@@ -188,7 +188,7 @@ pub use audio::{
 };
 use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord};
 use boolean::BooleanMode;
-pub use bounds::Bounds;
+pub use bounds::{Bounds, ViewBounds};
 pub use docs::{
     DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter, GRID_MAX_CELLS,
     GRID_MAX_CHART_CATEGORIES, GRID_MAX_CHART_LABEL_CHARS, GRID_MAX_CHART_SERIES,
@@ -255,7 +255,10 @@ pub use timeline::symbols::{
     MAX_COMPOSITION_PIXELS, MAX_SYMBOL_DEPTH, MAX_SYMBOL_FRAMES, MAX_SYMBOL_NODES, MAX_SYMBOLS,
 };
 use timeline::{KeyEasing, KeyProperty, Keyframe, Timeline};
-pub use timeline::{VIDEO_MAX_TRACKS_PER_KIND, VIDEO_TRACK_MAX_NAME_CHARS, VideoAudioRange};
+pub use timeline::{
+    VIDEO_MAX_TRACKS_PER_KIND, VIDEO_TRACK_MAX_NAME_CHARS, VideoAudioRange, VideoSeekMatch,
+    VideoSeekOptions, VideoSeekResult, VideoSeekTarget,
+};
 use typography::{
     AddFont, AddFontCollection, AddText, FontCollection, FontPool, FontRecord, LayoutValidation,
     SetFontCollection, SetText, TextOnPath, Typography,

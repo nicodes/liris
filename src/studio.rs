@@ -1131,6 +1131,30 @@ impl Studio {
             ));
         }
         let (id, endpoint) = project_route(path);
+        if endpoint == "view-bounds" {
+            let (revision, mut fields) = revision_query_fields(query, "Viewport bounds")?;
+            let board = fields.remove("board");
+            let target = fields
+                .remove("target")
+                .ok_or_else(|| ApiError::invalid("Choose a viewport fit target"))?;
+            if !fields.is_empty() {
+                return Err(ApiError::invalid("Unexpected viewport bounds options"));
+            }
+            let (_, path) = self.map_project(id)?;
+            let snapshot = ProjectFile::new(path).read().map_err(ApiError::edit)?;
+            if snapshot.revision != revision {
+                return Err(ApiError::edit(ProjectError::Conflict {
+                    current_revision: snapshot.revision,
+                }));
+            }
+            let bounds = snapshot
+                .document
+                .view_bounds(board.as_deref(), &target)
+                .map_err(ApiError::invalid)?;
+            let mut data = json!(bounds);
+            data["revision"] = json!(revision);
+            return Ok(json_reply(StatusCode::OK, data));
+        }
         if endpoint == "photo-dimensions" {
             let (revision, fields) = revision_query_fields(query, "Photo dimensions")?;
             if !fields.is_empty() {
@@ -1179,6 +1203,7 @@ impl Studio {
                 | "setup"
                 | "mixer"
                 | "video-lanes"
+                | "video-seek"
                 | "symbols"
                 | "compositions"
                 | "composition"
@@ -1736,6 +1761,26 @@ impl Studio {
                 }
                 let lanes = crate::video::lanes(&snapshot).map_err(render_error)?;
                 Ok(json_reply(StatusCode::OK, lanes))
+            }
+            "video-seek" => {
+                let (revision, fields) = revision_query_fields(query, "Video seek")?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let options = crate::video::navigation::parse(
+                    fields
+                        .iter()
+                        .map(|(key, value)| (key.as_str(), value.as_str())),
+                )
+                .map_err(ApiError::invalid)?;
+                let position =
+                    crate::video::navigation::resolve(&snapshot, &options).map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, position))
             }
             "export.txt" | "export.md" | "export.docx" | "export.odt" | "export.rtf"
             | "export.xlsx" | "export.xlsm" => {

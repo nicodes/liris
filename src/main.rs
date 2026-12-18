@@ -106,6 +106,7 @@ const DRAW_VERBS: &[&str] = &[
     "selection",
     "inspect",
     "bounds",
+    "view-bounds",
     "move",
     "points",
     "move-point",
@@ -1379,6 +1380,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "[ID]",
             "drawing.json".into(),
         ),
+        "view-bounds" => (
+            vec![argument("target", "all|artboard|selection|selection:ID[,ID…]", true)],
+            vec![option("board", "artboard-id", false)],
+            "TARGET [--board ID]",
+            "drawing.json selection".into(),
+        ),
         "bounds" => (
             vec![argument("id", "layer-or-group-id", true)],
             vec![],
@@ -1761,6 +1768,17 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "scene.json caption titles".into(),
         ),
         "lanes" => (vec![], vec![], "", "scene.json".into()),
+        "seek" => (
+            vec![],
+            vec![
+                option("from", "nonnegative-integer", true),
+                option("to", "frame|start|end|forward|back|forward-5|back-5|previous-edit|next-edit|previous-edit-all|next-edit-all|clip-start|clip-end", true),
+                option("track", "comma-separated-track-ids", false),
+                option("clip", "comma-separated-clip-ids", false),
+            ],
+            "--from FRAME --to TARGET [--track ID[,ID...]] [--clip ID[,ID...]]",
+            "scene.json --from 12 --to next-edit --track video-1".into(),
+        ),
         "preview-edit" => (
             vec![argument("change","timing-edit-json-object",true)],
             vec![],
@@ -2126,6 +2144,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["coordinates"] = json!(
                 "Coordinates are local to the path. Segment indices count all commands including M and Z. Point indices count coordinate pairs in each command, with the anchor last. Both indices start at zero."
             );
+        }
+        "view-bounds" => {
+            description["behavior"] = json!(
+                "Reads world-space camera fit bounds without editing the project. All includes visible painted artwork across the shared drawing and falls back to the board for an empty drawing or a publication page. Selection measures the active layer or group, or explicitly named IDs."
+            );
+            description["response"] = json!(["revision", "x", "y", "width", "height"]);
         }
         "bounds" => {
             description["coordinates"] = json!(
@@ -3079,6 +3103,24 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "lanes" => {
             description["timeline_lanes"] = video::lanes_help();
             description["tracks"] = video::tracks::help();
+        }
+        "seek" => {
+            description["navigation"] = video::navigation::help();
+            description["revision_behavior"] = json!(
+                "Reads one saved revision and leaves the current playhead, selection and project history unchanged."
+            );
+            description["response"] = json!({
+                "revision":"integer","from":"position","target":"resolved target kind",
+                "frame":"target position","preview_frame":"playable frame at the target",
+                "frames":"timeline length","fps":"frames per second","tracks":["searched track ID"],
+                "matches":[{"id":"clip ID","kind":"video or audio","track":"track ID",
+                    "edge":"start or end","start":"inclusive frame","end":"exclusive position"}]
+            });
+            description["examples"] = json!([
+                "liris video seek scene.json --from 12 --to next-edit --track video-1 --if-revision 7",
+                "liris video seek scene.json --from 3 --to clip-end --clip video:picture",
+                "liris video seek scene.json --from 18 --to previous-edit-all"
+            ]);
         }
         "save-tracks" | "add-track" | "set-track" | "remove-track" | "move-to-track" => {
             let tracks = video::tracks::help();
@@ -4787,6 +4829,21 @@ fn read_snapshot(
             json!({"revision":revision,"boards":snapshot.document.artboards()}),
         ));
     }
+    if op == "view-bounds" {
+        let (target, board) = match args {
+            [target] => (target, None),
+            [target, flag, id] if flag == "--board" => (target, Some(id.as_str())),
+            _ => {
+                return Err(format!(
+                    "Expected liris {} view-bounds PROJECT TARGET [--board ID]",
+                    workspace.name()
+                ));
+            }
+        };
+        let mut info = json!(snapshot.document.view_bounds(board, target)?);
+        info["revision"] = json!(revision);
+        return Ok(Some(info));
+    }
     if op == "bounds" {
         let [id] = args else {
             return Err(format!(
@@ -5392,6 +5449,7 @@ fn run() -> Result<Option<Value>> {
             | "preview"
             | "preview-edit"
             | "lanes"
+            | "seek"
             | "export-otio"
             | "export-fcpxml"
             | "export-midi"
@@ -5400,6 +5458,7 @@ fn run() -> Result<Option<Value>> {
             | "colors"
             | "inspect"
             | "bounds"
+            | "view-bounds"
             | "points"
             | "export"
             | "export-texture"
@@ -5550,6 +5609,7 @@ fn run() -> Result<Option<Value>> {
             "export-stems" => BeatExport::Stems.export(&snapshot, args),
             "lanes" if args.is_empty() => video::lanes(&snapshot).map(Some),
             "lanes" => Err("Expected liris video lanes PROJECT [--if-revision N]".into()),
+            "seek" => video::navigation::cli(&snapshot, args),
             "preview-merge" => docs_cli::preview_merge(&snapshot, args).map(Some),
             "merge" => docs_cli::merge(&snapshot, args),
             _ => read_snapshot(workspace, &op, args, snapshot),

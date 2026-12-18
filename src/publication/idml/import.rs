@@ -863,6 +863,7 @@ fn read_frame(
             Some("AscentOffset") => Some(BaselineMode::Ascent),
             Some("CapHeight") => Some(BaselineMode::CapHeight),
             Some("XHeight") => Some(BaselineMode::XHeight),
+            Some("EmboxHeight") => Some(BaselineMode::EmBox),
             Some("FixedHeight") => Some(BaselineMode::Fixed),
             Some("LeadingOffset") => Some(BaselineMode::Leading),
             None if minimum > 0.0 => Some(BaselineMode::Ascent),
@@ -960,6 +961,12 @@ fn local_story_style(
         });
     }
     let value = |key| setting(node, key);
+    if !paragraph && value("AutoLeading").is_some() {
+        warnings.insert(
+            "Character AutoLeading percentages are omitted. Automatic character leading uses the paragraph's percentage."
+                .into(),
+        );
+    }
     let Some(mut style) = base.cloned() else {
         if [
             "PointSize",
@@ -981,7 +988,7 @@ fn local_story_style(
         }
         style.size = size;
     }
-    if let Some(raw) = value("AutoLeading") {
+    if paragraph && let Some(raw) = value("AutoLeading") {
         style.automatic_leading = num(raw)? / 100.0;
     }
     if let Some(raw) = value("Leading") {
@@ -990,7 +997,7 @@ fn local_story_style(
     let leading = style
         .fixed_leading
         .map_or(style.automatic_leading, |fixed| fixed / style.size);
-    if style.fixed_leading.is_none() && !(0.8..=3.0).contains(&leading) {
+    if !(0.8..=3.0).contains(&style.automatic_leading) {
         warnings.insert("Unsupported leading is clamped to the Liris story range.".into());
     }
     style.leading = leading.clamp(0.8, 3.0);
@@ -1029,10 +1036,12 @@ struct LocalParagraph<'a> {
     mixed: bool,
     runs: Vec<runs::Run>,
     run_leading: bool,
+    start: usize,
+    end: usize,
 }
 
 impl<'a> LocalParagraph<'a> {
-    fn new(id: &'a str, style: Option<&Style>) -> Self {
+    fn new(id: &'a str, style: Option<&Style>, start: usize) -> Self {
         Self {
             id,
             paragraph: style.cloned(),
@@ -1041,6 +1050,8 @@ impl<'a> LocalParagraph<'a> {
             mixed: false,
             runs: Vec::new(),
             run_leading: false,
+            start,
+            end: start,
         }
     }
 
@@ -1070,8 +1081,22 @@ impl<'a> LocalParagraph<'a> {
         self.has_text |= has_text;
     }
 
-    fn saved_style(self, styles: &mut Vec<Style>) -> Result<String, String> {
-        let appearance = if self.mixed {
+    fn keeps_runs(&self) -> bool {
+        if self.mixed {
+            return true;
+        }
+        // Fixed formatting across the text and paragraph mark is a style override.
+        // Automatic leading and independently formatted marks remain local.
+        self.run_leading
+            && !(self.has_text
+                && self.uniform.is_some()
+                && matches!(self.runs.as_slice(), [run]
+                    if run.start == self.start && run.end == self.end
+                        && matches!(run.appearance.leading, Some(runs::Leading::Fixed(_)))))
+    }
+
+    fn saved_style(self, styles: &mut Vec<Style>, keeps_runs: bool) -> Result<String, String> {
+        let appearance = if keeps_runs {
             self.paragraph
         } else {
             self.uniform
@@ -1165,6 +1190,15 @@ fn read_story(
                         fill: setting(range, "FillColor")
                             .map(|value| palette.paint(value, warnings))
                             .filter(|value| value != "none"),
+                        leading: setting(range, "Leading")
+                            .map(|value| {
+                                fixed_leading(value, warnings).map(|fixed| {
+                                    fixed.map_or(runs::Leading::Auto, |px| {
+                                        runs::Leading::Fixed(px * super::PX_PER_PT)
+                                    })
+                                })
+                            })
+                            .transpose()?,
                     };
                     let start = text.len();
                     for part in range.children().filter(|part| {
@@ -1203,9 +1237,9 @@ fn read_story(
                         return Err(format!("IDML story exceeds {MAX_STORY_CHARS} characters"));
                     }
                     for part in inserted.split_inclusive('\n') {
-                        let paragraph = paragraphs
-                            .entry(number)
-                            .or_insert_with(|| LocalParagraph::new(id, base.as_ref()));
+                        let paragraph = paragraphs.entry(number).or_insert_with(|| {
+                            LocalParagraph::new(id, base.as_ref(), character_start)
+                        });
                         paragraph.observe(
                             id,
                             local.as_ref(),
@@ -1214,16 +1248,16 @@ fn read_story(
                         );
                         let end = character_start + part.chars().count();
                         runs::push(&mut paragraph.runs, character_start, end, character.clone());
+                        paragraph.end = end;
                         character_start = end;
-                        paragraph.run_leading |= setting(range, "Leading").is_some()
-                            || setting(range, "AutoLeading").is_some();
+                        paragraph.run_leading |= character.leading.is_some();
                         number += usize::from(part.ends_with('\n'));
                     }
                 }
                 if initial == text.len() && (text.is_empty() || text.ends_with('\n')) {
                     paragraphs
                         .entry(number)
-                        .or_insert_with(|| LocalParagraph::new(id, base.as_ref()));
+                        .or_insert_with(|| LocalParagraph::new(id, base.as_ref(), characters));
                 }
             }
             other => return Err(format!("unsupported IDML story content {other:?}")),
@@ -1234,15 +1268,13 @@ fn read_story(
     let mut character_runs = Vec::new();
     for (number, paragraph) in paragraphs {
         let mut paragraph = paragraph;
-        if paragraph.mixed {
-            if paragraph.run_leading {
-                warnings.insert("Local leading within a mixed-format paragraph is omitted.".into());
-            }
+        let keeps_runs = paragraph.keeps_runs();
+        if keeps_runs {
             for run in std::mem::take(&mut paragraph.runs) {
                 runs::push(&mut character_runs, run.start, run.end, run.appearance);
             }
         }
-        let id = paragraph.saved_style(styles)?;
+        let id = paragraph.saved_style(styles, keeps_runs)?;
         if id != style {
             paragraph_styles.insert(number, id);
         }
@@ -1385,7 +1417,7 @@ fn read_styles(
             warnings
                 .insert("Unavailable IDML font faces are replaced by bundled DejaVu Sans.".into());
         }
-        if fixed_leading.is_none() && !(0.8..=3.0).contains(&leading) {
+        if !(0.8..=3.0).contains(&automatic) {
             warnings.insert("Unsupported leading is clamped to the Liris story range.".into());
         }
         for option in [
@@ -1441,8 +1473,8 @@ mod tests {
         let mut styles = read_styles(Some(r#"<Styles><ParagraphStyle Self="body" Name="Text" PointSize="16" AutoLeading="125" Leading="30"/></Styles>"#), &palette, &mut warnings).unwrap();
         let xml = parse(r#"<Story Self="draft">
             <ParagraphStyleRange AppliedParagraphStyle="body" Justification="CenterAlign">
-                <CharacterStyleRange PointSize="20" FillColor="Color/Ink"><Content>Café </Content></CharacterStyleRange>
-                <CharacterStyleRange PointSize="20.0" FillColor="Color/Ink"><Content>marée</Content><Br/></CharacterStyleRange>
+                <CharacterStyleRange PointSize="24" Leading="29" FillColor="Color/Ink"><Content>Café </Content></CharacterStyleRange>
+                <CharacterStyleRange PointSize="24.0" Leading="29.0" FillColor="Color/Ink"><Content>marée</Content><Br/></CharacterStyleRange>
             </ParagraphStyleRange>
             <ParagraphStyleRange AppliedParagraphStyle="body">
                 <Properties><Justification>RightAlign</Justification></Properties>
@@ -1458,13 +1490,7 @@ mod tests {
         </Story>"#).unwrap();
         let story = read_story(xml.root_element(), &palette, &mut styles, &mut warnings).unwrap();
         assert_eq!(story.text, "Café marée\nOne second.\nThird.\nThird again.");
-        assert_eq!(warnings.len(), 1);
-        assert!(
-            warnings
-                .first()
-                .unwrap()
-                .contains("Local leading within a mixed-format paragraph")
-        );
+        assert!(warnings.is_empty());
         let uniform = styles
             .iter()
             .find(|style| style.id == story.paragraph_styles[&1])
@@ -1476,7 +1502,7 @@ mod tests {
                 uniform.align.as_str(),
                 uniform.fill.as_str()
             ),
-            (20.0, 1.5, "center", "#2d5684")
+            (24.0, 29.0 / 24.0, "center", "#2d5684")
         );
         let mixed = styles
             .iter()
@@ -1486,6 +1512,10 @@ mod tests {
         assert_eq!(story.runs.len(), 1);
         assert_eq!((story.runs[0].start, story.runs[0].end), (15, 23));
         assert_eq!(story.runs[0].appearance.size, Some(32.0));
+        assert_eq!(
+            story.runs[0].appearance.leading,
+            Some(runs::Leading::Fixed(26.0 * super::super::PX_PER_PT))
+        );
         assert_ne!(story.paragraph_styles[&1], story.paragraph_styles[&3]);
         assert_eq!(story.paragraph_styles[&3], story.paragraph_styles[&4]);
         let repeated = styles
@@ -1495,6 +1525,69 @@ mod tests {
         assert_eq!(
             (repeated.size, repeated.leading, repeated.fill.as_str()),
             (13.0, 1.25, "#2d5684")
+        );
+    }
+
+    #[test]
+    fn whole_paragraph_fixed_overrides_preserve_inherited_fields() {
+        let mut warnings = BTreeSet::new();
+        let palette = Palette::new(Some(
+            r#"<Graphic><Color Self="Color/Ink" Space="RGB" ColorValue="45 86 132"/></Graphic>"#,
+        ))
+        .unwrap();
+        let mut styles = read_styles(
+            Some(r#"<Styles><ParagraphStyle Self="body" Name="Text" PointSize="16" Leading="30"/></Styles>"#),
+            &palette,
+            &mut warnings,
+        )
+        .unwrap();
+        let xml = parse(r#"<Story Self="draft">
+            <ParagraphStyleRange AppliedParagraphStyle="body">
+                <CharacterStyleRange PointSize="24" Leading="29"><Content>Size</Content><Br/></CharacterStyleRange>
+            </ParagraphStyleRange>
+            <ParagraphStyleRange AppliedParagraphStyle="body">
+                <CharacterStyleRange FillColor="Color/Ink" Leading="29"><Content>Color</Content><Br/></CharacterStyleRange>
+            </ParagraphStyleRange>
+            <ParagraphStyleRange AppliedParagraphStyle="body">
+                <CharacterStyleRange Leading="Auto"><Content>Auto</Content><Br/></CharacterStyleRange>
+            </ParagraphStyleRange>
+            <ParagraphStyleRange AppliedParagraphStyle="body">
+                <CharacterStyleRange Leading="29"><Br/></CharacterStyleRange>
+            </ParagraphStyleRange>
+            <ParagraphStyleRange AppliedParagraphStyle="body">
+                <CharacterStyleRange Leading="29"><Content>Local</Content></CharacterStyleRange>
+                <CharacterStyleRange><Br/></CharacterStyleRange>
+            </ParagraphStyleRange>
+        </Story>"#).unwrap();
+        let story = read_story(xml.root_element(), &palette, &mut styles, &mut warnings).unwrap();
+        let style = |number| {
+            styles
+                .iter()
+                .find(|style| style.id == story.paragraph_styles[&number])
+                .unwrap()
+        };
+        let (size, color) = (style(1), style(2));
+        assert_eq!(
+            (size.size, size.fixed_leading, size.fill.as_str()),
+            (24.0, Some(29.0), "#000000")
+        );
+        assert_eq!(
+            (color.size, color.fixed_leading, color.fill.as_str()),
+            (16.0, Some(29.0), "#2d5684")
+        );
+        assert_eq!(story.paragraph_styles.len(), 2);
+        assert_eq!(
+            story
+                .runs
+                .iter()
+                .map(|run| (run.start, run.end))
+                .collect::<Vec<_>>(),
+            vec![(11, 16), (16, 22)]
+        );
+        assert_eq!(story.runs[0].appearance.leading, Some(runs::Leading::Auto));
+        assert_eq!(
+            story.runs[1].appearance.leading,
+            Some(runs::Leading::Fixed(29.0 * super::super::PX_PER_PT))
         );
     }
 

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 78cd340af59a90d59e895a3e03e3ad5d571e1b7ee24ac404a8224b770d39a79c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8642ea8345b3b1945a554d089d3d87edc96c3812bd169d75571a63c499edd7e2 -->
 
 # Liris
 
@@ -716,6 +716,21 @@ Use an ID of up to 128 ASCII characters, starting with a letter or underscore an
 
 Reordering uses zero-based indices. SVG export defaults to the first board. Use `--board ID` to export one viewport, or `--range 1-3,5` for one-based board numbers in document order. Ranges require a new directory and write one SVG per board. Each output filename starts with its board number. If a later file fails, the directory retains completed exports. Keep the project file to preserve the full set of artboards.
 
+### Inspect artwork beyond the artboard
+
+In Draw or Canvas, use **Shift+1** to see all artwork, **Shift+2** to fit the selection, **0** to fit the artboard or **Shift+0** for actual size. The zoom percentage opens the same options. Zoom with the wheel over a point. Hold Space and drag to pan. Each tab can keep its own view of each project, workspace and artboard.
+
+```sh
+liris draw new panorama.json --width 640 --height 360
+liris draw create panorama.json rectangle sky --x 0 --y 0 --width 640 --height 360 --fill '#47648d'
+liris draw create panorama.json ellipse moon --x 740 --y 52 --width 85 --height 85 --fill '#ead39a'
+liris draw view-bounds panorama.json all --if-revision 2
+liris canvas view-bounds panorama.json selection:moon --if-revision 2
+liris canvas view-bounds panorama.json artboard --board main --if-revision 2
+```
+
+`view-bounds` reports document coordinates. It leaves the file unchanged. The moon is beyond the right edge and will be left out of a main artboard export. To edit the artboard itself, use `fit-board`.
+
 ### Fit an artboard to artwork
 
 In Canvas choose **Fit to artwork** for the full bounds of artwork overlapping the active frame. Hidden and unpainted layers are excluded. A layer with opacity zero still counts if its visibility is on. Objects that only touch the frame edge are excluded. **Fit to selection** uses the saved selection, even outside the frame. Apply or discard any pending edits to the frame first.
@@ -791,6 +806,26 @@ liris canvas export-idml timetable.json timetable.idml --if-revision 6
 ```
 
 IDML import uses style leading. Fixed distances convert to points for interchange. Use `--line-spacing legacy` on a frame to return to native line boxes. Other saved frames retain their spacing.
+
+### Adjust line spacing inside a paragraph
+
+In Canvas, set a story frame to **Style leading** and select a range in the manuscript. Choose fixed leading, automatic leading or inheritance from the paragraph. Fixed distances are in CSS pixels. Automatic spacing uses the paragraph multiplier at each character's size. The largest effective spacing on the incoming line determines its advance.
+
+```sh
+liris canvas new recital.json --width 520 --height 340
+liris canvas start-publication recital.json --width-mm 130 --height-mm 85 --layout single
+liris canvas set-parent recital.json parent-a --folios false
+liris canvas add-story-style recital.json program --name Program --size 24 --fixed-leading 32
+liris canvas add-story recital.json solo --name 'Solo set' --style program --text 'Evening recital with music for two guitars'
+liris canvas add-story-frame recital.json column --name Program --page page-1 --rect-mm 10,12,76,64,1 --story solo --first-baseline em-box --line-spacing leading --if-revision 4
+liris canvas set-story-run recital.json solo 16 26 --fixed-leading 44 --if-revision 5
+liris canvas set-story-run recital.json solo 31 42 --auto-leading true --if-revision 6
+liris canvas read-stories recital.json --if-revision 7
+liris canvas export-idml recital.json program.idml --if-revision 7
+liris canvas set-story-run recital.json solo 16 26 --clear-leading true --if-revision 7
+```
+
+Ranges count Unicode scalar values from zero and exclude the end. An Em box first baseline uses the face's cap height and em size. IDML preserves fixed distances, automatic overrides and this first-baseline choice. Review any import warning for an unsupported local automatic percentage.
 
 ### Flow a table across pages and wrap text around art
 
@@ -2397,6 +2432,20 @@ liris video lanes review.json --if-revision 9
 The CLI returns `video` and `audio` arrays from the same saved revision. Use the item IDs for edits. By default, lane numbers are calculated from overlaps and can change when clips move. Higher video lanes appear above lower ones. Untimed artwork stays in the Layers panel. The CLI includes audio beyond the video duration. Studio shows only the visible time range.
 
 For example, a clip with `start` 3 and `end` 5 covers frames 3 and 4. The same exclusive-end convention applies to `source_in` and `source_out` for sequences, and to `sample_start` and `sample_end` for audio. The sound's `offset` counts sample frames from the start of its source. For linked sound, `linked_layer` identifies the picture. Independent clips round outward to the frames they touch. Use sample positions for precise audio edits.
+
+### Move to a cut or a clip boundary
+
+In Video, choose **Navigate** and select a target track. Use Up or Down for the preceding or following edit. Hold Shift to search all tracks. Left and Right step by one frame, or five with Shift. Home and End visit the timeline boundaries. Shift+Home and Shift+End visit the first and last included frames of the selected clip.
+
+```sh
+liris video new seek-cuts.json --width 240 --height 140
+liris video apply seek-cuts.json '[{"op":"set_timeline","fps":24,"frames":48},{"op":"create","kind":"rectangle","id":"day","x":0,"y":0,"width":240,"height":140,"fill":"#7cb9ce"},{"op":"set_span","id":"day","start":0,"end":24},{"op":"create","kind":"rectangle","id":"dusk","x":0,"y":0,"width":240,"height":140,"fill":"#773568"},{"op":"set_span","id":"dusk","start":24,"end":48}]'
+liris video seek seek-cuts.json --from 12 --to next-edit --track video-1 --if-revision 1
+liris video seek seek-cuts.json --from 24 --to clip-end --clip video:dusk --if-revision 1
+liris video seek seek-cuts.json --from 47 --to end --if-revision 1
+```
+
+`seek` returns a position, preview frame and any matching clip edges. The first example finds the cut at frame 24. The last picture in the second clip is frame 47. The timeline ends at position 48, where the preview stays on frame 47. Edit searches are strictly directional and stay put if no edge is found. Pass comma-separated track IDs for targeted searches and use `previous-edit-all` or `next-edit-all` to include all tracks. Seeking leaves the saved document and the other editor's playhead unchanged.
 
 ### Save and organize tracks
 
