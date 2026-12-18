@@ -1,4 +1,6 @@
-use std::collections::HashSet;
+mod text;
+
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -6,6 +8,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{Document, MAX_PARAGRAPHS, Paragraph};
+use text::{TextEdit, text_edits};
 
 pub const DOCS_COMPARE_MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
 pub const DOCS_COMPARE_MAX_WORK: usize = 2_000_000;
@@ -42,6 +45,28 @@ impl DocsCompareFormat {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompareInlineDecision {
+    pub change: usize,
+    pub span: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompareInlineSelection {
+    pub plan: String,
+    pub spans: Vec<CompareInlineDecision>,
+}
+
+pub(crate) enum ComparisonSelection<'a> {
+    Paragraphs(Option<&'a [usize]>),
+    Inline {
+        paragraphs: &'a [usize],
+        selection: &'a CompareInlineSelection,
+    },
+}
+
 #[derive(Clone, Copy)]
 struct BlockChange {
     at: usize,
@@ -59,7 +84,17 @@ struct Plan<'a> {
     proposed: HashSet<&'a str>,
 }
 
-pub(crate) struct ComparisonPatch(Vec<(BlockChange, Option<Paragraph>)>);
+pub(crate) struct ComparisonPatch(Vec<ParagraphPatch>);
+
+struct ParagraphPatch {
+    change: BlockChange,
+    replacement: Option<Paragraph>,
+    inline: Vec<(Range<usize>, usize)>,
+}
+
+fn eligible_inline(old: &Paragraph, new: &Paragraph, edits: &[TextEdit]) -> bool {
+    !edits.is_empty() && old.style == new.style && old.page_break_after == new.page_break_after
+}
 
 fn equal_blocks<T: PartialEq>(
     a: &[T],
@@ -128,72 +163,6 @@ fn patches(
             previous = (a + 1, b + 1);
             (!changes.0.is_empty() || !changes.1.is_empty()).then_some(changes)
         })
-}
-
-fn split_text(text: &str, granularity: CompareGranularity) -> (Vec<&str>, Vec<usize>) {
-    let mut units = Vec::new();
-    let mut char_indices = Vec::new();
-    let mut previous_byte = 0;
-    let mut previous_spaces = None;
-    for (offset, (byte, ch)) in text.char_indices().enumerate() {
-        let spaces = ch.is_whitespace();
-        let boundary =
-            matches!(granularity, CompareGranularity::Character) || previous_spaces != Some(spaces);
-        if boundary {
-            if byte > 0 {
-                units.push(&text[previous_byte..byte]);
-            }
-            char_indices.push(offset);
-            previous_byte = byte;
-        }
-        previous_spaces = Some(spaces);
-    }
-    if !text.is_empty() {
-        units.push(&text[previous_byte..]);
-    }
-    char_indices.push(text.chars().count());
-    (units, char_indices)
-}
-
-#[derive(Serialize)]
-struct Span {
-    start: usize,
-    end: usize,
-    text: String,
-}
-
-#[derive(Serialize)]
-struct TextEdit {
-    original: Span,
-    revised: Span,
-}
-
-fn span(units: &[&str], offsets: &[usize], range: Range<usize>) -> Span {
-    Span {
-        start: offsets[range.start],
-        end: offsets[range.end],
-        text: units[range].concat(),
-    }
-}
-
-fn text_edits(
-    a: &str,
-    b: &str,
-    granularity: CompareGranularity,
-    work: &mut usize,
-) -> Result<Vec<TextEdit>, String> {
-    if a == b {
-        return Ok(Vec::new());
-    }
-    let (old, a_offsets) = split_text(a, granularity);
-    let (new, b_offsets) = split_text(b, granularity);
-    let matches = equal_blocks(&old, &new, work)?;
-    Ok(patches(old.len(), new.len(), matches)
-        .map(|(a, b)| TextEdit {
-            original: span(&old, &a_offsets, a),
-            revised: span(&new, &b_offsets, b),
-        })
-        .collect())
 }
 
 fn same_story(document: &Document, revised: bool) -> Result<&[Paragraph], String> {
@@ -281,49 +250,151 @@ fn plan<'a>(
 }
 
 impl Plan<'_> {
-    fn view(&self) -> Result<Value, String> {
+    fn compared_text(&self) -> Result<(Vec<Vec<TextEdit>>, String), String> {
         let mut work = self.work;
-        let changes = self.changes.iter().enumerate().map(|(index, change)| {
-            let old = change.original.map(|index| &self.original[index]);
-            let new = change.revised.map(|index| &self.revised[index]);
-            let (kind, text, formatting) = match (old, new) {
-                (Some(old), Some(new)) => {
-                    let text = text_edits(&old.text, &new.text, self.granularity, &mut work)?;
-                    let formatting = old.style != new.style || old.runs != new.runs || old.page_break_after != new.page_break_after;
-                    (if old.text == new.text { "format" } else { "replace" }, text, formatting)
+        let mut digest = Sha256::new();
+        digest.update(b"liris/docs/compare/inline/1");
+        digest.update(self.digest.as_bytes());
+        let text = self
+            .changes
+            .iter()
+            .map(|change| {
+                let edits = match change.original.zip(change.revised) {
+                    Some((old, new)) => text_edits(
+                        &self.original[old].text,
+                        &self.revised[new].text,
+                        self.granularity,
+                        &mut work,
+                    )?,
+                    None => Vec::new(),
+                };
+                digest.update((edits.len() as u64).to_le_bytes());
+                for edit in &edits {
+                    for offset in [
+                        edit.original.start,
+                        edit.original.end,
+                        edit.revised.start,
+                        edit.revised.end,
+                    ] {
+                        digest.update((offset as u64).to_le_bytes());
+                    }
                 }
-                (None, Some(_)) => ("insert", Vec::new(), false),
-                (Some(_), None) => ("remove", Vec::new(), false),
-                (None, None) => unreachable!(),
-            };
-            Ok(json!({
-                "id":index + 1,"kind":kind,"original_index":change.original,"revised_index":change.revised,
-                "at":change.at,"original":old,"revised":new,"text_changes":text,"formatting":formatting,
-                "blocked":old.is_some_and(|paragraph| self.proposed.contains(paragraph.id.as_str()))
-            }))
-        }).collect::<Result<Vec<_>, String>>()?;
-        Ok(json!({"plan":self.digest,"granularity":self.granularity,
-            "original_paragraphs":self.original.len(),"revised_paragraphs":self.revised.len(),
-            "changes":changes}))
+                Ok(edits)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok((text, format!("{:x}", digest.finalize())))
     }
 
-    fn accept(self, digest: &str, selected: Option<&[usize]>) -> Result<ComparisonPatch, String> {
+    fn view(&self) -> Result<Value, String> {
+        let (text, inline_plan) = self.compared_text()?;
+        let changes = self.changes.iter().zip(text).enumerate().map(|(index, (change, edits))| {
+            let old = change.original.map(|index| &self.original[index]);
+            let new = change.revised.map(|index| &self.revised[index]);
+            let (kind, formatting, inline_eligible) = match (old, new) {
+                (Some(old), Some(new)) => {
+                    let formatting = old.style != new.style || old.runs != new.runs || old.page_break_after != new.page_break_after;
+                    let kind = if old.text == new.text { "format" } else { "replace" };
+                    (kind, formatting, eligible_inline(old, new, &edits))
+                }
+                (None, Some(_)) => ("insert", false, false),
+                (Some(_), None) => ("remove", false, false),
+                (None, None) => unreachable!(),
+            };
+            let text_changes = edits.iter().enumerate().map(|(index, edit)| {
+                json!({"id":index+1,"original":edit.original,"revised":edit.revised})
+            }).collect::<Vec<_>>();
+            json!({
+                "id":index + 1,"kind":kind,"original_index":change.original,"revised_index":change.revised,
+                "at":change.at,"original":old,"revised":new,"text_changes":text_changes,"formatting":formatting,
+                "inline_eligible":inline_eligible,
+                "blocked":old.is_some_and(|paragraph| self.proposed.contains(paragraph.id.as_str()))
+            })
+        }).collect::<Vec<_>>();
+        Ok(
+            json!({"plan":self.digest,"inline_plan":inline_plan,"granularity":self.granularity,
+            "original_paragraphs":self.original.len(),"revised_paragraphs":self.revised.len(),
+            "changes":changes}),
+        )
+    }
+
+    fn paragraph_ids(&self, ids: &[usize]) -> Result<HashSet<usize>, String> {
+        let unique = ids.iter().copied().collect::<HashSet<_>>();
+        if ids.len() != unique.len() || ids.iter().any(|&id| id == 0 || id > self.changes.len()) {
+            return Err("Choose distinct paragraph comparison change IDs.".into());
+        }
+        Ok(unique)
+    }
+
+    fn inline_ids(
+        &self,
+        selection: &CompareInlineSelection,
+        paragraphs: &HashSet<usize>,
+        text: &[Vec<TextEdit>],
+    ) -> Result<HashMap<usize, HashSet<usize>>, String> {
+        if selection.spans.is_empty() {
+            return Err("Choose at least one inline comparison span.".into());
+        }
+        let mut spans = HashMap::<_, HashSet<_>>::new();
+        for &CompareInlineDecision { change, span } in &selection.spans {
+            if paragraphs.contains(&change) {
+                return Err(
+                    "Choose a paragraph or its inline spans, each as a single decision.".into(),
+                );
+            }
+            let index = change
+                .checked_sub(1)
+                .filter(|&index| index < self.changes.len())
+                .ok_or("Unknown paragraph comparison change ID.")?;
+            let Some((old, new)) = self.changes[index]
+                .original
+                .zip(self.changes[index].revised)
+            else {
+                return Err("Inline decisions require a replacement paragraph with matching paragraph properties.".into());
+            };
+            if !eligible_inline(&self.original[old], &self.revised[new], &text[index]) {
+                return Err(
+                    "Inline decisions require changed text and matching paragraph properties."
+                        .into(),
+                );
+            }
+            if span == 0
+                || span > text[index].len()
+                || !spans.entry(change).or_default().insert(span)
+            {
+                return Err("Choose distinct inline span IDs from the reviewed paragraph.".into());
+            }
+        }
+        Ok(spans)
+    }
+
+    fn accept(
+        self,
+        digest: &str,
+        selection: ComparisonSelection<'_>,
+    ) -> Result<ComparisonPatch, String> {
         if self.digest != digest {
             return Err("The comparison plan changed. Compare the documents again before accepting changes.".into());
         }
-        // Require the same bounded text comparison the preview uses.
-        self.view()?;
-        let selected = if let Some(ids) = selected {
-            let unique = ids.iter().copied().collect::<HashSet<_>>();
-            if unique.is_empty()
-                || ids.len() != unique.len()
-                || ids.iter().any(|&id| id == 0 || id > self.changes.len())
-            {
+        let (text, inline_digest) = self.compared_text()?;
+        let (selected, inline) = match selection {
+            ComparisonSelection::Paragraphs(Some([])) => {
                 return Err("Choose a nonempty set of distinct comparison change IDs.".into());
             }
-            Some(unique)
-        } else {
-            None
+            ComparisonSelection::Paragraphs(ids) => (
+                ids.map(|ids| self.paragraph_ids(ids)).transpose()?,
+                HashMap::new(),
+            ),
+            ComparisonSelection::Inline {
+                paragraphs,
+                selection,
+            } => {
+                if inline_digest != selection.plan {
+                    return Err("The inline comparison plan changed. Compare the documents again before accepting spans.".into());
+                }
+                let paragraphs = self.paragraph_ids(paragraphs)?;
+                let spans = self.inline_ids(selection, &paragraphs, &text)?;
+                (Some(paragraphs), spans)
+            }
         };
         let mut used = self
             .original
@@ -331,11 +402,26 @@ impl Plan<'_> {
             .map(|paragraph| paragraph.id.clone())
             .collect::<HashSet<_>>();
         let mut edits = Vec::new();
-        for (index, change) in self.changes.into_iter().enumerate() {
-            if selected
-                .as_ref()
-                .is_some_and(|ids| !ids.contains(&(index + 1)))
-            {
+        for (index, (change, text)) in self.changes.into_iter().zip(text).enumerate() {
+            let id = index + 1;
+            if let Some(spans) = inline.get(&id) {
+                let old = &self.original[change.original.expect("validated inline original")];
+                let new = &self.revised[change.revised.expect("validated inline revised")];
+                let (replacement, inline) = apply_inline(
+                    old,
+                    new,
+                    text.iter()
+                        .enumerate()
+                        .filter_map(|(index, edit)| spans.contains(&(index + 1)).then_some(edit)),
+                );
+                edits.push(ParagraphPatch {
+                    change,
+                    replacement: Some(replacement),
+                    inline,
+                });
+                continue;
+            }
+            if selected.as_ref().is_some_and(|ids| !ids.contains(&id)) {
                 continue;
             }
             let replacement = change.revised.map(|revised| {
@@ -343,7 +429,7 @@ impl Plan<'_> {
                 paragraph.id = if let Some(original) = change.original {
                     self.original[original].id.clone()
                 } else {
-                    let base = format!("compare-{}-{}", &self.digest[..12], index + 1);
+                    let base = format!("compare-{}-{id}", &self.digest[..12]);
                     let mut next = base.clone();
                     let mut suffix = 1;
                     while !used.insert(next.clone()) {
@@ -354,10 +440,89 @@ impl Plan<'_> {
                 };
                 paragraph
             });
-            edits.push((change, replacement));
+            edits.push(ParagraphPatch {
+                change,
+                replacement,
+                inline: Vec::new(),
+            });
         }
         Ok(ComparisonPatch(edits))
     }
+}
+
+fn apply_inline<'a>(
+    old: &Paragraph,
+    new: &Paragraph,
+    edits: impl Iterator<Item = &'a TextEdit>,
+) -> (Paragraph, Vec<(Range<usize>, usize)>) {
+    let old_offsets = scalar_offsets(&old.text);
+    let new_offsets = scalar_offsets(&new.text);
+    let mut replacement = Paragraph {
+        id: old.id.clone(),
+        text: String::new(),
+        style: old.style,
+        runs: Vec::new(),
+        page_break_after: old.page_break_after,
+    };
+    let mut output_offset = 0;
+    let mut offsets = Vec::new();
+    let mut cursor = 0;
+    for edit in edits {
+        let source = edit.original.start..edit.original.end;
+        let target = edit.revised.start..edit.revised.end;
+        append_inline(
+            &mut replacement,
+            old,
+            &old_offsets,
+            cursor..source.start,
+            &mut output_offset,
+        );
+        append_inline(
+            &mut replacement,
+            new,
+            &new_offsets,
+            target.clone(),
+            &mut output_offset,
+        );
+        cursor = source.end;
+        offsets.push((source, target.len()));
+    }
+    append_inline(
+        &mut replacement,
+        old,
+        &old_offsets,
+        cursor..old_offsets.len() - 1,
+        &mut output_offset,
+    );
+    (replacement, offsets)
+}
+
+fn scalar_offsets(text: &str) -> Vec<usize> {
+    text.char_indices()
+        .map(|(index, _)| index)
+        .chain([text.len()])
+        .collect()
+}
+
+fn append_inline(
+    result: &mut Paragraph,
+    source: &Paragraph,
+    offsets: &[usize],
+    range: Range<usize>,
+    output_offset: &mut usize,
+) {
+    result
+        .text
+        .push_str(&source.text[offsets[range.start]..offsets[range.end]]);
+    for run in super::inline::mark_range(&source.runs, range.start, range.end) {
+        super::inline::Run::append(
+            &mut result.runs,
+            *output_offset + run.start - range.start,
+            *output_offset + run.end - range.start,
+            run.marks(),
+        );
+    }
+    *output_offset += range.len();
 }
 
 impl ComparisonPatch {
@@ -381,9 +546,9 @@ impl Document {
         revised: &Document,
         granularity: CompareGranularity,
         digest: &str,
-        selected: Option<&[usize]>,
+        selection: ComparisonSelection<'_>,
     ) -> Result<ComparisonPatch, String> {
-        plan(self, revised, granularity)?.accept(digest, selected)
+        plan(self, revised, granularity)?.accept(digest, selection)
     }
 
     pub(crate) fn apply_paragraph_comparison(
@@ -396,7 +561,12 @@ impl Document {
             .enumerate()
             .peekable();
         let mut result = Vec::new();
-        for (change, replacement) in patch.0 {
+        for ParagraphPatch {
+            change,
+            replacement,
+            inline,
+        } in patch.0
+        {
             while original.peek().is_some_and(|(index, _)| *index < change.at) {
                 result.push(original.next().expect("peeked paragraph").1);
             }
@@ -407,7 +577,18 @@ impl Document {
                     .ok_or("comparison no longer fits the original text")?;
                 docs.review.require_editable(&old.id)?;
                 if let Some(new) = &replacement {
-                    docs.review.rebase_comments(&old.id, &old.text, &new.text);
+                    if inline.is_empty() {
+                        docs.review.rebase_comments(&old.id, &old.text, &new.text);
+                    } else {
+                        for (range, new_len) in inline.into_iter().rev() {
+                            docs.review.rebase_comment_span(
+                                &old.id,
+                                range.start,
+                                range.end,
+                                range.start + new_len,
+                            );
+                        }
+                    }
                 } else {
                     docs.review.detach_comments(&old.id);
                 }
@@ -442,7 +623,7 @@ mod tests {
                 &new,
                 CompareGranularity::Word,
                 view["plan"].as_str().unwrap(),
-                None,
+                ComparisonSelection::Paragraphs(None),
             )
             .unwrap();
         let mut accepted = old.clone();

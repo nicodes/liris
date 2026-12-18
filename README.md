@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8329b864b68ed3e4c66246cf341f4858b3110224475e7f683036849bafed3d99 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: eb900b5b69569474629a28fcbbcaf834caba329a5779de08307c320516f1301f -->
 
 # Liris
 
@@ -2347,6 +2347,22 @@ liris audio inspect original.json quieter
 
 Inspect the return before approving it. The new clip starts muted at the requested position so the original mix stays audible. Mute the original and unmute the new clip to audition this full-length example. If the project has changed, export a fresh request. A request covers up to one million sample frames.
 
+### Read a VST3 bundle without loading the plug-in
+
+To check an effect before sending a track to a host, select the local `.vst3` directory explicitly.
+
+```sh
+liris audio describe inspect-vst3
+```
+
+```text
+liris audio inspect-vst3 "./Local Filter.vst3"
+```
+
+The CLI reports declared audio classes from `Contents/Resources/moduleinfo.json` and fingerprints module files in supported Linux, Windows and macOS bundle locations. A matching file header identifies an architecture. It cannot establish whether the effect will load or whether you can trust it. Compare the reported SHA-256 with a trusted value.
+
+In **Audio → External plug-in bounce → Inspect VST3 identity**, choose the manifest or module file to view its digest locally. The browser reads the files without uploading or executing them. Inspecting metadata leaves the bounce approval unchanged. The manifest limit is 256 KiB and 256 class declarations. Each module can be up to 128 MiB.
+
 ### Process one local CLAP effect offline
 
 You can use a trusted CLAP effect instead of a separate host to produce the return WAV. This optional command runs on x86-64 GNU/Linux as a non-root user. It needs `/usr/bin/bwrap` with file descriptor mounts and user namespace restrictions, and the supported glibc library layout. If isolation is unavailable the command fails. Studio never scans for or launches plug-ins.
@@ -3629,6 +3645,23 @@ liris docs export museum.json hours.txt --format txt
 Here only the closing time changes. Python 3 reads the plan digest from the preview. Use `--changes 1,3` for several paragraph changes or `--all` for every change. Repeat the same `--level` option on both commands. A revised file that changes the plan or a new project revision needs a fresh comparison.
 
 For stdin, use `-` and specify `--format txt`, `--format docx` or `--format native`. This workflow compares paragraph text, styles, marks and page breaks. Rich report blocks and incoming comments or unresolved proposals need separate review. Other workspaces in a project stay separate.
+
+### Keep only part of a paragraph revision
+
+Open **Choose individual changes** in the comparison and check the edits you want. To keep a whole paragraph instead, select its paragraph checkbox. A single acceptance can mix whole paragraphs and individual edits on other paragraphs.
+
+```sh
+printf '%s' 'Meet at noon near the east door.' > meeting.txt
+printf '%s' 'Meet at four near the west door.' > new-meeting.txt
+liris docs import meeting.json meeting.txt
+liris docs compare meeting.json new-meeting.txt --level word --if-revision 0 > meeting-review.json
+liris docs accept-comparison meeting.json new-meeting.txt --level word --inline 1:2 --plan "$(python3 -c 'import json; print(json.load(open("meeting-review.json"))["plan"])')" --inline-plan "$(python3 -c 'import json; print(json.load(open("meeting-review.json"))["inline_plan"])')" --if-revision 0
+liris docs export meeting.json chosen.txt --format txt
+```
+
+This keeps noon and changes east to west. In `--inline 1:2` the first number is the paragraph change ID and the second is its text change ID. Select several with `--inline 1:2,1:4`. Review the returned IDs at the chosen granularity. Supply both digests from that preview and its exact revision when accepting the selection.
+
+An individual edit copies its revised text and direct formatting. Paragraph style and page breaks require a whole paragraph decision. A comment on replaced text can lose its anchor. Reopen the comparison for a fresh set of IDs after any edits.
 
 ### Review a draft
 

@@ -31283,6 +31283,89 @@ fn photo_dimensions_reject_lossy_layered_resize_without_writes() {
 }
 
 #[test]
+fn audio_inspects_explicit_vst3_bundle_identity_without_loading_code() {
+    use sha2::{Digest, Sha256};
+
+    let ws = Workspace::new();
+    let bundle = ws.0.join("Fixture.vst3/Contents");
+    fs::create_dir_all(bundle.join("Resources")).unwrap();
+    fs::create_dir_all(bundle.join("x86_64-linux")).unwrap();
+    fs::create_dir_all(bundle.join("aarch64-linux")).unwrap();
+    let manifest = json!({
+        "Name":"Fixture","Version":"1.2.3",
+        "Classes":[
+            {"CID":"00112233445566778899aabbccddeeff","Name":"Gain","Category":"Audio Module Class",
+            "Vendor":"Fixture Audio","Version":"1.2.3","SDKVersion":"VST 3.7.9","Sub Categories":["Fx"]},
+            {"CID":"102132435465768798a9bacbdcedfe0f","Name":"Controller","Category":"Component Controller Class"}
+        ]
+    });
+    let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+    let metadata = bundle.join("Resources/moduleinfo.json");
+    fs::write(&metadata, &manifest_bytes).unwrap();
+    let mut elf = [0; 64];
+    elf[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    elf[16] = 3;
+    elf[18] = 62;
+    fs::write(bundle.join("x86_64-linux/Fixture.so"), elf).unwrap();
+    fs::write(bundle.join("aarch64-linux/Fixture.so"), elf).unwrap();
+    let args = ["inspect-vst3", "Fixture.vst3"];
+    let result = ws.workspace_ok("audio", &args);
+    assert_eq!(result["bundle"], "Fixture.vst3");
+    assert_eq!(result["loaded"], false);
+    let manifest = &result["manifest"];
+    assert_eq!(manifest["status"], "declared");
+    assert_eq!(
+        manifest["sha256"],
+        format!("{:x}", Sha256::digest(&manifest_bytes))
+    );
+    assert_eq!(manifest["classes"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        manifest["classes"][0]["class_id"],
+        "00112233445566778899AABBCCDDEEFF"
+    );
+    assert_eq!(
+        manifest["classes"][0]["id"],
+        "vst3:00112233445566778899AABBCCDDEEFF"
+    );
+    assert_eq!(manifest["classes"][0]["is_instrument"], false);
+    let modules = result["modules"].as_array().unwrap();
+    assert_eq!(modules[0]["identity"]["status"], "recognized_header");
+    assert_eq!(
+        modules[0]["identity"]["sha256"],
+        format!("{:x}", Sha256::digest(elf))
+    );
+    assert_eq!(modules[1]["identity"]["status"], "incompatible_header");
+    assert_eq!(modules[2]["identity"]["status"], "missing");
+    assert_eq!(fs::read(&metadata).unwrap(), manifest_bytes);
+    fs::remove_file(&metadata).unwrap();
+    assert_eq!(
+        ws.workspace_ok("audio", &args)["manifest"]["status"],
+        "missing"
+    );
+    fs::write(&metadata, b"invalid metadata").unwrap();
+    assert_eq!(
+        ws.workspace_ok("audio", &args)["manifest"]["status"],
+        "invalid"
+    );
+    for invalid in [
+        json!({"Name":7,"Classes":[]}).to_string().into_bytes(),
+        json!({"Classes":[{"CID":"00112233445566778899AABBCCDDEEﬀ","Name":"Gain","Category":"Audio Module Class"}]}).to_string().into_bytes(),
+        json!({"Classes":[{"CID":"00112233445566778899AABBCCDDEEFF","Name":"Gain","Category":"Audio Module Class","Vendor":null}]}).to_string().into_bytes(),
+        b"{\"Classes\":[],\"Name\":\"\xff\"}".to_vec(),
+    ] {
+        fs::write(&metadata, invalid).unwrap();
+        assert_eq!(ws.workspace_ok("audio", &args)["manifest"]["status"], "invalid");
+    }
+    ws.workspace_fails("audio", &["inspect-vst3", ".."]);
+    #[cfg(unix)]
+    {
+        fs::remove_file(&metadata).unwrap();
+        std::os::unix::fs::symlink(bundle.join("x86_64-linux/Fixture.so"), &metadata).unwrap();
+        ws.workspace_fails("audio", &args);
+    }
+}
+
+#[test]
 fn cli_descriptions_cover_advertised_commands_in_every_workspace_without_project_io() {
     let workspace = Workspace::new();
     for (namespace, detailed_aliases) in [
@@ -33404,6 +33487,163 @@ fn docs_pivot_controls_safely_drill_into_typed_groups_at_sheet_bounds() {
     let flat = docs(&["read-range", "opened.json", "sheet-1", "IS65530:IV65533"]);
     assert_eq!(flat["rows"], refreshed["rows"]);
     workspace.workspace_fails("docs", &["read-pivot", "opened.json", "sheet-1", "report"]);
+}
+
+#[test]
+fn docs_paragraph_comparison_accepts_inline_choices_with_exact_marks_and_comments() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    fs::write(
+        workspace.0.join("original.txt"),
+        "red keep blue end\nA Café note 🧑🏽‍🦽.\nSame\nSame\nTail\nNorth slow route",
+    )
+    .unwrap();
+    fs::write(
+        workspace.0.join("revised.txt"),
+        "amber keep green end!\nA Café note 🧑🏻‍🦽.\nSame\nSame\nTail\nNorth route",
+    )
+    .unwrap();
+    docs(&["import", PROJECT, "original.txt"]);
+    docs(&["import", "revised.json", "revised.txt"]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"set_paragraph","id":"p-1","runs":[{"start":0,"end":3,"bold":true},{"start":4,"end":8,"italic":true},{"start":9,"end":13,"underline":true},{"start":14,"end":17,"strike":true}]},
+        {"op":"add_comment","id":"between","paragraph":"p-1","start":4,"end":8,"author":"Pat","text":"between applied edits"},
+        {"op":"add_comment","id":"ignored","paragraph":"p-1","start":9,"end":13,"author":"Pat","text":"unchanged decision"}
+    ]"#,
+    ]);
+    docs(&[
+        "apply",
+        "revised.json",
+        r#"[
+        {"op":"set_paragraph","id":"p-1","runs":[{"start":0,"end":6,"bold":true},{"start":11,"end":16,"italic":true},{"start":20,"end":21,"strike":true}]},
+        {"op":"set_paragraph","id":"p-5","style":"heading-2"}
+    ]"#,
+    ]);
+
+    let preview = docs(&["compare", PROJECT, "revised.json", "--level", "character"]);
+    let changes = preview["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 4);
+    let edits = changes[0]["text_changes"].as_array().unwrap();
+    assert_eq!(edits[0]["original"]["text"], "red");
+    assert_eq!(edits[1]["original"]["text"], "blue");
+    assert_eq!(edits[2]["revised"]["text"], "!");
+    let emoji = &changes[1]["text_changes"];
+    assert_eq!(emoji[0]["revised"]["text"], "é");
+    assert_eq!(emoji[1]["original"]["text"], "🧑🏽‍🦽");
+    assert_eq!(emoji[1]["revised"]["text"], "🧑🏻‍🦽");
+    assert_eq!(changes[2]["kind"], "format");
+    assert_eq!(changes[2]["inline_eligible"], false);
+    assert_eq!(changes[3]["text_changes"][0]["original"]["text"], "slow ");
+    assert_eq!(changes[3]["text_changes"][0]["revised"]["text"], "");
+
+    let plan = preview["plan"].as_str().unwrap();
+    let inline_plan = preview["inline_plan"].as_str().unwrap();
+    let revision = preview["revision"].as_u64().unwrap().to_string();
+    let selected = "1:1,1:3,2:2,4:1";
+    let base = [
+        "accept-comparison",
+        PROJECT,
+        "revised.json",
+        "--level",
+        "character",
+        "--plan",
+        plan,
+    ];
+    let args = |revision: &str, spans: &str, inline_plan: &str, extra: &[&str]| {
+        let mut args = base.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        args.extend(
+            [
+                "--if-revision",
+                revision,
+                "--inline",
+                spans,
+                "--inline-plan",
+                inline_plan,
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+        args.extend(extra.iter().map(|value| (*value).to_owned()));
+        args
+    };
+    let invalid = |args: Vec<String>| {
+        workspace.workspace_fails("docs", &args.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let before = docs(&["inspect", PROJECT]);
+    let bytes = fs::read(workspace.0.join(PROJECT)).unwrap();
+    invalid(args(&revision, selected, inline_plan, &["--changes", "1"]));
+    invalid(args(&revision, "1:1,1:1", inline_plan, &[]));
+    invalid(args(&revision, "1:99", inline_plan, &[]));
+    invalid(args(&revision, "3:1", inline_plan, &[]));
+    invalid(args(&revision, selected, &"0".repeat(64), &[]));
+    invalid(args("0", selected, inline_plan, &[]));
+    let revised_bytes = fs::read(workspace.0.join("revised.json")).unwrap();
+    docs(&[
+        "set-paragraph",
+        "revised.json",
+        "p-1",
+        "--text",
+        "Updated revised input.",
+    ]);
+    invalid(args(&revision, selected, inline_plan, &[]));
+    fs::write(workspace.0.join("revised.json"), revised_bytes).unwrap();
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), bytes);
+
+    let selection = args(&revision, selected, inline_plan, &["--changes", "3"]);
+    docs(&selection.iter().map(String::as_str).collect::<Vec<_>>());
+    let accepted = docs(&["inspect", PROJECT]);
+    let paragraph = &accepted["docs"]["paragraphs"][0];
+    assert_eq!(paragraph["text"], "amber keep blue end!");
+    assert_eq!(
+        paragraph["runs"],
+        json!([
+            {"start":0,"end":5,"bold":true},
+            {"start":6,"end":10,"italic":true},
+            {"start":11,"end":15,"underline":true},
+            {"start":16,"end":20,"strike":true}
+        ])
+    );
+    assert_eq!(accepted["docs"]["paragraphs"][1]["text"], "A Café note 🧑🏻‍🦽.");
+    assert_eq!(accepted["docs"]["paragraphs"][2]["id"], "p-3");
+    assert_eq!(accepted["docs"]["paragraphs"][3]["id"], "p-4");
+    assert_eq!(accepted["docs"]["paragraphs"][4]["style"], "heading-2");
+    assert_eq!(accepted["docs"]["paragraphs"][5]["text"], "North route");
+    let comments = accepted["docs"]["review"]["comments"].as_array().unwrap();
+    assert_eq!(
+        (
+            comments[0]["anchor"]["start"].as_u64(),
+            comments[0]["anchor"]["end"].as_u64()
+        ),
+        (Some(6), Some(10))
+    );
+    assert_eq!(
+        (
+            comments[1]["anchor"]["start"].as_u64(),
+            comments[1]["anchor"]["end"].as_u64()
+        ),
+        (Some(11), Some(15))
+    );
+    assert_ne!(comments[0]["anchor"]["detached"], true);
+    assert_ne!(comments[1]["anchor"]["detached"], true);
+    docs(&["undo", PROJECT]);
+    assert_eq!(docs(&["inspect", PROJECT])["docs"], before["docs"]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"propose_paragraph","id":"pending","paragraph":"p-1","author":"Jen","text":"Proposed text."}
+    ]"#,
+    ]);
+    let blocked = docs(&["compare", PROJECT, "revised.json", "--level", "character"]);
+    assert_eq!(blocked["changes"][0]["blocked"], true);
+    assert_eq!(blocked["plan"], preview["plan"]);
+    let revision = blocked["revision"].as_u64().unwrap().to_string();
+    let unchanged = fs::read(workspace.0.join(PROJECT)).unwrap();
+    invalid(args(&revision, "1:1", inline_plan, &[]));
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), unchanged);
 }
 
 #[test]

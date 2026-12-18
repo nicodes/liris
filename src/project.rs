@@ -2163,6 +2163,45 @@ impl ProjectFile {
         digest: &str,
         selected: Option<&[usize]>,
     ) -> Result<Snapshot, ProjectError> {
+        self.apply_doc_comparison(
+            revised,
+            granularity,
+            expected,
+            digest,
+            crate::docs::compare::ComparisonSelection::Paragraphs(selected),
+        )
+    }
+
+    /// Applies reviewed inline spans and optional whole paragraphs as a guarded Undo step.
+    pub fn accept_doc_comparison_inline(
+        &self,
+        revised: &Document,
+        granularity: crate::CompareGranularity,
+        expected: u64,
+        digest: &str,
+        paragraphs: &[usize],
+        selection: &crate::CompareInlineSelection,
+    ) -> Result<Snapshot, ProjectError> {
+        self.apply_doc_comparison(
+            revised,
+            granularity,
+            expected,
+            digest,
+            crate::docs::compare::ComparisonSelection::Inline {
+                paragraphs,
+                selection,
+            },
+        )
+    }
+
+    fn apply_doc_comparison(
+        &self,
+        revised: &Document,
+        granularity: crate::CompareGranularity,
+        expected: u64,
+        digest: &str,
+        selection: crate::docs::compare::ComparisonSelection<'_>,
+    ) -> Result<Snapshot, ProjectError> {
         let snapshot = self.read()?;
         if expected != snapshot.revision {
             return Err(ProjectError::Conflict {
@@ -2171,7 +2210,7 @@ impl ProjectFile {
         }
         let patch = snapshot
             .document
-            .prepare_paragraph_comparison(revised, granularity, digest, selected)
+            .prepare_paragraph_comparison(revised, granularity, digest, selection)
             .map_err(ProjectError::InvalidEdit)?;
         if patch.is_empty() {
             return Ok(snapshot);

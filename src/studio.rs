@@ -675,7 +675,7 @@ pub(super) fn help() -> Value {
         "preview":"POST [PROJECT_PREFIX]/compare-docs",
         "accept":"POST [PROJECT_PREFIX]/accept-docs-comparison",
         "preview_fields":{"revision":"integer","source":"base64-encoded revised bytes","format":"txt|docx|native","granularity":"word|character"},
-        "accept_fields":{"plan":"preview plan digest","changes":"array of change IDs, omitted to accept all"},
+        "accept_fields":{"plan":"preview plan digest","changes":"array of whole change IDs, omitted to accept all or to select only inline spans","inline":{"plan":"preview inline_plan digest","spans":[{"change":"one-based change ID","span":"one-based text span ID"}]}},
         "input_limit":liris::DOCS_COMPARE_MAX_INPUT_BYTES,
     });
     help["sheet_pivots"] = json!({

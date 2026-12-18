@@ -123,9 +123,11 @@ pub(super) fn canonicalize(runs: Vec<Run>) -> Result<Vec<Run>, String> {
     Ok(canonical)
 }
 
-fn mark_range(runs: &[Run], start: usize, end: usize) -> impl Iterator<Item = Run> + '_ {
-    runs.iter()
-        .filter(move |run| run.start < end && run.end > start)
+pub(super) fn mark_range(runs: &[Run], start: usize, end: usize) -> impl Iterator<Item = Run> + '_ {
+    let from = runs.partition_point(|run| run.end <= start);
+    runs[from..]
+        .iter()
+        .take_while(move |run| start < end && run.start < end)
         .map(move |run| Run {
             start: run.start.max(start),
             end: run.end.min(end),

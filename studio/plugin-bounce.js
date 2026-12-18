@@ -3,6 +3,13 @@ function pluginBounceMarkup() {
     <form>
       <h2 id="plugin-bounce-title">External plug-in bounce</h2>
       <p>Process the request’s input.wav in a trusted external plug-in host you run offline. Return a stereo WAV with the same sample rate and frame count.</p>
+      <details id="plugin-bounce-vst3">
+        <summary>Inspect VST3 identity</summary>
+        <label>Bundle moduleinfo.json <input id="plugin-bounce-vst3-manifest" type="file" accept=".json,application/json"></label>
+        <label>Module binary <input id="plugin-bounce-vst3-binary" type="file"></label>
+        <p>Files stay in this browser. Class IDs come from the manifest.</p>
+        <output id="plugin-bounce-vst3-report"></output>
+      </details>
       <fieldset>
         <legend>Prepare request</legend>
         <label>Audio track <select id="plugin-bounce-track"></select></label>
@@ -109,6 +116,58 @@ function setupPluginBounce(context) {
     return {method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify(value)}
   }
 
+  async function inspectVst3() {
+    const manifest = get('vst3-manifest').files[0]
+    const binary = get('vst3-binary').files[0]
+    const report = get('vst3-report')
+    const current = () => dialog.open && get('vst3-manifest').files[0]===manifest
+      && get('vst3-binary').files[0]===binary
+    report.textContent = manifest || binary ? 'Reading selected files…' : ''
+    try {
+      const lines = []
+      const sha256 = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),
+        byte => byte.toString(16).padStart(2,'0')).join('')
+      if (manifest) {
+        if (manifest.size>256*1024) throw Error('moduleinfo.json exceeds 256 KiB.')
+        const bytes = await manifest.arrayBuffer()
+        let info
+        try { info=JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes)) }
+        catch { throw Error('moduleinfo.json must be valid UTF-8 JSON.') }
+        if (!Array.isArray(info?.Classes) || info.Classes.length>256) throw Error('Invalid VST3 class declaration.')
+        const text = value => typeof value==='string' && !/\p{Surrogate}/u.test(value)
+        if (['Name','Version'].some(key=>info[key]!=null&&!text(info[key]))) {
+          throw Error('Invalid VST3 module metadata.')
+        }
+        const ids = new Set(), classes = []
+        for (const item of info.Classes) {
+          if (!item || ['Category','CID','Name'].some(key=>!text(item[key]))
+            || ['Vendor','Version','SDKVersion'].some(key=>Object.hasOwn(item,key)&&!text(item[key]))
+            || Object.hasOwn(item,'Sub Categories') && (!Array.isArray(item['Sub Categories'])
+              || item['Sub Categories'].some(value=>!text(value)))) {
+            throw Error('Invalid VST3 class declaration.')
+          }
+          if (item.Category!=='Audio Module Class') continue
+          if (!/^[0-9a-fA-F]{32}$/.test(item.CID) || !item.Name.trim()) {
+            throw Error('Invalid VST3 audio class declaration.')
+          }
+          const id = item.CID.toUpperCase()
+          if (ids.has(id)) throw Error('Duplicate VST3 audio class ID.')
+          ids.add(id)
+          classes.push(item.Name+' · '+id)
+        }
+        lines.push('Manifest SHA-256 '+await sha256(bytes), ...classes)
+        if (!classes.length) lines.push('No audio classes declared.')
+      }
+      if (binary) {
+        if (binary.size>128*1024*1024) throw Error('Module exceeds 128 MiB.')
+        lines.push('Module SHA-256 '+await sha256(await binary.arrayBuffer()))
+      }
+      if (current()) report.textContent=lines.join('\n')
+    } catch (error) {
+      if (current()) report.textContent=error.message
+    }
+  }
+
   get('export').addEventListener('click',()=>perform(async()=>{
     const response=await send('plugin-bounce.zip',undefined,{track:get('track').value,from:get('start').value,to:get('end').value})
     if (!response.ok) await context.reply(response)
@@ -143,6 +202,7 @@ function setupPluginBounce(context) {
   }))
   for (const id of ['packet','wav','id','name']) get(id).addEventListener('input',clearReview)
   for (const id of ['track','start','end','consent']) get(id).addEventListener('input',sync)
+  for (const id of ['vst3-manifest','vst3-binary']) get(id).addEventListener('change',inspectVst3)
   get('close').addEventListener('click',()=>dialog.close())
   dialog.addEventListener('cancel',event=>{if(working)event.preventDefault()})
   dialog.addEventListener('close',context.focus)
@@ -152,6 +212,8 @@ function setupPluginBounce(context) {
     if (dialog.open) return
     pin=context.revision();trackInfo=null;stale=false
     dialog.querySelector('form').reset()
+    get('vst3').open=false
+    get('vst3-report').textContent=''
     clearReview()
     dialog.showModal()
     return perform(()=>readTracks(true))

@@ -10,6 +10,7 @@ pub(crate) use offline_clap::linux::{
 };
 pub(crate) mod recording;
 pub(crate) mod strip_silence;
+pub(crate) mod vst3;
 
 use std::{
     fs::File,
@@ -86,6 +87,7 @@ pub(super) const VERBS: &[&str] = &[
     "inspect-plugin-bounce",
     "import-plugin-bounce",
     "process-plugin-bounce",
+    "inspect-vst3",
     "apply",
     "undo",
     "redo",

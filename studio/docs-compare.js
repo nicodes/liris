@@ -92,6 +92,55 @@ const docsComparison = (() => {
     return details
   }
 
+  function inlineChoices(change) {
+    const details = document.createElement('details')
+    details.className = 'docs-compare-inline'
+    const summary = document.createElement('summary')
+    summary.textContent = 'Choose individual changes'
+    details.append(summary)
+    details.addEventListener('toggle', () => {
+      if (!details.open || details.childElementCount > 1) return
+      const fields = document.createElement('div')
+      if (change.formatting) {
+        const note = document.createElement('small')
+        note.textContent = 'Selected spans also apply their revised direct marks.'
+        fields.append(note)
+      }
+      for (const edit of change.text_changes) {
+        const input = document.createElement('input')
+        input.type = 'checkbox'
+        input.dataset.span = String(edit.id)
+        input.dataset.change = String(change.id)
+        const label = document.createElement('label')
+        const parts = document.createElement('span')
+        const old = edit.original.text, revised = edit.revised.text
+        parts.append(old ? revised ? 'Replace ' : 'Remove ' : 'Insert ')
+        if (old) parts.append(inlineExcerpt('del', old))
+        if (old && revised) parts.append(' with ')
+        if (revised) parts.append(inlineExcerpt('ins', revised))
+        label.append(input,parts)
+        fields.append(label)
+      }
+      details.append(fields)
+      sync()
+    })
+    return details
+  }
+
+  function inlineExcerpt(tag, text) {
+    const excerpt = document.createElement(tag)
+    let display = '', count = 0
+    for (const char of text) {
+      if (++count > 36) {
+        display += '…'
+        break
+      }
+      display += char
+    }
+    excerpt.textContent = text.trim() ? display : scalarSummary([{text}])
+    return excerpt
+  }
+
   function showChanges() {
     const old = el('changes')
     old.replaceChildren()
@@ -100,8 +149,9 @@ const docsComparison = (() => {
       const title = document.createElement('label')
       const input = document.createElement('input')
       input.type = 'checkbox'
+      input.dataset.whole = ''
       input.value = String(change.id)
-      input.disabled = change.blocked
+      if (change.blocked) input.dataset.blocked = ''
       const position = (change.original_index ?? change.revised_index) + 1
       const kinds = {insert:'Insert',remove:'Remove',replace:'Replace',format:'Formatting only'}
       title.append(input,kinds[change.kind] + ' · Paragraph ' + position)
@@ -112,7 +162,9 @@ const docsComparison = (() => {
         card.append(status)
       } else if (change.formatting) {
         const status = document.createElement('p')
-        status.textContent = 'Includes paragraph style, direct marks or page break changes.'
+        status.textContent = change.inline_eligible || !change.text_changes.length
+          ? 'Includes paragraph style, direct marks or page break changes.'
+          : 'Select the whole paragraph to apply its style or page break change.'
         card.append(status)
       }
       const sides = document.createElement('div')
@@ -123,6 +175,7 @@ const docsComparison = (() => {
         paragraph('Revised',change.revised,edits.map(edit=>edit.revised),'ins'),
       ].filter(Boolean))
       card.append(sides)
+      if (change.inline_eligible && !change.blocked) card.append(inlineChoices(change))
       if (edits.length || change.kind==='insert' || change.kind==='remove') {
         card.append(characterDetail(change,edits))
       }
@@ -131,25 +184,38 @@ const docsComparison = (() => {
     sync()
   }
 
-  function allChoices() {
-    return [...el('changes').querySelectorAll('input:not(:disabled)')]
+  function wholeChoices() {
+    return [...el('changes').querySelectorAll('input[data-whole]:not([data-blocked])')]
+  }
+
+  function selectedSpans() {
+    return [...el('changes').querySelectorAll('input[data-span]:checked')].map(input=>({
+      change:Number(input.dataset.change),span:Number(input.dataset.span),
+    }))
   }
 
   function sync() {
     if (!session) return
-    const choices = allChoices()
+    const choices = wholeChoices()
     const selected = choices.filter(choice=>choice.checked).length
+    const spans = selectedSpans().length
+    const count = selected + spans
     const stale = session.plan && session.plan.revision!==doc.revision
     el('file').disabled = session.working
     el('level').disabled = session.working
     el('preview').disabled = session.working
     el('close').disabled = session.working
+    for (const input of el('changes').querySelectorAll('input')) {
+      input.disabled = session.working || input.hasAttribute('data-blocked')
+    }
     el('selection').hidden = !session.plan?.changes.length
     el('all').disabled = session.working || stale || !choices.length
     el('all').checked = choices.length>0 && selected===choices.length
-    el('all').indeterminate = selected>0 && selected<choices.length
-    el('accept').disabled = session.working || stale || !selected
-    el('selected-count').textContent = selected===1 ? '1 selected' : selected + ' selected'
+    el('all').indeterminate = count>0 && selected<choices.length
+    el('accept').disabled = session.working || stale || !count
+    el('selected-count').textContent = spans
+      ? [selected && selected + (selected===1 ? ' paragraph' : ' paragraphs'),spans + (spans===1 ? ' span' : ' spans')].filter(Boolean).join(', ') + ' selected'
+      : selected + ' selected'
   }
 
   async function compare(apply) {
@@ -171,8 +237,9 @@ const docsComparison = (() => {
       sync()
       return
     }
-    const changes = allChoices().filter(choice=>choice.checked).map(choice=>Number(choice.value))
-    if (apply && !changes.length) return
+    const changes = wholeChoices().filter(choice=>choice.checked).map(choice=>Number(choice.value))
+    const spans = selectedSpans()
+    if (apply && !changes.length && !spans.length) return
     const granularity = el('level').value
     current.working = true
     el('status').textContent = apply ? 'Accepting selected changes…' : 'Comparing saved paragraphs…'
@@ -185,7 +252,9 @@ const docsComparison = (() => {
       const response = await fetch(current.project + (apply ? '/accept-docs-comparison' : '/compare-docs'), {
         method:'POST',
         headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({revision,format:kind,granularity,source,...(apply ? {plan:current.plan.plan,changes} : {})}),
+        body:JSON.stringify({revision,format:kind,granularity,source,...(apply ? {
+          plan:current.plan.plan,changes,...(spans.length ? {inline:{plan:current.plan.inline_plan,spans}} : {}),
+        } : {})}),
       })
       if (current!==session || current.project!==projectPrefix) return
       if (response.status===409) {
@@ -198,7 +267,11 @@ const docsComparison = (() => {
         await reloadState()
         current.working = false
         el('dialog').close()
-        say(changes.length===1 ? 'Accepted one paragraph change.' : 'Accepted ' + changes.length + ' paragraph changes.')
+        if (spans.length) {
+          const accepted = [changes.length && changes.length + (changes.length===1 ? ' paragraph' : ' paragraphs'),
+            spans.length + (spans.length===1 ? ' span' : ' spans')].filter(Boolean).join(' and ')
+          say('Accepted ' + accepted + '.')
+        } else say(changes.length===1 ? 'Accepted one paragraph change.' : 'Accepted ' + changes.length + ' paragraph changes.')
       } else {
         current.plan = result
         showChanges()
@@ -242,9 +315,21 @@ const docsComparison = (() => {
         showChanges()
       })
     }
-    el('changes').addEventListener('change',sync)
+    el('changes').addEventListener('change',event=>{
+      const input = event.target
+      const card = input.closest('article')
+      if (input.checked && card) {
+        if (input.hasAttribute('data-whole')) {
+          for (const span of card.querySelectorAll('input[data-span]')) span.checked = false
+        } else if (input.hasAttribute('data-span')) {
+          card.querySelector('input[data-whole]').checked = false
+        }
+      }
+      sync()
+    })
     el('all').addEventListener('change',()=>{
-      for (const choice of allChoices()) choice.checked = el('all').checked
+      for (const choice of wholeChoices()) choice.checked = el('all').checked
+      for (const span of el('changes').querySelectorAll('input[data-span]')) span.checked = false
       sync()
     })
   }

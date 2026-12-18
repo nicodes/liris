@@ -297,6 +297,16 @@ impl Review {
             return;
         }
         let (prefix, old_end, new_end) = changed_span(old, new);
+        self.rebase_comment_span(paragraph, prefix, old_end, new_end);
+    }
+
+    pub(super) fn rebase_comment_span(
+        &mut self,
+        paragraph: &str,
+        prefix: usize,
+        old_end: usize,
+        new_end: usize,
+    ) {
         for thread in &mut self.comments {
             let anchor = &mut thread.anchor;
             if anchor.paragraph != paragraph || anchor.detached {

@@ -55,7 +55,8 @@ mod docs;
 pub use docs::ODS_MEDIA_TYPE;
 pub use docs::XLSM_VBA_MAX_BYTES;
 pub use docs::compare::{
-    CompareGranularity, DOCS_COMPARE_MAX_INPUT_BYTES, DOCS_COMPARE_MAX_WORK, DocsCompareFormat,
+    CompareGranularity, CompareInlineDecision, CompareInlineSelection,
+    DOCS_COMPARE_MAX_INPUT_BYTES, DOCS_COMPARE_MAX_WORK, DocsCompareFormat,
 };
 pub use docs::pdf::{
     PDF_IDENTITY_MAX_BYTES, PDF_IMPORT_MAX_BYTES, PDF_MAX_ANNOTATIONS, PDF_MAX_FIELD_BYTES,

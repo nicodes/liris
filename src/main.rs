@@ -275,8 +275,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         return Ok(description);
     }
     if workspace == Workspace::Audio
-        && let Some(description) =
-            audio::strip_silence::describe(verb).or_else(|| audio::plugin_bounce::describe(verb))
+        && let Some(description) = audio::strip_silence::describe(verb)
+            .or_else(|| audio::plugin_bounce::describe(verb))
+            .or_else(|| audio::vst3::describe(verb))
     {
         return Ok(description);
     }
@@ -5252,6 +5253,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Audio && audio::plugin_bounce::VERBS.contains(&input[0].as_str()) {
         return audio::plugin_bounce::run(&input);
+    }
+    if workspace == Workspace::Audio && input[0] == audio::vst3::VERB {
+        return audio::vst3::inspect(&input[1..]).map(Some);
     }
     if workspace == Workspace::Audio && input[0] == "read-mix-effects" {
         return if input.len() == 1 {

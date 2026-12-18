@@ -16275,6 +16275,67 @@ fn studio_pivot_controls_create_details_atomically_with_revision_checks() {
 }
 
 #[test]
+fn studio_docs_paragraph_comparison_verifies_inline_plan_and_disjoint_choices() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"add_paragraph","id":"p","text":"red keep blue end"},
+        {"op":"add_paragraph","id":"tail","text":"Tail note"},
+        {"op":"add_comment","id":"span","paragraph":"p","author":"Pat","text":"keep anchor","start":4,"end":8}
+    ]})).assert_status(200);
+    let source = STANDARD.encode("amber keep green end!\nTail added");
+    let base = json!({"revision":1,"format":"txt","source":source,"granularity":"character"});
+    let response = studio.post("/compare-docs", base.clone());
+    response.assert_status(200);
+    let view = response.json();
+    let mut update = base;
+    update["plan"] = view["plan"].clone();
+    update["changes"] = json!([1]);
+    update["inline"] =
+        json!({"plan":view["inline_plan"],"spans":[{"change":1,"span":1},{"change":1,"span":3}]});
+    let bytes = fs::read(&studio.project).unwrap();
+    studio
+        .post("/accept-docs-comparison", update.clone())
+        .assert_status(422);
+    update["changes"] = json!([2]);
+    let mut wrong = update.clone();
+    wrong["inline"]["plan"] = json!("0".repeat(64));
+    studio
+        .post("/accept-docs-comparison", wrong)
+        .assert_status(422);
+    let mut stale = update.clone();
+    stale["revision"] = json!(0);
+    studio
+        .post("/accept-docs-comparison", stale)
+        .assert_status(409);
+    assert_eq!(fs::read(&studio.project).unwrap(), bytes);
+    studio
+        .post("/accept-docs-comparison", update)
+        .assert_status(200);
+    let result = studio.get("/state").json();
+    assert_eq!(
+        result["docs"]["paragraphs"][0]["text"],
+        "amber keep blue end!"
+    );
+    assert_eq!(result["docs"]["paragraphs"][1]["text"], "Tail added");
+    assert_eq!(
+        result["docs"]["review"]["comments"][0]["anchor"]["start"],
+        6
+    );
+    assert_eq!(result["docs"]["review"]["comments"][0]["anchor"]["end"], 10);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/state").json()["docs"]["paragraphs"][0]["text"],
+        "red keep blue end"
+    );
+}
+
+#[test]
 fn studio_docs_paragraph_comparison_guards_reviewed_selections_and_preserves_conflicts() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 

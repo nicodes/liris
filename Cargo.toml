@@ -35,6 +35,7 @@ skrifa = { version = "=0.50.0", default-features = false, features = ["std"] }
 svgtypes = "0.16.1"
 tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 unicode-normalization = "0.1"
+unicode-segmentation = "=1.13.3"
 zune-core = "=0.5.4"
 zune-jpeg = "=0.5.15"
 uuid = { version = "1", features = ["v4"] }
