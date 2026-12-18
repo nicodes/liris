@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ca38dd0b0da4a1fa40227b15bbd17930f59e77eef252611d66cfbb9f56fae3ff -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 99ee21336fded0316a71955df528b8cf39ddd82bdbe430e235417d9dbf8d485a -->
 
 # Liris
 
@@ -762,6 +762,20 @@ liris canvas remove-board lake.json detail
 Use an ID of up to 128 ASCII characters, starting with a letter or underscore and containing letters, digits, underscores, periods or hyphens. Artboard names may contain spaces. Project and artboard sizes can include fractional pixels. Each dimension must be between 1 and 4,294,967,295 pixels. Unlock a locked board before changing it. Keep at least one board.
 
 Reordering uses zero-based indices. SVG export defaults to the first board. Use `--board ID` to export one viewport, or `--range 1-3,5` for one-based board numbers in document order. Ranges require a new directory and write one SVG per board. Each output filename starts with its board number. If a later file fails, the directory retains completed exports. Keep the project file to preserve the full set of artboards.
+
+### Simplify a line drawing
+
+Select a path in **Draw** and choose **Simplify path**. Compare the outlines, review the number of anchors and check the largest deviation before applying. The tolerance uses document pixels after transforms. Set `--corner-angle` in degrees to protect sharp turns. The default is 30 degrees.
+
+```sh
+liris draw new outline.json --width 240 --height 180
+liris draw apply outline.json '[{"op":"create","id":"ink","kind":"path","x":20,"y":30,"width":160,"height":110,"fill":"none","stroke":"#1b4255","d":"M 0 0 L 40 0.2 L 80 0 L 80 20 L 80.1 40 L 80 60"}]'
+liris draw preview-simplify-path outline.json ink --tolerance 0.5 --if-revision 1
+liris draw simplify-path outline.json ink --tolerance 0.5 --if-revision 1
+liris draw undo outline.json --if-revision 2
+```
+
+Use line segments with explicit `M`, `L` and `Z` commands. Simplification keeps open endpoints and checks for intersections and changed containment of closed contours. Curves, dashes, dependent geometry and paths with over 2,048 commands require separate editing. The deviation measures the outline. Painted joins can still look different.
 
 ### Inspect artwork beyond the artboard
 
@@ -2182,6 +2196,23 @@ liris audio bounce sound.json faded.wav
 
 In Studio select a clip, set the fade lengths and curves, and choose **Apply fades**. To split, set the playhead inside the clip and choose **Split**. The original keeps its fade-in and the new clip keeps the fade-out. A cut through a fade shortens it to fit. Overlapping fades multiply. Use **Clear** or set a length of zero to remove a fade. Curve names are `linear` (default), `equal-power`, `s-curve`, `exponential` and `logarithmic`.
 
+### Edit a group of notes
+
+Choose a pattern and voice in **Audio → Beats**, then open **Note tools**. Select the notes, choose an operation and preview changes. The example moves the starts and ends halfway toward a 24-tick grid, then transposes the notes together.
+
+```sh
+liris audio new phrase.json
+liris audio add-pattern phrase.json bar --name 'First bar'
+liris audio add-note phrase.json bar low --voice keys --key 60 --start 7 --length 39
+liris audio add-note phrase.json bar high --voice keys --key 67 --start 94 --length 42
+liris audio preview-note-tool phrase.json bar --notes '["low","high"]' --tool '{"kind":"quantize","grid":24,"strength":0.5,"ends":true}' --if-revision 3
+liris audio note-tool phrase.json bar --notes '["low","high"]' --tool '{"kind":"quantize","grid":24,"strength":0.5,"ends":true}' --if-revision 3
+liris audio note-tool phrase.json bar --notes '["low","high"]' --tool '{"kind":"transpose","semitones":5}' --if-revision 4
+liris audio export-midi phrase.json phrase.mid --pattern bar --timing written --split single
+```
+
+Each operation covers a single voice in one pattern. Quantizing starts alone preserves lengths. Quantizing ends also snaps their absolute positions, targeting at least one grid interval at full strength. A transpose keeps the intervals between notes. Legato extends to the next selected onset, staccato multiplies durations by a factor and `set-length` uses ticks. Review `clamped` for notes affected by pitch or pattern boundaries.
+
 ### Make a beat with a piano line
 
 Choose **Audio → Beats** and click **New pattern**. Click steps to add drums. In the piano roll, choose **Keys** or **Bass** and click a pitch. Select an existing note to change its start, length, velocity or pan, or remove it. Use the note list to reach overlapping notes. In **Playlist**, set **Repeats** to 2 and click **Place pattern**. Play the mix or choose **Export audio**.
@@ -2503,6 +2534,26 @@ liris video undo review.json
 Placement selects a new top layer at native size in the upper left. The timeline grows to fit. Existing shots stay in place and their sound mixes with the new clip. A multi-frame movie keeps its full source for later trims and slips, even when you place just one frame. Use a unique ID for the layer and its linked audio clip. Undo removes both together.
 
 The movie must match the timeline frame rate. For example, 29.97 and 30000/1001 are different rates. An included soundtrack must match the project sample rate and line up with the full video within one sample frame. For incompatible timing or sound from a one-frame movie, choose **Place without audio** or use `--silent`. The same QuickTime format and file limits apply. Use `-` for standard input.
+
+### Mark a chapter or frame range
+
+In **Video → Markers**, choose a point, chapter or range. Select a marker to jump to it or edit its text. In Studio, set **Last frame** to the last included frame. The CLI and CSV use an exclusive end. A range starting at 12 and ending at 16 covers frames 12 through 15.
+
+```sh
+liris video new cues.json --width 320 --height 180
+liris video set-timeline cues.json --fps 24 --frames 32
+liris video add-marker cues.json beacon --kind point --start 3 --name Beacon --comment 'First view' --color '#30a68d' --if-revision 1
+liris video add-marker cues.json pier --kind range --start 12 --end 16 --name 'Pier review' --if-revision 2
+liris video set-marker cues.json beacon --kind chapter --name 'Beacon chapter' --if-revision 3
+liris video list-markers cues.json --if-revision 4
+liris video next-marker cues.json --frame 3 --if-revision 4
+liris video previous-marker cues.json --frame 12 --if-revision 4
+liris video export-markers cues.json cues.csv --if-revision 4
+liris video delete-marker cues.json beacon --if-revision 4
+liris video undo cues.json --if-revision 5
+```
+
+Up to 128 markers keep their absolute frame positions through clip edits and changes of frame rate. Multiple markers may start together. Navigation jumps to the next distinct start. Move or remove markers outside a proposed shorter timeline first. CSV export protects existing files and accepts `-` for standard output.
 
 ### Read the timeline lanes
 

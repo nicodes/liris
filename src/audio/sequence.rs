@@ -15,6 +15,8 @@ mod midi;
 pub use instrument::{BEAT_SAMPLE_MAX_BYTES, BeatSample, BeatSampleOptions, SamplePlayback};
 use instrument::{Instrument, Sound, Synth};
 mod midi_import;
+mod note_tools;
+pub(crate) use note_tools::NoteTool;
 mod recording;
 pub use midi::{MIDI_MAX_BYTES, MidiDrums, MidiOptions, MidiSplit, MidiTiming};
 pub use midi_import::{
@@ -77,7 +79,7 @@ type StemGroups = (
     std::collections::BTreeSet<u32>,
 );
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Note {
     id: String,
@@ -280,6 +282,11 @@ pub(crate) enum SequenceEdit {
     RemoveNote {
         pattern: String,
         id: String,
+    },
+    NoteTool {
+        pattern: String,
+        notes: Vec<String>,
+        tool: NoteTool,
     },
     PlacePattern {
         id: String,
@@ -560,6 +567,13 @@ impl Sequence {
                 if let Some(value) = pan {
                     note.pan = value;
                 }
+            }
+            SequenceEdit::NoteTool {
+                pattern,
+                notes,
+                tool,
+            } => {
+                self.apply_note_tool(&pattern, &notes, tool)?;
             }
             SequenceEdit::RemoveNote { pattern, id } => {
                 let index = self.pattern_index(&pattern)?;

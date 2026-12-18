@@ -3,6 +3,9 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod simplify;
+pub use simplify::{MAX_SIMPLIFY_PATH_COMMANDS, PathSimplification, SimplifyPathOptions};
+
 /// Path text checked against the supported subset of SVG path syntax.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(try_from = "String")]
@@ -78,6 +81,10 @@ impl PathData {
     pub(super) fn segments(&self) -> Vec<Segment> {
         parse(&self.0).expect("path data is validated at construction and on edits")
     }
+
+    pub(super) fn bounded_segments(&self, maximum: usize) -> Result<Vec<Segment>, String> {
+        parse_with_limit(&self.0, maximum)
+    }
 }
 
 impl TryFrom<String> for PathData {
@@ -100,6 +107,10 @@ pub(super) struct Coordinate {
 }
 
 fn parse(data: &str) -> Result<Vec<Segment>, String> {
+    parse_with_limit(data, usize::MAX)
+}
+
+fn parse_with_limit(data: &str, maximum: usize) -> Result<Vec<Segment>, String> {
     let mut path = Parser {
         input: data.as_bytes(),
         position: 0,
@@ -111,6 +122,11 @@ fn parse(data: &str) -> Result<Vec<Segment>, String> {
     let mut has_segment = false;
     let mut segments = Vec::new();
     while let Some(command) = path.take() {
+        if segments.len() == maximum {
+            return Err(format!(
+                "path exceeds the {maximum}-command simplification limit"
+            ));
+        }
         let count = match command {
             b'M' | b'L' => 2,
             b'Q' => 4,

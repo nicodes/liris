@@ -24514,6 +24514,177 @@ fn canvas_publication_tables_preserve_cells_anchors_and_threaded_pagination() {
 }
 
 #[test]
+fn audio_note_tools_preview_and_apply_selected_ids_and_preserve_midi_undo() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    audio(&["new", PROJECT]);
+    audio(&["add-pattern", PROJECT, "phrase", "--bars", "1"]);
+    for (id, voice, start, length, key) in [
+        ("a", "keys", "5", "9", "41"),
+        ("b", "keys", "12", "17", "60"),
+        ("c", "keys", "13", "5", "64"),
+        ("chord", "keys", "13", "34", "67"),
+        ("high", "keys", "61", "18", "126"),
+        ("edge", "keys", "372", "11", "80"),
+        ("bass", "bass", "13", "20", "48"),
+    ] {
+        audio(&[
+            "add-note",
+            PROJECT,
+            "phrase",
+            id,
+            "--voice",
+            voice,
+            "--start",
+            start,
+            "--length",
+            length,
+            "--key",
+            key,
+            "--velocity",
+            "0.5",
+        ]);
+    }
+    audio(&[
+        "place-pattern",
+        PROJECT,
+        "play",
+        "--pattern",
+        "phrase",
+        "--start",
+        "96",
+        "--length",
+        "48",
+    ]);
+    let read = || audio(&["inspect", PROJECT]);
+    let state = read();
+    let original = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let revision = state["revision"].as_u64().unwrap().to_string();
+    let midi = |target| {
+        audio(&["export-midi", PROJECT, target, "--timing", "written"]);
+        fs::read(workspace.0.join(target)).unwrap()
+    };
+    let before = midi("before.mid");
+    let notes = r#"["a","b","c"]"#;
+    let tool = r#"{"kind":"quantize","grid":24,"strength":0.5,"ends":true}"#;
+    let preview = audio(&[
+        "preview-note-tool",
+        PROJECT,
+        "phrase",
+        "--notes",
+        notes,
+        "--tool",
+        tool,
+        "--if-revision",
+        &revision,
+    ]);
+    assert_eq!(preview["voice"], "keys");
+    assert_eq!(
+        preview["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| (
+                item["after"]["start"].as_u64().unwrap(),
+                item["after"]["length"].as_u64().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        [(2, 17), (18, 21), (19, 14)]
+    );
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), original);
+    let saved = audio(&[
+        "note-tool",
+        PROJECT,
+        "phrase",
+        "--notes",
+        notes,
+        "--tool",
+        tool,
+        "--if-revision",
+        &revision,
+    ]);
+    assert_eq!(saved["changes"], preview["changes"]);
+    let edited = read();
+    for index in 3..7 {
+        assert_eq!(
+            edited["audio"]["sequence"]["patterns"][0]["notes"][index],
+            state["audio"]["sequence"]["patterns"][0]["notes"][index]
+        );
+    }
+    assert_eq!(
+        edited["audio"]["sequence"]["placements"],
+        state["audio"]["sequence"]["placements"]
+    );
+    assert_ne!(midi("edited.mid"), before);
+    workspace.workspace_fails(
+        "audio",
+        &[
+            "note-tool",
+            PROJECT,
+            "phrase",
+            "--notes",
+            notes,
+            "--tool",
+            tool,
+            "--if-revision",
+            &revision,
+        ],
+    );
+    audio(&["undo", PROJECT]);
+    assert_eq!(midi("undone.mid"), before);
+    let transpose = audio(&[
+        "preview-note-tool",
+        PROJECT,
+        "phrase",
+        "--notes",
+        r#"["c","high"]"#,
+        "--tool",
+        r#"{"kind":"transpose","semitones":12}"#,
+    ]);
+    assert_eq!(transpose["applied_semitones"], 1);
+    assert_eq!(transpose["clamped"], json!(["c", "high"]));
+    assert_eq!(transpose["changes"][0]["after"]["key"], 65);
+    assert_eq!(transpose["changes"][1]["after"]["key"], 127);
+    let legato = audio(&[
+        "preview-note-tool",
+        PROJECT,
+        "phrase",
+        "--notes",
+        r#"["c","chord","high"]"#,
+        "--tool",
+        r#"{"kind":"legato"}"#,
+    ]);
+    assert_eq!(legato["changes"].as_array().unwrap().len(), 2);
+    assert_eq!(legato["changes"][0]["after"]["length"], 48);
+    assert_eq!(legato["changes"][1]["after"]["length"], 48);
+    let length = audio(&[
+        "preview-note-tool",
+        PROJECT,
+        "phrase",
+        "--notes",
+        r#"["edge"]"#,
+        "--tool",
+        r#"{"kind":"set-length","length":64}"#,
+    ]);
+    assert_eq!(length["clamped"], json!(["edge"]));
+    assert_eq!(length["changes"][0]["after"]["length"], 12);
+    for invalid in [r#"["b","bass"]"#, r#"["b","b"]"#, r#"["missing"]"#, "[]"] {
+        workspace.workspace_fails(
+            "audio",
+            &[
+                "note-tool",
+                PROJECT,
+                "phrase",
+                "--notes",
+                invalid,
+                "--tool",
+                tool,
+            ],
+        );
+    }
+}
+
+#[test]
 fn beats_two_cli_discovers_instruments_and_round_trips_tempo_midi() {
     let workspace = Workspace::new();
     workspace.create_project();
@@ -32346,5 +32517,199 @@ fn sketch_array_cli_edits_require_revision_and_are_undoable() {
         cad(&["read-sketch", "cad.json"])["details"]
             .get("arrays")
             .is_none()
+    );
+}
+
+#[test]
+fn timeline_markers_cli_guards_moves_exports_and_undo() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["set-timeline", PROJECT, "--fps", "24", "--frames", "32"]);
+    video(&[
+        "add-marker",
+        PROJECT,
+        "intro",
+        "--kind",
+        "chapter",
+        "--start",
+        "3",
+        "--name",
+        "Opening",
+        "--if-revision",
+        "1",
+    ]);
+    video(&[
+        "add-marker",
+        PROJECT,
+        "range",
+        "--kind",
+        "range",
+        "--start",
+        "12",
+        "--end",
+        "16",
+        "--name",
+        "=Review",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(
+        video(&["next-marker", PROJECT, "--frame", "3"])["marker"]["id"],
+        "range"
+    );
+    assert_eq!(
+        video(&["previous-marker", PROJECT, "--frame", "12"])["marker"]["id"],
+        "intro"
+    );
+    assert!(video(&["next-marker", PROJECT, "--frame", "12"])["marker"].is_null());
+    workspace.workspace_fails(
+        "video",
+        &[
+            "set-marker",
+            PROJECT,
+            "range",
+            "--name",
+            "Updated",
+            "--if-revision",
+            "2",
+        ],
+    );
+    workspace.workspace_fails(
+        "video",
+        &["export-markers", PROJECT, "stale.csv", "--if-revision", "2"],
+    );
+    assert!(!workspace.0.join("stale.csv").exists());
+    video(&[
+        "export-markers",
+        PROJECT,
+        "markers.csv",
+        "--if-revision",
+        "3",
+    ]);
+    let csv = fs::read(workspace.0.join("markers.csv")).unwrap();
+    assert!(
+        std::str::from_utf8(&csv)
+            .unwrap()
+            .contains("range,range,12,16,\"'=Review\"")
+    );
+    workspace.workspace_fails(
+        "video",
+        &[
+            "export-markers",
+            PROJECT,
+            "markers.csv",
+            "--if-revision",
+            "3",
+        ],
+    );
+    assert_eq!(fs::read(workspace.0.join("markers.csv")).unwrap(), csv);
+    video(&[
+        "set-marker",
+        PROJECT,
+        "range",
+        "--name",
+        "Updated",
+        "--color",
+        "#aa7744",
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(
+        video(&["list-markers", PROJECT])["markers"][1]["name"],
+        "Updated"
+    );
+    video(&["delete-marker", PROJECT, "range", "--if-revision", "4"]);
+    video(&["undo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(
+        video(&["list-markers", PROJECT])["markers"][1]["color"],
+        "#AA7744"
+    );
+}
+
+#[test]
+fn path_simplification_cli_checks_transformed_error_revision_and_undo() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    workspace.ok(&["apply", PROJECT, r##"[
+        {"op":"create","id":"ink","kind":"path","x":10,"y":20,"width":20,"height":10,"fill":"none","stroke":"#314552","d":"M 0 0 L 10 0.2 L 20 0"},
+        {"op":"create","id":"sibling","kind":"rectangle","x":12,"y":48,"width":15,"height":8},
+        {"op":"group","id":"scale","members":["ink","sibling"]},
+        {"op":"transform","id":"scale","matrix":[2,0,0,4,15,25]},
+        {"op":"select","id":"ink"}
+    ]"##]);
+    let path = workspace.0.join(PROJECT);
+    let original = fs::read(&path).unwrap();
+    let tight = workspace.ok(&[
+        "preview-simplify-path",
+        PROJECT,
+        "ink",
+        "--tolerance",
+        "0.5",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(tight["simplification"]["after"], 3);
+    assert!(tight["simplification"]["reason"].is_string());
+    let plan = workspace.ok(&[
+        "preview-simplify-path",
+        PROJECT,
+        "@selection",
+        "--tolerance",
+        "0.9",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(plan["simplification"]["maximum_error"], 0.8);
+    assert_eq!(plan["simplification"]["after"], 2);
+    workspace.fails(&["simplify-path", PROJECT, "ink", "--tolerance", "0.9"]);
+    workspace.fails(&[
+        "simplify-path",
+        PROJECT,
+        "ink",
+        "--tolerance",
+        "0.9",
+        "--if-revision",
+        "0",
+    ]);
+    workspace.fails(&[
+        "simplify-path",
+        PROJECT,
+        "ink",
+        "--tolerance",
+        "0.5",
+        "--if-revision",
+        "1",
+    ]);
+    workspace.fails(&[
+        "preview-simplify-path",
+        PROJECT,
+        "ink",
+        "--tolerance",
+        "NaN",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(
+        workspace.ok(&[
+            "simplify-path",
+            PROJECT,
+            "ink",
+            "--tolerance",
+            "0.9",
+            "--if-revision",
+            "1"
+        ])["revision"],
+        2
+    );
+    let layer = &workspace.ok(&["inspect", PROJECT])["layers"][0];
+    assert_eq!(layer["d"], plan["simplification"]["simplified"]);
+    assert_eq!(layer["stroke"], "#314552");
+    assert_eq!(layer["width"], 20.0);
+    workspace.ok(&["undo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(
+        workspace.ok(&["inspect", PROJECT])["layers"][0]["d"],
+        plan["simplification"]["original"]
     );
 }

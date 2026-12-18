@@ -211,6 +211,7 @@ pub use docs::{PhotoContactSheetOptions, PhotoContactSheetPaper, PhotoContactShe
 use groups::{Group, Matrix};
 pub use jpeg_render::{JPEG_DEFAULT_QUALITY, JPEG_MAX_BYTES};
 use path::PathData;
+pub use path::{MAX_SIMPLIFY_PATH_COMMANDS, PathSimplification, SimplifyPathOptions};
 pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES};
 use presentation::Blend;
 pub use presentation::{BLEND_MODES, MAX_DISPLAY_NAME_BYTES};
@@ -252,6 +253,10 @@ use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 use timeline::captions::CaptionTracks;
 pub use timeline::captions::{
     CaptionFormat, MAX_CAPTION_BYTES, MAX_CAPTION_CUES, MAX_CAPTION_TEXT, MAX_CAPTION_TRACKS,
+};
+pub use timeline::markers::{
+    MAX_TIMELINE_MARKERS, TimelineMarker, TimelineMarkerEdit, TimelineMarkerKind,
+    TimelineMarkerPatch,
 };
 pub use timeline::motion_scene::{MOTION_MAX_KEYS, MOTION_MAX_LAYERS, MOTION_MAX_PIXELS};
 pub use timeline::multicam::{MULTICAM_MAX_ANGLES, MULTICAM_MAX_CUTS, MULTICAM_MAX_PIXELS};
@@ -295,6 +300,7 @@ pub struct Document {
     active_color_mode: Option<String>,
     openraster: Option<OpenRasterInfo>,
     timeline: Option<Timeline>,
+    timeline_markers: Vec<TimelineMarker>,
     symbols: Option<Arc<SymbolLibrary>>,
     symbol_frame: Option<u32>,
     tracks: Option<Arc<SavedTracks>>,
@@ -362,6 +368,8 @@ struct DocumentData {
     openraster: Option<OpenRasterInfo>,
     #[serde(default, deserialize_with = "present")]
     timeline: Option<Timeline>,
+    #[serde(default)]
+    timeline_markers: Vec<TimelineMarker>,
     #[serde(default, deserialize_with = "present")]
     symbols: Option<SymbolLibrary>,
     #[serde(default, deserialize_with = "present")]
@@ -529,6 +537,7 @@ impl DocumentData {
             active_color_mode: data.active_color_mode.filter(|id| id != "base"),
             openraster: data.openraster,
             timeline: data.timeline,
+            timeline_markers: data.timeline_markers,
             symbols: data.symbols.map(Arc::new),
             symbol_frame: None,
             tracks: data.tracks.map(Arc::new),
@@ -608,6 +617,8 @@ struct DocumentView<'a> {
     openraster: Option<&'a OpenRasterInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     timeline: Option<Timeline>,
+    #[serde(skip_serializing_if = "<[TimelineMarker]>::is_empty")]
+    timeline_markers: &'a [TimelineMarker],
     #[serde(skip_serializing_if = "Option::is_none")]
     symbols: Option<&'a SymbolLibrary>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1288,6 +1299,9 @@ enum Change {
         material: String,
         tile: u32,
     },
+    EditTimelineMarker {
+        edit: TimelineMarkerEdit,
+    },
     SetTimeline {
         fps: f64,
         frames: u32,
@@ -1621,6 +1635,7 @@ impl Change {
                     | "add_note"
                     | "set_note"
                     | "remove_note"
+                    | "note_tool"
                     | "place_pattern"
                     | "set_placement"
                     | "split_placement"
@@ -1850,6 +1865,7 @@ impl Change {
             | Self::EditPdf { .. }
             | Self::ImportPdf { .. }
             | Self::EditMulticam { .. }
+            | Self::EditTimelineMarker { .. }
             | Self::EditMaterial { .. }
             | Self::EditDepthPhoto { .. }
             | Self::EditPhotoDimensions { .. }
@@ -1913,6 +1929,7 @@ impl Document {
             active_color_mode: None,
             openraster: None,
             timeline: None,
+            timeline_markers: Vec::new(),
             symbols: None,
             tracks: None,
             captions: None,
@@ -2240,6 +2257,7 @@ impl Document {
             active_color_mode: self.active_color_mode.as_deref(),
             openraster: self.openraster.as_ref(),
             timeline: self.timeline,
+            timeline_markers: &self.timeline_markers,
             symbols: self.symbols.as_deref(),
             tracks: self.tracks.as_deref(),
             captions: self.captions.as_deref(),
@@ -2974,6 +2992,7 @@ impl Document {
                 map,
             } => self.remove_mesh_map(&material, tile, map)?,
             Change::RemoveTexture { material, tile } => self.remove_texture(&material, tile)?,
+            Change::EditTimelineMarker { edit } => self.edit_timeline_marker(edit)?,
             Change::SetTimeline { fps, frames } => self.set_timeline(Timeline { fps, frames })?,
             Change::SetKey {
                 id,

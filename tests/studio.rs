@@ -16082,3 +16082,111 @@ fn studio_sketch_array_commit_inherits_revision_and_exports_live_geometry() {
     svg.assert_status(200);
     assert!(String::from_utf8(svg.body).unwrap().contains("array-arc"));
 }
+
+#[test]
+fn studio_timeline_markers_share_revision_guards_and_csv_bytes() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"set_timeline","fps":24,"frames":20},
+                {"op":"edit_timeline_marker","edit":{"action":"add","marker":{
+                    "id":"range","kind":"range","start":12,"end":16,"name":"Pylon review"
+                }}}
+            ]}),
+        )
+        .assert_status(200);
+    studio.get("/markers.csv?revision=0").assert_status(409);
+    let csv = studio.get("/markers.csv?revision=1");
+    csv.assert_status(200);
+    let cli = workspace
+        .liris()
+        .args([
+            "video",
+            "export-markers",
+            "main.json",
+            "-",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    assert_eq!(csv.body, cli.stdout);
+    let before = studio.get("/state").json();
+    assert_eq!(before["timeline_markers"][0]["end"], 16);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"edit_timeline_marker","edit":{"action":"delete","id":"range"}}
+            ]}),
+        )
+        .assert_status(409);
+    assert_eq!(studio.get("/state").json(), before);
+}
+
+#[test]
+fn path_simplification_studio_preview_matches_cli_and_apply() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"create","id":"ink","kind":"path","x":10,"y":20,"width":20,"height":10,"fill":"none","d":"M 0 0 L 10 0.2 L 20 0"}
+    ]})).assert_status(200);
+    let original = fs::read(&studio.project).unwrap();
+    let options = json!({"revision":1,"id":"ink","options":{"tolerance":0.5}});
+    let preview = studio.post("/preview-simplify-path", options.clone());
+    preview.assert_status(200);
+    let cli = workspace
+        .liris()
+        .args([
+            "draw",
+            "preview-simplify-path",
+            "main.json",
+            "ink",
+            "--tolerance",
+            "0.5",
+            "--if-revision",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(
+        preview.json(),
+        serde_json::from_slice::<Value>(&cli.stdout).unwrap()
+    );
+    studio
+        .post(
+            "/simplify-path",
+            json!({"revision":0,"id":"ink","options":{"tolerance":0.5}}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/simplify-path",
+            json!({"id":"ink","options":{"tolerance":0.5}}),
+        )
+        .assert_status(400);
+    assert_eq!(fs::read(&studio.project).unwrap(), original);
+    studio.post("/simplify-path", options).assert_status(200);
+    assert_eq!(
+        studio.get("/state").json()["layers"][0]["d"],
+        "M 0 0 L 20 0"
+    );
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/state").json()["layers"][0]["d"],
+        "M 0 0 L 10 0.2 L 20 0"
+    );
+}

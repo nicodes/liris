@@ -455,6 +455,12 @@ pub(super) fn help() -> Value {
     help["slide_media"] = crate::slide_media_cli::help();
     help["slide_media"]["read"] = json!("GET [PROJECT_PREFIX]/slide-media?revision=N&slide=ID");
     help["slide_links"] = json!({"read":"GET [PROJECT_PREFIX]/slide-links?revision=N&slide=ID","edit":"POST [PROJECT_PREFIX]/apply with revision and edit_slide_links","commands":crate::slide_links_cli::VERBS});
+    help["path_simplification"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-simplify-path",
+        "edit":"POST [PROJECT_PREFIX]/simplify-path",
+        "example":{"revision":1,"id":"outline","options":{"tolerance":0.5,"corner_angle":30}},
+        "commands":crate::path_cli::VERBS,
+    });
     help["slide_masters"]["formats"] = json!({"import":"POST /import-pptx, /import-potx or /import-ppsx","export":"GET [PROJECT_PREFIX]/slides.pptx, slides.potx or slides.ppsx with revision=N&visible=true|false"});
 
     help["glb_export"] = crate::sculpt_cli::glb_help();
@@ -1133,6 +1139,18 @@ impl Studio {
             ));
         }
         let (id, endpoint) = project_route(path);
+        if endpoint == "markers.csv" {
+            let revision = required_revision(query, "Marker CSV export")?;
+            let (info, path) = self.map_project(id)?;
+            let data = ProjectFile::new(path)
+                .marker_csv_at(revision)
+                .map_err(ApiError::edit)?;
+            return attachment(
+                "text/csv; charset=utf-8",
+                data,
+                &export_filename(&info.filename, None, "-markers.csv"),
+            );
+        }
         if endpoint == "view-bounds" {
             let (revision, mut fields) = revision_query_fields(query, "Viewport bounds")?;
             let board = fields.remove("board");
@@ -3381,6 +3399,30 @@ impl Studio {
             Post::RevisionReview(project, comment) => {
                 revisions::update(self, project.as_deref(), comment, &body)
             }
+            Post::SimplifyPath(project, preview) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let file = ProjectFile::new(path);
+                let request: SimplifyPathRequest = decode(&body, "Invalid path simplification")?;
+                if preview {
+                    let plan = file
+                        .preview_simplify_path(request.revision, &request.id, request.options)
+                        .map_err(ApiError::edit)?;
+                    return Ok(json_reply(
+                        StatusCode::OK,
+                        json!({"revision":request.revision,"simplification":plan}),
+                    ));
+                }
+                let saved = file
+                    .update(
+                        Some(request.revision),
+                        ProjectEdit::SimplifyPath(request.id, request.options),
+                    )
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision}),
+                ))
+            }
             Post::SelectionTransfer(project, action) => {
                 let (_, path) = self.map_project(project.as_deref())?;
                 let file = ProjectFile::new(path);
@@ -4858,6 +4900,14 @@ struct PasteSelectionRequest {
     selection: Value,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SimplifyPathRequest {
+    revision: u64,
+    id: String,
+    options: liris::SimplifyPathOptions,
+}
+
 enum Post {
     GradientPresets(Option<String>),
     AssetLink(asset_links::Request),
@@ -4872,6 +4922,7 @@ enum Post {
     RevisionReview(Option<String>, bool),
     NamedVersion(Option<String>),
     SelectionTransfer(Option<String>, SelectionTransfer),
+    SimplifyPath(Option<String>, bool),
     ActionRecipe(action_recipes::Request),
     PdfUnlock(Option<String>),
     PdfProtect(Option<String>),
@@ -5065,6 +5116,17 @@ impl Post {
                 ));
             }
             return Ok(Self::ProjectHandoff(project.map(str::to_owned)));
+        }
+        if matches!(endpoint, "preview-simplify-path" | "simplify-path") {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Path simplification takes a guarded JSON body",
+                ));
+            }
+            return Ok(Self::SimplifyPath(
+                project.map(str::to_owned),
+                endpoint == "preview-simplify-path",
+            ));
         }
         if let Some(action) = match endpoint {
             "copy-selection" => Some(SelectionTransfer::Copy),
@@ -7914,6 +7976,7 @@ where
             liris::MAX_SELECTION_BYTES + 1024,
             "Expected an 8 MiB Liris selection",
         ),
+        Post::SimplifyPath(..) => (JSON, 4096, "Expected bounded path simplification options"),
         Post::RevisionReview(..) | Post::NamedVersion(..) => (
             JSON,
             8 * 1024,

@@ -786,6 +786,27 @@ function mount() {
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
     </div>
   </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}
+  <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
+    <form id="path-simplify-form">
+      <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
+        <button type="button" id="path-simplify-close" aria-label="Close">${icon('x')}</button></div>
+      <p id="path-simplify-layer"></p>
+      <div class="pair">
+        <label class="field">Tolerance (px)<input name="tolerance" type="number" min="0" max="1000000000000" step="any" required autofocus></label>
+        <label class="field">Corner angle (°)<input name="corner-angle" type="number" min="0" max="180" step="any" required></label>
+      </div>
+      <p class="muted">Preserves turns at or above the corner angle. The overlay compares path geometry before stroke and fill effects.</p>
+      <figure id="path-simplify-preview" hidden>
+        <svg role="img" aria-label="Original and proposed path outlines"></svg>
+        <figcaption><span>Original</span><span>Proposed</span></figcaption>
+      </figure>
+      <p id="path-simplify-status" role="status"></p>
+      <div class="cluster path-simplify-actions">
+        <button type="submit" id="path-simplify-measure">Preview</button>
+        <button type="button" id="path-simplify-save" class="cta" disabled>Apply simplification</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="selection-transfer" aria-labelledby="selection-transfer-title">
     <form id="selection-transfer-form">
       <div class="between"><h2 id="selection-transfer-title">Paste selection</h2>
@@ -1127,6 +1148,7 @@ function mount() {
   setupSculptMeshMaps()
   setupArtworkViewport()
   setupSelectionTransfer()
+  setupPathSimplify()
   setupCanvasFrames()
   setupSculptPng()
   let paperWidth
@@ -4572,6 +4594,7 @@ function properties(layer) {
     ${mode === 'draw' && videoHintSpan(layer) ? `<div class="block"><button type="button" class="draw-shape-hints"
       id="draw-open-shape-hints" data-action="open-shape-hints">${icon('spline')}Edit shape hints in Video</button></div>` : ''}
     ${mode === 'draw' && typePanelLayer(layer) ? (layer.typography ? typeInspector(layer) : ordinaryPathTypeInspector(layer)) : ''}
+    ${mode === 'draw' && layer.kind === 'path' && !layer.typography && !layer.guide ? `<div class="block"><button type="button" id="path-simplify-open" data-action="path-simplify" ${itemLocked(layer)?'disabled':''}>Simplify path…</button></div>` : ''}
     ${mode === 'photo' && layer.raster?.smart ? photoSmartInspector(layer) : ''}
     ${mode === 'photo' && raster ? photoMaskInspector(layer) : ''}
     ${nodeAppearance(layer)}
@@ -8470,6 +8493,7 @@ async function readOnionPreview(current) {
 function setupOnionPreview() {
   loadOnionSettings()
   setupOnionMarkers()
+  setupTimelineMarkers()
   updateOnionControls()
   $('#onion-options').addEventListener('input', event => {
     const input = event.target, key = input.name
@@ -8485,6 +8509,201 @@ function setupOnionPreview() {
   document.addEventListener('visibilitychange', () => syncOnionPreview())
   window.addEventListener('pagehide', clearOnionPreview)
   window.addEventListener('pageshow', () => syncOnionPreview())
+}
+
+let markerDialogSession
+
+function timelineMarkerControls() {
+  return `<div id="timeline-marker-controls" class="cluster" aria-label="Timeline markers">
+    <button type="button" id="timeline-marker-previous" aria-label="Previous marker">${icon('chevron-left')}</button>
+    <button type="button" id="timeline-marker-open" aria-haspopup="dialog">Markers</button>
+    <button type="button" id="timeline-marker-next" aria-label="Next marker">${icon('chevron-right')}</button>
+    <div id="timeline-marker-rail" aria-hidden="true"></div>
+  </div>
+  <dialog id="timeline-marker-dialog" aria-labelledby="timeline-marker-title">
+    <header class="between"><h2 id="timeline-marker-title">Timeline markers</h2>
+      <button type="button" id="timeline-marker-close">Close</button></header>
+    <label>Marker<select id="timeline-marker-existing"></select></label>
+    <form id="timeline-marker-form">
+      <label>Type<select name="kind"><option value="point">Point</option><option value="chapter">Chapter</option><option value="range">Range</option></select></label>
+      <div class="pair">
+        <label>First frame<input name="start" type="number" min="0" step="1" required></label>
+        <label id="timeline-marker-end-label">Last frame<input name="last" type="number" min="0" step="1"></label>
+      </div>
+      <label>Name<input name="name" maxlength="100" required></label>
+      <label>Comment<textarea name="comment" maxlength="512" rows="2"></textarea></label>
+      <label>Color<input name="color" maxlength="7" placeholder="#RRGGBB" pattern="#[0-9A-Fa-f]{6}"></label>
+      <div class="cluster">
+        <button type="submit" class="cta" id="timeline-marker-save">Save marker</button>
+        <button type="button" id="timeline-marker-jump">Go to marker</button>
+        <button type="button" id="timeline-marker-delete">Delete marker</button>
+        <button type="button" id="timeline-marker-export">Export CSV</button>
+      </div>
+      <p id="timeline-marker-status" role="status"></p>
+      <button type="button" id="timeline-marker-refresh" hidden>Refresh markers</button>
+    </form>
+  </dialog>`
+}
+
+const sequenceMarkers = () => doc?.timeline_markers || []
+
+function nearbyTimelineMarker(forward) {
+  const frame = videoFrame
+  const marks = sequenceMarkers()
+  if (forward) return marks.find(mark => mark.start > frame)
+  const prior = marks.findLast(mark => mark.start < frame)
+  return prior && marks.find(mark => mark.start === prior.start)
+}
+
+function updateTimelineMarkerNavigation() {
+  $('#timeline-marker-previous').disabled = !nearbyTimelineMarker(false)
+  $('#timeline-marker-next').disabled = !nearbyTimelineMarker(true)
+}
+
+function syncTimelineMarkerRail() {
+  const controls = $('#timeline-marker-controls')
+  controls.hidden = mode !== 'video' || !doc?.timeline
+  if (controls.hidden) return
+  const rail = $('#timeline-marker-rail')
+  const frames = doc.timeline.frames
+  rail.replaceChildren(...sequenceMarkers().map(marker => {
+    const tick = document.createElement('span')
+    tick.className = `timeline-marker-tick ${marker.kind}`
+    tick.style.setProperty('--marker-left', 100 * marker.start / frames + '%')
+    if (marker.kind === 'range') tick.style.setProperty('--marker-length', 100 * (marker.end - marker.start) / frames + '%')
+    if (marker.color) tick.style.setProperty('--marker-color', marker.color)
+    tick.title = marker.end ? `${marker.name} · Frames ${marker.start}–${marker.end - 1}`
+      : `${marker.name} · Frame ${marker.start}`
+    return tick
+  }))
+  updateTimelineMarkerNavigation()
+  const session = markerDialogSession
+  if (session && !session.busy && session.revision !== doc.revision) {
+    $('#timeline-marker-status').textContent = 'The project changed. Refresh markers before saving.'
+    $('#timeline-marker-refresh').hidden = false
+    $('#timeline-marker-save').disabled = $('#timeline-marker-delete').disabled = $('#timeline-marker-export').disabled = true
+  }
+}
+
+function showTimelineMarkerFields() {
+  const form = $('#timeline-marker-form')
+  const range = form.elements.kind.value === 'range'
+  $('#timeline-marker-end-label').hidden = !range
+  form.elements.last.disabled = !range
+  form.elements.last.required = range
+}
+
+function loadTimelineMarker(id = '') {
+  const form = $('#timeline-marker-form'), chooser = $('#timeline-marker-existing')
+  const markers = sequenceMarkers()
+  const selected = markers.find(marker => marker.id === id)
+  chooser.replaceChildren(new Option('New marker',''), ...markers.map(marker => new Option(
+    marker.end ? `${marker.name} · ${marker.start}–${marker.end - 1}` : `${marker.name} · ${marker.start}`, marker.id)))
+  chooser.value = selected?.id || ''
+  form.elements.kind.value = selected?.kind || 'point'
+  form.elements.start.value = selected?.start ?? videoFrame
+  form.elements.last.value = selected?.end === undefined ? videoFrame : selected.end - 1
+  form.elements.start.max = form.elements.last.max = doc.timeline.frames - 1
+  form.elements.name.value = selected?.name || ''
+  form.elements.comment.value = selected?.comment || ''
+  form.elements.color.value = selected?.color || ''
+  markerDialogSession = {revision:doc.revision, busy:false, id:selected?.id}
+  $('#timeline-marker-jump').disabled = $('#timeline-marker-delete').disabled = !selected
+  $('#timeline-marker-save').disabled = $('#timeline-marker-export').disabled = false
+  $('#timeline-marker-refresh').hidden = true
+  $('#timeline-marker-status').textContent = ''
+  showTimelineMarkerFields()
+}
+
+async function commitTimelineMarker(edit, id) {
+  const session = markerDialogSession
+  if (!session || session.busy || busy || !doc.timeline || mode !== 'video' || session.revision !== doc.revision) return
+  session.busy = true
+  const status = $('#timeline-marker-status')
+  try {
+    if (await apply([{op:'edit_timeline_marker',edit}],session.revision, message => { status.textContent = message })) {
+      loadTimelineMarker(id)
+      status.textContent = edit.action === 'delete' ? 'Marker deleted.' : 'Marker saved.'
+    }
+  } finally {
+    session.busy = false
+    syncTimelineMarkerRail()
+  }
+}
+
+function setupTimelineMarkers() {
+  const dialog = $('#timeline-marker-dialog'), form = $('#timeline-marker-form')
+  $('#timeline-marker-open').addEventListener('click', () => {
+    if (!doc?.timeline || mode !== 'video') return
+    loadTimelineMarker()
+    dialog.showModal()
+    form.elements.name.focus()
+  })
+  $('#timeline-marker-close').addEventListener('click', () => dialog.close())
+  dialog.addEventListener('close', () => { markerDialogSession = null; focusControl($('#timeline-marker-open')) })
+  $('#timeline-marker-refresh').addEventListener('click', () => loadTimelineMarker($('#timeline-marker-existing').value))
+  $('#timeline-marker-existing').addEventListener('change', event => {
+    const session = markerDialogSession
+    if (session?.busy) return
+    if (session?.revision === doc.revision) loadTimelineMarker(event.target.value)
+    else event.target.value = session?.id || ''
+  })
+  form.elements.kind.addEventListener('change', showTimelineMarkerFields)
+  for (const [key, forward] of [['previous',false],['next',true]]) {
+    $('#timeline-marker-' + key).addEventListener('click', () => {
+      const marker = nearbyTimelineMarker(forward)
+      if (marker) requestVideoSeek(marker.start)
+    })
+  }
+  $('#timeline-marker-jump').addEventListener('click', () => {
+    const mark = sequenceMarkers().find(item => item.id === markerDialogSession?.id)
+    if (mark) { dialog.close(); requestVideoSeek(mark.start) }
+  })
+  $('#timeline-marker-delete').addEventListener('click', () => {
+    const id = markerDialogSession?.id
+    if (id) commitTimelineMarker({action:'delete',id},'')
+  })
+  form.addEventListener('submit', event => {
+    event.preventDefault()
+    const {kind,start,last,name,comment,color} = form.elements
+    if (!name.value.trim()) { $('#timeline-marker-status').textContent = 'Enter a marker name.'; return }
+    const marker = {kind:kind.value,start:start.valueAsNumber,name:name.value,comment:comment.value}
+    if (kind.value === 'range') {
+      if (last.valueAsNumber < marker.start) {
+        $('#timeline-marker-status').textContent = 'The last frame must be at or after the first frame.'
+        return
+      }
+      marker.end = last.valueAsNumber + 1
+    }
+    const id = markerDialogSession?.id
+    if (id) commitTimelineMarker({action:'update',id,patch:{...marker,color:color.value || 'none'}},id)
+    else {
+      const id = 'marker-' + crypto.randomUUID()
+      if (color.value) marker.color = color.value
+      commitTimelineMarker({action:'add',marker:{id,...marker}},id)
+    }
+  })
+  $('#timeline-marker-export').addEventListener('click', async () => {
+    const session = markerDialogSession
+    if (!session || session.busy || session.revision !== doc.revision) return
+    session.busy = true
+    const status = $('#timeline-marker-status')
+    try {
+      const response = await fetch(projectPrefix + '/markers.csv?revision=' + session.revision)
+      if (!response.ok) throw Error((await response.json()).error)
+      const blob = await response.blob()
+      if (!await downloadIsCurrent(session.revision, () => markerDialogSession === session && mode === 'video')) {
+        throw Error('The project changed. Refresh markers before exporting.')
+      }
+      saveDownload(blob, project.filename.replace(/\.[^.]+$/u,'') + '-markers.csv')
+      status.textContent = 'Markers downloaded.'
+    } catch (error) {
+      if (markerDialogSession === session) status.textContent = error.message
+    } finally {
+      session.busy = false
+      syncTimelineMarkerRail()
+    }
+  })
 }
 
 function videoTransport() {
@@ -8585,6 +8804,7 @@ function videoTransport() {
       <button type="button" id="expression-open" aria-haspopup="dialog" hidden>Expressions and renders</button>
     </div>
     ${videoCaptionControls()}
+    ${timelineMarkerControls()}
     <div class="video-rail">
       ${onionMarkerTrack()}
       <input id="video-scrub" aria-label="Scrub timeline" type="range" min="0" max="0" step="1" value="0">
@@ -10802,6 +11022,7 @@ function setupVideoCaptions() {
 }
 
 function updateVideoTransport() {
+  updateTimelineMarkerNavigation()
   MulticamStudio.sync()
   const timeline = doc.timeline
   const end = timeline?.frames ?? 0, position = videoPosition()
@@ -13294,6 +13515,7 @@ const beatVoices = {kick:'Kick', snare:'Snare', hat:'Hat', bass:'Bass', keys:'Ke
 const beatPitchNames = ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B']
 let audioView = 'clips', beatPatternId, beatNoteId, beatPlacementId
 let beatBar = 0, beatVoice = 'keys', beatOctave = 4, beatFocus = {}, beatMessage = ''
+let beatToolSession
 const beatDrafts = new Map()
 window.addEventListener('beforeunload', event => {
   if (!beatDrafts.size && !BeatSettings.dirty()) return
@@ -13521,6 +13743,7 @@ function renderBeats() {
   $('#editor').dataset.audioView = audioView
   for (const view of ['clips','beats']) $('#audio-view-' + view).setAttribute('aria-pressed', String(audioView === view))
   BeatSettings.sync()
+  syncBeatNoteTool()
   if (!visible) return
   $('#inspector').classList.remove('show')
   const active = document.activeElement, activeId = stage.contains(active) && active.id
@@ -13561,6 +13784,7 @@ function renderBeats() {
       <div class="beat-section-title"><h3>Drums</h3><small>16 steps · 1 bar</small></div>
       ${beatGrid(pattern,false)}
       <div class="beat-section-title beat-piano-controls"><h3>Piano roll</h3>
+        <button type="button" data-beats="note-tool" aria-haspopup="dialog" ${pattern.notes.some(note=>note.voice===beatVoice)?'':'disabled'}>Note tools…</button>
         <label>Sound<select id="beats-voice"><option value="keys" ${beatVoice==='keys'?'selected':''}>Keys</option><option value="bass" ${beatVoice==='bass'?'selected':''}>Bass</option></select></label>
         <label>Octave<select id="beats-octave">${Array.from({length:11},(_,i)=>`<option value="${i-1}" ${i-1===beatOctave?'selected':''}>${i-1}</option>`).join('')}</select></label></div>
       ${beatGrid(pattern,true)}
@@ -13675,6 +13899,7 @@ function beatClick(event) {
     BeatSettings.open(action === 'tempo-map' ? 'tempo' : 'instrument', button)
     return
   }
+  if(action==='note-tool') { openBeatNoteTool(button,pattern); return }
   if (action === 'pattern-add') {
     const id=beatUniqueId('pattern',sequence.patterns)
     applyBeats([{op:'add_pattern',id,name:`Pattern ${id.split('-').at(-1)}`,bars:1}],doc.revision,()=>{
@@ -13741,6 +13966,7 @@ function beatClick(event) {
 
 function setupBeats() {
   BeatSettings.bind()
+  setupBeatNoteTool()
   for (const view of ['clips','beats']) $('#audio-view-'+view).addEventListener('click',()=>setAudioView(view))
   const stage=$('#beats-stage')
   stage.addEventListener('click',beatClick)
@@ -13769,6 +13995,174 @@ function setupBeats() {
     const {grid,row,step}=cell.dataset
     const next=$(`#beats-${grid}-${Number(row)+delta[1]}-${Number(step)+delta[0]}`)
     if(next){cell.tabIndex=-1;next.tabIndex=0;beatFocus[grid]=next.id;next.focus()}
+  })
+}
+
+function beatNoteToolDialog() {
+  return `<dialog id="beats-note-tool" aria-labelledby="beats-note-tool-title">
+    <form id="beats-note-tool-form">
+      <h2 id="beats-note-tool-title">Note tools</h2>
+      <label><span id="beats-note-tool-voice">Notes</span><select name="notes" multiple size="6" required></select></label>
+      <label>Operation<select name="kind"><option value="quantize">Quantize</option><option value="transpose">Transpose</option>
+        <option value="legato">Legato</option><option value="staccato">Staccato</option><option value="set-length">Set length</option></select></label>
+      <fieldset data-note-tool-fields="quantize">
+        ${beatInput('grid','Grid (ticks)',24,1,6144)}
+        ${beatInput('strength','Strength (%)',100,0,100,'any')}
+        <label><input type="checkbox" name="ends"> Quantize note ends</label>
+      </fieldset>
+      <fieldset data-note-tool-fields="transpose" hidden>${beatInput('semitones','Semitones',12,-127,127)}</fieldset>
+      <fieldset data-note-tool-fields="staccato" hidden>${beatInput('factor','Length (%)',50,0,100,'any')}</fieldset>
+      <fieldset data-note-tool-fields="set-length" hidden>${beatInput('length','Length (ticks)',24,1,6144)}</fieldset>
+      <p id="beats-note-tool-status" role="status"></p>
+      <ul id="beats-note-tool-changes" hidden></ul>
+      <div class="png-actions">
+        <button type="button" id="beats-note-tool-close">Close</button>
+        <button type="button" id="beats-note-tool-review" hidden>Review latest</button>
+        <button type="button" id="beats-note-tool-preview">Preview changes</button>
+        <button type="submit" id="beats-note-tool-apply" class="cta">Apply changes</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function beatNoteToolChange(form,session) {
+  const fields=form.elements, notes=Array.from(fields.notes.selectedOptions,option=>option.value)
+  const number=key=>fields[key].valueAsNumber
+  const kind=fields.kind.value, tool={kind}
+  if(kind==='quantize') Object.assign(tool,{grid:number('grid'),strength:number('strength')/100,ends:fields.ends.checked})
+  if(kind==='transpose') tool.semitones=number('semitones')
+  if(kind==='staccato') tool.factor=number('factor')/100
+  if(kind==='set-length') tool.length=number('length')
+  return {op:'note_tool',pattern:session.pattern,notes,tool}
+}
+
+function loadBeatNoteToolSelection(session,selected) {
+  const pattern=sequenceState().patterns.find(pattern=>pattern.id===session.pattern)
+  const notes=(pattern?.notes ?? []).filter(note=>note.voice===session.voice)
+    .sort((a,b)=>a.start-b.start || a.key-b.key || a.id.localeCompare(b.id))
+  const label=$('#beats-note-tool-voice')
+  label.textContent=`${beatVoices[session.voice]} notes in ${pattern?.name ?? session.pattern}`
+  $('#beats-note-tool-form').elements.notes.replaceChildren(...notes.map(note=>
+    new Option(`${beatPitch(note.key)} · tick ${note.start} · ${note.id}`,note.id,false,selected.includes(note.id))))
+}
+
+function openBeatNoteTool(opener,pattern) {
+  if(!pattern || !pattern.notes.some(note=>note.voice===beatVoice)) return
+  beatToolSession={project:projectPrefix,pattern:pattern.id,voice:beatVoice,revision:doc.revision,opener}
+  const form=$('#beats-note-tool-form'), active=activeBeatNote()
+  form.reset()
+  loadBeatNoteToolSelection(beatToolSession,active?.voice===beatVoice?[active.id]:[])
+  $('#beats-note-tool').showModal()
+  syncBeatNoteTool()
+}
+
+function syncBeatNoteTool() {
+  const session=beatToolSession
+  if(!session) return
+  if(mode!=='audio' || audioView!=='beats' || session.project!==projectPrefix) {
+    $('#beats-note-tool').close()
+    return
+  }
+  const form=$('#beats-note-tool-form'), stale=session.revision!==doc.revision || session.conflict
+  for(const fields of form.querySelectorAll('[data-note-tool-fields]')) {
+    fields.hidden=fields.dataset.noteToolFields!==form.elements.kind.value
+    fields.disabled=fields.hidden || Boolean(session.working)
+  }
+  const change=beatNoteToolChange(form,session)
+  const pending=beatDraft('pattern',session.pattern) || change.notes.some(id=>beatDraft('note',beatDraftKey(session.pattern,id)))
+  const current=sequenceState().patterns.find(pattern=>pattern.id===session.pattern)
+  const valid=!stale && !pending && Boolean(current) && form.checkValidity() && change.notes.length>0
+  const report=valid && session.signature===JSON.stringify(change)?session.preview:null
+  form.elements.kind.disabled=form.elements.notes.disabled=Boolean(session.working)
+  $('#beats-note-tool-close').disabled=Boolean(session.working)
+  const review=$('#beats-note-tool-review')
+  review.hidden=!stale || !current
+  review.disabled=Boolean(session.working)
+  $('#beats-note-tool-preview').disabled=!valid || Boolean(session.working)
+  $('#beats-note-tool-apply').disabled=!report?.changes.length || Boolean(session.working)
+  const status=$('#beats-note-tool-status')
+  status.textContent=stale?'The project changed. Review the latest revision before editing.':
+    pending?'Apply or discard pending note and pattern edits first.':session.error ||
+    (report?`${report.changes.length} changed · ${report.clamped.length} limited by range${report.applied_semitones==null?'':` · Applied shift: ${report.applied_semitones} semitones`}`:
+      `${change.notes.length} selected`)
+  const list=$('#beats-note-tool-changes')
+  list.hidden=!report?.changes.length
+  list.replaceChildren(...(report?.changes ?? []).map(change=>{
+    const row=document.createElement('li')
+    const format=note=>`${beatPitch(note.key)} at ${note.start} for ${note.length} ticks`
+    row.textContent=`${change.id}: ${format(change.before)} → ${format(change.after)}`
+    return row
+  }))
+}
+
+function setupBeatNoteTool() {
+  const dialog=$('#beats-note-tool'), form=$('#beats-note-tool-form')
+  $('#beats-note-tool-close').addEventListener('click',()=>dialog.close())
+  dialog.addEventListener('cancel',event=>{if(beatToolSession?.working) event.preventDefault()})
+  dialog.addEventListener('close',()=>{
+    const opener=beatToolSession?.opener
+    beatToolSession=null
+    focusControl(opener?.isConnected?opener:$('#beats-stage [data-beats=note-tool]'))
+  })
+  form.addEventListener('input',()=>{
+    if(!beatToolSession) return
+    beatToolSession.preview=null
+    beatToolSession.error=''
+    syncBeatNoteTool()
+  })
+  $('#beats-note-tool-review').addEventListener('click',async()=>{
+    const session=beatToolSession
+    if(!session || session.working) return
+    const selected=beatNoteToolChange(form,session).notes
+    session.working=true
+    syncBeatNoteTool()
+    try {
+      await reloadState()
+      if(session!==beatToolSession) return
+      session.revision=doc.revision
+      session.conflict=false
+      session.preview=null
+      session.error=''
+      loadBeatNoteToolSelection(session,selected)
+    } catch(error) { session.error=error.message }
+    finally { session.working=false; syncBeatNoteTool() }
+  })
+  $('#beats-note-tool-preview').addEventListener('click',async()=>{
+    const session=beatToolSession
+    if(!session || busy || $('#beats-note-tool-preview').disabled) return
+    const change=beatNoteToolChange(form,session)
+    session.working=true
+    session.preview=null
+    session.error=''
+    syncBeatNoteTool()
+    try {
+      const response=await fetch(projectPrefix+'/preview-edit',{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:session.revision,change}),
+      })
+      if(response.status===409) session.conflict=true
+      const preview=await jsonReply(response)
+      if(session!==beatToolSession || preview.revision!==doc.revision) return
+      session.signature=JSON.stringify(change)
+      session.preview=preview
+    } catch(error) { session.error=error.message }
+    finally { session.working=false; syncBeatNoteTool() }
+  })
+  form.addEventListener('submit',async event=>{
+    event.preventDefault()
+    const session=beatToolSession
+    syncBeatNoteTool()
+    if(!session || busy || $('#beats-note-tool-apply').disabled) return
+    session.working=true
+    syncBeatNoteTool()
+    const change=beatNoteToolChange(form,session)
+    const saved=await apply([change],session.revision,error=>{
+      session.error=error
+      session.conflict=/revision conflict/i.test(error)
+    })
+    session.working=false
+    if(session!==beatToolSession) return
+    if(saved) { dialog.close(); say('Note edits saved.') }
+    else syncBeatNoteTool()
   })
 }
 
@@ -14124,7 +14518,7 @@ function audioStage() {
         <div id="audio-playhead" aria-hidden="true"></div>
       </div>
     </div>
-  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}`
+  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${beatNoteToolDialog()}`
 }
 
 function audioList() {
@@ -27048,6 +27442,7 @@ function panels() {
       <button data-action="tab:layers" class="mobile ${tab === 'layers' ? 'active' : ''}">Layers</button>
     </div>${tab === 'layers' ? list() : videoInspector()}`
     renderVideoMarkers()
+    syncTimelineMarkerRail()
     updateVideoTransport()
     updateVideoWav()
   } else {
@@ -28922,8 +29317,10 @@ function update(next) {
   syncPhotoContact()
   PhotoPrint.sync()
   syncVideoTracks()
+  syncTimelineMarkerRail()
   syncPrototypePreview()
   checkSelectionTransferRevision()
+  syncPathSimplify()
   if (midiImport) syncMidiImport()
   if (!doc.sculpt && !sculptDraft) sculptFrameAsset = null
   const meshPlace = $('#project-menu [data-action="sculpt-place"]')
@@ -29817,7 +30214,7 @@ async function setup() {
 }
 
 const selectionClipboardLimit = 8 * 1024 * 1024
-let selectionTransfer
+let selectionTransfer, pathSimplifySession
 
 function editableClipboardTarget(target) {
   return target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable=false])')
@@ -30039,7 +30436,115 @@ function changeZoom(factor, point) {
   viewArtwork()
 }
 
+function invalidatePathSimplify(message = '') {
+  if (!pathSimplifySession) return
+  pathSimplifySession.plan = null
+  $('#path-simplify-preview').hidden = true
+  $('#path-simplify-save').disabled = true
+  $('#path-simplify-status').textContent = message
+}
+
+function syncPathSimplify() {
+  const session = pathSimplifySession
+  if (session?.plan && !session.saving && session.plan.revision !== doc.revision) {
+    invalidatePathSimplify('The project changed. Preview the saved path again.')
+  }
+}
+
+function openPathSimplify() {
+  const layer = displayedLayer()
+  if (mode !== 'draw' || layer?.kind !== 'path' || itemLocked(layer) || busy) return
+  pathSimplifySession = {id:layer.id}
+  const form = $('#path-simplify-form')
+  form.elements.tolerance.value = '0.5'
+  form.elements['corner-angle'].value = '30'
+  $('#path-simplify-layer').textContent = title(layer)
+  $('#path-simplify-measure').disabled = false
+  invalidatePathSimplify()
+  $('#path-simplify-dialog').showModal()
+}
+
+function showPathSimplify(plan) {
+  const [x,y,w,h] = plan.bounds
+  const padding = Math.max(w,h,Number.MIN_VALUE*100) * .08
+  const preview = $('#path-simplify-preview')
+  const svg = preview.querySelector('svg')
+  svg.setAttribute('viewBox',[x-padding,y-padding,w+2*padding,h+2*padding].join(' '))
+  const transform = `matrix(${plan.transform.join(' ')})`
+  svg.replaceChildren(svgEl('path',{d:plan.original,transform,class:'path-simplify-original','vector-effect':'non-scaling-stroke'}),
+    svgEl('path',{d:plan.simplified,transform,class:'path-simplify-proposed','vector-effect':'non-scaling-stroke'}))
+  preview.hidden = false
+  $('#path-simplify-status').textContent = plan.reason || `${plan.before} → ${plan.after} anchors across ${plan.contours} ${plan.contours===1?'contour':'contours'}. Measured deviation ${Number(plan.maximum_error.toPrecision(3))} px.`
+}
+
+function setupPathSimplify() {
+  const dialog = $('#path-simplify-dialog'), form = $('#path-simplify-form')
+  const preview = $('#path-simplify-measure'), save = $('#path-simplify-save')
+  const tolerance = form.elements.tolerance, corner = form.elements['corner-angle']
+  const post = (endpoint, body) => request(projectPrefix + '/' + endpoint, {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body),
+  })
+  $('#path-simplify-close').addEventListener('click', () => dialog.close())
+  dialog.addEventListener('close', () => {
+    pathSimplifySession = null
+    focusControl($('#path-simplify-open')) || focusControl($('#stage'))
+  })
+  form.addEventListener('input', () => invalidatePathSimplify())
+  form.addEventListener('submit', async event => {
+    event.preventDefault()
+    const session = pathSimplifySession
+    if (!session || busy || preview.disabled || mode !== 'draw') return
+    const options = {tolerance:tolerance.valueAsNumber, corner_angle:corner.valueAsNumber}
+    const body = {revision:doc.revision, id:session.id, options}
+    preview.disabled = true
+    invalidatePathSimplify('Measuring path…')
+    try {
+      const {simplification} = await post('preview-simplify-path',body)
+      if (pathSimplifySession !== session || !dialog.open) return
+      if (body.revision !== doc.revision || options.tolerance !== tolerance.valueAsNumber || options.corner_angle !== corner.valueAsNumber) {
+        invalidatePathSimplify('The path or settings changed. Preview again.')
+        return
+      }
+      showPathSimplify(simplification)
+      if (!simplification.reason) {
+        session.plan = body
+        save.disabled = false
+      }
+    } catch (error) {
+      if (pathSimplifySession === session) invalidatePathSimplify(error.message)
+    } finally {
+      if (pathSimplifySession === session) preview.disabled = false
+    }
+  })
+  save.addEventListener('click', async () => {
+    syncPathSimplify()
+    const session = pathSimplifySession
+    if (!session?.plan || busy || mode !== 'draw') return
+    session.saving = busy = true
+    save.disabled = preview.disabled = true
+    try {
+      await post('simplify-path',session.plan)
+      if (pathSimplifySession === session && dialog.open) dialog.close()
+      await reloadState()
+      say('Path simplified')
+    } catch (error) {
+      if (pathSimplifySession === session) invalidatePathSimplify(error.message)
+      else say(error.message,true)
+    } finally {
+      busy = false
+      if (pathSimplifySession === session) {
+        session.saving = false
+        preview.disabled = false
+      }
+    }
+  })
+}
+
 document.addEventListener('click', async event => {
+  if (event.target.closest('[data-action="path-simplify"]')) {
+    openPathSimplify()
+    return
+  }
   const envelopeAction = event.target.closest('button[data-action^="envelope-"]')?.dataset.action
   if (envelopeAction) {
     const layer = displayedLayer()

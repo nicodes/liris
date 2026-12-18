@@ -16,10 +16,12 @@ mod gradient_presets_cli;
 mod handoff_cli;
 mod inspection_cli;
 mod jpeg_cli;
+mod markers_cli;
 mod master_cli;
 mod material_cli;
 mod material_sbs_cli;
 mod org_cli;
+mod path_cli;
 mod pdf_cli;
 mod photo;
 mod preferences_cli;
@@ -116,6 +118,8 @@ const DRAW_VERBS: &[&str] = &[
     "move",
     "points",
     "move-point",
+    "preview-simplify-path",
+    "simplify-path",
     "set",
     "duplicate",
     "delete",
@@ -264,6 +268,11 @@ fn stroke_style_help() -> Value {
 }
 
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
+    if workspace == Workspace::Draw
+        && let Some(description) = path_cli::describe(verb)
+    {
+        return Ok(description);
+    }
     if workspace == Workspace::Audio
         && let Some(description) =
             audio::strip_silence::describe(verb).or_else(|| audio::plugin_bounce::describe(verb))
@@ -272,6 +281,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     }
     if matches!(workspace, Workspace::Draw | Workspace::Canvas)
         && let Some(description) = selection_cli::describe(workspace.name(), verb)
+    {
+        return Ok(description);
+    }
+    if workspace == Workspace::Video
+        && let Some(description) = markers_cli::describe(verb)
     {
         return Ok(description);
     }
@@ -2129,6 +2143,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     });
     if verb == "read-review" || docs_cli::REVIEW_EDITS.contains(&verb) {
         description["review"] = docs_cli::review_help();
+    }
+    if matches!(verb, "note-tool" | "preview-note-tool") {
+        description["note_tools"] = audio::note_tool_help();
     }
     if matches!(
         verb,
@@ -5223,6 +5240,9 @@ fn run() -> Result<Option<Value>> {
     }
     let op = input.remove(0);
     let project = ProjectFile::new(input.remove(0));
+    if workspace == Workspace::Draw && path_cli::VERBS.contains(&op.as_str()) {
+        return path_cli::run(&project, &op, &input).map(Some);
+    }
     if handoff_cli::VERBS.contains(&op.as_str()) {
         return handoff_cli::run(&project, &op, &input);
     }
@@ -5230,6 +5250,9 @@ fn run() -> Result<Option<Value>> {
         && selection_cli::VERBS.contains(&op.as_str())
     {
         return selection_cli::run(&project, &op, &input);
+    }
+    if workspace == Workspace::Video && markers_cli::VERBS.contains(&op.as_str()) {
+        return markers_cli::run(&project, &op, &input);
     }
     if revision_cli::VERBS.contains(&op.as_str()) {
         return revision_cli::run(&project, &op, &input);
@@ -5507,6 +5530,9 @@ fn run() -> Result<Option<Value>> {
         input.drain(i..i + 2);
     }
     let args = &input[..];
+    if workspace == Workspace::Audio && matches!(op.as_str(), "note-tool" | "preview-note-tool") {
+        return audio::run_note_tool(&project, &op, args, expected);
+    }
     if workspace == Workspace::Audio && matches!(op.as_str(), "record-pcm" | "record-midi") {
         return audio::recording::run(&project, &op, args, expected).map(Some);
     }

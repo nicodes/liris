@@ -20,6 +20,13 @@ use serde_json::{Value, json};
 use crate::{Result, audio};
 
 pub(super) const VERBS: &[&str] = &[
+    "list-markers",
+    "add-marker",
+    "set-marker",
+    "delete-marker",
+    "next-marker",
+    "previous-marker",
+    "export-markers",
     "read-animation",
     "import-animation",
     "read-aaf",

@@ -1,5 +1,7 @@
 use std::collections::HashSet;
 
+pub(crate) mod markers;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -591,6 +593,7 @@ impl Document {
 
     pub(super) fn set_timeline(&mut self, timeline: Timeline) -> Result<(), String> {
         timeline.validate()?;
+        self.validate_markers_in(timeline.frames)?;
         if self
             .timeline
             .is_some_and(|previous| previous.fps != timeline.fps)
@@ -763,6 +766,9 @@ impl Document {
     pub(super) fn validate_timeline(&self) -> Result<(), String> {
         if let Some(timeline) = self.timeline {
             timeline.validate()?;
+            self.validate_markers_in(timeline.frames)?;
+        } else if !self.timeline_markers.is_empty() {
+            return Err("Timeline markers require a timeline".into());
         }
         let (mut shape_keys, mut contour_cost) = (0, 0);
         for layer in self.layers.iter().filter(|layer| {

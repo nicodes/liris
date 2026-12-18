@@ -68,6 +68,8 @@ pub(super) const VERBS: &[&str] = &[
     "remove-pattern",
     "add-note",
     "set-note",
+    "note-tool",
+    "preview-note-tool",
     "remove-note",
     "place-pattern",
     "set-placement",
@@ -680,6 +682,16 @@ pub(super) fn sequence_command(verb: &str) -> Option<SequenceCommand> {
             true,
         ),
         "remove-note" => (&["pattern", "id"], vec![], "PATTERN ID", "intro hit", false),
+        "note-tool" | "preview-note-tool" => (
+            &["pattern"],
+            vec![
+                ("notes", "json-array-of-note-ids", true),
+                ("tool", "json-note-tool", true),
+            ],
+            "PATTERN --notes JSON --tool JSON",
+            r#"intro --notes '["first","second"]' --tool '{"kind":"quantize","grid":24,"strength":0.5}'"#,
+            true,
+        ),
         "place-pattern" => (
             &["id"],
             placement_opts(true).to_vec(),
@@ -762,6 +774,9 @@ impl SequenceCommand {
             edit[key] = match flag {
                 "points" => serde_json::from_str(raw)
                     .map_err(|_| "--points requires a JSON array of tick and bpm pairs")?,
+                "notes" | "tool" => {
+                    serde_json::from_str(raw).map_err(|_| format!("--{flag} requires JSON"))?
+                }
                 "bpm" | "swing" | "velocity" | "pan" => {
                     let value = raw
                         .parse::<f64>()
@@ -790,10 +805,56 @@ impl SequenceCommand {
     }
 }
 
+pub(super) fn note_tool_help() -> Value {
+    json!({
+        "selection":"Provide a nonempty array of distinct note IDs from one pattern and one voice.",
+        "tools":[
+            {"kind":"quantize","grid":24,"strength":1,"ends":false},
+            {"kind":"transpose","semitones":12},
+            {"kind":"legato"},
+            {"kind":"staccato","factor":0.5},
+            {"kind":"set-length","length":24}
+        ],
+        "boundary":"Notes stay inside the fixed pattern duration. Transpose applies one shift to the whole selection and reports the applied shift. Review clamped note IDs in the reply.",
+        "batch":{"op":"note_tool","pattern":"intro","notes":["first","second"],"tool":{"kind":"quantize","grid":24,"strength":0.5}}
+    })
+}
+
+pub(super) fn run_note_tool(
+    project: &ProjectFile,
+    op: &str,
+    args: &[String],
+    expected: Option<u64>,
+) -> Result<Option<Value>> {
+    let command = sequence_command(op).ok_or("unknown note tool command")?;
+    let mut change = command.edit(args)?;
+    change["op"] = json!("note_tool");
+    let snapshot = project.read().map_err(|error| error.to_string())?;
+    if expected.is_some_and(|revision| revision != snapshot.revision) {
+        return Err(liris::ProjectError::Conflict {
+            current_revision: snapshot.revision,
+        }
+        .to_string());
+    }
+    let mut report = snapshot.document.preview_edit(change.clone())?;
+    let revision = if op == "note-tool" {
+        let batch = liris::EditBatch::try_from(vec![change]).map_err(|error| error.to_string())?;
+        project
+            .update(Some(snapshot.revision), ProjectEdit::Batch(batch))
+            .map_err(|error| error.to_string())?
+            .revision
+    } else {
+        snapshot.revision
+    };
+    report["revision"] = json!(revision);
+    Ok(Some(report))
+}
+
 pub(super) fn sequence_help() -> Value {
     json!({
         "state":"audio.sequence",
-        "operations":["set_tempo","set_tempo_map","set_beat_synth","set_beat_sample_controls","reset_beat_instrument","add_pattern","set_pattern","remove_pattern","add_note","set_note","remove_note","place_pattern","set_placement","split_placement","remove_placement"],
+        "note_tools":note_tool_help(),
+        "operations":["set_tempo","set_tempo_map","set_beat_synth","set_beat_sample_controls","reset_beat_instrument","add_pattern","set_pattern","remove_pattern","add_note","set_note","remove_note","note_tool","place_pattern","set_placement","split_placement","remove_placement"],
         "ticks_per_quarter":liris::SEQUENCE_TICKS_PER_QUARTER,
         "ticks_per_bar":liris::SEQUENCE_TICKS_PER_BAR,
         "defaults":{"sample_rate":48000,"bpm":120,"swing":0,"bars":1,"length":24,"key":60,"velocity":0.78,"pan":0,"track":0,"muted":false},

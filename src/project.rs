@@ -1567,6 +1567,7 @@ pub enum ProjectEdit {
     PlacePenpot(Box<crate::PreparedPenpot>, bool),
     RefreshPenpotLibrary(Box<crate::PreparedPenpot>, bool),
     Batch(EditBatch),
+    SimplifyPath(String, crate::SimplifyPathOptions),
     Preferences(crate::preferences::ProjectPreferences),
     PlacePng(Placement),
     AssetLink(Box<crate::AssetLinkEdit>),
@@ -2112,6 +2113,25 @@ impl ProjectFile {
         self.load().map(StoredProject::into_snapshot)
     }
 
+    /// Measures a simplification against the guarded saved path without writing.
+    pub fn preview_simplify_path(
+        &self,
+        expected: u64,
+        id: &str,
+        options: crate::SimplifyPathOptions,
+    ) -> Result<crate::PathSimplification, ProjectError> {
+        let snapshot = self.read()?;
+        if snapshot.revision != expected {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        snapshot
+            .document
+            .preview_simplify_path(id, options)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
     /// Reads an editable selection without changing the project.
     pub fn copy_selection(
         &self,
@@ -2333,6 +2353,18 @@ impl ProjectFile {
                 let edited = project
                     .document
                     .edited_changes(changes.into_iter().map(Ok))
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::SimplifyPath(id, options) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Path simplification requires an expected revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .simplify_path(&id, options)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }

@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 use super::{LayerSpan, Timeline, layer_sequence};
@@ -122,10 +122,17 @@ impl Delta {
 }
 
 impl Document {
-    /// Previews a span or cut edit without changing the document.
+    /// Previews a timing or note edit without changing the document.
     pub fn preview_edit(&self, change: Value) -> Result<Value, String> {
-        let change = Change::deserialize(change).map_err(|error| error.to_string())?;
+        let change = Change::parse(&change).map_err(|error| error.to_string())?;
         match &change {
+            Change::Sequence(crate::audio::SequenceEdit::NoteTool {
+                pattern,
+                notes,
+                tool,
+            }) => {
+                return self.preview_note_tool(pattern, notes, *tool);
+            }
             Change::SetSpan { id, start, end } => {
                 return self.preview_span(
                     id,
