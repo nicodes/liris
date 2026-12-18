@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bce1815a1bd3a697188155ed31da5b1afe7bf8c131d15ad39b6e6a9106027b3a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2f9b77ee16e677728c6464c3c6532b570a8940d9b78f8ab7ebe61d0779d064e0 -->
 
 # Liris
 
@@ -149,6 +149,21 @@ liris preferences reset project grid-study.json --if-revision 1
 ```
 
 For an isolated session, set `LIRIS_PREFERENCES_FILE` to an absolute path for both Studio and the CLI. Use `liris preferences show host` to read its revision before saving. For example, `liris preferences set host --if-revision 0 --startup-workspace photo --motion reduce` initializes a fresh profile. The project revision stays unchanged.
+
+### Leave a project note
+
+In **Projects → Handoff note**, save one note for whoever opens the same file next. All seven workspaces can read and edit the same note. An external agent can read it explicitly. Liris never executes the text.
+
+```sh
+liris draw new north-elevation.json --width 480 --height 360
+liris draw set-handoff north-elevation.json 'Check the east margin.' --if-revision 0
+liris canvas read-handoff north-elevation.json --if-revision 1
+printf '%s\n%s' 'Margin checked.' 'Keep the β label.' | liris docs set-handoff north-elevation.json - --if-revision 1
+liris audio read-handoff north-elevation.json --if-revision 2
+liris draw clear-handoff north-elevation.json --if-revision 2
+```
+
+Saving or clearing increments the project revision and leaves artwork Undo alone. A missing note reads as null. Empty text clears the note. Newlines are normalized to LF and the maximum is 8,192 UTF-8 bytes. Shared snapshots, inspection exports and embedded Smart Objects omit the note. Anyone receiving the original native project file can read it.
 
 ### Review edits with an external agent
 
@@ -309,6 +324,25 @@ liris draw export-vector-pdf boats.json fleet.pdf
 ```
 
 Use **Export drawing PDF or AI** to export one artboard or all of them. On the CLI, use `--board ID` or `--all true`. Add `--allow-loss true` only after inspecting the reported omissions. The AI file contains portable PDF paths and supported gradients. It omits private Illustrator editing data. Import covers classic PDF 1.0 through 1.7 cross-reference tables. Older PostScript AI, object streams, raster images, unoutlined fonts and some color spaces and effects are outside the editable subset.
+
+## Copy an editable selection between drawings
+
+Choose **Copy selection** in the Projects menu. Switch projects, choose **Paste selection**, review the position, then paste. The same shortcuts as the system clipboard work over the drawing surface. Editing an offset changes the preview. A new revision requires another review.
+
+```sh
+liris draw new seal-art.json --width 240 --height 240
+liris draw create seal-art.json ellipse outer --x 24 --y 24 --width 192 --height 192 --fill '#1c574d'
+liris draw create seal-art.json ellipse center --x 96 --y 96 --width 48 --height 48 --fill '#eadbb1'
+liris draw group seal-art.json seal outer center
+liris draw copy-selection seal-art.json seal-copy.json --ids seal --if-revision 3
+liris canvas new envelope-art.json --width 640 --height 400
+liris canvas preview-paste envelope-art.json seal-copy.json --dx 200 --dy 80 --if-revision 0
+liris canvas paste-selection envelope-art.json seal-copy.json --dx 200 --dy 80 --if-revision 0
+liris canvas render envelope-art.json sealed.png
+liris canvas undo envelope-art.json --if-revision 1
+```
+
+Use `-` for standard output or input. With no offsets the paste keeps document coordinates. The preview reports fresh IDs, roots, positions and the revision after a successful paste. The copied selection can contain up to 512 layers and groups in 8 MiB, including referenced still images and fonts. For a live symbol, linked color, effect or timed layer, make a static copy or unlink the dependency before transfer. Publication layout is outside the selection format.
 
 ## Add and edit text in Draw and Canvas
 
@@ -2815,6 +2849,22 @@ liris sculpt render model.json layout.png --view uv --width 1024 --height 1024
 ```
 
 Use `-` for PNG on standard output. The CLI defaults to a transparent 960 × 720 shaded image. The 3D views take `--projection ortho` or `--projection perspective`. Yaw and pitch are in degrees. At zero the camera looks toward the mesh from positive Z. UV view uses the texture coordinates. All views accept `--zoom` from 0.25 through 12. Each side can be 1 to 4,096 pixels, with up to 4,194,304 pixels total. If overlapping faces exceed the rendering work limit, try a smaller output size or lower zoom.
+
+### Save a camera view
+
+In **Sculpt**, use the camera controls to look from a standard direction, switch projection or save the current view. A named view belongs to the project and survives replacing the mesh. Pass its name to render the same pose from the CLI.
+
+```sh
+liris sculpt import exhibit.json panel.obj
+liris sculpt add-camera exhibit.json 'Corner view' --projection perspective --yaw 32 --pitch 18 --distance 4 --if-revision 0
+liris sculpt set-camera exhibit.json 'Corner view' --zoom 1.1 --target 0.1,0,0 --if-revision 1
+liris sculpt read-cameras exhibit.json --if-revision 2
+liris sculpt render exhibit.json corner-view.png --camera 'Corner view' --width 480 --height 360 --if-revision 2
+liris sculpt rename-camera exhibit.json 'Corner view' 'Gallery view' --if-revision 2
+liris sculpt remove-camera exhibit.json 'Gallery view' --if-revision 3
+```
+
+Up to 32 names can be saved. Angles are degrees. Targets are relative to the center of the current mesh bounds, measured in units of half the diagonal. Perspective distance uses the same units. Orthographic views ignore distance. A render accepts a named camera or explicit pose settings. Omitting both keeps the default view.
 
 ### Bake maps from the mesh
 

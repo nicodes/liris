@@ -25,6 +25,7 @@ pub use audio::{plugin_bounce, strip_silence};
 mod boolean;
 mod bounded_output;
 mod bounds;
+mod clipboard;
 mod codecs;
 mod components;
 mod compound;
@@ -189,6 +190,7 @@ pub use audio::{
 use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord};
 use boolean::BooleanMode;
 pub use bounds::{Bounds, ViewBounds};
+pub use clipboard::{MAX_SELECTION_BYTES, PastedSelection};
 pub use docs::{
     DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter, GRID_MAX_CELLS,
     GRID_MAX_CHART_CATEGORIES, GRID_MAX_CHART_LABEL_CHARS, GRID_MAX_CHART_SERIES,
@@ -213,10 +215,11 @@ pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_S
 use presentation::Blend;
 pub use presentation::{BLEND_MODES, MAX_DISPLAY_NAME_BYTES};
 pub use project::{
-    EditBatch, MAX_FILE_BYTES, MAX_PROJECT_VERSIONS, ProjectEdit, ProjectError, ProjectFile,
-    ProjectVersion, ProjectVersionEdit, ProjectVersions, RevisionComparison, RevisionHistory,
-    RevisionLayer, SharedSnapshotInfo, Snapshot, SyncComparison, SyncError, SyncFolder, SyncGuard,
-    SyncHead, SyncResolution, SyncResult, SyncState, inspect_shared_snapshot,
+    EditBatch, MAX_FILE_BYTES, MAX_PROJECT_VERSIONS, PROJECT_HANDOFF_MAX_BYTES, ProjectEdit,
+    ProjectError, ProjectFile, ProjectHandoff, ProjectVersion, ProjectVersionEdit, ProjectVersions,
+    RevisionComparison, RevisionHistory, RevisionLayer, SharedSnapshotInfo, Snapshot,
+    SyncComparison, SyncError, SyncFolder, SyncGuard, SyncHead, SyncResolution, SyncResult,
+    SyncState, inspect_shared_snapshot,
 };
 use raster::{
     Adjustment, AssetRecord, Assets, BlankRaster, CloneStroke, MaskOrigin, Raster, RepairStroke,
@@ -310,6 +313,7 @@ pub struct Document {
     pdf: Option<Arc<Pdf>>,
     pdf_assets: PdfPool,
     sculpt: Option<Sculpt>,
+    sculpt_cameras: Vec<sculpt::camera::NamedCamera>,
     sketch: Option<Arc<Sketch>>,
     stencil: Option<Arc<Stencil>>,
     publication: Option<Publication>,
@@ -385,6 +389,8 @@ struct DocumentData {
     pdf_assets: Vec<PdfRecord>,
     #[serde(default, deserialize_with = "present")]
     sculpt: Option<Sculpt>,
+    #[serde(default)]
+    sculpt_cameras: Vec<sculpt::camera::NamedCamera>,
     #[serde(default, deserialize_with = "present")]
     sketch: Option<Sketch>,
     #[serde(default, deserialize_with = "present")]
@@ -541,6 +547,7 @@ impl DocumentData {
             pdf: data.pdf.map(Arc::new),
             pdf_assets,
             sculpt: data.sculpt,
+            sculpt_cameras: data.sculpt_cameras,
             sketch: data.sketch.map(Arc::new),
             stencil: data.stencil.map(Arc::new),
             publication: data.publication,
@@ -628,6 +635,8 @@ struct DocumentView<'a> {
     pdf_assets: Option<&'a PdfPool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sculpt: Option<&'a Sculpt>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sculpt_cameras: &'a Vec<sculpt::camera::NamedCamera>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sketch: Option<&'a Sketch>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1227,6 +1236,9 @@ enum Change {
     },
     SetMesh(MeshPatch),
     RemoveMesh {},
+    SculptCamera {
+        edit: sculpt::camera::CameraEdit,
+    },
     CreateTexture(sculpt::texture::CreateTexture),
     AddTextureLayer(sculpt::texture::AddTextureLayer),
     SetTextureLayer(sculpt::texture::SetTextureLayer),
@@ -1779,6 +1791,7 @@ impl Change {
             | Self::SetSlideTheme { .. }
             | Self::SetMesh(..)
             | Self::RemoveMesh {}
+            | Self::SculptCamera { .. }
             | Self::CreateTexture(_)
             | Self::AddTextureLayer(_)
             | Self::SetTextureLayer(_)
@@ -1912,6 +1925,7 @@ impl Document {
             pdf: None,
             pdf_assets: Vec::new(),
             sculpt: None,
+            sculpt_cameras: Vec::new(),
             sketch: None,
             stencil: None,
             publication: None,
@@ -2239,6 +2253,7 @@ impl Document {
             pdf: self.pdf.as_deref(),
             pdf_assets: (include_assets && !self.pdf_assets.is_empty()).then_some(&self.pdf_assets),
             sculpt: self.sculpt.as_ref(),
+            sculpt_cameras: &self.sculpt_cameras,
             sketch: self.sketch.as_deref(),
             stencil: self.stencil.as_deref(),
             publication: self.publication.as_ref(),
@@ -2885,6 +2900,7 @@ impl Document {
 
             Change::SetMesh(patch) => self.set_mesh(patch)?,
             Change::RemoveMesh {} => self.remove_mesh()?,
+            Change::SculptCamera { edit } => self.edit_sculpt_camera(edit)?,
             Change::CreateTexture(args) => self.create_texture(args, processed_pixels)?,
             Change::AddTextureLayer(args) => self.add_texture_layer(args, processed_pixels)?,
             Change::SetTextureLayer(args) => self.set_texture_layer(args, processed_pixels)?,
@@ -3268,6 +3284,7 @@ impl Document {
         if let Some(sketch) = &self.sketch {
             sketch.validate()?;
         }
+        self.validate_sculpt_cameras()?;
         if let Some(graph) = &self.material_graph {
             graph.validate()?;
         }

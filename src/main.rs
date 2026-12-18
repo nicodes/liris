@@ -13,6 +13,7 @@ mod envelope_cli;
 mod extensions_cli;
 mod fonts_cli;
 mod gradient_presets_cli;
+mod handoff_cli;
 mod inspection_cli;
 mod jpeg_cli;
 mod master_cli;
@@ -25,6 +26,7 @@ mod preferences_cli;
 mod report_cli;
 mod revision_cli;
 mod sculpt_cli;
+mod selection_cli;
 mod sketch_cli;
 mod sketch_dxf_cli;
 mod slide_links_cli;
@@ -106,6 +108,9 @@ const DRAW_VERBS: &[&str] = &[
     "select",
     "selection",
     "inspect",
+    "copy-selection",
+    "preview-paste",
+    "paste-selection",
     "bounds",
     "view-bounds",
     "move",
@@ -265,6 +270,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     {
         return Ok(description);
     }
+    if matches!(workspace, Workspace::Draw | Workspace::Canvas)
+        && let Some(description) = selection_cli::describe(workspace.name(), verb)
+    {
+        return Ok(description);
+    }
     if let Some(description) = sync_cli::describe(workspace.name(), verb) {
         return Ok(description);
     }
@@ -291,6 +301,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "arguments":[],"options":[],"examples":["liris audio read-mix-effects"],
             "catalog":liris::mixer_effect_catalog(),
         }));
+    }
+    if let Some(description) = handoff_cli::describe(workspace.name(), verb) {
+        return Ok(description);
     }
     if let Some(description) = revision_cli::describe(workspace.name(), verb) {
         return Ok(description);
@@ -544,9 +557,23 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 example.into(),
             )
         }
-        "inspect" | "mesh" | "remove-mesh" if workspace == Workspace::Sculpt => {
+        "inspect" | "mesh" | "remove-mesh" | "read-cameras" if workspace == Workspace::Sculpt => {
             (vec![], vec![], "", "scene.json".into())
         }
+        "add-camera" | "set-camera" if workspace == Workspace::Sculpt => (
+            vec![argument("name", "exact-camera-name", true)],
+            sculpt_cli::camera_pose_options(),
+            sculpt_cli::CAMERA_POSE_SYNTAX,
+            "scene.json 'Wing profile' --projection ortho --yaw -90 --pitch 0".into(),
+        ),
+        "rename-camera" if workspace == Workspace::Sculpt => (
+            vec![argument("name", "exact-camera-name", true), argument("to", "camera-name", true)],
+            vec![], "NAME NEW_NAME", "scene.json 'Wing profile' 'Left wing'".into(),
+        ),
+        "remove-camera" if workspace == Workspace::Sculpt => (
+            vec![argument("name", "exact-camera-name", true)],
+            vec![], "NAME", "scene.json 'Wing profile'".into(),
+        ),
         "set-mesh" => (
             vec![],
             sculpt_cli::TRANSFORM_OPTIONS
@@ -2113,6 +2140,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             | "set-paragraph"
             | "set-slide"
             | "set-mesh"
+            | "set-camera"
             | "set-tempo"
             | "set-pattern"
             | "set-note"
@@ -2633,6 +2661,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["behavior"] = json!(
                 "Returns evaluated positions, normals, UVs, triangles, material indices, names and bounds. Indices start at zero."
             );
+        }
+        "read-cameras" | "add-camera" | "set-camera" | "rename-camera" | "remove-camera" => {
+            description["cameras"] = sculpt_cli::camera_help();
+            if verb == "set-camera" {
+                for option in description["options"].as_array_mut().unwrap() {
+                    option.as_object_mut().unwrap().remove("default");
+                }
+            }
         }
         "export" if workspace == Workspace::Sculpt => {
             description["behavior"] = json!(
@@ -3595,6 +3631,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     json!("import_stencil"),
                     json!("trace_stencil"),
                     json!("edit_stencil"),
+                    json!("sculpt_camera"),
                 ]);
                 description["stencil"] = stencil_cli::help();
             }
@@ -3717,6 +3754,7 @@ fn command_verbs(workspace: Workspace) -> impl Iterator<Item = &'static str> {
         .iter()
         .copied()
         .chain(revision_cli::VERBS.iter().copied())
+        .chain(handoff_cli::VERBS.iter().copied())
         .chain(versions_cli::VERBS.iter().copied())
         .chain(sync_cli::VERBS.iter().copied())
         .chain(
@@ -3875,6 +3913,7 @@ fn help(workspace: Workspace) -> Value {
         help["edit_options"] = json!("--if-revision N rejects stale writes.");
     } else if workspace == Workspace::Sculpt {
         help["mesh_scope"] = json!(sculpt_cli::SCOPE);
+        help["cameras"] = sculpt_cli::camera_help();
         help["sketch"] = sketch_cli::help();
         help["dxf"] = sketch_dxf_cli::help();
         help["dwg"] = sketch_dxf_cli::dwg_help();
@@ -4278,6 +4317,9 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             json!({"id":id,"index":docs_cli::paragraph_index(index)?})
         }
         ("set-mesh", flags) => sculpt_cli::set_mesh(flags)?,
+        ("add-camera" | "set-camera" | "rename-camera" | "remove-camera", _) => {
+            return Ok(vec![sculpt_cli::edit_camera(op, a)?]);
+        }
         ("remove-mesh", []) => json!({}),
         (
             "add-texture-mask"
@@ -5030,6 +5072,7 @@ fn run() -> Result<Option<Value>> {
         [verb, ..]
             if !(workspace.verbs().contains(&verb.as_str())
                 || revision_cli::VERBS.contains(&verb.as_str())
+                || handoff_cli::VERBS.contains(&verb.as_str())
                 || versions_cli::VERBS.contains(&verb.as_str())
                 || sync_cli::VERBS.contains(&verb.as_str())
                 || matches!(workspace, Workspace::Draw | Workspace::Canvas)
@@ -5174,6 +5217,14 @@ fn run() -> Result<Option<Value>> {
     }
     let op = input.remove(0);
     let project = ProjectFile::new(input.remove(0));
+    if handoff_cli::VERBS.contains(&op.as_str()) {
+        return handoff_cli::run(&project, &op, &input);
+    }
+    if matches!(workspace, Workspace::Draw | Workspace::Canvas)
+        && selection_cli::VERBS.contains(&op.as_str())
+    {
+        return selection_cli::run(&project, &op, &input);
+    }
     if revision_cli::VERBS.contains(&op.as_str()) {
         return revision_cli::run(&project, &op, &input);
     }
@@ -5478,6 +5529,7 @@ fn run() -> Result<Option<Value>> {
             | "read-chart"
             | "read-table"
             | "read-review"
+            | "read-cameras"
             | "read-mixer"
             | "read-compositions"
             | "read-composition"
@@ -5590,6 +5642,12 @@ fn run() -> Result<Option<Value>> {
         }
         return match op.as_str() {
             "bake" => sculpt_cli::bake(&snapshot, args),
+            "read-cameras" if args.is_empty() => {
+                let mut cameras = snapshot.document.sculpt_cameras();
+                cameras["revision"] = json!(snapshot.revision);
+                Ok(Some(cameras))
+            }
+            "read-cameras" => Err("Expected liris sculpt read-cameras PROJECT".into()),
             "onion" => video::onion::render(&snapshot, args),
             "export-mesh-map" => sculpt_cli::export_mesh_map(&snapshot, args),
             "preview-edit" => video::preview_edit(&snapshot, args).map(Some),

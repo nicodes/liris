@@ -632,6 +632,7 @@ fn open_shared_snapshot(bytes: &[u8]) -> Result<StoredProject, SyncError> {
     let data: StoredProjectData = serde_json::from_slice(bytes)
         .map_err(|_| SyncError::Corrupt("The shared snapshot is invalid"))?;
     if data.sync.is_some()
+        || data.handoff.is_some()
         || !data.versions.is_empty()
         || data
             .review
@@ -639,7 +640,7 @@ fn open_shared_snapshot(bytes: &[u8]) -> Result<StoredProject, SyncError> {
             .is_some_and(|review| !review.comments.is_empty())
     {
         return Err(SyncError::Corrupt(
-            "The shared snapshot contains local sync, review or version data",
+            "The shared snapshot contains local project metadata",
         ));
     }
     let project = data
@@ -647,7 +648,7 @@ fn open_shared_snapshot(bytes: &[u8]) -> Result<StoredProject, SyncError> {
         .map_err(|_| SyncError::Corrupt("The shared snapshot is invalid"))?;
     if project.collect_smart_assets().contains_local_sync_data() {
         return Err(SyncError::Corrupt(
-            "A shared Smart Object contains a local checkpoint, revision comment or named version",
+            "A shared Smart Object contains a local checkpoint, handoff note, revision comment or named version",
         ));
     }
     Ok(project)
@@ -710,7 +711,7 @@ fn checked_shared_bytes(local: &mut StoredProject) -> Result<Vec<u8>, SyncError>
     let versions = std::mem::take(&mut local.versions);
     let result = if local.collect_smart_assets().contains_local_sync_data() {
         Err(SyncError::Invalid(
-            "An embedded Smart Object contains a local checkpoint, revision comment or named version",
+            "An embedded Smart Object contains a local checkpoint, handoff note, revision comment or named version",
         ))
     } else {
         shared_bytes(local)
@@ -729,12 +730,14 @@ fn checked_shared_bytes(local: &mut StoredProject) -> Result<Vec<u8>, SyncError>
 
 fn shared_bytes(local: &mut StoredProject) -> Result<Vec<u8>, ProjectError> {
     let sync = local.sync.take();
+    let handoff = local.handoff.take();
     let comments = local
         .review
         .as_mut()
         .map(|review| std::mem::take(&mut review.comments));
     let bytes = serde_json::to_vec(local).map_err(ProjectError::InvalidProject);
     local.sync = sync;
+    local.handoff = handoff;
     if let Some(comments) = comments
         && let Some(review) = &mut local.review
     {

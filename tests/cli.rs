@@ -4942,6 +4942,132 @@ fn sculpt_renders_png_to_new_files_and_stdout_without_editing_project() {
 }
 
 #[test]
+fn sculpt_named_cameras_render_exact_poses_and_survive_mesh_replacement() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    fs::write(
+        workspace.0.join("wing.obj"),
+        "v -2 0 0\nv 1 0 0\nv -1 2 0\nv 1 1 1\nf 1 2 3\nf 2 4 3\n",
+    )
+    .unwrap();
+    fs::write(
+        workspace.0.join("new.obj"),
+        "v 10 0 0\nv 13 0 0\nv 13 4 0\nv 10 2 2\nf 1 2 3\nf 1 3 4\n",
+    )
+    .unwrap();
+    sculpt(&["import", PROJECT, "wing.obj"]);
+    let render = |flags: &[&str]| {
+        let mut args = vec!["render", PROJECT, "-", "--width", "240", "--height", "180"];
+        args.extend(flags);
+        let result = workspace
+            .workspace_command("sculpt", &args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{:?}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    let original = render(&[]);
+    sculpt(&[
+        "add-camera",
+        PROJECT,
+        "Wing + view",
+        "--projection",
+        "perspective",
+        "--yaw",
+        "28",
+        "--pitch",
+        "17",
+        "--target",
+        "0.15,-0.27,0.15",
+        "--distance",
+        "2.5",
+        "--zoom",
+        "1.15",
+        "--if-revision",
+        "0",
+    ]);
+    let read = || sculpt(&["read-cameras", PROJECT]);
+    let named = render(&["--camera", "Wing + view"]);
+    assert_eq!(
+        named,
+        render(&[
+            "--projection",
+            "perspective",
+            "--yaw",
+            "28",
+            "--pitch",
+            "17",
+            "--target",
+            "0.15,-0.27,0.15",
+            "--distance",
+            "2.5",
+            "--zoom",
+            "1.15"
+        ])
+    );
+    assert_ne!(named, original);
+    assert_eq!(render(&[]), original);
+    assert_eq!(
+        read()["cameras"][0]["pose"]["target"],
+        json!([0.15, -0.27, 0.15])
+    );
+    for args in [
+        &[
+            "set-camera",
+            PROJECT,
+            "Wing + view",
+            "--yaw",
+            "5",
+            "--if-revision",
+            "0",
+        ][..],
+        &["add-camera", PROJECT, "Wing + view"][..],
+        &["set-camera", PROJECT, "Wing + view", "--target", "1,1,1"][..],
+        &[
+            "render",
+            PROJECT,
+            "refused.png",
+            "--camera",
+            "Wing + view",
+            "--yaw",
+            "28",
+        ][..],
+        &[
+            "render",
+            PROJECT,
+            "refused.png",
+            "--camera",
+            "Wing + view",
+            "--view",
+            "uv",
+        ][..],
+        &["render", PROJECT, "refused.png", "--camera", "Unknown"][..],
+    ] {
+        workspace.workspace_fails("sculpt", args);
+    }
+    assert_eq!(read()["revision"], 1);
+    assert!(!workspace.0.join("refused.png").exists());
+    sculpt(&["set-camera", PROJECT, "Wing + view", "--zoom", "1.5"]);
+    assert_ne!(render(&["--camera", "Wing + view"]), named);
+    sculpt(&["undo", PROJECT]);
+    assert_eq!(render(&["--camera", "Wing + view"]), named);
+    sculpt(&["rename-camera", PROJECT, "Wing + view", "Review"]);
+    assert_eq!(render(&["--camera", "Review"]), named);
+    sculpt(&["remove-mesh", PROJECT]);
+    assert_eq!(read()["cameras"][0]["name"], "Review");
+    sculpt(&["place", PROJECT, "new.obj"]);
+    assert_ne!(render(&["--camera", "Review"]), named);
+    sculpt(&["remove-camera", PROJECT, "Review"]);
+    assert_eq!(read()["cameras"], json!([]));
+    sculpt(&["undo", PROJECT]);
+    assert_eq!(read()["cameras"][0]["name"], "Review");
+}
+
+#[test]
 fn sculpt_texture_slots_render_and_round_trip_with_history() {
     let workspace = Workspace::new();
     let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
@@ -28959,6 +29085,248 @@ fn plugin_bounce_cli_round_trips_muted_audio_with_undo() {
 }
 
 #[test]
+fn project_handoff_note_is_guarded_across_all_workspaces_and_preserves_artwork_history() {
+    let ws = Workspace::new();
+    ws.create_project();
+    ws.create_dot();
+    let read = || ws.workspace_ok("canvas", &["read-handoff", PROJECT]);
+    assert_eq!(read(), json!({"revision":1,"note":null}));
+    for mode in [
+        "canvas", "draw", "photo", "video", "audio", "sculpt", "docs",
+    ] {
+        for verb in ["read-handoff", "set-handoff", "clear-handoff"] {
+            let help = ws.workspace_ok(mode, &["describe", verb]);
+            assert_eq!(help["verb"], verb);
+            assert_eq!(help["arguments"][0]["type"], "project-file");
+            assert_eq!(help["options"][0]["required"], verb != "read-handoff");
+        }
+        assert_eq!(ws.workspace_ok(mode, &["read-handoff", PROJECT]), read());
+    }
+    let original = fs::read(ws.0.join(PROJECT)).unwrap();
+    ws.workspace_fails("docs", &["set-handoff", PROJECT, "Missing guard"]);
+    ws.workspace_fails("photo", &["clear-handoff", PROJECT, "--if-revision", "0"]);
+    ws.workspace_fails("photo", &["read-handoff", PROJECT, "--if-revision", "0"]);
+    ws.workspace_fails(
+        "draw",
+        &[
+            "set-handoff",
+            PROJECT,
+            &"é".repeat(4097),
+            "--if-revision",
+            "1",
+        ],
+    );
+    ws.workspace_fails(
+        "draw",
+        &["set-handoff", PROJECT, "bell\u{7}", "--if-revision", "1"],
+    );
+    assert_eq!(fs::read(ws.0.join(PROJECT)).unwrap(), original);
+    let input = "  Notes β — print again!\r\n\tSide A.\rFinal line.\n";
+    let expected = "  Notes β — print again!\n\tSide A.\nFinal line.\n";
+    let mut set = ws
+        .workspace_command(
+            "video",
+            &["set-handoff", PROJECT, "-", "--if-revision", "1"],
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    set.stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let written = set.wait_with_output().unwrap();
+    assert!(written.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&written.stdout).unwrap(),
+        json!({"revision":2,"note":expected})
+    );
+    assert_eq!(read()["note"], expected);
+    let history = ws.workspace_ok("draw", &["list-revisions", PROJECT]);
+    assert_eq!(history["current"], 1);
+    assert_eq!(history["entries"].as_array().unwrap().len(), 2);
+    ws.ok(&["undo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(read()["note"], expected);
+    assert!(
+        ws.ok(&["inspect", PROJECT])["layers"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    ws.ok(&["redo", PROJECT, "--if-revision", "3"]);
+    assert_eq!(read()["note"], expected);
+    let cleared = ws.workspace_ok(
+        "sculpt",
+        &["set-handoff", PROJECT, "", "--if-revision", "4"],
+    );
+    assert_eq!(cleared, json!({"revision":5,"note":null}));
+    ws.workspace_ok(
+        "audio",
+        &["set-handoff", PROJECT, "Replacement.", "--if-revision", "5"],
+    );
+    assert_eq!(
+        ws.workspace_ok("draw", &["clear-handoff", PROJECT, "--if-revision", "6"]),
+        json!({"revision":7,"note":null})
+    );
+    let stored: Value = serde_json::from_slice(&fs::read(ws.0.join(PROJECT)).unwrap()).unwrap();
+    assert!(stored.get("handoff").is_none());
+}
+
+#[test]
+fn project_handoff_note_stays_local_through_sync_smart_objects_and_inspection() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::io::Read;
+
+    let ws = Workspace::new();
+    const LOCAL: &str = "Private handoff marker snowdrop-347";
+    const PEER: &str = "Private peer marker bellflower-951";
+    fs::create_dir(ws.0.join("shared")).unwrap();
+    ws.create_project();
+    ws.create_dot();
+    ws.ok(&["set-handoff", PROJECT, LOCAL, "--if-revision", "1"]);
+    let compare = |file| ws.ok(&["sync-compare", file, "notes", "--sync-root", "shared"]);
+    let sync = |verb, file, flags: &[&str]| {
+        let reviewed = compare(file);
+        let revision = reviewed["revision"].to_string();
+        let head = reviewed["head"]["token"].as_str().unwrap_or("empty");
+        let mut args = vec![
+            verb,
+            file,
+            "notes",
+            "--sync-root",
+            "shared",
+            "--if-revision",
+            &revision,
+            "--if-head",
+            head,
+        ];
+        args.extend_from_slice(flags);
+        ws.ok(&args)
+    };
+    let published = sync("sync-publish", PROJECT, &["--allow-history", "true"]);
+    let first = published["comparison"]["head"]["snapshot"]
+        .as_str()
+        .unwrap();
+    let snapshots = ws.0.join("shared/liris-sync-v1/notes/snapshots");
+    let inspect = |id: &str| {
+        let bytes = fs::read(snapshots.join(format!("{id}.json"))).unwrap();
+        let data: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(data.get("handoff").is_none());
+        assert!(!String::from_utf8_lossy(&bytes).contains(LOCAL));
+        assert!(!String::from_utf8_lossy(&bytes).contains(PEER));
+    };
+    inspect(first);
+    ws.ok(&["new", "peer.json", "--width", "20", "--height", "20"]);
+    ws.ok(&["set-handoff", "peer.json", PEER, "--if-revision", "0"]);
+    assert_eq!(
+        sync("sync-pull", "peer.json", &["--resolve", "use-shared"])["pulled"],
+        true
+    );
+    assert_eq!(ws.ok(&["read-handoff", "peer.json"])["note"], PEER);
+    ws.ok(&["move", "peer.json", "dot", "--x", "13", "--y", "14"]);
+    let second = sync("sync-publish", "peer.json", &["--allow-history", "true"]);
+    inspect(second["comparison"]["head"]["snapshot"].as_str().unwrap());
+    assert_eq!(sync("sync-pull", PROJECT, &[])["pulled"], true);
+    assert_eq!(ws.ok(&["read-handoff", PROJECT])["note"], LOCAL);
+    assert_eq!(ws.ok(&["inspect", PROJECT])["layers"][0]["x"], 13.0);
+
+    ws.workspace_ok(
+        "photo",
+        &["new", "container.json", "--width", "192", "--height", "96"],
+    );
+    ws.workspace_ok(
+        "photo",
+        &[
+            "place-smart",
+            "container.json",
+            "item",
+            PROJECT,
+            "--x",
+            "0",
+            "--y",
+            "0",
+        ],
+    );
+    ws.workspace_ok(
+        "photo",
+        &["export-smart", "container.json", "item", "embedded.json"],
+    );
+    let embedded = fs::read(ws.0.join("embedded.json")).unwrap();
+    assert!(
+        serde_json::from_slice::<Value>(&embedded)
+            .unwrap()
+            .get("handoff")
+            .is_none()
+    );
+    assert!(!String::from_utf8_lossy(&embedded).contains(LOCAL));
+    let packed = ws.ok(&[
+        "sync-publish",
+        "container.json",
+        "embedded",
+        "--sync-root",
+        "shared",
+        "--if-revision",
+        "1",
+        "--if-head",
+        "empty",
+        "--allow-history",
+        "true",
+    ]);
+    let id = packed["comparison"]["head"]["snapshot"].as_str().unwrap();
+    let shared =
+        ws.0.join("shared/liris-sync-v1/embedded/snapshots")
+            .join(format!("{id}.json"));
+    let bundle: Value = serde_json::from_slice(&fs::read(shared).unwrap()).unwrap();
+    let smart = STANDARD
+        .decode(bundle["smart_assets"][0]["project"].as_str().unwrap())
+        .unwrap();
+    assert!(
+        serde_json::from_slice::<Value>(&smart)
+            .unwrap()
+            .get("handoff")
+            .is_none()
+    );
+    assert!(!String::from_utf8_lossy(&smart).contains(LOCAL));
+
+    let sample = ws.workspace_ok("inspect-app", &["sample"]);
+    fs::write(
+        ws.0.join("sample.json"),
+        serde_json::to_vec(&sample).unwrap(),
+    )
+    .unwrap();
+    let revision = ws.ok(&["read-handoff", PROJECT])["revision"].to_string();
+    let captured = ws.workspace_ok(
+        "inspect-app",
+        &[
+            "capture",
+            PROJECT,
+            "sample.json",
+            "--approve-owned",
+            "true",
+            "--if-revision",
+            &revision,
+        ],
+    );
+    let revision = captured["revision"].to_string();
+    ws.workspace_ok(
+        "inspect-app",
+        &["handoff", PROJECT, "task.zip", "--if-revision", &revision],
+    );
+    let mut zip = zip::ZipArchive::new(fs::File::open(ws.0.join("task.zip")).unwrap()).unwrap();
+    for index in 0..zip.len() {
+        let mut bytes = Vec::new();
+        zip.by_index(index)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains(LOCAL));
+    }
+    assert_eq!(ws.ok(&["read-handoff", PROJECT])["note"], LOCAL);
+}
+
+#[test]
 fn project_sync_preserves_assets_checkpoints_history_and_offline_edits() {
     let ws = Workspace::new();
     fs::create_dir(ws.0.join("shared")).unwrap();
@@ -31495,4 +31863,99 @@ fn command_discovery_cli_returns_typed_errors_and_works_without_project_inputs()
         assert!(message.contains(expected), "{args:?} returned {message:?}");
     }
     assert_eq!(fs::read_dir(&workspace.0).unwrap().count(), 0);
+}
+
+#[test]
+fn clipboard_selection_cli_matches_preview_guards_and_atomic_undo() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    workspace.workspace_ok(
+        "canvas",
+        &["new", "target.json", "--width", "250", "--height", "170"],
+    );
+    workspace.ok(&["apply", PROJECT, r##"[
+        {"op":"create","id":"mark","kind":"rectangle","x":18,"y":36,"width":72,"height":46,"fill":"#397D82"},
+        {"op":"create","id":"mask","kind":"ellipse","x":22,"y":40,"width":68,"height":42},
+        {"op":"group","id":"sign","members":["mark","mask"]},
+        {"op":"clip","id":"sign","mask":"mask"},
+        {"op":"transform","id":"sign","matrix":[1,0,0,1,12,14]}
+    ]"##]);
+    let source = workspace.0.join(PROJECT);
+    let target = workspace.0.join("target.json");
+    let source_bytes = fs::read(&source).unwrap();
+    let target_bytes = fs::read(&target).unwrap();
+    workspace.fails(&["copy-selection", PROJECT, "target.json", "--ids", "sign"]);
+    workspace.fails(&[
+        "copy-selection",
+        PROJECT,
+        "incomplete.json",
+        "--ids",
+        "mark",
+    ]);
+    assert!(!workspace.0.join("incomplete.json").exists());
+    workspace.ok(&[
+        "copy-selection",
+        PROJECT,
+        "bundle.json",
+        "--ids",
+        "sign",
+        "--if-revision",
+        "1",
+    ]);
+    let bundle: Value =
+        serde_json::from_slice(&fs::read(workspace.0.join("bundle.json")).unwrap()).unwrap();
+    assert_eq!(bundle["roots"], json!(["sign"]));
+    for field in ["document", "past", "future", "versions", "sync", "review"] {
+        assert!(bundle.get(field).is_none());
+    }
+    let preview = workspace.workspace_ok(
+        "canvas",
+        &[
+            "preview-paste",
+            "target.json",
+            "bundle.json",
+            "--if-revision",
+            "0",
+            "--dx",
+            "30",
+        ],
+    );
+    assert_eq!(preview["bounds"], json!([64.0, 54.0, 68.0, 42.0]));
+    assert_eq!(fs::read(&target).unwrap(), target_bytes);
+    workspace.workspace_fails(
+        "canvas",
+        &[
+            "paste-selection",
+            "target.json",
+            "bundle.json",
+            "--if-revision",
+            "1",
+        ],
+    );
+    assert_eq!(fs::read(&target).unwrap(), target_bytes);
+    let saved = workspace.workspace_ok(
+        "canvas",
+        &[
+            "paste-selection",
+            "target.json",
+            "bundle.json",
+            "--if-revision",
+            "0",
+            "--dx",
+            "30",
+        ],
+    );
+    assert_eq!(saved, preview);
+    assert_ne!(saved["ids"]["mark"], "mark");
+    let document = workspace.ok(&["inspect", "target.json"]);
+    assert_eq!(document["groups"][0]["clip"], saved["ids"]["mask"]);
+    assert_eq!(document["revision"], 1);
+    workspace.ok(&["undo", "target.json", "--if-revision", "1"]);
+    assert!(
+        workspace.ok(&["inspect", "target.json"])["layers"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(fs::read(source).unwrap(), source_bytes);
 }

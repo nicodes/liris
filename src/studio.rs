@@ -3,6 +3,7 @@ mod asset_links;
 mod desktop;
 mod draw_animation;
 mod extensions;
+mod project_handoff;
 mod revisions;
 mod vector_pdf;
 use crate::audio::{AudioFormat, beat_export::Format as BeatExport, midi_import};
@@ -409,7 +410,7 @@ pub(super) fn help() -> Value {
             "place":"POST [PROJECT_PREFIX]/place-obj?revision=N",
             "mesh":"GET [PROJECT_PREFIX]/mesh.json?revision=N",
             "export":"GET [PROJECT_PREFIX]/export.obj?revision=N",
-            "png":"GET [PROJECT_PREFIX]/sculpt.png?revision=N[&width=N&height=N&view=shaded|color|wire|uv|material|roughness|metallic&projection=ortho|perspective&yaw=DEGREES&pitch=DEGREES&zoom=FACTOR&background=transparent|%23RRGGBB]",
+            "png":"GET [PROJECT_PREFIX]/sculpt.png?revision=N[&width=N&height=N&view=shaded|color|wire|uv|material|roughness|metallic&camera=NAME or projection=ortho|perspective&yaw=DEGREES&pitch=DEGREES&zoom=FACTOR&target=X,Y,Z&distance=RADII&background=transparent|%23RRGGBB]",
             "png_media_type":PNG,
             "set_texture":"POST [PROJECT_PREFIX]/set-texture?revision=N&material=NAME&tile=UDIM",
             "remove_texture":{"op":"remove_texture","material":"NAME","tile":1001},
@@ -1190,6 +1191,9 @@ impl Studio {
         }
         if matches!(endpoint, "plugin-bounce-tracks" | "plugin-bounce.zip") {
             return plugin_bounce::get(self, id, endpoint, query);
+        }
+        if endpoint == "project-handoff" {
+            return project_handoff::read(self, id, query);
         }
         if revisions::matches(endpoint) {
             return revisions::get(self, id, endpoint, query);
@@ -3371,8 +3375,41 @@ impl Studio {
                 report["revision"] = json!(saved.revision);
                 Ok(json_reply(StatusCode::OK, report))
             }
+            Post::ProjectHandoff(project) => {
+                project_handoff::update(self, project.as_deref(), &body)
+            }
             Post::RevisionReview(project, comment) => {
                 revisions::update(self, project.as_deref(), comment, &body)
+            }
+            Post::SelectionTransfer(project, action) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let file = ProjectFile::new(path);
+                match action {
+                    SelectionTransfer::Copy => {
+                        let request: CopySelectionRequest =
+                            decode(&body, "Invalid copy selection")?;
+                        let bytes = file
+                            .copy_selection(&request.ids, Some(request.revision))
+                            .map_err(ApiError::edit)?;
+                        Ok(response(StatusCode::OK, JSON, bytes))
+                    }
+                    SelectionTransfer::Preview | SelectionTransfer::Paste => {
+                        let request: PasteSelectionRequest =
+                            decode(&body, "Invalid paste selection")?;
+                        let bytes = serde_json::to_vec(&request.selection)
+                            .map_err(|_| ApiError::invalid("Invalid selection JSON"))?;
+                        let plan = match action {
+                            SelectionTransfer::Preview => file.preview_paste_selection(
+                                request.revision,
+                                &bytes,
+                                request.offset,
+                            ),
+                            _ => file.paste_selection(request.revision, &bytes, request.offset),
+                        }
+                        .map_err(ApiError::edit)?;
+                        Ok(json_reply(StatusCode::OK, json!(plan)))
+                    }
+                }
             }
             Post::NamedVersion(project) => {
                 revisions::update_version(self, project.as_deref(), &body)
@@ -4799,6 +4836,28 @@ where
     liris::PdfPassword::read(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
 }
 
+enum SelectionTransfer {
+    Copy,
+    Preview,
+    Paste,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CopySelectionRequest {
+    revision: u64,
+    #[serde(default)]
+    ids: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasteSelectionRequest {
+    revision: u64,
+    offset: [f64; 2],
+    selection: Value,
+}
+
 enum Post {
     GradientPresets(Option<String>),
     AssetLink(asset_links::Request),
@@ -4809,8 +4868,10 @@ enum Post {
     ProjectSync(project_sync::Request),
     Organizations(organizations::Request),
     PdfRecognize(Option<String>),
+    ProjectHandoff(Option<String>),
     RevisionReview(Option<String>, bool),
     NamedVersion(Option<String>),
+    SelectionTransfer(Option<String>, SelectionTransfer),
     ActionRecipe(action_recipes::Request),
     PdfUnlock(Option<String>),
     PdfProtect(Option<String>),
@@ -4996,6 +5057,27 @@ impl Post {
                 ));
             }
             return Ok(Self::PdfRecognize(project.map(str::to_owned)));
+        }
+        if endpoint == "project-handoff" {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Handoff note edits take a guarded JSON body",
+                ));
+            }
+            return Ok(Self::ProjectHandoff(project.map(str::to_owned)));
+        }
+        if let Some(action) = match endpoint {
+            "copy-selection" => Some(SelectionTransfer::Copy),
+            "preview-paste" => Some(SelectionTransfer::Preview),
+            "paste-selection" => Some(SelectionTransfer::Paste),
+            _ => None,
+        } {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Selection transfer takes a guarded JSON body",
+                ));
+            }
+            return Ok(Self::SelectionTransfer(project.map(str::to_owned), action));
         }
         if endpoint == "project-version" {
             if query.is_some() {
@@ -6830,9 +6912,11 @@ fn parse_sculpt_png_query(query: Option<&str>) -> ApiResult<(u64, SculptRenderOp
         let key = percent_decode_str(key)
             .decode_utf8()
             .map_err(|_| ApiError::invalid("Invalid Sculpt PNG query key"))?;
-        let value = percent_decode_str(value)
+        let value = value.replace('+', " ");
+        let value = percent_decode_str(&value)
             .decode_utf8()
-            .map_err(|_| ApiError::invalid("Invalid Sculpt PNG query value"))?;
+            .map_err(|_| ApiError::invalid("Invalid Sculpt PNG query value"))?
+            .into_owned();
         if key == "revision" {
             if revision.is_some() {
                 return Err(ApiError::invalid("Repeated Sculpt PNG revision"));
@@ -7201,6 +7285,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         "/" => (INDEX, HTML),
         "/preferences.js" => (
             include_bytes!("../studio/preferences.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/project-handoff.js" => (
+            include_bytes!("../studio/project-handoff.js"),
             "text/javascript; charset=utf-8",
         ),
         "/revision-review.js" => (
@@ -7813,6 +7901,19 @@ where
             "Expected slide image options of at most 8 KiB",
         ),
         Post::AssetLink(request) => request.limits(),
+        Post::ProjectHandoff(..) => (
+            JSON,
+            6 * liris::PROJECT_HANDOFF_MAX_BYTES + 256,
+            "Expected a bounded handoff note request",
+        ),
+        Post::SelectionTransfer(_, SelectionTransfer::Copy) => {
+            (JSON, 64 * 1024, "Expected bounded selection IDs")
+        }
+        Post::SelectionTransfer(..) => (
+            JSON,
+            liris::MAX_SELECTION_BYTES + 1024,
+            "Expected an 8 MiB Liris selection",
+        ),
         Post::RevisionReview(..) | Post::NamedVersion(..) => (
             JSON,
             8 * 1024,

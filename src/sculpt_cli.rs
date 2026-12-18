@@ -84,6 +84,11 @@ pub(super) const VERBS: &[&str] = &[
     "mesh",
     "set-mesh",
     "remove-mesh",
+    "read-cameras",
+    "add-camera",
+    "set-camera",
+    "rename-camera",
+    "remove-camera",
     "export",
     "render",
     "bake",
@@ -368,7 +373,83 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
     Ok(Some(result))
 }
 
-pub(super) const RENDER_SYNTAX: &str = "OUTPUT.png|- [--view shaded|color|wire|uv|material|roughness|metallic] [--projection ortho|perspective] [--width N] [--height N] [--yaw DEGREES] [--pitch DEGREES] [--zoom FACTOR] [--background #RRGGBB|transparent]";
+pub(super) const CAMERA_POSE_SYNTAX: &str = "NAME [--projection ortho|perspective] [--yaw DEGREES] [--pitch DEGREES] [--zoom FACTOR] [--target X,Y,Z] [--distance RADII]";
+pub(super) const RENDER_SYNTAX: &str = "OUTPUT.png|- [--view shaded|color|wire|uv|material|roughness|metallic] [--camera NAME | --projection ortho|perspective --yaw DEGREES --pitch DEGREES --zoom FACTOR --target X,Y,Z --distance RADII] [--width N] [--height N] [--background #RRGGBB|transparent]";
+
+pub(super) fn camera_pose_options() -> Vec<Value> {
+    let defaults = SculptRenderOptions::default();
+    vec![
+        json!({"name":"--projection","type":"enum","required":false,"values":["ortho","perspective"],"default":defaults.projection}),
+        json!({"name":"--yaw","type":"number","unit":"degrees","required":false,"minimum":-36000,"maximum":36000,"default":defaults.yaw}),
+        json!({"name":"--pitch","type":"number","unit":"degrees","required":false,"minimum":-90,"maximum":90,"default":defaults.pitch}),
+        json!({"name":"--zoom","type":"number","required":false,"minimum":0.25,"maximum":12,"default":defaults.zoom}),
+        json!({"name":"--target","type":"x,y,z","unit":"mesh-radii","required":false,"maximum_length":1,"default":"0,0,0"}),
+        json!({"name":"--distance","type":"number","unit":"mesh-radii","required":false,"minimum":2.1,"maximum":32,"default":defaults.distance}),
+    ]
+}
+
+pub(super) fn camera_help() -> Value {
+    json!({
+        "commands":["read-cameras","add-camera","set-camera","rename-camera","remove-camera"],
+        "render":"Choose a saved pose with render --camera NAME. Use one 3D view and leave individual camera options unset.",
+        "coordinates":"Target is an offset from the mesh bounds center. Target and distance use the radius of the mesh bounds. Zoom controls framing in either projection.",
+        "batch":{"op":"sculpt_camera","edit":{"action":"add","name":"Side","fields":{"projection":"ortho","yaw":90,"pitch":0}}}
+    })
+}
+
+fn finite_number(name: &str, value: &str) -> Result<f64> {
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| format!("Expected a finite number for {name}"))
+}
+
+fn camera_target(value: &str) -> Result<[f64; 3]> {
+    let mut coordinates = value.split(',');
+    let [Some(x), Some(y), Some(z), None] = std::array::from_fn(|_| coordinates.next()) else {
+        return Err("Sculpt camera target requires x,y,z".into());
+    };
+    Ok([
+        finite_number("target x", x)?,
+        finite_number("target y", y)?,
+        finite_number("target z", z)?,
+    ])
+}
+
+pub(super) fn edit_camera(verb: &str, args: &[String]) -> Result<Value> {
+    let edit = match (verb, args) {
+        ("remove-camera", [name]) => json!({"action":"remove","name":name}),
+        ("rename-camera", [name, to]) => json!({"action":"rename","name":name,"to":to}),
+        ("add-camera" | "set-camera", [name, args @ ..]) if args.len().is_multiple_of(2) => {
+            let mut fields = json!({});
+            for flag in args.chunks_exact(2) {
+                let key = flag[0].strip_prefix("--").unwrap_or_default();
+                if fields.get(key).is_some() {
+                    return Err(format!("Repeated Sculpt camera option {}", flag[0]));
+                }
+                fields[key] = match key {
+                    "yaw" | "pitch" | "zoom" | "distance" => json!(finite_number(key, &flag[1])?),
+                    "target" => json!(camera_target(&flag[1])?),
+                    "projection" if matches!(flag[1].as_str(), "ortho" | "perspective") => {
+                        json!(flag[1])
+                    }
+                    "projection" => {
+                        return Err("Sculpt camera projection must be ortho or perspective".into());
+                    }
+                    _ => return Err(format!("Unknown Sculpt camera option {}", flag[0])),
+                };
+            }
+            json!({"action":if verb=="add-camera" {"add"} else {"set"},"name":name,"fields":fields})
+        }
+        _ => {
+            return Err(format!(
+                "Invalid Sculpt camera arguments. Run liris sculpt {verb} --help"
+            ));
+        }
+    };
+    Ok(json!({"op":"sculpt_camera","edit":edit}))
+}
 
 pub(super) fn material_preview_help() -> Value {
     json!({
@@ -381,16 +462,15 @@ pub(super) fn material_preview_help() -> Value {
 
 pub(super) fn render_option_help() -> Vec<Value> {
     let defaults = SculptRenderOptions::default();
-    vec![
+    let mut options = vec![
         json!({"name":"--view","type":"enum","required":false,"values":["shaded","color","wire","uv","material","roughness","metallic"],"default":defaults.view}),
-        json!({"name":"--projection","type":"enum","required":false,"values":["ortho","perspective"],"default":defaults.projection}),
+        json!({"name":"--camera","type":"exact-camera-name","required":false}),
         json!({"name":"--width","type":"integer","required":false,"minimum":1,"maximum":SCULPT_PNG_MAX_DIMENSION,"default":defaults.width}),
         json!({"name":"--height","type":"integer","required":false,"minimum":1,"maximum":SCULPT_PNG_MAX_DIMENSION,"default":defaults.height}),
-        json!({"name":"--yaw","type":"number","unit":"degrees","required":false,"minimum":-36000,"maximum":36000,"default":defaults.yaw}),
-        json!({"name":"--pitch","type":"number","unit":"degrees","required":false,"minimum":-90,"maximum":90,"default":defaults.pitch}),
-        json!({"name":"--zoom","type":"number","required":false,"minimum":0.25,"maximum":12,"default":defaults.zoom}),
         json!({"name":"--background","type":"hex-rgb-or-transparent","required":false,"default":defaults.background}),
-    ]
+    ];
+    options.extend(camera_pose_options());
+    options
 }
 
 pub(super) fn render_options<'a>(
@@ -415,23 +495,24 @@ pub(super) fn render_options<'a>(
                     options.height = dimension;
                 }
             }
-            "yaw" | "pitch" | "zoom" => {
-                let number = value
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|number| number.is_finite())
-                    .ok_or_else(|| format!("Expected a finite number for {key}"))?;
-                match key {
-                    "yaw" => options.yaw = number,
-                    "pitch" => options.pitch = number,
-                    _ => options.zoom = number,
-                }
-            }
+            "yaw" => options.yaw = finite_number(key, value)?,
+            "pitch" => options.pitch = finite_number(key, value)?,
+            "zoom" => options.zoom = finite_number(key, value)?,
+            "distance" => options.distance = finite_number(key, value)?,
+            "target" => options.target = camera_target(value)?,
+            "camera" => options.camera = Some(value.into()),
             "view" => options.view = value.into(),
             "projection" => options.projection = value.into(),
             "background" => options.background = value.into(),
             _ => return Err(format!("Unknown Sculpt render option {key}")),
         }
+    }
+    if options.camera.is_some()
+        && ["projection", "yaw", "pitch", "zoom", "target", "distance"]
+            .into_iter()
+            .any(|flag| seen.contains(flag))
+    {
+        return Err("Choose a saved Sculpt camera or individual camera options".into());
     }
     options.validate()?;
     Ok(options)

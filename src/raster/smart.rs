@@ -257,6 +257,7 @@ impl SmartPool {
         #[derive(Deserialize)]
         struct LocalState {
             sync: Option<serde::de::IgnoredAny>,
+            handoff: Option<serde::de::IgnoredAny>,
             review: Option<LocalReview>,
             #[serde(default)]
             versions: Vec<serde::de::IgnoredAny>,
@@ -272,6 +273,7 @@ impl SmartPool {
             |source| match serde_json::from_slice::<LocalState>(&source.bytes) {
                 Ok(state) => {
                     state.sync.is_some()
+                        || state.handoff.is_some()
                         || !state.versions.is_empty()
                         || state
                             .review

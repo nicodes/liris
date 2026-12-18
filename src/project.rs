@@ -32,6 +32,8 @@ use crate::{
     typography::{FontPool, FontRecord, LayoutValidation, MAX_LAYOUT_WORK},
 };
 
+mod handoff;
+pub use handoff::{PROJECT_HANDOFF_MAX_BYTES, ProjectHandoff};
 mod revision;
 mod sync;
 mod versions;
@@ -1882,6 +1884,7 @@ pub(crate) fn read_embedded_photo(bytes: &[u8]) -> Result<Document, String> {
 pub(crate) fn write_embedded_photo(document: &Document) -> Result<Vec<u8>, String> {
     StoredProject {
         review: None,
+        handoff: None,
         sync: None,
         format: FORMAT,
         revision: 0,
@@ -1896,6 +1899,7 @@ pub(crate) fn write_embedded_photo(document: &Document) -> Result<Vec<u8>, Strin
 
 struct StoredProject {
     review: Option<RevisionReview>,
+    handoff: Option<String>,
     sync: Option<SyncMark>,
     format: u32,
     revision: u64,
@@ -1910,6 +1914,8 @@ struct StoredProject {
 struct StoredProjectData {
     #[serde(default)]
     review: Option<RevisionReview>,
+    #[serde(default)]
+    handoff: Option<String>,
     #[serde(default)]
     sync: Option<SyncMark>,
     format: u32,
@@ -1939,6 +1945,8 @@ struct StoredProjectData {
 struct StoredProjectView<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     review: Option<&'a RevisionReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handoff: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sync: Option<&'a SyncMark>,
     format: u32,
@@ -1973,6 +1981,9 @@ impl StoredProjectData {
             mark.validate(self.revision)?;
         }
         check_version_metadata(&self.versions, self.revision)?;
+        if let Some(note) = &self.handoff {
+            handoff::validate_handoff(note).map_err(ProjectError::InvalidDocument)?;
+        }
         let assets = Assets::from_records(self.assets).map_err(ProjectError::InvalidDocument)?;
         let audio_assets =
             WavePool::from_records(self.audio_assets).map_err(ProjectError::InvalidDocument)?;
@@ -2006,6 +2017,7 @@ impl StoredProjectData {
         }
         let project = StoredProject {
             review: self.review,
+            handoff: self.handoff,
             sync: self.sync,
             format: self.format,
             revision: self.revision,
@@ -2100,6 +2112,59 @@ impl ProjectFile {
         self.load().map(StoredProject::into_snapshot)
     }
 
+    /// Reads an editable selection without changing the project.
+    pub fn copy_selection(
+        &self,
+        ids: &[String],
+        expected: Option<u64>,
+    ) -> Result<Vec<u8>, ProjectError> {
+        let snapshot = self.read()?;
+        if expected.is_some_and(|revision| revision != snapshot.revision) {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        snapshot
+            .document
+            .selection_bundle(ids)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Writes a selection to a new path without overwriting an existing file.
+    pub fn write_selection(
+        &self,
+        output: &Path,
+        ids: &[String],
+        expected: Option<u64>,
+    ) -> Result<usize, ProjectError> {
+        let bytes = self.copy_selection(ids, expected)?;
+        store(output, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Plans a paste and checks the resulting project against the save budget.
+    pub fn preview_paste_selection(
+        &self,
+        expected: u64,
+        bytes: &[u8],
+        offset: [f64; 2],
+    ) -> Result<crate::PastedSelection, ProjectError> {
+        prepare_selection_paste(self.load()?, expected, bytes, offset).map(|(plan, _)| plan)
+    }
+
+    /// Commits the same guarded plan as preview, with one Undo entry.
+    pub fn paste_selection(
+        &self,
+        expected: u64,
+        bytes: &[u8],
+        offset: [f64; 2],
+    ) -> Result<crate::PastedSelection, ProjectError> {
+        let _lock = self.lock()?;
+        let (plan, encoded) = prepare_selection_paste(self.load()?, expected, bytes, offset)?;
+        store(&self.path, &encoded, true)?;
+        Ok(plan)
+    }
+
     /// Checks the destination before preparing input. Creation repeats this
     /// check with the project lock held.
     pub fn check_new_destination(&self) -> Result<(), ProjectError> {
@@ -2114,6 +2179,7 @@ impl ProjectFile {
         document.validate().map_err(ProjectError::InvalidDocument)?;
         let mut project = StoredProject {
             review: None,
+            handoff: None,
             sync: None,
             format: FORMAT,
             revision: 0,
@@ -2635,6 +2701,7 @@ impl StoredProject {
     fn view<'a>(&'a self, stores: &AssetStores<'a>) -> StoredProjectView<'a> {
         StoredProjectView {
             review: self.persisted_review(),
+            handoff: self.handoff.as_deref(),
             sync: self.sync.as_ref(),
             format: self.format,
             revision: self.revision,
@@ -2893,6 +2960,35 @@ fn sibling(path: &Path, suffix: &str) -> Result<PathBuf, ProjectError> {
 
 pub(crate) fn store(path: &Path, bytes: &[u8], replace: bool) -> Result<(), ProjectError> {
     store_tracked(path, bytes, replace).map(|_| ())
+}
+
+fn prepare_selection_paste(
+    mut project: StoredProject,
+    expected: u64,
+    bytes: &[u8],
+    offset: [f64; 2],
+) -> Result<(crate::PastedSelection, Vec<u8>), ProjectError> {
+    if project.revision != expected {
+        return Err(ProjectError::Conflict {
+            current_revision: project.revision,
+        });
+    }
+    let next = expected
+        .checked_add(1)
+        .ok_or(ProjectError::RevisionOverflow)?;
+    let (document, plan) = project
+        .document
+        .clone()
+        .with_pasted_selection(bytes, offset, expected, next)
+        .map_err(ProjectError::InvalidEdit)?;
+    let keep_past = (project.past.len() + 1).min(HISTORY);
+    project.commit_document(document, next);
+    project.revision = next;
+    let encoded = project.encode(MAX_FILE_BYTES as usize)?;
+    if project.past.len() != keep_past {
+        return Err(ProjectError::OutputTooLarge);
+    }
+    Ok((plan, encoded))
 }
 
 fn store_sprite_pair(
@@ -4858,6 +4954,7 @@ pub(crate) mod tests {
             .unwrap();
         let expected = StoredProject {
             review: None,
+            handoff: None,
             sync: None,
             format: FORMAT,
             revision: 1,
@@ -4908,6 +5005,7 @@ pub(crate) mod tests {
 
         let bare = StoredProject {
             review: None,
+            handoff: None,
             sync: None,
             format: FORMAT,
             revision: 1,
@@ -4961,6 +5059,7 @@ pub(crate) mod tests {
         let new_source = write_embedded_photo(&new_source).unwrap();
         let mut candidate = StoredProject {
             review: None,
+            handoff: None,
             sync: None,
             format: FORMAT,
             revision: 2,
@@ -5067,6 +5166,7 @@ pub(crate) mod tests {
         let document = |width| Document::new(width, 10).unwrap();
         let mut project = StoredProject {
             review: None,
+            handoff: None,
             sync: None,
             format: FORMAT,
             revision: 3,
@@ -5424,5 +5524,43 @@ pub(crate) mod tests {
             file.named_versions(Some(revision)).unwrap().versions.len(),
             MAX_PROJECT_VERSIONS
         );
+    }
+    #[test]
+    fn clipboard_selection_carries_only_referenced_png_assets() {
+        let workspace = TestDirectory::new();
+        let source = ProjectFile::new(workspace.0.join("source.json"));
+        let target = ProjectFile::new(workspace.0.join("target.json"));
+        source.create(Document::new(60, 60).unwrap()).unwrap();
+        target.create(Document::new(60, 60).unwrap()).unwrap();
+        let png = raster_png();
+        source
+            .update(
+                Some(0),
+                ProjectEdit::place_png(&png, "tile", 4.0, 6.0).unwrap(),
+            )
+            .unwrap();
+        let bundle = source.copy_selection(&["tile".into()], Some(1)).unwrap();
+        let mut data: Value = serde_json::from_slice(&bundle).unwrap();
+        assert_eq!(data["assets"].as_array().unwrap().len(), 1);
+        let plan = target
+            .preview_paste_selection(0, &bundle, [3.0, -2.0])
+            .unwrap();
+        assert_eq!(target.read().unwrap().revision, 0);
+        assert_eq!(
+            target.paste_selection(0, &bundle, [3.0, -2.0]).unwrap(),
+            plan
+        );
+        let target_snapshot = target.read().unwrap();
+        let layer = target_snapshot.document.inspect()["layers"][0].clone();
+        let asset = layer["raster"]["asset"].as_str().unwrap();
+        assert_eq!(asset, data["assets"][0]["asset"]);
+        assert!(target_snapshot.document.raster_png(asset).is_some());
+        data["assets"] = json!([]);
+        assert!(
+            target
+                .paste_selection(1, &serde_json::to_vec(&data).unwrap(), [0.0, 0.0])
+                .is_err()
+        );
+        assert_eq!(target.read().unwrap().revision, 1);
     }
 }

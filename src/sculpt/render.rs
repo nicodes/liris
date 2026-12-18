@@ -1,5 +1,6 @@
 use crate::png_render::encode_png;
 
+use super::camera::{self, Pose, Projection};
 use super::{Document, EvaluatedMesh, Point, dot};
 
 mod material;
@@ -27,19 +28,28 @@ pub struct SculptRenderOptions {
     /// Elevation in degrees.
     pub pitch: f64,
     pub zoom: f64,
+    /// Mesh-relative target offset in bounding radii.
+    pub target: [f64; 3],
+    /// Eye distance in bounding radii for perspective projection.
+    pub distance: f64,
+    pub camera: Option<String>,
     pub background: String,
 }
 
 impl Default for SculptRenderOptions {
     fn default() -> Self {
+        let pose = Pose::default();
         Self {
             width: 960,
             height: 720,
             view: "shaded".into(),
-            projection: "ortho".into(),
-            yaw: 0.63_f64.to_degrees(),
-            pitch: 0.38_f64.to_degrees(),
-            zoom: 1.0,
+            projection: pose.projection.as_str().into(),
+            yaw: pose.yaw,
+            pitch: pose.pitch,
+            zoom: pose.zoom,
+            target: pose.target,
+            distance: pose.distance,
+            camera: None,
             background: "transparent".into(),
         }
     }
@@ -48,10 +58,10 @@ impl Default for SculptRenderOptions {
 impl SculptRenderOptions {
     /// Checks render settings without allocating a screen buffer or reading a mesh.
     pub fn validate(&self) -> Result<(), String> {
-        self.config().map(|_| ())
+        self.config(None).map(|_| ())
     }
 
-    fn config(&self) -> Result<Config, String> {
+    fn config(&self, saved: Option<Pose>) -> Result<Config, String> {
         if !(1..=SCULPT_PNG_MAX_DIMENSION).contains(&self.width)
             || !(1..=SCULPT_PNG_MAX_DIMENSION).contains(&self.height)
         {
@@ -77,31 +87,35 @@ impl SculptRenderOptions {
                     .into(),
             ),
         };
-        let perspective = match self.projection.as_str() {
-            "ortho" => false,
-            "perspective" => true,
-            _ => return Err("Sculpt PNG projection must be ortho or perspective".into()),
+        let pose = Pose {
+            projection: Projection::from_str(&self.projection)?,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            zoom: self.zoom,
+            target: self.target,
+            distance: self.distance,
         };
-        if !(-36_000.0..=36_000.0).contains(&self.yaw) {
-            return Err(
-                "Sculpt PNG yaw must be finite and between -36000 and 36000 degrees".into(),
-            );
-        }
-        if !(-90.0..=90.0).contains(&self.pitch) {
-            return Err("Sculpt PNG pitch must be finite and between -90 and 90 degrees".into());
-        }
-        if !(0.25..=12.0).contains(&self.zoom) {
-            return Err("Sculpt PNG zoom must be finite and between 0.25 and 12".into());
+        pose.validate()?;
+        if let Some(name) = &self.camera {
+            camera::validate_name(name)?;
+            if view == View::Uv || pose != Pose::default() {
+                return Err(
+                    "A saved Sculpt camera requires a 3D view and exclusive camera settings".into(),
+                );
+            }
         }
         let background = parse_background(&self.background)?;
+        let pose = saved.unwrap_or(pose);
         Ok(Config {
             width: self.width,
             height: self.height,
             view,
-            perspective,
-            yaw: self.yaw.rem_euclid(360.0).to_radians(),
-            pitch: self.pitch.to_radians(),
-            zoom: self.zoom,
+            perspective: pose.projection == Projection::Perspective,
+            yaw: pose.yaw.rem_euclid(360.0).to_radians(),
+            pitch: pose.pitch.to_radians(),
+            zoom: pose.zoom,
+            target: pose.target,
+            distance: pose.distance,
             background,
             textures: Sampler::default(),
         })
@@ -141,6 +155,8 @@ struct Config {
     yaw: f64,
     pitch: f64,
     zoom: f64,
+    target: Point,
+    distance: f64,
     background: [u8; 4],
     textures: Sampler,
 }
@@ -156,7 +172,12 @@ pub(super) const COLORS: [Point; 5] = [
 impl Document {
     /// Renders the evaluated Sculpt mesh as a PNG without browser or GPU dependencies.
     pub fn render_mesh_png(&self, options: &SculptRenderOptions) -> Result<Vec<u8>, String> {
-        let mut config = options.config()?;
+        let saved = options
+            .camera
+            .as_deref()
+            .map(|name| self.camera_pose(name))
+            .transpose()?;
+        let mut config = options.config(saved)?;
         let mesh = self.evaluated_mesh()?;
         if !matches!(config.view, View::Wire | View::Uv) {
             config.textures = Sampler::load(self, &mesh, config.view)?;
@@ -188,7 +209,6 @@ fn surface_triangles(mesh: &EvaluatedMesh<'_>, config: &Config) -> Vec<Triangle>
     let height = f64::from(config.height);
     let ortho = width.min(height) * 0.40 * config.zoom;
     let half_angle = 20.0_f64.to_radians();
-    let distance = 1.1 / half_angle.sin();
     let focal = height * 0.5 / half_angle.tan() * config.zoom;
     let vertices: Vec<_> = mesh
         .positions
@@ -196,11 +216,13 @@ fn surface_triangles(mesh: &EvaluatedMesh<'_>, config: &Config) -> Vec<Triangle>
         .zip(&mesh.normals)
         .zip(mesh.uvs)
         .map(|((position, &normal), uv)| {
-            let normalized = std::array::from_fn(|axis| (position[axis] - center[axis]) / radius);
+            let normalized = std::array::from_fn(|axis| {
+                (position[axis] - center[axis]) / radius - config.target[axis]
+            });
             let toward = dot(normalized, toward_camera);
             let (scale, depth, inverse_distance) = if config.perspective {
                 // The fitted bounding sphere is wholly in front of the eye at every orbit angle.
-                let inverse_distance = (distance - toward).recip();
+                let inverse_distance = (config.distance - toward).recip();
                 (focal * inverse_distance, inverse_distance, inverse_distance)
             } else {
                 (ortho, toward, 1.0)

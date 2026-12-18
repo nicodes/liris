@@ -394,6 +394,8 @@ function mount() {
     </button>
     <section id="project-menu" popover aria-labelledby="project-heading" tabindex="-1" autofocus>
       <h2 id="project-heading">Projects</h2>
+      <button type="button" id="copy-selection" data-action="copy-selection" hidden>${icon('copy')}Copy selection</button>
+      <button type="button" id="paste-selection" data-action="paste-selection" hidden>${icon('clipboard')}Paste selection…</button>
       <div id="project-list" role="group" aria-label="Local projects"></div>
       <p id="project-list-status" role="status" hidden></p>
       <div class="project-actions">
@@ -403,6 +405,7 @@ function mount() {
         <button type="button" data-action="inspection-open">Inspect app…</button>
         <button type="button" data-action="preferences-open">Preferences…</button>
         <button type="button" id="open-new-project">${icon('plus')}New project…</button>
+        <button type="button" id="project-handoff-open" aria-haspopup="dialog">${icon('file-text')}Handoff note…</button>
         <button type="button" id="revision-review-open" aria-haspopup="dialog">${icon('undo-2')}Revision history…</button>
         <button type="button" id="project-versions-open" aria-haspopup="dialog">${icon('bookmark')}Named versions…</button>
         <button type="button" id="action-recipe-open" aria-haspopup="dialog" hidden>${icon('book-open')}Editing actions…</button>
@@ -782,7 +785,24 @@ function mount() {
       <button type="button" data-action="view-fit:artboard"><span>Fit artboard</span><kbd>0</kbd></button>
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
     </div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}
+  <dialog id="selection-transfer" aria-labelledby="selection-transfer-title">
+    <form id="selection-transfer-form">
+      <div class="between"><h2 id="selection-transfer-title">Paste selection</h2>
+        <button type="button" id="selection-transfer-close" aria-label="Close">${icon('x')}</button></div>
+      <label id="selection-transfer-data-label">Liris selection<textarea id="selection-transfer-data" rows="3" spellcheck="false"></textarea></label>
+      <div id="selection-transfer-offset" class="pair">
+        <label>Offset X<input id="selection-transfer-x" type="number" step="any" value="0"></label>
+        <label>Offset Y<input id="selection-transfer-y" type="number" step="any" value="0"></label>
+      </div>
+      <svg id="selection-transfer-position" role="img" aria-label="Planned paste bounds and current artboard" hidden></svg>
+      <p id="selection-transfer-status" aria-live="polite"></p>
+      <div id="selection-transfer-actions" class="cluster">
+        <button type="button" id="selection-transfer-preview">Preview paste</button>
+        <button type="submit" class="cta" id="selection-transfer-apply" disabled>Paste</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP details">
@@ -990,6 +1010,7 @@ function mount() {
   ProjectSyncStudio.mount()
   OrganizationStudio.mount()
   RevisionReviewStudio.mount()
+  ProjectHandoffStudio.mount()
   ProjectVersionsStudio.mount()
   $('#project-versions-open').addEventListener('click',ProjectVersionsStudio.open)
   $('#revision-review-open').addEventListener('click',RevisionReviewStudio.open)
@@ -1105,6 +1126,7 @@ function mount() {
   setupSculptBake()
   setupSculptMeshMaps()
   setupArtworkViewport()
+  setupSelectionTransfer()
   setupCanvasFrames()
   setupSculptPng()
   let paperWidth
@@ -4615,6 +4637,7 @@ function syncWorkspace() {
   $('#project-menu [data-action="strip-silence-open"]').hidden = mode !== 'audio'
   $('#project-menu [data-action="gradient-presets-open"]').hidden = !['draw','canvas'].includes(mode)
   $('#project-menu [data-action="plugin-bounce-open"]').hidden = mode !== 'audio'
+  $('#copy-selection').hidden = $('#paste-selection').hidden = !hasArtworkViewport()
   $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
   $('#project-menu [data-action="place-smart"]').hidden = !photo
   $('#project-menu [data-action="draw-compounds-open"]').hidden = mode !== 'draw'
@@ -23519,8 +23542,12 @@ const sculptCamera = {azimuth: .63, elevation: .38, zoom: 1, uvZoom: 1}
 const sculptPointers = new Map()
 const sculptHalfFov = 20 * Math.PI / 180
 const sculptPerspectiveDistance = 1.1 / Math.sin(sculptHalfFov)
+sculptCamera.target = [0, 0, 0]
+sculptCamera.distance = sculptPerspectiveDistance
+const sculptDirections = {front:[0,0],back:[180,0],left:[-90,0],right:[90,0],top:[0,89],bottom:[0,-89]}
+let sculptCameraName = '', sculptCameraSession, sculptCameraError = '', sculptCameraProject
 const sculptNear = .05
-const sculptFar = 16
+const sculptFar = 35
 
 window.addEventListener('beforeunload', event => {
   if (!sculptDraft) return
@@ -23556,6 +23583,7 @@ function sculptStage() {
         <option value="metallic">Metallic</option>
       </select>
       <div class="ctrl" role="group" aria-label="Viewport controls">
+        <button type="button" id="sculpt-cameras-open" popovertarget="sculpt-cameras">Cameras</button>
         <button type="button" class="sculpt-projection" data-action="sculpt-projection" aria-label="Perspective projection"
           title="Toggle perspective projection" aria-pressed="false">${icon('axis-3d')}<span>Perspective</span></button>
         ${button('sculpt-zoom:out', 'zoom-out', 'Zoom out')}
@@ -23593,6 +23621,25 @@ function sculptStage() {
       </div>
     </div>
     <p class="sculpt-error" id="sculpt-error" role="alert" hidden></p>
+    <section id="sculpt-cameras" class="sculpt-camera-panel" popover role="dialog" aria-labelledby="sculpt-cameras-title">
+      <h2 id="sculpt-cameras-title">Cameras</h2>
+      <div class="sculpt-camera-actions" role="group" aria-label="Quick views">
+        ${Object.keys(sculptDirections).map(direction=>`<button type="button" data-camera-direction="${direction}">${direction[0].toUpperCase()+direction.slice(1)}</button>`).join('')}
+      </div>
+      <label for="sculpt-camera-selection">Saved camera</label>
+      <select id="sculpt-camera-selection"></select>
+      <output id="sculpt-camera-pose" aria-live="polite"></output>
+      <label for="sculpt-camera-name">Camera name</label>
+      <input id="sculpt-camera-name" maxlength="80" autocomplete="off">
+      <div class="sculpt-camera-actions">
+        <button type="button" data-camera-edit="add">Save current camera</button>
+        <button type="button" data-camera-edit="set">Update selected</button>
+        <button type="button" data-camera-edit="rename">Rename selected</button>
+        <button type="button" data-camera-edit="remove">Remove selected</button>
+      </div>
+      <p id="sculpt-camera-error" role="status" hidden></p>
+      <button id="sculpt-camera-review" type="button" hidden>Review latest revision</button>
+    </section>
   </section>`
 }
 
@@ -23609,6 +23656,10 @@ function sculptPngPopover() {
         <label for="sculpt-png-height">Height (px)<input type="number" id="sculpt-png-height" min="1" max="${sculptTextureDimensions.side}" step="1" required></label>
       </div>
       <div class="sculpt-png-field">
+        <label for="sculpt-png-saved-camera">Camera</label>
+        <select id="sculpt-png-saved-camera"></select>
+      </div>
+      <div class="sculpt-png-field">
         <label for="sculpt-png-background">Background</label>
         <select id="sculpt-png-background"><option value="transparent">Transparent</option><option value="solid">Solid color</option></select>
       </div>
@@ -23620,7 +23671,7 @@ function sculptPngPopover() {
             maxlength="7" spellcheck="false" required disabled>
         </div>
       </div>
-      <p class="muted">Uses the saved mesh and current view. Viewport guides are omitted.</p>
+      <p class="muted">Exports the saved mesh with the chosen camera and display mode.</p>
       <p id="sculpt-png-error" role="alert" hidden></p>
       <p id="sculpt-png-status" class="muted" role="status" hidden>Rendering PNG…</p>
       <div class="sculpt-png-actions">
@@ -23651,7 +23702,130 @@ function sculptCameraOptions() {
     view: sculptView, projection: uv ? 'ortho' : sculptProjection,
     yaw: sculptCamera.azimuth * 180 / Math.PI, pitch: sculptCamera.elevation * 180 / Math.PI,
     zoom: uv ? sculptCamera.uvZoom : sculptCamera.zoom,
+    ...(!uv ? {target:sculptCamera.target.join(','), distance:sculptCamera.distance} : {}),
   }
+}
+
+function sculptCameraPose() {
+  return {projection:sculptProjection,yaw:sculptCamera.azimuth*180/Math.PI,pitch:sculptCamera.elevation*180/Math.PI,
+    zoom:sculptCamera.zoom,target:[...sculptCamera.target],distance:sculptCamera.distance}
+}
+
+function sculptSavedCamera(name) {
+  return doc.sculpt_cameras?.find(camera=>camera.name===name)
+}
+
+function sculptMatchesCamera(name) {
+  const pose=sculptSavedCamera(name)?.pose
+  if(!pose) return false
+  const current=sculptCameraPose(), near=(a,b)=>Math.abs(a-b)<1e-8
+  return pose.projection===current.projection && ['yaw','pitch','zoom','distance'].every(key=>near(pose[key],current[key]))
+    && pose.target.every((value,index)=>near(value,current.target[index]))
+}
+
+function populateSculptCameras(select,selected,placeholder) {
+  const names=(doc.sculpt_cameras ?? []).map(camera=>camera.name)
+  const key=JSON.stringify(names)
+  if(select.dataset.names!==key) {
+    select.replaceChildren(new Option(placeholder,''),...names.map(name=>new Option(name,name)))
+    select.dataset.names=key
+  }
+  select.value=names.includes(selected)?selected:''
+}
+
+function aimSculptCamera(pose) {
+  sculptProjection=pose.projection
+  sculptCamera.azimuth=pose.yaw*Math.PI/180
+  sculptCamera.elevation=pose.pitch*Math.PI/180
+  sculptCamera.zoom=pose.zoom
+  sculptCamera.target=[...pose.target]
+  sculptCamera.distance=pose.distance
+  if(sculptView==='uv') sculptView='shaded'
+  syncSculptStage()
+}
+
+function syncSculptCameraControls() {
+  const panel=$('#sculpt-cameras')
+  if(!panel.matches(':popover-open') && !sculptCameraSession) return
+  const session=sculptCameraSession
+  const choice=$('#sculpt-camera-selection')
+  if(!sculptSavedCamera(sculptCameraName)) sculptCameraName=''
+  populateSculptCameras(choice,sculptCameraName,'Current viewport')
+  const stale=!session || session.project!==projectPrefix || session.revision!==doc.revision
+  const ready=Boolean(doc.sculpt && sculptGeometry)
+  const unavailable=!ready || stale || session?.working || busy
+  choice.disabled=!ready || Boolean(session?.working)
+  for(const button of panel.querySelectorAll('[data-camera-edit]')) {
+    button.disabled=Boolean(unavailable || button.dataset.cameraEdit!=='add' && !sculptCameraName)
+  }
+  for(const button of panel.querySelectorAll('[data-camera-direction]')) button.disabled=!ready
+  const current=sculptCameraPose()
+  const description= [current.projection==='ortho'?'Orthographic':'Perspective',
+    `${meshNumber.format(current.zoom)}× zoom`,`${Math.round(current.yaw)}° yaw, ${Math.round(current.pitch)}° pitch`]
+  if(sculptCameraName && !sculptMatchesCamera(sculptCameraName)) description.push('Viewport adjusted')
+  $('#sculpt-camera-pose').textContent=description.join(' · ')
+  const message=stale?'This project changed. Review the latest revision before saving a camera.':sculptCameraError
+  $('#sculpt-camera-error').hidden=!message
+  $('#sculpt-camera-error').textContent=message
+  $('#sculpt-camera-review').hidden=!stale || !ready
+}
+
+function setupSculptCameraControls() {
+  const panel=$('#sculpt-cameras'), input=$('#sculpt-camera-name'), choice=$('#sculpt-camera-selection')
+  const review=()=>{
+    sculptCameraSession={project:projectPrefix,revision:doc.revision,working:false}
+    sculptCameraError=''
+    syncSculptCameraControls()
+  }
+  panel.addEventListener('beforetoggle',event=>{
+    if(event.newState==='open') {
+      input.value=sculptCameraName
+      review()
+    } else sculptCameraSession=null
+  })
+  $('#sculpt-camera-review').addEventListener('click',review)
+  choice.addEventListener('change',()=>{
+    sculptCameraName=choice.value
+    input.value=sculptCameraName
+    const saved=sculptSavedCamera(sculptCameraName)
+    if(saved) aimSculptCamera(saved.pose)
+    else syncSculptCameraControls()
+  })
+  panel.addEventListener('click',async event=>{
+    const direction=event.target.closest('[data-camera-direction]')?.dataset.cameraDirection
+    if(direction && sculptGeometry) {
+      const [yaw,pitch]=sculptDirections[direction]
+      sculptCameraName=''
+      input.value=''
+      aimSculptCamera({projection:sculptProjection,yaw,pitch,zoom:1,target:[0,0,0],distance:sculptPerspectiveDistance})
+      return
+    }
+    const action=event.target.closest('[data-camera-edit]')?.dataset.cameraEdit
+    const session=sculptCameraSession
+    if(!action || !session || session.working || busy || session.project!==projectPrefix || session.revision!==doc.revision) return
+    const name=action==='add'?input.value.trim():sculptCameraName, to=input.value.trim()
+    const edit={action,name}
+    if(action==='add' || action==='set') edit.fields=sculptCameraPose()
+    if(action==='rename') edit.to=to
+    if(!name || action==='rename' && !to) {
+      sculptCameraError='Enter a camera name.'
+      syncSculptCameraControls()
+      input.focus()
+      return
+    }
+    session.working=true
+    syncSculptCameraControls()
+    const saved=await apply([{op:'sculpt_camera',edit}],session.revision,error=>{sculptCameraError=error})
+    if(session!==sculptCameraSession) return
+    session.working=false
+    if(saved) {
+      session.revision=doc.revision
+      sculptCameraName=action==='remove'?'':action==='rename'?to:name
+      input.value=sculptCameraName
+      sculptCameraError=''
+    }
+    syncSculptCameraControls()
+  })
 }
 
 function sculptPngOptions(useForm = false) {
@@ -23659,12 +23833,17 @@ function sculptPngOptions(useForm = false) {
   const width = useForm ? $('#sculpt-png-width').valueAsNumber : dimensions.width
   const height = useForm ? $('#sculpt-png-height').valueAsNumber : dimensions.height
   const background = $('#sculpt-png-background').value === 'solid' ? $('#sculpt-png-hex').value : 'transparent'
-  return {width, height, ...sculptCameraOptions(), background: /^#[0-9a-f]{6}$/i.test(background) ? background : 'transparent'}
+  const camera = sculptView==='uv' ? '' : $('#sculpt-png-saved-camera').value
+  const view = camera ? {view:sculptView,camera} : sculptCameraOptions()
+  return {width, height, ...view, background: /^#[0-9a-f]{6}$/i.test(background) ? background : 'transparent'}
 }
 
 function syncSculptPngFields() {
   const form = $('#sculpt-png-form')
-  const {width, height, view, projection, zoom} = sculptPngOptions(true)
+  const choice=$('#sculpt-png-saved-camera')
+  populateSculptCameras(choice,choice.value,'Current viewport')
+  choice.disabled=sculptView==='uv'
+  const {width, height, view, projection, zoom, camera} = sculptPngOptions(true)
   const sizeOK = [width, height].every(validSculptPngAxis)
   const solid = $('#sculpt-png-background').value === 'solid'
   const warning = !sizeOK ? 'Enter whole dimensions from 1 to 4,096 px.'
@@ -23679,7 +23858,8 @@ function syncSculptPngFields() {
   $('#sculpt-png-download').disabled = Boolean(warning || draftWarning) || !!sculptDownload || !doc.sculpt || !form.checkValidity()
   const name = sculptViewNames[view]
   const projectionName = projection === 'perspective' ? 'Perspective' : 'Orthographic'
-  $('#sculpt-png-camera').textContent = `${name}${view === 'uv' ? '' : ' · ' + projectionName} · ${meshNumber.format(zoom)}× zoom`
+  $('#sculpt-png-camera').textContent = camera ? `${name} · ${camera}` :
+    `${name}${view === 'uv' ? '' : ' · ' + projectionName} · ${meshNumber.format(zoom)}× zoom`
 }
 
 function setupSculptPng() {
@@ -23689,6 +23869,7 @@ function setupSculptPng() {
   const changed = () => { sculptPngError = ''; syncSculptPngFields() }
   popover.addEventListener('beforetoggle', event => {
     if (event.newState === 'open') {
+      populateSculptCameras($('#sculpt-png-saved-camera'),sculptMatchesCamera(sculptCameraName)?sculptCameraName:'','Current viewport')
       const dimensions = sculptPngDimensions()
       width.value = dimensions.width
       height.value = dimensions.height
@@ -23698,6 +23879,7 @@ function setupSculptPng() {
   $('#sculpt-png-form').addEventListener('submit', exportSculptPng)
   $('#sculpt-png-cancel').addEventListener('click', () => sculptPngDownload?.abort())
   $('#sculpt-png-background').addEventListener('input', changed)
+  $('#sculpt-png-saved-camera').addEventListener('change', changed)
   for (const field of [width, height]) field.addEventListener('input', () => {
     const w = width.valueAsNumber, h = height.valueAsNumber
     if (validSculptPngAxis(w) && validSculptPngAxis(h) && w * h <= sculptPngMaxPixels) {
@@ -25560,6 +25742,14 @@ function sculptPanels(left, right, focused) {
 }
 
 function syncSculptStage() {
+  if(sculptCameraProject!==projectPrefix) {
+    sculptCameraProject=projectPrefix
+    sculptCameraName=''
+    sculptCameraSession=null
+    sculptFrameAsset=null
+    sculptProjection='ortho'
+    Object.assign(sculptCamera,{azimuth:.63,elevation:.38,zoom:1,uvZoom:1,target:[0,0,0],distance:sculptPerspectiveDistance})
+  }
   syncSculptTextureEditor()
   syncSculptBake()
   const mesh = doc.sculpt
@@ -25579,6 +25769,8 @@ function syncSculptStage() {
   const place = $('#project-menu [data-action="sculpt-place"]')
   place.disabled = Boolean(mesh) || importing
   const ready = Boolean(mesh && sculptGeometry)
+  $('#sculpt-cameras-open').disabled=!ready
+  syncSculptCameraControls()
   $('#sculpt-empty').hidden = Boolean(mesh)
   $('#sculpt-loading').hidden = !mesh || ready
   $('#sculpt-load-message').textContent = sculptReadError || 'Loading mesh…'
@@ -25639,7 +25831,7 @@ function leaveSculpt() {
   sculptLoad = null
   sculptDownload?.abort()
   sculptModelMessage=''
-  for (const selector of ['#sculpt-png-export','#sculpt-model-export']) {
+  for (const selector of ['#sculpt-png-export','#sculpt-model-export','#sculpt-cameras']) {
     const popover=$(selector)
     if (popover.matches(':popover-open')) popover.hidePopover()
   }
@@ -25886,7 +26078,11 @@ function fitSculpt(resetOrbit = false) {
     sculptCamera.azimuth = .63
     sculptCamera.elevation = .38
   }
-  if (resetOrbit || sculptView !== 'uv') sculptCamera.zoom = 1
+  if (resetOrbit || sculptView !== 'uv') {
+    sculptCamera.zoom=1
+    sculptCamera.target=[0,0,0]
+    sculptCamera.distance=sculptPerspectiveDistance
+  }
   if (resetOrbit || sculptView === 'uv') sculptCamera.uvZoom = 1
   scheduleSculptRender()
 }
@@ -25901,11 +26097,25 @@ function zoomSculpt(factor) {
 function orbitSculpt(dx, dy) {
   if (!sculptGeometry || sculptView === 'uv') return
   sculptCamera.azimuth = (sculptCamera.azimuth - dx) % (2 * Math.PI)
-  sculptCamera.elevation = Math.min(1.54, Math.max(-1.54, sculptCamera.elevation + dy))
+  const limit=89*Math.PI/180
+  sculptCamera.elevation = Math.min(limit, Math.max(-limit, sculptCamera.elevation + dy))
+  scheduleSculptRender()
+}
+
+function panSculpt(dx,dy) {
+  if(!sculptGeometry || sculptView==='uv') return
+  const view=$('#sculpt-viewport'), [right,up]=meshAxes()
+  const scale=sculptCamera.zoom * (sculptProjection==='perspective'
+    ? view.clientHeight*.5/Math.tan(sculptHalfFov)/sculptCamera.distance : Math.min(view.clientWidth,view.clientHeight)*.4)
+  if(scale<=0) return
+  const target=sculptCamera.target.map((value,index)=>value+(-dx*right[index]+dy*up[index])/scale)
+  const length=Math.hypot(...target)
+  sculptCamera.target=length>.999999 ? target.map(value=>value*.999999/length) : target
   scheduleSculptRender()
 }
 
 function setupSculptViewport() {
+  setupSculptCameraControls()
   $('#sculpt-material-view').addEventListener('change',event=>{
     if (mode!=='sculpt') return
     sculptView=nativeSculptMaterialView(event.target.value)?event.target.value:'shaded'
@@ -25916,7 +26126,8 @@ function setupSculptViewport() {
   view.addEventListener('keydown', event => {
     if (event.ctrlKey || event.metaKey || event.altKey) return
     const arrows = {ArrowLeft: [-.12, 0], ArrowRight: [.12, 0], ArrowUp: [0, .12], ArrowDown: [0, -.12]}
-    if (Object.hasOwn(arrows, event.key)) orbitSculpt(...arrows[event.key])
+    if(event.shiftKey && Object.hasOwn(arrows,event.key)) panSculpt(...arrows[event.key].map(amount=>amount*160))
+    else if (Object.hasOwn(arrows, event.key)) orbitSculpt(...arrows[event.key])
     else if (event.key === '+' || event.key === '=') zoomSculpt(1.2)
     else if (event.key === '-') zoomSculpt(1 / 1.2)
     else if (event.key === 'Home') fitSculpt()
@@ -25946,7 +26157,8 @@ function setupSculptViewport() {
       const other = [...sculptPointers.entries()].find(([id]) => id !== event.pointerId)[1]
       const distance = point => Math.hypot(point[0] - other[0], point[1] - other[1])
       if (distance(previous) > 1) zoomSculpt(distance(next) / distance(previous))
-    } else orbitSculpt((next[0] - previous[0]) * .008, (next[1] - previous[1]) * .008)
+    } else if(event.shiftKey) panSculpt(next[0]-previous[0],next[1]-previous[1])
+    else orbitSculpt((next[0] - previous[0]) * .008, (next[1] - previous[1]) * .008)
   })
   const release = event => {
     sculptPointers.delete(event.pointerId)
@@ -26158,6 +26370,7 @@ function sculptGL(canvas) {
     layout(location=3) in vec2 uv;
     layout(location=4) in float material;
     uniform vec3 rightAxis, upAxis, depthAxis;
+    uniform vec3 cameraTarget;
     uniform vec2 fit;
     uniform float cameraDistance;
     uniform vec2 depthProjection;
@@ -26165,8 +26378,9 @@ function sculptGL(canvas) {
     out vec2 textureUV;
     flat out int materialID;
     void main() {
-      vec2 xy = vec2(dot(point,rightAxis), dot(point,upAxis)) * fit;
-      float depth = dot(point,depthAxis);
+      vec3 relative = point-cameraTarget;
+      vec2 xy = vec2(dot(relative,rightAxis), dot(relative,upAxis)) * fit;
+      float depth = dot(relative,depthAxis);
       if (cameraDistance > 0.) {
         float w = cameraDistance - depth;
         gl_Position = vec4(xy, depthProjection.x*w + depthProjection.y, w);
@@ -26229,7 +26443,7 @@ function sculptGL(canvas) {
   gl.linkProgram(program)
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) { gl.deleteProgram(program); return false }
   return {gl, program, mesh: gl.createBuffer(), grid: gl.createBuffer(),
-    loc: Object.fromEntries(['rightAxis', 'upAxis', 'depthAxis', 'fit', 'pass', 'cameraDistance', 'depthProjection',
+    loc: Object.fromEntries(['rightAxis', 'upAxis', 'depthAxis', 'fit', 'pass', 'cameraDistance', 'cameraTarget', 'depthProjection',
       'textureCount', 'atlasSize', 'atlasKeys', 'atlasRects', 'surfaceAtlas'].map(name => [name, gl.getUniformLocation(program,
         name === 'atlasKeys' || name === 'atlasRects' ? name + '[0]' : name)]))}
 }
@@ -26289,7 +26503,8 @@ function drawSculptGL(gpu, width, height, axes, scale, atlas) {
   gl.uniform3fv(loc.upAxis, axes[1])
   gl.uniform3fv(loc.depthAxis, axes[2])
   gl.uniform2f(loc.fit, scale * 2 / width, scale * 2 / height)
-  gl.uniform1f(loc.cameraDistance, sculptProjection === 'perspective' ? sculptPerspectiveDistance : 0)
+  gl.uniform3fv(loc.cameraTarget,sculptCamera.target)
+  gl.uniform1f(loc.cameraDistance, sculptProjection === 'perspective' ? sculptCamera.distance : 0)
   gl.uniform2f(loc.depthProjection, (sculptFar + sculptNear) / (sculptFar - sculptNear), -2 * sculptFar * sculptNear / (sculptFar - sculptNear))
   gl.enable(gl.BLEND)
   gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
@@ -26329,8 +26544,9 @@ function drawSculptCPU(ctx, width, height, axes, scale) {
   const {triangles, positions, normals, materials: names, material_indices: materials} = sculptGeometry.data
   const palette = names.map((_,index)=>sculptMaterialColor(index))
   const project = point => {
+    point=point.map((value,index)=>value-sculptCamera.target[index])
     const depth = dotMesh(point, axes[2])
-    const factor = sculptProjection === 'perspective' ? scale / Math.max(sculptNear, sculptPerspectiveDistance - depth) : scale
+    const factor = sculptProjection === 'perspective' ? scale / Math.max(sculptNear, sculptCamera.distance - depth) : scale
     return [width / 2 + dotMesh(point, axes[0]) * factor, height / 2 - dotMesh(point, axes[1]) * factor, depth]
   }
   const grid = sculptGrid(sculptFrame)
@@ -26482,7 +26698,8 @@ function renderSculpt() {
     text.setAttribute('y', 36 - axes[1][i] * 28)
   }
   const hint = $('#sculpt-hint')
-  const message = uv ? 'UV coordinates · Scroll or pinch to zoom' : 'Drag to orbit · Scroll or pinch to zoom'
+  const message = uv ? 'UV coordinates · Scroll or pinch to zoom' : 'Drag to orbit · Shift-drag to pan · Scroll or pinch to zoom'
+  if($('#sculpt-cameras').matches(':popover-open')) syncSculptCameraControls()
   let status = ''
   $('#sculpt-native-retry').hidden=!failed || draftBlocked
   if (draftBlocked) status='Apply or discard transform edits to preview this view'
@@ -28675,6 +28892,7 @@ function update(next) {
   applyGridPreference()
   preferencesPanel?.sync()
   RevisionReviewStudio.sync()
+  ProjectHandoffStudio.sync()
   ProjectVersionsStudio.sync()
   ProjectSyncStudio.sync()
   OrganizationStudio.sync()
@@ -28686,6 +28904,7 @@ function update(next) {
   PhotoPrint.sync()
   syncVideoTracks()
   syncPrototypePreview()
+  checkSelectionTransferRevision()
   if (midiImport) syncMidiImport()
   if (!doc.sculpt && !sculptDraft) sculptFrameAsset = null
   const meshPlace = $('#project-menu [data-action="sculpt-place"]')
@@ -29578,6 +29797,209 @@ async function setup() {
   }
 }
 
+const selectionClipboardLimit = 8 * 1024 * 1024
+let selectionTransfer
+
+function editableClipboardTarget(target) {
+  return target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable=false])')
+}
+
+function selectionClipboardIds() {
+  return grouping ? [...groupPicks] : [activeDrawGroup() || doc.selection].filter(Boolean)
+}
+
+function transferRequest(endpoint, body) {
+  return request(projectPrefix + '/' + endpoint,
+    {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
+}
+
+function selectionTransferDialog(copy) {
+  const dialog = $('#selection-transfer'), form = $('#selection-transfer-form')
+  const data = $('#selection-transfer-data')
+  const menu = $('#project-menu')
+  if (menu.matches(':popover-open')) menu.hidePopover()
+  form.reset()
+  data.readOnly = copy
+  $('#selection-transfer-title').textContent = copy ? 'Copy selection' : 'Paste selection'
+  $('#selection-transfer-offset').hidden = $('#selection-transfer-actions').hidden = copy
+  $('#selection-transfer-data-label').hidden = false
+  $('#selection-transfer-apply').disabled = true
+  $('#selection-transfer-preview').disabled = false
+  $('#selection-transfer-status').textContent = ''
+  $('#selection-transfer-position').setAttribute('hidden', '')
+  selectionTransfer = {copy, plan:null, busy:false}
+  if (!dialog.open) dialog.showModal()
+  return selectionTransfer
+}
+
+function copyStudioSelection() {
+  if (!doc || !hasArtworkViewport() || busy || drag || !selectionClipboardIds().length) return false
+  const data = transferRequest('copy-selection', {revision:doc.revision, ids:selectionClipboardIds()})
+    .then(selection => JSON.stringify(selection))
+  const write = async () => {
+    if (typeof ClipboardItem !== 'function' || !navigator.clipboard?.write) throw Error('Clipboard access is unavailable')
+    await navigator.clipboard.write([new ClipboardItem({'text/plain':
+      data.then(value => new Blob([value], {type:'text/plain'}))})])
+  }
+  write().then(() => {
+    const menu = $('#project-menu')
+    if (menu.matches(':popover-open')) { menu.hidePopover(); focusControl($('.project-name')) }
+    say('Selection copied')
+  }, async () => {
+    try {
+      const text = await data
+      selectionTransferDialog(true)
+      $('#selection-transfer-data').value = text
+      $('#selection-transfer-status').textContent = 'Select the text and copy it with your keyboard.'
+      $('#selection-transfer-data').select()
+    } catch (error) {
+      say(error.message, true)
+    }
+  })
+  return true
+}
+
+function readSelectionClipboard(text) {
+  if (text.length > selectionClipboardLimit || new TextEncoder().encode(text).length > selectionClipboardLimit) throw Error('Selection exceeds 8 MiB.')
+  const selection = JSON.parse(text)
+  if (selection?.format !== 'liris-selection') throw Error('Copy a Liris drawing selection first.')
+  return selection
+}
+
+function openSelectionPaste(text) {
+  const session = selectionTransferDialog(false)
+  const input = $('#selection-transfer-data')
+  const status = $('#selection-transfer-status')
+  const accept = value => {
+    if (selectionTransfer !== session || !$('#selection-transfer').open) return
+    input.value = value
+    previewSelectionPaste()
+  }
+  if (text !== undefined) accept(text)
+  else if (navigator.clipboard?.readText) navigator.clipboard.readText().then(accept, () => {
+    if (selectionTransfer === session) status.textContent = 'Paste the copied Liris selection into the field.'
+  })
+  else status.textContent = 'Paste the copied Liris selection into the field.'
+}
+
+function invalidateSelectionTransfer() {
+  if (!selectionTransfer || selectionTransfer.copy) return
+  selectionTransfer.plan = null
+  $('#selection-transfer-position').setAttribute('hidden', '')
+  $('#selection-transfer-apply').disabled = true
+}
+
+function drawPastePosition(bounds) {
+  const board = activeBoard()
+  const [x,y,width,height] = bounds
+  const left = Math.min(x,board.x), top = Math.min(y,board.y)
+  const spanX = Math.max(x+width,board.x+board.width)-left, spanY = Math.max(y+height,board.y+board.height)-top
+  const padding = Math.max(spanX,spanY) * .045
+  const view = [left-padding,top-padding,spanX+2*padding,spanY+2*padding]
+  if (!view.every(Number.isFinite)) return
+  const preview = $('#selection-transfer-position')
+  preview.setAttribute('viewBox', view.join(' '))
+  preview.replaceChildren(
+    svgEl('rect',{x:board.x,y:board.y,width:board.width,height:board.height,class:'paste-preview-board'}),
+    svgEl('rect',{x,y,width:Math.max(width,spanX/1000),height:Math.max(height,spanY/1000),class:'paste-preview-bounds'}),
+  )
+  preview.removeAttribute('hidden')
+}
+
+async function previewSelectionPaste() {
+  const session = selectionTransfer
+  if (!session || session.copy || session.busy || !doc) return
+  invalidateSelectionTransfer()
+  const status = $('#selection-transfer-status')
+  const input = $('#selection-transfer-data')
+  const x = $('#selection-transfer-x'), y = $('#selection-transfer-y')
+  const offset = [x.valueAsNumber, y.valueAsNumber]
+  const text = input.value
+  if (offset.some(value => !Number.isFinite(value))) { status.textContent = 'Enter finite X and Y offsets.'; return }
+  session.busy = true
+  const revision = doc.revision
+  const preview = $('#selection-transfer-preview')
+  preview.disabled = true
+  status.textContent = 'Checking selection…'
+  try {
+    const body = {revision, offset, selection:readSelectionClipboard(text)}
+    const plan = await transferRequest('preview-paste', body)
+    if (selectionTransfer !== session) return
+    if (revision !== doc.revision || text !== input.value
+      || offset[0] !== x.valueAsNumber || offset[1] !== y.valueAsNumber) {
+      status.textContent = 'Preview the current selection and offsets again.'
+      return
+    }
+    const [left, top, width, height] = plan.bounds.map(roundCoordinate)
+    status.textContent = `${plan.layers} editable ${plan.layers === 1 ? 'layer' : 'layers'} · ${width} × ${height} at (${left}, ${top})`
+    session.plan = body
+    drawPastePosition(plan.bounds)
+    $('#selection-transfer-data-label').hidden = true
+    $('#selection-transfer-apply').disabled = false
+  } catch (error) {
+    if (selectionTransfer === session) status.textContent = error instanceof SyntaxError
+      ? 'Paste a complete Liris selection.' : error.message
+  } finally {
+    session.busy = false
+    if (selectionTransfer === session) preview.disabled = false
+  }
+}
+
+function checkSelectionTransferRevision() {
+  const session = selectionTransfer
+  if (!session?.plan || session.plan.revision === doc.revision || session.busy) return
+  invalidateSelectionTransfer()
+  $('#selection-transfer-status').textContent = 'The project changed. Preview paste again.'
+}
+
+function setupSelectionTransfer() {
+  const dialog = $('#selection-transfer')
+  $('#selection-transfer-close').addEventListener('click', () => dialog.close())
+  dialog.addEventListener('close', () => {
+    selectionTransfer = null
+    $('#selection-transfer-data').value = ''
+    focusControl($('#stage'))
+  })
+  $('#selection-transfer-form').addEventListener('input', invalidateSelectionTransfer)
+  $('#selection-transfer-preview').addEventListener('click', previewSelectionPaste)
+  $('#selection-transfer-form').addEventListener('submit', async event => {
+    event.preventDefault()
+    const session = selectionTransfer
+    if (!session?.plan || session.busy || busy || !hasArtworkViewport()) return
+    checkSelectionTransferRevision()
+    if (!session.plan) return
+    session.busy = true
+    $('#selection-transfer-apply').disabled = true
+    try {
+      await transferRequest('paste-selection', session.plan)
+      await reloadState()
+      if (selectionTransfer === session) dialog.close()
+      say('Selection pasted')
+    } catch (error) {
+      if (selectionTransfer === session) {
+        invalidateSelectionTransfer()
+        $('#selection-transfer-status').textContent = error.message
+      }
+      await reloadState().catch(() => {})
+    } finally {
+      session.busy = false
+    }
+  })
+  document.addEventListener('copy', event => {
+    if (!event.isTrusted || editableClipboardTarget(event.target) || document.querySelector('dialog[open], [popover]:popover-open')
+      || !window.getSelection()?.isCollapsed) return
+    if (copyStudioSelection()) event.preventDefault()
+  })
+  document.addEventListener('paste', event => {
+    if (!event.isTrusted || !doc || !hasArtworkViewport() || busy || drag || editableClipboardTarget(event.target)
+      || document.querySelector('dialog[open], [popover]:popover-open')) return
+    const text = event.clipboardData?.getData('text/plain')
+    if (!text || !/"format"\s*:\s*"liris-selection"/u.test(text.slice(0, 2048))) return
+    event.preventDefault()
+    openSelectionPaste(text)
+  })
+}
+
 function setTool(value) {
   if (drag || mode === 'canvas' && !['hand', 'zoom', 'text'].includes(value)
     || mode === 'video' && !['select', 'hand', 'zoom'].includes(value)
@@ -29842,6 +30264,8 @@ document.addEventListener('click', async event => {
     tab = 'design'
     focusLeaf(value)
   }
+  else if (action === 'copy-selection') { if (!copyStudioSelection()) say('Select a layer or group first') }
+  else if (action === 'paste-selection' && hasArtworkViewport()) openSelectionPaste()
   else if (action === 'panel') toggleInspector()
   else if (action === 'skip-workspace') focusWorkspace()
   else if (action === 'skip-layers') focusProjectItems()

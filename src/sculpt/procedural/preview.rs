@@ -97,6 +97,7 @@ impl Document {
             pitch: options.pitch,
             zoom: 1.45,
             background: "#252c35".into(),
+            ..Default::default()
         })
     }
 

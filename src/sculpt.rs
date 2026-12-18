@@ -10,6 +10,7 @@ use super::{Document, present};
 
 mod bake;
 mod bake_source;
+pub(crate) mod camera;
 pub use bake::{
     SCULPT_BAKE_DEFAULT_RAYS, SCULPT_BAKE_DEFAULT_SIZE, SCULPT_BAKE_DETAIL_DEFAULT_DISTANCE,
     SCULPT_BAKE_MAX_DISTANCE, SCULPT_BAKE_MAX_RAYS, SCULPT_BAKE_MAX_SIZE, SCULPT_BAKE_MIN_SIZE,

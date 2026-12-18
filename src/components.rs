@@ -264,6 +264,12 @@ impl ComponentLibrary {
             .ok_or_else(|| format!("unknown component instance {id:?}"))
     }
 
+    pub(super) fn clipboard_member(&self, id: &str) -> bool {
+        self.variant_nodes()
+            .chain(self.replica_nodes())
+            .any(|node| node == id)
+    }
+
     fn variant_nodes<'a>(&'a self) -> impl Iterator<Item = &'a str> + 'a {
         self.definitions
             .values()

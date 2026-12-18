@@ -3793,3 +3793,33 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   #photo-print-board{width:min(100%,280px)}
   #photo-print-dialog>header,#photo-print-dialog>footer,.photo-print-proof{padding:7px 8px}
 }
+
+#project-handoff-dialog{width:min(520px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto}
+#project-handoff-dialog header{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
+#project-handoff-form{display:grid;gap:7px;margin-top:12px}
+#project-handoff-form textarea{width:100%;min-height:110px;max-height:45dvh;resize:vertical;background:var(--input);
+  color:var(--ink);border:1px solid var(--line);border-radius:5px;padding:8px;font:inherit}
+#project-handoff-form textarea:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#project-handoff-scope,#project-handoff-size,#project-handoff-status{color:var(--muted);font-size:12px}
+#project-handoff-size{justify-self:end;font-family:var(--mono)}
+#project-handoff-conflict{padding:8px;border:1px solid var(--line);border-radius:5px}
+#project-handoff-latest{white-space:pre-wrap;overflow-wrap:anywhere;max-height:100px;overflow:auto;font:inherit}
+.project-handoff-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:5px}
+
+.sculpt-camera-panel{width:min(340px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;box-sizing:border-box;padding:14px;border:1px solid #454e5a;border-radius:8px;background:#20242d;color:#e4ebf2}
+.sculpt-camera-panel h2{margin:0 0 10px;font-size:15px}
+.sculpt-camera-panel label{display:block;margin:9px 0 4px}
+.sculpt-camera-panel input,.sculpt-camera-panel select{box-sizing:border-box;width:100%}
+.sculpt-camera-panel output{display:block;padding-top:5px;color:#aebaca;font-size:11px}
+.sculpt-camera-actions{display:flex;flex-wrap:wrap;gap:5px;margin-block:8px}
+.sculpt-camera-actions button,.sculpt-camera-panel>button{padding:5px 8px}
+
+#selection-transfer{width:min(440px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto}
+#selection-transfer-form{display:grid;gap:12px}
+#selection-transfer label{display:grid;gap:5px;min-width:0}
+#selection-transfer :is(input,textarea){width:100%;min-width:0;font:inherit}
+#selection-transfer-offset>label{flex:1}
+#selection-transfer-status{margin:0;overflow-wrap:anywhere}
+#selection-transfer-position{display:block;width:100%;height:105px;background:var(--input);border-radius:5px}
+.paste-preview-board{fill:#dddded}
+.paste-preview-bounds{fill:#8e6ef46b;stroke:#aa8dff;stroke-width:1.5px;vector-effect:non-scaling-stroke}

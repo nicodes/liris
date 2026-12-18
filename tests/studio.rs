@@ -15060,6 +15060,62 @@ fn studio_plugin_bounce_checks_revision_and_explicit_approval() {
 }
 
 #[test]
+fn studio_project_handoff_note_is_local_and_revision_guarded() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    assert_eq!(
+        studio.get("/project-handoff").json(),
+        json!({"revision":0,"note":null})
+    );
+    let created = studio.post("/new", json!({"name":"Other","width":20,"height":20}));
+    created.assert_status(201);
+    let url = created.json();
+    let other = url["url"].as_str().unwrap();
+    let set = studio.post(
+        "/project-handoff",
+        json!({"action":"set","revision":0,
+        "note":"\tCompare β punctuation: yes!\r\nOpen on the narrow screen."}),
+    );
+    set.assert_status(200);
+    let note = "\tCompare β punctuation: yes!\nOpen on the narrow screen.";
+    assert_eq!(set.json(), json!({"revision":1,"note":note}));
+    assert_eq!(studio.get("/project-handoff?revision=1").json(), set.json());
+    assert_eq!(
+        studio.get(&format!("{other}project-handoff")).json(),
+        json!({"revision":0,"note":null})
+    );
+    studio.get("/project-handoff?revision=0").assert_status(409);
+    studio
+        .get("/project-handoff?revision=1&extra=1")
+        .assert_status(400);
+    let before = fs::read(&studio.project).unwrap();
+    studio
+        .post(
+            "/project-handoff",
+            json!({"action":"set","revision":0,"note":"Stale"}),
+        )
+        .assert_status(409);
+    studio
+        .post("/project-handoff", json!({"action":"clear"}))
+        .assert_status(400);
+    studio
+        .post(
+            "/project-handoff",
+            json!({"action":"clear","revision":1,"note":"Unexpected"}),
+        )
+        .assert_status(400);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+    let state = studio.get("/state").json();
+    assert_eq!(state["revision"], 1);
+    assert!(state.get("handoff").is_none());
+    let cleared = studio.post("/project-handoff", json!({"action":"clear","revision":1}));
+    cleared.assert_status(200);
+    assert_eq!(cleared.json(), json!({"revision":2,"note":null}));
+    assert_eq!(studio.get("/project-handoff").json(), cleared.json());
+}
+
+#[test]
 fn studio_project_sync_is_opt_in_and_shares_cli_guards_and_checkpoints() {
     let ws = Workspace::new();
     ws.new_project("main.json");
@@ -15904,4 +15960,42 @@ fn studio_viewport_bounds_share_cli_world_coordinates_and_reject_stale_reads() {
         serde_json::from_slice::<Value>(&cli.stdout).unwrap()
     );
     assert_eq!(fs::read(studio.project).unwrap(), before);
+}
+
+#[test]
+fn clipboard_selection_studio_requires_reviewed_revision_and_shares_preview_plan() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"create","id":"shape","kind":"rectangle","x":10,"y":20,"width":30,"height":40},
+        {"op":"select","id":"shape"},
+    ]})).assert_status(200);
+    let original = fs::read(&studio.project).unwrap();
+    studio
+        .post("/copy-selection", json!({"revision":0}))
+        .assert_status(409);
+    let copied = studio.post("/copy-selection", json!({"revision":1}));
+    copied.assert_status(200);
+    let bundle = copied.json();
+    assert_eq!(bundle["format"], "liris-selection");
+    let options = json!({"revision":1,"offset":[0,8],"selection":bundle});
+    let preview = studio.post("/preview-paste", options.clone());
+    preview.assert_status(200);
+    assert_eq!(preview.json()["bounds"], json!([10.0, 28.0, 30.0, 40.0]));
+    assert_eq!(fs::read(&studio.project).unwrap(), original);
+    let saved = studio.post("/paste-selection", options.clone());
+    saved.assert_status(200);
+    assert_eq!(saved.json(), preview.json());
+    studio.post("/paste-selection", options).assert_status(409);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/state").json()["layers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
