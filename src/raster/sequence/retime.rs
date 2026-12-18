@@ -64,6 +64,10 @@ impl Retime {
         self.source.iter().map(String::as_str)
     }
 
+    pub(super) fn source_frames(&self) -> usize {
+        self.source.len()
+    }
+
     fn count(&self) -> u32 {
         let source = self.source_out - self.source_in;
         match self.duration {

@@ -16335,3 +16335,46 @@ fn studio_docs_paragraph_comparison_guards_reviewed_selections_and_preserves_con
         .assert_status(200);
     assert_eq!(state()["docs"], before["docs"]);
 }
+
+#[test]
+fn frame_rate_studio_guards_fraction_input_and_persists_numeric_timeline() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"set_timeline","fps":"30000/1001","frames":24}]}),
+        )
+        .assert_status(200);
+    let state = studio.get("/state").json();
+    assert_eq!(
+        state["timeline_clock"],
+        json!({"numerator":30000,"denominator":1001})
+    );
+    assert!(state["timeline"]["fps"].is_number());
+    let saved = fs::read(&studio.project).unwrap();
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"set_timeline","fps":"2997/100","frames":24}]}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"set_timeline","fps":"30000/0","frames":24}]}),
+        )
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), saved);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"set_timeline","fps":"29.97","frames":25}]}),
+        )
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/state").json()["timeline_clock"],
+        json!({"numerator":2997,"denominator":100})
+    );
+}

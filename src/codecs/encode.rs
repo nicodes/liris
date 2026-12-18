@@ -31,7 +31,7 @@ impl CodecTools {
             background: Some(options.background.unwrap_or("#000000")),
             ..options
         };
-        let mut plan = AnimationPlan::new(document, options)?;
+        let mut plan = AnimationPlan::for_movie(document, options)?;
         let mut summary = plan.summary;
         if summary.width < 2
             || summary.height < 2

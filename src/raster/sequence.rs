@@ -11,7 +11,7 @@ use crate::{Document, timeline::LayerSpan, valid_layer_id};
 /// Shortest accepted PNG sequence.
 pub const SEQUENCE_MIN_FRAMES: usize = 2;
 /// Maximum number of input frame files.
-pub const SEQUENCE_MAX_FRAMES: usize = 128;
+pub const SEQUENCE_MAX_FRAMES: usize = 1024;
 /// Maximum compressed input and normalized unique asset bytes per placement.
 pub const SEQUENCE_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum decoded pixels across every input frame, including repeated frames.
@@ -45,7 +45,10 @@ fn deserialize_frames<'de, D: Deserializer<'de>>(
         type Value = Arc<Vec<String>>;
 
         fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("an array of 2 to 128 PNG frame digests")
+            write!(
+                formatter,
+                "an array of up to {SEQUENCE_MAX_FRAMES} PNG frame digests"
+            )
         }
 
         fn visit_seq<A: de::SeqAccess<'de>>(
@@ -82,6 +85,11 @@ impl Sequence {
             .iter()
             .map(String::as_str)
             .chain(self.retime.iter().flat_map(Retime::references))
+    }
+
+    pub(super) fn within_pixel_limit(&self, frame_pixels: u64) -> bool {
+        let stored = self.retime.as_ref().map_or(0, Retime::source_frames);
+        frame_pixels * self.frames.len().max(stored) as u64 <= SEQUENCE_MAX_PIXELS
     }
 
     pub(crate) fn bounds(&self) -> Result<(i64, i64), String> {
@@ -230,7 +238,9 @@ impl SequencePlacement {
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<Self, String> {
         if !valid_layer_id(id) || !(1..=SEQUENCE_MAX_FRAMES as u32).contains(&count) {
-            return Err("decoded movie requires a valid layer ID and 1 to 128 frames".into());
+            return Err(format!(
+                "decoded movie requires a valid layer ID and 1 to {SEQUENCE_MAX_FRAMES} frames"
+            ));
         }
         validate_dimensions(width, height)?;
         let pixels = pixel_count(width, height);
@@ -260,11 +270,14 @@ impl SequencePlacement {
         start: u32,
         (width, height): (u32, u32),
         digests: Vec<String>,
-        assets: Assets,
+        mut assets: Assets,
     ) -> Result<Self, String> {
         let end = start
             .checked_add(digests.len() as u32)
             .ok_or("sequence span overflows")?;
+        if digests.len() == 1 {
+            assets.1.insert(digests[0].clone());
+        }
         let raster = Raster {
             asset: digests[0].clone(),
             original: None,
@@ -301,7 +314,7 @@ fn pack_frame(
         if *normalized_bytes > SEQUENCE_MAX_BYTES {
             return Err("normalized PNG sequence exceeds 16 MiB of unique assets".into());
         }
-        assets.insert(key.clone(), image);
+        assets.insert_footage(key.clone(), image);
     }
     Ok(key)
 }
@@ -404,6 +417,106 @@ mod tests {
     const CLEAR: [u8; 4] = [0, 0, 0, 0];
     const RED: [u8; 4] = [255, 0, 0, 255];
     const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+    #[test]
+    fn long_sequence_distinct_and_repeated_frames_obey_role_budgets() {
+        let mut doc = Document::new(8, 4).unwrap();
+        doc.edit(&[json!({"op":"set_timeline","fps":30,"frames":2000})])
+            .unwrap();
+        let unique: Vec<_> = (0..900_u16)
+            .map(|index| {
+                let [low, high] = index.to_le_bytes();
+                (
+                    format!("beacon{index:04}.png"),
+                    solid([low, high, 208, 255], 2),
+                )
+            })
+            .collect();
+        let repeated: Vec<_> = (0..1024)
+            .map(|index| (format!("hold{index:04}.png"), unique[index % 3].1.clone()))
+            .collect();
+        doc.apply_sequence(SequencePlacement::new(&unique, "beacon", 0, 0.0, 0.0).unwrap())
+            .unwrap();
+        doc.apply_sequence(SequencePlacement::new(&repeated, "hold", 900, 0.0, 0.0).unwrap())
+            .unwrap();
+        assert_eq!(doc.assets.0.len(), 900);
+        assert!(doc.assets.1.is_empty());
+        assert_eq!(pixel(&doc, 899, 0, 0), [131, 3, 208, 255]);
+        assert_eq!(pixel(&doc, 1923, 0, 0), [0, 0, 208, 255]);
+        for index in 0..128_u8 {
+            let data = solid([index, 0, 75, 255], 2);
+            doc.apply_raster(
+                crate::raster::Placement::new(&data, &format!("still{index}"), 0.0, 0.0).unwrap(),
+            )
+            .unwrap();
+        }
+        let image = solid([190, 0, 75, 255], 2);
+        assert!(
+            doc.apply_raster(crate::raster::Placement::new(&image, "extra", 0.0, 0.0).unwrap())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn long_sequence_rejects_count_input_bytes_pixels_dimensions_and_retime_overflow() {
+        let tiny = solid([0, 0, 0, 255], 2);
+        let repeated = |count, frame: &[u8]| {
+            (0..count)
+                .map(|index| (format!("frame{index:04}.png"), frame.to_vec()))
+                .collect::<Vec<_>>()
+        };
+        let too_many = repeated(SEQUENCE_MAX_FRAMES + 1, &tiny);
+        assert!(
+            SequencePlacement::new(&too_many, "ink", 0, 0.0, 0.0)
+                .err()
+                .unwrap()
+                .contains("1024")
+        );
+        let oversized = vec![
+            ("frame0000.png".into(), vec![0; SEQUENCE_MAX_BYTES]),
+            ("frame0001.png".into(), vec![0]),
+        ];
+        assert!(
+            SequencePlacement::new(&oversized, "ink", 0, 0.0, 0.0)
+                .err()
+                .unwrap()
+                .contains("16 MiB")
+        );
+        let large = encode_png(320, 256, vec![0; 320 * 256 * 4]).unwrap();
+        assert!(
+            SequencePlacement::new(&repeated(900, &large), "ink", 0, 0.0, 0.0)
+                .err()
+                .unwrap()
+                .contains("decoded pixel limit")
+        );
+        let wide = encode_png(
+            crate::PNG_MAX_DIMENSION + 1,
+            1,
+            vec![0; (crate::PNG_MAX_DIMENSION as usize + 1) * 4],
+        )
+        .unwrap();
+        assert!(SequencePlacement::new(&repeated(2, &wide), "ink", 0, 0.0, 0.0).is_err());
+
+        let mut doc = Document::new(8, 4).unwrap();
+        doc.edit(&[json!({"op":"set_timeline","fps":30,"frames":1200})])
+            .unwrap();
+        doc.apply_sequence(
+            SequencePlacement::new(&repeated(900, &tiny), "ink", 0, 0.0, 0.0).unwrap(),
+        )
+        .unwrap();
+        let before = doc.inspect();
+        assert!(
+            doc.edit(&[json!({"op":"retime_clip","id":"ink","rate":50.0,"ripple":true})])
+                .unwrap_err()
+                .contains("1024")
+        );
+        assert_eq!(doc.inspect(), before);
+        assert!(
+            doc.edit(&[json!({"op":"set_span","id":"ink","start":899,"end":901})])
+                .is_err()
+        );
+        assert_eq!(doc.inspect(), before);
+    }
 
     #[test]
     fn sorts_numbered_frames_samples_pixels_and_deduplicates() {

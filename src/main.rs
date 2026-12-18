@@ -1751,7 +1751,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "set-timeline" => (
             vec![],
             vec![
-                json!({"name":"--fps","type":"number","required":true,"minimum":1,"maximum":video::MAX_FPS}),
+                json!({"name":"--fps","type":"number-or-positive-integer-fraction","required":true,"minimum":1,"maximum":video::MAX_FPS}),
                 json!({"name":"--frames","type":"integer","required":true,"minimum":1,"maximum":video::MAX_FRAMES}),
             ],
             "--fps FPS --frames N",
@@ -3203,8 +3203,13 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["onion"] = video::onion::help();
         }
         "set-timeline" => {
-            description["behavior"] = json!("Sets the project frame rate and total frame count.");
+            description["behavior"] = json!(
+                "Sets the project frame rate and total frame count. FPS accepts a number or an integer fraction such as 30000/1001. The receipt includes the rational movie clock derived from the saved numeric rate."
+            );
             description["batch_example"] = json!([{"op":"set_timeline","fps":12,"frames":24}]);
+            description["examples"].as_array_mut().unwrap().push(json!(
+                format!("liris {} set-timeline scene.json --fps 30000/1001 --frames 240 --if-revision 3", workspace.name())
+            ));
         }
         "place-mov" => {
             description["quicktime_placement"] = video::movie_import::placement_help();
@@ -4134,6 +4139,7 @@ fn props(args: &[String]) -> Result<Value> {
                 v.parse::<bool>()
                     .map_err(|_| format!("Expected true or false for {k}"))?
             ),
+            "fps" if v.contains('/') => json!(v),
             "index" | "segment" | "point" | "x" | "y" | "width" | "height" | "opacity"
             | "stroke-width" | "fps" | "frames" | "frame" | "gain-db" | "start" | "end"
             | "rotation" | "scale-x" | "scale-y" | "anchor-x" | "anchor-y" => {
@@ -5872,6 +5878,9 @@ fn run() -> Result<Option<Value>> {
     };
     let saved = project.update(expected, edit).map_err(|e| e.to_string())?;
     let mut result = json!({"revision":saved.revision,"action":op});
+    if op == "set-timeline" {
+        result["timeline_clock"] = json!(saved.document.timeline_clock());
+    }
     if matches!(op.as_str(), "edit-print-layout" | "import-print-template") {
         result["print"] = saved.document.photo_print_view()?;
     }

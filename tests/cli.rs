@@ -2813,7 +2813,22 @@ fn discovers_timeline_verbs_in_video_and_draw() {
         );
     }
     let timeline = video(&["describe", "set-timeline"]);
-    assert_eq!(timeline["options"][0]["type"], "number");
+    assert_eq!(
+        timeline["options"][0]["type"],
+        "number-or-positive-integer-fraction"
+    );
+    assert_eq!(timeline["batch_example"][0]["fps"], 12);
+    assert!(
+        timeline["examples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|example| {
+                example
+                    .as_str()
+                    .is_some_and(|example| example.contains("--fps 30000/1001"))
+            })
+    );
     assert_eq!(timeline["options"][0]["maximum"], 240);
     assert_eq!(timeline["options"][1]["maximum"], 1_000_000);
     assert_eq!(timeline["options"][2]["name"], "--if-revision");
@@ -10492,7 +10507,7 @@ fn video_places_numbered_png_sequence_and_keeps_source_mapping_through_span_edit
             .unwrap()
             .contains("footage within the timeline")
     );
-    assert_eq!(help["sequence"]["maximum_frames"], 128);
+    assert_eq!(help["sequence"]["maximum_frames"], 1_024);
     assert_eq!(
         help["sequence"]["maximum_total_png_bytes"],
         16 * 1024 * 1024
@@ -33449,4 +33464,88 @@ fn docs_paragraph_comparison_previews_and_accepts_guarded_changes() {
         false
     );
     assert_eq!(fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
+fn frame_rate_cli_keeps_decimal_and_fraction_clocks_distinct_through_movie_roundtrip() {
+    let workspace = Workspace::new();
+    for (name, input, numerator, denominator) in [
+        ("decimal", "29.97", 2997, 100),
+        ("ntsc", "30000/1001", 30000, 1001),
+        ("reduced", "72/3", 24, 1),
+    ] {
+        let project = format!("{name}.json");
+        let movie = format!("{name}.mov");
+        let reopened = format!("{name}-reopened.json");
+        let clock = json!({"numerator":numerator,"denominator":denominator});
+        let video = |args: &[&str]| workspace.workspace_ok("video", args);
+        video(&["new", &project, "--width", "16", "--height", "8"]);
+        let saved = video(&[
+            "set-timeline",
+            &project,
+            "--fps",
+            input,
+            "--frames",
+            "3",
+            "--if-revision",
+            "0",
+        ]);
+        assert_eq!(saved["action"], "set-timeline");
+        assert_eq!(saved["revision"], 1);
+        assert_eq!(saved["timeline_clock"], clock);
+        let path = workspace.0.join(&project);
+        let original = fs::read(&path).unwrap();
+        let stored: Value = serde_json::from_slice(&original).unwrap();
+        assert!(stored["document"]["timeline"]["fps"].is_number());
+        assert!(stored["document"].get("timeline_clock").is_none());
+        assert_eq!(video(&["inspect", &project])["timeline_clock"], clock);
+        for invalid in [
+            "24/0",
+            "-24/1",
+            "12/1/2",
+            "0/1",
+            "1/2",
+            "241/1",
+            "18446744073709551614/18446744073709551615",
+        ] {
+            workspace.workspace_fails(
+                "video",
+                &[
+                    "set-timeline",
+                    &project,
+                    "--fps",
+                    invalid,
+                    "--frames",
+                    "3",
+                    "--if-revision",
+                    "1",
+                ],
+            );
+        }
+        workspace.workspace_fails(
+            "video",
+            &[
+                "set-timeline",
+                &project,
+                "--fps",
+                "24000/1001",
+                "--frames",
+                "3",
+                "--if-revision",
+                "0",
+            ],
+        );
+        assert_eq!(fs::read(path).unwrap(), original);
+        video(&[
+            "render",
+            &project,
+            &movie,
+            "--audio",
+            "none",
+            "--if-revision",
+            "1",
+        ]);
+        video(&["import", &reopened, &movie]);
+        assert_eq!(video(&["inspect", &reopened])["timeline_clock"], clock);
+    }
 }

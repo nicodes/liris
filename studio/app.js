@@ -9855,7 +9855,8 @@ function setupVideoLanes() {
 
 const movImportMedia = 'video/quicktime'
 const movImportMaxBytes = 32 * 1024 * 1024
-const movImportScope = 'Open MOV or H.264 MP4 as a new project. H.264 requires local ffmpeg and ffprobe. Up to 128 frames and 32 MiB.'
+const footageMaxFrames = 1024
+const movImportScope = `Open MOV or H.264 MP4 as a new project. H.264 requires local ffmpeg and ffprobe. Up to ${footageMaxFrames.toLocaleString()} frames, 32 MiB, and 72 million decoded pixels.`
 const isMp4File = file => /\.mp4$/i.test(file.name) || file.type === 'video/mp4'
 const isMovieFile = file => /\.mov$/i.test(file.name) || file.type === movImportMedia || isMp4File(file)
 const isMovieExport = format => format === 'mov' || format === 'mp4' || format === 'prores'
@@ -10153,7 +10154,7 @@ function syncMoviePlacement() {
   const note = $('#video-place-mov-scope')
   const fps = doc.timeline?.fps
   note.textContent = fps
-    ? `${doc.timeline.frames.toLocaleString()} timeline frames at ${Number(fps.toFixed(8))} fps. Place a MOV or MP4 of 1–128 frames at the same rate.`
+    ? `${doc.timeline.frames.toLocaleString()} timeline frames at ${Number(fps.toFixed(8))} fps. Place a MOV or MP4 of 1–${footageMaxFrames.toLocaleString()} frames at the same rate.`
     : 'Create a video timeline to place a movie.'
   note.title = fps ? `Exact timeline rate: ${fps} fps` : ''
   $('#video-place-mov-excerpt').hidden = !excerpt
@@ -10284,7 +10285,7 @@ function setupMoviePlacement() {
   form.addEventListener('submit', placeMovie)
 }
 
-const sequenceMaxFiles = 128, sequenceMaxBytes = 16 * 1024 * 1024
+const sequenceMaxBytes = 16 * 1024 * 1024
 let sequencePlacement, sequencePlacing = false
 
 function videoSequenceDialog() {
@@ -10317,7 +10318,7 @@ function sequencePlacementInput() {
   const x = $('#video-sequence-x').valueAsNumber, y = $('#video-sequence-y').valueAsNumber
   let problem = ''
   if (!doc.timeline) problem = 'Create a timeline before placing a sequence.'
-  else if (files.length < 2 || files.length > sequenceMaxFiles) problem = 'Choose 2–128 numbered PNG frames.'
+  else if (files.length < 2 || files.length > footageMaxFrames) problem = `Choose 2–${footageMaxFrames.toLocaleString()} numbered PNG frames.`
   else if (files.some(file => !/\.png$/i.test(file.name) || !file.size)) problem = 'Each frame must be a nonempty PNG file.'
   else if (bytes > sequenceMaxBytes) problem = 'Choose frames totaling at most 16 MiB.'
   else if (!Number.isInteger(start) || start < 0 || start + files.length > doc.timeline.frames) {
@@ -10342,7 +10343,7 @@ function syncSequencePlacement() {
   const summary = $('#video-sequence-summary')
   const size = bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KiB` : `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
   summary.textContent = sequencePlacing ? 'Preparing and placing frames…' : !files.length
-    ? '2–128 frames, up to 16 MiB total.' : problem ||
+    ? `2–${footageMaxFrames.toLocaleString()} frames, up to 16 MiB and 72 million decoded pixels.` : problem ||
       `${files.length} frames · ${size} · Frames ${start}–${start + files.length - 1}`
   $('#video-sequence-start').max = Math.max(0, (doc.timeline?.frames ?? 0) - Math.max(2, files.length))
   $('#video-sequence-submit').disabled = Boolean(stale || problem || sequencePlacing || busy)
@@ -12199,24 +12200,48 @@ async function editVideoSpan(action) {
   }
 }
 
+const videoRatePresets = [
+  ['24000/1001','23.976'], ['24','24'], ['25','25'], ['30000/1001','29.97 NTSC'], ['30','30'],
+  ['48','48'], ['50','50'], ['60000/1001','59.94 NTSC'], ['60','60'],
+]
+
+function videoRateNumber(text) {
+  const parts = String(text).split('/')
+  if (parts.length === 1) return Number(parts[0])
+  return parts.length === 2 ? Number(parts[0])/Number(parts[1]) : NaN
+}
+
+function videoRatePreset(rate) {
+  const numeric = videoRateNumber(rate)
+  return videoRatePresets.find(([value]) => videoRateNumber(value) === numeric)?.[0] ?? ''
+}
+
 function videoInspector() {
   const saved = doc.timeline || {fps: 24, frames: 120}
   const linked = audioClips().some(clip => clip.linked_layer)
   const draft = videoSettingsDraft
   const revision = draft?.revision ?? doc.revision
+  const savedPreset = videoRatePreset(saved.fps)
+  const fps = linked ? savedPreset || String(saved.fps) : draft?.fps ?? (savedPreset || String(saved.fps))
+  const preset = videoRatePreset(fps)
+  const clock = doc.timeline_clock
   const layer=videoLayer()
   const showStroke=layer && layer.kind!=='raster' && (layer.stroke && layer.stroke!=='none' || strokeDrafts.has(layer.id))
   return `<section class="block video-settings">
     <h3>Timeline</h3>
     <form data-video-settings data-revision="${revision}">
       <div class="pair">
-        <label class="field">FPS<input aria-label="Frames per second" type="number" name="fps" min="1" max="240" step="any" value="${escape(linked ? Number(saved.fps.toFixed(2)) : draft?.fps ?? saved.fps)}"
+        <label class="field">FPS<input aria-label="Frames per second" type="text" name="fps" maxlength="64" spellcheck="false" value="${escape(fps)}"
           ${linked ? `title="Saved frame rate: ${escape(saved.fps)} fps" disabled` : ''} required></label>
         <label class="field">Frames<input aria-label="Total frames" type="number" name="frames" min="1" max="1000000" step="1" value="${escape(draft?.frames ?? saved.frames)}" required></label>
       </div>
+      <label class="field">Frame rate preset<select name="fps-preset" ${linked ? 'disabled' : ''}>
+        <option value="">Custom rate</option>${videoRatePresets.map(([value,label]) => `<option value="${value}" ${preset===value?'selected':''}>${label}${value.includes('/')?` (${value})`:''}</option>`).join('')}
+      </select></label>
       <button type="submit" class="cta">${doc.timeline ? 'Apply timeline' : 'Create timeline'}</button>
       <button type="button" id="video-settings-discard" data-action="video-discard-settings" ${draft ? '' : 'hidden'}>Discard draft</button>
     </form>
+    ${clock ? `<p class="muted" id="video-timeline-clock">Saved movie clock ${clock.numerator}/${clock.denominator} fps</p>` : ''}
     ${revision !== doc.revision ? '<p class="muted" role="status">Timeline changed while editing.</p><button type="button" data-action="video-review-settings">Use latest revision</button>' : ''}
     ${linked ? '<p id="video-linked-fps" class="muted">Unlink all paired clips to change the frame rate.</p>' : ''}
     <p class="muted">Animation is shown here. Draw, Canvas, and Photo show the original artwork.</p>
@@ -13536,6 +13561,9 @@ function rememberVideoEdit(input) {
   const settings = input.closest('[data-video-settings]')
   if (settings) {
     const fps = settings.elements.fps
+    const preset = settings.elements['fps-preset']
+    if (input === preset && preset.value) fps.value = preset.value
+    else if (input === fps) preset.value = videoRatePreset(fps.value)
     videoSettingsDraft = {revision: Number(settings.dataset.revision),
       fps: fps.disabled ? videoSettingsDraft?.fps ?? String(doc.timeline.fps) : fps.value,
       frames: settings.elements.frames.value}
@@ -13574,12 +13602,12 @@ async function applyVideoSettings(form) {
   const pending = videoSettingsDraft
   videoSettingsDraft = null
   const linked = audioClips().some(clip => clip.linked_layer)
-  const fps = linked ? doc.timeline.fps : form.elements.fps.valueAsNumber
+  const fps = linked ? doc.timeline.fps : form.elements.fps.value.trim()
   const frames = form.elements.frames.valueAsNumber
   if (!await apply([{op: 'set_timeline', fps, frames}], revision)) {
     videoSettingsDraft ||= pending || {revision, fps, frames}
     panels()
-  } else if (linked && pending && Number(pending.fps) !== fps) {
+  } else if (linked && pending && videoRateNumber(pending.fps) !== fps) {
     videoSettingsDraft = {revision: doc.revision, fps: pending.fps, frames}
     panels()
   }
@@ -28974,7 +29002,8 @@ function updatePngSize() {
   }
   const limit = $('#png-limit')
   const rangesInvalid = timed && !count
-  const framesExceeded = timed && count > ANIMATION_MAX_FRAMES
+  const frameLimit = isMovieExport(output) ? footageMaxFrames : ANIMATION_MAX_FRAMES
+  const framesExceeded = timed && count > frameLimit
   const pixelsExceeded = timed && count * pixels > ANIMATION_MAX_PIXELS
   const qualityInvalid = settings?.quality != null && (!Number.isInteger(settings.quality) || settings.quality < 1 || settings.quality > 100)
   const opaqueColorInvalid = settings?.background != null && !pngHex.test(settings.background)
@@ -28984,7 +29013,7 @@ function updatePngSize() {
   else if (opaqueColorInvalid || badSolid) problem = 'Enter a background color in #RRGGBB format.'
   else if (rangesInvalid) problem = `Enter an inclusive range from 0 to ${doc.timeline.frames - 1}.`
   else if (hasLoop && !options.validLoop) problem = `Enter a whole play count from 0 to ${gif ? '65,536' : webp ? '65,535' : '4,294,967,295'}.`
-  else if (framesExceeded) problem = `${label} supports up to 600 frames. Shorten the range.`
+  else if (framesExceeded) problem = `${label} supports up to ${frameLimit.toLocaleString()} frames. Shorten the range.`
   else if ((output === 'mp4' || output === 'prores') && codecWarning) problem = codecWarning
   else if (output === 'mp4' && (width % 2 || height % 2 || width < 2 || height < 2)) problem = 'H.264 MP4 requires even width and height.'
   else if (sheet?.problem) problem = sheet.problem
@@ -30372,7 +30401,7 @@ function cliCommands(cli, filePath, shell) {
     const candidate = audioClips().find(clip => !clip.linked_layer && !itemLocked(clip))
     const movie = movieSettings()
     const movieRange = timedExportOptions(0)
-    const movieFrames = movieRange.frames && movieRange.frames <= ANIMATION_MAX_FRAMES
+    const movieFrames = movieRange.frames && movieRange.frames <= footageMaxFrames
       ? ['--from', String(movieRange.from), '--to', String(movieRange.to)] : batchRange
     const movieQuality = Number.isInteger(movie.quality) && movie.quality >= 1 && movie.quality <= 100 ? movie.quality : 90
     return [

@@ -170,9 +170,9 @@ mod typography;
 pub use animation_export::{
     ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AnimationExport, AnimationOptions,
     GIF_MAX_BYTES, GIF_MAX_FPS, GIF_MAX_LOOPS, LOTTIE_MAX_BYTES, LottieMode, MOV_MAX_BYTES,
-    MovAudioTrack, SPRITE_SHEET_MAX_PADDING, SPRITE_SHEET_MAX_ZIP_BYTES, SpriteSheet,
-    SpriteSheetExport, SpriteSheetOptions, WEBP_MAX_BYTES, WEBP_MAX_LOOPS, WebpDirection,
-    WebpExport,
+    MOVIE_MAX_FRAMES, MovAudioTrack, SPRITE_SHEET_MAX_PADDING, SPRITE_SHEET_MAX_ZIP_BYTES,
+    SpriteSheet, SpriteSheetExport, SpriteSheetOptions, WEBP_MAX_BYTES, WEBP_MAX_LOOPS,
+    WebpDirection, WebpExport,
 };
 use arrange::Arrange;
 pub use artboards::Artboard;
@@ -221,10 +221,10 @@ use presentation::Blend;
 pub use presentation::{BLEND_MODES, MAX_DISPLAY_NAME_BYTES};
 pub use project::{
     EditBatch, MAX_FILE_BYTES, MAX_PROJECT_VERSIONS, PROJECT_HANDOFF_MAX_BYTES, ProjectEdit,
-    ProjectError, ProjectFile, ProjectHandoff, ProjectVersion, ProjectVersionEdit, ProjectVersions,
-    RevisionComparison, RevisionHistory, RevisionLayer, SharedSnapshotInfo, Snapshot,
-    SyncComparison, SyncError, SyncFolder, SyncGuard, SyncHead, SyncResolution, SyncResult,
-    SyncState, inspect_shared_snapshot,
+    ProjectError, ProjectFile, ProjectHandoff, ProjectPngCache, ProjectVersion, ProjectVersionEdit,
+    ProjectVersions, RevisionComparison, RevisionHistory, RevisionLayer, SharedSnapshotInfo,
+    Snapshot, SyncComparison, SyncError, SyncFolder, SyncGuard, SyncHead, SyncResolution,
+    SyncResult, SyncState, inspect_shared_snapshot,
 };
 use raster::{
     Adjustment, AssetRecord, Assets, BlankRaster, CloneStroke, MaskOrigin, Raster, RepairStroke,
@@ -235,11 +235,12 @@ pub use raster::{
     PHOTO_MAX_LOCAL_COMPONENTS, PHOTO_MAX_LOCAL_MASKS, PHOTO_MAX_MASK_COMPONENTS,
     PHOTO_MAX_MASK_WORK, PHOTO_MAX_NAME_CHARS, PHOTO_MAX_PHOTOS, PHOTO_PRINT_MAX_CELLS,
     PHOTO_PRINT_MAX_PAGES, PHOTO_PRINT_MAX_TEMPLATES, PHOTO_PRINT_TEMPLATE_MAX_BYTES,
-    PHOTO_XMP_MAX_BYTES, PHOTO_XMP_MAX_TARGETS, PNG_IMPORT_MAX_BYTES, PhotoDevelopmentEdit,
-    PhotoExportFormat, PhotoLocalMask, PhotoPrintCell, PhotoPrintEdit, PhotoPrintFit,
-    PhotoPrintLayout, PhotoPrintMargins, PhotoPrintPaper, PhotoPrintRect, PhotoPrintSettings,
-    PhotoPrintStack, PhotoPrintTemplate, PhotoQuery, PhotoXmpEdit, PhotoXmpScope,
-    SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
+    PHOTO_XMP_MAX_BYTES, PHOTO_XMP_MAX_TARGETS, PNG_IMPORT_MAX_BYTES, PNG_MAX_FOOTAGE_ASSETS,
+    PNG_MAX_STATIC_ASSETS, PhotoDevelopmentEdit, PhotoExportFormat, PhotoLocalMask, PhotoPrintCell,
+    PhotoPrintEdit, PhotoPrintFit, PhotoPrintLayout, PhotoPrintMargins, PhotoPrintPaper,
+    PhotoPrintRect, PhotoPrintSettings, PhotoPrintStack, PhotoPrintTemplate, PhotoQuery,
+    PhotoXmpEdit, PhotoXmpScope, SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS,
+    SEQUENCE_MIN_FRAMES,
 };
 pub use sculpt::{
     GLB_MAX_BYTES, GlbPlacement, MeshMapPlacement, OBJ_IMPORT_MAX_BYTES, ObjPlacement,
@@ -271,8 +272,8 @@ pub use timeline::symbols::{
 };
 use timeline::{KeyEasing, KeyProperty, Keyframe, Timeline};
 pub use timeline::{
-    VIDEO_MAX_TRACKS_PER_KIND, VIDEO_TRACK_MAX_NAME_CHARS, VideoAudioRange, VideoSeekMatch,
-    VideoSeekOptions, VideoSeekResult, VideoSeekTarget,
+    TimelineClock, VIDEO_MAX_TRACKS_PER_KIND, VIDEO_TRACK_MAX_NAME_CHARS, VideoAudioRange,
+    VideoSeekMatch, VideoSeekOptions, VideoSeekResult, VideoSeekTarget,
 };
 use typography::{
     AddFont, AddFontCollection, AddText, FontCollection, FontPool, FontRecord, LayoutValidation,
@@ -466,6 +467,7 @@ impl TryFrom<DocumentData> for Document {
             },
             &mut LayoutValidation::default(),
         )?;
+        assets.check_loaded_budget(&document.assets)?;
         if document.smart_assets.len() != smart_assets.len() {
             return Err("document contains unreferenced Smart Object records".into());
         }
@@ -1319,6 +1321,7 @@ enum Change {
         edit: TimelineMarkerEdit,
     },
     SetTimeline {
+        #[serde(deserialize_with = "timeline::deserialize_fps")]
         fps: f64,
         frames: u32,
     },
@@ -2318,6 +2321,9 @@ impl Document {
         let mut view = self.view(false);
         view.inspection = None;
         let mut state = serde_json::to_value(view).expect("valid documents are JSON serializable");
+        if let Some(clock) = self.timeline_clock() {
+            state["timeline_clock"] = serde_json::json!(clock);
+        }
         if self.inspection.is_some() {
             state["has_inspection"] = Value::Bool(true);
         }

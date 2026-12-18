@@ -145,7 +145,7 @@ impl Document {
         }
         let image = encode_image(width, height, mask)?;
         let asset = digest(&image.png);
-        self.assets.0.entry(asset.clone()).or_insert(image);
+        self.assets.insert(asset.clone(), image);
         self.layers[index]
             .raster
             .as_mut()
@@ -279,7 +279,7 @@ impl Document {
 
     pub(super) fn install_mask_image(&mut self, index: usize, image: Image) {
         let asset = digest(&image.png);
-        self.assets.0.entry(asset.clone()).or_insert(image);
+        self.assets.insert(asset.clone(), image);
         let raster = self.layers[index].raster.as_mut().expect("checked raster");
         let mask = raster.mask.as_mut().expect("checked raster mask");
         if mask.asset != asset {
@@ -303,7 +303,7 @@ impl Document {
 
     fn replace_mask_baseline(&mut self, index: usize, image: Image) {
         let asset = digest(&image.png);
-        self.assets.0.entry(asset.clone()).or_insert(image);
+        self.assets.insert(asset.clone(), image);
         let raster = self.layers[index].raster.as_mut().expect("checked raster");
         let previous = std::mem::replace(&mut raster.asset, asset);
         let original = raster.original.take();

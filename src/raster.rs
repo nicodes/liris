@@ -13,7 +13,7 @@ pub use repair::PHOTO_REPAIR_METHODS;
 pub(crate) use repair::RepairStroke;
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fmt::Write,
     io::{BufReader, Cursor},
     sync::Arc,
@@ -73,7 +73,9 @@ pub use sequence::{
 /// Maximum compressed size for a PNG accepted by Photo.
 pub const PNG_IMPORT_MAX_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_RASTER_EDIT_PIXELS: u64 = 36_000_000;
-const MAX_ASSETS: usize = 128;
+pub const PNG_MAX_STATIC_ASSETS: usize = 128;
+pub const PNG_MAX_FOOTAGE_ASSETS: usize = SEQUENCE_MAX_FRAMES;
+const MAX_ASSETS: usize = PNG_MAX_STATIC_ASSETS + PNG_MAX_FOOTAGE_ASSETS;
 const MAX_ASSET_PIXELS: u64 = 72_000_000;
 pub(super) const RENDER_ASSET_PREFIX: &str = "liris-raster:";
 #[derive(Default)]
@@ -172,7 +174,7 @@ pub(super) struct Image {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct Assets(BTreeMap<String, Image>);
+pub(super) struct Assets(BTreeMap<String, Image>, BTreeSet<String>);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -265,15 +267,19 @@ impl Assets {
         photos: &PhotoLibrary,
     ) -> Result<Self, String> {
         let mut referenced = BTreeMap::new();
+        let mut static_assets = BTreeSet::new();
         let (mut feather_masks, mut feather_pixels) = (0, 0);
         for raster in layers.into_iter().filter_map(|layer| layer.raster.as_ref()) {
             if raster.mask.as_ref().is_some_and(|mask| mask.feather > 0.0) {
                 feather_masks += 1;
                 feather_pixels += raster.pixels();
-                if feather_masks > MAX_ASSETS || feather_pixels > MAX_RASTER_EDIT_PIXELS {
+                if feather_masks > PNG_MAX_STATIC_ASSETS || feather_pixels > MAX_RASTER_EDIT_PIXELS
+                {
                     return Err("document exceeds the feathered mask pixel or count budget".into());
                 }
             }
+            let mut sequence_bytes = 0;
+            let mut sequence_assets = HashSet::new();
             for asset in raster.references() {
                 let image = self
                     .0
@@ -291,6 +297,18 @@ impl Assets {
                 if !referenced.contains_key(asset) {
                     referenced.insert(asset.to_owned(), image.clone());
                 }
+                if raster.sequence.is_none() {
+                    if !static_assets.contains(asset) {
+                        static_assets.insert(asset.to_owned());
+                    }
+                } else if sequence_assets.insert(asset) {
+                    sequence_bytes += image.png.len();
+                    if sequence_bytes > SEQUENCE_MAX_BYTES {
+                        return Err(
+                            "normalized PNG sequence exceeds 16 MiB of unique assets".into()
+                        );
+                    }
+                }
             }
         }
         for (asset, width, height) in sculpt.into_iter().flat_map(Sculpt::texture_assets) {
@@ -306,6 +324,7 @@ impl Assets {
             referenced
                 .entry(asset.to_owned())
                 .or_insert_with(|| image.clone());
+            static_assets.insert(asset.to_owned());
         }
         photos.validate()?;
         for (asset, width, height) in photos.assets() {
@@ -319,8 +338,13 @@ impl Assets {
             referenced
                 .entry(asset.to_owned())
                 .or_insert_with(|| image.clone());
+            static_assets.insert(asset.to_owned());
         }
-        Ok(Self(referenced))
+        let assets = Self(referenced, static_assets);
+        if !assets.within_limits() {
+            return Err("document exceeds the static or footage PNG asset budget".into());
+        }
+        Ok(assets)
     }
 
     pub(super) fn add_ora_png(&mut self, bytes: &[u8]) -> Result<Raster, String> {
@@ -385,10 +409,16 @@ impl Assets {
     }
 
     pub(super) fn insert(&mut self, id: String, image: Image) {
+        self.1.insert(id.clone());
+        self.insert_footage(id, image);
+    }
+
+    fn insert_footage(&mut self, id: String, image: Image) {
         self.0.entry(id).or_insert(image);
     }
 
     pub(super) fn merge(&mut self, other: &Self) {
+        self.1.extend(other.1.iter().cloned());
         for (id, image) in &other.0 {
             if !self.0.contains_key(id) {
                 self.0.insert(id.clone(), image.clone());
@@ -397,13 +427,26 @@ impl Assets {
     }
 
     pub(super) fn within_limits(&self) -> bool {
-        self.0.len() <= MAX_ASSETS
+        self.1.len() <= PNG_MAX_STATIC_ASSETS
+            && self.0.len() - self.1.len() <= PNG_MAX_FOOTAGE_ASSETS
             && self
                 .0
                 .values()
                 .map(|image| pixel_count(image.width, image.height))
                 .sum::<u64>()
                 <= MAX_ASSET_PIXELS
+    }
+
+    pub(super) fn check_loaded_budget(&self, referenced: &Self) -> Result<(), String> {
+        // Legacy files can contain unused records. Those records do not qualify
+        // for the larger allowance for actively referenced footage.
+        let ordinary = referenced.1.len() + self.0.len() - referenced.0.len();
+        if ordinary > PNG_MAX_STATIC_ASSETS
+            || referenced.0.len() - referenced.1.len() > PNG_MAX_FOOTAGE_ASSETS
+        {
+            return Err("project exceeds the static or footage PNG asset count limit".into());
+        }
+        Ok(())
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -471,7 +514,7 @@ impl Raster {
             if sequence.frames.first() != Some(&self.asset)
                 || self.original.is_some()
                 || self.mask.is_some()
-                || self.pixels() * sequence.frames.len() as u64 > SEQUENCE_MAX_PIXELS
+                || !sequence.within_pixel_limit(self.pixels())
             {
                 return Err("invalid PNG sequence raster metadata".into());
             }
@@ -998,7 +1041,7 @@ impl Document {
         } = placement;
         let key = raster.asset.clone();
         self.append(raster.into_layer(id.clone(), x, y))?;
-        self.assets.0.entry(key).or_insert(image);
+        self.assets.insert(key, image);
         if !self.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
         }
@@ -1012,7 +1055,7 @@ impl Document {
             .as_mut()
             .expect("checked raster layer");
         let asset = digest(&image.png);
-        self.assets.0.entry(asset.clone()).or_insert(image);
+        self.assets.insert(asset.clone(), image);
         let previous = std::mem::replace(&mut raster.asset, asset);
         raster.original.get_or_insert_with(|| previous.clone());
         previous
@@ -1032,6 +1075,7 @@ impl Document {
                 .any(|(asset, _, _)| asset == previous)
         {
             self.assets.0.remove(previous);
+            self.assets.1.remove(previous);
         }
     }
 

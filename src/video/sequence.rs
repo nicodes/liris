@@ -21,6 +21,7 @@ pub(crate) fn help() -> Value {
         "maximum_frames":SEQUENCE_MAX_FRAMES,
         "maximum_total_png_bytes":SEQUENCE_MAX_BYTES,
         "maximum_total_decoded_pixels":SEQUENCE_MAX_PIXELS,
+        "project_png_asset_limits":{"ordinary":liris::PNG_MAX_STATIC_ASSETS,"footage_only":liris::PNG_MAX_FOOTAGE_ASSETS},
         "behavior":"Places one PNG per timeline frame in an existing timeline. Filenames share the same case-sensitive prefix and end in consecutive numbers before a case-insensitive .png extension. Files are sorted by number and must have matching dimensions.",
         "timing":"The sequence sets an initial exclusive-end layer span. Clearing the span restores available footage within the timeline. Moving the span also moves the source origin.",
         "sample_assets":asset_help()

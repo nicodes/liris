@@ -440,6 +440,7 @@ dialog button{background:#ffffff0d}
 .video-marker:hover{background:var(--ink)}
 .video-settings .field,.video-channel .field{display:grid;gap:4px}
 .video-settings .field input,.video-channel .field input{width:100%}
+.video-settings select[name="fps-preset"]{width:100%;min-width:0;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:4px;padding:4px}
 .video-settings form>.cta,.video-keys fieldset>.cta{padding:6px 8px;margin-top:6px}
 .video-settings p,.video-keys p{font-size:11px;line-height:1.4;margin:7px 0}
 .video-keys fieldset{min-width:0;margin:0;padding:0;border:0}

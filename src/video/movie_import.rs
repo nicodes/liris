@@ -68,8 +68,11 @@ pub(crate) fn help() -> Value {
         "behavior":"Open a new project without overwriting an existing file. A .mov suffix selects QuickTime case-insensitively. A .zip suffix selects a timeline package by its contents. Other inputs, including stdin, default to editable SVG. Use --format mov to read QuickTime from stdin.",
         "default_mov_layer":DEFAULT_ID,
         "maximum_mov_bytes":MOV_IMPORT_MAX_BYTES,
+        "maximum_embedded_frames":liris::SEQUENCE_MAX_FRAMES,
+        "maximum_decoded_pixels":liris::SEQUENCE_MAX_PIXELS,
+        "maximum_normalized_png_bytes":liris::SEQUENCE_MAX_BYTES,
         "mp4_scope":"Imports self-contained H.264 MP4 or MOV with optional stereo AAC-LC. Use --format mp4 for compressed MOV or stdin. Requires local ffmpeg and ffprobe. Picture must be fixed-rate SDR. Matching sound becomes linked PCM16.",
-        "mov_scope":"Imports supported QuickTime Motion JPEG as a timed raster layer of up to 128 embedded frames, with optional stereo PCM16 soundtrack. Matching multi-frame footage and soundtrack are linked."
+        "mov_scope":"Imports supported QuickTime Motion JPEG as a timed raster layer, with optional stereo PCM16 soundtrack. Matching multi-frame footage and soundtrack are linked."
     })
 }
 

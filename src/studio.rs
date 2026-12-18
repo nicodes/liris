@@ -35,7 +35,7 @@ use std::{
     num::NonZeroU16,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -141,6 +141,7 @@ struct Studio {
     png_exports: Arc<Semaphore>,
     render_jobs: Arc<Semaphore>,
     asset_reads: Arc<Semaphore>,
+    png_asset_cache: Mutex<liris::ProjectPngCache>,
     wav_bounces: Arc<Semaphore>,
     docs_exports: Arc<Semaphore>,
     mesh_reads: Arc<Semaphore>,
@@ -1113,6 +1114,7 @@ impl Studio {
                 png_exports: Arc::new(Semaphore::new(1)),
                 render_jobs: Arc::new(Semaphore::new(1)),
                 asset_reads: Arc::new(Semaphore::new(4)),
+                png_asset_cache: Mutex::default(),
                 wav_bounces: Arc::new(Semaphore::new(1)),
                 docs_exports: Arc::new(Semaphore::new(1)),
                 mesh_reads: Arc::new(Semaphore::new(1)),
@@ -3065,19 +3067,27 @@ impl Studio {
         slot: OwnedSemaphorePermit,
     ) -> ApiResult<Reply> {
         let (_, path) = self.map_project(project)?;
-        let snapshot = ProjectFile::new(path)
-            .read()
-            .map_err(ApiError::unavailable)?;
+        let file = ProjectFile::new(path);
         let bytes = match media {
-            PNG => snapshot.document.asset_png(id),
-            WAV => snapshot.document.asset_wav(id),
+            PNG => {
+                let mut cache = self
+                    .png_asset_cache
+                    .lock()
+                    .map_err(|_| ApiError::unavailable("PNG asset cache is unavailable"))?;
+                file.read_png_cached(id, &mut cache)
+                    .map_err(ApiError::unavailable)?
+                    .map(|bytes| bytes.as_ref().clone())
+            }
+            WAV => file
+                .read()
+                .map_err(ApiError::unavailable)?
+                .document
+                .asset_wav(id)
+                .map(<[u8]>::to_vec),
             _ => None,
         }
         .ok_or_else(|| ApiError::not_found("Project asset not found"))?;
-        let body = Bytes::from_owner(SlottedBody {
-            bytes: bytes.to_vec(),
-            _slot: slot,
-        });
+        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
         Ok(response(StatusCode::OK, media, body))
     }
 

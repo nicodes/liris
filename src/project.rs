@@ -33,7 +33,9 @@ use crate::{
 };
 
 mod handoff;
+mod png_cache;
 pub use handoff::{PROJECT_HANDOFF_MAX_BYTES, ProjectHandoff};
+pub use png_cache::ProjectPngCache;
 mod revision;
 mod sync;
 mod versions;
@@ -2063,6 +2065,9 @@ impl StoredProjectData {
                 "project contains unreferenced Smart Object records".into(),
             ));
         }
+        assets
+            .check_loaded_budget(&project.collect_assets())
+            .map_err(ProjectError::InvalidDocument)?;
         if project.collect_raw_assets().len() != raw_assets.len() {
             return Err(ProjectError::InvalidDocument(
                 "project contains unreferenced DNG source records".into(),
@@ -2688,8 +2693,30 @@ impl ProjectFile {
     }
 
     fn load(&self) -> Result<StoredProject, ProjectError> {
+        let (file, _) = self.open_snapshot_file()?;
+        self.load_snapshot_file(&file)
+    }
+
+    fn open_snapshot_file(&self) -> Result<(File, Metadata), ProjectError> {
         project_metadata(&self.path)?;
-        let file = File::open(&self.path).map_err(storage("open", &self.path))?;
+        let mut options = File::options();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = options
+            .open(&self.path)
+            .map_err(storage("open", &self.path))?;
+        let metadata = file.metadata().map_err(storage("inspect", &self.path))?;
+        if !metadata.is_file() {
+            return Err(ProjectError::InvalidPath("Project must be a regular file"));
+        }
+        Ok((file, metadata))
+    }
+
+    fn load_snapshot_file(&self, file: &File) -> Result<StoredProject, ProjectError> {
         let mut bytes = Vec::new();
         file.take(MAX_FILE_BYTES + 1)
             .read_to_end(&mut bytes)
@@ -4149,6 +4176,58 @@ pub(crate) mod tests {
         assert_eq!(undone.document.inspect(), initial.document.inspect());
         let redone = file.update(Some(2), ProjectEdit::Redo).unwrap();
         assert_eq!(redone.document.inspect(), edited.document.inspect());
+    }
+
+    #[test]
+    fn long_sequence_png_cache_checks_identity_and_current_asset_references() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("original.json");
+        let spare_path = workspace.0.join("replacement.json");
+        let file = ProjectFile::new(&path);
+        let spare = ProjectFile::new(&spare_path);
+        let mut cache = crate::ProjectPngCache::default();
+        file.create(Document::new(32, 24).unwrap()).unwrap();
+        spare.create(Document::new(32, 24).unwrap()).unwrap();
+        let placed = file
+            .update(
+                Some(0),
+                ProjectEdit::place_png(&raster_png(), "current", 0.0, 0.0).unwrap(),
+            )
+            .unwrap();
+        let state = placed.document.inspect();
+        let asset = state["layers"][0]["raster"]["asset"].as_str().unwrap();
+        let cold = file.read_png_cached(asset, &mut cache).unwrap().unwrap();
+        let warm = file.read_png_cached(asset, &mut cache).unwrap().unwrap();
+        assert_eq!(cold, warm);
+        #[cfg(unix)]
+        assert!(std::sync::Arc::ptr_eq(&cold, &warm));
+        assert!(spare.read_png_cached(asset, &mut cache).unwrap().is_none());
+        let revisited = file.read_png_cached(asset, &mut cache).unwrap().unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&warm, &revisited));
+        assert_eq!(warm, revisited);
+        file.update(Some(1), batch(vec![json!({"op":"delete","id":"current"})]))
+            .unwrap();
+        assert!(file.read_png_cached(asset, &mut cache).unwrap().is_none());
+
+        spare.update(Some(0), batch(vec![json!({"op":"create","id":"other","kind":"rectangle","x":0,"y":0,"width":2,"height":2})])).unwrap();
+        let alternate = fs::read(&spare_path).unwrap();
+        file.update(Some(2), ProjectEdit::Undo).unwrap();
+        let source = fs::read(&path).unwrap();
+        // Warm a byte pool at revision 3, then atomically replace the file
+        // with a different current document at that same revision.
+        let mut replacement: Value = serde_json::from_slice(&alternate).unwrap();
+        replacement["revision"] = json!(3);
+        replacement.as_object_mut().unwrap().remove("review");
+        assert!(file.read_png_cached(asset, &mut cache).unwrap().is_some());
+        store(&path, &serde_json::to_vec(&replacement).unwrap(), true).unwrap();
+        assert_eq!(file.read().unwrap().revision, 3);
+        assert!(file.read_png_cached(asset, &mut cache).unwrap().is_none());
+        store(&path, &source, true).unwrap();
+        assert_eq!(file.read().unwrap().revision, 3);
+        assert_eq!(
+            file.read_png_cached(asset, &mut cache).unwrap().unwrap(),
+            cold
+        );
     }
 
     #[test]

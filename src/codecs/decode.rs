@@ -12,8 +12,9 @@ use super::{
     process::{Scratch, io_error},
 };
 use crate::{
-    Document, MAX_FILE_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS, WAV_IMPORT_MAX_BYTES,
-    mov_import::check_local_codec_container, raster::SequencePlacement, timeline::Timeline,
+    Document, MAX_FILE_BYTES, PNG_MAX_DIMENSION, PNG_MAX_PIXELS, SEQUENCE_MAX_FRAMES,
+    SEQUENCE_MAX_PIXELS, WAV_IMPORT_MAX_BYTES, mov_import::check_local_codec_container,
+    raster::SequencePlacement, timeline::Timeline,
 };
 
 const INPUT: &[&str] = &[
@@ -148,13 +149,19 @@ impl CodecTools {
             fps: fps_value,
             frames,
         })?;
-        let pixels = u64::from(width) * u64::from(height) * u64::from(frames);
+        let frame_pixels = u64::from(width) * u64::from(height);
         if video.start_pts != 0
+            || !(1..=PNG_MAX_DIMENSION).contains(&width)
+            || !(1..=PNG_MAX_DIMENSION).contains(&height)
+            || frame_pixels > PNG_MAX_PIXELS
             || !(1..=SEQUENCE_MAX_FRAMES as u32).contains(&frames)
-            || pixels > SEQUENCE_MAX_PIXELS
+            || frame_pixels * u64::from(frames) > SEQUENCE_MAX_PIXELS
         {
-            return Err("compressed movie must start at zero and fit the 128-frame and 72-million-pixel input limits".into());
+            return Err(format!(
+                "compressed movie must start at zero and fit the PNG dimensions, {SEQUENCE_MAX_FRAMES}-frame, and {SEQUENCE_MAX_PIXELS}-pixel input limits"
+            ));
         }
+        let pixels = frame_pixels * u64::from(frames);
         self.check_picture_timestamps(
             &scratch,
             &input,
@@ -358,7 +365,10 @@ impl CodecTools {
                 "-i",
             ])
             .arg(input);
-        scratch.run(&mut command, Some((&target, 65_536)), None, cancelled)?;
+        // FFprobe emits a short JSON object for each timestamp, including
+        // formatting whitespace. Keep the same independent byte bound per frame.
+        let timing_bytes = 4096 + u64::from(frames) * 256;
+        scratch.run(&mut command, Some((&target, timing_bytes)), None, cancelled)?;
         let decoded: PictureFrames =
             serde_json::from_slice(&fs::read(target).map_err(io_error)?)
                 .map_err(|error| format!("cannot read H.264 picture timing: {error}"))?;

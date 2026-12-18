@@ -50,6 +50,65 @@ pub(super) struct Timeline {
     pub(super) frames: u32,
 }
 
+/// The rational movie clock computed from the saved timeline rate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct TimelineClock {
+    pub numerator: u32,
+    pub denominator: u32,
+}
+
+pub(super) fn deserialize_fps<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<f64, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Input {
+        Number(f64),
+        Text(String),
+    }
+
+    match Input::deserialize(deserializer)? {
+        Input::Number(rate) => Ok(rate),
+        Input::Text(text) => parse_fps(&text).map_err(serde::de::Error::custom),
+    }
+}
+
+fn parse_fps(text: &str) -> Result<f64, &'static str> {
+    let text = text.trim();
+    if let Some((numerator, denominator)) = text.split_once('/') {
+        fn component(text: &str) -> Option<u64> {
+            let text = text.trim();
+            if !text.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            text.parse::<u64>().ok().filter(|&value| value > 0)
+        }
+        let (Some(numerator), Some(denominator)) = (component(numerator), component(denominator))
+        else {
+            return Err("Frame rate requires two positive integers separated by /.");
+        };
+        if numerator < denominator || u128::from(numerator) > 240 * u128::from(denominator) {
+            return Err("timeline fps must be finite and between 1 and 240");
+        }
+        return Ok(numerator as f64 / denominator as f64);
+    }
+    text.parse::<serde_json::Number>()
+        .ok()
+        .and_then(|number| number.as_f64())
+        .ok_or("Frame rate requires a decimal or a positive integer fraction.")
+}
+
+impl Document {
+    /// Returns the movie clock used for the current saved frame rate.
+    pub fn timeline_clock(&self) -> Option<TimelineClock> {
+        let (numerator, denominator) = crate::animation_export::frame_rate(self.timeline?.fps);
+        Some(TimelineClock {
+            numerator,
+            denominator,
+        })
+    }
+}
+
 pub(super) const MAX_TIMELINE_FRAMES: u32 = 1_000_000;
 
 impl Timeline {
@@ -1415,21 +1474,39 @@ mod tests {
         assert_eq!(doc.at_frame(3).unwrap().inspect()["layers"][0]["y"], 8.0);
     }
 
+    fn native_roundtrip(doc: &Document, inspected: &Value) -> (Value, Document) {
+        let native = serde_json::to_value(doc).unwrap();
+        assert!(native.get("timeline_clock").is_none());
+        let reopened: Document = serde_json::from_value(native.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&reopened).unwrap(), native);
+        assert_eq!(&reopened.inspect(), inspected);
+
+        if let Some(clock) = doc.timeline_clock() {
+            assert_eq!(inspected["timeline_clock"], json!(clock));
+            let mut corrupt = native.clone();
+            corrupt["timeline_clock"] = inspected["timeline_clock"].clone();
+            assert!(serde_json::from_value::<Document>(corrupt).is_err());
+        } else {
+            assert!(inspected.get("timeline_clock").is_none());
+        }
+        (native, reopened)
+    }
+
     #[test]
     fn rejects_corrupt_serialized_keys_without_changing_legacy_schema() {
         let mut doc = document();
         let old = doc.inspect();
         assert!(old.get("timeline").is_none());
         assert!(old["layers"][0].get("keyframes").is_none());
-        let legacy: Document = serde_json::from_value(old.clone()).unwrap();
-        assert_eq!(legacy.inspect(), old);
+        native_roundtrip(&doc, &old);
 
         doc.edit(&[
             timeline(),
             json!({"op":"set_key","id":"badge","frame":5,"y":8}),
         ])
         .unwrap();
-        let saved = doc.inspect();
+        let inspected = doc.inspect();
+        let (saved, reopened) = native_roundtrip(&doc, &inspected);
         for malformed in [
             json!(null),
             json!([{"frame":3,"x":2},{"frame":1,"y":1}]),
@@ -1465,7 +1542,6 @@ mod tests {
         let mut untimed = saved.clone();
         untimed.as_object_mut().unwrap().remove("timeline");
         assert!(serde_json::from_value::<Document>(untimed).is_err());
-        let reopened: Document = serde_json::from_value(saved).unwrap();
         assert_eq!(
             reopened.at_frame(3).unwrap().inspect()["layers"][0]["y"],
             8.0
@@ -1561,8 +1637,7 @@ mod tests {
             saved["layers"][0]["keyframes"][0],
             json!({"frame":3,"x":10.0,"y":9.0,"easing":{"x":"ease-in","y":"hold"}})
         );
-        let reopened: Document = serde_json::from_value(saved.clone()).unwrap();
-        assert_eq!(reopened.inspect(), saved);
+        let (native, _) = native_roundtrip(&doc, &saved);
         for (frame, easing) in [
             (3, json!({"x":"unknown"})),
             (3, json!({"x":[0,0,1.01,1]})),
@@ -1583,7 +1658,7 @@ mod tests {
             );
             assert_eq!(doc.inspect(), saved);
         }
-        let mut malformed = saved.clone();
+        let mut malformed = native;
         malformed["layers"][0]["keyframes"][0]["easing"]["scale_x"] = json!("hold");
         assert!(serde_json::from_value::<Document>(malformed).is_err());
         doc.edit(&[
@@ -1622,7 +1697,7 @@ mod tests {
             doc.sample_frame(23).unwrap()["layers"][0]["motion"]["rotation"],
             270.0
         );
-        let reopened: Document = serde_json::from_value(original.clone()).unwrap();
+        let (_, reopened) = native_roundtrip(&doc, &original);
         assert_eq!(reopened.sample_frame(9).unwrap(), sampled);
         assert!(
             doc.edit(&[json!({"op":"set_key","id":"badge","frame":9,"rotation":null})])

@@ -130,7 +130,7 @@ impl CodecTools {
             let color = parse_background(options.background.unwrap_or("#000000"))?;
             Some(matte_lookup([color.red(), color.green(), color.blue()]))
         };
-        let mut plan = AnimationPlan::new(
+        let mut plan = AnimationPlan::for_movie(
             document,
             AnimationOptions {
                 background: None,

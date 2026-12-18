@@ -159,7 +159,7 @@ impl Document {
             background: Some(options.background.unwrap_or("#000000")),
             ..options
         };
-        let mut plan = AnimationPlan::new(self, options)?;
+        let mut plan = AnimationPlan::for_movie(self, options)?;
         let mut captions = caption_track
             .map(|track| crate::timeline::captions::CaptionOverlay::new(self, options.board, track))
             .transpose()?;

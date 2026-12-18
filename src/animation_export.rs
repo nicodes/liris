@@ -23,6 +23,8 @@ pub use sprite_sheet::{
 
 /// Maximum number of frames in one animated export.
 pub const ANIMATION_MAX_FRAMES: u32 = 600;
+/// Maximum frames in a bounded QuickTime or H.264 movie export.
+pub const MOVIE_MAX_FRAMES: u32 = crate::SEQUENCE_MAX_FRAMES as u32;
 /// Maximum total output pixel count in one animated export.
 pub const ANIMATION_MAX_PIXELS: u64 = 240_000_000;
 /// Maximum compressed APNG byte size.
@@ -71,6 +73,21 @@ pub(super) struct AnimationPlan<'a> {
 
 impl<'a> AnimationPlan<'a> {
     pub(super) fn new(document: &Document, options: AnimationOptions<'a>) -> Result<Self, String> {
+        Self::with_limit(document, options, ANIMATION_MAX_FRAMES)
+    }
+
+    pub(crate) fn for_movie(
+        document: &Document,
+        options: AnimationOptions<'a>,
+    ) -> Result<Self, String> {
+        Self::with_limit(document, options, MOVIE_MAX_FRAMES)
+    }
+
+    fn with_limit(
+        document: &Document,
+        options: AnimationOptions<'a>,
+        maximum_frames: u32,
+    ) -> Result<Self, String> {
         let timeline = document.require_timeline()?;
         let from = options.from.unwrap_or(0);
         let to = options.to.unwrap_or(timeline.frames - 1);
@@ -81,10 +98,8 @@ impl<'a> AnimationPlan<'a> {
             ));
         }
         let frames = to - from + 1;
-        if frames > ANIMATION_MAX_FRAMES {
-            return Err(format!(
-                "animated export exceeds {ANIMATION_MAX_FRAMES} frames"
-            ));
+        if frames > maximum_frames {
+            return Err(format!("animated export exceeds {maximum_frames} frames"));
         }
         let png = PngPlan::new(document, options.board, options.scale, options.background)?;
         if u64::from(frames) * png.pixels > ANIMATION_MAX_PIXELS {
