@@ -109,6 +109,7 @@ fn write_mark(out: &mut String, mark: &Mark, color: &str) {
     let (kind, stroke) = match mark.kind {
         MarkKind::Hatch => ("hatch", 0.13),
         MarkKind::Instance => ("instance", 0.25),
+        MarkKind::Array => ("array", 0.25),
         MarkKind::Measurement => ("measurement", 0.18),
     };
     writeln!(

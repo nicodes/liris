@@ -8,6 +8,7 @@ use crate::sketch::solve::{ResolvedEntity, ResolvedGeometry};
 pub(in crate::sketch) enum MarkKind {
     Hatch,
     Instance,
+    Array,
     Measurement,
 }
 
@@ -69,6 +70,7 @@ impl Scene {
         validate_ids(&details.measurements, MAX_MEASUREMENTS)?;
         validate_ids(&details.blocks, MAX_BLOCKS)?;
         validate_ids(&details.instances, MAX_INSTANCES)?;
+        validate_ids(&details.arrays, MAX_ARRAYS)?;
         validate_ids(&details.hatches, MAX_HATCHES)?;
         if let Some(sheet) = &details.sheet {
             sheet.validate()?;
@@ -134,6 +136,36 @@ impl Scene {
             placed.insert(instance.id.as_str(), members);
         }
 
+        for array in &details.arrays {
+            let spec = &array.spec;
+            sketch.layer(&spec.layer)?;
+            let (base, primitives) = blocks.get(spec.block.as_str()).ok_or_else(|| {
+                format!(
+                    "unknown sketch block {:?} for array {:?}",
+                    spec.block, array.id
+                )
+            })?;
+            let placements = spec.placements(&ctx)?;
+            count += placements.len() * primitives.len();
+            if count > MAX_BLOCK_GEOMETRY {
+                return Err(format!(
+                    "expanded block geometry exceeds {MAX_BLOCK_GEOMETRY} primitives"
+                ));
+            }
+            let mut shapes = Vec::with_capacity(placements.len() * primitives.len());
+            for (at, angle) in placements {
+                let transform = Transform::new(*base, at, angle, 1.0);
+                for &(_, geometry) in primitives {
+                    shapes.push(Graphic::primitive(geometry, transform)?);
+                }
+            }
+            fixed.push(Mark {
+                id: array.id.clone(),
+                layer: spec.layer.clone(),
+                kind: MarkKind::Array,
+                shapes,
+            });
+        }
         let outline = |reference: &OutlineRef| -> Result<Graphic, String> {
             match reference {
                 OutlineRef::Entity(id) => {

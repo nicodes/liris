@@ -83,6 +83,7 @@ const SculptMaterials = (() => {
               <p id="material-preview-status" role="status"></p>
             </div>
             <div id="material-preview-options"></div>
+            <details id="material-controls"><summary>Exposed controls</summary><div id="material-control-options"></div></details>
             <section id="material-outputs" class="material-outputs" aria-label="Material outputs"></section>
             <details id="material-apply-box"><summary>Apply to mesh</summary><div id="material-apply-controls"></div></details>
           </section>
@@ -173,6 +174,7 @@ const SculptMaterials = (() => {
     arrange.textContent = overlaps ? 'Separate overlapping nodes' : 'Arrange nodes'
     redrawCards()
     renderInspector()
+    renderControls()
     renderOutputs()
     renderApply()
     renderPreviewControls()
@@ -254,6 +256,46 @@ const SculptMaterials = (() => {
     }
   }
 
+  const controlFor = (id, parameter) => graph()?.controls?.find(control =>
+    control.bindings.some(binding => binding.node === id && binding.parameter === parameter))
+  const controlKind = (type, step) => type === 'color' ? 'color' : step === 1 ? 'integer' : 'float'
+  const controlEdit = (edit, revision) => commit({action:'controls',edit}, revision)
+
+  function renderControls() {
+    const controls = graph().controls ?? []
+    $('#material-control-options').innerHTML = controls.length ? controls.map(control => {
+      const color = control.kind === 'color'
+      const limits = color ? '' : `min="${control.range[0]}" max="${control.range[1]}" step="${control.kind === 'integer' ? 1 : 'any'}"`
+      const bound = control.bindings.map(binding => `${nodeName(binding.node)} · ${binding.parameter}`).join(', ')
+      return `<form data-material-control="${html(control.id)}" data-revision="${state().revision}">
+        <label>Name<input name="label" value="${html(control.label)}" required maxlength="80"></label>
+        <label>Value<input name="value" type="${color ? 'color' : 'number'}" value="${html(control.value)}" ${limits} required></label>
+        <small>${bound ? html(bound) : 'No bound parameters'}</small>
+        <div class="material-tool-row">
+          <button type="submit" aria-label="Save ${html(control.label)}">Save control</button>
+          <button type="button" data-material-action="reset-control" data-id="${html(control.id)}" data-revision="${state().revision}">Reset</button>
+          <button type="button" data-material-action="remove-control" data-id="${html(control.id)}" data-revision="${state().revision}">Remove control</button>
+        </div>
+      </form>`
+    }).join('') : '<p>Expose a node parameter from the inspector.</p>'
+  }
+
+  function bindingControl(node, [key,[label,,type,min,max,step]]) {
+    if (type !== 'number' && type !== 'color') return ''
+    const current = controlFor(node.id,key), kind = controlKind(type,step)
+    const choices = current ? [current] : (graph().controls ?? []).filter(control =>
+      control.kind === kind && (kind === 'color' || control.range[0] >= min && control.range[1] <= max))
+    const into = current ? `Restore authored value ${node.spec[key]}` : 'Choose a compatible control'
+    return `<div class="material-binding">
+      ${current ? `<small>Controlled by ${html(current.label)}. Authored value ${html(node.spec[key])}.</small>` : ''}
+      ${choices.length ? `<label>${label} binding<select data-material-bind="${html(key)}" data-node="${html(node.id)}" data-revision="${state().revision}">
+        ${opt('',into,current?.id || '')}
+        ${choices.map(control => opt(control.id,control.label,current?.id || '')).join('')}
+      </select></label>` : ''}
+      ${current ? '' : `<button type="button" data-material-action="expose-control" data-node="${html(node.id)}" data-parameter="${html(key)}" data-label="${html(label)}" data-revision="${state().revision}">Expose ${label}</button>`}
+    </div>`
+  }
+
   function renderInspector() {
     const material = graph()
     const node = material.nodes.find(node => node.id === selection)
@@ -262,7 +304,12 @@ const SculptMaterials = (() => {
       return
     }
     const [,parameters] = library[node.spec.kind]
-    const numeric = ([key,[label,,type,min,max,step]]) => `<label>${label}<input name="${key}" type="${type}" value="${html(node.spec[key])}" ${type === 'number' ? `min="${min}" max="${max}" step="${step}" required` : ''}></label>`
+    const numeric = ([key,[label,,type,min,max,step]]) => {
+      const control = controlFor(node.id,key)
+      const value = control?.value ?? node.spec[key]
+      return `<label>${label}<input name="${key}" type="${type}" value="${html(value)}"
+        ${control ? 'disabled' : ''} ${type === 'number' ? `min="${min}" max="${max}" step="${step}" required` : ''}></label>`
+    }
     const property = entry => {
       const [key,[label,,type,choices]] = entry
       return type === 'select' ? `<label>${label}<select name="${key}">${choices.map(value => opt(value,value,node.spec[key])).join('')}</select></label>` : numeric(entry)
@@ -270,7 +317,7 @@ const SculptMaterials = (() => {
     inspect().innerHTML = `<h3>${html(node.label)}</h3>
       <form id="material-node-settings" data-id="${html(node.id)}" data-revision="${state().revision}">
         <label>Label<input name="label" value="${html(node.label)}" maxlength="80" required></label>
-        ${Object.entries(parameters).map(property).join('')}
+        ${Object.entries(parameters).map(entry => property(entry) + bindingControl(node,entry)).join('')}
         <div class="material-tool-row"><button type="submit">Save node</button><button type="button" data-material-action="remove-node">Remove</button></div>
       </form>
       ${material.ports[node.id].inputs.map(({name,type,required}) => {
@@ -388,7 +435,8 @@ const SculptMaterials = (() => {
     const [,parameters] = library[node.spec.kind]
     const spec = {kind:node.spec.kind}
     for (const [key,[, ,type]] of Object.entries(parameters)) {
-      spec[key] = type === 'number' ? Number(fields.get(key)) : fields.get(key)
+      const value = fields.get(key)
+      spec[key] = value === null ? node.spec[key] : type === 'number' ? Number(value) : value
     }
     return spec
   }
@@ -418,6 +466,12 @@ const SculptMaterials = (() => {
       if (edit.label === undefined && edit.spec === undefined) return status('No node parameters changed.')
       return commit(edit,revision)
     }
+    if (form.dataset.materialControl) {
+      const id = form.dataset.materialControl
+      const control = graph().controls.find(item => item.id === id)
+      const value = control.kind === 'color' ? fields.get('value') : Number(fields.get('value'))
+      return controlEdit({action:'set',id,value,label:String(fields.get('label')).trim()},revision)
+    }
     if (form.id === 'material-apply') return applyToMesh(fields,revision)
   }
 
@@ -426,6 +480,11 @@ const SculptMaterials = (() => {
     if (control.matches('#material-apply [name=slot]')) {
       control.form.elements.replace.checked = false
       return
+    }
+    if (control.dataset.materialBind) {
+      const {materialBind:parameter,node,revision} = control.dataset
+      const edit = control.value ? {action:'bind',id:control.value,node,parameter} : {action:'unbind',node,parameter}
+      return controlEdit(edit,Number(revision))
     }
     if (control.dataset.materialConnect) return commit({action:'connect',node:control.dataset.node,port:control.dataset.materialConnect,source:control.value || null},Number(control.dataset.revision))
     if (control.dataset.materialOutput) return commit({action:'assign',output:control.dataset.materialOutput,source:control.value || null},Number(control.dataset.revision))
@@ -480,6 +539,19 @@ const SculptMaterials = (() => {
         cards().querySelector(`[data-material-card="${CSS.escape(id)}"]`).scrollIntoView({block:'nearest',inline:'nearest'})
         if (preview === 'node-map') schedulePreview()
       }
+    } else if (materialAction === 'expose-control') {
+      const {parameter,label,revision} = button.dataset
+      const base = (node+'-'+parameter).slice(0,42)
+      const existing = graph().controls ?? []
+      let id = base, number = 2
+      while (existing.some(control => control.id === id)) id = base+'-'+number++
+      if (await controlEdit({action:'expose',id,node,parameter,label},Number(revision))) {
+        $('#material-controls').open = true
+        $(`#material-control-options [data-material-control="${CSS.escape(id)}"] input[name="value"]`)?.focus({preventScroll:true})
+      }
+    } else if (materialAction === 'reset-control' || materialAction === 'remove-control') {
+      const {id,revision} = button.dataset
+      await controlEdit({action:materialAction === 'reset-control' ? 'reset' : 'remove',id},Number(revision))
     } else if (materialAction === 'remove-node') {
       if (selection) await commit({action:'remove_node',id:selection})
     } else if (materialAction === 'undo' || materialAction === 'redo') {

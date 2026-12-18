@@ -13,6 +13,7 @@ pub(super) const VERBS: &[&str] = &[
     "init-material",
     "read-material",
     "set-material",
+    "edit-material-controls",
     "arrange-material",
     "add-material-node",
     "set-material-node",
@@ -69,6 +70,12 @@ fn command(verb: &str) -> Option<Command> {
             &[],
             None,
             "Read the saved graph, typed ports and assigned outputs.",
+        ),
+        "edit-material-controls" => (
+            &["edit"],
+            &[],
+            Some("controls"),
+            "Expose, bind, set, reset, unbind or remove a typed graph control in one guarded edit.",
         ),
         "arrange-material" => (
             &[],
@@ -158,6 +165,16 @@ pub(super) fn help() -> Value {
         "scope":"One editable procedural graph per project. Map evaluation follows only upstream nodes of the chosen output. Unconnected cards are allowed while drafting.",
         "outputs":{"base-color":"color","height":"scalar","normal":"normal","roughness":"scalar","metallic":"scalar"},
         "graph_edit":{"op":"edit_material","edit":{"action":"connect","node":"bump","port":"source","source":"grain"}},
+        "exposed_controls":{
+            "types":["float","integer","color"],
+            "actions":["expose","set","reset","bind","unbind","remove"],
+            "expose":{"action":"expose","id":"finish","label":"Finish","node":"rough","parameter":"value","range":[0,1]},
+            "set":{"action":"set","id":"finish","value":0.65},
+            "bind":{"action":"bind","id":"finish","node":"metal","parameter":"value"},
+            "unbind":{"action":"unbind","node":"metal","parameter":"value"},
+            "fallback":"Unbinding and removing a control restore the authored node value. Bindings affect compatible numeric or color fields and preserve existing graph connections.",
+            "batch":{"op":"edit_material","edit":{"action":"controls","edit":{"action":"set","id":"finish","value":0.65}}}
+        },
         "node_specs":[
             {"kind":"value","value":0.5},
             {"kind":"color","color":"#336b73"},
@@ -189,6 +206,7 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         let kind = match name {
             "output" => "png-file-or-stdout",
             "channel" => "material-output",
+            "edit" => "material-control-edit-json-or-stdin",
             "tile" => "integer-udim",
             "source" => "node-id-or-disconnect",
             _ => "text",
@@ -204,7 +222,7 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         options.push(option(
             "if-revision",
             "nonnegative-integer",
-            verb == "apply-material",
+            matches!(verb, "apply-material" | "edit-material-controls"),
         ));
     }
     let mut syntax = String::from("PROJECT");
@@ -226,6 +244,9 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         "init-material" => "mesh.json --preset slate --seed 27 --if-revision 0",
         "read-material" => "basalt.json",
         "set-material" => "basalt.json --seed 71",
+        "edit-material-controls" => {
+            r#"basalt.json '{"action":"set","id":"finish","value":0.65}' --if-revision 3"#
+        }
         "arrange-material" => "basalt.json --if-revision 3",
         "add-material-node" => {
             "basalt.json tint --spec '{\"kind\":\"color\",\"color\":\"#286981\"}'"
@@ -309,6 +330,9 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
         return Ok(Some(json!({"revision":saved.revision,"action":verb})));
     }
     if let Some(action) = command.action {
+        if verb == "edit-material-controls" && revision.is_none() {
+            return Err("edit-material-controls requires --if-revision N".into());
+        }
         let batch = EditBatch::try_from(vec![mutation(action, positionals, values)?])
             .map_err(|error| error.to_string())?;
         let saved = project
@@ -430,6 +454,17 @@ fn mutation(action: &str, args: &[String], mut options: Value) -> Result<Value> 
                     options["label"] = json!(args[0]);
                 }
             }
+        }
+        "controls" => {
+            let bytes = if args[0] == "-" {
+                crate::read_source("-", 16 * 1024, "material control edit")?
+            } else if args[0].len() <= 16 * 1024 {
+                args[0].as_bytes().to_vec()
+            } else {
+                return Err("Material control edit exceeds 16 KiB".into());
+            };
+            options["edit"] = serde_json::from_slice(&bytes)
+                .map_err(|error| format!("invalid material control edit: {error}"))?;
         }
         "remove_node" => options["id"] = json!(args[0]),
         "connect" => {

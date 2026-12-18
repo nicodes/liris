@@ -234,3 +234,170 @@ fn a_document_without_drafting_round_trips_unchanged() {
     assert_eq!(serde_json::to_value(&reopened).unwrap(), state);
     assert!(reopened.sketch_state().is_err());
 }
+
+fn array_detail(action: Value) -> Value {
+    edit(json!({"action":"detail","edit":action}))
+}
+
+fn sketch_array_shapes(doc: &Document, id: &str) -> Vec<Value> {
+    doc.sketch_state().unwrap()["resolved_details"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["kind"] == "array" && record["id"] == id)
+        .unwrap()["shapes"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn sketch_array_follows_sources_with_units_and_protects_locked_output() {
+    let mut doc = Document::new_sketch(SketchUnit::Centimetres).unwrap();
+    doc.edit(&[
+        edit(json!({"action":"add_layer","id":"template","name":"Template"})),
+        edit(json!({"action":"set_layer","id":"template","visible":false})),
+        edit(json!({"action":"add_dimension","id":"radius","value":0.2})),
+        add_entity("hole","template",json!({"kind":"circle","center":[0,0],"radius":{"dimension":"radius"}})),
+        array_detail(json!({"action":"set_block","id":"bore","spec":{"name":"Bore","base":[0,0],"members":["hole"]}})),
+        array_detail(json!({"action":"set_array","id":"grid","spec":{"block":"bore","layer":"drawing","at":[1,2],
+            "pattern":{"kind":"rectangular","rows":1,"columns":3,"row_spacing":0,"column_spacing":-2}}})),
+    ]).unwrap();
+    let draw = sketch_array_shapes(&doc, "grid");
+    assert_eq!(
+        draw.iter()
+            .map(|shape| shape["center"].clone())
+            .collect::<Vec<_>>(),
+        vec![
+            json!([10.0, 20.0]),
+            json!([-10.0, 20.0]),
+            json!([-30.0, 20.0])
+        ]
+    );
+    assert_eq!(draw[0]["radius"], 2.0);
+    assert_eq!(
+        doc.sketch_state().unwrap()["details"]["arrays"][0]["spec"]["pattern"]["column_spacing"],
+        -20.0
+    );
+    let before = doc.sketch_state().unwrap();
+    assert!(
+        doc.edit(&[edit(json!({"action":"remove","kind":"entity","id":"hole"}))])
+            .is_err()
+    );
+    assert!(
+        doc.edit(&[array_detail(
+            json!({"action":"remove_detail","kind":"block","id":"bore"})
+        )])
+        .is_err()
+    );
+    assert_eq!(doc.sketch_state().unwrap(), before);
+    doc.edit(&[edit(
+        json!({"action":"set_layer","id":"drawing","locked":true}),
+    )])
+    .unwrap();
+    let change = edit(json!({"action":"set_dimension","id":"radius","value":0.25}));
+    assert!(
+        doc.edit(std::slice::from_ref(&change))
+            .unwrap_err()
+            .contains("locked")
+    );
+    assert!(
+        doc.edit(&[array_detail(
+            json!({"action":"remove_detail","kind":"array","id":"grid"})
+        )])
+        .unwrap_err()
+        .contains("locked")
+    );
+    doc.edit(&[
+        edit(json!({"action":"set_layer","id":"drawing","locked":false})),
+        change,
+    ])
+    .unwrap();
+    assert_eq!(sketch_array_shapes(&doc, "grid")[0]["radius"], 2.5);
+    let saved = serde_json::to_vec(&doc).unwrap();
+    let reopened: Document = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(
+        sketch_array_shapes(&reopened, "grid"),
+        sketch_array_shapes(&doc, "grid")
+    );
+    assert!(
+        reopened
+            .export_sketch_svg()
+            .unwrap()
+            .contains("id=\"array-grid\"")
+    );
+    assert!(
+        reopened.sketch_dxf_report().unwrap()["losses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|loss| loss.as_str().unwrap().contains("Associative sketch arrays"))
+    );
+    assert!(reopened.export_sketch_dxf(false).is_err());
+    let dxf = reopened.export_sketch_dxf(true).unwrap();
+    assert_eq!(
+        std::str::from_utf8(&dxf)
+            .unwrap()
+            .lines()
+            .filter(|line| line.trim() == "INSERT")
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn sketch_array_polar_endpoints_rotation_and_invalid_patterns() {
+    let mut doc = Document::new_sketch(SketchUnit::Millimetres).unwrap();
+    doc.edit(&[
+        add_entity("segment","drawing",json!({"kind":"line","from":[0,0],"to":[5,0]})),
+        array_detail(json!({"action":"set_block","id":"link","spec":{"name":"Link","base":[0,0],"members":["segment"]}})),
+    ]).unwrap();
+    let array = |pattern| {
+        array_detail(json!({"action":"set_array","id":"arc","spec":{
+            "block":"link","layer":"drawing","at":[20,0],"pattern":pattern,
+        }}))
+    };
+    let polar = |count, sweep, rotate| json!({"kind":"polar","center":[0,0],"count":count,"sweep":sweep,"rotate":rotate});
+    let near = |point: &Value, expected: [f64; 2]| {
+        for (index, value) in expected.into_iter().enumerate() {
+            assert!(
+                (point[index].as_f64().unwrap() - value).abs() < 1e-8,
+                "{point}"
+            );
+        }
+    };
+    doc.edit(&[array(polar(3, 90.0, true))]).unwrap();
+    let shape = sketch_array_shapes(&doc, "arc");
+    assert_eq!(shape.len(), 3);
+    near(
+        &shape[1]["from"],
+        [20.0 / 2.0_f64.sqrt(), 20.0 / 2.0_f64.sqrt()],
+    );
+    near(&shape[2]["from"], [0.0, 20.0]);
+    near(&shape[2]["to"], [0.0, 25.0]);
+    doc.edit(&[array(polar(4, -360.0, false))]).unwrap();
+    let shape = sketch_array_shapes(&doc, "arc");
+    assert_eq!(shape.len(), 4);
+    near(&shape[1]["from"], [0.0, -20.0]);
+    near(&shape[1]["to"], [5.0, -20.0]);
+    near(&shape[3]["from"], [0.0, 20.0]);
+    for invalid in [
+        polar(3, 0.0, true),
+        polar(3, 361.0, true),
+        polar(65, 180.0, true),
+        json!({"kind":"rectangular","rows":3,"columns":1,"row_spacing":0,"column_spacing":0}),
+    ] {
+        assert!(doc.edit(&[array(invalid)]).is_err());
+        assert_eq!(sketch_array_shapes(&doc, "arc"), shape);
+    }
+    for single in [
+        polar(1, 90.0, true),
+        json!({"kind":"rectangular","rows":1,"columns":1,"row_spacing":0,"column_spacing":0}),
+    ] {
+        doc.edit(&[array(single)]).unwrap();
+        let shape = sketch_array_shapes(&doc, "arc");
+        assert_eq!(shape.len(), 1);
+        near(&shape[0]["from"], [20.0, 0.0]);
+        near(&shape[0]["to"], [25.0, 0.0]);
+    }
+}

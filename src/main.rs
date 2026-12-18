@@ -1844,9 +1844,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "retime-clip" => (
             vec![layer()],
-            vec![option("rate","percent",true),option("reverse","boolean",false),option("ripple","boolean",false),option("preserve-pitch","boolean",false)],
-            "ID --rate PERCENT [--reverse BOOL] [--ripple BOOL] [--preserve-pitch BOOL]",
-            "scene.json shot --rate 50 --ripple true --preserve-pitch true --if-revision 3".into(),
+            vec![option("rate","percent",true),option("reverse","boolean",false),option("ripple","boolean",false),option("preserve-pitch","boolean",false),
+                json!({"name":"--duration","type":"enum","values":["round-up","whole-frames"],"required":false})],
+            "ID --rate PERCENT [--duration round-up|whole-frames] [--reverse BOOL] [--ripple BOOL] [--preserve-pitch BOOL]",
+            "scene.json shot --rate 137.5 --duration whole-frames --reverse true --preserve-pitch true --if-revision 3".into(),
         ),
         "clear-span" => (
             vec![layer()],
@@ -3274,6 +3275,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "minimum_percent":50,
                 "maximum_percent":200,
                 "behavior":"Preserves the pitch of linked audio at a constant rate, in either direction. The render uses the original selected soundtrack. Very short windows have fewer opportunities for waveform alignment."
+            });
+            description["duration"] = json!({
+                "round-up":"Includes a partial final frame. This is the default for footage without a saved duration mode.",
+                "whole-frames":"Uses complete output frames with a one-frame minimum. Linked audio fits the shared timeline sample boundaries. When the minimum applies, audio fits the frame using only the selected source.",
+                "preview":"Reports requested speed and unrounded duration, output frames, source bounds, the one-frame minimum, and linked sample count. Omit duration to retain the saved mode."
             });
             description["interchange"] = json!(
                 "Timeline interchange contains sampled picture frames and rendered linked PCM. Speed remains editable in the native project."

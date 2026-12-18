@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2f9b77ee16e677728c6464c3c6532b570a8940d9b78f8ab7ebe61d0779d064e0 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ca38dd0b0da4a1fa40227b15bbd17930f59e77eef252611d66cfbb9f56fae3ff -->
 
 # Liris
 
@@ -2407,7 +2407,7 @@ liris video retime-clip speed-study.json shot --rate 50 --ripple true --if-revis
 liris video lanes speed-study.json
 ```
 
-This command samples the trimmed source at a constant rate from 1 to 1,000 percent, with up to two decimal places. The timeline supports up to 128 frames. Pitch preservation works at 50 through 200 percent, forward or reversed. The edit aligns short, overlapping sections of audio. It can introduce artifacts in transients and very short clips. Any extra time from rounding up to a frame is silent. Variable speed and retiming linked Broadcast Wave clocks are unsupported.
+This command samples the trimmed source at a constant rate from 1 to 1,000 percent, with up to two decimal places. One retimed image sequence supports up to 128 frames. Pitch preservation works at 50 through 200 percent, forward or reversed. The edit aligns short, overlapping sections of audio. It can introduce artifacts in transients and very short clips. Any extra time from rounding up to a frame is silent. Variable speed and retiming linked Broadcast Wave clocks are unsupported.
 
 ```sh
 liris video retime-clip speed-study.json shot --rate 125 --preserve-pitch true --if-revision 3
@@ -2416,6 +2416,20 @@ liris video undo speed-study.json --if-revision 4
 ```
 
 A ripple edit moves following clips and keys together. Locked tracks and tracks excluded from synchronization stay fixed, except that the selected picture and its linked audio must move as a pair. A lock on either half, a split pair or a collision can block the entire edit. Undo restores the previous timing in one step.
+
+### Choose how to handle a partial frame
+
+Under **Speed and duration → Duration rounding**, choose **Whole frames** and preview the timing. This rounds down and keeps at least one frame. **Round up** remains the default for a new clip. A later edit keeps the saved mode unless you specify another one.
+
+```sh
+liris video import whole-shot.json cut.mov --id shot
+liris video preview-edit whole-shot.json '{"op":"retime_clip","id":"shot","rate":137.5,"duration":"whole-frames","reverse":true}' --if-revision 0
+liris video retime-clip whole-shot.json shot --rate 137.5 --duration whole-frames --reverse true --if-revision 0
+liris video lanes whole-shot.json
+liris video retime-clip whole-shot.json shot --rate 100 --duration round-up --if-revision 1
+```
+
+For whole frames, `timing` reports the requested duration and rate, output length, source interval and applied rate. The requested rate holds through any discarded fractional tail. If the selection would play for less than one frame, the linked audio fills the one-frame minimum from within the selection. Preview reports the sample count for linked sound. The original source interval remains available for another speed edit.
 
 ### Exchange H.264 video and AAC audio
 
@@ -2723,6 +2737,27 @@ liris sculpt export-sketch bracket.json bracket.svg --if-revision 5
 
 The hole moves from (72, 8) to (88, 8) when the width changes. Positive Y points up. The input unit controls numeric literals. Solved geometry is in millimetres. The SVG retains hidden layer groups and converts Y for display. Keep the project for editable dimensions and snaps. Use `init-sketch` on an existing project. The sketch solver follows explicit dependencies and rejects cycles. It does not solve arbitrary simultaneous constraints.
 
+### Repeat an editable block
+
+In **Sculpt → Arrays**, select a block and the layer to draw on. Set an origin and a rectangular or polar pattern. Editing the source block updates all placements. The example hides the source circle and plots its copies on the drawing layer.
+
+```sh
+liris sculpt new-sketch plate-array.json --unit mm
+liris sculpt add-sketch-layer plate-array.json template --name Template
+liris sculpt set-sketch-layer plate-array.json template --visible false
+liris sculpt add-sketch-entity plate-array.json hole --layer template --geometry '{"kind":"circle","center":[0,0],"radius":2}'
+liris sculpt set-block plate-array.json bore --spec '{"name":"Bore","base":[0,0],"members":["hole"]}'
+liris sculpt set-sketch-array plate-array.json holes --spec '{"block":"bore","layer":"drawing","at":[4,7],"pattern":{"kind":"rectangular","rows":2,"columns":3,"row_spacing":12,"column_spacing":18}}' --if-revision 4
+liris sculpt export-sketch plate-array.json rows.svg --if-revision 5
+liris sculpt set-sketch-array plate-array.json holes --spec '{"block":"bore","layer":"drawing","at":[20,0],"pattern":{"kind":"polar","center":[0,0],"count":6,"sweep":360,"rotate":true}}' --if-revision 5
+liris sculpt read-sketch plate-array.json
+liris sculpt export-sketch plate-array.json ring.svg --if-revision 6
+liris sculpt remove-sketch-detail plate-array.json array holes --if-revision 6
+liris sculpt undo plate-array.json --if-revision 7
+```
+
+Spacing uses the active sketch unit and can be negative. A full circle uses each position once. A partial circle with two or more positions includes both ends of the sweep. A sketch holds up to 16 arrays with up to 64 placements each. DXF and DWG represent these placements as individual block insertions. Keep the native project to change the array as a unit.
+
 ### Plot a drawing
 
 Reuse a circle for two mounting holes, hatch the plate around them and label the width. In Sculpt's drafting view, use **Block definitions** to group the source geometry. Use **Block instances** to place copies relative to a point or feature. Choose the holes as cutouts under **Section hatches**.
@@ -2801,6 +2836,26 @@ liris sculpt import-sbs reopened-glaze.json glaze.sbs
 Use `describe add-material-node` to see node specifications and compatible ports. A fixed seed makes repeated exports deterministic in Liris. Other applications can draw different random pixels for the same seed. The supported SBS XML subset includes uniform colors and values, coordinate gradients, random pixels, two-stop ramps, simple levels and normal maps. Check `read-sbs` before importing and `read-material-sbs` before exporting. Only accept reported losses after review. SBS archives and external resources are unsupported.
 
 In a mesh project, use `init-material` to add a graph. **Apply to mesh** bakes base color, roughness, metallic and an optional normal map to a material and UV tile. The CLI equivalent is `liris sculpt apply-material mesh.json Stone 1001 --size 256 --if-revision 3`. For an occupied slot, `--replace true` replaces all texture layers, masks and the normal map there. Undo restores them together. Export height separately. For a surface preview, `--size` sets the map resolution while `--width` and `--height` set the PNG dimensions.
+
+### Connect material parameters
+
+In the material graph, **Expose** creates a control from a node parameter. Bind other compatible parameters to that control. Set a value once to update the previews and baked results together. Supported types include numeric values, integers and colors.
+
+```sh
+liris sculpt new-material glaze-pair.json --name 'Two glazes'
+liris sculpt add-material-node glaze-pair.json primer --spec '{"kind":"color","color":"#336699"}'
+liris sculpt add-material-node glaze-pair.json trim --spec '{"kind":"color","color":"#ae452f"}'
+liris sculpt edit-material-controls glaze-pair.json '{"action":"expose","id":"tint","node":"primer","parameter":"color","label":"Tint"}' --if-revision 2
+liris sculpt edit-material-controls glaze-pair.json '{"action":"bind","id":"tint","node":"trim","parameter":"color"}' --if-revision 3
+liris sculpt edit-material-controls glaze-pair.json '{"action":"set","id":"tint","value":"#e6ac1c"}' --if-revision 4
+liris sculpt read-material glaze-pair.json
+liris sculpt material-node-png glaze-pair.json trim linked-trim.png --width 96 --height 96
+liris sculpt edit-material-controls glaze-pair.json '{"action":"unbind","node":"trim","parameter":"color"}' --if-revision 5
+liris sculpt material-node-png glaze-pair.json trim original-trim.png --width 96 --height 96
+liris sculpt read-material-sbs glaze-pair.json
+```
+
+**Reset** restores the control default. Unbinding restores the node’s own saved value. Numeric edits must stay inside the declared range and all bound fields must accept that range. Review the SBS report before export. SBS receives current values as literals and loses the controls and bindings.
 
 ## Inspect a mesh in Sculpt
 

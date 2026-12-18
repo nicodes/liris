@@ -12203,6 +12203,56 @@ fn studio_symbols_revisioned_preview_matches_native_cli_and_undo() {
 }
 
 #[test]
+fn studio_material_exposed_controls_share_preview_bindings_and_revision_guards() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--port", "0"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"edit_material","edit":{"action":"new","name":"Original sample"}},
+        {"op":"edit_material","edit":{"action":"add_node","id":"body","label":"Body","spec":{"kind":"value","value":0.2}}},
+        {"op":"edit_material","edit":{"action":"add_node","id":"trim","label":"Trim","spec":{"kind":"value","value":0.75}}},
+        {"op":"edit_material","edit":{"action":"assign","output":"height","source":"body"}},
+        {"op":"edit_material","edit":{"action":"assign","output":"roughness","source":"trim"}},
+        {"op":"edit_material","edit":{"action":"controls","edit":{"action":"expose","id":"level","node":"body","parameter":"value"}}},
+        {"op":"edit_material","edit":{"action":"controls","edit":{"action":"bind","id":"level","node":"trim","parameter":"value"}}}
+    ]})).assert_status(200);
+    let map = |revision, channel| {
+        studio.get(&format!(
+            "/material-map.png?revision={revision}&channel={channel}&width=16&height=16"
+        ))
+    };
+    let before = map(1, "height");
+    before.assert_status(200);
+    assert_eq!(before.body, map(1, "roughness").body);
+    let stored = fs::read(&studio.project).unwrap();
+    let edit = |revision, value| {
+        studio.post("/apply",json!({"revision":revision,"changes":[
+        {"op":"edit_material","edit":{"action":"controls","edit":{"action":"set","id":"level","value":value}}}
+    ]}))
+    };
+    edit(0, 0.8).assert_status(409);
+    edit(1, 1.1).assert_status(422);
+    assert_eq!(stored, fs::read(&studio.project).unwrap());
+    edit(1, 0.8).assert_status(200);
+    map(1, "height").assert_status(409);
+    let raised = map(2, "height");
+    assert_ne!(raised.body, before.body);
+    assert_eq!(raised.body, map(2, "roughness").body);
+    let view = studio.get("/material-graph.json?revision=2");
+    view.assert_status(200);
+    assert_eq!(view.json()["controls"][0]["value"], 0.8);
+    assert_eq!(
+        view.json()["control_fields"]["trim"]["value"]["fallback"],
+        0.75
+    );
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(map(3, "height").body, before.body);
+    assert_eq!(map(3, "roughness").body, before.body);
+}
+
+#[test]
 fn material_graph_previews_are_read_only_and_optimistic() {
     let workspace = Workspace::new();
     workspace.new_project("main.json");
@@ -15998,4 +16048,37 @@ fn clipboard_selection_studio_requires_reviewed_revision_and_shares_preview_plan
             .len(),
         1
     );
+}
+
+#[test]
+fn studio_sketch_array_commit_inherits_revision_and_exports_live_geometry() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let changes = json!([
+        {"op":"edit_sketch","edit":{"action":"init","unit":"mm"}},
+        {"op":"edit_sketch","edit":{"action":"add_entity","id":"bore","layer":"drawing","geometry":{"kind":"circle","center":[0,0],"radius":2}}},
+        {"op":"edit_sketch","edit":{"action":"detail","edit":{"action":"set_block","id":"module","spec":{"name":"Module","base":[0,0],"members":["bore"]}}}},
+        {"op":"edit_sketch","edit":{"action":"detail","edit":{"action":"set_array","id":"arc","spec":{
+            "block":"module","layer":"drawing","at":[20,0],"pattern":{"kind":"polar","center":[0,0],"count":3,"sweep":90,"rotate":false}
+        }}}}
+    ]);
+    studio
+        .post("/apply", json!({"revision":0,"changes":changes}))
+        .assert_status(200);
+    studio
+        .post("/apply", json!({"revision":0,"changes":changes}))
+        .assert_status(409);
+    let state = studio.get("/state").json();
+    assert_eq!(state["sketch"]["resolved_details"][0]["kind"], "array");
+    assert_eq!(
+        state["sketch"]["resolved_details"][0]["shapes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    let svg = studio.get("/sketch.svg?revision=1");
+    svg.assert_status(200);
+    assert!(String::from_utf8(svg.body).unwrap().contains("array-arc"));
 }

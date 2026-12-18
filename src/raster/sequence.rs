@@ -18,7 +18,7 @@ pub const SEQUENCE_MAX_BYTES: usize = 16 * 1024 * 1024;
 pub const SEQUENCE_MAX_PIXELS: u64 = 72_000_000;
 const MAX_NAME_BYTES: usize = 512;
 mod retime;
-pub(crate) use retime::Retime;
+pub(crate) use retime::{DurationPolicy, Retime};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

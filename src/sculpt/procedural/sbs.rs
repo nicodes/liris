@@ -85,15 +85,26 @@ impl Document {
     /// Inspects whether the saved native graph can be exchanged as editable SBS.
     pub fn material_sbs_report(&self) -> Result<Value, String> {
         let graph = self.material_graph()?;
-        Ok(report(graph, &output::diagnostics(graph)?))
+        let (_, diagnostics) = export_graph(graph)?;
+        Ok(report(graph, &diagnostics))
     }
 
     /// Writes the saved graph to an editable, self-contained SBS XML package.
     pub fn material_sbs(&self, allow_loss: bool) -> Result<Vec<u8>, String> {
         let graph = self.material_graph()?;
-        output::diagnostics(graph)?.enforce(allow_loss)?;
-        output::write(graph)
+        let (flat, diagnostics) = export_graph(graph)?;
+        diagnostics.enforce(allow_loss)?;
+        output::write(&flat)
     }
+}
+
+fn export_graph(graph: &MaterialGraph) -> Result<(Cow<'_, MaterialGraph>, Diagnostics), String> {
+    let flat = graph.flattened_controls()?;
+    let mut diagnostics = output::diagnostics(&flat)?;
+    if !graph.controls.is_empty() {
+        diagnostics.loss("SBS writes current exposed-control values as node literals and omits the controls and bindings.");
+    }
+    Ok((flat, diagnostics))
 }
 
 fn report(graph: &MaterialGraph, diagnostics: &Diagnostics) -> Value {

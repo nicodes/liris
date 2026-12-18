@@ -65,7 +65,7 @@ mod jpeg;
 mod sequence;
 pub(crate) use adjust::Adjustment;
 pub use jpeg::JPEG_IMPORT_MAX_BYTES;
-pub(crate) use sequence::{Retime, Sequence, SequencePlacement};
+pub(crate) use sequence::{DurationPolicy, Retime, Sequence, SequencePlacement};
 pub use sequence::{
     SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
 };

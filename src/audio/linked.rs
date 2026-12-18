@@ -525,13 +525,26 @@ fn retime_wave(
         .try_reserve_exact(bytes)
         .map_err(|_| "could not allocate retimed soundtrack")?;
     let decode = format.depth.decoder();
-    let ratio = retime.playback_ratio();
+    let ratio = if retime.minimum_frame_adjusted() {
+        (last - first) / f64::from(frames)
+    } else {
+        retime.playback_ratio()
+    };
     if retime.preserve_pitch && retime.rate() != 100.0 && begin_sample < end_sample {
-        let active_frames = frames.min(((last - first) / ratio).ceil() as u32);
+        let requested_frames = ((last - first) / ratio).ceil() as u32;
+        let stretch_frames = if retime.duration == crate::raster::DurationPolicy::WholeFrames
+            && !retime.minimum_frame_adjusted()
+        {
+            requested_frames
+        } else {
+            frames.min(requested_frames)
+        };
         let source = super::pitch::Source::new(source, begin_sample, end_sample, retime.reverse);
-        super::pitch::stretch(&source, active_frames, |sample| {
-            for value in &sample[..usize::from(format.channels)] {
-                format.depth.encode(*value, &mut samples, "retimed WAV")?;
+        super::pitch::stretch(&source, stretch_frames, |sample| {
+            if samples.len() < bytes {
+                for value in &sample[..usize::from(format.channels)] {
+                    format.depth.encode(*value, &mut samples, "retimed WAV")?;
+                }
             }
             Ok(())
         })?;
@@ -618,6 +631,10 @@ fn project_timing(
         _ => crate::timeline::frame_sample(frame, sample_rate, fps),
     };
     let floor = |frame| position(frame).floor() as i64;
+    let frame_aligned = sequence
+        .retime
+        .as_ref()
+        .is_some_and(|retime| retime.duration == crate::raster::DurationPolicy::WholeFrames);
     let nominal_frames = floor(frames);
     let source_samples = i64::from(clip.source_frames);
     let legacy_nominal = legacy(frames).floor() as i64;
@@ -627,16 +644,21 @@ fn project_timing(
     if source_samples.abs_diff(nominal_frames) > 1 && !historical_source_length {
         return Err("audio source duration does not match the full picture sequence".into());
     }
-    let origin_samples = position(origin).ceil() as i64;
+    let origin_samples = if frame_aligned {
+        floor(origin)
+    } else {
+        position(origin).ceil() as i64
+    };
     let source_limit = origin_samples + source_samples;
     let start = floor(i64::from(span.start)).max(origin_samples);
-    let end = if i64::from(span.end) == source_end && source_samples > nominal_frames {
-        // A rebased MOV excerpt can contain one more PCM sample than floor(N·rate/fps).
-        // Keep that actual tail when the final source frame remains exposed.
-        source_limit
-    } else {
-        floor(i64::from(span.end)).min(source_limit)
-    };
+    let end =
+        if !frame_aligned && i64::from(span.end) == source_end && source_samples > nominal_frames {
+            // A rebased MOV excerpt can contain one more PCM sample than floor(N·rate/fps).
+            // Keep that actual tail when the final source frame remains exposed.
+            source_limit
+        } else {
+            floor(i64::from(span.end)).min(source_limit)
+        };
     if start < 0 || end <= start || end > i64::from(AUDIO_MAX_END) {
         return Err("linked audio span exceeds valid sample bounds".into());
     }
@@ -756,7 +778,15 @@ mod tests {
             (50.0, true, 4_000, 2_999, 1_000),
             (50.0, false, 4_000, 1_000, 2_999),
         ] {
-            let source = sequence.retimed(span, rate, reverse, false).unwrap();
+            let source = sequence
+                .retimed(
+                    span,
+                    rate,
+                    reverse,
+                    false,
+                    crate::raster::DurationPolicy::RoundUp,
+                )
+                .unwrap();
             let output = retime_wave(&wav, source.retime.as_ref().unwrap(), count, 24.0).unwrap();
             let stereo = output
                 .samples(0, count)
@@ -815,7 +845,15 @@ mod tests {
             (200.0, false),
             (200.0, true),
         ] {
-            let sequence = sequence.retimed(span, rate, reverse, true).unwrap();
+            let sequence = sequence
+                .retimed(
+                    span,
+                    rate,
+                    reverse,
+                    true,
+                    crate::raster::DurationPolicy::RoundUp,
+                )
+                .unwrap();
             let frames = sequence.frames.len() as u32 * 2_000;
             let active = (2_400_000.0_f64 / rate).ceil() as usize;
             let retime = sequence.retime.as_ref().unwrap();

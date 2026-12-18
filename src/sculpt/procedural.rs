@@ -1,6 +1,7 @@
 //! Editable, deterministic procedural surfaces for Sculpt.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
     sync::Arc,
 };
@@ -11,6 +12,7 @@ use serde_json::{Value, json};
 use super::Document;
 use crate::{presentation::validate_name, valid_layer_id};
 
+pub(crate) mod controls;
 mod evaluate;
 mod preview;
 pub(crate) mod sbs;
@@ -74,6 +76,8 @@ pub(crate) struct MaterialGraph {
     nodes: Vec<Node>,
     links: Vec<Link>,
     outputs: BTreeMap<MaterialOutput, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    controls: Vec<controls::Control>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -291,6 +295,7 @@ impl MaterialGraph {
             nodes: Vec::new(),
             links: Vec::new(),
             outputs: BTreeMap::new(),
+            controls: Vec::new(),
         }
     }
 
@@ -588,6 +593,7 @@ impl MaterialGraph {
         }
         Ok(Plan {
             graph: self,
+            specs: self.resolve_specs()?,
             order,
             index,
             inputs,
@@ -638,6 +644,7 @@ fn visit(
 
 struct Plan<'a> {
     graph: &'a MaterialGraph,
+    specs: Vec<Cow<'a, MaterialNode>>,
     order: Vec<usize>,
     index: HashMap<&'a str, usize>,
     inputs: Vec<[Option<usize>; 3]>,
@@ -658,6 +665,9 @@ pub(crate) enum MaterialEdit {
         seed: Option<u32>,
     },
     Arrange {},
+    Controls {
+        edit: controls::Edit,
+    },
     AddNode {
         id: String,
         label: String,
@@ -723,6 +733,7 @@ impl Document {
                 }
             }
             Arrange {} => graph.arrange()?,
+            Controls { edit } => graph.edit_controls(edit)?,
             AddNode {
                 id,
                 label,
@@ -771,6 +782,7 @@ impl Document {
                     .position(|node| node.id == id)
                     .ok_or_else(|| format!("unknown material node {id:?}"))?;
                 graph.nodes.remove(index);
+                graph.remove_control_bindings(&id);
                 graph
                     .links
                     .retain(|link| link.source != id && link.node != id);
@@ -810,6 +822,7 @@ impl Document {
     pub fn material_graph_state(&self) -> Result<Value, String> {
         let graph = self.material_graph()?;
         let mut state = serde_json::to_value(graph).map_err(|error| error.to_string())?;
+        state["control_fields"] = json!(graph.control_fields());
         state["ports"] = json!(graph.nodes.iter().map(|node| {
             let ports = node.spec.ports().iter().map(|(name,kind,required)| json!({"name":name,"type":kind,"required":required})).collect::<Vec<_>>();
             (&node.id,json!({"inputs":ports,"output":node.spec.signal()}))

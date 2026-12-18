@@ -41,6 +41,13 @@ fn command(verb: &str) -> Option<Command> {
             "Place a live block instance with a uniform scale and counterclockwise angle in degrees.",
             r#"right --spec '{"block":"bore","layer":"drawing","at":[72,8],"rotation":0,"scale":1}'"#,
         ),
+        "set-sketch-array" => (
+            &["id"][..],
+            &[("spec", GEOMETRY, true)][..],
+            Some("set_array"),
+            "Create or replace a rectangular or polar array referencing editable block geometry.",
+            r#"holes --spec '{"block":"bore","layer":"drawing","at":[20,10],"pattern":{"kind":"rectangular","rows":2,"columns":3,"row_spacing":15,"column_spacing":12}}' --if-revision 4"#,
+        ),
         "set-hatch" => (
             &["id"][..],
             &[("spec", GEOMETRY, true)][..],
@@ -59,7 +66,7 @@ fn command(verb: &str) -> Option<Command> {
             &["kind", "id"][..],
             &[][..],
             Some("remove_detail"),
-            "Remove a measurement, block definition, instance or hatch.",
+            "Remove a measurement, block definition, instance, array or hatch.",
             "measurement span",
         ),
         "read-sketch-plot" => (
@@ -212,9 +219,10 @@ pub(super) fn help() -> Value {
         "details":{
             "measurement":["horizontal","vertical","aligned"],
             "blocks":"Definitions reference existing lines, rectangles or circles. Use a hidden layer for source templates to keep drawings clean. Instances follow source geometry and apply translation, uniform scaling and rotation.",
+            "arrays":"Rectangular arrays use positive row and column counts, signed spacing and up to 64 items. Polar arrays use 1–64 items and a signed nonzero sweep of at most 360 degrees. A single item stays at the first placement. Partial sweeps include the endpoint. Full sweeps omit the duplicate endpoint. Arrays follow their block definition.",
             "hatches":"Parallel lines clip to a rectangle or circle, with optional circular cutouts. Outline references are entity IDs or {instance,member}. Spacing uses the current sketch unit.",
             "plot":"A4, A3 and Letter. SVG uses physical millimetres and PDF uses physical points. PNG stores 300 DPI print density. Scale is a saved denominator (2 for 1:2). If the drawing exceeds the sheet margins, fitting fails rather than changing scale.",
-            "limits":{"measurements":128,"blocks":64,"instances":128,"block_members":64,"expanded_block_primitives":1024,"hatches":32,"cutouts_per_hatch":64,"minimum_scale":1,"maximum_scale":1000},
+            "limits":{"measurements":128,"blocks":64,"instances":128,"arrays":16,"items_per_array":64,"block_members":64,"expanded_block_primitives":1024,"hatches":32,"cutouts_per_hatch":64,"minimum_scale":1,"maximum_scale":1000},
             "edit_example":{"op":"edit_sketch","edit":{"action":"detail","edit":{"action":"set_plot","spec":{"paper":"a4","landscape":true,"scale":2}}}}
         },
         "batch_example":{"op":"edit_sketch","edit":{"action":"set_dimension","id":"width","value":96}}
@@ -226,7 +234,9 @@ fn syntax(command: &Command, verb: &str) -> String {
         .positions
         .iter()
         .map(|name| match *name {
-            "kind" if verb == "remove-sketch-detail" => "measurement|block|instance|hatch".into(),
+            "kind" if verb == "remove-sketch-detail" => {
+                "measurement|block|instance|array|hatch".into()
+            }
             "output" if verb == "plot-sketch" => "OUTPUT.pdf|OUTPUT.svg|OUTPUT.png|-".into(),
             "kind" => "entity|layer|dimension".into(),
             "output" => "OUTPUT.svg|-".into(),
@@ -247,7 +257,9 @@ fn syntax(command: &Command, verb: &str) -> String {
         let flag = format!("--{name} {value}");
         parts.push(if required { flag } else { format!("[{flag}]") });
     }
-    if verb != "new-sketch" {
+    if verb == "set-sketch-array" {
+        parts.push("--if-revision N".into());
+    } else if verb != "new-sketch" {
         parts.push("[--if-revision N]".into());
     }
     parts.join(" ")
@@ -262,7 +274,9 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             match name {
                 "output" if verb == "plot-sketch" => "svg-pdf-png-file-or-stdout",
                 "output" => "svg-file-or-stdout",
-                "kind" if verb == "remove-sketch-detail" => "measurement|block|instance|hatch",
+                "kind" if verb == "remove-sketch-detail" => {
+                    "measurement|block|instance|array|hatch"
+                }
                 "kind" => "entity|layer|dimension",
                 _ => "sketch-id",
             },
@@ -283,7 +297,11 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         })
         .collect::<Vec<_>>();
     if verb != "new-sketch" {
-        options.push(option("if-revision", "nonnegative-integer", false));
+        options.push(option(
+            "if-revision",
+            "nonnegative-integer",
+            verb == "set-sketch-array",
+        ));
     }
     Some(json!({
         "verb":verb,"syntax":syntax(&command, verb),
@@ -373,12 +391,18 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
         return Ok(Some(json!({"action":verb,"revision":saved.revision})));
     }
     if let Some(action) = command.action {
+        if (action == "set_array" || action == "remove_detail" && values["kind"] == "array")
+            && revision.is_none()
+        {
+            return Err("Sketch array edits require --if-revision".into());
+        }
         values["action"] = json!(action);
         let edit = if matches!(
             action,
             "set_measurement"
                 | "set_block"
                 | "set_block_instance"
+                | "set_array"
                 | "set_hatch"
                 | "set_plot"
                 | "remove_detail"

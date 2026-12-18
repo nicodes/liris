@@ -11,6 +11,20 @@ use crate::timeline::LayerSpan;
 const UNITS: u32 = 10_000;
 const MAX_CONFORMED_FRAMES: usize = SEQUENCE_MAX_FRAMES;
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum DurationPolicy {
+    #[default]
+    RoundUp,
+    WholeFrames,
+}
+
+impl DurationPolicy {
+    fn is_default(&self) -> bool {
+        *self == Self::RoundUp
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Retime {
@@ -21,6 +35,8 @@ pub(crate) struct Retime {
     pub(crate) reverse: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) preserve_pitch: bool,
+    #[serde(default, skip_serializing_if = "DurationPolicy::is_default")]
+    pub(crate) duration: DurationPolicy,
     #[serde(
         serialize_with = "serialize_frames",
         deserialize_with = "deserialize_frames"
@@ -49,7 +65,15 @@ impl Retime {
     }
 
     fn count(&self) -> u32 {
-        (self.source_out - self.source_in).div_ceil(self.rate)
+        let source = self.source_out - self.source_in;
+        match self.duration {
+            DurationPolicy::RoundUp => source.div_ceil(self.rate),
+            DurationPolicy::WholeFrames => (source / self.rate).max(1),
+        }
+    }
+
+    pub(crate) fn minimum_frame_adjusted(&self) -> bool {
+        self.duration == DurationPolicy::WholeFrames && self.source_out - self.source_in < self.rate
     }
 
     fn frame_at(&self, frame: u32) -> &String {
@@ -91,7 +115,11 @@ impl Retime {
             .map_err(|_| "clip source position overflows")?;
         let width = self.source_out - self.source_in;
         let a = (from * self.rate).min(width);
-        let b = (to * self.rate).min(width);
+        let b = if to == self.count() {
+            width
+        } else {
+            (to * self.rate).min(width)
+        };
         Ok(if self.reverse {
             (self.source_out - b, self.source_out - a)
         } else {
@@ -112,6 +140,24 @@ impl Sequence {
                 if retime.preserve_pitch {
                     info["preserve_pitch"] = json!(true);
                 }
+                if retime.duration == DurationPolicy::WholeFrames {
+                    let width = f64::from(source_out - source_in);
+                    let output_frames = span.end - span.start;
+                    info["duration"] = json!(retime.duration);
+                    info["timing"] = json!({
+                        "requested_rate": retime.rate(),
+                        "requested_frames": width / f64::from(retime.rate),
+                        "output_frames": output_frames,
+                        "source_in": info["source_in"],
+                        "source_out": info["source_out"],
+                        "minimum_frame_adjusted": retime.minimum_frame_adjusted(),
+                        "applied_rate": if retime.minimum_frame_adjusted() {
+                            width / f64::from(UNITS) / f64::from(output_frames) * 100.0
+                        } else {
+                            retime.rate()
+                        },
+                    });
+                }
                 Ok(info)
             })
             .transpose()
@@ -123,6 +169,7 @@ impl Sequence {
         rate: f64,
         reverse: bool,
         preserve_pitch: bool,
+        duration: DurationPolicy,
     ) -> Result<Self, String> {
         if !rate.is_finite()
             || !(1.0..=1000.0).contains(&rate)
@@ -150,6 +197,7 @@ impl Sequence {
             source,
             reverse,
             preserve_pitch,
+            duration,
             rate: (rate * 100.0).round() as u32,
         };
         let count = retime.count();
@@ -182,14 +230,18 @@ mod tests {
             retime: None,
         };
         let span = LayerSpan { start: 3, end: 15 };
-        let fast = source.retimed(span, 125.0, false, false).unwrap();
+        let fast = source
+            .retimed(span, 125.0, false, false, DurationPolicy::RoundUp)
+            .unwrap();
         assert_eq!(
             &*fast.frames,
             &["4", "5", "6", "7", "9", "10", "11", "12", "14", "15"]
         );
         fast.validate_map().unwrap();
         let reduced = LayerSpan { start: 4, end: 12 };
-        let back = fast.retimed(reduced, 100.0, true, false).unwrap();
+        let back = fast
+            .retimed(reduced, 100.0, true, false, DurationPolicy::RoundUp)
+            .unwrap();
         assert_eq!(
             &*back.frames,
             &["15", "14", "13", "12", "11", "10", "9", "8", "7", "6"]
@@ -200,7 +252,15 @@ mod tests {
                 .unwrap(),
             json!({"rate":100.0,"reverse":true,"source_in":5.25,"source_out":15.25})
         );
-        assert!(source.retimed(span, 1.0, false, false).is_err());
-        assert!(source.retimed(span, 125.001, false, false).is_err());
+        assert!(
+            source
+                .retimed(span, 1.0, false, false, DurationPolicy::RoundUp)
+                .is_err()
+        );
+        assert!(
+            source
+                .retimed(span, 125.001, false, false, DurationPolicy::RoundUp)
+                .is_err()
+        );
     }
 }

@@ -38,6 +38,11 @@ pub(super) fn diagnostics(sketch: &Sketch, format: &str) -> Result<Diagnostics, 
     {
         diagnostics.loss("Native object snap dependencies are exported as evaluated coordinates");
     }
+    if !sketch.details.arrays.is_empty() {
+        diagnostics.loss(format!(
+            "Associative sketch arrays are exported to {format} as evaluated block insertions"
+        ));
+    }
     if sketch.details.sheet.is_some() {
         diagnostics.loss(format!("The saved plot sheet is omitted from model-space {format}; export the plot to retain its exact scale"));
     }
@@ -263,6 +268,7 @@ impl<'a> Plan<'a> {
         self.block_definitions(&mut w, &block_records)?;
         const MODEL: &str = "30";
         w.section("ENTITIES");
+        let mut array_handle = 0x30000;
         for layer in &self.sketch.layers {
             let layer_name = &self.layers[&layer.id];
             for hatch in self
@@ -306,6 +312,30 @@ impl<'a> Plan<'a> {
                 w.group(42, spec.scale);
                 w.group(43, spec.scale);
                 w.group(50, spec.rotation);
+            }
+            for array in self
+                .sketch
+                .details
+                .arrays
+                .iter()
+                .filter(|record| record.spec.layer == layer.id)
+            {
+                for (at, rotation) in array.spec.placements(&self.context)? {
+                    w.entity(
+                        "INSERT",
+                        &format!("{array_handle:X}"),
+                        MODEL,
+                        layer_name,
+                        "AcDbBlockReference",
+                    );
+                    array_handle += 1;
+                    w.group(2, &self.blocks[&array.spec.block]);
+                    w.position(10, at);
+                    w.group(41, 1.0);
+                    w.group(42, 1.0);
+                    w.group(43, 1.0);
+                    w.group(50, rotation);
+                }
             }
             for (index, record) in self
                 .sketch

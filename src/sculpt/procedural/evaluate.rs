@@ -85,7 +85,7 @@ impl<'a> Plan<'a> {
             .copied()
             .filter(|&index| used[index])
             .map(|index| {
-                let spec = &self.graph.nodes[index].spec;
+                let spec = &self.specs[index];
                 (spec.signal().channels() as u64, spec.cost())
             })
             .fold((0_u64, 0_u64), |(s, w), (cs, cw)| (s + cs, w + cw));
@@ -100,7 +100,7 @@ impl<'a> Plan<'a> {
             let input =
                 |port: usize| self.inputs[node][port].and_then(|index| maps[index].as_ref());
             let map = evaluate(
-                &self.graph.nodes[node].spec,
+                &self.specs[node],
                 self.graph.seed,
                 size,
                 [input(0), input(1), input(2)],

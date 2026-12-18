@@ -575,7 +575,7 @@ pub(super) fn cut_help() -> Value {
 
 pub(super) fn retime_edit(args: &[String]) -> Result<Value> {
     let [id, flags @ ..] = args else {
-        return Err("Expected liris video retime-clip PROJECT ID --rate PERCENT [--reverse BOOL] [--ripple BOOL] [--preserve-pitch BOOL]".into());
+        return Err("Expected liris video retime-clip PROJECT ID --rate PERCENT [--duration round-up|whole-frames] [--reverse BOOL] [--ripple BOOL] [--preserve-pitch BOOL]".into());
     };
     let mut options = json!({"id":id});
     let mut flags = flags.iter();
@@ -586,6 +586,13 @@ pub(super) fn retime_edit(args: &[String]) -> Result<Value> {
         let key = match flag.as_str() {
             "--rate" if options.get("rate").is_none() => {
                 options["rate"] = json!(crate::finite_number(value, flag)?);
+                continue;
+            }
+            "--duration" if options.get("duration").is_none() => {
+                if !matches!(value.as_str(), "round-up" | "whole-frames") {
+                    return Err("--duration expects round-up or whole-frames".into());
+                }
+                options["duration"] = json!(value);
                 continue;
             }
             "--reverse" if options.get("reverse").is_none() => "reverse",

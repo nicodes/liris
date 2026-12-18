@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Document, SEQUENCE_MAX_PIXELS,
+    raster::DurationPolicy,
     timeline::{LayerSpan, Timeline},
 };
 
@@ -13,6 +14,7 @@ impl Document {
         reverse: bool,
         ripple: bool,
         preserve_pitch: bool,
+        duration: Option<DurationPolicy>,
     ) -> Result<(), String> {
         let id = self.resolve_selection(id)?;
         let index = self.unlocked_index(id)?;
@@ -29,18 +31,23 @@ impl Document {
         if preserve_pitch && !self.has_linked_audio(id) {
             return Err("preserving pitch requires a linked soundtrack".into());
         }
-        if old
-            .retime
-            .as_ref()
-            .map_or(rate == 100.0 && !reverse && !preserve_pitch, |playback| {
+        let duration = duration.unwrap_or_else(|| {
+            old.retime
+                .as_ref()
+                .map_or(DurationPolicy::RoundUp, |playback| playback.duration)
+        });
+        if old.retime.as_ref().map_or(
+            rate == 100.0 && !reverse && !preserve_pitch && duration == DurationPolicy::RoundUp,
+            |playback| {
                 playback.rate() == rate
                     && playback.reverse == reverse
                     && playback.preserve_pitch == preserve_pitch
-            })
-        {
+                    && playback.duration == duration
+            },
+        ) {
             return Ok(());
         }
-        let conformed = old.retimed(span, rate, reverse, preserve_pitch)?;
+        let conformed = old.retimed(span, rate, reverse, preserve_pitch, duration)?;
         let end = span
             .start
             .checked_add(conformed.frames.len() as u32)
@@ -134,10 +141,11 @@ impl Document {
         reverse: bool,
         ripple: bool,
         preserve_pitch: bool,
+        duration: Option<DurationPolicy>,
     ) -> Result<Value, String> {
         let id = self.resolve_selection(id)?;
         let mut candidate = self.clone();
-        candidate.retime_clip(id, rate, reverse, ripple, preserve_pitch)?;
+        candidate.retime_clip(id, rate, reverse, ripple, preserve_pitch, duration)?;
         candidate.reconcile_saved_tracks()?;
         candidate.validate_document(true)?;
         let before = self.video_lanes()?;
@@ -163,12 +171,28 @@ impl Document {
             },
             |clip| primary_changed && clip["linked_layer"].as_str() == Some(id),
         );
-        Ok(json!({
+        let mut preview = json!({
             "op":"retime_clip","id":id,"rate":rate,"reverse":reverse,"ripple":ripple,
             "preserve_pitch":preserve_pitch,
             "timeline":{"before":before["frames"],"after":after["frames"]},
             "layers":picture,"audio":audio
-        }))
+        });
+        let clip = after["video"]
+            .as_array()
+            .and_then(|items| items.iter().find(|clip| clip["id"] == id));
+        if let Some(timing) = clip.and_then(|clip| clip["playback"].get("timing")) {
+            preview["duration"] = json!(DurationPolicy::WholeFrames);
+            preview["timing"] = timing.clone();
+            if let Some(sound) = after["audio"]
+                .as_array()
+                .and_then(|items| items.iter().find(|clip| clip["linked_layer"] == id))
+            {
+                let first = sound["sample_start"].as_u64().expect("audio sample start");
+                let end = sound["sample_end"].as_u64().expect("audio sample end");
+                preview["timing"]["audio_samples"] = json!(end - first);
+            }
+        }
+        Ok(preview)
     }
 }
 

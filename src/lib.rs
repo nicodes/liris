@@ -1400,6 +1400,8 @@ enum Change {
         ripple: bool,
         #[serde(default)]
         preserve_pitch: bool,
+        #[serde(default, deserialize_with = "present")]
+        duration: Option<raster::DurationPolicy>,
     },
     SetKeepArea {
         id: String,
@@ -3101,7 +3103,8 @@ impl Document {
                 reverse,
                 ripple,
                 preserve_pitch,
-            } => self.retime_clip(&id, rate, reverse, ripple, preserve_pitch)?,
+                duration,
+            } => self.retime_clip(&id, rate, reverse, ripple, preserve_pitch, duration)?,
             Change::SetKeepArea { id, enabled } => self.set_keep_area(&id, enabled)?,
             Change::SetOnion { id, enabled, solo } => self.set_onion(&id, enabled, solo)?,
             Change::SplitLayer { id, new_id, frame } => self.split_layer(&id, new_id, frame)?,

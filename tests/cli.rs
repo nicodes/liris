@@ -10232,6 +10232,141 @@ fn video_retime_pitch_mode_toggles_at_fixed_speed_and_survives_history() {
 }
 
 #[test]
+fn video_retime_whole_frames_keeps_exact_linked_samples_and_source_bounds() {
+    for (fps_text, sample_rate) in [("24", 48_000u32), ("29.97", 44_100u32)] {
+        let workspace = Workspace::new();
+        let video = |args: &[&str]| workspace.workspace_ok("video", args);
+        let fps = fps_text.parse::<f64>().unwrap();
+        let position = |frame: u32| f64::from(frame) * f64::from(sample_rate) / fps;
+        let boundary = |frame| position(frame).floor() as usize;
+        let mut wav = video_sound_wave(sample_rate);
+        for (index, stereo) in wav[44..].chunks_exact_mut(4).enumerate() {
+            let value: i16 = if (boundary(4)..position(5).ceil() as usize).contains(&index) {
+                2_000 + (index % 2_000) as i16
+            } else {
+                24_000
+            };
+            stereo[..2].copy_from_slice(&value.to_le_bytes());
+            stereo[2..].copy_from_slice(&(-value).to_le_bytes());
+        }
+        fs::write(workspace.0.join("marked.wav"), wav).unwrap();
+        video(&["new", "source.json", "--width", "16", "--height", "16"]);
+        video(&[
+            "set-timeline",
+            "source.json",
+            "--fps",
+            fps_text,
+            "--frames",
+            "44",
+        ]);
+        workspace.workspace_ok(
+            "audio",
+            &["place", "source.json", "tone", "marked.wav", "--start", "0"],
+        );
+        video(&["render", "source.json", "source.mov"]);
+        let prepare = |project: &str, end: &str| {
+            video(&["new", project, "--width", "16", "--height", "16"]);
+            video(&["set-timeline", project, "--fps", fps_text, "--frames", "40"]);
+            video(&[
+                "place-mov",
+                project,
+                "shot",
+                "source.mov",
+                "--start",
+                "11",
+                "--from",
+                "4",
+                "--to",
+                end,
+            ]);
+        };
+        let bounce = |project: &str, to: &str| {
+            let result = workspace
+                .workspace_command(
+                    "video",
+                    &["bounce", project, "-", "--from", "11", "--to", to],
+                )
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let (channels, rate, data) = support::decode_pcm16(&result.stdout);
+            assert_eq!((channels, rate), (2, sample_rate));
+            data
+        };
+        prepare(PROJECT, "15");
+        video(&[
+            "retime-clip",
+            PROJECT,
+            "shot",
+            "--rate",
+            "137.5",
+            "--reverse",
+            "true",
+        ]);
+        let legacy = video(&["lanes", PROJECT]);
+        assert_eq!(legacy["video"][0]["end"], 20);
+        assert!(legacy["video"][0]["playback"].get("duration").is_none());
+        let source_bytes = fs::read(workspace.0.join(PROJECT)).unwrap();
+        let change = r#"{"op":"retime_clip","id":"shot","rate":137.5,"duration":"whole-frames","reverse":true,"preserve_pitch":true}"#;
+        let preview = video(&["preview-edit", PROJECT, change]);
+        assert_eq!(preview["timing"]["output_frames"], 8);
+        assert_eq!(preview["timing"]["requested_rate"], 137.5);
+        assert_eq!(preview["timing"]["applied_rate"], 137.5);
+        assert_eq!(preview["timing"]["source_in"], 4.0);
+        assert_eq!(preview["timing"]["source_out"], 16.0);
+        assert_eq!(preview["timing"]["minimum_frame_adjusted"], false);
+        let samples = boundary(19) - boundary(11);
+        assert_eq!(preview["timing"]["audio_samples"], samples);
+        assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), source_bytes);
+        video(&["apply", PROJECT, &format!("[{change}]")]);
+        let lanes = video(&["lanes", PROJECT]);
+        assert_eq!(lanes["video"][0]["end"], 19);
+        assert_eq!(lanes["audio"][0]["sample_start"], boundary(11));
+        assert_eq!(lanes["audio"][0]["sample_end"], boundary(19));
+        assert_eq!(bounce(PROJECT, "18").len(), 2 * samples);
+        video(&["retime-clip", PROJECT, "shot", "--rate", "100"]);
+        let restored = video(&["lanes", PROJECT]);
+        assert_eq!(restored["video"][0]["end"], 23);
+        assert_eq!(restored["video"][0]["playback"]["source_in"], 4.0);
+        assert_eq!(restored["video"][0]["playback"]["source_out"], 16.0);
+        video(&["undo", PROJECT]);
+        assert_eq!(video(&["lanes", PROJECT])["video"], lanes["video"]);
+        video(&["undo", PROJECT]);
+        assert_eq!(video(&["lanes", PROJECT])["video"], legacy["video"]);
+
+        prepare("edge.json", "4");
+        let edge = r#"{"op":"retime_clip","id":"shot","rate":200,"duration":"whole-frames","reverse":true,"preserve_pitch":true}"#;
+        let preview = video(&["preview-edit", "edge.json", edge]);
+        assert_eq!(preview["timing"]["minimum_frame_adjusted"], true);
+        assert_eq!(preview["timing"]["applied_rate"], 100.0);
+        video(&["apply", "edge.json", &format!("[{edge}]")]);
+        for preserve_pitch in ["true", "false"] {
+            video(&[
+                "retime-clip",
+                "edge.json",
+                "shot",
+                "--rate",
+                "200",
+                "--reverse",
+                "true",
+                "--preserve-pitch",
+                preserve_pitch,
+            ]);
+            let pcm = bounce("edge.json", "11");
+            assert_eq!(pcm.len(), 2 * (boundary(12) - boundary(11)));
+            assert!(
+                pcm.chunks_exact(2)
+                    .all(|pair| (2000..=3999).contains(&pair[0]) && pair[1] == -pair[0])
+            );
+        }
+    }
+}
+
+#[test]
 fn video_retime_ripple_preview_and_apply_share_revision_guards() {
     let workspace = Workspace::new();
     let video = |args: &[&str]| workspace.workspace_ok("video", args);
@@ -23346,6 +23481,179 @@ fn sculpt_sbs_cli_installs_an_editable_graph_and_preserves_output_files() {
 }
 
 #[test]
+fn material_exposed_controls_drive_maps_without_losing_authored_fallbacks() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let read = || sculpt(&["read-material", PROJECT]);
+    let change = |edit: Value| {
+        let revision = read()["revision"].to_string();
+        sculpt(&[
+            "edit-material-controls",
+            PROJECT,
+            &edit.to_string(),
+            "--if-revision",
+            &revision,
+        ])
+    };
+    let render = |verb: &str, target: &str| {
+        let result = workspace
+            .workspace_command(
+                "sculpt",
+                &[
+                    verb, PROJECT, target, "-", "--width", "16", "--height", "16",
+                ],
+            )
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    sculpt(&["new-material", PROJECT, "--preset", "empty"]);
+    for (id, spec) in [
+        ("body", r#"{"kind":"value","value":0.2}"#),
+        ("trim", r#"{"kind":"value","value":0.75}"#),
+        ("pigment", r##"{"kind":"color","color":"#336699"}"##),
+    ] {
+        sculpt(&["add-material-node", PROJECT, id, "--spec", spec]);
+    }
+    sculpt(&["assign-material-output", PROJECT, "height", "body"]);
+    sculpt(&["assign-material-output", PROJECT, "roughness", "trim"]);
+    sculpt(&["assign-material-output", PROJECT, "base-color", "pigment"]);
+    let body = render("export-material-map", "height");
+    let trim = render("export-material-map", "roughness");
+    let pigment = render("material-node-png", "pigment");
+    assert_ne!(body, trim);
+    change(
+        json!({"action":"expose","id":"finish","label":"Finish","node":"body","parameter":"value","range":[0.1,0.8]}),
+    );
+    change(json!({"action":"bind","id":"finish","node":"trim","parameter":"value"}));
+    assert_eq!(render("export-material-map", "roughness"), body);
+    let state = read();
+    assert_eq!(
+        state["controls"][0]["bindings"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(state["control_fields"]["trim"]["value"]["fallback"], 0.75);
+    let path = workspace.0.join(PROJECT);
+    let bytes = fs::read(&path).unwrap();
+    let revision = state["revision"].to_string();
+    for (edit, guard) in [
+        (r#"{"action":"set","id":"finish","value":0.6}"#, "0"),
+        (r#"{"action":"set","id":"finish","value":0.9}"#, &revision),
+        (
+            r##"{"action":"set","id":"finish","value":"#336699"}"##,
+            &revision,
+        ),
+        (
+            r#"{"action":"bind","id":"finish","node":"pigment","parameter":"color"}"#,
+            &revision,
+        ),
+    ] {
+        workspace.workspace_fails(
+            "sculpt",
+            &[
+                "edit-material-controls",
+                PROJECT,
+                edit,
+                "--if-revision",
+                guard,
+            ],
+        );
+    }
+    workspace.workspace_fails(
+        "sculpt",
+        &[
+            "edit-material-controls",
+            PROJECT,
+            r#"{"action":"set","id":"finish","value":0.6}"#,
+        ],
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+
+    change(json!({"action":"set","id":"finish","value":0.6}));
+    let raised = render("export-material-map", "height");
+    assert_ne!(raised, body);
+    assert_eq!(raised, render("export-material-map", "roughness"));
+    sculpt(&["undo", PROJECT]);
+    assert_eq!(render("export-material-map", "height"), body);
+    assert_eq!(render("export-material-map", "roughness"), body);
+    sculpt(&["redo", PROJECT]);
+    assert_eq!(render("export-material-map", "height"), raised);
+    assert_eq!(render("export-material-map", "roughness"), raised);
+    change(json!({"action":"expose","id":"tint","node":"pigment","parameter":"color"}));
+    change(json!({"action":"set","id":"tint","value":"#e6ac1c"}));
+    assert_ne!(render("material-node-png", "pigment"), pigment);
+    change(json!({"action":"reset","id":"tint"}));
+    assert_eq!(render("material-node-png", "pigment"), pigment);
+
+    let report = sculpt(&["read-material-sbs", PROJECT]);
+    assert_eq!(report["requires_allow_loss"], true);
+    assert!(
+        report["losses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|loss| loss.as_str().unwrap().contains("exposed-control values"))
+    );
+    workspace.workspace_fails("sculpt", &["export-sbs", PROJECT, "flattened.sbs"]);
+    assert!(!workspace.0.join("flattened.sbs").exists());
+    sculpt(&[
+        "export-sbs",
+        PROJECT,
+        "flattened.sbs",
+        "--allow-loss",
+        "true",
+    ]);
+    sculpt(&["import-sbs", "reopened.json", "flattened.sbs"]);
+    let reopened = sculpt(&["read-material", "reopened.json"]);
+    assert!(reopened.get("controls").is_none());
+    let sampled = reopened["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|node| {
+            node["spec"]["kind"] == "value"
+                && (node["spec"]["value"].as_f64().unwrap() - 0.6).abs() < 0.000001
+        })
+        .count();
+    assert_eq!(sampled, 2);
+
+    change(json!({"action":"unbind","node":"trim","parameter":"value"}));
+    assert_eq!(render("export-material-map", "roughness"), trim);
+    assert_eq!(render("export-material-map", "height"), raised);
+    change(json!({"action":"remove","id":"finish"}));
+    assert_eq!(render("export-material-map", "height"), body);
+    sculpt(&[
+        "add-material-node",
+        PROJECT,
+        "grain",
+        "--spec",
+        r#"{"kind":"noise","scale":8,"octaves":3,"persistence":0.5,"salt":0}"#,
+    ]);
+    change(json!({"action":"expose","id":"detail","node":"grain","parameter":"octaves"}));
+    assert_eq!(
+        read()["control_fields"]["grain"]["octaves"]["kind"],
+        "integer"
+    );
+    let before = fs::read(&path).unwrap();
+    workspace.workspace_fails(
+        "sculpt",
+        &[
+            "edit-material-controls",
+            PROJECT,
+            r#"{"action":"set","id":"detail","value":2.5}"#,
+            "--if-revision",
+            &read()["revision"].to_string(),
+        ],
+    );
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
 fn canvas_publication_wrap_reflows_overrides_and_keeps_proofs_guarded() {
     let workspace = Workspace::new();
     let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
@@ -31958,4 +32266,85 @@ fn clipboard_selection_cli_matches_preview_guards_and_atomic_undo() {
             .is_empty()
     );
     assert_eq!(fs::read(source).unwrap(), source_bytes);
+}
+
+#[test]
+fn sketch_array_cli_edits_require_revision_and_are_undoable() {
+    let workspace = Workspace::new();
+    let cad = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    cad(&["new-sketch", "cad.json", "--unit", "mm"]);
+    cad(&[
+        "add-sketch-entity",
+        "cad.json",
+        "point",
+        "--layer",
+        "drawing",
+        "--geometry",
+        r#"{"kind":"circle","center":[0,0],"radius":2}"#,
+    ]);
+    cad(&[
+        "set-block",
+        "cad.json",
+        "bore",
+        "--spec",
+        r#"{"name":"Bore","base":[0,0],"members":["point"]}"#,
+    ]);
+    let spec = r#"{"block":"bore","layer":"drawing","at":[10,20],"pattern":{"kind":"rectangular","rows":1,"columns":3,"row_spacing":0,"column_spacing":8}}"#;
+    workspace.workspace_fails(
+        "sculpt",
+        &["set-sketch-array", "cad.json", "grid", "--spec", spec],
+    );
+    workspace.workspace_fails(
+        "sculpt",
+        &[
+            "set-sketch-array",
+            "cad.json",
+            "grid",
+            "--spec",
+            spec,
+            "--if-revision",
+            "1",
+        ],
+    );
+    assert_eq!(
+        cad(&[
+            "set-sketch-array",
+            "cad.json",
+            "grid",
+            "--spec",
+            spec,
+            "--if-revision",
+            "2"
+        ])["revision"],
+        3
+    );
+    let saved = cad(&["read-sketch", "cad.json"]);
+    assert_eq!(
+        saved["resolved_details"][0]["shapes"][2]["center"],
+        json!([26.0, 20.0])
+    );
+    workspace.workspace_fails(
+        "sculpt",
+        &["remove-sketch-detail", "cad.json", "array", "grid"],
+    );
+    cad(&["undo", "cad.json", "--if-revision", "3"]);
+    assert!(
+        cad(&["read-sketch", "cad.json"])["details"]
+            .get("arrays")
+            .is_none()
+    );
+    cad(&["redo", "cad.json", "--if-revision", "4"]);
+    cad(&[
+        "remove-sketch-detail",
+        "cad.json",
+        "array",
+        "grid",
+        "--if-revision",
+        "5",
+    ]);
+    assert!(
+        cad(&["read-sketch", "cad.json"])["details"]
+            .get("arrays")
+            .is_none()
+    );
 }

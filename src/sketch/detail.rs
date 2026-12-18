@@ -2,7 +2,9 @@
 
 use super::*;
 
+mod array;
 mod hatch;
+use array::{Array, MAX_ARRAYS};
 pub(super) mod plot;
 mod scene;
 
@@ -29,6 +31,8 @@ pub(super) struct Details {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(in crate::sketch) instances: Vec<Record<Instance>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::sketch) arrays: Vec<Record<Array>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(in crate::sketch) hatches: Vec<Record<Hatch>>,
     #[serde(
         default,
@@ -43,6 +47,7 @@ impl Details {
         self.measurements.is_empty()
             && self.blocks.is_empty()
             && self.instances.is_empty()
+            && self.arrays.is_empty()
             && self.hatches.is_empty()
             && self.sheet.is_none()
     }
@@ -194,6 +199,7 @@ pub(crate) enum DetailEdit {
     SetMeasurement { id: String, spec: Measurement },
     SetBlock { id: String, spec: Block },
     SetBlockInstance { id: String, spec: Instance },
+    SetArray { id: String, spec: Array },
     SetHatch { id: String, spec: Hatch },
     SetPlot { spec: Sheet },
     RemoveDetail { id: String, kind: DetailKind },
@@ -205,6 +211,7 @@ pub(crate) enum DetailKind {
     Measurement,
     Block,
     Instance,
+    Array,
     Hatch,
 }
 
@@ -249,6 +256,14 @@ impl Details {
                 spec.at.convert_to_mm(unit)?;
                 place(&mut self.instances, id, spec, MAX_INSTANCES)
             }
+            DetailEdit::SetArray { id, mut spec } => {
+                unlocked(&spec.layer)?;
+                if let Some(old) = item(&self.arrays, &id) {
+                    unlocked(&old.layer)?;
+                }
+                spec.convert_to_mm(unit)?;
+                place(&mut self.arrays, id, spec, MAX_ARRAYS)
+            }
             DetailEdit::SetHatch { id, mut spec } => {
                 unlocked(&spec.layer)?;
                 if let Some(old) = item(&self.hatches, &id) {
@@ -270,6 +285,7 @@ impl Details {
                 DetailKind::Instance => {
                     remove(&mut self.instances, &id, |value| unlocked(&value.layer))
                 }
+                DetailKind::Array => remove(&mut self.arrays, &id, |value| unlocked(&value.layer)),
                 DetailKind::Hatch => remove(&mut self.hatches, &id, |value| unlocked(&value.layer)),
             },
         }

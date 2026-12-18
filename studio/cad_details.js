@@ -6,6 +6,7 @@ const DraftDetails = (() => {
     {key:'measurements', kind:'measurement', action:'set_measurement', title:'Measurements'},
     {key:'blocks', kind:'block', action:'set_block', title:'Block definitions'},
     {key:'instances', kind:'instance', action:'set_block_instance', title:'Block instances'},
+    {key:'arrays', kind:'array', action:'set_array', title:'Arrays'},
     {key:'hatches', kind:'hatch', action:'set_hatch', title:'Section hatches'},
   ]
   const state = () => host.snapshot()
@@ -29,7 +30,7 @@ const DraftDetails = (() => {
     `<label><span>${html(label)}</span><input type="number" name="${name}" value="${html(value)}" ${limits} required></label>`
 
   function detailId(kind, records) {
-    const base = {measurement:'dimension', block:'block', instance:'instance', hatch:'section'}[kind]
+    const base = {measurement:'dimension', block:'block', instance:'instance', array:'array', hatch:'section'}[kind]
     let id = base, suffix = 2
     while (records.some(record => record.id === id)) id = base + '-' + suffix++
     return id
@@ -79,6 +80,10 @@ const DraftDetails = (() => {
     if (kind === 'instance') {
       const at = shape?.kind === 'rectangle' ? {...snap('bottom-left'),offset:[shape.width * 0.12,shape.height * 0.24]} : [0,0]
       return {block:details?.blocks?.[0]?.id ?? '',layer,at,rotation:0,scale:1}
+    }
+    if (kind === 'array') {
+      const {at,block} = initial('instance',layer)
+      return {at,block,layer,pattern:{kind:'rectangular',rows:2,columns:3,row_spacing:15,column_spacing:20}}
     }
     const boundary = optionsForOutlines().find(item => item.key === outline?.id)
       ?? optionsForOutlines()[0]
@@ -147,6 +152,36 @@ const DraftDetails = (() => {
       </fieldset>` : '')
   }
 
+  function arrayFields(spec) {
+    const polar = spec.pattern.kind === 'polar'
+    const rectFields = polar ? {rows:2,columns:3,row_spacing:15,column_spacing:20} : spec.pattern
+    const polarFields = polar ? spec.pattern : {center:[-30,0],count:6,sweep:360,rotate:true}
+    const unit = sketch().unit
+    return select('block','Block definition',(sketch().details?.blocks ?? []).map(({id,spec}) => [id,spec.name]),spec.block)
+      + drawingLayer(spec.layer) + pointFields('at','First placement',spec.at)
+      + select('patternKind','Array type',[['rectangular','Rectangular'],['polar','Polar']],spec.pattern.kind)
+      + `<fieldset data-array-pattern="rectangular" ${polar ? 'hidden disabled' : ''}>
+        <legend>Rectangular spacing</legend>
+        <div class="cad-pair">
+          ${number('rows','Rows',rectFields.rows,'min="1" max="64" step="1"')}
+          ${number('columns','Columns',rectFields.columns,'min="1" max="64" step="1"')}
+        </div>
+        <div class="cad-pair">
+          ${number('rowSpacing',`Row spacing (${unit})`,inUnits(rectFields.row_spacing))}
+          ${number('columnSpacing',`Column spacing (${unit})`,inUnits(rectFields.column_spacing))}
+        </div>
+      </fieldset>
+      <fieldset data-array-pattern="polar" ${polar ? '' : 'hidden disabled'}>
+        <legend>Polar placement</legend>
+        ${pointFields('center','Array center',polarFields.center)}
+        <div class="cad-pair">
+          ${number('count','Items',polarFields.count,'min="1" max="64" step="1"')}
+          ${number('sweep','Sweep (°)',polarFields.sweep,'min="-360" max="360" step="any"')}
+        </div>
+        ${check('rotate','yes','Rotate each item',polarFields.rotate ?? true)}
+      </fieldset>`
+  }
+
   function fieldsFor(kind, spec, existing) {
     if (kind === 'measurement') return drawingLayer(spec.layer) +
       select('kind','Direction',[['horizontal','Horizontal'],['vertical','Vertical'],['aligned','Along the points']],spec.kind) +
@@ -159,6 +194,7 @@ const DraftDetails = (() => {
       + drawingLayer(spec.layer) + pointFields('at','Insertion point',spec.at)
       + `<div class="cad-pair">${number('rotation','Rotation (°)',spec.rotation,'min="-36000" max="36000" step="any"')}
         ${number('scale','Uniform scale',spec.scale,'min="0.001" max="1000" step="any"')}</div>`
+    if (kind === 'array') return arrayFields(spec)
     return drawingLayer(spec.layer) + hatchOutlines(spec) + `<div class="cad-pair">
       ${number('spacing',`Spacing (${sketch().unit})`,inUnits(spec.spacing),'min="0" step="any"')}
       ${number('angle','Angle (°)',spec.angle,'min="-36000" max="36000" step="any"')}
@@ -168,7 +204,7 @@ const DraftDetails = (() => {
   function unavailable(kind, spec) {
     if (kind !== 'block' && !spec.layer) return 'Unlock a drawing layer before saving this detail.'
     if (kind === 'block' && !sketch().entities.length) return 'Draw a line, rectangle, or circle to use as block source geometry.'
-    if (kind === 'instance' && !spec.block) return 'Save a block definition before placing an instance.'
+    if ((kind === 'instance' || kind === 'array') && !spec.block) return 'Save a block definition before placing this detail.'
     if (kind === 'hatch' && !spec.boundary) return 'Draw a rectangle or circle, or place a block containing one, to use as the hatch boundary.'
     if (kind !== 'block' && sketch().layers.find(item => item.id === spec.layer)?.locked)
       return 'Unlock this detail’s drawing layer before changing it.'
@@ -263,6 +299,12 @@ const DraftDetails = (() => {
     if (kind === 'instance') {
       return {layer,block:fields.get('block'),at:readPoint(fields,'at'),rotation:value('rotation'),scale:value('scale')}
     }
+    if (kind === 'array') {
+      const pattern = fields.get('patternKind') === 'polar'
+        ? {kind:'polar',center:readPoint(fields,'center'),count:value('count'),sweep:value('sweep'),rotate:fields.has('rotate')}
+        : {kind:'rectangular',rows:value('rows'),columns:value('columns'),row_spacing:value('rowSpacing'),column_spacing:value('columnSpacing')}
+      return {layer,block:fields.get('block'),at:readPoint(fields,'at'),pattern}
+    }
     const outlines = optionsForOutlines()
     const reference = key => outlines.find(item => item.key === key).ref
     const boundary = fields.get('boundary')
@@ -325,6 +367,13 @@ const DraftDetails = (() => {
       if (section?.kind === 'block') return [spec.name, `Members ${spec.members.join(', ')}`, `Base point ${location(spec.base)}`]
       if (section?.kind === 'instance') return [`Block ${spec.block} · ${layer}`, `At ${location(spec.at)}`,
         `Rotation ${spec.rotation ?? 0}° · Scale ${spec.scale ?? 1}`]
+      if (section?.kind === 'array') {
+        const pattern = spec.pattern
+        const summary = pattern.kind === 'polar'
+          ? `${pattern.count} items · ${pattern.sweep}° from ${location(pattern.center)}`
+          : `${pattern.rows} rows × ${pattern.columns} columns · ${length(pattern.row_spacing)} × ${length(pattern.column_spacing)} spacing`
+        return [`Block ${spec.block} · ${layer}`, `First placement ${location(spec.at)}`, summary]
+      }
       if (section?.kind === 'hatch') return [`Boundary ${outlineKey(spec.boundary)} · ${layer}`,
         spec.cutouts.length ? `Cutouts ${spec.cutouts.map(outlineKey).join(', ')}` : 'No cutouts',
         `Spacing ${length(spec.spacing)} · Angle ${spec.angle ?? 45}°`]
@@ -352,6 +401,11 @@ const DraftDetails = (() => {
       if (!form) return
       if (!kind) {
         pointChange(event)
+        if (event.target.name === 'patternKind') {
+          for (const group of form.querySelectorAll('[data-array-pattern]')) {
+            group.hidden = group.disabled = group.dataset.arrayPattern !== event.target.value
+          }
+        }
         syncChoices(form)
         const error = form.querySelector('[data-detail-error]')
         if (error) error.hidden = true

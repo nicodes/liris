@@ -3823,3 +3823,15 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #selection-transfer-position{display:block;width:100%;height:105px;background:var(--input);border-radius:5px}
 .paste-preview-board{fill:#dddded}
 .paste-preview-bounds{fill:#8e6ef46b;stroke:#aa8dff;stroke-width:1.5px;vector-effect:non-scaling-stroke}
+
+.material-binding{display:flex;align-items:center;flex-wrap:wrap;gap:5px;margin:3px 0 7px}
+.material-binding small,#material-control-options small{display:block;color:var(--muted);font-size:11px;overflow-wrap:anywhere}
+.material-binding label{min-width:0}
+.material-binding button{padding:4px 7px;background:var(--input);font-size:11px}
+#material-controls{margin:8px 0;border-block:1px solid var(--line);padding:5px 0}
+#material-controls summary{cursor:pointer}
+#material-control-options form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;padding:5px 0;border-bottom:1px solid var(--line)}
+#material-control-options form:last-child{border-bottom:0}
+#material-control-options form>small,#material-control-options form>.material-tool-row{grid-column:1/-1}
+#material-control-options form>label{min-width:0}
+#material-control-options form input{width:100%;min-width:0}

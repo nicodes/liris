@@ -11427,6 +11427,9 @@ function videoSpeedDialog() {
       <h2 id="video-speed-title">Speed and duration</h2>
       <p id="video-speed-trim" class="muted"></p>
       <label class="field">Speed (%)<input id="video-speed-rate" type="number" min="1" max="1000" step=".01" required autofocus></label>
+      <label class="field">Duration rounding<select id="video-speed-rounding">
+        <option value="round-up">Round up</option><option value="whole-frames">Whole frames</option>
+      </select></label>
       <label><input id="video-speed-reverse" type="checkbox"> Reverse playback</label>
       <label><input id="video-speed-ripple" type="checkbox"> Ripple following clips</label>
       <label id="video-speed-pitch-field"><input id="video-speed-pitch" type="checkbox"> Preserve audio pitch (50–200%)</label>
@@ -11455,7 +11458,7 @@ function speedSourceWindow(layer) {
   if (!playback) return [from, to]
   const width = playback.source_out - playback.source_in
   const first = Math.min(width, from * playback.rate)
-  const last = Math.min(width, to * playback.rate)
+  const last = to === sequence.frames.length ? width : Math.min(width, to * playback.rate)
   const range = playback.reverse ? [playback.source_out - last, playback.source_out - first]
     : [playback.source_in + first, playback.source_in + last]
   return range.map(frame => frame / 10000)
@@ -11464,6 +11467,7 @@ function speedSourceWindow(layer) {
 function videoSpeedChange(session) {
   return {op:'retime_clip', id:session.id, rate:$('#video-speed-rate').valueAsNumber,
     reverse:$('#video-speed-reverse').checked, ripple:$('#video-speed-ripple').checked,
+    duration:$('#video-speed-rounding').value,
     preserve_pitch:Boolean(linkedAudioForLayer(session.id)) && $('#video-speed-pitch').checked}
 }
 
@@ -11480,18 +11484,32 @@ function syncVideoSpeed() {
   rate.min = change.preserve_pitch ? '50' : '1'
   rate.max = change.preserve_pitch ? '200' : '1000'
   const valid = source && !stale && rate.validity.valid && !itemLocked(layer) && !itemLocked(linked)
-  const preview = valid && change.ripple && session.signature === JSON.stringify(change) ? session.preview : null
+  const whole = change.duration === 'whole-frames'
+  const preview = valid && (change.ripple || whole) && session.signature === JSON.stringify(change) ? session.preview : null
   const blockedDraft = videoCutAffectedDraft(preview)
   $('#video-speed-review').hidden = !stale || !source
   $('#video-speed-review').disabled = session.working
   $('#video-speed-close').disabled = session.working
-  $('#video-speed-preview').hidden = !change.ripple
+  $('#video-speed-preview').hidden = !change.ripple && !whole
+  $('#video-speed-preview').textContent = whole ? 'Preview timing' : 'Preview ripple'
   $('#video-speed-preview').disabled = !valid || session.working
   $('#video-speed-apply').disabled = !valid || session.working || change.ripple && (!preview?.layers.length || Boolean(blockedDraft))
-  for (const id of ['video-speed-rate', 'video-speed-reverse', 'video-speed-ripple']) $(`#${id}`).disabled = session.working
+  for (const id of ['video-speed-rate', 'video-speed-rounding', 'video-speed-reverse', 'video-speed-ripple']) $(`#${id}`).disabled = session.working
   $('#video-speed-trim').textContent = source ? `Source frames ${source[0]} to ${source[1]} (exclusive)` : 'This footage is no longer available.'
-  const length = source && rate.validity.valid ? Math.ceil((source[1] - source[0]) * 100 / rate.valueAsNumber - 1e-9) : 0
-  announce('video-speed-duration', length ? `${length} ${length===1?'frame':'frames'} at this speed` : '')
+  const requested = source && rate.validity.valid ? Math.round((source[1]-source[0])*10000) / Math.round(rate.valueAsNumber*100) : 0
+  const timing = preview?.timing
+  const length = timing?.output_frames ?? (requested ? whole ? Math.max(1,Math.floor(requested)) : Math.ceil(requested) : 0)
+  const number = value => Number(value.toFixed(3)).toLocaleString()
+  let message = length ? `${length} ${length===1?'frame':'frames'} at this speed` : ''
+  if(whole && length) {
+    message = `${length} output ${length===1?'frame':'frames'} · ${number(timing?.requested_frames ?? requested)} requested at ${number(change.rate)}%`
+    if(timing?.minimum_frame_adjusted ?? requested<1) {
+      message += ' · One-frame minimum'
+      if(linked) message += ` · Audio fits at ${number(timing?.applied_rate ?? change.rate*requested)}%`
+    }
+    if(timing?.audio_samples != null) message += ` · ${timing.audio_samples.toLocaleString()} audio sample frames`
+  }
+  announce('video-speed-duration',message)
   $('#video-speed-changes').hidden = !preview
   if (preview) {
     const {before, after} = preview.timeline
@@ -11523,6 +11541,7 @@ function openVideoSpeed() {
   $('#video-speed-rate').value = playback ? playback.rate / 100 : 100
   $('#video-speed-reverse').checked = playback?.reverse ?? false
   $('#video-speed-ripple').checked = false
+  $('#video-speed-rounding').value = playback?.duration ?? 'round-up'
   $('#video-speed-pitch').checked = playback?.preserve_pitch ?? false
   syncVideoSpeed()
   $('#video-speed-dialog').showModal()
@@ -11581,7 +11600,7 @@ function setupVideoSpeed() {
       if (session !== videoSpeed || result.revision !== doc.revision) return
       if (result.op !== change.op || result.id !== change.id || result.rate !== change.rate
           || result.reverse !== change.reverse || result.ripple !== change.ripple
-          || result.preserve_pitch !== change.preserve_pitch) {
+          || result.preserve_pitch !== change.preserve_pitch || (result.duration ?? 'round-up') !== change.duration) {
         throw new Error('The retime preview no longer matches this edit.')
       }
       session.signature = JSON.stringify(change)
