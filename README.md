@@ -1,10 +1,23 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8642ea8345b3b1945a554d089d3d87edc96c3812bd169d75571a63c499edd7e2 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bce1815a1bd3a697188155ed31da5b1afe7bf8c131d15ad39b6e6a9106027b3a -->
 
 # Liris
 
 Edit artwork, animate layers, mix audio, inspect 3D geometry and write documents in a local project from the shell or Studio.
 
 Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for image layers, `liris video` for animation, `liris audio` for recording, music patterns and WAV, BWF, AIFF and FLAC clips, `liris sculpt` for sketches and meshes and `liris docs` for text, spreadsheets and slides. All seven workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
+
+## Find a command
+
+Use `liris commands` for the first 20 entries across the seven workspaces. Filter by workspace, search for words in workspace and verb names, or request the complete `describe` record for each result. Discovery reads no project.
+
+```sh
+liris commands
+liris commands --query 'slide media' --workspace docs
+liris commands --workspace photo --query print --limit 3 --details
+liris commands --limit 10 --offset 10
+```
+
+Each command includes its workspace, verb, syntax and an example. The results are ordered by workspace and verb. All query terms must match. Whitespace, hyphens, underscores and dots separate terms. `total` counts all matches before paging and `count` tells you how many are on this page. Pass `next_offset` as `--offset` until it is null. Page size can range from 1 to 100.
 
 ## Getting started
 
@@ -1290,6 +1303,29 @@ liris photo export-contact-sheet shoot.json print-sheet.pdf --photos detail,wide
 Without an output path, preview returns the sheet plan and image bounds in points. The default is an A4 portrait sheet with three columns, four rows and filename captions. Choose 1–8 columns and 1–10 rows. The library and filters keep display order. An explicit list can include a photo more than once. Rejected photos print when included in the selection.
 
 Each page uses the saved development settings and preserves image proportions. Each PDF page embeds the same 144 dpi pixels as the PNG preview, including captions. The limits are 128 entries, 128 million decoded image pixels and a 32 MiB PDF.
+
+## Arrange a print layout
+
+In **Photo library → Print layout**, choose paper, margins and a resolution. Add cells to a page and assign photos. Select a cell on the proof to edit its geometry or change its stacking order. Use **Fit** to keep the whole image or **Fill** for a centered crop.
+
+```sh
+liris photo new folio.json --width 640 --height 420
+liris photo add-photos folio.json landscape lake.jpg detail badge.png
+liris photo edit-print-layout folio.json '{"action":"set_settings","settings":{"paper":"letter","ppi":144,"fit":"fit","margins":{"top":0.5,"bottom":0.5,"left":0.5,"right":0.5}}}' --if-revision 1
+liris photo edit-print-layout folio.json '{"action":"add_cell","cell":{"id":"cover","page":1,"photo":"landscape","rect":{"x":0.75,"y":1,"width":7,"height":5}}}' --if-revision 2
+liris photo edit-print-layout folio.json '{"action":"add_page"}' --if-revision 3
+liris photo edit-print-layout folio.json '{"action":"add_cell","cell":{"id":"inset","page":2,"photo":"detail","rect":{"x":2.25,"y":3.5,"width":4,"height":4}}}' --if-revision 4
+liris photo edit-print-layout folio.json '{"action":"save_template","id":"spread","name":"Two prints"}' --if-revision 5
+liris photo read-print-layout folio.json --if-revision 6
+liris photo render-print-page folio.json inset.png --page 2 --if-revision 6
+liris photo export-print-layout folio.json folio.pdf --if-revision 6
+liris photo export-print-template folio.json spread spread.json --if-revision 6
+liris photo new second-folio.json --width 640 --height 420
+liris photo import-print-template second-folio.json spread.json --if-revision 0
+liris photo edit-print-layout second-folio.json '{"action":"apply_template","id":"spread"}' --if-revision 1
+```
+
+Page numbers start at 1. Rectangles are in inches from the upper left of the paper. Read back the saved bounds to see the effect of the margins. A template carries paper settings and ordered rectangles across projects. Imported templates stay in the list until applied. Applying one replaces the active layout with empty slots. Assign photos from the receiving project before printing.
 
 ## Develop and export a library photo
 

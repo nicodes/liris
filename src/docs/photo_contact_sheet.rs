@@ -1,7 +1,9 @@
 use std::{fmt::Write as _, io::Write as _};
 
 use flate2::{Compression, write::ZlibEncoder};
-use resvg::tiny_skia::{Color, FillRule, FilterQuality, Paint, Pixmap, PixmapPaint, Transform};
+use resvg::tiny_skia::{
+    Color, FillRule, FilterQuality, Mask, Paint, Pixmap, PixmapPaint, Transform,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -233,64 +235,78 @@ impl Document {
         let prepared = self.prepare_contact_sheet(options)?;
         let plan = &prepared.plan;
         let mut painter = Painter::new(self, options.captions || options.page_numbers)?;
-        let mut output =
-            File::new(PDF_MAX_BYTES as u64, "Photo contact sheet PDF").map_err(pdf_error)?;
-        let catalog = output.reserve();
-        let pages = output.reserve();
-        let mut children = String::new();
-        for page in 1..=plan.pages.len() {
-            let pixmap = painter.page(&prepared, page, &cancelled)?;
-            let image = output.reserve();
-            let content = output.reserve();
-            let page = output.reserve();
-            let (w, h) = (plan.pixel_width, plan.pixel_height);
-            let (width, height) = (plan.width, plan.height);
-            let compressed = compress_page(&pixmap).map_err(pdf_error)?;
-            output.named_stream(image, format_args!(
+        write_photo_pages_pdf(
+            plan.width,
+            plan.height,
+            plan.pages.len(),
+            "Photo contact sheet PDF",
+            |page| painter.page(&prepared, page, &cancelled),
+        )
+    }
+}
+
+pub(super) fn write_photo_pages_pdf(
+    width: f64,
+    height: f64,
+    page_count: usize,
+    label: &'static str,
+    mut render: impl FnMut(usize) -> Result<Pixmap, String>,
+) -> Result<Vec<u8>, String> {
+    let mut output = File::new(PDF_MAX_BYTES as u64, label).map_err(pdf_error)?;
+    let catalog = output.reserve();
+    let pages = output.reserve();
+    let mut children = String::new();
+    for page in 1..=page_count {
+        let pixmap = render(page)?;
+        let image = output.reserve();
+        let content = output.reserve();
+        let page = output.reserve();
+        let (w, h) = (pixmap.width(), pixmap.height());
+        let compressed = compress_page(&pixmap).map_err(pdf_error)?;
+        output.named_stream(image, format_args!(
                 " /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 3 /Columns {w} /BitsPerComponent 8 >>"
             ), &compressed).map_err(pdf_error)?;
-            output
-                .stream(
-                    content,
-                    format!("q {width:.2} 0 0 {height:.2} 0 0 cm /Sheet Do Q\n").as_bytes(),
-                )
-                .map_err(pdf_error)?;
-            output.object(page, format_args!(
+        output
+            .stream(
+                content,
+                format!("q {width:.2} 0 0 {height:.2} 0 0 cm /Sheet Do Q\n").as_bytes(),
+            )
+            .map_err(pdf_error)?;
+        output.object(page, format_args!(
                 "<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 {width:.2} {height:.2}] /Resources << /XObject << /Sheet {image} 0 R >> >> /Contents {content} 0 R >>"
             )).map_err(pdf_error)?;
-            write!(children, " {page} 0 R").unwrap();
-        }
-        output
-            .object(
-                pages,
-                format_args!(
-                    "<< /Type /Pages /Count {} /Kids [{children} ] >>",
-                    plan.pages.len()
-                ),
-            )
-            .map_err(pdf_error)?;
-        output
-            .object(
-                catalog,
-                format_args!("<< /Type /Catalog /Pages {pages} 0 R >>"),
-            )
-            .map_err(pdf_error)?;
-        output.finish(catalog).map_err(pdf_error)
+        write!(children, " {page} 0 R").unwrap();
     }
+    output
+        .object(
+            pages,
+            format_args!(
+                "<< /Type /Pages /Count {} /Kids [{children} ] >>",
+                page_count
+            ),
+        )
+        .map_err(pdf_error)?;
+    output
+        .object(
+            catalog,
+            format_args!("<< /Type /Catalog /Pages {pages} 0 R >>"),
+        )
+        .map_err(pdf_error)?;
+    output.finish(catalog).map_err(pdf_error)
 }
 
 fn pdf_error(error: std::io::Error) -> String {
     error.to_string()
 }
 
-struct Painter<'a> {
+pub(super) struct Painter<'a> {
     document: &'a Document,
     last: Option<(&'a str, Pixmap)>,
     typeface: Option<Typeface>,
 }
 
 impl<'a> Painter<'a> {
-    fn new(document: &'a Document, text: bool) -> Result<Self, String> {
+    pub(super) fn new(document: &'a Document, text: bool) -> Result<Self, String> {
         Ok(Self {
             document,
             last: None,
@@ -322,48 +338,13 @@ impl<'a> Painter<'a> {
             plan.pixel_width as f32 / plan.width as f32,
             plan.pixel_height as f32 / plan.height as f32,
         );
-        let paint = PixmapPaint {
-            quality: FilterQuality::Bicubic,
-            ..PixmapPaint::default()
-        };
         let mut geometry = 500_000;
         let photos = &prepared.photos[index * prepared.per_page..];
         for (&photo, picture) in photos.iter().zip(&page.pictures) {
             if cancelled() {
                 return Err("Contact sheet export was cancelled".into());
             }
-            if self
-                .last
-                .as_ref()
-                .is_none_or(|(digest, _)| *digest != photo.asset)
-            {
-                self.last = None;
-                let data = self
-                    .document
-                    .asset_png(&photo.asset)
-                    .ok_or("Missing committed photo pixels")?;
-                let pixmap = Pixmap::decode_png(data)
-                    .map_err(|error| format!("Cannot decode photo {}: {error}", photo.id))?;
-                self.last = Some((&photo.asset, pixmap));
-            }
-            let (_, pixmap) = self.last.as_ref().expect("loaded committed photo");
-            let [x, y, width, height] = picture.bounds.map(|point| point as f32);
-            let position = Transform::from_row(
-                width / pixmap.width() as f32,
-                0.0,
-                0.0,
-                height / pixmap.height() as f32,
-                x,
-                y,
-            );
-            surface.draw_pixmap(
-                0,
-                0,
-                pixmap.as_ref(),
-                &paint,
-                position.post_concat(transform),
-                None,
-            );
+            self.draw_photo(&mut surface, photo, picture.bounds, transform, None)?;
             if let Some(text) = &picture.caption {
                 self.paint_text(
                     &mut surface,
@@ -384,6 +365,53 @@ impl<'a> Painter<'a> {
             )?;
         }
         Ok(surface)
+    }
+
+    pub(super) fn draw_photo(
+        &mut self,
+        surface: &mut Pixmap,
+        photo: &'a Photo,
+        bounds: [f64; 4],
+        transform: Transform,
+        mask: Option<&Mask>,
+    ) -> Result<(), String> {
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bicubic,
+            ..PixmapPaint::default()
+        };
+        if self
+            .last
+            .as_ref()
+            .is_none_or(|(digest, _)| *digest != photo.asset)
+        {
+            self.last = None;
+            let data = self
+                .document
+                .asset_png(&photo.asset)
+                .ok_or("Missing committed photo pixels")?;
+            let pixmap = Pixmap::decode_png(data)
+                .map_err(|error| format!("Cannot decode photo {}: {error}", photo.id))?;
+            self.last = Some((&photo.asset, pixmap));
+        }
+        let (_, pixmap) = self.last.as_ref().expect("loaded committed photo");
+        let [x, y, width, height] = bounds.map(|point| point as f32);
+        let position = Transform::from_row(
+            width / pixmap.width() as f32,
+            0.0,
+            0.0,
+            height / pixmap.height() as f32,
+            x,
+            y,
+        );
+        surface.draw_pixmap(
+            0,
+            0,
+            pixmap.as_ref(),
+            &paint,
+            position.post_concat(transform),
+            mask,
+        );
+        Ok(())
     }
 
     fn paint_text(

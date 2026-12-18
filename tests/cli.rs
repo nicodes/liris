@@ -30932,6 +30932,135 @@ fn docs_inline_list_validation_rejects_or_reports_writes_and_round_trips_xlsx() 
 }
 
 #[test]
+fn photo_print_layout_persists_geometry_assets_and_portable_templates() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let edit = |action: Value| photo(&["edit-print-layout", PROJECT, &action.to_string()]);
+    let view = || photo(&["read-print-layout", PROJECT]);
+    photo(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    assert_eq!(view()["saved"], false);
+    fs::write(
+        workspace.0.join("color.png"),
+        support::photo_png([70, 100, 140, 255]),
+    )
+    .unwrap();
+    photo(&["add-photo", PROJECT, "one", "color.png"]);
+    assert_eq!(
+        photo(&["describe", "edit-print-layout"])["batch_example"][0]["op"],
+        "edit_photo_print"
+    );
+
+    let settings = |fit| {
+        json!({"action":"set_settings","settings":{
+            "paper":"letter","ppi":72,"fit":fit,"margins":{"top":0.5,"right":0.5,"bottom":0.5,"left":0.5}
+        }})
+    };
+    edit(settings("fit"));
+    edit(
+        json!({"action":"add_cell","cell":{"id":"card","photo":"one","page":1,
+        "rect":{"x":1,"y":1,"width":3,"height":2}}}),
+    );
+    edit(json!({"action":"add_page"}));
+    let moved = edit(
+        json!({"action":"set_cell","cell":{"id":"card","photo":"one","page":2,
+        "rect":{"x":-0.25,"y":2,"width":3,"height":2}}}),
+    );
+    assert_eq!(moved["print"]["layout"]["cells"][0]["rect"]["x"], 0.5);
+    assert_eq!(moved["print"]["layout"]["cells"][0]["page"], 2);
+    assert_eq!(view()["width"], 8.5);
+    assert_eq!(view()["printable"]["width"], 7.5);
+    assert_eq!(view()["unit"], "in");
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+
+    photo(&["render-print-page", PROJECT, "fit.png", "--page", "2"]);
+    let (width, height, fit) = decode_rgba_png(&fs::read(workspace.0.join("fit.png")).unwrap());
+    assert_eq!((width, height), (612, 792));
+    let pixel = |data: &[u8], x: usize, y: usize| {
+        let index = (y * width as usize + x) * 4;
+        <[u8; 4]>::try_from(&data[index..index + 4]).unwrap()
+    };
+    assert_eq!(pixel(&fit, 42, 216), [255, 255, 255, 255]);
+    assert_eq!(pixel(&fit, 140, 216), [70, 100, 140, 255]);
+    photo(&["export-print-layout", PROJECT, "folio.pdf"]);
+    let pdf = fs::read(workspace.0.join("folio.pdf")).unwrap();
+    for text in ["/Count 2", "/MediaBox [0 0 612.00 792.00]"] {
+        assert!(
+            pdf.windows(text.len())
+                .any(|bytes| bytes == text.as_bytes())
+        );
+    }
+    workspace.workspace_fails("photo", &["export-print-layout", PROJECT, "folio.pdf"]);
+    workspace.workspace_fails(
+        "photo",
+        &[
+            "render-print-page",
+            PROJECT,
+            "stale.png",
+            "--if-revision",
+            "0",
+        ],
+    );
+    workspace.workspace_fails(
+        "photo",
+        &["render-print-page", PROJECT, "missing.png", "--page", "3"],
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    edit(settings("fill"));
+    assert_eq!(view()["cells"][0]["cropped"], true);
+    photo(&["render-print-page", PROJECT, "fill.png", "--page", "2"]);
+    let (_, _, fill) = decode_rgba_png(&fs::read(workspace.0.join("fill.png")).unwrap());
+    assert_eq!(pixel(&fill, 42, 216), [70, 100, 140, 255]);
+    assert_eq!(pixel(&fill, 140, 125), [255, 255, 255, 255]);
+    let geometry = view()["layout"]["cells"].clone();
+    photo(&["develop", PROJECT, "one", "--exposure", "1"]);
+    photo(&["render-print-page", PROJECT, "adjusted.png", "--page", "2"]);
+    let (_, _, adjusted) = decode_rgba_png(&fs::read(workspace.0.join("adjusted.png")).unwrap());
+    assert_ne!(pixel(&adjusted, 140, 216), pixel(&fill, 140, 216));
+    assert_eq!(view()["layout"]["cells"], geometry);
+
+    edit(json!({"action":"save_template","id":"folio","name":"Two pages"}));
+    photo(&["export-print-template", PROJECT, "folio", "template.json"]);
+    let template: Value =
+        serde_json::from_slice(&fs::read(workspace.0.join("template.json")).unwrap()).unwrap();
+    assert_eq!(template["layout"]["cells"][0]["page"], 2);
+    assert!(template["layout"]["cells"][0].get("photo").is_none());
+    let before = fs::read(&path).unwrap();
+    workspace.workspace_fails("photo", &["apply",PROJECT,r#"[
+        {"op":"remove_photo","id":"one"},
+        {"op":"edit_photo_print","edit":{"action":"set_cell","cell":{"id":"card","photo":"one","page":2,
+             "rect":{"x":1,"y":2,"width":3,"height":2}}}}
+    ]"#]);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    photo(&["remove-photo", PROJECT, "one"]);
+    assert!(view()["layout"]["cells"][0].get("photo").is_none());
+    photo(&["undo", PROJECT]);
+    assert_eq!(view()["layout"]["cells"][0]["photo"], "one");
+
+    photo(&["new", "another.json", "--width", "16", "--height", "16"]);
+    photo(&[
+        "import-print-template",
+        "another.json",
+        "template.json",
+        "--if-revision",
+        "0",
+    ]);
+    photo(&[
+        "edit-print-layout",
+        "another.json",
+        r#"{"action":"apply_template","id":"folio"}"#,
+    ]);
+    let reused = photo(&["read-print-layout", "another.json"]);
+    assert_eq!(reused["layout"], template["layout"]);
+    assert_eq!(reused["layout"]["settings"]["fit"], "fill");
+    workspace.workspace_fails(
+        "photo",
+        &["import-print-template", "another.json", "template.json"],
+    );
+}
+
+#[test]
 fn photo_contact_sheet_plans_and_exports_saved_images_without_mutating() {
     let workspace = Workspace::new();
     let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
@@ -31271,4 +31400,99 @@ fn viewport_bounds_are_discoverable_guarded_and_read_only_in_draw_and_canvas() {
         workspace.workspace_fails(namespace, &["view-bounds", PROJECT, "selection:missing"]);
     }
     assert_eq!(fs::read(path).unwrap(), saved);
+}
+
+#[test]
+fn command_discovery_cli_returns_typed_errors_and_works_without_project_inputs() {
+    let workspace = Workspace::new();
+    let command = |args: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_liris"))
+            .current_dir(&workspace.0)
+            .arg("commands")
+            .args(args)
+            .output()
+            .unwrap();
+        let stream = if result.status.success() {
+            &result.stdout
+        } else {
+            &result.stderr
+        };
+        let data: Value = serde_json::from_slice(stream).unwrap();
+        (result.status.success(), data)
+    };
+    let (success, data) = command(&["--help"]);
+    assert!(success);
+    assert_eq!(data["schema_version"], 1);
+    assert_eq!(data["workspaces"].as_array().unwrap().len(), 7);
+    assert_eq!(data["examples"][0][1], "commands");
+    let (success, results) = command(&[
+        "--workspace",
+        "canvas",
+        "--query",
+        "export",
+        "--limit",
+        "2",
+        "--details",
+    ]);
+    assert!(success);
+    assert_eq!(results["count"], 2);
+    assert_eq!(results["next_offset"], 2);
+    for row in results["commands"].as_array().unwrap() {
+        let verb = row["verb"].as_str().unwrap();
+        assert_eq!(
+            row["description"],
+            workspace.workspace_ok("canvas", &["describe", verb])
+        );
+    }
+    for (name, verb) in [("video", "undo"), ("draw", "render")] {
+        let (success, page) = command(&["--workspace", name, "--query", verb, "--limit", "100"]);
+        assert!(success);
+        let row = page["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["verb"] == verb)
+            .unwrap();
+        let description = workspace.workspace_ok(name, &["describe", verb]);
+        assert_eq!(row["syntax"], description["syntax"]);
+        assert_eq!(row["example"], description["examples"][0]);
+        let example = row["example"].as_str().unwrap();
+        assert!(example.starts_with(&format!("liris {name} {verb} ")));
+        if verb == "render" {
+            assert!(example.contains("--") && example.contains(".json"));
+        }
+    }
+    let long_query = "a".repeat(161);
+    for (args, expected) in [
+        (&["--workspace", "unknown"][..], "Unknown workspace"),
+        (&["inspect-app"][..], "Unknown commands option"),
+        (&["--unknown"][..], "Unknown commands option"),
+        (&["--offset"][..], "--offset requires a value"),
+        (
+            &["--workspace", "--details"][..],
+            "--workspace requires a value",
+        ),
+        (&["--limit", "-1"][..], "nonnegative integer"),
+        (&["--limit", "1.5"][..], "nonnegative integer"),
+        (&["--limit", "0"][..], "1 to 100"),
+        (&["--limit", "101"][..], "1 to 100"),
+        (&["--offset", "+1"][..], "nonnegative integer"),
+        (&["--offset", "18446744073709551616"][..], "exceeds"),
+        (&["--query", " . - "][..], "requires search text"),
+        (
+            &["--query", long_query.as_str()][..],
+            "requires search text",
+        ),
+        (
+            &["--limit", "3", "--limit", "4"][..],
+            "Duplicate commands option",
+        ),
+        (&["--details", "--details"][..], "Duplicate commands option"),
+    ] {
+        let (success, error) = command(args);
+        assert!(!success, "{args:?} unexpectedly succeeded");
+        let message = error["error"].as_str().unwrap();
+        assert!(message.contains(expected), "{args:?} returned {message:?}");
+    }
+    assert_eq!(fs::read_dir(&workspace.0).unwrap().count(), 0);
 }

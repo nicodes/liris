@@ -2,6 +2,8 @@
 const PhotoDimensions = (() => {
   const el = name => $('#photo-dimensions-'+name)
   let state, working = false
+  const saved = 'Image dimensions saved.'
+  const saving = 'Saving image dimensions…'
   const mmPerInch = 25.4
   const px = (width,height) => `${width} × ${height} px`
   const mm = size => size.map(value=>Number(value.toFixed(3))).join(' × ')+' mm'
@@ -153,15 +155,17 @@ const PhotoDimensions = (() => {
   async function save(edit) {
     if (working || !state || stale()) return
     working = true
+    write('status',saving)
     sync()
     write('error','')
     try {
       if (await apply([{op:'edit_photo_dimensions',edit}],state.revision,message=>write('error',message))) {
         await load()
-        if (state) write('status','Image dimensions saved.')
+        if (state) write('status',saved)
       }
     } finally {
       working = false
+      if (el('status').textContent===saving) write('status','')
       sync()
     }
   }
@@ -183,7 +187,10 @@ const PhotoDimensions = (() => {
     dialog.addEventListener('cancel',event=>{if(working)event.preventDefault()})
     dialog.addEventListener('close',()=>focusControl($('.project-name')))
     el('refresh').addEventListener('click',()=>load(true))
-    el('form').addEventListener('input',sync)
+    el('form').addEventListener('input',()=>{
+      if (el('status').textContent===saved) write('status','')
+      sync()
+    })
     el('form').addEventListener('submit',event=>{
       event.preventDefault()
       const edit=values()

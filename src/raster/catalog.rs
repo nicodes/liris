@@ -13,6 +13,7 @@ use super::{
 
 mod development;
 mod local_masks;
+mod print_layout;
 mod xmp;
 use super::dng;
 use development::Development;
@@ -23,6 +24,12 @@ pub use local_masks::{
     PHOTO_MAX_MASK_WORK, PhotoLocalMask,
 };
 use local_masks::{deserialize_masks, validate_masks};
+pub use print_layout::{
+    PHOTO_PRINT_MAX_CELLS, PHOTO_PRINT_MAX_PAGES, PHOTO_PRINT_MAX_TEMPLATES,
+    PHOTO_PRINT_TEMPLATE_MAX_BYTES, PhotoPrintCell, PhotoPrintEdit, PhotoPrintFit,
+    PhotoPrintLayout, PhotoPrintMargins, PhotoPrintPaper, PhotoPrintRect, PhotoPrintSettings,
+    PhotoPrintStack, PhotoPrintTemplate,
+};
 pub use xmp::{PHOTO_XMP_MAX_BYTES, PHOTO_XMP_MAX_TARGETS, PhotoXmpEdit, PhotoXmpScope};
 
 pub const PHOTO_MAX_PHOTOS: usize = 128;
@@ -223,6 +230,8 @@ pub(crate) struct PhotoLibrary {
     albums: Vec<Album>,
     #[serde(deserialize_with = "filters")]
     filters: Vec<SavedFilter>,
+    #[serde(default, skip_serializing_if = "print_layout::PhotoPrints::is_empty")]
+    print: print_layout::PhotoPrints,
 }
 
 fn photos<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Photo>, D::Error> {
@@ -376,7 +385,10 @@ fn check_records<'a>(
 
 impl PhotoLibrary {
     pub(crate) fn is_empty(&self) -> bool {
-        self.photos.is_empty() && self.albums.is_empty() && self.filters.is_empty()
+        self.photos.is_empty()
+            && self.albums.is_empty()
+            && self.filters.is_empty()
+            && self.print.is_empty()
     }
 
     pub(super) fn validate(&self) -> Result<(), String> {
@@ -444,6 +456,7 @@ impl PhotoLibrary {
                 ));
             }
         }
+        self.print.validate(&photo_ids)?;
         Ok(())
     }
 
@@ -712,6 +725,7 @@ impl Document {
         let library = &mut self.photo_library;
         let index = library.photo_index(id)?;
         library.photos.remove(index);
+        library.print.unassign_photo(id);
         for album in &mut library.albums {
             album.photos.retain(|member| member != id);
         }

@@ -41,7 +41,10 @@ pub(crate) use catalog::{
 };
 pub use catalog::{
     PHOTO_IMPORT_MAX_BATCH_BYTES, PHOTO_MAX_ALBUMS, PHOTO_MAX_FILTERS, PHOTO_MAX_NAME_CHARS,
-    PHOTO_MAX_PHOTOS, PhotoQuery,
+    PHOTO_MAX_PHOTOS, PHOTO_PRINT_MAX_CELLS, PHOTO_PRINT_MAX_PAGES, PHOTO_PRINT_MAX_TEMPLATES,
+    PHOTO_PRINT_TEMPLATE_MAX_BYTES, PhotoPrintCell, PhotoPrintEdit, PhotoPrintFit,
+    PhotoPrintLayout, PhotoPrintMargins, PhotoPrintPaper, PhotoPrintRect, PhotoPrintSettings,
+    PhotoPrintStack, PhotoPrintTemplate, PhotoQuery,
 };
 pub use catalog::{
     PHOTO_MAX_LOCAL_COMPONENTS, PHOTO_MAX_LOCAL_MASKS, PHOTO_MAX_MASK_COMPONENTS,

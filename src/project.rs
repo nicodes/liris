@@ -993,6 +993,36 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes a Photo print PDF or one PNG page to a new file.
+    pub fn write_photo_print_layout(
+        &self,
+        path: &Path,
+        page: Option<u16>,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = match page {
+            Some(page) => self.document.render_photo_print_page(page),
+            None => self.document.export_photo_print_cancellable(|| false),
+        }
+        .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
+    /// Writes a portable geometry-only print template to a new file.
+    pub fn write_photo_print_template(&self, path: &Path, id: &str) -> Result<usize, ProjectError> {
+        let template = self
+            .document
+            .photo_print_template(id)
+            .map_err(ProjectError::InvalidDocument)?;
+        let bytes = serde_json::to_vec_pretty(template)
+            .map_err(|error| ProjectError::InvalidDocument(error.to_string()))?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes a sampled composition as SVG without replacing a file.
     pub fn write_composition_svg(
         &self,

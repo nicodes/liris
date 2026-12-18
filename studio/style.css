@@ -3762,3 +3762,34 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 @media (pointer:coarse){
   #editor:is([data-workspace=draw],[data-workspace=canvas]) #box .transform-handle{width:29px;height:29px}
 }
+
+#photo-print-dialog{width:min(980px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:0;overflow:auto}
+#photo-print-dialog>header,#photo-print-dialog>footer{padding:10px 14px;border-bottom:1px solid var(--line)}
+#photo-print-dialog>footer{border-top:1px solid var(--line);border-bottom:0}
+.photo-print-body{display:grid;grid-template-columns:minmax(220px,1fr) minmax(265px,330px);min-width:0}
+.photo-print-proof{min-width:0;padding:10px 14px;background:var(--input)}
+.photo-print-pages,.photo-print-actions{display:flex;align-items:center;flex-wrap:wrap;gap:5px}
+.photo-print-pages output{font:11px var(--mono);white-space:nowrap}
+#photo-print-board{position:relative;width:min(100%,470px);margin:10px auto;background:white;box-shadow:0 2px 8px #0004;overflow:hidden}
+#photo-print-image,#photo-print-overlays{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#photo-print-guide{position:absolute;outline:1px dashed #8a858f;pointer-events:none}
+#photo-print-overlays button{position:absolute;min-width:0;min-height:0;padding:0;border:1px solid #8a858f;border-radius:0;background:transparent;pointer-events:auto}
+#photo-print-overlays button.empty{background:#68616e20}
+#photo-print-overlays button[aria-pressed=true]{outline:2px solid var(--accent);outline-offset:-2px}
+.photo-print-controls{min-width:0;padding:8px 11px}
+.photo-print-controls details{border-bottom:1px solid var(--line);padding:6px 0}
+.photo-print-controls summary{cursor:pointer}
+.photo-print-controls fieldset{border:0;padding:8px 0 4px;margin:0;min-width:0;display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;gap:6px}
+.photo-print-controls label{display:grid;gap:3px;min-width:0;font-size:11px;color:var(--muted)}
+.photo-print-controls input,.photo-print-controls select{width:100%;min-width:0;padding:4px 6px;color:var(--ink);
+  border:1px solid var(--line);border-radius:5px;background:var(--input);font:inherit;font-size:12px}
+.photo-print-controls fieldset>.photo-print-actions,.photo-print-controls fieldset>p{grid-column:1/-1}
+#photo-print-crop,#photo-print-status{font-size:11px;color:var(--muted);margin:2px 0 6px}
+.photo-print-actions button,.photo-print-pages button{padding:5px 7px;background:var(--input)}
+.photo-print-actions .cta{background:var(--primary);color:var(--button)}
+@media(max-width:670px){
+  .photo-print-body{grid-template-columns:minmax(0,1fr)}
+  #photo-print-board{width:min(100%,280px)}
+  #photo-print-dialog>header,#photo-print-dialog>footer,.photo-print-proof{padding:7px 8px}
+}

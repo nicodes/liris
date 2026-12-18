@@ -15631,6 +15631,85 @@ fn studio_sculpt_detail_upload_and_projection_match_agent_cli() {
 }
 
 #[test]
+fn studio_photo_print_layout_shares_guarded_page_and_template_exports() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .get("/photo-print-layout?revision=0")
+        .assert_status(200);
+    let response = studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"add_photo","id":"one","name":"One.png","image_data":STANDARD.encode(support::photo_png([70,100,140,255]))},
+        {"op":"edit_photo_print","edit":{"action":"set_settings","settings":{"ppi":72}}},
+        {"op":"edit_photo_print","edit":{"action":"add_cell","cell":{"id":"card","photo":"one","page":1,
+            "rect":{"x":1,"y":1,"width":3,"height":2}}}},
+        {"op":"edit_photo_print","edit":{"action":"save_template","id":"folio","name":"Proof"}}
+    ]}));
+    response.assert_status(200);
+    let source = fs::read(&studio.project).unwrap();
+    studio
+        .get("/photo-print-layout?revision=0")
+        .assert_status(409);
+    studio.get("/photo-print-layout").assert_status(400);
+    let layout = studio.get("/photo-print-layout?revision=1");
+    layout.assert_status(200);
+    assert_eq!(layout.json()["layout"]["cells"][0]["photo"], "one");
+    let template = studio.get("/photo-print-template?revision=1&id=folio");
+    template.assert_status(200);
+    assert!(
+        template.json()["template"]["layout"]["cells"][0]
+            .get("photo")
+            .is_none()
+    );
+    studio
+        .post("/photo-print-page.png", json!({"revision":0,"page":1}))
+        .assert_status(409);
+    studio
+        .post("/photo-print-page.png", json!({"revision":1,"page":2}))
+        .assert_status(422);
+    studio
+        .post("/photo-print.pdf", json!({"revision":1,"page":1}))
+        .assert_status(400);
+    for (endpoint, verb, body) in [
+        (
+            "/photo-print-page.png",
+            "render-print-page",
+            json!({"revision":1,"page":1}),
+        ),
+        (
+            "/photo-print.pdf",
+            "export-print-layout",
+            json!({"revision":1}),
+        ),
+    ] {
+        let rendered = studio.post(endpoint, body);
+        rendered.assert_status(200);
+        let output = workspace
+            .liris()
+            .args(["photo", verb, "main.json", "-", "--if-revision", "1"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(rendered.body, output.stdout);
+    }
+    assert_eq!(fs::read(&studio.project).unwrap(), source);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"remove_photo","id":"one"}]}),
+        )
+        .assert_status(200);
+    let after = studio.get("/photo-print-layout?revision=2").json();
+    assert!(after["layout"]["cells"][0].get("photo").is_none());
+}
+
+#[test]
 fn studio_photo_contact_sheet_guards_revision_and_shares_cli_outputs() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 

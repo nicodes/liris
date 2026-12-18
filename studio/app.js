@@ -782,7 +782,7 @@ function mount() {
       <button type="button" data-action="view-fit:artboard"><span>Fit artboard</span><kbd>0</kbd></button>
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
     </div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP details">
@@ -17454,6 +17454,7 @@ function photoLibraryDialog() {
       <div class="photo-library-actions"><button type="button" id="photo-library-choose" class="cta">Add photos…</button>
         <button type="button" id="photo-library-slides-open" aria-haspopup="dialog">Photo slides…</button>
         <button type="button" id="photo-library-contact-open" aria-haspopup="dialog">Contact sheet…</button>
+        <button type="button" id="photo-library-print-open" aria-haspopup="dialog">Print layout…</button>
         <button type="button" id="photo-library-close">Close</button></div>
       <input type="file" id="photo-library-files" accept=".png,.jpg,.jpeg,.dng,.tif,.tiff,image/png,image/jpeg,image/tiff,image/x-adobe-dng" multiple hidden>
     </header>
@@ -17601,6 +17602,7 @@ function syncPhotoLibrary() {
   $('#photo-library-count').textContent=shown.length===photos.length?`${photos.length} ${photos.length===1?'photo':'photos'}`:`${shown.length} of ${photos.length} photos`
   $('#photo-library-more').hidden=visible.length===shown.length
   $('#photo-library-slides-open').disabled=$('#photo-library-contact-open').disabled=allBlocked || Boolean(draft) || !photos.length
+  $('#photo-library-print-open').disabled=allBlocked || Boolean(draft)
   $('#photo-library-choose').disabled=allBlocked || Boolean(draft && draft.kind!=='files') || photos.length>=128
   $('#photo-library-upload').hidden=draft?.kind!=='files'
   const additionalFiles=draft?.kind==='files'?draft.files.length-1:0
@@ -17841,6 +17843,7 @@ async function commitPhotoLibrary(action) {
 function setupPhotoLibrary() {
   setupPhotoSlides()
   setupPhotoContact()
+  PhotoPrint.bind()
   setupPhotoXmp()
   const dialog=$('#photo-library-dialog'), files=$('#photo-library-files')
   $('#photo-library-open').addEventListener('click',openPhotoLibrary)
@@ -28680,6 +28683,7 @@ function update(next) {
   syncPhotoXmp()
   syncPhotoSlides()
   syncPhotoContact()
+  PhotoPrint.sync()
   syncVideoTracks()
   syncPrototypePreview()
   if (midiImport) syncMidiImport()

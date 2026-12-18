@@ -3,6 +3,7 @@ pub(crate) mod depth;
 pub(crate) mod development;
 pub(crate) mod dimensions;
 pub(crate) mod library;
+pub(crate) mod print_layout;
 pub(crate) mod sidecar;
 pub(crate) mod slides;
 
@@ -58,6 +59,12 @@ pub(super) const VERBS: &[&str] = &[
     "export-slides",
     "preview-contact-sheet",
     "export-contact-sheet",
+    "read-print-layout",
+    "edit-print-layout",
+    "render-print-page",
+    "export-print-layout",
+    "export-print-template",
+    "import-print-template",
     "add-album",
     "set-album",
     "remove-album",

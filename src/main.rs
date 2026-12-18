@@ -6,6 +6,7 @@ mod asset_links_cli;
 mod audio_cli;
 mod canvas;
 mod compound_cli;
+mod discovery_cli;
 mod docs_cli;
 mod draw_animation_import_cli;
 mod envelope_cli;
@@ -1125,6 +1126,29 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "ID OUTPUT|- ([--exposure N] [--temperature K] [--tint N] [--masks FILE|- | --clear-masks] | --reset)"
             },
             if verb == "develop" {"shoot.json frame --exposure 1.25"} else {"shoot.json frame preview.png --temperature 7200"}.into(),
+        ),
+        "read-print-layout" => (vec![], vec![], "", "shoot.json".into()),
+        "edit-print-layout" => (
+            vec![argument("edit", "print-layout-edit-json-or-stdin", true)], vec![],
+            "EDIT_JSON|-",
+            r#"shoot.json '{"action":"add_page"}' --if-revision 5"#.into(),
+        ),
+        "render-print-page" => (
+            vec![argument("output","png-file-or-stdout",true)],
+            vec![option("page","one-based-page-number",false)],
+            "OUTPUT.png|- [--page N]", "shoot.json proof.png --page 2".into(),
+        ),
+        "export-print-layout" => (
+            vec![argument("output","pdf-file-or-stdout",true)], vec![],
+            "OUTPUT.pdf|-", "shoot.json folio.pdf --if-revision 6".into(),
+        ),
+        "export-print-template" => (
+            vec![argument("template","template-id",true),argument("output","json-file-or-stdout",true)], vec![],
+            "ID OUTPUT.json|-", "shoot.json folio folio-print.json".into(),
+        ),
+        "import-print-template" => (
+            vec![argument("source","print-template-json-file-or-stdin",true)], vec![],
+            "SOURCE.json|-", "second-shoot.json folio-print.json --if-revision 2".into(),
         ),
         "preview-contact-sheet" | "export-contact-sheet" => {
             let export = verb == "export-contact-sheet";
@@ -2851,6 +2875,21 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["slide_outline"] = docs_cli::outline_help()
         }
         "render-slide" => description["slide_render"] = docs_cli::slide_render_help(),
+        "read-print-layout"
+        | "edit-print-layout"
+        | "render-print-page"
+        | "export-print-layout"
+        | "export-print-template"
+        | "import-print-template" => {
+            let help = photo::print_layout::help();
+            if verb == "edit-print-layout" {
+                description["batch_example"] =
+                    json!([{"op":"edit_photo_print","edit":help["add_cell"]}]);
+                description["revision_behavior"] =
+                    json!("Saves one undoable layout edit and returns the saved geometry.");
+            }
+            description["photo_print_layout"] = help;
+        }
         "preview-contact-sheet" | "export-contact-sheet" => {
             description["photo_contact_sheet"] = photo::contact_sheet::help();
         }
@@ -3672,7 +3711,7 @@ fn batch_example(workspace: Workspace) -> &'static str {
     }
 }
 
-fn command_help(workspace: Workspace) -> serde_json::Map<String, Value> {
+fn command_verbs(workspace: Workspace) -> impl Iterator<Item = &'static str> {
     workspace
         .verbs()
         .iter()
@@ -3684,15 +3723,15 @@ fn command_help(workspace: Workspace) -> serde_json::Map<String, Value> {
             extensions_cli::VERBS
                 .iter()
                 .copied()
-                .filter(|_| matches!(workspace, Workspace::Draw | Workspace::Canvas)),
+                .filter(move |_| matches!(workspace, Workspace::Draw | Workspace::Canvas)),
         )
         .chain(
             action_cli::VERBS
                 .iter()
                 .copied()
-                .filter(|_| matches!(workspace, Workspace::Draw | Workspace::Canvas)),
+                .filter(move |_| matches!(workspace, Workspace::Draw | Workspace::Canvas)),
         )
-        .chain(asset_links_cli::VERBS.iter().copied().filter(|_| {
+        .chain(asset_links_cli::VERBS.iter().copied().filter(move |_| {
             matches!(
                 workspace,
                 Workspace::Draw | Workspace::Canvas | Workspace::Photo
@@ -3700,17 +3739,21 @@ fn command_help(workspace: Workspace) -> serde_json::Map<String, Value> {
         }))
         .chain(
             gradient_presets_cli::verbs()
-                .filter(|_| matches!(workspace, Workspace::Draw | Workspace::Canvas)),
+                .filter(move |_| matches!(workspace, Workspace::Draw | Workspace::Canvas)),
         )
-        .chain(canvas::publication::verbs().filter(|_| workspace == Workspace::Canvas))
+        .chain(canvas::publication::verbs().filter(move |_| workspace == Workspace::Canvas))
         .chain(
             compound_cli::verbs()
                 .chain(envelope_cli::verbs())
                 .chain(appearance_cli::verbs())
                 .chain(vector_pdf_cli::VERBS.iter().copied())
                 .chain(draw_animation_import_cli::VERBS.iter().copied())
-                .filter(|_| workspace == Workspace::Draw),
+                .filter(move |_| workspace == Workspace::Draw),
         )
+}
+
+fn command_help(workspace: Workspace) -> serde_json::Map<String, Value> {
+    command_verbs(workspace)
         .map(|verb| {
             (
                 verb.into(),
@@ -4156,6 +4199,9 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ) => return photo::library::steps(op, a),
         ("import-xmp", _) => return Ok(vec![photo::sidecar::change(a)?]),
         ("develop", _) => return Ok(vec![photo::development::change(a)?]),
+        ("edit-print-layout" | "import-print-template", _) => {
+            return photo::print_layout::edit(op, a);
+        }
         ("edit-smart", [id, source]) => {
             let input = if source == "-" {
                 data(std::io::stdin().lock())?
@@ -4907,6 +4953,9 @@ fn run() -> Result<Option<Value>> {
     {
         return audio::run_clap_worker(&input[1..]).map(|()| None);
     }
+    if input.first().is_some_and(|arg| arg == "commands") {
+        return discovery_cli::run(&input[1..]).map(Some);
+    }
     if input.first().is_some_and(|arg| arg == "org") {
         return org_cli::run(&input[1..]);
     }
@@ -5421,6 +5470,10 @@ fn run() -> Result<Option<Value>> {
             | "preview-slides"
             | "preview-contact-sheet"
             | "export-contact-sheet"
+            | "read-print-layout"
+            | "render-print-page"
+            | "export-print-layout"
+            | "export-print-template"
             | "render-slide"
             | "read-chart"
             | "read-table"
@@ -5556,6 +5609,10 @@ fn run() -> Result<Option<Value>> {
                 photo::preview_repair(snapshot, args)
             }
             "export-photo" => photo::development::export(&snapshot, args),
+            "read-print-layout" => photo::print_layout::read(&snapshot, args),
+            "render-print-page" | "export-print-layout" | "export-print-template" => {
+                photo::print_layout::output(&snapshot, &op, args)
+            }
             "preview-contact-sheet" | "export-contact-sheet" => {
                 photo::contact_sheet::run(&snapshot, args, op == "export-contact-sheet")
             }
@@ -5677,6 +5734,9 @@ fn run() -> Result<Option<Value>> {
     };
     let saved = project.update(expected, edit).map_err(|e| e.to_string())?;
     let mut result = json!({"revision":saved.revision,"action":op});
+    if matches!(op.as_str(), "edit-print-layout" | "import-print-template") {
+        result["print"] = saved.document.photo_print_view()?;
+    }
     if let Some(count) = removed_slide_links {
         result["removed_slide_links"] = json!(count);
     }

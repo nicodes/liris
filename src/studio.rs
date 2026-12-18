@@ -17,6 +17,7 @@ mod library;
 mod material;
 mod organizations;
 mod photo_depth;
+mod photo_print;
 mod plugin_bounce;
 mod preferences;
 mod project_sync;
@@ -1192,6 +1193,9 @@ impl Studio {
         }
         if revisions::matches(endpoint) {
             return revisions::get(self, id, endpoint, query);
+        }
+        if matches!(endpoint, "photo-print-layout" | "photo-print-template") {
+            return photo_print::read(self, id, endpoint, query);
         }
         if photo_depth::matches(endpoint) {
             let (info, path) = self.map_project(id)?;
@@ -4275,6 +4279,9 @@ impl Studio {
                     &export_filename(&info.filename, None, "-slide-images.zip"),
                 )
             }
+            Post::PhotoPrint { project, pdf } => {
+                photo_print::render(self, project.as_deref(), pdf, &body, cancelled)
+            }
             Post::PhotoContactSheet { project, output } => {
                 let request: PhotoContactSheetRequest =
                     decode(&body, "Invalid photo contact sheet request")?;
@@ -4861,6 +4868,10 @@ enum Post {
         project: Option<String>,
         export: bool,
     },
+    PhotoPrint {
+        project: Option<String>,
+        pdf: bool,
+    },
     PhotoContactSheet {
         project: Option<String>,
         output: ContactOutput,
@@ -5388,6 +5399,17 @@ impl Post {
                         return Err(ApiError::invalid("Slide image export takes JSON options"));
                     }
                     return Ok(Self::ExportSlideImages(id.map(str::to_owned)));
+                }
+                if matches!(operation, "photo-print-page.png" | "photo-print.pdf") {
+                    if query.is_some() {
+                        return Err(ApiError::invalid(
+                            "Photo print rendering takes JSON options",
+                        ));
+                    }
+                    return Ok(Self::PhotoPrint {
+                        project: id.map(str::to_owned),
+                        pdf: operation == "photo-print.pdf",
+                    });
                 }
                 let contact_output = match operation {
                     "preview-photo-contact-sheet" => Some(ContactOutput::Plan),
@@ -7290,6 +7312,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/photo-dimensions.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/photo-print.js" => (
+            include_bytes!("../studio/photo-print.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/photo-depth.js" => (
             include_bytes!("../studio/photo-depth.js"),
             "text/javascript; charset=utf-8",
@@ -7775,6 +7801,7 @@ where
             PHOTO_LIST_LIMIT,
             "Expected photo request JSON of at most 8 KiB",
         ),
+        Post::PhotoPrint { .. } => (JSON, 4096, "Expected Photo print JSON of at most 4 KiB"),
         Post::PhotoContactSheet { .. } => (
             JSON,
             64 * 1024,

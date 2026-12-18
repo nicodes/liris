@@ -225,10 +225,13 @@ use raster::{
 pub use raster::{
     JPEG_IMPORT_MAX_BYTES, PHOTO_IMPORT_MAX_BATCH_BYTES, PHOTO_MAX_ALBUMS, PHOTO_MAX_FILTERS,
     PHOTO_MAX_LOCAL_COMPONENTS, PHOTO_MAX_LOCAL_MASKS, PHOTO_MAX_MASK_COMPONENTS,
-    PHOTO_MAX_MASK_WORK, PHOTO_MAX_NAME_CHARS, PHOTO_MAX_PHOTOS, PHOTO_XMP_MAX_BYTES,
-    PHOTO_XMP_MAX_TARGETS, PNG_IMPORT_MAX_BYTES, PhotoDevelopmentEdit, PhotoExportFormat,
-    PhotoLocalMask, PhotoQuery, PhotoXmpEdit, PhotoXmpScope, SEQUENCE_MAX_BYTES,
-    SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
+    PHOTO_MAX_MASK_WORK, PHOTO_MAX_NAME_CHARS, PHOTO_MAX_PHOTOS, PHOTO_PRINT_MAX_CELLS,
+    PHOTO_PRINT_MAX_PAGES, PHOTO_PRINT_MAX_TEMPLATES, PHOTO_PRINT_TEMPLATE_MAX_BYTES,
+    PHOTO_XMP_MAX_BYTES, PHOTO_XMP_MAX_TARGETS, PNG_IMPORT_MAX_BYTES, PhotoDevelopmentEdit,
+    PhotoExportFormat, PhotoLocalMask, PhotoPrintCell, PhotoPrintEdit, PhotoPrintFit,
+    PhotoPrintLayout, PhotoPrintMargins, PhotoPrintPaper, PhotoPrintRect, PhotoPrintSettings,
+    PhotoPrintStack, PhotoPrintTemplate, PhotoQuery, PhotoXmpEdit, PhotoXmpScope,
+    SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
 };
 pub use sculpt::{
     GLB_MAX_BYTES, GlbPlacement, MeshMapPlacement, OBJ_IMPORT_MAX_BYTES, ObjPlacement,
@@ -1441,6 +1444,9 @@ enum Change {
         id: String,
     },
     PlacePhoto(raster::PlacePhoto),
+    EditPhotoPrint {
+        edit: PhotoPrintEdit,
+    },
     AddAlbum {
         id: String,
         name: String,
@@ -1707,6 +1713,7 @@ impl Change {
             | Self::ImportXmp(_)
             | Self::RemovePhoto { .. }
             | Self::PlacePhoto(_)
+            | Self::EditPhotoPrint { .. }
             | Self::AddAlbum { .. }
             | Self::SetAlbum { .. }
             | Self::RemoveAlbum { .. }
@@ -3046,6 +3053,7 @@ impl Document {
             Change::ImportXmp(args) => self.import_xmp(args, photo_work, processed_pixels)?,
             Change::RemovePhoto { id } => self.remove_photo(&id)?,
             Change::PlacePhoto(args) => self.place_photo(args)?,
+            Change::EditPhotoPrint { edit } => self.edit_photo_print(edit)?,
             Change::AddAlbum { id, name } => self.add_photo_album(id, name)?,
             Change::SetAlbum { id, name } => self.set_photo_album(&id, name)?,
             Change::RemoveAlbum { id } => self.remove_photo_album(&id)?,
