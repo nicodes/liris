@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::{Result, read_source};
 
 pub(crate) mod chart;
+pub(crate) mod compare;
 pub(crate) mod pivot;
 pub(crate) mod table;
 
@@ -66,6 +67,8 @@ pub(super) const VERBS: &[&str] = &[
     "format-text",
     "move-paragraph",
     "remove-paragraph",
+    "compare",
+    "accept-comparison",
     "read-review",
     "propose-paragraph",
     "accept-change",

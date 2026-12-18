@@ -3886,3 +3886,51 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #canvas-layout-suggestion-members{list-style:none;padding:0;max-block-size:18rem;overflow:auto}
 #canvas-layout-suggestion-members li{display:grid;gap:.25rem;padding:.45rem 0;border-bottom:1px solid #475c62;overflow-wrap:anywhere}
 #canvas-layout-suggestion-members small{color:#b7c7cc}
+
+#docs-compare-dialog{
+  --line:#41414c;--input:#191a1f;--ink:#eeeef3;--muted:#a2a3ae;--accent:#b09aff;
+  --primary:#8561f5;--button:white;
+  width:min(800px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:14px;overflow:auto;color:var(--ink)
+}
+#docs-compare-dialog[open]{display:flex;flex-direction:column}
+.docs-compare-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.docs-compare-heading h2{margin:0;font-size:17px}
+#docs-compare-form{display:flex;flex-wrap:wrap;align-items:end;gap:8px;margin-top:12px}
+#docs-compare-form label{display:grid;gap:4px;min-width:0;font-size:12px}
+#docs-compare-file{max-width:100%}
+#docs-compare-status{font-size:12px;min-height:1em;margin:8px 0}
+#docs-compare-selection{display:flex;justify-content:space-between;gap:8px;margin-bottom:5px;font-size:12px}
+#docs-compare-changes{min-height:0;overflow:auto;scrollbar-width:thin}
+#docs-compare-changes:empty{display:none}
+#docs-compare-changes article{margin:5px 0;padding:8px;border:1px solid var(--line);border-radius:6px;font-size:12px}
+#docs-compare-dialog input[type=checkbox]{accent-color:var(--accent)}
+#docs-compare-changes article:has(input:checked){border-color:var(--accent);background:#b09aff0f}
+#docs-compare-changes article>label{display:flex;gap:5px;align-items:center;font-weight:650}
+#docs-compare-changes article>p{margin:4px 0;color:var(--muted)}
+.docs-compare-sides{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:8px;margin-top:7px}
+.docs-compare-sides section{min-width:0;border-radius:4px;padding:6px;background:var(--input)}
+.docs-compare-sides h4{margin:0;font-size:11px;color:var(--muted)}
+.docs-compare-text{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.docs-compare-text ins{color:var(--ink);background:#4c9c6640}
+.docs-compare-text del{color:var(--ink);background:#bd665940}
+#docs-compare-dialog footer{margin-top:8px;display:flex;justify-content:end}
+#docs-compare-accept{min-height:36px}
+.docs-compare-character-detail{margin-top:7px;color:var(--muted)}
+.docs-compare-character-detail summary{cursor:pointer;width:max-content;max-width:100%}
+.docs-compare-character-detail summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.docs-compare-character-detail>div{display:grid;grid-template-columns:4em minmax(0,1fr);gap:6px;margin:3px 0 0}
+.docs-compare-character-detail span{font:11px/1.45 var(--mono);color:var(--ink);overflow-wrap:anywhere}
+#photo-perspective-dialog{inline-size:min(42rem,calc(100vw - 1.5rem));max-block-size:calc(100dvh - 1.5rem);overflow:auto}
+#photo-perspective-dialog header{display:flex;align-items:center;justify-content:space-between;gap:.6rem}
+#photo-perspective-dialog fieldset{margin:0;min-width:0}
+#photo-perspective-source{width:100%;height:clamp(10rem,32vh,19rem);touch-action:none;background:#24363c;display:block;margin-bottom:.65rem}
+#photo-perspective-source polygon{fill:#57b9ae12;stroke:#dbfcf8;stroke-width:1.5px;vector-effect:non-scaling-stroke;pointer-events:none}
+#photo-perspective-source circle{fill:#dbfcf8;stroke:transparent;stroke-width:24px;vector-effect:non-scaling-stroke;cursor:grab}
+#photo-perspective-source circle:active{cursor:grabbing}
+.photo-perspective-corners,.photo-perspective-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem;margin-bottom:.65rem}
+.photo-perspective-corners fieldset{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.3rem;border:1px solid #485960;border-radius:.3rem;padding:.3rem .45rem .45rem}
+.photo-perspective-corners legend{padding:0 .3rem}
+.photo-perspective-options{grid-template-columns:repeat(3,minmax(0,1fr))}
+#photo-perspective-dialog label{display:grid;gap:.25rem;min-width:0}
+#photo-perspective-dialog input,#photo-perspective-dialog select{width:100%;min-width:0}
+#photo-perspective-output{display:block;max-width:100%;max-height:28vh;object-fit:contain;margin-bottom:.65rem;background:#24363c}

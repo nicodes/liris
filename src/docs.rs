@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Document, valid_layer_id};
 
+pub(crate) mod compare;
 mod docx;
 mod grid;
 pub use grid::ODS_MEDIA_TYPE;

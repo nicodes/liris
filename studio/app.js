@@ -435,6 +435,7 @@ function mount() {
         <button type="button" data-vector-pdf data-action="vector-pdf:export" aria-haspopup="dialog" hidden>${icon('download')}Export drawing PDF or AI…</button>
         <button type="button" id="import-svg">${icon('folder-open')}Import SVG…</button>
         <button type="button" data-action="open-depth-photo">Open high-depth Photo…</button>
+        <button type="button" id="photo-perspective-open" aria-haspopup="dialog" hidden>Perspective crop…</button>
         <button type="button" id="photo-dimensions-open" aria-haspopup="dialog" hidden>Image dimensions…</button>
         <button type="button" id="photo-depth-edit-menu" data-action="photo-depth-edit" hidden>Exposure and crop…</button>
         <button type="button" data-action="open-png" title="JPEG, PNG, OpenRaster, PSD or PSB">${icon('image')}Open image as project…</button>
@@ -785,7 +786,7 @@ function mount() {
       <button type="button" data-action="view-fit:artboard"><span>Fit artboard</span><kbd>0</kbd></button>
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
     </div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -1043,6 +1044,7 @@ function mount() {
   setupPhotoSmartObjects()
   PhotoDepth.bind()
   PhotoDimensions.bind()
+  PhotoPerspective.bind()
   setupNewRaster()
   setupType()
   setupSheets()
@@ -1107,6 +1109,7 @@ function mount() {
     isCurrent: (revision, active) => downloadIsCurrent(revision, () => active() && mode === 'docs'),
   })
   setupDocsReview()
+  docsComparison.install()
   setupSheetAttachment()
   setupSheetExport()
   $('#sculpt-texture-file').addEventListener('change', uploadSculptTexture)
@@ -4794,6 +4797,7 @@ function syncWorkspace() {
   const photo = mode === 'photo', imageExport = $('#png-settings')
   $('#photo-library-open').hidden=!photo
   PhotoDimensions.sync()
+  PhotoPerspective.sync()
   imageExport.hidden = video || audio || docs || sculpt
   imageExport.setAttribute('popovertarget', photo ? 'photo-export-menu' : 'png-export')
   imageExport.setAttribute('aria-label', photo ? 'Export image' : 'Image export settings')
@@ -19169,6 +19173,7 @@ function docsReviewPanel() {
     </div></article>`
   return `<section class="block docs-review-pane" aria-labelledby="docs-review-heading">
     <h3 id="docs-review-heading" tabindex="-1">Review</h3>
+    <button type="button" id="docs-compare-open" data-action="docs-compare-open" aria-haspopup="dialog">Compare documents</button>
     <label class="review-track"><input type="checkbox" id="docs-track-edits" ${trackParagraphEdits ? 'checked' : ''}>Track paragraph edits</label>
     ${trackParagraphEdits ? `<label for="docs-review-author">Review author</label>
       <input id="docs-review-author" autocomplete="off" maxlength="128" value="${escape(reviewAuthor)}">
@@ -19571,6 +19576,7 @@ async function docsAction(action, value, control) {
     return
   }
   if (mode !== 'docs' || docsView !== 'document' || docsWorking || busy) return
+  if (action === 'docs-compare-open') { docsComparison.open(); return }
   if (action === 'docs-review-panel' || action === 'docs-review-anchor' || action.startsWith('docs-proposal-') || action.startsWith('docs-comment-')) {
     return actOnDocsReview(action, value, control)
   }
@@ -29470,6 +29476,7 @@ async function importPhoto(event) {
 function syncLayeredPhotoButtons() {
   PhotoDepth.sync()
   PhotoDimensions.sync()
+  PhotoPerspective.sync()
   const masked = doc.layers.some(layer => Boolean(layer.raster?.mask))
   const smart = doc.layers.some(layer => Boolean(layer.raster?.smart))
   $('#photo-mask-export-note').hidden = !masked || smart

@@ -1,6 +1,7 @@
 mod action_recipes;
 mod asset_links;
 mod desktop;
+mod docs_compare;
 mod draw_animation;
 mod extensions;
 mod project_handoff;
@@ -669,6 +670,13 @@ pub(super) fn help() -> Value {
         "requires_same_origin":true,
         "scope":crate::fonts_cli::help()
     });
+    help["docs_compare"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/compare-docs",
+        "accept":"POST [PROJECT_PREFIX]/accept-docs-comparison",
+        "preview_fields":{"revision":"integer","source":"base64-encoded revised bytes","format":"txt|docx|native","granularity":"word|character"},
+        "accept_fields":{"plan":"preview plan digest","changes":"array of change IDs, omitted to accept all"},
+        "input_limit":liris::DOCS_COMPARE_MAX_INPUT_BYTES,
+    });
     help["sheet_pivots"] = json!({
         "edit":"POST [PROJECT_PREFIX]/apply",
         "state":"GET [PROJECT_PREFIX]/state",
@@ -823,7 +831,10 @@ pub(super) fn help() -> Value {
     help["photo_dimensions"] = json!({
         "read":"GET [PROJECT_PREFIX]/photo-dimensions?revision=N",
         "edit":"POST [PROJECT_PREFIX]/apply with edit_photo_dimensions",
-        "example":{"op":"edit_photo_dimensions","edit":{"action":"set_density","resolution":{"x_ppi":300,"y_ppi":300}}}
+        "example":{"op":"edit_photo_dimensions","edit":{"action":"set_density","resolution":{"x_ppi":300,"y_ppi":300}}},
+        "perspective_geometry":"POST [PROJECT_PREFIX]/preview-edit with revision and change",
+        "perspective_png":"POST [PROJECT_PREFIX]/photo-perspective-preview.png with revision and crop",
+        "perspective_change":{"op":"edit_photo_dimensions","edit":{"action":"perspective_crop","crop":{"corners":[[12,10],[98,15],[111,72],[25,82]],"width":90,"interpolation":"bicubic"}}}
     });
     help["local_extensions"] = json!({
         "registry":"GET /extensions",
@@ -3349,6 +3360,9 @@ impl Studio {
                 )
             }
             Post::AssetLink(request) => request.run(self, &body, filename),
+            Post::DocsCompare(project, accept) => {
+                docs_compare::post(self, project.as_deref(), &body, accept)
+            }
             Post::GradientPresets(project) => {
                 gradient_presets::post(self, project.as_deref(), &body)
             }
@@ -4535,8 +4549,32 @@ impl Studio {
                 let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
                 Ok(response(StatusCode::OK, PNG, body))
             }
+            Post::PhotoPerspectivePreview(project) => {
+                let request: PhotoPerspectivePreview =
+                    decode(&body, "Invalid perspective preview body")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let slot = Arc::clone(&self.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let bytes = snapshot
+                    .document
+                    .preview_photo_perspective_png(request.crop)
+                    .map_err(render_error)?;
+                let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                Ok(response(StatusCode::OK, PNG, body))
+            }
             Post::PreviewEdit(project) => {
-                let request: PreviewEdit = decode(&body, "Invalid cut preview body")?;
+                let request: PreviewEdit = decode(&body, "Invalid edit preview body")?;
                 let (_, path) = self.map_project(project.as_deref())?;
                 let snapshot = ProjectFile::new(path)
                     .read()
@@ -4633,6 +4671,13 @@ struct PreviewRepair {
     revision: u64,
     change: Value,
     board: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PhotoPerspectivePreview {
+    revision: u64,
+    crop: liris::PhotoPerspectiveCrop,
 }
 
 #[derive(Deserialize)]
@@ -4910,6 +4955,7 @@ struct SimplifyPathRequest {
 }
 
 enum Post {
+    DocsCompare(Option<String>, bool),
     GradientPresets(Option<String>),
     AssetLink(asset_links::Request),
     Preferences(preferences::Request),
@@ -4970,6 +5016,7 @@ enum Post {
     PlaceMov(Option<String>, MovPlacement),
     PreviewEdit(Option<String>),
     PreviewRepair(Option<String>),
+    PhotoPerspectivePreview(Option<String>),
     Prototype(Option<String>),
     Photos(Option<String>),
     PreviewDevelopment(Option<String>),
@@ -5058,6 +5105,15 @@ enum Edit {
 impl Post {
     fn from_path(path: &str, query: Option<&str>) -> ApiResult<Self> {
         let (project, endpoint) = project_route(path);
+        if matches!(endpoint, "compare-docs" | "accept-docs-comparison") {
+            if query.is_some() {
+                return Err(ApiError::invalid("Document comparison takes JSON options"));
+            }
+            return Ok(Self::DocsCompare(
+                project.map(str::to_owned),
+                endpoint == "accept-docs-comparison",
+            ));
+        }
         if endpoint == "gradient-presets" {
             if query.is_some() {
                 return Err(ApiError::invalid("Gradient preset edits take JSON options"));
@@ -5608,9 +5664,15 @@ impl Post {
                     }
                     return Ok(Self::PreviewRepair(id.map(str::to_owned)));
                 }
+                if operation == "photo-perspective-preview.png" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Perspective preview takes JSON options"));
+                    }
+                    return Ok(Self::PhotoPerspectivePreview(id.map(str::to_owned)));
+                }
                 if operation == "preview-edit" {
                     if query.is_some() {
-                        return Err(ApiError::invalid("Cut preview takes JSON options"));
+                        return Err(ApiError::invalid("Edit preview takes JSON options"));
                     }
                     return Ok(Self::PreviewEdit(id.map(str::to_owned)));
                 }
@@ -7463,6 +7525,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/photo-dimensions.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/photo-perspective.js" => (
+            include_bytes!("../studio/photo-perspective.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/photo-print.js" => (
             include_bytes!("../studio/photo-print.js"),
             "text/javascript; charset=utf-8",
@@ -7493,6 +7559,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/slide-masters.js" => (
             include_bytes!("../studio/slide-masters.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/docs-compare.js" => (
+            include_bytes!("../studio/docs-compare.js"),
             "text/javascript; charset=utf-8",
         ),
         "/docs-report.js" => (
@@ -7668,6 +7738,11 @@ where
             JSON,
             strip_silence::MAX_BODY,
             "Expected strip silence options and revision",
+        ),
+        Post::DocsCompare(..) => (
+            JSON,
+            docs_compare::LIMIT,
+            "Choose a revised document of at most 16 MiB",
         ),
         Post::GradientPresets(_) => (
             JSON,
@@ -7990,6 +8065,11 @@ where
             JSON,
             liris::ACTION_MAX_BYTES + 16 * 1024,
             "Expected a bounded action recipe JSON request",
+        ),
+        Post::PhotoPerspectivePreview(..) => (
+            JSON,
+            8 * 1024,
+            "Expected a perspective preview JSON body of at most 8 KiB",
         ),
         Post::PreviewOutline(..)
         | Post::PreviewColors(..)

@@ -5,6 +5,12 @@ use super::{
 };
 use crate::Document;
 
+mod perspective;
+pub use perspective::{
+    PHOTO_PERSPECTIVE_MAX_COORDINATE, PhotoInterpolation, PhotoPerspectiveCrop,
+    PhotoPerspectiveReport,
+};
+
 const METERS_PER_INCH: f64 = 0.0254;
 pub const PHOTO_MIN_PPI: f64 = 1.0;
 pub const PHOTO_MAX_PPI: f64 = 10_000.0;
@@ -115,6 +121,9 @@ pub enum PhotoDimensionEdit {
         target: Option<[u32; 2]>,
         #[serde(default)]
         resolution: Option<PhotoResolution>,
+    },
+    PerspectiveCrop {
+        crop: PhotoPerspectiveCrop,
     },
 }
 
@@ -243,8 +252,56 @@ impl Document {
                 )?;
                 self.print_density = density.or(self.print_density);
             }
+            PhotoDimensionEdit::PerspectiveCrop { crop } => {
+                let (plan, next) = self.photo_perspective_plan(&crop, *processed)?;
+                let target = [plan.report.width, plan.report.height];
+                self.remap_photo_pixels(target, |pixels, _| plan.pixels(pixels))?;
+                self.print_density = plan.report.density;
+                *processed = next;
+            }
         }
         Ok(())
+    }
+
+    /// Checks the crop and returns its output geometry without modifying the document.
+    pub fn preview_photo_perspective_crop(
+        &self,
+        crop: &PhotoPerspectiveCrop,
+    ) -> Result<PhotoPerspectiveReport, String> {
+        Ok(self.photo_perspective_plan(crop, 0)?.0.report)
+    }
+
+    /// Renders the same PNG that exporting this crop after applying it would produce.
+    pub fn preview_photo_perspective_png(
+        &self,
+        crop: PhotoPerspectiveCrop,
+    ) -> Result<Vec<u8>, String> {
+        let mut preview = self.clone();
+        preview.edit_photo_dimensions(PhotoDimensionEdit::PerspectiveCrop { crop }, &mut 0)?;
+        preview.render_png(None, 1, None)
+    }
+
+    fn photo_perspective_plan(
+        &self,
+        crop: &PhotoPerspectiveCrop,
+        processed: u64,
+    ) -> Result<(perspective::Plan, u64), String> {
+        let [width, height] = self.photo_geometry().ok_or(
+            "Perspective crop requires an unlocked, unmasked, untransformed full-canvas 8-bit raster layer without groups or artboards",
+        )?;
+        let plan = perspective::Plan::new([width, height], self.print_density, crop)?;
+        let originals = self.layers[0]
+            .raster
+            .as_ref()
+            .is_some_and(|raster| raster.original.is_some());
+        let cost = (pixel_count(width, height)
+            + pixel_count(plan.report.width, plan.report.height))
+            * (1 + u64::from(originals));
+        let next = processed + cost;
+        if next > MAX_RASTER_EDIT_PIXELS {
+            return Err("Perspective crop exceeds the raster-edit pixel budget".into());
+        }
+        Ok((plan, next))
     }
 
     fn checked_photo_geometry(&self) -> Result<[u32; 2], String> {
@@ -277,13 +334,29 @@ impl Document {
         if next > MAX_RASTER_EDIT_PIXELS {
             return Err("Crop or resize exceeds the raster-edit pixel budget".into());
         }
+        self.remap_photo_pixels(target, |pixels, stride| {
+            Ok(sample_pixels(pixels, stride, crop, target))
+        })?;
+        *processed = next;
+        Ok(())
+    }
+
+    fn remap_photo_pixels(
+        &mut self,
+        [new_width, new_height]: [u32; 2],
+        remap: impl Fn(&[u8], u32) -> Result<Vec<u8>, String>,
+    ) -> Result<(), String> {
+        let raster = self.layers[0]
+            .raster
+            .as_ref()
+            .expect("checked raster canvas");
         let render_asset = |id: &str| {
             let asset = self
                 .assets
                 .image(id)
                 .ok_or("The current Photo asset is missing")?;
             let (source_width, _, pixels) = decode_rgba(&asset.png, true)?;
-            let output = sample_pixels(&pixels, source_width, crop, target);
+            let output = remap(&pixels, source_width)?;
             let image = encode_image(new_width, new_height, output)?;
             Ok::<_, String>((digest(&image.png), image))
         };
@@ -303,7 +376,6 @@ impl Document {
         layer.height = f64::from(new_height);
         self.width = layer.width;
         self.height = layer.height;
-        *processed = next;
         Ok(())
     }
 }

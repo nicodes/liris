@@ -34,11 +34,13 @@
   <script src="/symbols.js" defer></script>
 <script src="/compositions.js" defer></script>
 <script src="/photo-dimensions.js" defer></script>
+<script src="/photo-perspective.js" defer></script>
 <script src="/photo-depth.js" defer></script>
 <script src="/photo-print.js" defer></script>
 <script src="/pdf-editor.js" defer></script>
 <script src="/aaf.js" defer></script>
 <script src="/docs-report.js" defer></script>
+<script src="/docs-compare.js" defer></script>
 <script src="/animation-exchange.js" defer></script>
 <script src="/multicam.js" defer></script>
 <script src="/motion-scene.js" defer></script>
@@ -57,6 +59,24 @@
 </head>
 <body>
 <main id="studio" class="studio"><p class="loading" role="status">Opening project…</p></main>
+<dialog id="docs-compare-dialog" aria-labelledby="docs-compare-heading">
+  <header class="docs-compare-heading">
+    <h2 id="docs-compare-heading">Compare documents</h2>
+    <button type="button" id="docs-compare-close">Close</button>
+  </header>
+  <form id="docs-compare-form">
+    <label>Revised document<input type="file" id="docs-compare-file" accept=".txt,.docx,.json" required></label>
+    <label>Text detail<select id="docs-compare-level"><option value="word">Word</option><option value="character">Character</option></select></label>
+    <button type="submit" id="docs-compare-preview">Compare</button>
+  </form>
+  <p id="docs-compare-status" role="status"></p>
+  <div id="docs-compare-selection" hidden>
+    <label><input type="checkbox" id="docs-compare-all"> Select all available changes</label>
+    <span id="docs-compare-selected-count"></span>
+  </div>
+  <div id="docs-compare-changes" aria-label="Paragraph changes" tabindex="0"></div>
+  <footer><button type="button" class="cta" id="docs-compare-accept" disabled>Accept selected</button></footer>
+</dialog>
 <dialog id="guide"></dialog>
 <dialog id="new-project" aria-labelledby="new-project-heading">
   <form>

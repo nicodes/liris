@@ -122,7 +122,7 @@ impl Delta {
 }
 
 impl Document {
-    /// Previews a timing or note edit without changing the document.
+    /// Previews a supported edit without changing the document.
     pub fn preview_edit(&self, change: Value) -> Result<Value, String> {
         let change = Change::parse(&change).map_err(|error| error.to_string())?;
         match &change {
@@ -134,6 +134,12 @@ impl Document {
                 return self.preview_note_tool(pattern, notes, *tool);
             }
             Change::ApplyLayoutSuggestion(args) => return self.preview_layout_suggestion(args),
+            Change::EditPhotoDimensions {
+                edit: crate::PhotoDimensionEdit::PerspectiveCrop { crop },
+            } => {
+                return serde_json::to_value(self.preview_photo_perspective_crop(crop)?)
+                    .map_err(|error| error.to_string());
+            }
             Change::SetSpan { id, start, end } => {
                 return self.preview_span(
                     id,

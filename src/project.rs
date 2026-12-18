@@ -151,6 +151,20 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes a rectified Photo preview without replacing an existing file.
+    pub fn write_photo_perspective_preview(
+        &self,
+        path: &Path,
+        crop: crate::PhotoPerspectiveCrop,
+    ) -> Result<usize, ProjectError> {
+        let png = self
+            .document
+            .preview_photo_perspective_png(crop)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &png, false)?;
+        Ok(png.len())
+    }
+
     /// Writes an editable Penpot package without replacing an existing file.
     pub fn write_penpot(
         &self,
@@ -2113,6 +2127,55 @@ impl ProjectFile {
         self.load().map(StoredProject::into_snapshot)
     }
 
+    /// Compares the accepted paragraph story at one saved project revision.
+    pub fn compare_docs(
+        &self,
+        revised: &Document,
+        granularity: crate::CompareGranularity,
+        expected: Option<u64>,
+    ) -> Result<Value, ProjectError> {
+        let snapshot = self.read()?;
+        if expected.is_some_and(|expected| expected != snapshot.revision) {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        let mut plan = snapshot
+            .document
+            .compare_paragraphs(revised, granularity)
+            .map_err(ProjectError::InvalidEdit)?;
+        plan["revision"] = serde_json::json!(snapshot.revision);
+        Ok(plan)
+    }
+
+    /// Applies reviewed paragraph changes in a single guarded Undo step.
+    pub fn accept_doc_comparison(
+        &self,
+        revised: &Document,
+        granularity: crate::CompareGranularity,
+        expected: u64,
+        digest: &str,
+        selected: Option<&[usize]>,
+    ) -> Result<Snapshot, ProjectError> {
+        let snapshot = self.read()?;
+        if expected != snapshot.revision {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        let patch = snapshot
+            .document
+            .prepare_paragraph_comparison(revised, granularity, digest, selected)
+            .map_err(ProjectError::InvalidEdit)?;
+        if patch.is_empty() {
+            return Ok(snapshot);
+        }
+        self.update(
+            Some(expected),
+            ProjectEdit::Batch(EditBatch(vec![Change::ApplyParagraphComparison(patch)])),
+        )
+    }
+
     /// Measures a simplification against the guarded saved path without writing.
     pub fn preview_simplify_path(
         &self,
@@ -2634,9 +2697,7 @@ impl ProjectFile {
         if bytes.len() as u64 > MAX_FILE_BYTES {
             return Err(ProjectError::InputTooLarge);
         }
-        let project: StoredProjectData =
-            serde_json::from_slice(&bytes).map_err(ProjectError::InvalidProject)?;
-        project.load()
+        decode_project(&bytes)
     }
 
     pub(crate) fn lock(&self) -> Result<File, ProjectError> {
@@ -2657,6 +2718,16 @@ impl ProjectFile {
         verify_lock_path(&file, &path)?;
         Ok(file)
     }
+}
+
+fn decode_project(bytes: &[u8]) -> Result<StoredProject, ProjectError> {
+    let project: StoredProjectData =
+        serde_json::from_slice(bytes).map_err(ProjectError::InvalidProject)?;
+    project.load()
+}
+
+pub(crate) fn read_project_document(bytes: &[u8]) -> Result<Document, ProjectError> {
+    Ok(decode_project(bytes)?.document)
 }
 
 impl StoredProject {

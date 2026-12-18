@@ -54,6 +54,9 @@ pub use vector_pdf::PreparedVectorPdf;
 mod docs;
 pub use docs::ODS_MEDIA_TYPE;
 pub use docs::XLSM_VBA_MAX_BYTES;
+pub use docs::compare::{
+    CompareGranularity, DOCS_COMPARE_MAX_INPUT_BYTES, DOCS_COMPARE_MAX_WORK, DocsCompareFormat,
+};
 pub use docs::pdf::{
     PDF_IDENTITY_MAX_BYTES, PDF_IMPORT_MAX_BYTES, PDF_MAX_ANNOTATIONS, PDF_MAX_FIELD_BYTES,
     PDF_MAX_FIELD_WIDGETS, PDF_MAX_FIELDS, PDF_MAX_LOCATIONS, PDF_MAX_NOTE_BYTES, PDF_MAX_PAGES,
@@ -129,8 +132,9 @@ use raster::depth::{DepthEdit, DepthPhoto};
 pub use raster::depth::{DepthExport, DepthFormat, PHOTO_DEPTH_MAX_BYTES};
 mod raster;
 pub use raster::dimensions::{
-    DensityUnit, PHOTO_MAX_PPI, PHOTO_MIN_PPI, PhotoDimensionEdit, PhotoDimensions,
-    PhotoResolution, PrintDensity,
+    DensityUnit, PHOTO_MAX_PPI, PHOTO_MIN_PPI, PHOTO_PERSPECTIVE_MAX_COORDINATE,
+    PhotoDimensionEdit, PhotoDimensions, PhotoInterpolation, PhotoPerspectiveCrop,
+    PhotoPerspectiveReport, PhotoResolution, PrintDensity,
 };
 pub use raster::{
     ASSET_VARIANT_MAX_BYTES, AssetLinkEdit, AssetLinkReview, AssetVariant, LinkedAsset,
@@ -1207,6 +1211,9 @@ enum Change {
     RemoveParagraph {
         id: String,
     },
+    #[serde(skip_deserializing)]
+    ApplyParagraphComparison(docs::compare::ComparisonPatch),
+
     MoveParagraph {
         id: String,
         index: usize,
@@ -1804,6 +1811,7 @@ impl Change {
             | Self::ReplyComment(_)
             | Self::ResolveComment { .. }
             | Self::RemoveParagraph { .. }
+            | Self::ApplyParagraphComparison(_)
             | Self::MoveParagraph { .. }
             | Self::AddSlide { .. }
             | Self::SetSlide { .. }
@@ -2924,6 +2932,7 @@ impl Document {
             Change::ReplyComment(edit) => self.reply_comment(edit)?,
             Change::ResolveComment { id, resolved } => self.resolve_comment(&id, resolved)?,
             Change::RemoveParagraph { id } => self.remove_paragraph(&id)?,
+            Change::ApplyParagraphComparison(patch) => self.apply_paragraph_comparison(patch)?,
             Change::MoveParagraph { id, index } => self.move_paragraph(&id, index)?,
             Change::AddSlide { id, after, patch } => self.add_slide(id, patch, after.as_deref())?,
             Change::SetSlide { id, patch } => self.set_slide(&id, patch)?,

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ec16e7d7d4590081932cac0988f8f1ec370a84471fa7f1672cae6bb87d53705a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8edf21a426b9971204169c0ca51b091de1f441b6b46f296ffd98451824fff7a3 -->
 
 # Liris
 
@@ -1278,6 +1278,21 @@ liris photo read-dimensions label-proof.json
 ```
 
 A PNG stores density as whole pixels per metre. Converting to pixels per inch can introduce a small rounding difference. A unitless ratio describes pixel aspect only. Missing or zero density leaves the print size unknown. Valid unequal axes are retained.
+
+## Straighten a photographed page
+
+In **Photo**, open the project menu and choose **Perspective crop**. Drag the four corners or enter their pixel coordinates. Use **Preview crop** to check the edges before **Apply crop**. Supply the points in order, starting at the page’s upper left and continuing to the upper right, lower right and lower left.
+
+```sh
+liris photo import flat-print.json stamp.png
+liris photo preview-perspective-crop flat-print.json --corners '[[18,14],[178,20],[186,140],[9,148]]' --width 240 --output preview-crop.png --if-revision 0
+liris photo perspective-crop flat-print.json --corners '[[18,14],[178,20],[186,140],[9,148]]' --width 240 --if-revision 0
+liris photo render flat-print.json corrected.png
+```
+
+The preview PNG matches the applied result and leaves the project unchanged. Set both output dimensions to specify the page shape. With one or neither dimension supplied, Liris estimates the proportions using the longest opposing edges. Use `--interpolation nearest` for hard pixel edges, `bilinear` for a smoother result or the default `bicubic`. Reversing the corner order can mirror the image.
+
+Start with one unlocked, unmasked 8-bit image covering the canvas without a transform. The four points must enclose a convex shape. A crop outside the image can introduce transparent edges.
 
 ## Keep highlight detail in Photo
 
@@ -3545,6 +3560,23 @@ The first nonblank row supplies the field names. Matching ignores capitalization
 The preview includes the record count, source row, available fields, styled paragraphs and revision. To download what you reviewed, use that revision with `--if-revision`. Both commands leave the template and source sheet unchanged. Record numbers start at 1 and both range limits are inclusive. Omit the limits to include everyone.
 
 DOCX preserves the style at the first opening brace and starts each letter on a new page. TXT and Markdown omit inline marks. Downloads require at least one field. The merged document must fit the document limits, including 4,096 paragraphs and 1 MiB of text. Split large lists into smaller ranges.
+
+### Compare two drafts
+
+Open **Docs → Review → Compare documents** and choose a revised TXT, DOCX or Liris project. Choose **Word** or **Character** for the detail displayed within each paragraph. Select the paragraphs to keep from the revision and choose **Accept selected**. Undo restores the earlier draft in one step.
+
+```sh
+printf '%s\n%s\n%s' 'Museum shop' 'Open until five.' 'Admission is free.' > museum.txt
+printf '%s\n%s\n%s' 'Museum shop' 'Open until six.' 'Admission is free on Fridays.' > updates.txt
+liris docs import museum.json museum.txt
+liris docs compare museum.json updates.txt --if-revision 0 > changes.json
+liris docs accept-comparison museum.json updates.txt --changes 1 --plan "$(python3 -c 'import json; print(json.load(open("changes.json"))["plan"])')" --if-revision 0
+liris docs export museum.json hours.txt --format txt
+```
+
+Here only the closing time changes. Python 3 reads the plan digest from the preview. Use `--changes 1,3` for several paragraph changes or `--all` for every change. Repeat the same `--level` option on both commands. A revised file that changes the plan or a new project revision needs a fresh comparison.
+
+For stdin, use `-` and specify `--format txt`, `--format docx` or `--format native`. This workflow compares paragraph text, styles, marks and page breaks. Rich report blocks and incoming comments or unresolved proposals need separate review. Other workspaces in a project stay separate.
 
 ### Review a draft
 

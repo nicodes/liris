@@ -16241,3 +16241,97 @@ fn studio_pivot_controls_create_details_atomically_with_revision_checks() {
         .assert_status(200);
     assert_eq!(state()["docs"], before["docs"]);
 }
+
+#[test]
+fn studio_docs_paragraph_comparison_guards_reviewed_selections_and_preserves_conflicts() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let state = || studio.get("/state").json();
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"add_paragraph","id":"intro","text":"North"},
+        {"op":"add_paragraph","id":"middle","text":"Ridge"},
+        {"op":"add_paragraph","id":"end","text":"Camp 🍎"},
+        {"op":"propose_paragraph","id":"draft","paragraph":"intro","author":"Jen","text":"North route"}
+    ]})).assert_status(200);
+    let before = state();
+    let saved = fs::read(&studio.project).unwrap();
+    let source = STANDARD.encode("South\nRidge\nCamp 🍐\nShelter");
+    let preview = studio.post(
+        "/compare-docs",
+        json!({"revision":1,"format":"txt","source":source,"granularity":"character"}),
+    );
+    preview.assert_status(200);
+    let plan = preview.json();
+    assert_eq!(plan["revision"], 1);
+    assert_eq!(plan["changes"][0]["blocked"], true);
+    assert_eq!(
+        plan["changes"][1]["text_changes"][0]["original"]["text"],
+        "🍎"
+    );
+    assert_eq!(plan["changes"][2]["kind"], "insert");
+    assert_eq!(fs::read(&studio.project).unwrap(), saved);
+
+    let request = |revision, digest: &Value, choices: Value, text: &str| json!({"revision":revision,"format":"txt","source":text,"granularity":"character","plan":digest,"changes":choices});
+    studio
+        .post(
+            "/accept-docs-comparison",
+            request(0, &plan["plan"], json!([2]), &source),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/accept-docs-comparison",
+            request(1, &plan["plan"], json!([1, 2]), &source),
+        )
+        .assert_status(422);
+    studio
+        .post(
+            "/accept-docs-comparison",
+            request(
+                1,
+                &plan["plan"],
+                json!([2]),
+                &STANDARD.encode("South\nRidge\nCamp 🍇\nShelter"),
+            ),
+        )
+        .assert_status(422);
+    studio
+        .post(
+            "/accept-docs-comparison",
+            request(1, &plan["plan"], Value::Null, &source),
+        )
+        .assert_status(400);
+    studio
+        .post(
+            "/compare-docs",
+            json!({"revision":1,"format":"native","source":STANDARD.encode(&saved)}),
+        )
+        .assert_status(422);
+    studio
+        .post(
+            "/compare-docs",
+            json!({"revision":1,"format":"docx","source":STANDARD.encode(b"bad package")}),
+        )
+        .assert_status(400);
+    assert_eq!(fs::read(&studio.project).unwrap(), saved);
+
+    let result = studio.post(
+        "/accept-docs-comparison",
+        request(1, &plan["plan"], json!([2, 3]), &source),
+    );
+    result.assert_status(200);
+    assert_eq!(result.json()["revision"], 2);
+    let accepted = state();
+    assert_eq!(accepted["docs"]["paragraphs"][0]["text"], "North");
+    assert_eq!(accepted["docs"]["paragraphs"][2]["id"], "end");
+    assert_eq!(accepted["docs"]["paragraphs"][2]["text"], "Camp 🍐");
+    assert_eq!(accepted["docs"]["paragraphs"][3]["text"], "Shelter");
+    assert_eq!(accepted["docs"]["review"], before["docs"]["review"]);
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(state()["docs"], before["docs"]);
+}

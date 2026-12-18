@@ -1,16 +1,55 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 use liris::{
-    EditBatch, PHOTO_MAX_PPI, PHOTO_MIN_PPI, PhotoDimensionEdit, PhotoResolution, ProjectEdit,
-    ProjectError, ProjectFile, Snapshot,
+    EditBatch, PHOTO_MAX_PPI, PHOTO_MIN_PPI, PHOTO_PERSPECTIVE_MAX_COORDINATE, PhotoDimensionEdit,
+    PhotoInterpolation, PhotoPerspectiveCrop, PhotoResolution, ProjectEdit, ProjectError,
+    ProjectFile, Snapshot,
 };
 use serde_json::{Value, json};
 
 use crate::{Result, argument, finite_number, option};
 
-pub(crate) const VERBS: &[&str] = &["read-dimensions", "set-density", "crop", "resize"];
+const PERSPECTIVE: &str = "perspective-crop";
+const PERSPECTIVE_PREVIEW: &str = "preview-perspective-crop";
+pub(crate) const VERBS: &[&str] = &[
+    "read-dimensions",
+    "set-density",
+    "crop",
+    "resize",
+    PERSPECTIVE_PREVIEW,
+    PERSPECTIVE,
+];
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
+    if matches!(verb, PERSPECTIVE | PERSPECTIVE_PREVIEW) {
+        let preview = verb == PERSPECTIVE_PREVIEW;
+        let mut options = vec![
+            json!({"name":"--corners","type":"json-array","required":true,"length":4,"item_type":"pair-of-finite-pixel-coordinates","minimum_coordinate":-PHOTO_PERSPECTIVE_MAX_COORDINATE,"maximum_coordinate":PHOTO_PERSPECTIVE_MAX_COORDINATE}),
+            option("width", "positive-integer-px", false),
+            option("height", "positive-integer-px", false),
+            json!({"name":"--interpolation","type":"enum","required":false,"values":["nearest","bilinear","bicubic"],"default":"bicubic"}),
+            option("if-revision", "nonnegative-integer", true),
+        ];
+        for flag in ["ppi", "x-ppi", "y-ppi"] {
+            options.push(json!({"name":format!("--{flag}"),"type":"number","minimum":PHOTO_MIN_PPI,"maximum":PHOTO_MAX_PPI,"required":false}));
+        }
+        let output = if preview {
+            options.push(option("output", "new-png-file-or-stdout", false));
+            " [--output PNG|-]"
+        } else {
+            ""
+        };
+        return Some(json!({
+            "verb":verb,
+            "syntax":format!("liris photo {verb} PROJECT --corners JSON [--width N] [--height N] [--interpolation nearest|bilinear|bicubic] [--ppi N | --x-ppi N --y-ppi N] --if-revision N{output}"),
+            "arguments":[argument("project","project-file",true)],
+            "options":options,
+            "examples":[format!("liris photo {verb} scan.json --corners '[[12,10],[98,15],[111,72],[25,82]]' --width 90 --if-revision 0")],
+            "corners":"Top-left, top-right, bottom-right, bottom-left in image pixel-edge coordinates. Convex quads can use either winding. A reverse winding mirrors the mapping. Output samples outside the source are transparent.",
+            "size":"Output axes default to the longest corresponding opposite edges rounded to whole pixels. With one supplied axis the other preserves the inferred ratio.",
+            "behavior":if preview {"Returns geometry without editing. --output writes the exact rectified PNG."} else {"Rectifies one full-canvas Photo raster in one undoable edit."}
+        }));
+    }
     let (syntax, example, behavior, mut fields) = match verb {
         "read-dimensions" => (
             "",
@@ -102,6 +141,9 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         return Ok(Some(view(&snapshot)));
     }
     let revision = revision.ok_or("Photo dimension edits require --if-revision")?;
+    if matches!(verb, PERSPECTIVE | PERSPECTIVE_PREVIEW) {
+        return run_perspective(project, verb, revision, flags);
+    }
     let resolution = flags.resolution()?;
     let edit = match verb {
         "set-density" => {
@@ -147,6 +189,69 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     Ok(Some(view(&snapshot)))
 }
 
+fn run_perspective(
+    project: ProjectFile,
+    verb: &str,
+    revision: u64,
+    mut flags: Flags<'_>,
+) -> Result<Option<Value>> {
+    let corners = serde_json::from_str(flags.require("--corners")?)
+        .map_err(|_| "Specify --corners as four [x,y] pairs")?;
+    let interpolation = match flags.take("--interpolation") {
+        Some("nearest") => PhotoInterpolation::Nearest,
+        Some("bilinear") => PhotoInterpolation::Bilinear,
+        None | Some("bicubic") => PhotoInterpolation::Bicubic,
+        _ => return Err("Use nearest, bilinear, or bicubic interpolation".into()),
+    };
+    let crop = PhotoPerspectiveCrop {
+        corners,
+        interpolation,
+        width: flags.optional_integer("--width")?,
+        height: flags.optional_integer("--height")?,
+        resolution: flags.resolution()?,
+    };
+    let preview = verb == PERSPECTIVE_PREVIEW;
+    let output = if preview {
+        flags.take("--output")
+    } else {
+        None
+    };
+    flags.finish()?;
+    let snapshot = project.read().map_err(|error| error.to_string())?;
+    if snapshot.revision != revision {
+        return Err(ProjectError::Conflict {
+            current_revision: snapshot.revision,
+        }
+        .to_string());
+    }
+    let mut report = json!(snapshot.document.preview_photo_perspective_crop(&crop)?);
+    report["revision"] = json!(revision);
+    if preview {
+        if let Some(output) = output {
+            if output == "-" {
+                return crate::write_binary_stdout(
+                    &snapshot.document.preview_photo_perspective_png(crop)?,
+                );
+            }
+            report["bytes"] = json!(
+                snapshot
+                    .write_photo_perspective_preview(Path::new(output), crop)
+                    .map_err(|error| error.to_string())?
+            );
+            report["output"] = json!(output);
+        }
+    } else {
+        let edit = PhotoDimensionEdit::PerspectiveCrop { crop };
+        let batch = EditBatch::try_from(vec![json!({"op":"edit_photo_dimensions","edit":edit})])
+            .map_err(|error| error.to_string())?;
+        let saved = project
+            .update(Some(revision), ProjectEdit::Batch(batch))
+            .map_err(|error| error.to_string())?;
+        report["revision"] = json!(saved.revision);
+    }
+    Ok(Some(report))
+}
+
 struct Flags<'a>(BTreeMap<&'a str, &'a str>);
 
 impl<'a> Flags<'a> {
@@ -173,6 +278,15 @@ impl<'a> Flags<'a> {
         self.require(name)?
             .parse()
             .map_err(|_| format!("{name} must be a whole number"))
+    }
+    fn optional_integer(&mut self, name: &str) -> Result<Option<u32>> {
+        self.take(name)
+            .map(|value| {
+                value
+                    .parse()
+                    .map_err(|_| format!("{name} must be a whole number"))
+            })
+            .transpose()
     }
     fn switch(&mut self, name: &str) -> Result<bool> {
         match self.take(name) {

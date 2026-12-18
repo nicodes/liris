@@ -30833,6 +30833,180 @@ fn photo_dimensions_round_trip_anisotropic_density_crop_resize_undo_and_scale() 
 }
 
 #[test]
+fn photo_perspective_crop_previews_guarded_pixels_and_remaps_reset_source() {
+    use png::{BitDepth, Decoder, PixelDimensions, Unit};
+    use std::io::Cursor;
+
+    let ws = Workspace::new();
+    let photo = |args: &[&str]| ws.workspace_ok("photo", args);
+    let fail = |args: &[&str]| ws.workspace_fails("photo", args);
+    fs::write(
+        ws.0.join("source.png"),
+        support::density_png(
+            Some(PixelDimensions {
+                xppu: 4724,
+                yppu: 4724,
+                unit: Unit::Meter,
+            }),
+            BitDepth::Eight,
+        ),
+    )
+    .unwrap();
+    photo(&["import", PROJECT, "source.png", "--id", "scan"]);
+    let bytes = |path| fs::read(ws.0.join(path)).unwrap();
+    let pixels = |path| {
+        let mut png = Decoder::new(Cursor::new(bytes(path))).read_info().unwrap();
+        let mut decoded = vec![0; png.output_buffer_size().unwrap()];
+        png.next_frame(&mut decoded).unwrap();
+        decoded
+    };
+    let source = bytes(PROJECT);
+    let outside = photo(&[
+        "preview-perspective-crop",
+        PROJECT,
+        "--corners",
+        "[[-1,1],[7,1],[7,5],[-1,5]]",
+        "--interpolation",
+        "nearest",
+        "--if-revision",
+        "0",
+        "--output",
+        "outside.png",
+    ]);
+    assert_eq!(outside["width"], 8);
+    assert_eq!(outside["height"], 4);
+    assert_eq!(outside["outside_source"], true);
+    assert_eq!(&pixels("outside.png")[..8], &[0, 0, 0, 0, 0, 34, 12, 255]);
+    let mirror = photo(&[
+        "preview-perspective-crop",
+        PROJECT,
+        "--corners",
+        "[[0,0],[0,6],[8,6],[8,0]]",
+        "--interpolation",
+        "nearest",
+        "--if-revision",
+        "0",
+        "--output",
+        "mirror.png",
+    ]);
+    assert_eq!(mirror["width"], 6);
+    assert_eq!(mirror["height"], 8);
+    assert_eq!(mirror["mirrored"], true);
+    assert_eq!(&pixels("mirror.png")[..8], &[0, 0, 0, 255, 0, 34, 12, 255]);
+    let corners = "[[1,1],[7.5,0.5],[7,5.5],[0.5,5]]";
+    assert_eq!(
+        photo(&[
+            "preview-perspective-crop",
+            PROJECT,
+            "--corners",
+            corners,
+            "--width",
+            "10",
+            "--if-revision",
+            "0"
+        ])["height"],
+        8
+    );
+    assert_eq!(
+        photo(&[
+            "preview-perspective-crop",
+            PROJECT,
+            "--corners",
+            corners,
+            "--height",
+            "8",
+            "--if-revision",
+            "0"
+        ])["width"],
+        10
+    );
+    for invalid in [
+        "[[0,0],[7,5],[7,0],[0,5]]",
+        "[[0,0],[7,0],[1,1],[0,5]]",
+        "[[0,0],[7,0],[7,0],[0,5]]",
+        "[[0,0],[0.1,0],[0.1,0.1],[0,0.1]]",
+        "[[-65537,0],[7,0],[7,5],[0,5]]",
+    ] {
+        fail(&[
+            "perspective-crop",
+            PROJECT,
+            "--corners",
+            invalid,
+            "--if-revision",
+            "0",
+        ]);
+    }
+    fail(&[
+        "preview-perspective-crop",
+        PROJECT,
+        "--corners",
+        corners,
+        "--width",
+        "16384",
+        "--height",
+        "16384",
+        "--if-revision",
+        "0",
+        "--output",
+        "impossible.png",
+    ]);
+    assert!(!ws.0.join("impossible.png").exists());
+    assert_eq!(bytes(PROJECT), source);
+    let command = |verb, revision| {
+        [
+            verb,
+            PROJECT,
+            "--corners",
+            corners,
+            "--width",
+            "7",
+            "--height",
+            "5",
+            "--interpolation",
+            "bilinear",
+            "--ppi",
+            "240",
+            "--if-revision",
+            revision,
+        ]
+    };
+    let mut base = command("preview-perspective-crop", "0").to_vec();
+    base.extend(["--output", "reset-expected.png"]);
+    photo(&base);
+    // The last destination pixel center projects to (6.4799, 4.9564) on the source ramp.
+    assert_eq!(
+        &pixels("reset-expected.png")[136..140],
+        &[126, 152, 125, 255]
+    );
+    photo(&["adjust", PROJECT, "scan", "--invert", "--if-revision", "0"]);
+    fail(&base);
+    photo(&["render", PROJECT, "inverted.png"]);
+    let mut preview = command("preview-perspective-crop", "1").to_vec();
+    preview.extend(["--output", "preview.png"]);
+    let plan = photo(&preview);
+    fail(&preview);
+    let mut stdout = command("preview-perspective-crop", "1").to_vec();
+    stdout.extend(["--output", "-"]);
+    let stdout = ws.workspace_command("photo", &stdout).output().unwrap();
+    assert!(stdout.status.success());
+    assert_eq!(stdout.stdout, bytes("preview.png"));
+    assert_eq!(plan["density"]["x_ppu"], 9449);
+    let saved = photo(&command("perspective-crop", "1"));
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(saved["corners"], plan["corners"]);
+    fail(&command("perspective-crop", "1"));
+    photo(&["render", PROJECT, "applied.png"]);
+    assert_eq!(bytes("applied.png"), bytes("preview.png"));
+    photo(&["adjust", PROJECT, "scan", "--reset", "--if-revision", "2"]);
+    photo(&["render", PROJECT, "reset.png"]);
+    assert_eq!(bytes("reset.png"), bytes("reset-expected.png"));
+    photo(&["undo", PROJECT, "--if-revision", "3"]);
+    photo(&["undo", PROJECT, "--if-revision", "4"]);
+    photo(&["render", PROJECT, "undone.png"]);
+    assert_eq!(bytes("undone.png"), bytes("inverted.png"));
+}
+
+#[test]
 fn photo_dimensions_preserve_unknown_units_legacy_and_sixteen_bit_crops() {
     use png::{BitDepth, Decoder, PixelDimensions, Unit};
     use std::io::Cursor;
@@ -33117,4 +33291,162 @@ fn docs_pivot_controls_safely_drill_into_typed_groups_at_sheet_bounds() {
     let flat = docs(&["read-range", "opened.json", "sheet-1", "IS65530:IV65533"]);
     assert_eq!(flat["rows"], refreshed["rows"]);
     workspace.workspace_fails("docs", &["read-pivot", "opened.json", "sheet-1", "report"]);
+}
+
+#[test]
+fn docs_paragraph_comparison_previews_and_accepts_guarded_changes() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let original = "Trail\nMarker\nThe gate 🍎 is open.\nMarker\nOld tail";
+    let revised = "Trail\nMarker\nThe gate 🍐 is closed.\nMarker\nNew tail\nAdded";
+    fs::write(workspace.0.join("original.txt"), original).unwrap();
+    fs::write(workspace.0.join("revised.txt"), revised).unwrap();
+    docs(&["import", PROJECT, "original.txt"]);
+    docs(&["import", "revised.json", "revised.txt"]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"add_sheet","id":"stock"},
+        {"op":"set_cell","sheet":"stock","cell":"A1","input":"Keep"},
+        {"op":"add_comment","id":"marker-thread","paragraph":"p-2","start":0,"end":6,"author":"Pat","text":"Check the sign."}
+    ]"#,
+    ]);
+    docs(&[
+        "apply",
+        "revised.json",
+        r#"[
+        {"op":"set_paragraph","id":"p-1","style":"heading-2","runs":[{"start":0,"end":5,"italic":true}]}
+    ]"#,
+    ]);
+    let path = workspace.0.join(PROJECT);
+    let bytes = fs::read(&path).unwrap();
+    let before = docs(&["inspect", PROJECT]);
+    let revision = before["revision"].as_u64().unwrap().to_string();
+    let reviewed = docs(&[
+        "compare",
+        PROJECT,
+        "revised.json",
+        "--level",
+        "character",
+        "--if-revision",
+        &revision,
+    ]);
+    let changes = reviewed["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 4);
+    assert_eq!(changes[0]["kind"], "format");
+    assert_eq!(changes[0]["revised"]["style"], "heading-2");
+    assert_eq!(changes[1]["original"]["id"], "p-3");
+    assert_eq!(
+        changes[1]["text_changes"][0]["original"],
+        json!({"start":9,"end":10,"text":"🍎"})
+    );
+    assert_eq!(changes[1]["text_changes"][0]["revised"]["text"], "🍐");
+    assert_eq!(changes[3]["kind"], "insert");
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+
+    let mut stdin = workspace
+        .workspace_command(
+            "docs",
+            &[
+                "compare",
+                PROJECT,
+                "-",
+                "--format",
+                "native",
+                "--level",
+                "character",
+            ],
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    stdin
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&fs::read(workspace.0.join("revised.json")).unwrap())
+        .unwrap();
+    let piped = stdin.wait_with_output().unwrap();
+    assert!(piped.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&piped.stdout).unwrap(),
+        reviewed
+    );
+
+    let plan = reviewed["plan"].as_str().unwrap();
+    let accept = |target: &str, plan: &str, revision: &str, choices: &[&str]| {
+        let mut args = [
+            "accept-comparison",
+            PROJECT,
+            target,
+            "--level",
+            "character",
+            "--plan",
+            plan,
+            "--if-revision",
+            revision,
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+        args.extend(choices.iter().map(|value| (*value).to_owned()));
+        args
+    };
+    for failure in [
+        accept("revised.json", plan, &revision, &["--changes", "1,1"]),
+        accept("revised.json", plan, &revision, &["--changes", "90"]),
+        accept("revised.json", plan, "0", &["--all"]),
+        accept("revised.json", &"0".repeat(64), &revision, &["--all"]),
+        accept("revised.txt", plan, &revision, &["--all"]),
+    ] {
+        workspace.workspace_fails(
+            "docs",
+            &failure.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    let selected = accept("revised.json", plan, &revision, &["--changes", "1,2"]);
+    docs(&selected.iter().map(String::as_str).collect::<Vec<_>>());
+    let edited = docs(&["inspect", PROJECT]);
+    let paragraphs = &edited["docs"]["paragraphs"];
+    assert_eq!(paragraphs[0]["style"], "heading-2");
+    assert_eq!(paragraphs[0]["runs"][0]["italic"], true);
+    assert_eq!(paragraphs[2]["text"], "The gate 🍐 is closed.");
+    assert_eq!(paragraphs[3]["id"], "p-4");
+    assert_eq!(paragraphs[4]["text"], "Old tail");
+    assert_eq!(edited["docs"]["sheets"], before["docs"]["sheets"]);
+    assert_eq!(edited["docs"]["review"], before["docs"]["review"]);
+    docs(&["undo", PROJECT]);
+    let restored = docs(&["inspect", PROJECT]);
+    assert_eq!(restored["docs"], before["docs"]);
+    let revision = restored["revision"].as_u64().unwrap().to_string();
+    let all = accept("revised.json", plan, &revision, &["--all"]);
+    docs(&all.iter().map(String::as_str).collect::<Vec<_>>());
+    docs(&["export", PROJECT, "result.docx"]);
+    docs(&["import", "opened.json", "result.docx"]);
+    let reopened = docs(&["inspect", "opened.json"]);
+    assert_eq!(reopened["docs"]["paragraphs"][0]["style"], "heading-2");
+    assert_eq!(
+        reopened["docs"]["paragraphs"][2]["text"],
+        "The gate 🍐 is closed."
+    );
+    assert_eq!(reopened["docs"]["paragraphs"][5]["text"], "Added");
+
+    let same = docs(&["compare", PROJECT, "revised.json", "--level", "character"]);
+    assert_eq!(same["changes"], json!([]));
+    let bytes = fs::read(&path).unwrap();
+    let revision = same["revision"].as_u64().unwrap().to_string();
+    let none = accept(
+        "revised.json",
+        same["plan"].as_str().unwrap(),
+        &revision,
+        &["--all"],
+    );
+    assert_eq!(
+        docs(&none.iter().map(String::as_str).collect::<Vec<_>>())["changed"],
+        false
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
 }
