@@ -161,3 +161,136 @@ fn unsupported_geometry_budget_and_fit_fail_without_silently_editing() {
             .contains("does not fit")
     );
 }
+
+fn radial_drawing() -> Document {
+    let mut drawing = Document::new_sketch(SketchUnit::Centimetres).unwrap();
+    drawing
+        .edit(&[
+            edit(json!({"action":"add_layer","id":"labels","name":"Circle callouts"})),
+            edit(json!({"action":"add_entity","id":"bore","layer":"drawing","geometry":{
+                "kind":"circle","center":[3.1,0.5],"radius":0.35
+            }})),
+            detail(json!({"action":"set_radial_measurement","id":"rim","spec":{
+                "layer":"labels","circle":"bore","kind":"radius","angle":0,"leader":0.8,"precision":3
+            }})),
+            detail(json!({"action":"set_radial_measurement","id":"size","spec":{
+                "layer":"labels","circle":"bore","kind":"diameter","angle":180,"leader":0.8,"precision":3
+            }})),
+        ])
+        .unwrap();
+    drawing
+}
+
+#[test]
+fn radial_labels_reopen_and_follow_their_circle_in_physical_units() {
+    let document = radial_drawing();
+    let input = serde_json::to_string(&document).unwrap();
+    let mut document: Document = serde_json::from_str(&input).unwrap();
+    let state = document.sketch_state().unwrap();
+    assert_eq!(state["radial_values_mm"], json!({"rim":3.5,"size":7.0}));
+    assert_eq!(
+        state["details"]["radial_measurements"][0]["spec"]["leader"],
+        8.0
+    );
+    let shapes = marks(&document, "radial");
+    assert_eq!(
+        shapes[0]["shapes"][0],
+        json!({"kind":"line","from":[34.5,5.0],"to":[42.5,5.0]})
+    );
+    assert_eq!(shapes[0]["shapes"][1]["points"][0], json!([34.5, 5.0]));
+    assert_eq!(shapes[0]["shapes"][3]["text"], "R 0.35 cm");
+    assert_eq!(shapes[1]["shapes"][4]["text"], "DIA 0.7 cm");
+
+    document
+        .edit(&[
+            edit(json!({"action":"set_unit","unit":"mm"})),
+            edit(json!({"action":"set_entity","id":"bore","geometry":{
+                "kind":"circle","center":[23,9],"radius":7
+            }})),
+        ])
+        .unwrap();
+    assert_eq!(
+        document.sketch_state().unwrap()["radial_values_mm"],
+        json!({"rim":7.0,"size":14.0})
+    );
+    assert_eq!(
+        marks(&document, "radial")[0]["shapes"][0]["from"],
+        json!([30.0, 9.0])
+    );
+    let svg = document.export_sketch_svg().unwrap();
+    assert!(svg.contains("R 7 mm") && svg.contains("DIA 14 mm"));
+    let report = document.sketch_dxf_report().unwrap();
+    assert_eq!(report["requires_allow_loss"], true);
+    assert!(
+        report["losses"]
+            .to_string()
+            .contains("omits 2 associative circle")
+    );
+    assert!(
+        document
+            .export_sketch_dxf(false)
+            .unwrap_err()
+            .contains("radius or diameter")
+    );
+    let dxf = String::from_utf8(document.export_sketch_dxf(true).unwrap()).unwrap();
+    assert!(dxf.contains("CIRCLE") && !dxf.contains("DIA 14 mm"));
+}
+
+#[test]
+fn radial_dependencies_and_lock_guards_are_atomic() {
+    let mut drawing = radial_drawing();
+    let saved = drawing.sketch_state().unwrap();
+    let remove = edit(json!({"action":"remove","kind":"entity","id":"bore"}));
+    let swap = edit(
+        json!({"action":"set_entity","id":"bore","geometry":{"kind":"line","from":[0,0],"to":[1,1]}}),
+    );
+    for kind in [remove.clone(), swap] {
+        assert!(
+            drawing
+                .edit(&[kind])
+                .unwrap_err()
+                .contains("requires circle")
+        );
+        assert_eq!(drawing.sketch_state().unwrap(), saved);
+    }
+    drawing
+        .edit(&[edit(
+            json!({"action":"set_layer","id":"labels","locked":true}),
+        )])
+        .unwrap();
+    // Unit changes affect wording while respecting physical leader geometry.
+    drawing
+        .edit(&[edit(json!({"action":"set_unit","unit":"in"}))])
+        .unwrap();
+    assert_eq!(
+        drawing.sketch_state().unwrap()["radial_values_mm"],
+        json!({"rim":3.5,"size":7.0})
+    );
+    let update = edit(json!({"action":"set_entity","id":"bore","geometry":{
+        "kind":"circle","center":[2,2],"radius":1
+    }}));
+    assert!(
+        drawing
+            .edit(&[update])
+            .unwrap_err()
+            .contains("locked layer")
+    );
+    let remove_radius = detail(json!({"action":"remove_detail","id":"rim","kind":"radial"}));
+    assert!(
+        drawing
+            .edit(std::slice::from_ref(&remove_radius))
+            .unwrap_err()
+            .contains("locked")
+    );
+    drawing
+        .edit(&[
+            edit(json!({"action":"set_layer","id":"labels","locked":false})),
+            remove_radius,
+            detail(json!({"action":"remove_detail","id":"size","kind":"radial"})),
+            remove,
+        ])
+        .unwrap();
+    let state = drawing.sketch_state().unwrap();
+    assert_eq!(state["entities"].as_array().unwrap().len(), 0);
+    assert!(state.get("radial_values_mm").is_none());
+}

@@ -6,6 +6,8 @@ mod array;
 mod hatch;
 use array::{Array, MAX_ARRAYS};
 pub(super) mod plot;
+mod radial;
+use radial::RadialMeasurement;
 mod scene;
 
 pub(super) use scene::{Context, Graphic, Mark, MarkKind, Scene};
@@ -26,6 +28,8 @@ type Point = [f64; 2];
 pub(super) struct Details {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(in crate::sketch) measurements: Vec<Record<Measurement>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::sketch) radial_measurements: Vec<Record<RadialMeasurement>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(in crate::sketch) blocks: Vec<Record<Block>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -70,6 +74,7 @@ impl Details {
 
     pub(super) fn is_empty(&self) -> bool {
         self.measurements.is_empty()
+            && self.radial_measurements.is_empty()
             && self.blocks.is_empty()
             && self.instances.is_empty()
             && self.arrays.is_empty()
@@ -222,6 +227,7 @@ impl Sheet {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum DetailEdit {
     SetMeasurement { id: String, spec: Measurement },
+    SetRadialMeasurement { id: String, spec: RadialMeasurement },
     SetBlock { id: String, spec: Block },
     SetBlockInstance { id: String, spec: Instance },
     SetArray { id: String, spec: Array },
@@ -234,6 +240,7 @@ pub(crate) enum DetailEdit {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum DetailKind {
     Measurement,
+    Radial,
     Block,
     Instance,
     Array,
@@ -268,6 +275,14 @@ impl Details {
                 spec.to.convert_to_mm(unit)?;
                 spec.offset = coordinate(spec.offset * unit.mm())?;
                 place(&mut self.measurements, id, spec, MAX_MEASUREMENTS)
+            }
+            DetailEdit::SetRadialMeasurement { id, mut spec } => {
+                unlocked(&spec.layer)?;
+                if let Some(old) = item(&self.radial_measurements, &id) {
+                    unlocked(&old.layer)?;
+                }
+                spec.convert_to_mm(unit)?;
+                place(&mut self.radial_measurements, id, spec, MAX_MEASUREMENTS)
             }
             DetailEdit::SetBlock { id, mut spec } => {
                 spec.base.convert_to_mm(unit)?;
@@ -306,6 +321,9 @@ impl Details {
                 DetailKind::Measurement => {
                     remove(&mut self.measurements, &id, |value| unlocked(&value.layer))
                 }
+                DetailKind::Radial => remove(&mut self.radial_measurements, &id, |value| {
+                    unlocked(&value.layer)
+                }),
                 DetailKind::Block => remove(&mut self.blocks, &id, |_| Ok(())),
                 DetailKind::Instance => {
                     remove(&mut self.instances, &id, |value| unlocked(&value.layer))

@@ -326,7 +326,8 @@ impl Sketch {
 
     fn state(&self) -> Result<Value, String> {
         let resolved = self.resolve()?;
-        let marks = self.detail_scene()?.marks(1.0);
+        let details = self.detail_scene()?;
+        let marks = details.marks(1.0);
         let viewport = svg::viewport(self, resolved, &marks);
         let mut state = json!({
             "unit":self.unit,
@@ -343,6 +344,13 @@ impl Sketch {
         if !self.details.is_empty() {
             state["details"] = json!(self.details);
             state["resolved_details"] = json!(marks);
+            if !self.details.radial_measurements.is_empty() {
+                state["radial_values_mm"] = json!(
+                    details
+                        .radial_values()
+                        .collect::<std::collections::BTreeMap<_, _>>()
+                );
+            }
         }
         Ok(state)
     }

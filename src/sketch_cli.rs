@@ -65,6 +65,13 @@ fn command(verb: &str) -> Option<Command> {
             "Create or replace an associative measured annotation.",
             r#"span --spec '{"layer":"drawing","kind":"horizontal","from":{"entity":"body","feature":"top-left"},"to":{"entity":"body","feature":"top-right"},"offset":10}'"#,
         ),
+        "set-radial-measurement" => (
+            &["id"][..],
+            &[("spec", GEOMETRY, true)][..],
+            Some("set_radial_measurement"),
+            "Create or replace a revision-guarded radius or diameter measurement linked to a sketch circle.",
+            r#"bore-size --spec '{"layer":"drawing","circle":"bore","kind":"diameter","angle":40,"leader":6,"precision":2}' --if-revision 3"#,
+        ),
         "set-block" => (
             &["id"][..],
             &[("spec", GEOMETRY, true)][..],
@@ -264,7 +271,7 @@ pub(super) fn help() -> Value {
             "tolerance":"Optional perpendicular pick tolerance in the current unit. Default 0.001 mm, maximum 10 mm. Intersections and midpoints have separate ambiguity guards.",
             "safety":"Refuses dependent source geometry and measures, parallel followers, collinear or unstable cuts and endpoint ambiguity. Change the selection or remove dependencies before retrying.",
             "studio":{"preview":"POST [PROJECT_PREFIX]/preview-sketch-boundary","apply":"POST [PROJECT_PREFIX]/apply-sketch-boundary"}},
-        "workflow":["new-sketch","add-sketch-layer","add-dimension","add-sketch-entity","snap-sketch","set-dimension","read-sketch","set-sketch-parallel","clear-sketch-parallel","preview-sketch-corner","apply-sketch-corner","preview-sketch-offset","apply-sketch-offset","preview-sketch-boundary","apply-sketch-boundary","export-sketch","set-measurement","set-sketch-plot","read-sketch-plot","plot-sketch"],
+        "workflow":["new-sketch","add-sketch-layer","add-dimension","add-sketch-entity","snap-sketch","set-dimension","read-sketch","set-sketch-parallel","clear-sketch-parallel","preview-sketch-corner","apply-sketch-corner","preview-sketch-offset","apply-sketch-offset","preview-sketch-boundary","apply-sketch-boundary","export-sketch","set-measurement","set-radial-measurement","set-sketch-plot","read-sketch-plot","plot-sketch"],
         "units":["mm","cm","in"],
         "geometry_coordinates":"Positive x runs right and positive y runs up. Enter numeric literals in the current sketch unit. Stored dimensions, resolved geometry and the SVG viewBox use millimetres.",
         "constraints":"Dimensions and object snaps direct changes from a named value or source entity to its dependents. This solver supports explicit dependencies. Freeform, simultaneous and nonlinear constraints are outside its scope.",
@@ -277,6 +284,11 @@ pub(super) fn help() -> Value {
             {"kind":"circle","center":{"entity":"body","feature":"top-right","offset":[-8,-8]},"radius":3},
             {"kind":"arc","center":[8,8],"radius":8,"start_angle":180,"sweep_angle":90}
         ],
+        "radial_measurements":{"kinds":["radius","diameter"],"limit":128,
+            "target":"Saved circle entity ID. The label follows the circle center and radius. Remove or retarget the label before deleting or replacing the circle with a different shape.",
+            "placement":"Angle in degrees counterclockwise from positive X. Leader is the positive distance beyond the rim in the current sketch unit. Precision is 0–6. Read exact physical values as radial_values_mm.",
+            "remove":"remove-sketch-detail PROJECT radial ID --if-revision N",
+            "exchange":"SVG and plotted SVG/PDF/PNG include visible labels. DXF and DWG omit radial labels and require explicit loss approval."},
         "features":{"line":["start","end","midpoint"],"rectangle":["bottom-left","bottom-right","top-left","top-right","center","north","south","east","west"],"circle":["center","north","south","east","west"],"arc":["center","start","midpoint","end"]},
         "offset":{"inputs":"Choose a source line, circle, arc or axis-aligned rectangle, new ID, positive distance and side point in the current sketch unit. Both the source and target layers must be visible and unlocked. Omit layer to copy to the source layer.","direction":"A line moves toward the chosen point, using its infinite extension to determine the side. Outside points grow circles, arcs and rectangles. Inside points shrink them. Arcs use their supporting circle even outside the sweep.","result":"An independent literal copy of solved geometry. The original geometry and its associations are preserved. Boundary picks and collapsed geometry are refused."},
         "corners":{"inputs":"Two literal lines sharing one endpoint on visible unlocked layers. Radius and distances use the current sketch unit.","chamfer":{"kind":"chamfer","first_distance":6,"second_distance":4},"arc":"Counterclockwise angles in degrees."},
@@ -300,7 +312,7 @@ fn syntax(command: &Command, verb: &str) -> String {
         .iter()
         .map(|name| match *name {
             "kind" if verb == "remove-sketch-detail" => {
-                "measurement|block|instance|array|hatch".into()
+                "measurement|radial|block|instance|array|hatch".into()
             }
             "output" if verb == "plot-sketch" => "OUTPUT.pdf|OUTPUT.svg|OUTPUT.png|-".into(),
             "kind" => "entity|layer|dimension".into(),
@@ -335,6 +347,7 @@ fn syntax(command: &Command, verb: &str) -> String {
             | "apply-sketch-offset"
             | "preview-sketch-boundary"
             | "apply-sketch-boundary"
+            | "set-radial-measurement"
     ) {
         parts.push("--if-revision N".into());
     } else if verb != "new-sketch" {
@@ -353,7 +366,7 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
                 "output" if verb == "plot-sketch" => "svg-pdf-png-file-or-stdout",
                 "output" => "svg-file-or-stdout",
                 "kind" if verb == "remove-sketch-detail" => {
-                    "measurement|block|instance|array|hatch"
+                    "measurement|radial|block|instance|array|hatch"
                 }
                 "kind" => "entity|layer|dimension",
                 "follower" => "line-id",
@@ -392,6 +405,7 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
                     | "apply-sketch-offset"
                     | "preview-sketch-boundary"
                     | "apply-sketch-boundary"
+                    | "set-radial-measurement"
             ),
         ));
     }
@@ -536,10 +550,17 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
         {
             return Err("Sketch array edits require --if-revision".into());
         }
+        if (action == "set_radial_measurement"
+            || action == "remove_detail" && values["kind"] == "radial")
+            && revision.is_none()
+        {
+            return Err("Radial measurement edits require --if-revision".into());
+        }
         values["action"] = json!(action);
         let edit = if matches!(
             action,
             "set_measurement"
+                | "set_radial_measurement"
                 | "set_block"
                 | "set_block_instance"
                 | "set_array"

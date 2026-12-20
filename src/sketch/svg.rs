@@ -114,6 +114,7 @@ fn write_mark(out: &mut String, mark: &Mark, color: &str) {
         MarkKind::Instance => ("instance", 0.25),
         MarkKind::Array => ("array", 0.25),
         MarkKind::Measurement => ("measurement", 0.18),
+        MarkKind::Radial => ("radial", 0.18),
     };
     writeln!(
         out,

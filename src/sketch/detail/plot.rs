@@ -71,7 +71,7 @@ impl<'a> Plan<'a> {
                 .iter()
                 .filter(|mark| mark.layer == layer.id && mark.kind != MarkKind::Hatch)
             {
-                let stroke = if mark.kind == MarkKind::Measurement {
+                let stroke = if matches!(mark.kind, MarkKind::Measurement | MarkKind::Radial) {
                     0.18
                 } else {
                     0.25

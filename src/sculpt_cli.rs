@@ -103,6 +103,7 @@ pub(super) const VERBS: &[&str] = &[
     "read-sketch-dwg",
     "export-dwg",
     "set-measurement",
+    "set-radial-measurement",
     "set-block",
     "set-sketch-array",
     "set-block-instance",

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7b7345d6842627f04d03e521cef0cf1925665734889bbb66a6cbae9b51fbd300 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 08243237da6364a398f0b931a758b69c2742201e5fd67eb07f783cc44cbc3ebc -->
 
 # Liris
 
@@ -579,6 +579,20 @@ liris sculpt apply-sketch-boundary profile.json --spec '{"kind":"trim","source":
 Pick coordinates use the current sketch unit. Preview reports millimetres. The first surviving piece keeps the source ID. On a split, omit `new_id` to allocate an ID automatically. Extend uses the nearest forward intersection with a selected finite edge. Each operation requires the saved revision.
 
 Use visible, unlocked, literal straight lines. An ambiguous pick, collinear or unstable intersection, already-touching extension, parallel follower, or a source with dependent snaps, dimensions or blocks requires a different selection or an explicit change to the dependencies first.
+
+### Label a circle radius or diameter
+
+In **Sculpt → Drafting → Inspector → Circle measurements**, choose a circle and a radius or diameter label. Set the leader angle from the positive X axis, the distance beyond the rim, and the number of decimal places. Save the measurement. Select an existing label to reposition or remove it.
+
+```text
+liris sculpt set-radial-measurement profile.json bore-size --spec '{"layer":"drawing","circle":"bore","kind":"diameter","angle":40,"leader":6,"precision":2}' --if-revision 3
+liris sculpt read-sketch profile.json --if-revision 4
+liris sculpt remove-sketch-detail profile.json radial bore-size --if-revision 4
+```
+
+The native measurement follows the circle after resize or move. The label uses the current drawing unit and read-sketch reports exact physical values in `radial_values_mm`. The leaders use readable `R` and `DIA` labels in SVG and plotted SVG, PDF and PNG. Before deleting or replacing the source circle, remove or retarget its labels. A locked label layer protects its derived geometry.
+
+DXF and DWG can carry the circle. They omit the native radial labels and require explicit loss approval. Use a native project for further label edits or plot the drawing to share the visible callouts.
 
 ### Leave a project note
 

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use super::*;
+use super::{radial::RadialMark, *};
 use crate::sketch::{
     arc::CircularArc,
     solve::{ResolvedEntity, ResolvedGeometry},
@@ -13,6 +13,7 @@ pub(in crate::sketch) enum MarkKind {
     Instance,
     Array,
     Measurement,
+    Radial,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -54,6 +55,7 @@ pub(in crate::sketch) enum Graphic {
 pub(in crate::sketch) struct Scene {
     fixed: Vec<Mark>,
     measurements: Vec<DimensionMark>,
+    radial: Vec<RadialMark>,
 }
 
 #[derive(Debug)]
@@ -74,6 +76,7 @@ impl Scene {
     ) -> Result<Self, String> {
         let details = &sketch.details;
         validate_ids(&details.measurements, MAX_MEASUREMENTS)?;
+        validate_ids(&details.radial_measurements, MAX_MEASUREMENTS)?;
         validate_ids(&details.blocks, MAX_BLOCKS)?;
         validate_ids(&details.instances, MAX_INSTANCES)?;
         validate_ids(&details.arrays, MAX_ARRAYS)?;
@@ -231,9 +234,25 @@ impl Scene {
                     .map_err(|error| format!("measurement {:?}: {error}", item.id))
             })
             .collect::<Result<_, _>>()?;
+        let radial = details.radial_measurements.iter().map(|item| {
+            let spec = &item.spec;
+            sketch.layer(&spec.layer)?;
+            let circle_required = || format!(
+                "Radial measurement {:?} requires circle {:?}; remove or retarget the measurement first",
+                item.id, spec.circle
+            );
+            let ResolvedGeometry::Circle { center, radius } =
+                ctx.entity(&spec.circle).map_err(|_| circle_required())?
+            else {
+                return Err(circle_required());
+            };
+            RadialMark::new(item, center, radius, sketch.unit)
+                .map_err(|error| format!("radial measurement {:?}: {error}", item.id))
+        }).collect::<Result<_, _>>()?;
         Ok(Self {
             fixed,
             measurements,
+            radial,
         })
     }
 
@@ -242,7 +261,13 @@ impl Scene {
             .iter()
             .cloned()
             .chain(self.measurements.iter().map(|mark| mark.render(style)))
+            .chain(self.radial.iter().map(|mark| mark.render(style)))
             .collect()
+    }
+    pub(in crate::sketch) fn radial_values(&self) -> impl Iterator<Item = (&str, f64)> {
+        self.radial
+            .iter()
+            .map(|mark| (mark.id.as_str(), mark.value_mm))
     }
 }
 
@@ -483,17 +508,6 @@ impl DimensionMark {
         } else {
             normal
         };
-        let units = match unit {
-            SketchUnit::Millimetres => "mm",
-            SketchUnit::Centimetres => "cm",
-            SketchUnit::Inches => "in",
-        };
-        let value = format!("{:.*}", usize::from(spec.precision), length / unit.mm());
-        let label = if spec.precision == 0 {
-            value.as_str()
-        } else {
-            value.trim_end_matches('0').trim_end_matches('.')
-        };
         Ok(Self {
             id: item.id.clone(),
             layer: spec.layer.clone(),
@@ -501,7 +515,7 @@ impl DimensionMark {
             ends,
             direction,
             side,
-            label: format!("{label} {units}"),
+            label: measurement_label(length, spec.precision, unit),
         })
     }
 
@@ -549,6 +563,21 @@ impl DimensionMark {
             shapes,
         }
     }
+}
+
+pub(super) fn measurement_label(length: f64, precision: u8, unit: SketchUnit) -> String {
+    let units = match unit {
+        SketchUnit::Millimetres => "mm",
+        SketchUnit::Centimetres => "cm",
+        SketchUnit::Inches => "in",
+    };
+    let value = format!("{:.*}", usize::from(precision), length / unit.mm());
+    let label = if precision == 0 {
+        value.as_str()
+    } else {
+        value.trim_end_matches('0').trim_end_matches('.')
+    };
+    format!("{label} {units}")
 }
 
 fn outside(a: f64, b: f64, offset: f64) -> f64 {

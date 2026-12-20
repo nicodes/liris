@@ -46,6 +46,12 @@ pub(super) fn diagnostics(sketch: &Sketch, format: &str) -> Result<Diagnostics, 
             "Associative sketch arrays are exported to {format} as evaluated block insertions"
         ));
     }
+    if !sketch.details.radial_measurements.is_empty() {
+        diagnostics.loss(format!(
+            "{format} omits {} associative circle radius or diameter measurement(s); export or plot SVG for visible labels",
+            sketch.details.radial_measurements.len()
+        ));
+    }
     if sketch.details.sheet.is_some() {
         diagnostics.loss(format!("The saved plot sheet is omitted from model-space {format}; export the plot to retain its exact scale"));
     }

@@ -4,6 +4,7 @@ const DraftDetails = (() => {
   const opened = new Set()
   const sections = [
     {key:'measurements', kind:'measurement', action:'set_measurement', title:'Measurements'},
+    {key:'radial_measurements', kind:'radial', action:'set_radial_measurement', title:'Circle measurements'},
     {key:'blocks', kind:'block', action:'set_block', title:'Block definitions'},
     {key:'instances', kind:'instance', action:'set_block_instance', title:'Block instances'},
     {key:'arrays', kind:'array', action:'set_array', title:'Arrays'},
@@ -30,7 +31,7 @@ const DraftDetails = (() => {
     `<label><span>${html(label)}</span><input type="number" name="${name}" value="${html(value)}" ${limits} required></label>`
 
   function detailId(kind, records) {
-    const base = {measurement:'dimension', block:'block', instance:'instance', array:'array', hatch:'section'}[kind]
+    const base = {measurement:'dimension', radial:'bore-size', block:'block', instance:'instance', array:'array', hatch:'section'}[kind]
     let id = base, suffix = 2
     while (records.some(record => record.id === id)) id = base + '-' + suffix++
     return id
@@ -62,6 +63,12 @@ const DraftDetails = (() => {
       ?? entities.find(visible) ?? entities[0]
     const shape = resolved.find(item => item.id === outline?.id)?.geometry
     const snap = feature => ({entity:outline.id,feature})
+    if (kind === 'radial') {
+      const circle = entities.find(item => item.geometry.kind === 'circle' && visible(item))
+        ?? entities.find(item => item.geometry.kind === 'circle')
+      const radius = resolved.find(item => item.id === circle?.id)?.geometry.radius
+      return {layer,kind:'radius',circle:circle?.id ?? '',angle:40,leader:Math.max(2,(radius ?? 0)*0.3),precision:2}
+    }
     if (kind === 'measurement') {
       const [axis, from, to, span] = !shape ? ['horizontal',[0,0],[20,0],20]
         : shape.kind === 'rectangle' ? ['horizontal',snap('top-left'),snap('top-right'),shape.width]
@@ -183,6 +190,17 @@ const DraftDetails = (() => {
   }
 
   function fieldsFor(kind, spec, existing) {
+    if (kind === 'radial') {
+      const circles = sketch().entities.filter(item => item.geometry.kind === 'circle')
+      return drawingLayer(spec.layer)
+        + select('kind','Measurement kind',[['radius','Radius'],['diameter','Diameter']],spec.kind)
+        + select('circle','Source circle',circles.map(item=>[item.id,item.id]),spec.circle)
+        + `<div class="cad-pair">
+          ${number('angle','Leader angle (°)',spec.angle,'min="-36000" max="36000" step="any"')}
+          ${number('leader',`Distance past rim (${sketch().unit})`,inUnits(spec.leader),'min="0" step="any"')}
+        </div>`
+        + number('precision','Decimal places',spec.precision,'min="0" max="6" step="1"')
+    }
     if (kind === 'measurement') return drawingLayer(spec.layer) +
       select('kind','Direction',[['horizontal','Horizontal'],['vertical','Vertical'],['aligned','Along the points']],spec.kind) +
       pointFields('from','Start point',spec.from) + pointFields('to','End point',spec.to) +
@@ -205,6 +223,7 @@ const DraftDetails = (() => {
     if (kind !== 'block' && !spec.layer) return 'Unlock a drawing layer before saving this detail.'
     if (kind === 'block' && !sketch().entities.length) return 'Draw a line, rectangle, or circle to use as block source geometry.'
     if ((kind === 'instance' || kind === 'array') && !spec.block) return 'Save a block definition before placing this detail.'
+    if (kind === 'radial' && !spec.circle) return 'Draw a circle before adding a radius or diameter measurement.'
     if (kind === 'hatch' && !spec.boundary) return 'Draw a rectangle or circle, or place a block containing one, to use as the hatch boundary.'
     if (kind !== 'block' && sketch().layers.find(item => item.id === spec.layer)?.locked)
       return 'Unlock this detail’s drawing layer before changing it.'
@@ -217,6 +236,7 @@ const DraftDetails = (() => {
     const selected = records.find(item => item.id === preference.get(kind))
     const spec = selected?.spec ?? initial(kind,layer)
     const issue = unavailable(kind,spec)
+    const saveLabel = kind === 'radial' ? 'Save circle measurement' : `Save ${kind}`
     return `<details class="cad-panel cad-detail-panel" data-cad-detail-panel="${kind}" ${opened.has(kind) ? 'open' : ''}>
       <summary>${title}${records.length ? ` <small>${records.length}</small>` : ''}</summary>
       <form class="cad-form" data-cad-detail-form="${kind}" data-revision="${state().revision}">
@@ -225,9 +245,10 @@ const DraftDetails = (() => {
         </select></label>` : ''}
         ${issue ? `<p class="cad-detail-message">${html(issue)}</p>` : `
           <label>ID<input name="id" value="${html(selected?.id ?? detailId(kind,records))}" maxlength="48" ${selected ? 'readonly' : ''} required></label>
+          ${kind === 'radial' && selected ? `<p>Current length: ${html(sketch().radial_values_mm?.[selected.id] ?? '')} mm</p>` : ''}
           ${fieldsFor(kind,spec,Boolean(selected))}
           <p class="cad-detail-message" data-detail-error role="alert" hidden></p>
-          <div class="cad-form-actions"><button type="submit">Save ${kind}</button>
+          <div class="cad-form-actions"><button type="submit">${saveLabel}</button>
             ${selected ? `<button type="button" data-cad-detail-remove="${kind}" data-id="${html(selected.id)}">Remove</button>` : ''}
           </div>`}
       </form>
@@ -281,6 +302,12 @@ const DraftDetails = (() => {
   function readSpec(fields, kind, previous) {
     const layer = fields.get('layer')
     const value = name => readNumber(fields,name)
+    if (kind === 'radial') {
+      const leader=value('leader')
+      if(leader<=0) throw Error('Enter a positive distance past the rim.')
+      return {layer,kind:fields.get('kind'),circle:fields.get('circle'),angle:value('angle'),
+        leader,precision:value('precision')}
+    }
     if (kind === 'measurement') {
       return {layer,kind:fields.get('kind'),from:readPoint(fields,'from'),to:readPoint(fields,'to'),
         offset:value('offset'),precision:value('precision')}
@@ -363,6 +390,10 @@ const DraftDetails = (() => {
       if (section?.kind === 'measurement') return [
         titleCase(spec.kind) + ' · ' + layer, `From ${location(spec.from)} to ${location(spec.to)}`,
         `Offset ${length(spec.offset)} · ${spec.precision ?? 2} decimal places`,
+      ]
+      if (section?.kind === 'radial') return [
+        titleCase(spec.kind) + ' · ' + layer, `Circle ${spec.circle}`,
+        `Leader ${spec.angle}° · ${length(spec.leader)} past rim · ${spec.precision ?? 2} decimal places`,
       ]
       if (section?.kind === 'block') return [spec.name, `Members ${spec.members.join(', ')}`, `Base point ${location(spec.base)}`]
       if (section?.kind === 'instance') return [`Block ${spec.block} · ${layer}`, `At ${location(spec.at)}`,
