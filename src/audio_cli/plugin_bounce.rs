@@ -2,7 +2,10 @@ use std::{collections::BTreeMap, fs::OpenOptions, io::Read, path::Path};
 
 use liris::{
     ProjectEdit, ProjectError, ProjectFile,
-    plugin_bounce::{PLUGIN_BOUNCE_MAX_PACKAGE, PLUGIN_BOUNCE_MAX_WAV, PreparedPluginBounce},
+    plugin_bounce::{
+        PLUGIN_AUTOMATION_MAX_BYTES, PLUGIN_BOUNCE_MAX_PACKAGE, PLUGIN_BOUNCE_MAX_WAV,
+        PluginAutomation, PreparedPluginBounce, ReviewedPluginBounce, write_plugin_bounce_package,
+    },
 };
 use serde_json::{Value, json};
 
@@ -11,14 +14,19 @@ use crate::{Result, argument, option};
 pub(crate) const VERBS: &[&str] = &[
     "plugin-bounce-tracks",
     "export-plugin-bounce",
+    "read-plugin-automation",
+    "edit-plugin-automation",
     "inspect-plugin-bounce",
     "import-plugin-bounce",
     "process-plugin-bounce",
+    "discover-plugin-parameters",
 ];
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
-    if verb == "process-plugin-bounce" {
-        return Some(super::offline_clap::describe());
+    if matches!(verb, "process-plugin-bounce" | "discover-plugin-parameters") {
+        return Some(super::offline_clap::describe(
+            verb == "discover-plugin-parameters",
+        ));
     }
     let take = || {
         vec![
@@ -40,13 +48,32 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             vec![],
         ),
         "export-plugin-bounce" => (
-            "PROJECT OUTPUT.zip|- --track ID --from START --to END --if-revision N",
+            "PROJECT OUTPUT.zip|- --track ID --from START --to END --if-revision N [--automation FILE.json]",
             "session.json request.zip --track audio-1 --from 0 --to 24000 --if-revision 2",
             vec![argument("output", "new-request-zip-or-stdout", true)],
             vec![
                 option("track", "audio-track-id", true),
                 option("from", "inclusive-sample-frame", true),
                 option("to", "exclusive-sample-frame", true),
+                option("automation", "versioned-plugin-automation-json", false),
+            ],
+        ),
+        "read-plugin-automation" => (
+            "PROJECT REQUEST.zip --if-revision N",
+            "session.json request.zip --if-revision 2",
+            vec![argument("request", "external-bounce-request-zip", true)],
+            vec![],
+        ),
+        "edit-plugin-automation" => (
+            "PROJECT REQUEST.zip OUTPUT.zip|- --if-revision N (--automation FILE.json | --clear true)",
+            "session.json request.zip revised.zip --if-revision 2 --automation gain.json",
+            vec![
+                argument("request", "external-bounce-request-zip", true),
+                argument("output", "new-request-zip-or-stdout", true),
+            ],
+            vec![
+                option("automation", "versioned-plugin-automation-json", false),
+                json!({"name":"--clear","type":"boolean","required":false,"values":[true]}),
             ],
         ),
         "inspect-plugin-bounce" => (
@@ -75,33 +102,34 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "arguments":arguments,"options":options,
         "external_host":"Open input.wav in a trusted external plug-in host you operate offline. Return stereo WAV at the same sample rate and with exactly the original frame count. Liris verifies and embeds a muted alternate take.",
         "range":"Sample frames, start inclusive and end exclusive. The selected isolated track passes through its saved mixer routing. Maximum one million frames.",
+        "automation":{
+            "version":1,"formats":["clap","vst3"],"max_points":512,
+            "example":{"version":1,"format":"clap","effect":"org.example.gain","plugin_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","points":[{"sample":0,"parameter":1,"value":0.5}]},
+            "points":"Native numeric parameter IDs, sorted by sample then parameter. Samples are relative to the bounce start. CLAP uses plain values; VST3 uses normalized values and uppercase class IDs."
+        },
         "limits":{"frames":1_000_000,"request_zip_bytes":PLUGIN_BOUNCE_MAX_PACKAGE,"take_wav_bytes":PLUGIN_BOUNCE_MAX_WAV},
     }))
 }
 
 pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
+    if let [verb, flags @ ..] = args
+        && verb == "discover-plugin-parameters"
+    {
+        return super::offline_clap::discover(flags).map(Some);
+    }
     let [verb, path, args @ ..] = args else {
         return Err("External plug-in bounce requires a project filename".into());
     };
     let file_count = match verb.as_str() {
         "plugin-bounce-tracks" => 0,
-        "export-plugin-bounce" => 1,
+        "export-plugin-bounce" | "read-plugin-automation" => 1,
         _ => 2,
     };
     if args.len() < file_count {
         return Err("External plug-in bounce needs its input or output files".into());
     }
     let (files, args) = args.split_at(file_count);
-    let mut pairs = args.chunks_exact(2);
-    let mut flags = BTreeMap::new();
-    for pair in &mut pairs {
-        if flags.insert(pair[0].as_str(), pair[1].as_str()).is_some() {
-            return Err(format!("Duplicate external bounce flag {:?}", pair[0]));
-        }
-    }
-    if !pairs.remainder().is_empty() {
-        return Err("External bounce flags require values".into());
-    }
+    let mut flags = flags(args)?;
     let revision = required(&mut flags, "--if-revision")?
         .parse::<u64>()
         .map_err(|_| "Invalid external bounce revision")?;
@@ -124,28 +152,33 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
             let track = required(&mut flags, "--track")?;
             let start = frame(&mut flags, "--from")?;
             let end = frame(&mut flags, "--to")?;
+            let automation = read_automation(flags.remove("--automation"))?;
             no_leftover(flags)?;
-            if files[0] == "-" {
-                return crate::write_binary_stdout(
-                    &snapshot
-                        .document
-                        .export_plugin_bounce(revision, track, start, end)?,
-                );
-            }
-            let path = Path::new(&files[0]);
-            if !path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-            {
-                return Err("External bounce output requires a new .zip file or stdout".into());
-            }
             let bytes = snapshot
-                .write_plugin_bounce(path, track, start, end)
-                .map_err(|error| error.to_string())?;
-            Ok(Some(
-                json!({"revision":revision,"output":files[0],"bytes":bytes}),
-            ))
+                .document
+                .export_plugin_bounce_with_automation(revision, track, start, end, automation)?;
+            write_package(&files[0], revision, &bytes)
+        }
+        "read-plugin-automation" | "edit-plugin-automation" => {
+            let reviewed = ReviewedPluginBounce::read(
+                &read(&files[0], PLUGIN_BOUNCE_MAX_PACKAGE)?,
+                &snapshot.document,
+                revision,
+            )?;
+            if verb == "read-plugin-automation" {
+                no_leftover(flags)?;
+                return Ok(Some(json!({
+                    "revision":revision,"frames":reviewed.audio().2,"automation":reviewed.automation(),
+                })));
+            }
+            let automation = match (flags.remove("--automation"), flags.remove("--clear")) {
+                (Some(path), None) => read_automation(Some(path))?,
+                (None, Some("true")) => None,
+                _ => return Err("Choose --automation FILE.json or --clear true".into()),
+            };
+            no_leftover(flags)?;
+            let bytes = reviewed.with_automation(automation)?;
+            write_package(&files[1], revision, &bytes)
         }
         "process-plugin-bounce" => {
             super::offline_clap::run(project, snapshot, files, flags).map(Some)
@@ -216,4 +249,41 @@ pub(super) fn read(path: &str, maximum: usize) -> Result<Vec<u8>> {
         return Err("External bounce input exceeds its size limit".into());
     }
     Ok(bytes)
+}
+
+fn read_automation(path: Option<&str>) -> Result<Option<PluginAutomation>> {
+    path.map(|path| PluginAutomation::parse(&read(path, PLUGIN_AUTOMATION_MAX_BYTES)?))
+        .transpose()
+}
+
+fn write_package(output: &str, revision: u64, bytes: &[u8]) -> Result<Option<Value>> {
+    if output == "-" {
+        return crate::write_binary_stdout(bytes);
+    }
+    let path = Path::new(output);
+    if !path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
+        return Err("External bounce output requires a new .zip file or stdout".into());
+    }
+    write_plugin_bounce_package(path, bytes)?;
+    Ok(Some(
+        json!({"revision":revision,"output":output,"bytes":bytes.len()}),
+    ))
+}
+
+pub(super) fn flags(args: &[String]) -> Result<BTreeMap<&str, &str>> {
+    let mut pairs = args.chunks_exact(2);
+    let mut flags = BTreeMap::new();
+    for pair in &mut pairs {
+        if flags.insert(pair[0].as_str(), pair[1].as_str()).is_some() {
+            return Err(format!("Duplicate external bounce flag {:?}", pair[0]));
+        }
+    }
+    if !pairs.remainder().is_empty() {
+        return Err("External bounce flags require values".into());
+    }
+    Ok(flags)
 }

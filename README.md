@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 724a79003e466244d074aaf7285c5bb45cb7a780fe54757f5ce8264784f52edf -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b48e5b460be5e4a367dad991dd20aa67b3369bd9cdb424354b38905a1b2d3f32 -->
 
 # Liris
 
@@ -2654,6 +2654,20 @@ liris audio inspect original.json quieter
 ```
 
 Inspect the return before approving it. The new clip starts muted at the requested position so the original mix stays audible. Mute the original and unmute the new clip to audition this full-length example. If the project has changed, export a fresh request. A request covers up to one million sample frames.
+
+### Discover plug-in parameters and edit offline automation
+
+In **Audio → Project → External plug-in bounce**, expand **Plug-in automation**. Load a parameter catalog from the CLI, choose an editable parameter, then set or remove points at sample offsets inside the requested window. The export packages the dry WAV, request and automation. Use **Existing request ZIP** and **Load automation** to reopen and edit the points. Exporting and reopening requests leave the saved project unchanged.
+
+The catalog identifies an exact effect and module digest and supplies native parameter IDs, bounds and defaults. Parameter discovery can load executable plug-in code and requires explicit execution in the isolated offline worker. Use a locally reviewed CLAP module or VST3 bundle on a supported Linux host.
+
+```text
+liris audio discover-plugin-parameters --clap ./gain.clap --effect EFFECT_ID --sha256 MODULE_SHA256 --execute true
+liris audio read-plugin-automation original.json processing.zip --if-revision 0
+liris audio edit-plugin-automation original.json processing.zip revised.zip --automation points.json --if-revision 0
+```
+
+The automation document contains version `1`, format `clap` or `vst3`, the effect or class ID in `effect`, the exact digest in `plugin_sha256`, and `points` with `sample`, `parameter` and `value`. Sample offsets start at zero in the request rather than the project and end before the exclusive request length. Only processing in a compatible host applies the points. The isolated processor checks the module identity and native parameter values again before rendering.
 
 ### Read a VST3 bundle without loading the plug-in
 

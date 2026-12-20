@@ -6,7 +6,7 @@ use core::{
     arch::asm,
     ffi::c_void,
     ptr::null_mut,
-    sync::atomic::{AtomicU8, Ordering},
+    sync::atomic::{AtomicU8, AtomicU32, Ordering},
 };
 
 type Pointer = *mut c_void;
@@ -16,6 +16,7 @@ type Status = extern "C" fn(Pointer) -> i32;
 type Query = unsafe extern "C" fn(Pointer, *const Id, *mut Pointer) -> i32;
 type Switch = extern "C" fn(Pointer, u8) -> i32;
 
+static GAIN: AtomicU32 = AtomicU32::new(0.5_f32.to_bits());
 static SELECTED: AtomicU8 = AtomicU8::new(0);
 
 fn class(value: u8) -> Id {
@@ -129,6 +130,87 @@ struct Processor {
     processing: Switch,
     process: unsafe extern "C" fn(Pointer, *mut Process) -> i32,
     tail: Release,
+}
+
+#[repr(C)]
+struct Controller {
+    unknown: Unknown,
+    initialize: extern "C" fn(Pointer, Pointer) -> i32,
+    terminate: Status,
+    set_component_state: extern "C" fn(Pointer, Pointer) -> i32,
+    set_state: extern "C" fn(Pointer, Pointer) -> i32,
+    get_state: extern "C" fn(Pointer, Pointer) -> i32,
+    count: Status,
+    info: unsafe extern "C" fn(Pointer, i32, *mut Parameter) -> i32,
+}
+
+#[repr(C)]
+struct Parameter {
+    id: u32,
+    title: [u16; 128],
+    short_title: [u16; 128],
+    units: [u16; 128],
+    steps: i32,
+    default: f64,
+    unit: i32,
+    flags: i32,
+}
+
+#[repr(C)]
+struct ParameterChanges {
+    unknown: Unknown,
+    count: Status,
+    get: unsafe extern "C" fn(Pointer, i32) -> Pointer,
+}
+
+#[repr(C)]
+struct ParameterQueue {
+    unknown: Unknown,
+    parameter: Release,
+    count: Status,
+    get: unsafe extern "C" fn(Pointer, i32, *mut i32, *mut f64) -> i32,
+}
+
+static CONTROLLER_OBJECT: &Controller = &Controller {
+    unknown: Unknown {
+        query: missing,
+        add: reference,
+        release: reference,
+    },
+    initialize: with_pointer,
+    terminate: ok,
+    set_component_state: not_supported,
+    set_state: not_supported,
+    get_state: not_supported,
+    count: parameter_count,
+    info: parameter_info,
+};
+
+extern "C" fn parameter_count(_: Pointer) -> i32 {
+    1
+}
+
+unsafe extern "C" fn parameter_info(_: Pointer, index: i32, output: *mut Parameter) -> i32 {
+    if index != 0 {
+        return 1;
+    }
+    let mut title = [0; 128];
+    title[..4].copy_from_slice(&[71, 97, 105, 110]);
+    let mut units = [0; 128];
+    units[..2].copy_from_slice(&[100, 66]);
+    unsafe {
+        output.write(Parameter {
+            id: 7,
+            title,
+            short_title: [0; 128],
+            units,
+            steps: 0,
+            default: 0.5,
+            unit: 0,
+            flags: 1,
+        })
+    };
+    0
 }
 
 extern "C" fn reference(_: Pointer) -> u32 {
@@ -260,10 +342,17 @@ unsafe extern "C" fn component_query(_: Pointer, id: *const Id, output: *mut Poi
         0x42, 0x04, 0x3f, 0x99, 0xb7, 0xda, 0x45, 0x3c, 0xa5, 0x69, 0xe7, 0x9d, 0x9a, 0xae, 0xc3,
         0x3d,
     ];
-    if unsafe { *id } != AUDIO {
-        return -1;
+    const CONTROLLER: Id = [
+        0xdc, 0xd7, 0xbb, 0xe3, 0x77, 0x42, 0x44, 0x8d, 0xa8, 0x74, 0xaa, 0xcc, 0x97, 0x9c, 0x75,
+        0x9e,
+    ];
+    unsafe {
+        *output = match *id {
+            AUDIO => (&raw const PROCESSOR_OBJECT).cast_mut().cast(),
+            CONTROLLER => (&raw const CONTROLLER_OBJECT).cast_mut().cast(),
+            _ => return -1,
+        };
     }
-    unsafe { *output = (&raw const PROCESSOR_OBJECT).cast_mut().cast() };
     0
 }
 
@@ -338,13 +427,47 @@ unsafe extern "C" fn process(_: Pointer, process: *mut Process) -> i32 {
     if process.inputs != 1 || process.outputs != 1 || process.width != 0 || process.frames <= 0 {
         return 1;
     }
-    for channel in 0..2 {
-        let input = unsafe { *(*process.input).data.add(channel) };
-        let output = unsafe { *(*process.output).data.add(channel) };
-        for frame in 0..process.frames as usize {
-            unsafe { *output.add(frame) = *input.add(frame) * 0.5 };
+    let mut queue = None;
+    if !process.in_parameters.is_null() {
+        let changes = unsafe { &**process.in_parameters.cast::<*const ParameterChanges>() };
+        if (changes.count)(process.in_parameters) != 1 {
+            return 1;
+        }
+        let raw = unsafe { (changes.get)(process.in_parameters, 0) };
+        if raw.is_null() {
+            return 1;
+        }
+        let table = unsafe { &**raw.cast::<*const ParameterQueue>() };
+        if (table.parameter)(raw) != 7 {
+            return 1;
+        }
+        queue = Some((raw, table));
+    }
+    let mut gain = f32::from_bits(GAIN.load(Ordering::Relaxed));
+    let mut index = 0;
+    for frame in 0..process.frames {
+        if let Some((raw, queue)) = queue {
+            if index < (queue.count)(raw) {
+                let (mut offset, mut value) = (0, 0.0);
+                if unsafe { (queue.get)(raw, index, &mut offset, &mut value) } != 0
+                    || offset < frame
+                    || offset >= process.frames
+                {
+                    return 1;
+                }
+                if offset == frame {
+                    gain = value as f32;
+                    index += 1;
+                }
+            }
+        }
+        for channel in 0..2 {
+            let input = unsafe { *(*process.input).data.add(channel) };
+            let output = unsafe { *(*process.output).data.add(channel) };
+            unsafe { *output.add(frame as usize) = *input.add(frame as usize) * gain };
         }
     }
+    GAIN.store(gain.to_bits(), Ordering::Relaxed);
     0
 }
 

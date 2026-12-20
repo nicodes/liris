@@ -1,8 +1,13 @@
 //! CLAP 1.x ABI subset used by the isolated, single-threaded offline worker.
 use std::{
+    collections::BTreeMap,
     ffi::{CStr, c_char, c_void},
     ptr::{NonNull, null, null_mut},
 };
+
+use liris::plugin_bounce::{AutomationPoint, PLUGIN_PARAM_MAX_COUNT, PluginParameter};
+
+use super::{Task, metadata_text};
 
 use crate::Result;
 
@@ -98,6 +103,47 @@ struct Latency {
 }
 
 #[repr(C)]
+struct Params {
+    count: Option<unsafe extern "C" fn(*const Plugin) -> u32>,
+    get_info: Option<unsafe extern "C" fn(*const Plugin, u32, *mut ParamInfo) -> bool>,
+}
+
+#[repr(C)]
+struct ParamInfo {
+    id: u32,
+    flags: u32,
+    cookie: *mut c_void,
+    name: [c_char; 256],
+    module: [c_char; 1024],
+    min: f64,
+    max: f64,
+    default: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct EventHeader {
+    size: u32,
+    time: u32,
+    space: u16,
+    kind: u16,
+    flags: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ParamValue {
+    header: EventHeader,
+    id: u32,
+    cookie: *mut c_void,
+    note: i32,
+    port: i16,
+    channel: i16,
+    key: i16,
+    value: f64,
+}
+
+#[repr(C)]
 struct Buffer {
     data32: *mut *mut f32,
     data64: *mut *mut f64,
@@ -141,7 +187,7 @@ impl Drop for Module {
     }
 }
 
-pub(super) fn process(effect: &CStr, rate: u32, samples: &mut [u8]) -> Result<()> {
+pub(super) fn process(effect: &CStr, rate: u32, task: Task<'_>) -> Result<Vec<PluginParameter>> {
     // Only the private worker can reach this call, after verifying its sandbox
     // and setting resource limits. The path is an immutable, digest-pinned mount.
     let module = Module(
@@ -165,7 +211,7 @@ pub(super) fn process(effect: &CStr, rate: u32, samples: &mut [u8]) -> Result<()
     if !unsafe { init(c"/plugin.clap".as_ptr()) } {
         return Err("CLAP library rejected initialization".into());
     }
-    let result = render_effect(factory, effect, rate, samples);
+    let result = render_effect(factory, effect, rate, task);
     unsafe { deinit() };
     result
 }
@@ -174,8 +220,8 @@ fn render_effect(
     get_factory: unsafe extern "C" fn(*const c_char) -> *const c_void,
     effect: &CStr,
     rate: u32,
-    samples: &mut [u8],
-) -> Result<()> {
+    task: Task<'_>,
+) -> Result<Vec<PluginParameter>> {
     extern "C" fn extension(_: *const Host, _: *const c_char) -> *const c_void {
         null()
     }
@@ -209,22 +255,23 @@ fn render_effect(
     let plug_in = unsafe { create(factory, &host, effect.as_ptr()).as_ref() }
         .ok_or("CLAP factory could not create the selected effect ID")?;
     let destroy = plug_in.destroy.ok_or("CLAP effect is missing destroy")?;
-    let result = activate(plug_in, effect, rate, samples);
+    let result = activate(plug_in, effect, rate, task);
     unsafe { destroy(plug_in) };
     result
 }
 
-fn activate(plugin: &Plugin, effect: &CStr, rate: u32, samples: &mut [u8]) -> Result<()> {
+fn activate(
+    plugin: &Plugin,
+    effect: &CStr,
+    rate: u32,
+    task: Task<'_>,
+) -> Result<Vec<PluginParameter>> {
     let descriptor =
         unsafe { plugin.descriptor.as_ref() }.ok_or("CLAP effect has no descriptor")?;
     if descriptor.version.major != 1 || !text_is(descriptor.id, effect) || !is_effect(descriptor) {
         return Err("Selected CLAP ID must describe a CLAP 1.x audio effect".into());
     }
     let init = plugin.init.ok_or("CLAP effect is missing init")?;
-    let activate = plugin.activate.ok_or("CLAP effect is missing activate")?;
-    let deactivate = plugin
-        .deactivate
-        .ok_or("CLAP effect is missing deactivate")?;
     let extension = plugin
         .extension
         .ok_or("CLAP effect is missing get_extension")?;
@@ -238,6 +285,20 @@ fn activate(plugin: &Plugin, effect: &CStr, rate: u32, samples: &mut [u8]) -> Re
     }
     .ok_or("CLAP effect must declare audio ports")?;
     check_ports(plugin, ports)?;
+    let (samples, points) = match task {
+        Task::Parameters => {
+            return Ok(parameter_info_map(plugin, extension)?
+                .values()
+                .map(parameter_report)
+                .collect());
+        }
+        Task::Render { samples, points } => (samples, points),
+    };
+    let activate = plugin.activate.ok_or("CLAP effect is missing activate")?;
+    let deactivate = plugin
+        .deactivate
+        .ok_or("CLAP effect is missing deactivate")?;
+    let events = automation_events(plugin, extension, points)?;
     if !unsafe { activate(plugin, f64::from(rate), 1, BLOCK as u32) } {
         return Err("CLAP effect rejected the offline sample rate or block range".into());
     }
@@ -248,11 +309,11 @@ fn activate(plugin: &Plugin, effect: &CStr, rate: u32, samples: &mut [u8]) -> Re
                 .as_ref()
         };
         check_latency(plugin, latency)?;
-        render(plugin, samples)?;
+        render(plugin, samples, &events)?;
         check_latency(plugin, latency)
     })();
     unsafe { deactivate(plugin) };
-    result
+    result.map(|()| Vec::new())
 }
 
 fn text_is(ptr: *const c_char, expected: &CStr) -> bool {
@@ -303,7 +364,114 @@ fn check_latency(plugin: &Plugin, latency: Option<&Latency>) -> Result<()> {
     Ok(())
 }
 
-fn render(plugin: &Plugin, samples: &mut [u8]) -> Result<()> {
+fn parameter_info_map(
+    plugin: &Plugin,
+    extension: unsafe extern "C" fn(*const Plugin, *const c_char) -> *const c_void,
+) -> Result<BTreeMap<u32, ParamInfo>> {
+    let Some(params) = (unsafe {
+        extension(plugin, c"clap.params".as_ptr())
+            .cast::<Params>()
+            .as_ref()
+    }) else {
+        return Ok(BTreeMap::new());
+    };
+    let count = params.count.ok_or("CLAP parameters are missing count")?;
+    let get_info = params
+        .get_info
+        .ok_or("CLAP parameters are missing get_info")?;
+    let count = unsafe { count(plugin) };
+    if count as usize > PLUGIN_PARAM_MAX_COUNT {
+        return Err("CLAP declares more than 4096 parameters".into());
+    }
+    let mut metadata = BTreeMap::new();
+    for index in 0..count {
+        let mut info = std::mem::MaybeUninit::<ParamInfo>::zeroed();
+        if !unsafe { get_info(plugin, index, info.as_mut_ptr()) } {
+            return Err("CLAP could not report parameter metadata".into());
+        }
+        let info = unsafe { info.assume_init() };
+        if metadata.insert(info.id, info).is_some() {
+            return Err("CLAP returned duplicate parameter IDs".into());
+        }
+    }
+    Ok(metadata)
+}
+
+fn parameter_report(info: &ParamInfo) -> PluginParameter {
+    fn text(input: &[c_char], maximum: usize) -> String {
+        let bytes: Vec<_> = input
+            .iter()
+            .take_while(|byte| **byte != 0)
+            .map(|byte| *byte as u8)
+            .collect();
+        metadata_text(String::from_utf8_lossy(&bytes).chars(), maximum)
+    }
+    PluginParameter {
+        id: info.id,
+        name: text(&info.name, 160),
+        unit: String::new(),
+        module: text(&info.module, 160),
+        minimum: info.min,
+        maximum: info.max,
+        default: info.default,
+        step: (info.flags & ((1 << 0) | (1 << 16)) != 0).then_some(1.0),
+        automatable: info.flags & (1 << 5) != 0,
+        read_only: info.flags & (1 << 3) != 0,
+        hidden: info.flags & (1 << 2) != 0,
+        bypass: info.flags & (1 << 4) != 0,
+        native_flags: info.flags,
+    }
+}
+
+fn automation_events(
+    plugin: &Plugin,
+    extension: unsafe extern "C" fn(*const Plugin, *const c_char) -> *const c_void,
+    points: &[AutomationPoint],
+) -> Result<Vec<ParamValue>> {
+    if points.is_empty() {
+        return Ok(Vec::new());
+    }
+    let metadata = parameter_info_map(plugin, extension)?;
+    points
+        .iter()
+        .map(|point| {
+            // CLAP_PARAM_IS_AUTOMATABLE, IS_READONLY, IS_STEPPED, and IS_ENUM.
+            let info = metadata
+                .get(&point.parameter)
+                .ok_or_else(|| format!("Unknown CLAP parameter {}", point.parameter))?;
+            if info.flags & (1 << 5) == 0
+                || info.flags & (1 << 3) != 0
+                || !(info.min.is_finite()
+                    && info.max.is_finite()
+                    && (info.min..=info.max).contains(&point.value))
+                || (info.flags & ((1 << 0) | (1 << 16)) != 0 && point.value.fract() != 0.0)
+            {
+                return Err(format!(
+                    "CLAP parameter {} does not accept automation value {}",
+                    point.parameter, point.value
+                ));
+            }
+            Ok(ParamValue {
+                header: EventHeader {
+                    size: std::mem::size_of::<ParamValue>() as u32,
+                    time: point.sample,
+                    space: 0,
+                    kind: 5,
+                    flags: 0,
+                },
+                id: point.parameter,
+                cookie: info.cookie,
+                note: -1,
+                port: -1,
+                channel: -1,
+                key: -1,
+                value: point.value,
+            })
+        })
+        .collect()
+}
+
+fn render(plugin: &Plugin, samples: &mut [u8], events: &[ParamValue]) -> Result<()> {
     let process = plugin.process.ok_or("CLAP effect is missing process")?;
     let start = plugin
         .start
@@ -314,7 +482,7 @@ fn render(plugin: &Plugin, samples: &mut [u8]) -> Result<()> {
     if !unsafe { start(plugin) } {
         return Err("CLAP effect could not start offline processing".into());
     }
-    let result = render_blocks(plugin, process, samples);
+    let result = render_blocks(plugin, process, samples, events);
     unsafe { stop(plugin) };
     result
 }
@@ -323,21 +491,21 @@ fn render_blocks(
     plugin: &Plugin,
     process: unsafe extern "C" fn(*const Plugin, *const Process) -> i32,
     samples: &mut [u8],
+    mut events: &[ParamValue],
 ) -> Result<()> {
-    extern "C" fn no_events(_: *const InputEvents) -> u32 {
-        0
+    extern "C" fn event_count(list: *const InputEvents) -> u32 {
+        let block = unsafe { &*(*list).context.cast::<&[ParamValue]>() };
+        block.len() as u32
     }
-    extern "C" fn no_event(_: *const InputEvents, _: u32) -> *const c_void {
-        null()
+    extern "C" fn get_event(list: *const InputEvents, index: u32) -> *const c_void {
+        let block = unsafe { &*(*list).context.cast::<&[ParamValue]>() };
+        block
+            .get(index as usize)
+            .map_or(null(), |event| std::ptr::from_ref(event).cast())
     }
     extern "C" fn discard(_: *const OutputEvents, _: *const c_void) -> bool {
         false
     }
-    let input_events = InputEvents {
-        context: null_mut(),
-        size: no_events,
-        get: no_event,
-    };
     let output_events = OutputEvents {
         context: null_mut(),
         push: discard,
@@ -346,6 +514,26 @@ fn render_blocks(
     let mut wet = [[0.0_f32; BLOCK]; 2];
     for (index, block) in samples.chunks_mut(BLOCK * 8).enumerate() {
         let frames = block.len() / 8;
+        let end = (index * BLOCK + frames) as u32;
+        let count = events.partition_point(|event| event.header.time < end);
+        let (pending, remaining) = events.split_at(count);
+        events = remaining;
+        let block_events: Vec<_> = pending
+            .iter()
+            .map(|event| ParamValue {
+                header: EventHeader {
+                    time: event.header.time - (index * BLOCK) as u32,
+                    ..event.header
+                },
+                ..*event
+            })
+            .collect();
+        let block_events = block_events.as_slice();
+        let input_events = InputEvents {
+            context: std::ptr::from_ref(&block_events).cast_mut().cast(),
+            size: event_count,
+            get: get_event,
+        };
         for (frame, stereo) in block.chunks_exact(8).enumerate() {
             dry[0][frame] = f32::from_le_bytes(stereo[..4].try_into().expect("float sample"));
             dry[1][frame] = f32::from_le_bytes(stereo[4..].try_into().expect("float sample"));
@@ -390,5 +578,161 @@ fn stereo_buffer(data: &mut [*mut f32; 2]) -> Buffer {
         channels: 2,
         latency: 0,
         constant_mask: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe extern "C" fn parameter_count(_: *const Plugin) -> u32 {
+        1
+    }
+
+    unsafe extern "C" fn parameter_info(
+        _: *const Plugin,
+        index: u32,
+        info: *mut ParamInfo,
+    ) -> bool {
+        if index != 0 {
+            return false;
+        }
+        unsafe {
+            info.write(ParamInfo {
+                id: 7,
+                flags: 1 << 5,
+                cookie: null_mut(),
+                name: [0; 256],
+                module: [0; 1024],
+                min: 0.0,
+                max: 2.0,
+                default: 1.0,
+            });
+        }
+        true
+    }
+
+    static PARAMS: Params = Params {
+        count: Some(parameter_count),
+        get_info: Some(parameter_info),
+    };
+
+    unsafe extern "C" fn extension(_: *const Plugin, name: *const c_char) -> *const c_void {
+        if text_is(name, c"clap.params") {
+            std::ptr::from_ref(&PARAMS).cast()
+        } else {
+            null()
+        }
+    }
+
+    unsafe extern "C" fn gain(plugin: *const Plugin, process: *const Process) -> i32 {
+        unsafe {
+            let gain = &mut *(*plugin).data.cast::<f32>();
+            let process = &*process;
+            let events = &*process.input_events;
+            let count = (events.size)(events);
+            let mut index = 0;
+            for frame in 0..process.frames {
+                while index < count {
+                    let event = &*(events.get)(events, index).cast::<ParamValue>();
+                    if event.header.time > frame {
+                        break;
+                    }
+                    if event.id != 7
+                        || event.header.kind != 5
+                        || event.header.space != 0
+                        || event.header.time != frame
+                        || event.note != -1
+                        || event.port != -1
+                        || event.channel != -1
+                        || event.key != -1
+                    {
+                        return 0;
+                    }
+                    *gain = event.value as f32;
+                    index += 1;
+                }
+                for channel in 0..2 {
+                    let dry = *(*process.input).data32.add(channel);
+                    let wet = *(*process.output).data32.add(channel);
+                    *wet.add(frame as usize) = *dry.add(frame as usize) * *gain;
+                }
+            }
+            if index == count && (events.get)(events, count).is_null() {
+                1
+            } else {
+                0
+            }
+        }
+    }
+
+    #[test]
+    fn clap_automation_events_use_block_relative_offsets_and_validate_metadata() {
+        let mut current_gain = 1.0_f32;
+        let plugin = Plugin {
+            descriptor: null(),
+            data: std::ptr::from_mut(&mut current_gain).cast(),
+            init: None,
+            destroy: None,
+            activate: None,
+            deactivate: None,
+            start: None,
+            stop: None,
+            reset: None,
+            process: Some(gain),
+            extension: Some(extension),
+            on_main_thread: None,
+        };
+        let mut points = [
+            AutomationPoint {
+                sample: 5,
+                parameter: 7,
+                value: 0.5,
+            },
+            AutomationPoint {
+                sample: 1023,
+                parameter: 7,
+                value: 1.5,
+            },
+            AutomationPoint {
+                sample: 1024,
+                parameter: 7,
+                value: 0.25,
+            },
+            AutomationPoint {
+                sample: 1029,
+                parameter: 7,
+                value: 2.0,
+            },
+        ];
+        let events = automation_events(&plugin, extension, &points).unwrap();
+        let mut samples = 0.25_f32.to_le_bytes().repeat(1030 * 2);
+        render_blocks(&plugin, gain, &mut samples, &events).unwrap();
+        for (sample, stereo) in samples.chunks_exact(8).enumerate() {
+            let gain = match sample {
+                0..5 => 1.0,
+                5..1023 => 0.5,
+                1023 => 1.5,
+                1024..1029 => 0.25,
+                _ => 2.0,
+            };
+            let expected = (0.25_f32 * gain).to_le_bytes();
+            assert_eq!(stereo[..4], expected, "left sample {sample}");
+            assert_eq!(stereo[4..], expected, "right sample {sample}");
+        }
+        points[0].value = 2.01;
+        assert!(
+            automation_events(&plugin, extension, &points)
+                .err()
+                .unwrap()
+                .contains("does not accept")
+        );
+        points[0].parameter = 8;
+        assert!(
+            automation_events(&plugin, extension, &points)
+                .err()
+                .unwrap()
+                .contains("Unknown CLAP parameter 8")
+        );
     }
 }

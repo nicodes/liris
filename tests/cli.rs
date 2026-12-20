@@ -32176,6 +32176,78 @@ fn plugin_bounce_cli_round_trips_muted_audio_with_undo() {
             "0",
         ],
     );
+    let original = fs::read(ws.0.join(PROJECT)).unwrap();
+    let automation = json!({
+        "version":1,"format":"clap","effect":"org.liris.test-effect","plugin_sha256":"a".repeat(64),
+        "points":[{"sample":0,"parameter":7,"value":3.5},{"sample":31,"parameter":7,"value":-0.5}],
+    });
+    fs::write(
+        ws.0.join("automation.json"),
+        serde_json::to_vec(&automation).unwrap(),
+    )
+    .unwrap();
+    ws.workspace_ok(
+        "audio",
+        &[
+            "edit-plugin-automation",
+            PROJECT,
+            "request.zip",
+            "automated.zip",
+            "--automation",
+            "automation.json",
+            "--if-revision",
+            "0",
+        ],
+    );
+    assert_eq!(
+        ws.workspace_ok(
+            "audio",
+            &[
+                "read-plugin-automation",
+                PROJECT,
+                "automated.zip",
+                "--if-revision",
+                "0",
+            ]
+        )["automation"],
+        automation
+    );
+    ws.workspace_ok(
+        "audio",
+        &[
+            "edit-plugin-automation",
+            PROJECT,
+            "automated.zip",
+            "cleared.zip",
+            "--clear",
+            "true",
+            "--if-revision",
+            "0",
+        ],
+    );
+    assert_eq!(
+        fs::read(ws.0.join("request.zip")).unwrap(),
+        fs::read(ws.0.join("cleared.zip")).unwrap()
+    );
+    fs::write(ws.0.join("automation.json"), serde_json::to_vec(&json!({
+        "version":1,"format":"clap","effect":"org.liris.test-effect","plugin_sha256":"a".repeat(64),
+        "points":[{"sample":32,"parameter":7,"value":0.5}],
+    })).unwrap()).unwrap();
+    ws.workspace_fails(
+        "audio",
+        &[
+            "edit-plugin-automation",
+            PROJECT,
+            "request.zip",
+            "invalid.zip",
+            "--automation",
+            "automation.json",
+            "--if-revision",
+            "0",
+        ],
+    );
+    assert!(!ws.0.join("invalid.zip").exists());
+    assert_eq!(fs::read(ws.0.join(PROJECT)).unwrap(), original);
     let mut zip = zip::ZipArchive::new(fs::File::open(ws.0.join("request.zip")).unwrap()).unwrap();
     let mut data = Vec::new();
     zip.by_name("input.wav")
@@ -33878,6 +33950,92 @@ fn audio_inspects_explicit_vst3_bundle_identity_without_loading_code() {
     }
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+fn compile_plugin_fixture(source: &str, module: &std::path::Path) {
+    let sysroot = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()
+        .unwrap();
+    assert!(sysroot.status.success());
+    let sysroot = String::from_utf8(sysroot.stdout).unwrap();
+    let linker = std::path::Path::new(sysroot.trim())
+        .join("lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld");
+    let compile = Command::new("rustc")
+        .args([
+            "--crate-name",
+            "liris_plugin_fixture",
+            "--edition",
+            "2024",
+            "--crate-type",
+            "cdylib",
+            "-C",
+            "panic=abort",
+            "-C",
+            "linker-flavor=ld.lld",
+            "-O",
+        ])
+        .arg(format!("-Clinker={}", linker.display()))
+        .arg(source)
+        .arg("-o")
+        .arg(module)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[ignore = "requires Linux x86-64 and unprivileged Bubblewrap namespaces"]
+fn audio_clap_worker_discovers_approved_parameter_metadata() {
+    use sha2::{Digest, Sha256};
+
+    let ws = Workspace::new();
+    let module = ws.0.join("fixture.clap");
+    compile_plugin_fixture(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/clap_parameter_fixture.rs"
+        ),
+        &module,
+    );
+    let digest = format!("{:x}", Sha256::digest(fs::read(module).unwrap()));
+    let mut command = [
+        "discover-plugin-parameters",
+        "--clap",
+        "fixture.clap",
+        "--effect",
+        "org.liris.fixture.gain",
+        "--sha256",
+        &digest,
+        "--execute",
+        "false",
+    ];
+    ws.workspace_fails("audio", &command);
+    command[8] = "true";
+    command[6] = "0000000000000000000000000000000000000000000000000000000000000000";
+    ws.workspace_fails("audio", &command);
+    command[6] = &digest;
+    let result = ws.workspace_ok("audio", &command);
+    assert_eq!(result["version"], 1);
+    assert_eq!(result["format"], "clap");
+    assert_eq!(result["effect"], "org.liris.fixture.gain");
+    assert_eq!(result["plugin_sha256"], digest);
+    assert_eq!(
+        result["parameters"],
+        json!([
+            {"id":3,"name":"Meter","unit":"","module":"","minimum":0.0,"maximum":4.0,"default":0.0,
+                "step":1.0,"automatable":false,"read_only":true,"hidden":false,"bypass":false,"native_flags":9},
+            {"id":7,"name":"Gain","unit":"","module":"Mix","minimum":0.0,"maximum":2.0,"default":1.0,
+                "step":null,"automatable":true,"read_only":false,"hidden":false,"bypass":false,"native_flags":32},
+        ])
+    );
+    assert!(!ws.0.join(PROJECT).exists());
+}
+
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[ignore = "requires Linux x86-64 and unprivileged Bubblewrap namespaces"]
@@ -33897,45 +34055,43 @@ fn audio_vst3_worker_processes_only_the_pinned_effect_and_keeps_failed_outputs_a
         serde_json::to_vec(&json!({"Classes":classes})).unwrap(),
     )
     .unwrap();
-    let sysroot = Command::new("rustc")
-        .args(["--print", "sysroot"])
-        .output()
-        .unwrap();
-    assert!(sysroot.status.success());
-    let sysroot = String::from_utf8(sysroot.stdout).unwrap();
-    let linker = std::path::Path::new(sysroot.trim())
-        .join("lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld");
     let module = bundle.join("x86_64-linux/Fixture.so");
-    let compile = Command::new("rustc")
-        .args([
-            "--crate-name",
-            "fixture_vst3",
-            "--edition",
-            "2024",
-            "--crate-type",
-            "cdylib",
-            "-C",
-            "panic=abort",
-            "-C",
-            "linker-flavor=ld.lld",
-            "-O",
-        ])
-        .arg(format!("-Clinker={}", linker.display()))
-        .arg(concat!(
+    compile_plugin_fixture(
+        concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/support/vst3_gain_fixture.rs"
-        ))
-        .arg("-o")
-        .arg(&module)
-        .output()
-        .unwrap();
-    assert!(
-        compile.status.success(),
-        "{}",
-        String::from_utf8_lossy(&compile.stderr)
+        ),
+        &module,
     );
     let digest = format!("{:x}", Sha256::digest(fs::read(&module).unwrap()));
 
+    let class = format!("{:032X}", 1);
+    let metadata = ws.workspace_ok(
+        "audio",
+        &[
+            "discover-plugin-parameters",
+            "--vst3",
+            "Fixture.vst3",
+            "--class-id",
+            &class,
+            "--sha256",
+            &digest,
+            "--execute",
+            "true",
+        ],
+    );
+    assert_eq!(metadata["version"], 1);
+    assert_eq!(metadata["format"], "vst3");
+    assert_eq!(metadata["effect"], class);
+    assert_eq!(metadata["plugin_sha256"], digest);
+    assert_eq!(
+        metadata["parameters"],
+        json!([
+            {"id":7,"name":"Gain","unit":"dB","module":"","minimum":0.0,"maximum":1.0,"default":0.5,
+                "step":null,"automatable":true,"read_only":false,"hidden":false,"bypass":false,"native_flags":1},
+        ])
+    );
+    assert!(!ws.0.join(PROJECT).exists());
     fs::write(ws.0.join("dry.wav"), support::pulse_wav(2, 48000)).unwrap();
     ws.workspace_ok("audio", &["import", PROJECT, "dry.wav"]);
     let tracks = ws.workspace_ok(
@@ -33954,7 +34110,7 @@ fn audio_vst3_worker_processes_only_the_pinned_effect_and_keeps_failed_outputs_a
             "--from",
             "4",
             "--to",
-            "36",
+            "1034",
             "--if-revision",
             "0",
         ],
@@ -33965,13 +34121,19 @@ fn audio_vst3_worker_processes_only_the_pinned_effect_and_keeps_failed_outputs_a
         .unwrap()
         .read_to_end(&mut input)
         .unwrap();
-    let run = |output: &str, id: u8, hash: &str, revision: &str, bypass: &str, execute: &str| {
+    let run = |request: &str,
+               output: &str,
+               id: u8,
+               hash: &str,
+               revision: &str,
+               bypass: &str,
+               execute: &str| {
         ws.workspace_command(
             "audio",
             &[
                 "process-plugin-bounce",
                 PROJECT,
-                "request.zip",
+                request,
                 output,
                 "--vst3",
                 "Fixture.vst3",
@@ -33990,26 +34152,127 @@ fn audio_vst3_worker_processes_only_the_pinned_effect_and_keeps_failed_outputs_a
         .output()
         .unwrap()
     };
-    let wet = run("wet.wav", 1, &digest, "0", "false", "true");
+    let wet = run("request.zip", "wet.wav", 1, &digest, "0", "false", "true");
     assert!(
         wet.status.success(),
         "{}",
         String::from_utf8_lossy(&wet.stderr)
     );
     let mut expected = input.clone();
-    let offset = liris::plugin_bounce::validate_offline_wav(&expected, 48000, 32).unwrap();
+    let offset = liris::plugin_bounce::validate_offline_wav(&expected, 48000, 1030).unwrap();
     for sample in expected[offset..].chunks_exact_mut(4) {
         let gain = f32::from_le_bytes(sample.try_into().unwrap()) * 0.5;
         sample.copy_from_slice(&gain.to_le_bytes());
     }
     assert_eq!(fs::read(ws.0.join("wet.wav")).unwrap(), expected);
-    let bypass = run("bypass.wav", 1, &digest, "0", "true", "true");
+    let bypass = run("request.zip", "bypass.wav", 1, &digest, "0", "true", "true");
     assert!(
         bypass.status.success(),
         "{}",
         String::from_utf8_lossy(&bypass.stderr)
     );
     assert_eq!(fs::read(ws.0.join("bypass.wav")).unwrap(), input);
+    let mut automation = json!({
+        "version":1,"format":"vst3","effect":format!("{:032X}",1),"plugin_sha256":digest,
+        "points":[{"sample":17,"parameter":7,"value":0.25},
+                  {"sample":1024,"parameter":7,"value":0.75},
+                  {"sample":1029,"parameter":7,"value":1.0}]
+    });
+    let edit = |output: &str, document: &Value| {
+        fs::write(
+            ws.0.join("automation.json"),
+            serde_json::to_vec(document).unwrap(),
+        )
+        .unwrap();
+        ws.workspace_ok(
+            "audio",
+            &[
+                "edit-plugin-automation",
+                PROJECT,
+                "request.zip",
+                output,
+                "--automation",
+                "automation.json",
+                "--if-revision",
+                "0",
+            ],
+        );
+    };
+    edit("automated.zip", &automation);
+    let rendered = run(
+        "automated.zip",
+        "automated.wav",
+        1,
+        &digest,
+        "0",
+        "false",
+        "true",
+    );
+    assert!(
+        rendered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rendered.stderr)
+    );
+    let mut expected = input.clone();
+    for (sample, stereo) in expected[offset..].chunks_exact_mut(8).enumerate() {
+        let gain = match sample {
+            0..17 => 0.5,
+            17..1024 => 0.25,
+            1024..1029 => 0.75,
+            _ => 1.0,
+        };
+        for bytes in stereo.chunks_exact_mut(4) {
+            let value = f32::from_le_bytes(bytes.try_into().unwrap()) * gain;
+            bytes.copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    assert_eq!(fs::read(ws.0.join("automated.wav")).unwrap(), expected);
+
+    let bypass = run(
+        "automated.zip",
+        "automated-bypass.wav",
+        1,
+        &digest,
+        "0",
+        "true",
+        "true",
+    );
+    assert!(
+        bypass.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bypass.stderr)
+    );
+    assert_eq!(fs::read(ws.0.join("automated-bypass.wav")).unwrap(), input);
+    let mismatch = run(
+        "automated.zip",
+        "automation-mismatch.wav",
+        2,
+        &digest,
+        "0",
+        "true",
+        "true",
+    );
+    assert!(!mismatch.status.success());
+    assert!(
+        String::from_utf8_lossy(&mismatch.stderr).contains("does not match the selected plug-in")
+    );
+    assert!(!ws.0.join("automation-mismatch.wav").exists());
+
+    automation["points"][0]["parameter"] = json!(11);
+    edit("unknown-parameter.zip", &automation);
+    let failed = run(
+        "unknown-parameter.zip",
+        "unknown-parameter.wav",
+        1,
+        &digest,
+        "0",
+        "false",
+        "true",
+    );
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("Unknown VST3 parameter 11"));
+    assert!(!ws.0.join("unknown-parameter.wav").exists());
+
     for (file, id, hash, revision, execute, error) in [
         (
             "unapproved.wav",
@@ -34053,7 +34316,7 @@ fn audio_vst3_worker_processes_only_the_pinned_effect_and_keeps_failed_outputs_a
             "12-second deadline",
         ),
     ] {
-        let result = run(file, id, hash, revision, "false", execute);
+        let result = run("request.zip", file, id, hash, revision, "false", execute);
         assert!(!result.status.success(), "{file} unexpectedly succeeded");
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(stderr.contains(error), "{file}: {stderr}");

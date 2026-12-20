@@ -12,6 +12,7 @@ impl Studio {
     ) -> ApiResult<Reply> {
         match action {
             Post::PluginBounce(..)
+            | Post::PluginAutomation(..)
             | Post::StripSilence(..)
             | Post::LevelControls(..)
             | Post::AudioKeys(..)
@@ -154,6 +155,7 @@ impl Studio {
     ) -> ApiResult<Reply> {
         match action {
             Post::PluginBounce(request) => request.execute(self, &body),
+            Post::PluginAutomation(request) => request.execute(self, &body),
             Post::StripSilence(request) => request.execute(self, &body),
             Post::LevelControls(project, preview) => {
                 let (_, path) = self.map_project(project.as_deref())?;

@@ -19,9 +19,167 @@ pub const PLUGIN_BOUNCE_MAX_WAV: usize = 8 * 1024 * 1024;
 pub const PLUGIN_BOUNCE_MAX_PACKAGE: usize = PLUGIN_BOUNCE_MAX_WAV + 128 * 1024;
 const MAX_FRAMES: u32 = 1_000_000;
 const OFFLINE_MAX_AMPLITUDE: f32 = 64.0;
-const MAX_MANIFEST: usize = 4096;
+pub const PLUGIN_AUTOMATION_MAX_BYTES: usize = 64 * 1024;
+const MAX_MANIFEST: usize = PLUGIN_AUTOMATION_MAX_BYTES + 4096;
+const MAX_POINTS: usize = 512;
+pub const PLUGIN_PARAM_MAX_COUNT: usize = 4096;
+pub const PLUGIN_CATALOG_MAX_BYTES: usize = 2 * 1024 * 1024;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginFormat {
+    Clap,
+    Vst3,
+}
+
+impl PluginFormat {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Clap => "CLAP",
+            Self::Vst3 => "VST3",
+        }
+    }
+    fn valid_effect(self, effect: &str) -> bool {
+        match self {
+            PluginFormat::Clap => {
+                !effect.is_empty()
+                    && effect.len() <= 128
+                    && effect.bytes().all(|byte| byte.is_ascii_graphic())
+            }
+            PluginFormat::Vst3 => {
+                effect.len() == 32
+                    && effect
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'A'..=b'F').contains(&byte))
+            }
+        }
+    }
+}
+
+/// A versioned metadata report for one digest-pinned offline effect.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginParameterCatalog {
+    pub version: u32,
+    pub format: PluginFormat,
+    pub effect: String,
+    pub plugin_sha256: String,
+    pub parameters: Vec<PluginParameter>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginParameter {
+    pub id: u32,
+    pub name: String,
+    pub unit: String,
+    pub module: String,
+    pub minimum: f64,
+    pub maximum: f64,
+    pub default: f64,
+    pub step: Option<f64>,
+    pub automatable: bool,
+    pub read_only: bool,
+    pub hidden: bool,
+    pub bypass: bool,
+    pub native_flags: u32,
+}
+
+impl PluginParameterCatalog {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.version != 1
+            || !self.format.valid_effect(&self.effect)
+            || !valid_digest(&self.plugin_sha256)
+            || self.parameters.len() > PLUGIN_PARAM_MAX_COUNT
+        {
+            return Err("Invalid offline plug-in parameter catalog identity or count".into());
+        }
+        let mut previous = None;
+        for parameter in &self.parameters {
+            let text = [
+                (parameter.name.as_str(), 160),
+                (&parameter.unit, 80),
+                (&parameter.module, 160),
+            ];
+            if parameter.id == u32::MAX
+                || previous.is_some_and(|last| last >= parameter.id)
+                || text.into_iter().any(|(value, limit)| {
+                    value.chars().count() > limit || value.chars().any(char::is_control)
+                })
+                || !parameter.minimum.is_finite()
+                || !parameter.maximum.is_finite()
+                || !(parameter.minimum..=parameter.maximum).contains(&parameter.default)
+                || parameter
+                    .step
+                    .is_some_and(|step| !step.is_finite() || step <= 0.0)
+                || (self.format == PluginFormat::Vst3
+                    && (parameter.minimum, parameter.maximum) != (0.0, 1.0))
+            {
+                return Err(format!(
+                    "Invalid metadata for offline plug-in parameter {}",
+                    parameter.id
+                ));
+            }
+            previous = Some(parameter.id);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginAutomation {
+    pub version: u32,
+    pub format: PluginFormat,
+    pub effect: String,
+    pub plugin_sha256: String,
+    pub points: Vec<AutomationPoint>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationPoint {
+    pub sample: u32,
+    pub parameter: u32,
+    pub value: f64,
+}
+
+impl PluginAutomation {
+    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() > PLUGIN_AUTOMATION_MAX_BYTES {
+            return Err("Plug-in automation exceeds 64 KiB".into());
+        }
+        serde_json::from_slice(bytes)
+            .map_err(|error| format!("Invalid plug-in automation: {error}"))
+    }
+
+    pub fn validate(&self, frames: u32) -> Result<(), String> {
+        if self.version != 1
+            || !self.format.valid_effect(&self.effect)
+            || !valid_digest(&self.plugin_sha256)
+            || self.points.is_empty()
+            || self.points.len() > MAX_POINTS
+        {
+            return Err("Use a version 1 automation document with a valid plug-in identity and 1–512 points".into());
+        }
+        let mut previous = None;
+        for point in &self.points {
+            let key = (point.sample, point.parameter);
+            if point.sample >= frames
+                || point.parameter == u32::MAX
+                || !point.value.is_finite()
+                || previous.is_some_and(|last| last >= key)
+                || (self.format == PluginFormat::Vst3 && !(0.0..=1.0).contains(&point.value))
+            {
+                return Err("Automation points must have finite values and unique sample/parameter pairs in ascending order within the bounce range. VST3 values must be normalized to 0–1".into());
+            }
+            previous = Some(key);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
     version: u32,
@@ -31,6 +189,8 @@ struct Request {
     end: u32,
     sample_rate: u32,
     input_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    automation: Option<PluginAutomation>,
 }
 
 impl Request {
@@ -44,6 +204,9 @@ impl Request {
             || !valid_digest(&self.input_sha256)
         {
             return Err("Invalid external plug-in bounce manifest".into());
+        }
+        if let Some(automation) = &self.automation {
+            automation.validate(self.frames())?;
         }
         Ok(())
     }
@@ -170,6 +333,23 @@ impl ReviewedPluginBounce {
         (&self.input, self.request.sample_rate, self.request.frames())
     }
 
+    pub fn range(&self) -> (&str, u32, u32) {
+        (&self.request.track, self.request.start, self.request.end)
+    }
+
+    pub fn automation(&self) -> Option<&PluginAutomation> {
+        self.request.automation.as_ref()
+    }
+
+    pub fn with_automation(
+        mut self,
+        automation: Option<PluginAutomation>,
+    ) -> Result<Vec<u8>, String> {
+        self.request.automation = automation;
+        self.request.validate()?;
+        package(&self.request, &self.input)
+    }
+
     /// Rechecks the source and writes a new WAV without modifying its project.
     pub fn write_return(
         &self,
@@ -233,6 +413,20 @@ impl Document {
         start: u32,
         end: u32,
     ) -> Result<Vec<u8>, String> {
+        self.export_plugin_bounce_with_automation(revision, track, start, end, None)
+    }
+
+    pub fn export_plugin_bounce_with_automation(
+        &self,
+        revision: u64,
+        track: &str,
+        start: u32,
+        end: u32,
+        automation: Option<PluginAutomation>,
+    ) -> Result<Vec<u8>, String> {
+        if let Some(automation) = &automation {
+            automation.validate(end.saturating_sub(start))?;
+        }
         let (sample_rate, wav) = self.plugin_bounce_input(track, start, end)?;
         let manifest = Request {
             version: 1,
@@ -242,18 +436,9 @@ impl Document {
             end,
             sample_rate,
             input_sha256: digest(&wav),
+            automation,
         };
-        let mut package = PackageWriter::new("external plug-in bounce");
-        package.file(
-            "request.json",
-            &serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?,
-        )?;
-        package.file("input.wav", &wav)?;
-        let packet = package.finish()?;
-        if packet.len() > PLUGIN_BOUNCE_MAX_PACKAGE {
-            return Err("External bounce package exceeds its size limit".into());
-        }
-        Ok(packet)
+        package(&manifest, &wav)
     }
 
     fn plugin_bounce_input(
@@ -296,6 +481,24 @@ impl Document {
         }
         Ok((audio.sample_rate, wav))
     }
+}
+
+pub fn write_plugin_bounce_package(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    crate::project::store(path, bytes, false).map_err(|error| error.to_string())
+}
+
+fn package(manifest: &Request, wav: &[u8]) -> Result<Vec<u8>, String> {
+    let mut package = PackageWriter::new("external plug-in bounce");
+    package.file(
+        "request.json",
+        &serde_json::to_vec_pretty(manifest).map_err(|error| error.to_string())?,
+    )?;
+    package.file("input.wav", wav)?;
+    let packet = package.finish()?;
+    if packet.len() > PLUGIN_BOUNCE_MAX_PACKAGE {
+        return Err("External bounce package exceeds its size limit".into());
+    }
+    Ok(packet)
 }
 
 fn read_package(bytes: &[u8]) -> Result<(Request, Vec<u8>), String> {

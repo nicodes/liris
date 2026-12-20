@@ -5,6 +5,12 @@ use std::{
     ptr::{NonNull, null_mut},
 };
 
+mod automation;
+
+use liris::plugin_bounce::{AutomationPoint, PluginParameter};
+
+use super::Task;
+
 use crate::Result;
 
 type Status = i32;
@@ -228,7 +234,7 @@ impl Drop for Module {
     }
 }
 
-pub(super) fn render(identity: &str, rate: u32, samples: &mut [u8]) -> Result<()> {
+pub(super) fn render(identity: &str, rate: u32, task: Task<'_>) -> Result<Vec<PluginParameter>> {
     if identity.len() != 32 || !identity.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("Invalid offline VST3 class ID".into());
     }
@@ -253,17 +259,22 @@ pub(super) fn render(identity: &str, rate: u32, samples: &mut [u8]) -> Result<()
         return Err("VST3 module rejected entry".into());
     }
     module.exit = Some(exit);
-    let result = process_factory(unsafe { make_factory() }, class, rate, samples);
+    let result = process_factory(unsafe { make_factory() }, class, rate, task);
     module.exit = None;
     let unloaded = unsafe { exit() };
-    result?;
+    let parameters = result?;
     if !unloaded {
         return Err("VST3 module rejected exit".into());
     }
-    Ok(())
+    Ok(parameters)
 }
 
-fn process_factory(raw: *mut c_void, class: Id, rate: u32, samples: &mut [u8]) -> Result<()> {
+fn process_factory(
+    raw: *mut c_void,
+    class: Id,
+    rate: u32,
+    task: Task<'_>,
+) -> Result<Vec<PluginParameter>> {
     let factory = Interface::<Factory>::new(raw)?;
     let table = factory.table();
     let class_count = unsafe { (table.count)(factory.raw()) };
@@ -304,15 +315,29 @@ fn process_factory(raw: *mut c_void, class: Id, rate: u32, samples: &mut [u8]) -
         unsafe { (table.initialize)(component.raw(), host) },
         "initialize the effect",
     )?;
-    let result = setup_component(&component, rate, samples);
+    let result = match task {
+        Task::Parameters => automation::discover(&factory, &component, host),
+        Task::Render { samples, points } => {
+            automation::validate(&factory, &component, host, points)
+                .and_then(|()| setup_component(&component, rate, samples, points))
+                .map(|()| Vec::new())
+        }
+    };
     let terminated = check(
         unsafe { (table.terminate)(component.raw()) },
         "terminate the effect",
     );
-    result.and(terminated)
+    let result = result?;
+    terminated?;
+    Ok(result)
 }
 
-fn setup_component(component: &Interface<Component>, rate: u32, samples: &mut [u8]) -> Result<()> {
+fn setup_component(
+    component: &Interface<Component>,
+    rate: u32,
+    samples: &mut [u8],
+    points: &[AutomationPoint],
+) -> Result<()> {
     let table = component.table();
     let raw = component.raw();
     let mut raw_processor = null_mut();
@@ -380,7 +405,7 @@ fn setup_component(component: &Interface<Component>, rate: u32, samples: &mut [u
         unsafe { (table.set_active)(raw, 1) },
         "activate offline processing",
     )?;
-    let result = process_active(&processor, samples);
+    let result = process_active(&processor, samples, points);
     let deactivated = check(
         unsafe { (table.set_active)(raw, 0) },
         "deactivate offline processing",
@@ -388,7 +413,11 @@ fn setup_component(component: &Interface<Component>, rate: u32, samples: &mut [u
     result.and(deactivated)
 }
 
-fn process_active(processor: &Interface<Processor>, samples: &mut [u8]) -> Result<()> {
+fn process_active(
+    processor: &Interface<Processor>,
+    samples: &mut [u8],
+    points: &[AutomationPoint],
+) -> Result<()> {
     let dsp = processor.table();
     let raw = processor.raw();
     if unsafe { (dsp.latency)(raw) } != 0 || unsafe { (dsp.tail)(raw) } != 0 {
@@ -398,7 +427,7 @@ fn process_active(processor: &Interface<Processor>, samples: &mut [u8]) -> Resul
         unsafe { (dsp.set_processing)(raw, 1) },
         "start offline processing",
     )?;
-    let result = process_blocks(processor, samples);
+    let result = process_blocks(processor, samples, points);
     let stopped = check(
         unsafe { (dsp.set_processing)(raw, 0) },
         "stop offline processing",
@@ -406,11 +435,21 @@ fn process_active(processor: &Interface<Processor>, samples: &mut [u8]) -> Resul
     result.and(stopped)
 }
 
-fn process_blocks(processor: &Interface<Processor>, samples: &mut [u8]) -> Result<()> {
+fn process_blocks(
+    processor: &Interface<Processor>,
+    samples: &mut [u8],
+    points: &[AutomationPoint],
+) -> Result<()> {
     let mut dry = [[0.0_f32; BLOCK]; 2];
     let mut wet = [[0.0_f32; BLOCK]; 2];
-    for block in samples.chunks_mut(BLOCK * 8) {
+    let mut pending = points;
+    for (index, block) in samples.chunks_mut(BLOCK * 8).enumerate() {
         let frames = block.len() / 8;
+        let start = (index * BLOCK) as u32;
+        let count = pending.partition_point(|point| point.sample < start + frames as u32);
+        let (block_points, remaining) = pending.split_at(count);
+        pending = remaining;
+        let mut changes = automation::Changes::new(block_points, start);
         for (frame, stereo) in block.chunks_exact(8).enumerate() {
             dry[0][frame] = f32::from_le_bytes(stereo[..4].try_into().expect("float sample"));
             dry[1][frame] = f32::from_le_bytes(stereo[4..].try_into().expect("float sample"));
@@ -438,7 +477,7 @@ fn process_blocks(processor: &Interface<Processor>, samples: &mut [u8]) -> Resul
             output_count: 1,
             input: &mut source,
             output: &mut destination,
-            input_parameters: null_mut(),
+            input_parameters: changes.raw(),
             output_parameters: null_mut(),
             input_events: null_mut(),
             output_events: null_mut(),

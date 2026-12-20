@@ -3674,6 +3674,9 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #plugin-bounce-dialog label:has(input[type="checkbox"]) { display: grid; grid-template-columns: auto 1fr; align-items: start; }
 #plugin-bounce-dialog input[type="file"] { max-width: 100%; }
 #plugin-bounce-dialog p { margin: 0; overflow-wrap: anywhere; }
+#plugin-bounce-dialog :is(select, textarea) { width: 100%; min-width: 0; }
+#plugin-bounce-dialog output { overflow-wrap: anywhere; }
+#plugin-bounce-point-editor:not([hidden]) { display: grid; gap: .5rem; }
 #plugin-bounce-vst3-report { white-space: pre-wrap; overflow-wrap: anywhere; }
 .plugin-bounce-actions { display: flex; gap: .45rem; flex-wrap: wrap; align-items: end; }
 .plugin-bounce-actions input { width: 8rem; }

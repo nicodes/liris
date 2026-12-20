@@ -16,10 +16,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use liris::plugin_bounce::{PLUGIN_BOUNCE_MAX_WAV, validate_offline_wav};
+use liris::plugin_bounce::{
+    AutomationPoint, PLUGIN_AUTOMATION_MAX_BYTES, PLUGIN_BOUNCE_MAX_WAV, PLUGIN_CATALOG_MAX_BYTES,
+    PluginAutomation, validate_offline_wav,
+};
 use sha2::{Digest, Sha256};
 
-use super::Format;
+use super::{Format, Job};
 use crate::Result;
 
 pub(crate) const WORKER_ARGUMENT: &str = "--internal-offline-clap-worker";
@@ -43,15 +46,40 @@ const LIBRARIES: &[(&str, &str)] = &[
     ),
 ];
 
+pub(super) enum Task<'a> {
+    Render {
+        samples: &'a mut [u8],
+        points: &'a [AutomationPoint],
+    },
+    Parameters,
+}
+
+fn metadata_text(chars: impl Iterator<Item = char>, maximum: usize) -> String {
+    chars
+        .take_while(|character| *character != '\0')
+        .filter(|character| !character.is_control())
+        .take(maximum)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
 pub(super) fn process(
     format: Format,
     path: &Path,
     expected_digest: &str,
     effect: &str,
-    (input, sample_rate, frames): (&[u8], u32, u32),
-    bypass: bool,
+    job: Job<'_>,
 ) -> Result<Vec<u8>> {
     let label = format.name();
+    let (input, timing, bypass, automation) = match job {
+        Job::Bounce {
+            audio: (input, rate, frames),
+            bypass,
+            automation,
+        } => (input, Some((rate, frames)), bypass, automation),
+        Job::Parameters => (&[][..], None, false, None),
+    };
     let (module_path, argument, installed_path) = match format {
         Format::Clap => (path.to_owned(), WORKER_ARGUMENT, c"/plugin.clap"),
         Format::Vst3 => (
@@ -96,6 +124,14 @@ pub(super) fn process(
     let plugin = frozen_memfd(c"liris-clap", &bytes)?;
     drop(bytes);
     let source = frozen_memfd(c"liris-clap-input", input)?;
+    let automation_bytes = automation
+        .map(serde_json::to_vec)
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let automation = frozen_memfd(
+        c"liris-plugin-automation",
+        automation_bytes.as_deref().unwrap_or_default(),
+    )?;
     let executable = File::open("/proc/self/exe").map_err(|error| {
         format!("Offline CLAP cannot identify the currently running Liris executable: {error}")
     })?;
@@ -110,6 +146,7 @@ pub(super) fn process(
             installed_path.to_str().expect("fixed ASCII mount"),
         ),
         ("--ro-bind-data", source.as_raw_fd(), "/input.wav"),
+        ("--ro-bind-data", automation.as_raw_fd(), "/automation.json"),
     ];
     let mut command = Command::new(BWRAP);
     command.env_clear().args([
@@ -144,10 +181,14 @@ pub(super) fn process(
             argument,
             effect,
         ])
-        .args([sample_rate.to_string(), frames.to_string()])
         .stdout(stdout.try_clone().map_err(|e| e.to_string())?)
         .stderr(stderr.try_clone().map_err(|e| e.to_string())?);
-    // Pass only standard I/O, the three read-only mounts, and the
+    if let Some((sample_rate, frames)) = timing {
+        command.args([sample_rate.to_string(), frames.to_string()]);
+    } else {
+        command.arg("parameters");
+    }
+    // Pass only standard I/O, the read-only mounts, and the
     // launch-only Bubblewrap startup report descriptor.
     let handshake = startup.inherited();
     unsafe {
@@ -189,9 +230,13 @@ pub(super) fn process(
     }
     let mut stdout = stdout;
     rewind(&mut stdout)?;
-    let output = bounded_read(stdout, PLUGIN_BOUNCE_MAX_WAV)?;
-    validate_offline_wav(&output, sample_rate, frames)?;
-    Ok(output)
+    if let Some((sample_rate, frames)) = timing {
+        let output = bounded_read(stdout, PLUGIN_BOUNCE_MAX_WAV)?;
+        validate_offline_wav(&output, sample_rate, frames)?;
+        Ok(output)
+    } else {
+        bounded_read(stdout, PLUGIN_CATALOG_MAX_BYTES)
+    }
 }
 
 fn rewind(file: &mut File) -> Result<()> {
@@ -246,7 +291,7 @@ fn close_inherited(flags: c_uint) -> io::Result<()> {
 }
 
 pub(crate) fn worker(args: &[String]) -> Result<()> {
-    let [argument, effect, rate, frames] = args else {
+    let [argument, effect, mode @ ..] = args else {
         return Err("Invalid offline plug-in worker arguments".into());
     };
     let module_path = match argument.as_str() {
@@ -256,6 +301,21 @@ pub(crate) fn worker(args: &[String]) -> Result<()> {
     };
     ensure_worker_environment(module_path)?;
     lifecycle::await_admission()?;
+    if let [mode] = mode
+        && mode == "parameters"
+    {
+        let parameters = if argument == WORKER_ARGUMENT {
+            let effect = CString::new(effect.as_bytes()).map_err(|_| "Invalid CLAP ID")?;
+            abi::process(&effect, 0, Task::Parameters)?
+        } else {
+            vst3::render(effect, 0, Task::Parameters)?
+        };
+        return serde_json::to_writer(io::stdout().lock(), &parameters)
+            .map_err(|error| error.to_string());
+    }
+    let [rate, frames] = mode else {
+        return Err("Invalid offline plug-in worker operation".into());
+    };
     let rate = rate.parse().map_err(|_| "Invalid plug-in sample rate")?;
     let frames = frames.parse().map_err(|_| "Invalid plug-in frame count")?;
     let mut input = bounded_read(
@@ -263,11 +323,37 @@ pub(crate) fn worker(args: &[String]) -> Result<()> {
         PLUGIN_BOUNCE_MAX_WAV,
     )?;
     let offset = validate_offline_wav(&input, rate, frames)?;
+    let automation = bounded_read(
+        File::open("/automation.json").map_err(|error| error.to_string())?,
+        PLUGIN_AUTOMATION_MAX_BYTES,
+    )?;
+    let automation = if automation.is_empty() {
+        None
+    } else {
+        let automation = PluginAutomation::parse(&automation)?;
+        automation.validate(frames)?;
+        let format = if argument == WORKER_ARGUMENT {
+            Format::Clap
+        } else {
+            Format::Vst3
+        };
+        if automation.format != format || automation.effect != *effect {
+            return Err("Invalid worker automation plug-in identity".into());
+        }
+        Some(automation)
+    };
+    let points = automation
+        .as_ref()
+        .map_or(&[][..], |document| document.points.as_slice());
+    let task = Task::Render {
+        samples: &mut input[offset..],
+        points,
+    };
     if argument == WORKER_ARGUMENT {
         let effect = CString::new(effect.as_bytes()).map_err(|_| "Invalid CLAP ID")?;
-        abi::process(&effect, rate, &mut input[offset..])?;
+        abi::process(&effect, rate, task)?;
     } else {
-        vst3::render(effect, rate, &mut input[offset..])?;
+        vst3::render(effect, rate, task)?;
     }
     validate_offline_wav(&input, rate, frames)?;
     io::stdout()
@@ -286,7 +372,7 @@ fn ensure_worker_environment(module: &CStr) -> Result<()> {
     {
         return Err(ENTRY_ERROR.into());
     }
-    for path in [c"/", c"/worker", module, c"/input.wav"] {
+    for path in [c"/", c"/worker", module, c"/input.wav", c"/automation.json"] {
         let mut fs = std::mem::MaybeUninit::<libc::statvfs>::uninit();
         // Each path must be in the worker's read-only mount namespace.
         if unsafe { libc::statvfs(path.as_ptr(), fs.as_mut_ptr()) } != 0

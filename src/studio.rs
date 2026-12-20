@@ -1006,6 +1006,9 @@ pub(super) fn help() -> Value {
     help["plugin_bounce_routes"] = json!({
         "tracks":"GET [PROJECT_PREFIX]/plugin-bounce-tracks?revision=N",
         "prepare":"GET [PROJECT_PREFIX]/plugin-bounce.zip?revision=N&track=ID&from=START&to=END",
+        "read_automation":"POST [PROJECT_PREFIX]/plugin-automation-read",
+        "parameters":"Load liris audio discover-plugin-parameters JSON in Studio to choose by name.",
+        "export_automation":"POST [PROJECT_PREFIX]/plugin-automation-export",
         "preview":"POST [PROJECT_PREFIX]/plugin-bounce-preview",
         "import":"POST [PROJECT_PREFIX]/plugin-bounce-import",
         "body":"Provide revision, id, plugin, packet_base64 and take_base64. Import also requires approved:true.",
@@ -3854,6 +3857,7 @@ enum Post {
     Preferences(preferences::Request),
     Extension(extensions::Request),
     PluginBounce(plugin_bounce::Import),
+    PluginAutomation(plugin_bounce::Automation),
     StripSilence(strip_silence::Request),
     ProjectSync(project_sync::Request),
     Organizations(organizations::Request),
@@ -4041,6 +4045,13 @@ impl Post {
         }
         if matches!(endpoint, "preview-strip-silence" | "strip-silence") {
             return strip_silence::Request::parse(project, endpoint, query).map(Self::StripSilence);
+        }
+        if matches!(
+            endpoint,
+            "plugin-automation-read" | "plugin-automation-export"
+        ) {
+            return plugin_bounce::Automation::parse(project, endpoint, query)
+                .map(Self::PluginAutomation);
         }
         if matches!(endpoint, "plugin-bounce-preview" | "plugin-bounce-import") {
             return plugin_bounce::Import::parse(project, endpoint, query).map(Self::PluginBounce);
@@ -7133,6 +7144,11 @@ where
             JSON,
             gradient_presets::MAX_BODY,
             "Expected a bounded gradient preset edit",
+        ),
+        Post::PluginAutomation(request) => (
+            JSON,
+            request.body_limit(),
+            "Expected a bounded plug-in automation request",
         ),
         Post::PluginBounce(_) => (
             JSON,
