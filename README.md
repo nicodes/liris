@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b48e5b460be5e4a367dad991dd20aa67b3369bd9cdb424354b38905a1b2d3f32 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bf418090bcdb6dc22346a2f6004585dd4f6202e90d8308cf41f0c6dca244a62a -->
 
 # Liris
 
@@ -3155,6 +3155,17 @@ liris video export-episode-package episode.json JOB_ID Review --if-revision 22 -
 ```
 
 The saved render revision determines the movie, chapters, caption text and public copy. Use a thumbnail created from that same approved episode. Omit both thumbnail flags to export without a cover. Look in `manifest.json` for byte counts, SHA-256 digests and explanations of omitted files. The package includes `master.mp4`, `metadata.json`, `chapters.txt`, and available `captions.srt`, `captions.vtt` and `thumbnail.png`. Nothing is uploaded.
+
+### Edit graphics over an approved episode
+
+In Video, open **Episode cut → Graphics**. Choose a title, lower third, diagram or callout, then start a new graphic. Set its text, source or output frame range, placement and animation keys. Drag diagram nodes on the board or enter their coordinates. Preview a saved frame before exporting. Output intervals include the first frame and exclude the end frame.
+
+```text
+liris video edit-episode-graphics episode.json --if-revision 5 --spec '{"action":"set","spec":{"id":"arrival","anchor":{"kind":"output","start_frame":2,"end_frame":20},"content":{"kind":"title","title":"At the marsh"}}}'
+liris video preview-episode-graphics episode.json --if-revision 6 --frame 7 --width 640 --height 360
+```
+
+The preview returns a transparent PNG in the JSON `png` field. If another edit advances the project revision, review the latest graphic and explicitly reapply your draft.
 
 ### Open a short QuickTime movie
 
