@@ -4,14 +4,14 @@ use super::{
     BTreeMap, BTreeSet, Frame, Layout, Link, MAX_STORY_CHARS, Node, PT_PER_MM, Palette, Rect,
     Story, Xml, children, flag, frame_link, geometry, id, label, local, read_art, translation,
 };
-use crate::publication::idml::IdmlLinkedAsset;
+use crate::publication::idml::{IdmlAssetPlacement, IdmlLinkedAsset};
 
 const MAX_LINK_REPORT: usize = 128;
 const MAX_RECOVERY_TEXT_BYTES: usize = 96 * 1024;
 const MAX_DEPTH: usize = 48;
 const UNPLACED_FRAME: &str =
     "Some unsupported text-frame geometry is omitted. Its text remains editable in the story list.";
-const ANCHORED_ART: &str = "Linked and embedded graphics are listed for review and omitted from the recovered pages. No asset locations are opened.";
+const ANCHORED_ART: &str = "Linked and embedded graphics are listed for review. Verified rectangular page frames can be resolved with an explicit PNG or JPEG. Asset locations are never opened.";
 
 fn graphic(node: Xml<'_, '_>) -> bool {
     matches!(
@@ -20,7 +20,11 @@ fn graphic(node: Xml<'_, '_>) -> bool {
     )
 }
 
-pub(super) fn record_assets(root: Xml<'_, '_>, model: &mut Layout) {
+pub(super) fn record_assets(
+    root: Xml<'_, '_>,
+    slots: Option<&[(String, Rect)]>,
+    model: &mut Layout,
+) {
     for item in root.descendants().filter(|node| graphic(*node)) {
         model.warnings.insert(ANCHORED_ART.into());
         if !item.has_tag_name("Link") {
@@ -51,6 +55,8 @@ pub(super) fn record_assets(root: Xml<'_, '_>, model: &mut Layout) {
         let format = item
             .attribute("LinkResourceFormat")
             .unwrap_or("Unspecified");
+        let idml_placement =
+            slots.and_then(|slots| recover_graphic_placement(root, item, slots, model));
         model.linked_assets.push(IdmlLinkedAsset {
             name: text(if basename.is_empty() {
                 "Unnamed asset"
@@ -60,9 +66,62 @@ pub(super) fn record_assets(root: Xml<'_, '_>, model: &mut Layout) {
             format: text(format.trim_start_matches("$ID/")),
             embedded: item.attribute("StoredState") == Some("Embedded"),
             native_placement: None,
+            idml_placement,
             cached_rendition: None,
         });
     }
+}
+
+fn recover_graphic_placement(
+    root: Xml<'_, '_>,
+    link: Xml<'_, '_>,
+    slots: &[(String, Rect)],
+    model: &Layout,
+) -> Option<IdmlAssetPlacement> {
+    let content = link
+        .parent()
+        .filter(|node| matches!(node.tag_name().name(), "Image" | "PDF"))?;
+    let frame = content
+        .parent()
+        .filter(|node| node.has_tag_name("Rectangle") && node.parent() == Some(root))?;
+    if frame
+        .descendants()
+        .filter(|child| child.has_tag_name("Link"))
+        .count()
+        != 1
+        || !flag(frame, "Visible", true).ok()?
+        || flag(frame, "Nonprinting", false).ok()?
+        || frame
+            .children()
+            .filter(|child| {
+                matches!(
+                    child.tag_name().name(),
+                    "Image" | "PDF" | "EPS" | "SVG" | "PICT" | "ImportedPage"
+                )
+            })
+            .count()
+            != 1
+    {
+        return None;
+    }
+    let identity = id(frame).ok()?;
+    if identity.len() > 512 || identity.chars().any(char::is_control) {
+        return None;
+    }
+    let (page, rect) = local(geometry(frame, false).ok()?, slots).ok()?;
+    let ordinal = model
+        .pages
+        .iter()
+        .position(|candidate| candidate.id == page)?
+        + 1;
+    Some(IdmlAssetPlacement {
+        page: ordinal,
+        frame: identity,
+        clip_x_mm: rect.x / PT_PER_MM,
+        clip_y_mm: rect.y / PT_PER_MM,
+        clip_width_mm: rect.w / PT_PER_MM,
+        clip_height_mm: rect.h / PT_PER_MM,
+    })
 }
 
 fn record_frame(

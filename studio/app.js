@@ -439,6 +439,7 @@ function mount() {
         <button type="button" data-action="publication-wrap-menu" aria-haspopup="dialog" hidden>${icon('art-text')}Publication text wrap…</button>
         <button type="button" data-action="publication-tables-menu" aria-haspopup="dialog" hidden>${icon('grid-2x2')}Publication tables…</button>
         <button type="button" data-action="publication-index-menu" aria-haspopup="dialog" hidden>${icon('list')}Publication index…</button>
+        <button type="button" data-action="publication-relink-menu" aria-haspopup="dialog" hidden>${icon('image')}Imported artwork…</button>
         <button type="button" data-action="publication-edition-menu" aria-haspopup="dialog" hidden>${icon('download')}Export publication…</button>
         <button type="button" data-action="publication-press-menu" aria-haspopup="dialog" hidden>${icon('download')}CMYK press PDF…</button>
         <button type="button" data-draw-animation data-action="draw-animation-import" aria-haspopup="dialog" hidden>${icon('film')}Import Animate or SVG animation…</button>
@@ -811,7 +812,7 @@ function mount() {
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
       <button type="button" data-action="artwork-views-open" aria-haspopup="dialog"><span>Saved views…</span></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -943,6 +944,7 @@ function mount() {
   setupTextWrap()
   setupPublicationTables()
   setupPublicationIndex()
+  setupPublicationRelink()
   drawCompoundPanel=setupDrawCompounds({
     ready:()=>mode==='draw'&&!busy&&!drag&&!pen,
     revision:()=>doc?.revision,
@@ -6368,6 +6370,7 @@ function publicationNavigator(board) {
       <button type="button" data-action="publication-story-edit" aria-haspopup="dialog">Manuscripts…</button>
       <button type="button" data-action="publication-text-wrap" aria-haspopup="dialog">Text wrap…</button>
       <button type="button" data-action="publication-tables" aria-haspopup="dialog">Tables…</button>
+      ${publicationArtwork().length?'<button type="button" data-action="publication-relink" aria-haspopup="dialog">Imported artwork…</button>':''}
       <button type="button" data-action="publication-index" aria-haspopup="dialog">Index…</button>
     </div>
     <div class="panelhead"><h3>Parents</h3>${button('publication-add-parent', 'plus', 'Add parent')}</div>
@@ -6505,7 +6508,7 @@ function showIdmlReport(report) {
   $('#idml-linked-assets').open = false
   $('#idml-linked-list').replaceChildren(...assets.map(asset=>{
     const item = document.createElement('li')
-    const placement = asset.native_placement
+    const placement = asset.native_placement || asset.idml_placement
     const position = placement ? ` · Source page ${placement.page} · Frame ${size(placement.clip_width_mm)} × ${size(placement.clip_height_mm)} mm at ${size(placement.clip_x_mm)}, ${size(placement.clip_y_mm)} mm` : ''
     item.textContent = `${asset.name} · ${asset.format} · ${asset.embedded ? 'Embedded' : 'Linked'}${position}`
     const cached = asset.cached_rendition
@@ -7695,6 +7698,175 @@ function setupPublicationIndex() {
   })
 }
 
+let publicationRelinkSession
+
+function publicationRelinkDialog() {
+  return `<dialog id="publication-relink-dialog" aria-labelledby="publication-relink-title">
+    <header class="line between"><h2 id="publication-relink-title">Imported artwork</h2>
+      <button type="button" id="publication-relink-close">Close</button></header>
+    <form id="publication-relink-form">
+      <label>Graphic<select id="publication-relink-slot"></select></label>
+      <p id="publication-relink-frame"></p>
+      <label>Replacement PNG or JPEG<input type="file" id="publication-relink-file" accept=".png,.jpg,.jpeg,image/png,image/jpeg"></label>
+      <p class="muted">The replacement fills the frame from the center. The imported artwork’s original crop and image transform are unavailable. Only the file you choose is read.</p>
+      <img id="publication-relink-image" alt="Publication page with the proposed artwork replacement" hidden>
+      <p id="publication-relink-status" role="status"></p>
+      <div class="publication-actions">
+        <button type="button" id="publication-relink-preview">Preview replacement</button>
+        <button type="submit" id="publication-relink-apply" class="cta">Apply replacement</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+const publicationRelinkField=key=>$('#publication-relink-'+key)
+const publicationArtwork=()=>doc?.publication?.imported_artwork ?? []
+
+function discardPublicationRelinkPreview(state) {
+  if (state.preview) URL.revokeObjectURL(state.preview.url)
+  state.preview=undefined
+}
+
+function syncPublicationRelink() {
+  const state=publicationRelinkSession, field=publicationRelinkField
+  if (!state) return
+  if (state.prefix!==projectPrefix || mode!=='canvas' || !doc.publication) {
+    field('dialog').close()
+    return
+  }
+  if (state.preview && state.preview.revision!==doc.revision) {
+    discardPublicationRelinkPreview(state)
+    state.message='The publication changed. Preview the replacement again before applying.'
+  }
+  const graphics=publicationArtwork(), chosen=graphics.find(item=>item.id===state.id)
+  const placement=chosen?.placement, preview=state.preview
+  const busy=Boolean(state.working)
+  libraryOptions(field('slot'),graphics.map(item=>[item.id,`${item.name} · ${item.status==='unverified'?'Unverified frame':item.status==='resolved'?'Resolved':'Missing'}`]),state.id)
+  field('slot').disabled=busy
+  field('file').disabled=busy||!placement
+  field('close').disabled=state.working==='apply'
+  field('preview').disabled=busy||!state.file||!placement
+  field('apply').disabled=busy||!preview
+  field('image').hidden=!preview
+  if (preview) field('image').src=preview.url
+  else field('image').removeAttribute('src')
+  const page=placement&&publicationPage(placement.page)
+  const format=value=>new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format(value)
+  field('frame').textContent=placement?
+    `Page ${page?.index ?? placement.page} · ${chosen.source_frame ?? 'Source frame'} · ${format(placement.width_mm)} × ${format(placement.height_mm)} mm at ${format(placement.x_mm)}, ${format(placement.y_mm)} mm`:
+    'The import did not verify a rectangular page frame for this graphic.'
+  field('status').textContent=state.message
+}
+
+function openPublicationRelink(opener) {
+  if (mode!=='canvas' || busy || drag || publicationRelinkSession) return
+  const slots=publicationArtwork()
+  if (!slots.length) return
+  const field=publicationRelinkField
+  const chosen=slots.find(item=>item.status==='missing') ?? slots[0]
+  publicationRelinkSession={prefix:projectPrefix,id:chosen.id,opener,message:''}
+  field('file').value=''
+  syncPublicationRelink()
+  field('dialog').showModal()
+  field('slot').focus()
+}
+
+async function previewPublicationRelink() {
+  const state=publicationRelinkSession
+  if (!state || state.working || !state.file || !publicationArtwork().find(item=>item.id===state.id)?.placement) return
+  const file=state.file, revision=doc.revision, id=state.id
+  const controller=new AbortController()
+  state.controller=controller
+  discardPublicationRelinkPreview(state)
+  state.working='preview'
+  state.message='Rendering replacement preview…'
+  syncPublicationRelink()
+  try {
+    const bytes=await file.arrayBuffer()
+    if (controller.signal.aborted) return
+    const query=new URLSearchParams({revision,slot:id})
+    const response=await fetch(state.prefix+'/publication-relink.png?'+query,{
+      method:'POST',headers:{'Content-Type':'application/octet-stream'},body:bytes,signal:controller.signal,
+    })
+    if (!response.ok) await jsonReply(response)
+    if (!response.headers.get('Content-Type')?.startsWith('image/png')) throw Error('Studio did not return an artwork preview.')
+    const png=await response.blob()
+    if (publicationRelinkSession!==state||controller.signal.aborted) return
+    if (revision!==doc.revision) throw Error('The publication changed. Preview the replacement again.')
+    state.preview={revision,id,bytes,url:URL.createObjectURL(png)}
+    state.message='Review the rendered page before applying this exact replacement.'
+  } catch(error) {
+    if (!controller.signal.aborted) state.message=error.message
+  } finally {
+    if (publicationRelinkSession===state) {
+      state.working=undefined
+      syncPublicationRelink()
+    }
+  }
+}
+
+function setupPublicationRelink() {
+  const field=publicationRelinkField, dialog=field('dialog')
+  const close=()=>{if(publicationRelinkSession?.working!=='apply') dialog.close()}
+  field('close').addEventListener('click',close)
+  dialog.addEventListener('cancel',event=>{event.preventDefault();close()})
+  dialog.addEventListener('close',()=>{
+    const state=publicationRelinkSession
+    if (!state) return
+    state.controller?.abort()
+    discardPublicationRelinkPreview(state)
+    publicationRelinkSession=undefined
+    focusControl(state.opener) || focusControl($('#stage'))
+  })
+  field('slot').addEventListener('change',event=>{
+    const state=publicationRelinkSession
+    state.id=event.target.value
+    state.file=undefined
+    state.message=''
+    field('file').value=''
+    discardPublicationRelinkPreview(state)
+    syncPublicationRelink()
+  })
+  field('file').addEventListener('change',event=>{
+    const state=publicationRelinkSession, file=event.target.files[0]
+    discardPublicationRelinkPreview(state)
+    state.file=undefined
+    state.message=''
+    if (file) {
+      if (file.size>0 && file.size<=8*1024*1024) state.file=file
+      else state.message='Choose a nonempty PNG or JPEG of at most 8 MiB.'
+    }
+    syncPublicationRelink()
+  })
+  field('preview').addEventListener('click',previewPublicationRelink)
+  field('form').addEventListener('submit',async event=>{
+    event.preventDefault()
+    const state=publicationRelinkSession, review=state?.preview
+    if (!review || state.working || review.revision!==doc.revision || state.prefix!==projectPrefix || busy || drag) return
+    state.working='apply'
+    state.message='Saving reviewed artwork…'
+    syncPublicationRelink()
+    try {
+      const image_data=await fileBase64(new Blob([review.bytes]))
+      if (state!==publicationRelinkSession||review.revision!==doc.revision||state.prefix!==projectPrefix)
+        throw Error('The publication changed. Preview the replacement again.')
+      if (await apply([{op:'relink_publication_artwork',id:review.id,image_data}],review.revision,error=>{state.message=error})) {
+        state.file=undefined
+        field('file').value=''
+        discardPublicationRelinkPreview(state)
+        state.message='Artwork resolved. The editable raster is included in page and proof exports.'
+      }
+    } catch(error) {
+      state.message=error.message
+    } finally {
+      if (publicationRelinkSession===state) {
+        state.working=undefined
+        syncPublicationRelink()
+      }
+    }
+  })
+}
+
 function publicationDialogs() {
   return `<dialog id="publication-dialog" aria-labelledby="publication-title">
     <h2 id="publication-title" tabindex="-1"></h2>
@@ -8332,6 +8504,7 @@ async function publicationAction(action,value,control) {
   const verb = action.slice('publication-'.length)
   if (verb==='text-wrap' || verb==='wrap-menu') return openTextWrap(control)
   if (verb==='index' || verb==='index-menu') return openPublicationIndex(control)
+  if (verb==='relink' || verb==='relink-menu') return openPublicationRelink(control)
   if (verb==='tables' || verb==='tables-menu') return openPublicationTable(control)
   if(verb==='story-edit') return openStoryEditor('stories',undefined,control)
   if(verb==='story-new-frame') return openStoryEditor('frames','',control)
@@ -30742,6 +30915,7 @@ function panels() {
   $('[data-action="publication-wrap-menu"]').hidden = mode !== 'canvas' || !doc.publication
   $('[data-action="publication-tables-menu"]').hidden = mode !== 'canvas' || !doc.publication
   $('[data-action="publication-index-menu"]').hidden = mode !== 'canvas' || !doc.publication
+  $('[data-action="publication-relink-menu"]').hidden = mode !== 'canvas' || !publicationArtwork().length
   $('[data-action="publication-edition-menu"]').hidden = mode !== 'canvas' || !doc.publication
   $('[data-action="publication-press-menu"]').hidden = mode !== 'canvas' || !doc.publication
   syncPaletteImport()
@@ -32821,6 +32995,7 @@ function update(next) {
   syncTextWrapDialog()
   syncPublicationTable()
   syncPublicationIndex()
+  syncPublicationRelink()
   canvasComponentsPanel?.sync()
   canvasPenpotPanel?.sync()
   drawCompoundPanel?.sync()

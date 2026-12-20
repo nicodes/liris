@@ -3972,6 +3972,7 @@ enum Post {
     RefreshPenpotLibrary(Option<String>, u64, Option<bool>),
     ImportIdml(bool, bool),
     PlaceIdml(Option<String>, u64, bool, bool),
+    PublicationRelinkPreview(Option<String>, u64, String),
     ImportLayeredPhoto(LayeredFormat),
     ImportRaster(RasterInput),
     ImportDepthPhoto,
@@ -4745,6 +4746,23 @@ impl Post {
                         revision,
                         library_only,
                         allow_loss,
+                    ));
+                }
+                if operation == "publication-relink.png" {
+                    let (revision, mut fields) =
+                        revision_query_fields(query, "Publication artwork preview")?;
+                    let slot = fields
+                        .remove("slot")
+                        .ok_or_else(|| ApiError::invalid("Missing artwork slot"))?;
+                    if slot.len() > 96 || !fields.is_empty() {
+                        return Err(ApiError::invalid(
+                            "Publication artwork preview accepts one slot and revision",
+                        ));
+                    }
+                    return Ok(Self::PublicationRelinkPreview(
+                        id.map(str::to_owned),
+                        revision,
+                        slot,
                     ));
                 }
                 if operation == "place-idml" {
@@ -7436,6 +7454,11 @@ where
             PENPOT_MEDIA,
             liris::PENPOT_MAX_BYTES,
             "Choose a Penpot package of at most 16 MiB",
+        ),
+        Post::PublicationRelinkPreview(..) => (
+            "application/octet-stream",
+            liris::PUBLICATION_ARTWORK_SOURCE_MAX_BYTES,
+            "Choose a local PNG or JPEG of at most 8 MiB",
         ),
         Post::InspectIdml(..)
         | Post::ImportIdml(..)

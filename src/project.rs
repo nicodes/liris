@@ -72,6 +72,25 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Writes an explicitly requested publication artwork preview without replacing existing files.
+    pub fn write_publication_relink_preview(
+        &self,
+        path: &Path,
+        png: &[u8],
+    ) -> Result<usize, ProjectError> {
+        if !path
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        {
+            return Err(ProjectError::InvalidEdit(
+                "Publication artwork preview output requires a new .png file or stdout".into(),
+            ));
+        }
+        store(path, png, false)?;
+        Ok(png.len())
+    }
+
     pub fn write_gradient_presets(&self, path: &Path) -> Result<usize, ProjectError> {
         let bytes = self
             .document
@@ -2780,6 +2799,15 @@ impl ProjectFile {
                 project.commit_document(edited, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::RelinkPublicationArtwork { .. }))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Publication artwork relink requires a project revision".into(),
+                    ));
+                }
                 if expected_revision.is_none()
                     && changes.iter().any(|change| {
                         matches!(

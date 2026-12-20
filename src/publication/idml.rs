@@ -62,6 +62,8 @@ pub struct IdmlLinkedAsset {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_placement: Option<NativeAssetPlacement>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub idml_placement: Option<IdmlAssetPlacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cached_rendition: Option<NativeCachedRasterInfo>,
 }
 
@@ -72,6 +74,16 @@ pub struct NativeAssetPlacement {
     pub frame_uid: u32,
     pub resource_uid: u32,
     pub link_uid: u32,
+    pub clip_x_mm: f64,
+    pub clip_y_mm: f64,
+    pub clip_width_mm: f64,
+    pub clip_height_mm: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct IdmlAssetPlacement {
+    pub page: usize,
+    pub frame: String,
     pub clip_x_mm: f64,
     pub clip_y_mm: f64,
     pub clip_width_mm: f64,
@@ -433,7 +445,15 @@ impl PreparedIdml {
             }));
             edits.push(json!({"op":"set","id":id,"name":art.name,"locked":art.locked}));
         }
-        document.edit(&edits)
+        document.edit(&edits)?;
+        let layout = document.publication.as_mut().expect("IDML publication");
+        layout.imported_artwork =
+            super::artwork_relink::ArtworkSlot::from_import(layout, &model.linked_assets);
+        document
+            .publication
+            .as_ref()
+            .expect("IDML publication")
+            .validate(document)
     }
 }
 

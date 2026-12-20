@@ -2874,6 +2874,12 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 .publication-page-link span,.publication-parents span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .publication-page-link[aria-current],.publication-parents [aria-current]{outline:1px solid var(--select);outline-offset:-1px}
 .publication-nav-actions,.publication-actions{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+#publication-relink-dialog{width:min(38rem,calc(100% - 2rem));max-height:calc(100dvh - 2rem)}
+#publication-relink-form{display:grid;gap:.65rem}
+#publication-relink-form label{display:grid;gap:.25rem}
+#publication-relink-form :is(select,input){width:100%;min-width:0}
+#publication-relink-form p{margin:0}
+#publication-relink-image{width:100%;height:auto;max-height:42vh;object-fit:contain;background:white}
 #publication-index-dialog{width:min(36rem,calc(100% - 2rem));max-height:calc(100dvh - 2rem)}
 #publication-index-dialog :is(form,#publication-index-generated){display:grid;gap:.5rem;margin-top:.75rem}
 #publication-index-dialog label{display:grid;gap:.25rem}

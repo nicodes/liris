@@ -130,10 +130,11 @@ pub use extensions::{
 mod publication;
 pub use publication::{
     IDML_MAX_BYTES, IdmlReport, InDesignInspection, NativeCachedRaster, NativeCachedRasterInfo,
-    NativeInDesignProvenance, PRESS_PROFILE_MAX_BYTES, PreparedIdml, PublicationEditionFormat,
-    PublicationEditionOptions, PublicationEditionReport, PublicationOverset,
-    PublicationPressOptions, PublicationPressReport, PublicationProof, PublicationProofOptions,
-    extract_indesign_cached_raster, inspect_indesign, inspect_indesign_page, is_indesign_binary,
+    NativeInDesignProvenance, PRESS_PROFILE_MAX_BYTES, PUBLICATION_ARTWORK_SOURCE_MAX_BYTES,
+    PreparedIdml, PublicationEditionFormat, PublicationEditionOptions, PublicationEditionReport,
+    PublicationOverset, PublicationPressOptions, PublicationPressReport, PublicationProof,
+    PublicationProofOptions, extract_indesign_cached_raster, inspect_indesign,
+    inspect_indesign_page, is_indesign_binary,
 };
 use publication::{IndexEdit, Publication, PublicationEdit, StoryEdit};
 mod draw_perspective;
@@ -1043,6 +1044,10 @@ enum Change {
     },
     Story {
         edit: StoryEdit,
+    },
+    RelinkPublicationArtwork {
+        id: String,
+        image_data: String,
     },
     PublicationIndex {
         edit: IndexEdit,
@@ -2151,6 +2156,7 @@ impl Change {
             | Self::Component { .. }
             | Self::Story { .. }
             | Self::PublicationIndex { .. }
+            | Self::RelinkPublicationArtwork { .. }
             | Self::ImportStencil { .. }
             | Self::TraceStencil { .. }
             | Self::EditStencil { .. }
@@ -2489,7 +2495,7 @@ impl Document {
             candidate.validate_hierarchy()?;
         }
         candidate.reconcile_layer_comps();
-        candidate.retain_publication_wraps();
+        candidate.retain_publication_references();
         if let Some(layout) = &candidate.publication {
             layout.validate(&candidate)?;
         }
@@ -2884,6 +2890,9 @@ impl Document {
             Change::Envelope { edit } => self.edit_envelope(edit)?,
             Change::Component { edit } => self.edit_component(edit, text_work)?,
             Change::Story { edit } => self.edit_publication_story(edit)?,
+            Change::RelinkPublicationArtwork { id, image_data } => {
+                self.relink_publication_artwork_base64(&id, &image_data, processed_pixels)?
+            }
             Change::PublicationIndex { edit } => self.edit_publication_index(edit)?,
             Change::ImportPdf { data, replace } => {
                 self.attach_pdf(PdfInput::from_base64(&data)?, replace)?

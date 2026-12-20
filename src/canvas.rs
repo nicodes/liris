@@ -4,6 +4,7 @@ pub(crate) mod idml;
 mod index;
 pub(crate) mod penpot;
 pub(crate) mod publication;
+mod relink;
 pub(crate) mod sketch_design;
 pub(crate) mod stories;
 pub(crate) mod tables;

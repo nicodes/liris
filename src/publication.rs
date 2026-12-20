@@ -5,7 +5,9 @@ use serde_json::{Value, json};
 
 use crate::{Artboard, Document, presentation};
 
+mod artwork_relink;
 pub(crate) mod edition;
+pub use artwork_relink::PUBLICATION_ARTWORK_SOURCE_MAX_BYTES;
 mod idml;
 mod indesign;
 mod press;
@@ -155,6 +157,8 @@ pub(super) struct Publication {
     stories: StoryBook,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     text_wrap: BTreeMap<String, WrapRule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    imported_artwork: Vec<artwork_relink::ArtworkSlot>,
 }
 
 #[derive(Deserialize)]
@@ -339,6 +343,7 @@ impl Publication {
 
     pub(super) fn validate(&self, document: &Document) -> Result<(), String> {
         self.stories.validate(self, &document.font_assets)?;
+        artwork_relink::ArtworkSlot::verify(self, document)?;
         if self.text_wrap.len() > wrap::MAX_RULES {
             return Err(format!(
                 "publication supports up to {} text wrap rules",
@@ -542,6 +547,7 @@ impl Document {
             "facing":layout.facing, "start_side":layout.start_side, "start_number":layout.start_number,
             "margins":layout.margins, "parents":parents, "pages":pages,
             "text_wrap":layout.text_wrap,
+            "imported_artwork":layout.imported_artwork_report(),
             "story":layout.stories.inspect(layout, scene.story_flow(layout)?.as_ref()),
             "spreads":layout.spreads().iter().map(|pages| pages.iter().map(|page| &page.id).collect::<Vec<_>>()).collect::<Vec<_>>()
         }))
@@ -585,6 +591,7 @@ impl Document {
                 }],
                 stories: StoryBook::default(),
                 text_wrap: BTreeMap::new(),
+                imported_artwork: Vec::new(),
                 pages: vec![Page {
                     id: "page-1".into(),
                     name: "Page 1".into(),
@@ -715,6 +722,12 @@ impl Document {
             }
             PublicationEdit::RemovePage { id } => {
                 let index = layout.page_index(&id)?;
+                if layout.uses_imported_artwork_page(&id) {
+                    return Err(
+                        "This imported page retains artwork frame records and cannot be removed"
+                            .into(),
+                    );
+                }
                 if layout.stories.has_page_frames(&id) {
                     return Err("move or remove the page's story frames before removing the page; manuscripts remain saved".into());
                 }
@@ -769,9 +782,10 @@ impl Document {
         Ok(())
     }
 
-    pub(super) fn retain_publication_wraps(&mut self) {
+    pub(super) fn retain_publication_references(&mut self) {
         if let Some(mut layout) = self.publication.take() {
             layout.retain_wraps(self);
+            layout.retain_artwork_layers(self);
             self.publication = Some(layout);
         }
     }

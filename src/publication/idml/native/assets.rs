@@ -32,7 +32,7 @@ pub(super) fn inspect(
         }
     }
     if !assets.is_empty() {
-        model.warnings.insert("Verified page graphic links are listed with their source frame bounds. The graphics are omitted from the editable project. Asset locations are never opened.".into());
+        model.warnings.insert("Verified page graphic links retain their source frame bounds for explicit PNG or JPEG resolution. Graphic pixels are omitted until you provide a replacement. Asset locations are never opened.".into());
     }
     if omitted != 0 {
         model.warnings.insert(format!(
@@ -208,6 +208,7 @@ fn asset(format: &str, name: String, placement: NativeAssetPlacement) -> IdmlLin
         format: format.into(),
         embedded: false,
         native_placement: Some(placement),
+        idml_placement: None,
         cached_rendition: None,
     }
 }

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 60f2e61621185014343306c9e49f4a302fd20bba99fc496e3b083f542c5958f8 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 81d5faa207817460d89ed1ab4138bf7873216cb35ee8d43b79c2cdae3d789a0c -->
 
 # Liris
 
@@ -1193,6 +1193,18 @@ liris canvas export-indd-rendition issue.indt 22 proof.tiff
 ```
 
 The download preserves all saved bytes, including pixels outside the visible frame and any embedded metadata. Inspect it before sharing. Export requires the matching extension and a new destination. Text recovery does not automatically place cached pictures.
+
+### Resolve artwork in a recovered publication
+
+After recovering an IDML or INDD publication, open **Project → Imported artwork**. Select a verified source frame and choose a local PNG or JPEG. Preview the page and confirm the image before applying. If another edit changes the project, preview again.
+
+The first replacement covers the saved rectangular frame with a centered crop. Review the crop because the source rotation and crop transform may be unavailable. Later replacements preserve the linked layer’s placement. Unverified frames stay listed for review.
+
+```text
+liris canvas read-publication-artwork book.json --if-revision 0
+liris canvas preview-publication-relink book.json imported-graphic-1 replacement.png review.png --if-revision 0
+liris canvas relink-publication-artwork book.json imported-graphic-1 replacement.png --if-revision 0
+```
 
 ### Format part of a manuscript
 

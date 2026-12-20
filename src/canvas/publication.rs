@@ -253,6 +253,7 @@ pub(crate) fn verbs() -> impl Iterator<Item = &'static str> {
         .iter()
         .chain(super::stories::COMMANDS)
         .chain(super::index::COMMANDS)
+        .chain(super::relink::COMMANDS)
         .chain(super::idml::COMMANDS)
         .chain(super::tables::COMMANDS)
         .chain(super::penpot::COMMANDS)
@@ -266,6 +267,7 @@ fn command(verb: &str) -> Option<&'static Command> {
         .iter()
         .chain(super::stories::COMMANDS)
         .chain(super::index::COMMANDS)
+        .chain(super::relink::COMMANDS)
         .chain(super::idml::COMMANDS)
         .chain(super::tables::COMMANDS)
         .chain(super::penpot::COMMANDS)
@@ -319,7 +321,11 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
                 "nonnegative-integer",
                 matches!(
                     verb,
-                    "place-penpot" | "refresh-penpot-library" | "place-indd-preview"
+                    "place-penpot"
+                        | "refresh-penpot-library"
+                        | "place-indd-preview"
+                        | "preview-publication-relink"
+                        | "relink-publication-artwork"
                 ),
                 &[][..],
             )]
@@ -364,6 +370,12 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         .any(|entry| entry.verb == verb)
     {
         description["publication_index"] = super::index::help();
+    }
+    if super::relink::COMMANDS
+        .iter()
+        .any(|entry| entry.verb == verb)
+    {
+        description["publication_relink"] = super::relink::help();
     }
     Some(description)
 }
@@ -426,6 +438,15 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
         .any(|item| item.verb == verb)
     {
         return super::component_cli::run(project, command, positionals, options, revision);
+    }
+    if super::relink::COMMANDS
+        .iter()
+        .any(|entry| entry.verb == verb)
+    {
+        if !options.is_empty() {
+            return Err("Publication artwork accepts only --if-revision".into());
+        }
+        return super::relink::run(project, command, positionals, revision);
     }
     let index = super::index::COMMANDS.iter().any(|item| item.verb == verb);
     if index

@@ -30,6 +30,9 @@ pub(super) fn model(document: &Document) -> Result<Layout, String> {
     }
     let scene = PublicationScene::new(document, layout)?;
     let mut warnings = BTreeSet::new();
+    if !layout.imported_artwork.is_empty() {
+        warnings.insert("Imported graphic frame identities and unresolved artwork references are omitted from IDML exchange.".into());
+    }
     if layout.stories.has_index() {
         warnings.insert("Publication index references and regeneration settings are omitted. The generated index remains an editable story.".into());
     }

@@ -339,7 +339,7 @@ pub(super) fn read(bytes: &[u8], recover: bool) -> Result<Layout, String> {
             return Err("unsupported IDML master spread geometry".into());
         }
         if recover {
-            recovery::record_assets(master, &mut model);
+            recovery::record_assets(master, None, &mut model);
         }
         let mut art = vec![Vec::new(); slots.len()];
         for node in master.children().filter(Node::is_element) {
@@ -460,7 +460,7 @@ pub(super) fn read(bytes: &[u8], recover: bool) -> Result<Layout, String> {
         }
         spread_sizes.push(slots.len());
         if recover {
-            recovery::record_assets(spread, &mut model);
+            recovery::record_assets(spread, Some(&slots), &mut model);
             recovery::spread_items(spread, &slots, &palette, &mut model, &mut ids, &mut links)?;
             continue;
         }
@@ -491,7 +491,7 @@ pub(super) fn read(bytes: &[u8], recover: bool) -> Result<Layout, String> {
         let parsed = parse(&text)?;
         let node = package_node(parsed.root_element(), "Story")?;
         let stories = if recover {
-            recovery::record_assets(node, &mut model);
+            recovery::record_assets(node, None, &mut model);
             recovery::story_parts(node, &mut model.warnings)?
         } else {
             vec![read_story(

@@ -60,6 +60,8 @@ mod dng;
 mod raw_pool;
 pub(crate) use raw_pool::{RawPool, RawRecord, deserialize_raw_records};
 mod jpeg;
+mod publication;
+pub(crate) use publication::prepare_publication_artwork;
 mod sequence;
 pub(crate) use adjust::Adjustment;
 pub use jpeg::JPEG_IMPORT_MAX_BYTES;

@@ -67,6 +67,7 @@ impl Studio {
             | Post::NativeIdmlRendition(_)
             | Post::ImportIdml(..)
             | Post::PlaceIdml(..)
+            | Post::PublicationRelinkPreview(..)
             | Post::ImportSvg
             | Post::ImportSheet(..)
             | Post::ImportDelimited(..)
@@ -1044,6 +1045,28 @@ impl Studio {
                     StatusCode::CREATED,
                     json!({"project": project, "report": report}),
                 ))
+            }
+            Post::PublicationRelinkPreview(project, revision, id) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let slot = Arc::clone(&self.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let bytes = snapshot
+                    .document
+                    .preview_publication_relink(&id, &body)
+                    .map_err(render_error)?;
+                let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                Ok(response(StatusCode::OK, PNG, body))
             }
             Post::PlaceIdml(project, revision, allow_loss, recover) => {
                 let (_, path) = self.map_project(project.as_deref())?;
