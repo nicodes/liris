@@ -8267,6 +8267,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/material-sbs.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/material-layout.js" => (
+            include_bytes!("../studio/material-layout.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/material.js" => (
             include_bytes!("../studio/material.js"),
             "text/javascript; charset=utf-8",

@@ -14,6 +14,7 @@ use crate::{presentation::validate_name, valid_layer_id};
 
 pub(crate) mod controls;
 mod evaluate;
+pub(crate) mod layout;
 mod preview;
 pub(crate) mod sbs;
 
@@ -669,6 +670,9 @@ pub(crate) enum MaterialEdit {
         seed: Option<u32>,
     },
     Arrange {},
+    Layout {
+        layout: layout::Layout,
+    },
     Controls {
         edit: controls::Edit,
     },
@@ -737,6 +741,7 @@ impl Document {
                 }
             }
             Arrange {} => graph.arrange()?,
+            Layout { layout } => graph.edit_layout(&layout)?,
             Controls { edit } => graph.edit_controls(edit)?,
             AddNode {
                 id,

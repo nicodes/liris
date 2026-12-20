@@ -15,6 +15,8 @@ pub(super) const VERBS: &[&str] = &[
     "set-material",
     "edit-material-controls",
     "arrange-material",
+    "preview-material-layout",
+    "layout-material-nodes",
     "add-material-node",
     "set-material-node",
     "remove-material-node",
@@ -77,6 +79,12 @@ fn command(verb: &str) -> Option<Command> {
             &[],
             Some("controls"),
             "Edit typed exposed controls, or save, apply or remove a named control preset in one guarded edit.",
+        ),
+        "preview-material-layout" | "layout-material-nodes" => (
+            &["mode"],
+            &[("nodes", "comma-separated-node-ids")],
+            (verb == "layout-material-nodes").then_some("layout"),
+            "Align or distribute only the selected material node anchors. Preview returns before and after positions without changing the project.",
         ),
         "arrange-material" => (
             &[],
@@ -166,6 +174,13 @@ pub(super) fn help() -> Value {
     json!({
         "scope":"One editable procedural graph per project. Map evaluation follows only upstream nodes of the chosen output. Unconnected cards are allowed while drafting.",
         "outputs":{"base-color":"color","height":"scalar","normal":"normal","roughness":"scalar","metallic":"scalar"},
+        "layout":{
+            "modes":["left","right","top","bottom","hcenter","vcenter","hdistribute","vdistribute"],
+            "coordinate_policy":"Align two or more selected anchors to an axis extremum or midpoint. Distribute three or more between the existing endpoints. Equal coordinates sort by stable ID, values round to the nearest integer (half away from zero), and the other coordinate is preserved.",
+            "minimum_spacing":"Distribute needs one integer unit between successive anchors. The operation does not space cards by their drawn dimensions.",
+            "invariant":"Layout changes only selected coordinates. Ports, links, output assignments and pixels stay unchanged.",
+            "batch":{"op":"edit_material","edit":{"action":"layout","layout":{"mode":"left","nodes":["gradient","color"]}}}
+        },
         "graph_edit":{"op":"edit_material","edit":{"action":"connect","node":"bump","port":"source","source":"grain"}},
         "exposed_controls":{
             "types":["float","integer","color"],
@@ -219,6 +234,7 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             "edit" => "material-control-edit-json-or-stdin",
             "tile" => "integer-udim",
             "source" => "node-id-or-disconnect",
+            "mode" => "left|right|top|bottom|hcenter|vcenter|hdistribute|vdistribute",
             _ => "text",
         };
         args.push(argument(name, kind, true));
@@ -226,13 +242,25 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
     let mut options = command
         .options
         .iter()
-        .map(|&(name, kind)| option(name, kind, verb == "add-material-node" && name == "spec"))
+        .map(|&(name, kind)| {
+            option(
+                name,
+                kind,
+                verb == "add-material-node" && name == "spec" || name == "nodes",
+            )
+        })
         .collect::<Vec<_>>();
     if verb != "new-material" {
         options.push(option(
             "if-revision",
             "nonnegative-integer",
-            matches!(verb, "apply-material" | "edit-material-controls"),
+            matches!(
+                verb,
+                "apply-material"
+                    | "edit-material-controls"
+                    | "preview-material-layout"
+                    | "layout-material-nodes"
+            ),
         ));
     }
     let mut syntax = String::from("PROJECT");
@@ -258,6 +286,9 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             r#"basalt.json '{"action":"set","id":"finish","value":0.65}' --if-revision 3"#
         }
         "arrange-material" => "basalt.json --if-revision 3",
+        "preview-material-layout" | "layout-material-nodes" => {
+            "basalt.json hdistribute --nodes gradient,color,roughness --if-revision 3"
+        }
         "add-material-node" => {
             "basalt.json tint --spec '{\"kind\":\"color\",\"color\":\"#286981\"}'"
         }
@@ -348,6 +379,9 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
         let saved = project.create(doc).map_err(|error| error.to_string())?;
         return Ok(Some(json!({"revision":saved.revision,"action":verb})));
     }
+    if matches!(verb, "preview-material-layout" | "layout-material-nodes") && revision.is_none() {
+        return Err("Material layout preview and apply require --if-revision N".into());
+    }
     if let Some(action) = command.action {
         if verb == "edit-material-controls" && revision.is_none() {
             return Err("edit-material-controls requires --if-revision N".into());
@@ -389,6 +423,13 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
         let mut state = snapshot.document.material_graph_state()?;
         state["revision"] = json!(snapshot.revision);
         return Ok(Some(state));
+    }
+    if verb == "preview-material-layout" {
+        let mut plan = snapshot
+            .document
+            .preview_edit(mutation("layout", positionals, values)?)?;
+        plan["revision"] = json!(snapshot.revision);
+        return Ok(Some(plan));
     }
     let target = positionals.last().expect("image command has a target");
     if target != "-"
@@ -494,6 +535,21 @@ fn mutation(action: &str, args: &[String], mut options: Value) -> Result<Value> 
             };
             options["edit"] = serde_json::from_slice(&bytes)
                 .map_err(|error| format!("invalid material control edit: {error}"))?;
+        }
+        "layout" => {
+            let nodes = options
+                .as_object_mut()
+                .unwrap()
+                .remove("nodes")
+                .ok_or("Specify --nodes ID,ID for the material layout selection.")?;
+            let nodes = nodes
+                .as_str()
+                .ok_or("Material node selection requires a comma-separated ID list.")?;
+            if nodes.len() > 8 * 1024 {
+                return Err("Material node selection is too large.".into());
+            }
+            options["layout"] =
+                json!({"mode":args[0],"nodes":nodes.split(',').map(str::trim).collect::<Vec<_>>()});
         }
         "remove_node" => options["id"] = json!(args[0]),
         "connect" => {

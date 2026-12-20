@@ -65,6 +65,7 @@ const SculptMaterials = (() => {
               <select id="material-kind">${Object.entries(library).map(([kind,[label]]) => opt(kind,label)).join('')}</select>
               <button type="button" data-material-action="add-node">Add node</button>
               <button type="button" data-material-action="arrange">Arrange nodes</button>
+              <button type="button" data-material-action="layout" aria-haspopup="dialog">Lay out selected…</button>
               <span id="material-wire-status" role="status"></span>
             </div>
             <div class="material-canvas" id="material-canvas" aria-label="Graph board">
@@ -90,13 +91,14 @@ const SculptMaterials = (() => {
         </div>
         <p id="material-status" class="material-status" role="status"></p>
       </div>
-    </dialog>${MaterialSbs.markup()}`
+    </dialog>${MaterialSbs.markup()}${MaterialLayout.markup()}`
   }
 
   function mount(context) {
     host = context
     dialog = $('#material-dialog')
     MaterialSbs.mount(context)
+    MaterialLayout.mount(context)
     for (const button of document.querySelectorAll('[data-open-material-graph]')) button.addEventListener('click',open)
     dialog.addEventListener('click',click)
     dialog.addEventListener('submit',submit)
@@ -147,6 +149,7 @@ const SculptMaterials = (() => {
     if (shownRevision === current.revision && shownPrefix === host.prefix()) return
     shownRevision = current.revision
     shownPrefix = host.prefix()
+    MaterialLayout.sync()
     render()
     schedulePreview()
   }
@@ -172,6 +175,7 @@ const SculptMaterials = (() => {
       Math.abs(n.at[0]-m.at[0]) < 176 && Math.abs(n.at[1]-m.at[1]) < 84))
     const arrange = dialog.querySelector('[data-material-action="arrange"]')
     arrange.disabled = material.nodes.length < 2
+    dialog.querySelector('[data-material-action="layout"]').disabled = material.nodes.length < 2
     arrange.textContent = overlaps ? 'Separate overlapping nodes' : 'Arrange nodes'
     redrawCards()
     renderInspector()
@@ -559,6 +563,8 @@ const SculptMaterials = (() => {
       const preset = materialAction.slice(7)
       const name = {slate:'Weathered slate',sbs:'Mineral glaze',empty:'Untitled material'}[preset]
       await commit({action:'new',preset,name,seed:0})
+    } else if (materialAction === 'layout') {
+      MaterialLayout.open(selection)
     } else if (materialAction === 'arrange') {
       if (await commit({action:'arrange'})) {
         $('#material-canvas').scrollTo(0,0)

@@ -133,6 +133,9 @@ impl Document {
                 edit: crate::components::ComponentEdit::TransferOverrides(edit),
             } => return self.preview_role_transfer(edit),
             Change::PhotoDevelopVariant(edit) => return self.preview_develop_variant(edit),
+            Change::EditMaterial {
+                edit: crate::sculpt::procedural::MaterialEdit::Layout { layout },
+            } => return self.preview_material_layout(layout),
             Change::RenderClipGain { id } => return self.preview_render_clip_gain(id),
             Change::EditPathEndpoints { edit } => return self.preview_path_endpoints(edit),
             Change::InsertPathAnchors { edit } => {

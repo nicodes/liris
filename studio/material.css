@@ -193,3 +193,31 @@
 .material-sbs-actions button { border: 1px solid #576672; border-radius: 5px; padding: 6px 9px; }
 .material-sbs-actions button:disabled { opacity: .5; }
 .material-sbs-actions button:focus-visible { outline: 2px solid #8ce1cc; outline-offset: 2px; }
+
+#material-layout-dialog {
+  box-sizing: border-box;
+  width: min(38rem, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#material-layout-dialog fieldset {
+  min-width: 0;
+  margin-block: 0.65rem;
+}
+#material-layout-dialog select {
+  display: block;
+  max-width: 100%;
+  margin-block: 0.4rem;
+}
+#material-layout-nodes,
+#material-layout-rows {
+  max-height: 12rem;
+  overflow: auto;
+}
+#material-layout-nodes label {
+  display: flex;
+  align-items: start;
+  gap: 0.4rem;
+  margin-block: 0.25rem;
+}

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e558692b42d2706aef55f219e7050a5687a81ab8f219350da488251e58600b33 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8bdad2d388d085ed0e08a827ee301146a9aabfbb29c3a52ea008a65dd2de729a -->
 
 # Liris
 
@@ -908,6 +908,19 @@ liris sculpt export-stencil card.json checked.svg --if-revision 0
 An SVG may carry inert `class` attributes. The Stencil importer does not apply stylesheets. Supported inline paint, transforms and visibility still apply. Hidden and unpainted geometry contribute no cuts. Use solid, closed outline strokes for cut paths. An explicit `data-layer`, `data-kind` or `data-operation` value must be `cut`. Export engravings, guides, registration marks and other non-cut layers separately.
 
 A marked stroke-only outline uses even-odd nesting when its SVG supplies no local or inherited fill rule. This makes a closed contour inside another contour a hole. An explicit SVG fill rule still takes precedence. Unmarked SVG keeps its usual fill rule. Scripts, links, stylesheets, unsupported effects and dashed cut strokes are refused. Use **Replace saved stencil** or `--replace true --if-revision N` when replacing an existing stencil.
+
+### Lay out selected material nodes
+
+In **Sculpt → Material graph → Lay out selected**, choose the nodes and the operation. Use **Preview layout** to review the before and after positions, then apply. **Arrange nodes** still arranges the whole graph.
+
+```text
+liris sculpt preview-material-layout glaze.json hdistribute --nodes gradient,color,roughness --if-revision 3
+liris sculpt layout-material-nodes glaze.json hdistribute --nodes gradient,color,roughness --if-revision 3
+```
+
+Use `left`, `right`, `top`, `bottom`, `hcenter`, `vcenter`, `hdistribute` or `vdistribute`. Alignment uses two or more nodes and moves their selected axis to its minimum, maximum or midpoint. Distribution uses three or more nodes, keeps the endpoints and spaces the interior anchors evenly. Coordinate ties sort by stable node ID. Fractional positions round to the nearest integer, with half ties away from zero. Distribution requires enough room for distinct integer positions.
+
+These operations use saved node anchors. Node card sizes can vary in Studio. Links, output assignments, parameters and rendered maps stay intact. Applying a layout makes one Undo step.
 
 ### Leave a project note
 

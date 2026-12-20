@@ -345,3 +345,85 @@ fn material_sbs_requires_acknowledging_preset_loss() {
             .is_none()
     );
 }
+
+#[test]
+fn selected_material_layout_keeps_other_nodes_graph_and_map_bytes() {
+    let mut doc = Document::new(120, 120).unwrap();
+    doc.edit(&[operation(
+        json!({"action":"new","preset":"sbs","name":"Glaze","seed":17}),
+    )])
+    .unwrap();
+    doc.edit(&[
+        operation(json!({"action":"set_node","id":"gradient","at":[-117,141]})),
+        operation(json!({"action":"set_node","id":"color","at":[403,-64]})),
+        operation(json!({"action":"set_node","id":"roughness","at":[53,27]})),
+        operation(json!({"action":"set_node","id":"normal","at":[117,409]})),
+    ])
+    .unwrap();
+    let saved = doc.material_graph_state().unwrap();
+    let pixels = doc
+        .material_map_png(MaterialOutput::BaseColor, 32, 24, 8)
+        .unwrap();
+    let edit = operation(
+        json!({"action":"layout","layout":{"mode":"vdistribute","nodes":["roughness","gradient","color"]}}),
+    );
+    let preview = doc.preview_edit(edit.clone()).unwrap();
+    assert_eq!(preview["axis"], "y");
+    assert_eq!(preview["changed"], 1);
+    assert_eq!(preview["nodes"][2]["after"], json!([53, 39]));
+    assert_eq!(doc.material_graph_state().unwrap(), saved);
+    doc.edit(&[edit]).unwrap();
+    let mut altered = doc.material_graph_state().unwrap();
+    assert_eq!(altered["nodes"][3], saved["nodes"][3]);
+    altered["nodes"][2]["at"] = saved["nodes"][2]["at"].clone();
+    assert_eq!(altered, saved);
+    assert_eq!(
+        doc.material_map_png(MaterialOutput::BaseColor, 32, 24, 8)
+            .unwrap(),
+        pixels
+    );
+}
+
+#[test]
+fn material_layout_checks_duplicates_span_and_tie_order() {
+    let mut doc = Document::new(120, 120).unwrap();
+    doc.edit(&[operation(json!({"action":"new","name":"Tied cards"}))])
+        .unwrap();
+    let add = |id, at| {
+        operation(
+            json!({"action":"add_node","id":id,"label":id,"at":at,"spec":{"kind":"value","value":0.5}}),
+        )
+    };
+    doc.edit(&[
+        add("z", [-4096, -2]),
+        add("a", [-4096, -1]),
+        add("b", [4096, 50]),
+        add("c", [-4095, 15]),
+    ])
+    .unwrap();
+    let layout =
+        |mode, nodes| operation(json!({"action":"layout","layout":{"mode":mode,"nodes":nodes}}));
+    let plan = doc
+        .preview_edit(layout("hdistribute", vec!["z", "b", "a"]))
+        .unwrap();
+    assert_eq!(plan["nodes"][0]["after"], json!([0, -2]));
+    assert_eq!(plan["nodes"][1]["after"], json!([-4096, -1]));
+    assert_eq!(plan["nodes"][2]["after"], json!([4096, 50]));
+    assert_eq!(
+        doc.preview_edit(layout("vcenter", vec!["z", "a"])).unwrap()["nodes"][1]["after"],
+        json!([-4096, -2])
+    );
+    assert_eq!(
+        doc.preview_edit(layout("left", vec!["z", "a"])).unwrap()["changed"],
+        0
+    );
+    for invalid in [
+        layout("left", vec!["z", "z"]),
+        layout("left", vec!["z", "missing"]),
+        layout("hdistribute", vec!["z", "a", "c"]),
+        layout("vdistribute", vec!["a", "b"]),
+    ] {
+        assert!(doc.preview_edit(invalid.clone()).is_err());
+        assert!(doc.edit(&[invalid]).is_err());
+    }
+}
