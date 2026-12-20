@@ -197,6 +197,7 @@ fn graphic_brand_updates_preserve_local_overrides_fonts_and_pinned_renders() {
         video_stream_index: 0,
         audio: None,
         transcript: None,
+        slate: Default::default(),
     }]
     .into();
     let mut revision = file.create(document).unwrap().revision;

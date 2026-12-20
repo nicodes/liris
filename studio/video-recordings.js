@@ -1,4 +1,4 @@
-/* global $, VideoRecordingPreview, VideoProxies, doc, jsonReply, mode, projectPrefix, reloadState */
+/* global $, VideoRecordingPreview, VideoProxies, RecordingSlate, doc, jsonReply, mode, projectPrefix, reloadState */
 const VideoRecordings = (() => {
   const el = name => $('#video-recordings-' + name)
   let session
@@ -51,6 +51,7 @@ const VideoRecordings = (() => {
           <p id="video-recordings-probe" role="status"></p>
         </section>
       </div>
+      ${RecordingSlate.markup()}
       ${VideoRecordingPreview.markup()}
       ${VideoProxies.details()}
       <section class="video-recordings-transcript" aria-labelledby="video-recordings-transcript-title">
@@ -142,6 +143,7 @@ const VideoRecordings = (() => {
     el('dialog').setAttribute('aria-busy', String(pending))
     VideoRecordingPreview.sync(item ? {prefix:session.prefix,id:item.id,revision:doc.revision} : null)
     syncTranscript(item)
+    RecordingSlate.sync(item, pending)
   }
 
   function transcriptCurrent(item = source()) {
@@ -367,6 +369,12 @@ const VideoRecordings = (() => {
   function mount() {
     VideoRecordingPreview.mount()
     VideoProxies.mount()
+    RecordingSlate.mount(id => {
+      el('source').value = id
+      resetTranscript()
+      sync()
+      el('source').focus()
+    })
     const open = event => {
       session = {prefix:projectPrefix, opener:event.currentTarget}
       folder = ''
@@ -392,6 +400,7 @@ const VideoRecordings = (() => {
       session?.opener.focus()
       session = null
       VideoRecordingPreview.sync(null)
+      RecordingSlate.close()
     })
     el('dialog').addEventListener('click', event => {
       const transcriptAction = event.target.closest('[data-transcript-action]')?.dataset.transcriptAction

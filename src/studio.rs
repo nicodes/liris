@@ -721,6 +721,7 @@ pub(super) fn help() -> Value {
     });
     help["episode"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode?revision=N","actions":["read","preview","edit"],"workflow":"Preview a proposal, save a draft, review its choices and apply the accepted program.",
         "dissolve_blend":{"action":"dissolve","blend":["encoded","linear_light"],"default":"encoded","cli_describe":"liris video describe edit-episode-choice"}});
+    help["recording_slate"] = crate::video::recording_slate::help();
     help["speech"] = json!({"endpoint":"POST [PROJECT_PREFIX]/speech?revision=N","actions":["search","preview","correct","timing"],"cli_describe":"liris video describe check-transcript-timing"});
     help["episode_render"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode-render","actions":["queue","list","run","cancel","inspect","remove"],
         "workflow":"Queue by revision and local MP4 basename. Run or resume from verified originals and checkpoints. The master is published beside the project.",
@@ -4399,6 +4400,7 @@ enum Post {
     GradientPresets(Option<String>),
     AssetLink(asset_links::Request),
     Recordings(Option<String>, u64),
+    RecordingSlate(Option<String>, u64),
     RecordingPreview(Option<String>, u64),
     RecordingProxy(Option<String>, u64),
     Transcripts(Option<String>, u64),
@@ -4701,6 +4703,12 @@ impl Post {
             return Ok(Self::RecordingProxy(
                 project.map(str::to_owned),
                 required_revision(query, "Recording proxy")?,
+            ));
+        }
+        if endpoint == "recording-slate" {
+            return Ok(Self::RecordingSlate(
+                project.map(str::to_owned),
+                required_revision(query, "Recording slate")?,
             ));
         }
         if endpoint == "recordings" {
@@ -7672,6 +7680,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/video-proxies.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/video-recording-slate.js" => (
+            include_bytes!("../studio/video-recording-slate.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/video-recordings.js" => (
             include_bytes!("../studio/video-recordings.js"),
             "text/javascript; charset=utf-8",
@@ -8080,6 +8092,7 @@ where
         ),
         Post::EpisodePackage(..) => (JSON, 4096, "Expected bounded episode package options"),
         Post::Recordings(..) => (JSON, 8192, "Expected a recording browser operation"),
+        Post::RecordingSlate(..) => (JSON, 32 * 1024, "Expected a recording slate operation"),
         Post::RecordingPreview(..) => (JSON, 4096, "Expected bounded recording preview options"),
         Post::RecordingProxy(..) => (JSON, 2048, "Expected a recording proxy operation"),
         Post::Transcripts(..) => (

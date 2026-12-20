@@ -3,6 +3,7 @@ mod container;
 mod preview;
 pub mod proxy;
 mod root;
+pub mod slate;
 pub mod transcript;
 
 pub use preview::{
@@ -59,6 +60,8 @@ pub struct RecordingSource {
     pub audio: Option<RecordingAudio>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<transcript::Transcript>,
+    #[serde(default, skip_serializing_if = "slate::Slate::is_empty")]
+    pub slate: slate::Slate,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -143,6 +146,7 @@ impl RecordingSource {
 
     fn validate(&self) -> Result<(), String> {
         self.validate_media()?;
+        self.slate.validate()?;
         if let Some(transcript) = &self.transcript {
             transcript.require_source(self)?;
         }
@@ -274,6 +278,7 @@ impl RecordingRoot {
             video_stream_index: metadata.video_stream_index,
             audio: metadata.audio,
             transcript: None,
+            slate: slate::Slate::default(),
         };
         source.validate()?;
         Ok(source)

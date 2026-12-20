@@ -1,4 +1,4 @@
-/* global $, EpisodeAudioStudio, EpisodeGraphicsStudio, EpisodePublicationStudio, ProductInsertStudio, doc, jsonReply, mode, projectPrefix, reloadState */
+/* global $, EpisodeAudioStudio, EpisodeGraphicsStudio, EpisodePublicationStudio, ProductInsertStudio, RecordingSlate, doc, jsonReply, mode, projectPrefix, reloadState */
 const EpisodeStudio = (() => {
   const el = name => $('#video-episode-' + name)
   let context
@@ -415,6 +415,8 @@ const EpisodeStudio = (() => {
     const sourceRange = node('p', range(source))
     sourceRange.className = 'episode-review-timecode'
     item.append(title, sourceRange, node('p', reason))
+    const slate = RecordingSlate.label(source.recording)
+    if (slate) item.append(node('p', slate))
     const buttons = node('div')
     buttons.className = 'episode-actions'
     const disabled = locked || stale
@@ -589,13 +591,14 @@ const EpisodeStudio = (() => {
   }
 
   function filterChoices(choices = state?.draft?.choices ?? []) {
-    const terms = el('search').value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
+    const terms = el('search').value.trim().normalize('NFC').toLocaleLowerCase().split(/\s+/).filter(Boolean)
     const filter = el('filter').value
     const counts = {accepted:0, rejected:0, pending:0}
     let shown = 0
     for (const [index, choice] of choices.entries()) {
       const {clip, decision, locked} = choice
-      const searchable = [clip.id, clip.reason, clip.source.recording, range(clip.source)].join(' ').toLocaleLowerCase()
+      const searchable = [clip.id, clip.reason, clip.source.recording, range(clip.source),
+        RecordingSlate.searchText(clip.source.recording)].join(' ').normalize('NFC').toLocaleLowerCase()
       const matches = (filter === 'all' || filter === decision || (filter === 'locked' && locked))
         && terms.every(term => searchable.includes(term))
       el('choices').children[index].hidden = !matches

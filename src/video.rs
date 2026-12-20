@@ -21,6 +21,7 @@ pub(crate) mod product_insert;
 pub(crate) mod proxy;
 pub(crate) mod quicktime;
 pub(crate) mod recording_preview;
+pub(crate) mod recording_slate;
 pub(crate) mod recordings;
 pub(crate) mod sequence;
 pub(crate) mod speech;
@@ -81,6 +82,9 @@ pub(super) const VERBS: &[&str] = &[
     "preview-transcript-segment-correction",
     "correct-transcript-segment",
     "list-recordings",
+    "read-recording-slate",
+    "preview-recording-slate",
+    "set-recording-slate",
     "preview-recording",
     "read-episode",
     "read-episode-audio",

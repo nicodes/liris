@@ -73,6 +73,7 @@ fn fixture_source(bytes: &[u8]) -> RecordingSource {
             denominator: 1001,
         },
         transcript: None,
+        slate: Default::default(),
         video_stream_index: 0,
         audio: Some(RecordingAudio {
             stream_index: 1,
@@ -360,4 +361,134 @@ fn native_mov_picture_and_sound_use_exact_empty_local_aliases() {
         fs::write(&path, changed).unwrap();
         assert!(root.probe("native.mov").unwrap_err().contains("External"));
     }
+}
+
+#[test]
+fn source_slate_reviews_authorized_fields_and_keeps_independent_episode_ranges() {
+    use crate::episode::{EpisodeEdit, EpisodeProposal};
+    let scratch = Directory::new();
+    let file = ProjectFile::new(scratch.0.join("slate.json"));
+    let other = ProjectFile::new(scratch.0.join("other.json"));
+    let mut document = Document::new(64, 48).unwrap();
+    let mut a = fixture_source(b"synthetic a");
+    a.id = "shore".into();
+    let mut b = a.clone();
+    b.id = "other".into();
+    b.path = "other.mov".into();
+    b.slate.take = "B4".into();
+    document.recordings = vec![a, b.clone()].into();
+    document
+        .edit(&[json!({"op":"set_timeline","fps":24,"frames":48})])
+        .unwrap();
+    let proposal: EpisodeProposal = serde_json::from_value(json!({
+        "brief":{"audience":"Field crew","target_duration_us":800000},
+        "clips":[
+            {"id":"entrance","source":{"recording":"shore","start_us":250000,"end_us":650000},"reason":"Show the entrance"},
+            {"id":"detail","source":{"recording":"shore","start_us":1250000,"end_us":1650000},"reason":"Read the marker"}
+        ]
+    })).unwrap();
+    document
+        .edit_episode(EpisodeEdit::Save { proposal }, 0, 1)
+        .unwrap();
+    let draft = serde_json::to_value(document.episode_draft()).unwrap();
+    file.create(document.clone()).unwrap();
+    other.create(document).unwrap();
+    let edit: slate::Patch = serde_json::from_value(json!({
+        "scene":"Café quay","take":"02B","log_note":"Wide take\nWind at the end"
+    }))
+    .unwrap();
+    let result = file.preview_recording_slate(0, "shore", &edit).unwrap();
+    assert_eq!(result["before"], json!({}));
+    assert_eq!(result["after"]["take"], "02B");
+    assert_eq!(
+        result["uses"],
+        json!([
+            {"scope":"draft_choice","id":"entrance","start_us":250000,"end_us":650000},
+            {"scope":"draft_choice","id":"detail","start_us":1250000,"end_us":1650000},
+        ])
+    );
+    let plan = result["plan"].as_str().unwrap().to_owned();
+    assert!(
+        other
+            .edit_recording_slate(0, "shore".into(), edit.clone(), plan.clone())
+            .is_err()
+    );
+    assert!(
+        file.edit_recording_slate(0, "other".into(), edit.clone(), plan.clone())
+            .is_err()
+    );
+    let changed = file
+        .edit_recording_slate(0, "shore".into(), edit.clone(), plan.clone())
+        .unwrap();
+    assert_eq!(changed.revision, 1);
+    assert_eq!(changed.document.recording("other").unwrap(), &b);
+    assert_eq!(
+        serde_json::to_value(changed.document.episode_draft()).unwrap(),
+        draft
+    );
+    assert!(
+        file.edit_recording_slate(0, "shore".into(), edit, plan)
+            .is_err()
+    );
+    let result = file
+        .read_recording_slates(Some(1), None, Some("CAFE\u{301}"))
+        .unwrap();
+    assert_eq!(result["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(result["sources"][0]["id"], "shore");
+    assert!(result["sources"][0].get("path").is_none());
+    assert!(result["sources"][0].get("sha256").is_none());
+    assert_eq!(
+        file.read()
+            .unwrap()
+            .document
+            .recording("shore")
+            .unwrap()
+            .slate
+            .scene,
+        "Café quay"
+    );
+    let malformed: slate::Patch = serde_json::from_value(json!({"take":"1\n2"})).unwrap();
+    assert!(
+        file.preview_recording_slate(1, "shore", &malformed)
+            .is_err()
+    );
+    assert!(serde_json::from_value::<slate::Patch>(json!({"path":"take.mov"})).is_err());
+    assert!(serde_json::from_value::<slate::Patch>(json!({"scene":null})).is_err());
+    let clear: slate::Patch = serde_json::from_value(json!({"take":""})).unwrap();
+    let clearing = file.preview_recording_slate(1, "shore", &clear).unwrap();
+    assert!(clearing["after"].get("take").is_none());
+    assert_eq!(clearing["after"]["scene"], "Café quay");
+    file.edit_recording_slate(
+        1,
+        "shore".into(),
+        clear,
+        clearing["plan"].as_str().unwrap().to_owned(),
+    )
+    .unwrap();
+    let undone = file.update(Some(2), ProjectEdit::Undo).unwrap();
+    assert_eq!(
+        undone.document.recording("shore").unwrap().slate.take,
+        "02B"
+    );
+    file.update(Some(3), ProjectEdit::Undo).unwrap();
+    assert!(
+        file.read()
+            .unwrap()
+            .document
+            .recording("shore")
+            .unwrap()
+            .slate
+            .is_empty()
+    );
+    file.update(Some(4), ProjectEdit::Redo).unwrap();
+    assert_eq!(
+        file.read()
+            .unwrap()
+            .document
+            .recording("shore")
+            .unwrap()
+            .slate
+            .take,
+        "02B"
+    );
 }

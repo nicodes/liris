@@ -1862,6 +1862,7 @@ pub enum ProjectEdit {
     PlacePng(Placement),
     AssetLink(Box<crate::AssetLinkEdit>),
     Recording(crate::recordings::RecordingEdit),
+    RecordingSlate(crate::recordings::slate::Edit),
     Episode(Box<crate::episode::EpisodeEdit>),
     VerifiedEpisode(VerifiedEpisodeEdit),
     EpisodeBrand(crate::episode::brand::BrandEdit),
@@ -2618,6 +2619,60 @@ impl ProjectFile {
         self.update(
             Some(expected),
             ProjectEdit::ArtworkReplace(crate::artwork_find::Edit { request, plan }),
+        )
+    }
+
+    /// Read source logging and current uses from the same saved revision.
+    pub fn read_recording_slates(
+        &self,
+        expected: Option<u64>,
+        id: Option<&str>,
+        query: Option<&str>,
+    ) -> Result<serde_json::Value, ProjectError> {
+        let snapshot = self.read()?;
+        if expected.is_some_and(|revision| revision != snapshot.revision) {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        let sources = snapshot
+            .document
+            .read_recording_slates(id, query)
+            .map_err(ProjectError::InvalidEdit)?;
+        Ok(serde_json::json!({"revision":snapshot.revision,"sources":sources}))
+    }
+
+    /// Reviews a project-local source logging change without opening its movie.
+    pub fn preview_recording_slate(
+        &self,
+        expected: u64,
+        id: &str,
+        patch: &crate::recordings::slate::Patch,
+    ) -> Result<serde_json::Value, ProjectError> {
+        let snapshot = self.read()?;
+        if snapshot.revision != expected {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        let preview = snapshot
+            .document
+            .preview_recording_slate(&self.path, expected, id, patch)
+            .map_err(ProjectError::InvalidEdit)?;
+        Ok(serde_json::json!(preview))
+    }
+
+    /// Applies an explicitly reviewed source slate in a single Undo step.
+    pub fn edit_recording_slate(
+        &self,
+        expected: u64,
+        id: String,
+        patch: crate::recordings::slate::Patch,
+        plan: String,
+    ) -> Result<Snapshot, ProjectError> {
+        self.update(
+            Some(expected),
+            ProjectEdit::RecordingSlate(crate::recordings::slate::Edit { id, patch, plan }),
         )
     }
 
@@ -3612,6 +3667,18 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_raster(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::RecordingSlate(edit) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Recording slate edits require the reviewed revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .apply_recording_slate(&self.path, project.revision, edit)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }

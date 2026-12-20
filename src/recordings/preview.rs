@@ -226,6 +226,7 @@ impl RecordingReader {
             video_stream_index: proxy.video_stream_index,
             audio: proxy.audio,
             transcript: None,
+            slate: source.slate.clone(),
         };
         let reader = Self {
             source: representation,

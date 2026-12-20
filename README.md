@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bcf64593bf85abb2fed9849fafa19da15f82e0164c89551bc1125f3944ebdcd7 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e267382dc1aeae3b38a2c719927f020067d720605318e6ba88c2979403fe89a9 -->
 
 # Liris
 
@@ -298,6 +298,18 @@ In Video, open **Episode cut → Captions → Reviewed caption pass** and choose
 Use **Add cue after** to fill a free interval. To split a cue, place the wording cursor at the split and enter a time inside the cue. Use **Merge with next** or **Remove cue** as needed. Local Undo and discard apply to the draft. **Preview caption pass** and review coverage before approving. If the clip changed, review the updated clock while keeping the draft’s clip-relative timings.
 
 Open **Advanced JSON** to edit or transfer cue arrays with integer microseconds. Use **Use JSON in cue editor** to continue visually, or preview the JSON directly. The native commands remain `read-episode-caption-pass`, `preview-episode-caption-pass` and `edit-episode-caption-pass`.
+
+### Log a recording’s scene and take
+
+Open **Video → Recordings → Source slate**. Choose a linked recording and enter its scene, take, shot, camera angle, description or log note. Review the changed fields and the existing Episode references before applying. Browse the source log by ID or search its saved text, including when the movie is offline.
+
+```text
+liris video read-recording-slate edit.json --query 'Shore 07'
+liris video preview-recording-slate edit.json --id shore --patch '{"scene":"Shore 07","take":"02B"}' --if-revision 6
+liris video set-recording-slate edit.json --id shore --patch '{"scene":"Shore 07","take":"02B"}' --plan PLAN --if-revision 6
+```
+
+Use the plan and revision from your own review. An empty string clears that field. A byte-identical relink keeps the slate, and an Episode shot follows the slate of its replacement source. Source logging stays in the project. It leaves clip names, independent trims, transcript text and the movie bytes intact. Undo restores the prior fields in one step.
 
 ### Review a caption pass for one Episode clip
 

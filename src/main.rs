@@ -471,6 +471,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     }
     if workspace == Workspace::Video
         && let Some(description) = video::recordings::describe(verb)
+            .or_else(|| video::recording_slate::describe(verb))
             .or_else(|| (verb == "preview-recording").then(video::recording_preview::describe))
             .or_else(|| video::proxy::describe(verb))
             .or_else(|| video::transcripts::describe(verb))
@@ -5917,6 +5918,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Video && video::proxy::VERBS.contains(&input[0].as_str()) {
         return video::proxy::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Video && video::recording_slate::VERBS.contains(&input[0].as_str()) {
+        return video::recording_slate::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Video && video::recordings::VERBS.contains(&input[0].as_str()) {
         return video::recordings::run(&input[0], &input[1..]);

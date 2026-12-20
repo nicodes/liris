@@ -627,6 +627,7 @@ mod tests {
                 channels: 1,
             }),
             transcript: None,
+            slate: Default::default(),
         }
     }
 

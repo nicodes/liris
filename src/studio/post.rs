@@ -121,6 +121,7 @@ impl Studio {
             | Post::EpisodeRender(..)
             | Post::EpisodeDelivery(..)
             | Post::EpisodePackage(..)
+            | Post::RecordingSlate(..)
             | Post::Recordings(..)
             | Post::RecordingPreview(..)
             | Post::RecordingProxy(..)
@@ -1465,6 +1466,17 @@ impl Studio {
                     Default::default(),
                     cancelled,
                     |_| {},
+                )
+                .map_err(ApiError::edit)?;
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::RecordingSlate(project, revision) => {
+                let operation = decode(&body, "Invalid recording slate request")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let result = crate::video::recording_slate::execute(
+                    &ProjectFile::new(path),
+                    Some(revision),
+                    operation,
                 )
                 .map_err(ApiError::edit)?;
                 Ok(json_reply(StatusCode::OK, result))
