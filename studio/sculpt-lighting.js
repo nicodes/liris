@@ -1,4 +1,4 @@
-/* global $, apply, doc, jsonReply, projectPrefix, reloadState, saveDownload, sculptCameraPose, sculptView, syncSculptStage */
+/* global $, apply, doc, jsonReply, projectPrefix, reloadState, saveDownload, sculptCameraPose, SculptAnimationStudio, sculptView, syncSculptStage */
 const SculptLightingStudio = (() => {
   const get = id => $('#sculpt-lighting-' + id)
   const rgb = linear => '#'+linear.map(value => {
@@ -187,6 +187,7 @@ const SculptLightingStudio = (() => {
     const settings={camera,samples:fields.samples.valueAsNumber,bounces:fields.bounces.valueAsNumber,
       seed:fields.seed.valueAsNumber,exposure:fields.exposure.valueAsNumber,tone_mapping:fields.tone_mapping.value}
     const action=fields.output.value
+    if(action==='still') Object.assign(camera,SculptAnimationStudio.frameOptions())
     const range={start:fields.start.valueAsNumber,end:fields.end.valueAsNumber}
     const directory=fields.directory.value
     const request=action==='still'?{action,settings}:{action,settings,range,directory}

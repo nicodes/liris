@@ -932,6 +932,28 @@ impl Document {
         self.validate_sculpt_scene()
     }
 
+    pub(super) fn apply_sculpt_sampled_transforms(
+        &mut self,
+        transforms: &[(&str, SceneTransform)],
+    ) -> Result<(), String> {
+        if transforms.is_empty() {
+            return Ok(());
+        }
+        if self.sculpt_scene.is_none() && self.sculpt.is_some() {
+            self.sculpt_scene = Some(Arc::new(Scene::legacy()));
+        }
+        let scene = Arc::make_mut(
+            self.sculpt_scene
+                .as_mut()
+                .ok_or("document has no Sculpt mesh")?,
+        );
+        for (id, local) in transforms {
+            let index = scene.index(id)?;
+            scene.objects[index].local = *local;
+        }
+        Ok(())
+    }
+
     pub(crate) fn edit_sculpt_scene(&mut self, edit: SceneEdit) -> Result<(), String> {
         if edit.operations.is_empty() || edit.operations.len() > MAX_OBJECTS {
             return Err("Sculpt scene batch must contain between 1 and 128 operations".into());

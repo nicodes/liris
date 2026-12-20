@@ -115,11 +115,14 @@ struct Geometry {
 impl Geometry {
     fn new(document: &Document) -> Result<Self, String> {
         let objects = document.evaluated_sculpt_scene()?;
-        let bounds = Bounds::of(
-            objects
-                .iter()
-                .flat_map(|(_, mesh)| [mesh.bounds.min, mesh.bounds.max]),
-        )?;
+        let bounds = match document.sculpt_frame_bounds {
+            Some(bounds) => bounds,
+            None => Bounds::of(
+                objects
+                    .iter()
+                    .flat_map(|(_, mesh)| [mesh.bounds.min, mesh.bounds.max]),
+            )?,
+        };
         let center = bounds.center();
         let scaled = sub(bounds.max, center);
         let radius = scaled[0].hypot(scaled[1]).hypot(scaled[2]).max(1e-12);
@@ -595,7 +598,14 @@ impl Document {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<(Vec<u8>, SculptPathReport), String> {
         options.validate()?;
-        self.with_sculpt_evaluation(|document| {
+        let sampled;
+        let document = if let Some(frame) = options.camera.frame {
+            sampled = self.at_frame(frame)?;
+            &sampled
+        } else {
+            self
+        };
+        document.with_sculpt_evaluation(|document| {
             document.render_sculpt_path_frame(options, &mut progress, &mut cancelled)
         })
     }

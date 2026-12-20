@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::Result;
 
+pub(crate) mod animation;
 pub(crate) mod components;
 pub(crate) mod density;
 pub(crate) mod geometry;
@@ -120,6 +121,10 @@ pub(super) const VERBS: &[&str] = &[
     "mesh",
     "set-mesh",
     "remove-mesh",
+    "set-timeline",
+    "read-animation",
+    "edit-animation",
+    "sample-animation",
     "read-cameras",
     "add-camera",
     "set-camera",
@@ -410,7 +415,7 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
 }
 
 pub(super) const CAMERA_POSE_SYNTAX: &str = "NAME [--projection ortho|perspective] [--yaw DEGREES] [--pitch DEGREES] [--zoom FACTOR] [--target X,Y,Z] [--distance RADII]";
-pub(super) const RENDER_SYNTAX: &str = "OUTPUT.png|- [--view shaded|color|wire|uv|material|roughness|metallic] [--camera NAME | --projection ortho|perspective --yaw DEGREES --pitch DEGREES --zoom FACTOR --target X,Y,Z --distance RADII] [--width N] [--height N] [--background #RRGGBB|transparent] [--lighting SETUP]";
+pub(super) const RENDER_SYNTAX: &str = "OUTPUT.png|- [--view shaded|color|wire|uv|material|roughness|metallic] [--camera NAME | --projection ortho|perspective --yaw DEGREES --pitch DEGREES --zoom FACTOR --target X,Y,Z --distance RADII] [--width N] [--height N] [--background #RRGGBB|transparent] [--lighting SETUP] [--frame N]";
 
 pub(super) fn camera_pose_options() -> Vec<Value> {
     let defaults = SculptRenderOptions::default();
@@ -502,6 +507,7 @@ pub(super) fn render_option_help() -> Vec<Value> {
         json!({"name":"--view","type":"enum","required":false,"values":["shaded","color","wire","uv","material","roughness","metallic"],"default":defaults.view}),
         json!({"name":"--camera","type":"exact-camera-name","required":false}),
         json!({"name":"--lighting","type":"sculpt-lighting-setup-id","required":false}),
+        json!({"name":"--frame","type":"zero-based-timeline-frame","required":false}),
         json!({"name":"--width","type":"integer","required":false,"minimum":1,"maximum":SCULPT_PNG_MAX_DIMENSION,"default":defaults.width}),
         json!({"name":"--height","type":"integer","required":false,"minimum":1,"maximum":SCULPT_PNG_MAX_DIMENSION,"default":defaults.height}),
         json!({"name":"--background","type":"hex-rgb-or-transparent","required":false,"default":defaults.background}),
@@ -539,6 +545,13 @@ pub(super) fn render_options<'a>(
             "target" => options.target = camera_target(value)?,
             "camera" => options.camera = Some(value.into()),
             "lighting" => options.lighting = Some(value.into()),
+            "frame" => {
+                options.frame = Some(
+                    value
+                        .parse()
+                        .map_err(|_| "Expected a zero-based Sculpt timeline frame")?,
+                )
+            }
             "view" => options.view = value.into(),
             "projection" => options.projection = value.into(),
             "background" => options.background = value.into(),
@@ -586,6 +599,9 @@ pub(super) fn render(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
         "view":options.view,
         "projection":projection
     });
+    if let Some(frame) = options.frame {
+        report["frame"] = json!(frame);
+    }
     if let Some(lighting) = options.lighting {
         report["lighting"] = json!(lighting);
     }

@@ -11,7 +11,7 @@ pub(super) fn fitted_distance() -> f64 {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Projection {
+pub enum Projection {
     #[default]
     Ortho,
     Perspective,
@@ -36,13 +36,13 @@ impl Projection {
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Pose {
-    pub(super) projection: Projection,
-    pub(super) yaw: f64,
-    pub(super) pitch: f64,
-    pub(super) zoom: f64,
-    pub(super) target: Point,
-    pub(super) distance: f64,
+pub struct Pose {
+    pub projection: Projection,
+    pub yaw: f64,
+    pub pitch: f64,
+    pub zoom: f64,
+    pub target: Point,
+    pub distance: f64,
 }
 
 impl Default for Pose {
@@ -82,8 +82,8 @@ impl Pose {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NamedCamera {
-    name: String,
-    pose: Pose,
+    pub(super) name: String,
+    pub(super) pose: Pose,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
@@ -201,6 +201,7 @@ impl Document {
             CameraEdit::Rename { name, to } => {
                 let index = self.camera_index(&name)?;
                 self.require_available_name(&to)?;
+                self.rename_sculpt_camera_animation(&name, &to);
                 self.sculpt_cameras[index].name = to;
             }
             CameraEdit::Remove { name } => {

@@ -640,6 +640,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 example.into(),
             )
         }
+        "read-animation" if workspace == Workspace::Sculpt => (vec![], vec![], "", "scene.json".into()),
+        "edit-animation" if workspace == Workspace::Sculpt => (
+            vec![argument("edit","animation-edit-json-or-stdin",true)], vec![],
+            "EDIT_JSON_OR_DASH --if-revision N", "scene.json - --if-revision 3".into(),
+        ),
+        "sample-animation" if workspace == Workspace::Sculpt => (
+            vec![argument("frame","zero-based-frame",true)],vec![],"FRAME","scene.json 12".into(),
+        ),
         "path-render" if workspace == Workspace::Sculpt => (
             vec![argument("output","png-or-stdout",true),argument("settings","path-settings-json-or-stdin",true)], vec![],
             "OUTPUT.png|- SETTINGS_JSON_OR_DASH --if-revision N", "scene.json final.png - --if-revision 3".into(),
@@ -2259,6 +2267,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     | "show-pivot-details"
                     | "edit-scene"
                     | "edit-lighting"
+                    | "edit-animation"
                     | "set-environment"
                     | "path-render"
                     | "path-sequence"
@@ -2797,6 +2806,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             );
             description["file_response"] =
                 json!(["revision", "output", "bytes", "material", "tile"]);
+        }
+        "read-animation" | "edit-animation" | "sample-animation"
+            if workspace == Workspace::Sculpt =>
+        {
+            description["animation"] = sculpt_cli::animation::help();
         }
         "path-render" | "path-sequence" | "inspect-path" if workspace == Workspace::Sculpt => {
             description["settings"] = json!(liris::sculpt_lighting::SculptPathOptions::default());
@@ -5863,6 +5877,9 @@ fn run() -> Result<Option<Value>> {
         input.drain(i..i + 2);
     }
     let args = &input[..];
+    if workspace == Workspace::Sculpt && sculpt_cli::animation::VERBS.contains(&op.as_str()) {
+        return sculpt_cli::animation::run(&project, &op, args, expected).map(Some);
+    }
     if workspace == Workspace::Sculpt
         && matches!(
             op.as_str(),

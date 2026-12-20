@@ -1150,6 +1150,7 @@ function mount() {
   $('#place-obj-file').addEventListener('change', event => importSculptMesh(event, true))
   setupSculptViewport()
   SculptSceneStudio.setup()
+  SculptAnimationStudio.setup()
   SculptLightingStudio.setup()
   attachFinderOpener()
   Drafting.mount({
@@ -26378,6 +26379,7 @@ function sculptStage() {
     <header class="sculpt-bar">
       <button type="button" id="sculpt-open-drafting" data-action="sculpt-drafting">Drafting</button>
       <button type="button" popovertarget="sculpt-scene-dialog" aria-haspopup="dialog">Scene</button>
+      <button type="button" popovertarget="sculpt-animation-dialog" aria-haspopup="dialog">Animation</button>
       <button type="button" popovertarget="sculpt-lighting-dialog" aria-haspopup="dialog">Lighting</button>
       <button type="button" id="sculpt-geometry-open" aria-haspopup="dialog">Geometry nodes</button>
       <button type="button" id="sculpt-open-material" data-open-material-graph>Material graph</button>
@@ -26434,6 +26436,8 @@ function sculptStage() {
       </div>
     </div>
     <p class="sculpt-error" id="sculpt-error" role="alert" hidden></p>
+    ${SculptAnimationStudio.transport()}
+    ${SculptAnimationStudio.markup()}
     ${SculptSceneStudio.markup()}
     ${SculptLightingStudio.markup()}
     <section id="sculpt-cameras" class="sculpt-camera-panel" popover role="dialog" aria-labelledby="sculpt-cameras-title">
@@ -26517,9 +26521,15 @@ function sculptLightingOptions() {
 }
 
 function sculptCameraOptions() {
+  const animated = SculptAnimationStudio.frameOptions()
+  const camera = SculptAnimationStudio.cameraOptions()
+  if (sculptView !== 'uv' && camera.camera) {
+    return {view:sculptView,...sculptLightingOptions(),...animated,...camera}
+  }
   const uv = sculptView === 'uv'
   return {
     ...sculptLightingOptions(),
+    ...animated,
     view: sculptView, projection: uv ? 'ortho' : sculptProjection,
     yaw: sculptCamera.azimuth * 180 / Math.PI, pitch: sculptCamera.elevation * 180 / Math.PI,
     zoom: uv ? sculptCamera.uvZoom : sculptCamera.zoom,
@@ -26655,7 +26665,7 @@ function sculptPngOptions(useForm = false) {
   const height = useForm ? $('#sculpt-png-height').valueAsNumber : dimensions.height
   const background = $('#sculpt-png-background').value === 'solid' ? $('#sculpt-png-hex').value : 'transparent'
   const camera = sculptView==='uv' ? '' : $('#sculpt-png-saved-camera').value
-  const view = camera ? {view:sculptView,camera,...sculptLightingOptions()} : sculptCameraOptions()
+  const view = camera ? {view:sculptView,camera,...sculptLightingOptions(),...SculptAnimationStudio.frameOptions()} : sculptCameraOptions()
   return {width, height, ...view, background: /^#[0-9a-f]{6}$/i.test(background) ? background : 'transparent'}
 }
 
@@ -28574,6 +28584,7 @@ function syncSculptStage() {
   syncSculptTextureEditor()
   syncSculptBake()
   SculptSceneStudio.sync()
+  SculptAnimationStudio.sync()
   SculptLightingStudio.sync()
   const mesh = doc.sculpt
   $('#sculpt-model-settings').disabled = !mesh
@@ -28661,7 +28672,7 @@ function leaveSculpt() {
   sculptLoad = null
   sculptDownload?.abort()
   sculptModelMessage=''
-  for (const selector of ['#sculpt-png-export','#sculpt-model-export','#sculpt-cameras','#sculpt-scene-dialog','#sculpt-lighting-dialog']) {
+  for (const selector of ['#sculpt-png-export','#sculpt-model-export','#sculpt-cameras','#sculpt-scene-dialog','#sculpt-lighting-dialog','#sculpt-animation-dialog']) {
     const popover=$(selector)
     if (popover.matches(':popover-open')) popover.hidePopover()
   }
@@ -29164,7 +29175,7 @@ function requestSculptNativeFrame(width, height) {
 async function fetchSculptNativeFrame(key, revision, controller) {
   const {signal}=controller, view=new URLSearchParams(key).get('view')
   const current=()=>!signal.aborted && mode==='sculpt' && doc.revision===revision &&
-    sculptNativeRequest?.controller===controller && sculptView===view && !(sculptDraft && (doc.sculpt_scene || nativeSculptMaterialView(view)))
+    sculptNativeRequest?.controller===controller && sculptView===view && !(sculptDraft && (doc.sculpt_scene || SculptAnimationStudio.active() || nativeSculptMaterialView(view)))
   try {
     const response=await fetchSculptRender(`${projectPrefix}/sculpt.png?${key}`,signal,current)
     if (response.status===409) throw Error('Project changed. Retry the preview.')
@@ -29489,7 +29500,7 @@ function renderSculpt() {
   if (view.hidden || !sculptFrame) return
   const uv = sculptView === 'uv', glCanvas = $('#sculpt-gl'), cpuCanvas = $('#sculpt-cpu')
   const material=nativeSculptMaterialView(sculptView)
-  const scene = Boolean(doc.sculpt_scene?.objects.length) && !uv
+  const scene = (Boolean(doc.sculpt_scene?.objects.length) || SculptAnimationStudio.active()) && !uv
   const draftBlocked = (scene || material) && Boolean(sculptDraft)
   if (!uv && !material && sculptGpu === undefined) sculptGpu = sculptGL(glCanvas)
   const textures = !scene && !uv && !material && sculptView !== 'wire' ? sculptTextures() : []

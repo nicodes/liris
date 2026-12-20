@@ -894,6 +894,7 @@ impl Document {
             motion_path::validate(&self.layers, timeline)?;
         }
         shape::validate_hints(&self.layers)?;
+        self.validate_sculpt_animation()?;
         self.validate_audio_links()
     }
 
@@ -1009,6 +1010,7 @@ impl Document {
         }
         evaluated.evaluate_multicam(frame)?;
         evaluated.evaluate_motion(frame);
+        evaluated.apply_sculpt_animation_frame(frame)?;
         // Evaluation adjusts only presentation and cannot change track assignments or timing.
         evaluated.validate_document(false)?;
         Ok((evaluated, motions))

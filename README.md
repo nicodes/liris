@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bca9a6f6861f5c933e777947377c8939e706ab31e3747abd4ff8256259c80a11 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f2af20042417be94254a6d27301a535560a67b528535780717445388a21381e3 -->
 
 # Liris
 
@@ -3843,6 +3843,24 @@ liris sculpt read-scene terrain.json
 ```
 
 The source can be up to 24 MiB, with at most 160,000 render vertices and 256,000 triangles. UV or normal seams may require additional vertices. Choose 32–256 MiB for the preparation estimate. The rest of the application also uses memory. To cancel a pending CLI import, supply `--cancel-file stop.txt` and create that file while the command is preparing the mesh.
+
+### Animate a model and inspect the in-between frames
+
+In **Motion → Animation**, set a frame rate and a frame count. Choose an object, enter a frame number and set its local transform. Save another key on a later frame. You can also key the current view for a saved camera. Scrub the timeline to inspect interpolation or return to **Base pose** to see the scene without animation.
+
+The commands below turn a tile through a quarter turn. The middle of this five-frame sequence is frame 2, at exactly 2002/30000 seconds.
+
+```sh
+liris sculpt new turn.json
+liris sculpt edit-scene turn.json '{"operations":[{"action":"create_primitive","id":"tile","name":"Tile","primitive":{"kind":"box","width":1.6,"height":0.7,"depth":0.1}}]}' --if-revision 0
+liris video set-timeline turn.json --fps 30000/1001 --frames 5 --if-revision 1
+liris sculpt edit-animation turn.json '{"operations":[{"action":"set_object_key","object":"tile","key":{"frame":0,"pose":{"translation":[0,0,0],"rotation_xyzw":[0,0,0,1],"scale":[1,1,1]}}},{"action":"set_object_key","object":"tile","key":{"frame":4,"pose":{"translation":[0,0,0],"rotation_xyzw":[0,0,0.7071067811865476,0.7071067811865476],"scale":[1,1,1]}}}]}' --if-revision 2
+liris sculpt read-animation turn.json
+liris sculpt sample-animation turn.json 2 --if-revision 3
+liris sculpt render turn.json turn-midpoint.png --frame 2 --width 384 --height 256 --if-revision 3
+```
+
+Object keys store translation in metres, a rotation quaternion in XYZW order and three positive scale factors. Linear keys use the shortest rotation path. Use `"interpolation":"hold"` on a key to keep the pose until the next one.
 
 ### Render a mesh preview
 

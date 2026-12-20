@@ -3117,7 +3117,7 @@ fn studio_sculpt_png_is_revisioned_and_matches_cli_bytes() {
         "?revision=0&zoom=13",
         "?revision=0&background=%23abc",
         "?revision=0&background=%ZZ",
-        "?revision=0&frame=0",
+        "?revision=0&frame=oops",
         "?revision=0&",
     ] {
         get(&format!("/sculpt.png{invalid}")).assert_status(400);
@@ -3132,6 +3132,7 @@ fn studio_sculpt_png_is_revisioned_and_matches_cli_bytes() {
         )
         .assert_status(200);
     get(&format!("/sculpt.png?revision=0&{query}")).assert_status(409);
+    get("/sculpt.png?revision=1&frame=0").assert_status(422);
     let revised = get(&format!("/sculpt.png?revision=1&{query}"));
     revised.assert_status(200);
     assert_ne!(revised.body, png.body);

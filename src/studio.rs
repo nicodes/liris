@@ -6751,6 +6751,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/video-episode-publication.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/sculpt-animation.js" => (
+            include_bytes!("../studio/sculpt-animation.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/sculpt-scene.js" => (
             include_bytes!("../studio/sculpt-scene.js"),
             "text/javascript; charset=utf-8",
@@ -7662,6 +7666,39 @@ where
                 let project = project.map(str::to_owned);
                 return blocking(move || studio.texture_scalar(project.as_deref(), request, slot))
                     .await;
+            }
+            if endpoint == "sculpt-animation" {
+                let (revision, mut fields) =
+                    revision_query_fields(parts.uri.query(), "Sculpt animation sample")?;
+                let frame = fields
+                    .remove("frame")
+                    .ok_or_else(|| {
+                        ApiError::invalid("Sculpt animation sample requires an exact frame")
+                    })?
+                    .parse::<u32>()
+                    .map_err(|_| ApiError::invalid("Invalid Sculpt animation sample frame"))?;
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unknown Sculpt animation sample switch"));
+                }
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    let (_, path) = studio.map_project(project.as_deref())?;
+                    let snapshot = ProjectFile::new(path)
+                        .read()
+                        .map_err(ApiError::unavailable)?;
+                    if snapshot.revision != revision {
+                        return Err(ApiError::edit(ProjectError::Conflict {
+                            current_revision: snapshot.revision,
+                        }));
+                    }
+                    let mut sampled = snapshot
+                        .document
+                        .sample_sculpt_animation(frame)
+                        .map_err(render_error)?;
+                    sampled["revision"] = json!(revision);
+                    Ok(json_reply(StatusCode::OK, sampled))
+                })
+                .await;
             }
             if let Some(output) = match endpoint {
                 "mesh.json" => Some(MeshOutput::Json),

@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::{Document, present};
 
+pub mod animation;
 mod bake;
 mod bake_source;
 pub(crate) mod camera;
@@ -68,7 +69,7 @@ type MaterialTiles = Arc<Vec<Vec<u32>>>;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Bounds {
+pub(super) struct Bounds {
     min: Point,
     max: Point,
 }

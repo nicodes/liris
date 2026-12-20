@@ -4582,3 +4582,11 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #sculpt-density-dialog input { max-inline-size:100%; min-inline-size:0; box-sizing:border-box; }
 #sculpt-density-estimate { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.35rem .75rem; }
 #sculpt-density-estimate dd { margin:0; }
+
+
+#sculpt-animation-dialog .sculpt-scene-heading h2{margin:0}
+#sculpt-animation-dialog h3{margin:14px 0 2px;font-size:14px}
+#sculpt-animation-dialog fieldset{margin:8px 0 0;padding:5px 8px 8px;border:1px solid #454e5a}
+#sculpt-animation-transport{display:grid;grid-template-columns:auto minmax(40px,1fr) auto auto;gap:5px;align-items:center;padding:5px 8px}
+#sculpt-animation-transport input{min-width:0;width:100%}
+#sculpt-animation-transport output{white-space:nowrap}

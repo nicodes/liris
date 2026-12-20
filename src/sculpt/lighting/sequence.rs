@@ -37,7 +37,10 @@ pub struct SculptSequenceReport {
     pub outputs: Vec<String>,
     pub render: Option<SculptPathReport>,
     pub settings: SculptPathOptions,
+    /// Saved camera projection before animation is evaluated.
     pub projection: String,
+    /// Actual projection at each checkpointed frame, keyed by timeline frame.
+    pub frame_projections: BTreeMap<u32, String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -51,6 +54,8 @@ struct Manifest {
     range: SculptFrameRange,
     clock: Option<[u32; 2]>,
     frames: BTreeMap<u32, String>,
+    #[serde(default)]
+    frame_projections: BTreeMap<u32, String>,
 }
 
 struct DigestWriter(Sha256);
@@ -117,6 +122,11 @@ fn load_manifest(path: &Path) -> Result<Option<Manifest>, String> {
     }
     let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
     if manifest.version != VERSION
+        || !matches!(manifest.projection.as_str(), "ortho" | "perspective")
+        || manifest.frame_projections.iter().any(|(frame, value)| {
+            !manifest.frames.contains_key(frame)
+                || !matches!(value.as_str(), "ortho" | "perspective")
+        })
         || manifest.range.end.saturating_sub(manifest.range.start) > MAX_FRAMES
         || manifest
             .frames
@@ -149,6 +159,7 @@ fn report(
         render,
         settings: manifest.settings.clone(),
         projection: manifest.projection.clone(),
+        frame_projections: manifest.frame_projections.clone(),
     }
 }
 
@@ -181,6 +192,9 @@ impl Snapshot {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<SculptSequenceReport, String> {
         options.validate()?;
+        if options.camera.frame.is_some() {
+            return Err("Choose a frame range or a single Sculpt camera frame".into());
+        }
         let count = range.end.saturating_sub(range.start);
         if !(1..=MAX_FRAMES).contains(&count)
             || u64::from(count) * u64::from(options.camera.width) * u64::from(options.camera.height)
@@ -255,6 +269,7 @@ impl Snapshot {
                 settings: options.clone(),
                 projection,
                 frames: BTreeMap::new(),
+                frame_projections: BTreeMap::new(),
             };
             save_manifest(&path, &manifest, false)?;
             manifest
@@ -276,15 +291,11 @@ impl Snapshot {
                     ));
                 }
             } else {
-                let sampled;
-                let document = if clock.is_some() {
-                    sampled = self.document.at_frame(frame)?;
-                    &sampled
-                } else {
-                    &self.document
-                };
+                let mut timed = options.clone();
+                timed.camera.frame = clock.map(|_| frame);
                 let (png, render) =
-                    document.render_sculpt_path(options, |_, _| {}, &mut cancelled)?;
+                    self.document
+                        .render_sculpt_path(&timed, |_, _| {}, &mut cancelled)?;
                 let digest = format!("{:x}", Sha256::digest(&png));
                 if expected.is_some_and(|previous| *previous != digest) {
                     return Err(format!(
@@ -292,6 +303,9 @@ impl Snapshot {
                     ));
                 }
                 manifest.frames.insert(frame, digest);
+                manifest
+                    .frame_projections
+                    .insert(frame, render.projection.to_owned());
                 save_manifest(&path, &manifest, true)?;
                 store(&target, &png, false).map_err(|error| error.to_string())?;
                 last = Some(render);

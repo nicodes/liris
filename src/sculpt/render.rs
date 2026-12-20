@@ -41,6 +41,8 @@ pub struct SculptRenderOptions {
     pub background: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lighting: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<u32>,
 }
 
 impl Default for SculptRenderOptions {
@@ -59,6 +61,7 @@ impl Default for SculptRenderOptions {
             camera: None,
             background: "transparent".into(),
             lighting: None,
+            frame: None,
         }
     }
 }
@@ -191,6 +194,14 @@ impl Document {
         &self,
         options: &SculptRenderOptions,
     ) -> Result<(Vec<u8>, &'static str), String> {
+        if let Some(frame) = options.frame {
+            let sampled = self.at_frame(frame)?;
+            let settings = SculptRenderOptions {
+                frame: None,
+                ..options.clone()
+            };
+            return sampled.render_mesh_png_with_projection(&settings);
+        }
         if options.lighting.is_some() {
             let settings = SculptPathOptions {
                 camera: options.clone(),
@@ -218,11 +229,14 @@ impl Document {
             rasterize(&uv_segments(&self.evaluated_mesh()?, &config), &config)?
         } else {
             let objects = self.evaluated_sculpt_scene()?;
-            let bounds = Bounds::of(
-                objects
-                    .iter()
-                    .flat_map(|(_, mesh)| [mesh.bounds.min, mesh.bounds.max]),
-            )?;
+            let bounds = match self.sculpt_frame_bounds {
+                Some(bounds) => bounds,
+                None => Bounds::of(
+                    objects
+                        .iter()
+                        .flat_map(|(_, mesh)| [mesh.bounds.min, mesh.bounds.max]),
+                )?,
+            };
             if config.view == View::Material {
                 config.textures.lighting = Some(Box::new(material::Lighting::new(&config)));
             }

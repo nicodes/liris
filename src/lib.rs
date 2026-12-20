@@ -267,6 +267,7 @@ pub use raster::{
     PhotoXmpEdit, PhotoXmpScope, SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS,
     SEQUENCE_MIN_FRAMES,
 };
+pub use sculpt::animation as sculpt_animation;
 pub use sculpt::components as sculpt_components;
 pub use sculpt::density as sculpt_density;
 pub use sculpt::geometry as sculpt_geometry;
@@ -379,6 +380,8 @@ pub struct Document {
     pdf_assets: PdfPool,
     sculpt: Option<Sculpt>,
     sculpt_scene: Option<Arc<sculpt_scene::Scene>>,
+    sculpt_animation: Option<Arc<sculpt_animation::SculptAnimation>>,
+    sculpt_frame_bounds: Option<sculpt::Bounds>,
     sculpt_lighting: Option<Arc<sculpt_lighting::Lighting>>,
     sculpt_cameras: Vec<sculpt::camera::NamedCamera>,
     sketch: Option<Arc<Sketch>>,
@@ -476,6 +479,8 @@ struct DocumentData {
     sculpt: Option<Sculpt>,
     #[serde(default, deserialize_with = "present")]
     sculpt_scene: Option<sculpt_scene::Scene>,
+    #[serde(default, deserialize_with = "present")]
+    sculpt_animation: Option<sculpt_animation::SculptAnimation>,
     #[serde(default, deserialize_with = "present")]
     sculpt_lighting: Option<sculpt_lighting::Lighting>,
     #[serde(default)]
@@ -690,6 +695,8 @@ impl DocumentData {
             pdf_assets,
             sculpt: data.sculpt,
             sculpt_scene: data.sculpt_scene.map(Arc::new),
+            sculpt_animation: data.sculpt_animation.map(Arc::new),
+            sculpt_frame_bounds: None,
             sculpt_lighting: data.sculpt_lighting.map(Arc::new),
             sculpt_cameras: data.sculpt_cameras,
             sketch: data.sketch.map(Arc::new),
@@ -800,6 +807,8 @@ struct DocumentView<'a> {
     sculpt: Option<&'a Sculpt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sculpt_scene: Option<&'a sculpt_scene::Scene>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sculpt_animation: Option<&'a sculpt_animation::SculptAnimation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sculpt_lighting: Option<&'a sculpt_lighting::Lighting>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1424,6 +1433,9 @@ enum Change {
     SculptScene {
         edit: sculpt_scene::SceneEdit,
     },
+    SculptAnimation {
+        edit: sculpt_animation::SculptAnimationEdit,
+    },
     SculptLighting {
         edit: sculpt_lighting::LightingEdit,
     },
@@ -2000,6 +2012,7 @@ impl Change {
             | Self::SetMesh(..)
             | Self::SculptScene { .. }
             | Self::SculptGeometry { .. }
+            | Self::SculptAnimation { .. }
             | Self::SculptLighting { .. }
             | Self::RemoveMesh {}
             | Self::SculptCamera { .. }
@@ -2148,6 +2161,7 @@ impl Document {
             pdf_assets: Vec::new(),
             sculpt: None,
             sculpt_scene: None,
+            sculpt_animation: None,
             sculpt_lighting: None,
             sculpt_cameras: Vec::new(),
             sketch: None,
@@ -2443,6 +2457,7 @@ impl Document {
         candidate.font_assets = font_assets;
         candidate.validate_publication_wrap_flow()?;
         candidate.validate_sculpt_scene()?;
+        candidate.validate_sculpt_animation()?;
         candidate.validate_sculpt_lighting()?;
         if !candidate.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
@@ -2503,6 +2518,7 @@ impl Document {
             pdf_assets: (include_assets && !self.pdf_assets.is_empty()).then_some(&self.pdf_assets),
             sculpt: self.sculpt.as_ref(),
             sculpt_scene: self.sculpt_scene.as_deref(),
+            sculpt_animation: self.sculpt_animation.as_deref(),
             sculpt_lighting: self.sculpt_lighting.as_deref(),
             sculpt_cameras: &self.sculpt_cameras,
             sketch: self.sketch.as_deref(),
@@ -3198,6 +3214,7 @@ impl Document {
 
             Change::SetMesh(patch) => self.set_mesh(patch)?,
             Change::SculptScene { edit } => self.edit_sculpt_scene(edit)?,
+            Change::SculptAnimation { edit } => self.edit_sculpt_animation(edit)?,
             Change::SculptLighting { edit } => self.edit_sculpt_lighting(edit)?,
             Change::SculptGeometry { edit } => self.edit_sculpt_geometry(edit)?,
             Change::RemoveMesh {} => self.remove_mesh()?,
