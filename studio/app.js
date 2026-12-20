@@ -18620,8 +18620,10 @@ const repairMethods = {
   'content-aware': ['Content aware', 'Follow nearby edges and repeated detail.'],
   proximity: ['Proximity match', 'Match a dab to nearby pixels. Drag to follow surrounding detail.'],
   texture: ['Create texture', 'Rebuild detail from nearby texture.'],
+  'guided-arc': ['Guided arc', 'Pick three visible points on one circular edge, with points on both sides of the blemish. Click once on the damaged area to open a preview.'],
 }
 let photoRepairMethod = 'content-aware'
+let photoArcGuides
 let photoPreserveEdges = false
 let photoTargetedRepair = false
 let photoRepairContext = 32
@@ -18667,7 +18669,7 @@ function syncRetouchSource(layer) {
     if (maskPainting) setRetouchStatus(!layer ? 'Mask selected · Unlock and show the image to edit.'
       : layer.raster.mask.enabled ? 'Editing mask · White reveals, black hides.' : 'Editing mask · Mask disabled.')
     else if (repairing) setRetouchStatus(layer
-      ? `${photoRepairMethod === 'content-aware' ? 'Spot repair' : repairMethods[photoRepairMethod][0]}${photoPreserveEdges ? ' · Preserve edges' : ''} · ${previewNextRepair ? 'Next stroke opens a preview.' : 'Paint over a blemish.'}`
+      ? `${photoRepairMethod === 'content-aware' ? 'Spot repair' : repairMethods[photoRepairMethod][0]}${photoPreserveEdges ? ' · Preserve edges' : ''} · ${photoRepairMethod === 'guided-arc' ? 'Choose guides, then dab.' : previewNextRepair ? 'Next stroke opens a preview.' : 'Paint over a blemish.'}`
       : 'Select an unlocked, visible image layer.')
     return
   }
@@ -18773,7 +18775,7 @@ async function commitPhotoStroke(payload, revision, retouch, layer) {
   if (pendingPhotoStroke) return
   const candidate = {payload, revision, retouch, target: photoStrokeSnapshot(layer),
     source: retouch ? photoStrokeSnapshot(retouch.source) : null}
-  if (payload.op === 'repair' && (previewNextRepair || payload.context_padding)) {
+  if (payload.op === 'repair' && (previewNextRepair || payload.context_padding || payload.method === 'guided-arc')) {
     previewNextRepair = false
     Object.assign(candidate, {preview: true, reviewed: revision, board: activeBoard().id})
     pendingPhotoStroke = candidate
@@ -18816,6 +18818,10 @@ function photoStrokeReviewDialog() {
       <figure id="photo-stroke-review-areas" hidden>
         <img id="photo-stroke-review-area-image" alt="Source crop with affected brush pixels shaded cyan and inference context shaded amber">
         <figcaption>Cyan shows the affected brush. Amber marks the context used for inference.</figcaption>
+      </figure>
+      <figure id="photo-stroke-review-before" hidden>
+        <img id="photo-stroke-review-before-image" alt="Saved artboard before the proposed repair">
+        <figcaption>Saved artboard</figcaption>
       </figure>
       <figure id="photo-stroke-review-preview" hidden>
         <svg id="photo-stroke-review-thumbnail" role="img" aria-label="Saved target with pending stroke footprint"></svg>
@@ -18861,7 +18867,12 @@ function syncPhotoStrokeReview() {
   const fresh = reviewed === doc.revision
   const thumbnail = $('#photo-stroke-review-thumbnail')
   const image = $('#photo-stroke-review-image')
-  const rendered = candidate.preview && fresh && candidate.previewUrl
+  const guided = payload.method === 'guided-arc'
+  const rendered = candidate.preview && fresh && candidate.previewUrl && (!guided || candidate.beforeUrl)
+  const before = $('#photo-stroke-review-before-image')
+  $('#photo-stroke-review-before').hidden = !rendered || !guided
+  if (rendered && guided && before.getAttribute('src') !== candidate.beforeUrl) before.src = candidate.beforeUrl
+  if (!rendered || !guided) before.removeAttribute('src')
   const areas = $('#photo-stroke-review-area-image')
   const showAreas = fresh && candidate.areasUrl
   $('#photo-stroke-review-areas').hidden = !showAreas
@@ -18935,15 +18946,22 @@ async function loadPhotoRepairPreview(candidate) {
   candidate.previewController?.abort()
   if (candidate.previewUrl) URL.revokeObjectURL(candidate.previewUrl)
   if (candidate.areasUrl) URL.revokeObjectURL(candidate.areasUrl)
-  candidate.previewUrl = candidate.areasUrl = null
+  if (candidate.beforeUrl) URL.revokeObjectURL(candidate.beforeUrl)
+  candidate.previewUrl = candidate.areasUrl = candidate.beforeUrl = null
   const controller = candidate.previewController = new AbortController()
   const revision = candidate.reviewed
   syncPhotoStrokeReview()
   try {
     const {blob} = await postPhotoLibraryImage('/preview-repair',
       {revision, board: candidate.board, change: candidate.payload}, controller.signal, 'image/png')
-    let areas
-    if (candidate.payload.context_padding) {
+    const guided = candidate.payload.method === 'guided-arc'
+    let areas, before
+    if (guided) {
+      if (controller.signal.aborted) return
+      before = (await postPhotoLibraryImage('/preview-repair',
+        {revision, board: candidate.board, before: true, change: candidate.payload}, controller.signal, 'image/png')).blob
+    }
+    if (candidate.payload.context_padding || guided) {
       if (controller.signal.aborted) return
       areas = (await postPhotoLibraryImage('/preview-repair',
         {revision, areas: true, change: candidate.payload}, controller.signal, 'image/png')).blob
@@ -18952,6 +18970,7 @@ async function loadPhotoRepairPreview(candidate) {
     if (doc.revision !== revision) throw new Error('The project changed. Review the latest revision.')
     candidate.previewUrl = URL.createObjectURL(blob)
     if (areas) candidate.areasUrl = URL.createObjectURL(areas)
+    if (before) candidate.beforeUrl = URL.createObjectURL(before)
   } catch (error) {
     if (pendingPhotoStroke !== candidate || controller.signal.aborted) return
     candidate.reviewed = null
@@ -19016,6 +19035,8 @@ function setupPhotoStrokeReview() {
     pendingPhotoStroke?.previewController?.abort()
     if (pendingPhotoStroke?.previewUrl) URL.revokeObjectURL(pendingPhotoStroke.previewUrl)
     if (pendingPhotoStroke?.areasUrl) URL.revokeObjectURL(pendingPhotoStroke.areasUrl)
+    if (pendingPhotoStroke?.beforeUrl) URL.revokeObjectURL(pendingPhotoStroke.beforeUrl)
+    $('#photo-stroke-review-before-image').removeAttribute('src')
     $('#photo-stroke-review-image').removeAttribute('src')
     $('#photo-stroke-review-area-image').removeAttribute('src')
     pendingPhotoStroke = null
@@ -19066,6 +19087,8 @@ function photoBrushSettings() {
       <label for="clone-source-layer">Source layer</label><select id="clone-source-layer"></select>
       <label for="clone-aligned">Keep source aligned</label><input type="checkbox" id="clone-aligned" checked>
     </fieldset>
+    <p id="repair-guide-status" role="status" hidden></p>
+    <button type="button" id="repair-clear-guides" hidden>Clear edge points</button>
     <button type="button" id="repair-preview-next" aria-pressed="false" hidden>Preview next stroke</button>
     <p class="muted">Size is measured in source pixels. Spacing is a percentage of brush size.</p>
     <p id="brush-problem" role="status" hidden></p>
@@ -19090,7 +19113,7 @@ function brushSettingsProblem() {
   if ((tool === 'repair' || activeRetouchSource()) && !(photoStrokeSmoothing >= 0 && photoStrokeSmoothing <= 100)) {
     return 'Enter stroke smoothing from 0 to 100%.'
   }
-  if (tool === 'repair' && photoRepairMethod === 'texture' && photoTargetedRepair &&
+  if (tool === 'repair' && (photoRepairMethod === 'guided-arc' || photoRepairMethod === 'texture' && photoTargetedRepair) &&
       (!Number.isInteger(photoRepairContext) || photoRepairContext < 32 || photoRepairContext > 64)) {
     return 'Enter an integer from 32 to 64 source pixels for context padding.'
   }
@@ -19107,6 +19130,7 @@ function brushPayload(layer, points, retouch) {
     pressure: photoBrush.pressure}
   if (photoStrokeSmoothing && (tool === 'repair' || retouch)) settings.stroke_smoothing = photoStrokeSmoothing
   if (tool === 'repair') return {op: 'repair', method: photoRepairMethod,
+    ...(photoRepairMethod === 'guided-arc' ? {edge_points: currentPhotoArcGuides(layer), context_padding: photoRepairContext} : {}),
     ...(photoPreserveEdges && photoRepairMethod === 'texture' ? {preserve_edges: true} : {}),
     ...(photoTargetedRepair && photoRepairMethod === 'texture' ? {context_padding: photoRepairContext} : {}), ...settings}
   const mask = editsPhotoMask(layer)
@@ -19225,6 +19249,26 @@ function showSpotFootprint(overlay, matrix, stroke) {
   overlay.append(transform)
 }
 
+function currentPhotoArcGuides(layer) {
+  const saved = photoArcGuides
+  if (saved && saved.project === projectPrefix && saved.revision === doc?.revision &&
+      saved.layer === layer?.id && saved.asset === layer?.raster?.asset) return saved.points
+  return []
+}
+
+function choosePhotoArcPoint(layer, point) {
+  if (busy || pendingPhotoStroke) return
+  const guides = currentPhotoArcGuides(layer)
+  if (guides.length === 3) {
+    commitPhotoStroke(brushPayload(layer, [point], null), doc.revision, null, layer)
+    return
+  }
+  photoArcGuides = {project: projectPrefix, revision: doc.revision, layer: layer.id,
+    asset: layer.raster.asset, points: [...guides, point.slice(0, 2)]}
+  updatePhotoBrushUI()
+  say(guides.length === 2 ? 'Three edge points set. Dab the damaged area.' : `Edge point ${guides.length + 1} of three set.`)
+}
+
 function showPhotoBrushCursor() {
   const overlay = $('#brush-overlay')
   if (!overlay) return
@@ -19236,6 +19280,13 @@ function showPhotoBrushCursor() {
   if (!matrix || !matrixValues(matrix).every(Number.isFinite)) return
   overlay.setAttribute('viewBox', `${board.x} ${board.y} ${board.width} ${board.height}`)
   showRetouchMarker(overlay, layer)
+  if (tool === 'repair' && photoRepairMethod === 'guided-arc') {
+    const guides = currentPhotoArcGuides(layer)
+    const group = svgEl('g', {transform: svgMatrix(matrixValues(matrix)), 'data-photo-arc-guides': ''})
+    for (const [x, y] of guides) group.append(svgEl('circle', {cx:x, cy:y, r:2, fill:'#36daf1',
+      stroke:'#17313a', 'stroke-width':2, 'vector-effect':'non-scaling-stroke'}))
+    overlay.append(group)
+  }
   const stroke = drag?.brush
   if (stroke && (stroke.payload.op === 'repair' || stroke.payload.op === 'heal' && stroke.payload.stroke_smoothing)
       && stroke.layer.id === layer.id) showSpotFootprint(overlay, matrix, stroke)
@@ -19269,14 +19320,20 @@ function updatePhotoBrushUI() {
   $('#repair-method-label').hidden = $('#repair-method').hidden = !repairing
   $('#repair-method').value = photoRepairMethod
   const texture = repairing && photoRepairMethod === 'texture'
+  const guided = repairing && photoRepairMethod === 'guided-arc'
+  const guides = currentPhotoArcGuides(layer)
+  $('#repair-guide-status').hidden = $('#repair-clear-guides').hidden = !guided
+  $('#repair-guide-status').textContent = !guided ? '' : guides.length === 3 ? 'Three edge points set. Dab the damaged area.'
+    : `${guides.length} of 3 edge points set.`
+  $('#repair-clear-guides').disabled = !guides.length
   $('#repair-preserve-edges-label').hidden = $('#repair-preserve-edges').hidden = !texture
   $('#repair-preserve-edges').checked = photoPreserveEdges
   $('#repair-targeted-label').hidden = $('#repair-targeted').hidden = !texture
   $('#repair-targeted').checked = photoTargetedRepair
   const targeted = texture && photoTargetedRepair
-  $('#repair-context-label').hidden = $('#repair-context-field').hidden = !targeted
-  $('#brush-stroke-smoothing-label').hidden = $('#brush-stroke-smoothing-field').hidden = !repairing && !retouch
-  $('#repair-preview-next').hidden = !repairing || targeted
+  $('#repair-context-label').hidden = $('#repair-context-field').hidden = !targeted && !guided
+  $('#brush-stroke-smoothing-label').hidden = $('#brush-stroke-smoothing-field').hidden = guided || !repairing && !retouch
+  $('#repair-preview-next').hidden = !repairing || targeted || guided
   $('#repair-preview-next').disabled = !layer
   $('#repair-preview-next').setAttribute('aria-pressed', String(previewNextRepair))
   $('#brush-heading').textContent = maskPainting ? 'Mask brush settings' : repairing ? 'Spot repair settings' : tool === 'heal' ? 'Heal settings' : tool === 'clone' ? 'Clone settings' : 'Brush settings'
@@ -19284,6 +19341,7 @@ function updatePhotoBrushUI() {
   purpose.hidden = !retouch && !repairing && !maskPainting
   purpose.textContent = maskPainting ? 'White reveals, black hides and grays partially reveal. Eraser reveals.' : targeted ? 'Brush only the pixels to repair. Context padding controls where the repair can sample. Each stroke opens a preview.' : repairing ? `${photoPreserveEdges ? 'Use clean pixels to follow a visible edge or corner.' : repairMethods[photoRepairMethod][1]} ${previewNextRepair ? 'The next stroke will open a preview.' : 'The result appears after the stroke.'}` : tool === 'heal' ? 'Use sampled texture to repair a blemish while blending with nearby color and tone. The result appears after the stroke.'
     : 'Copy pixels directly from the sampled area.'
+  if (guided) purpose.textContent = repairMethods['guided-arc'][1]
   syncRetouchSource(layer)
   const raster = doc && mode === 'photo' && displayedLayer()?.raster
   const sequence = raster?.sequence
@@ -19333,11 +19391,18 @@ function setupPhotoBrush() {
   }
   $('#repair-method').addEventListener('change', event => {
     const method = event.target.value
-    if (Object.hasOwn(repairMethods, method)) photoRepairMethod = method
+    if (Object.hasOwn(repairMethods, method) && photoRepairMethod !== method) {
+      photoRepairMethod = method
+      photoArcGuides = null
+    }
     if (photoRepairMethod !== 'texture') {
       photoPreserveEdges = false
       photoTargetedRepair = false
     }
+    updatePhotoBrushUI()
+  })
+  $('#repair-clear-guides').addEventListener('click', () => {
+    photoArcGuides = null
     updatePhotoBrushUI()
   })
   $('#repair-preserve-edges').addEventListener('change', event => {
@@ -19613,6 +19678,12 @@ function startPhotoStroke(event, stage) {
   if (!inverse) { say('This image transform is too small or large for painting.'); return }
   const point = brushSourcePoint(event, inverse)
   if (!pointInBrushImage(point, layer)) return
+  if (tool === 'repair' && photoRepairMethod === 'guided-arc') {
+    event.preventDefault()
+    stage.focus({preventScroll: true})
+    choosePhotoArcPoint(layer, point)
+    return
+  }
   const retouch = state && retouchStrokeSource(state, layer, point)
   if (state && !retouch) return
   const payload = brushPayload(layer, [point], retouch)
@@ -19754,7 +19825,8 @@ function photoBrushKey(event, key) {
     showPhotoBrushCursor()
   } else if (!event.repeat && pointInBrushImage(point, layer)) {
     const retouch = state && retouchStrokeSource(state, layer, point)
-    if (!state || retouch) commitPhotoStroke(brushPayload(layer, [[point[0], point[1], 1]], retouch), doc.revision, retouch, layer)
+    if (tool === 'repair' && photoRepairMethod === 'guided-arc') choosePhotoArcPoint(layer, [point[0], point[1], 1])
+    else if (!state || retouch) commitPhotoStroke(brushPayload(layer, [[point[0], point[1], 1]], retouch), doc.revision, retouch, layer)
   }
   return true
 }

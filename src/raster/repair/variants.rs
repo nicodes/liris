@@ -10,6 +10,7 @@ const TEXTURE_STRIDE: i32 = TEXTURE_SIZE / 2;
 const MAX_TEXTURE_SAMPLES: usize = 128;
 const MAX_PERIOD: usize = 16;
 enum Guidance {
+    Arc(super::arc::Guide),
     Patch(Patch, Region),
     Texture {
         samples: [Vec<TextureSample>; 2],
@@ -24,6 +25,18 @@ struct TextureSample {
 }
 
 impl Repair<'_> {
+    pub(super) fn fill_guided_arc(
+        &self,
+        context: Region,
+        points: [[f64; 2]; 3],
+        output: &mut [u8],
+        opacity: f64,
+        work: &mut Work<'_>,
+    ) -> Result<bool, String> {
+        let model = super::arc::Guide::fit(self, context, points, work)?;
+        self.diffuse(output, opacity, Guidance::Arc(model), work)
+    }
+
     pub(super) fn fill_with_method(
         &self,
         method: RepairMethod,
@@ -78,6 +91,7 @@ impl Repair<'_> {
                 }
             }
             RepairMethod::ContentAware => return self.fill(output, opacity, work),
+            RepairMethod::GuidedArc => unreachable!("guided arc uses the explicit geometry path"),
         };
         self.diffuse(output, opacity, guidance, work)
     }
@@ -307,6 +321,7 @@ impl Repair<'_> {
 impl Guidance {
     fn boundary_color(&self, repair: &Repair<'_>, point: Point) -> Color {
         match self {
+            Self::Arc(guide) => guide.color(point),
             Self::Patch(patch, bounds) => {
                 let limit =
                     std::array::from_fn(|i| point[i].clamp(bounds.min[i], bounds.max[i] - 1));

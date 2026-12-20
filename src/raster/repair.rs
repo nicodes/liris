@@ -6,6 +6,7 @@ use super::{
     decode_rgba, encode_image, encode_png,
 };
 
+mod arc;
 mod area;
 mod matching;
 mod periodic;
@@ -20,7 +21,7 @@ const TILE: usize = 32;
 const FULL_PATCH: usize = 56;
 
 /// Spot repair methods accepted by the CLI and batch edits.
-pub const PHOTO_REPAIR_METHODS: [&str; 3] = ["content-aware", "proximity", "texture"];
+pub const PHOTO_REPAIR_METHODS: [&str; 4] = ["content-aware", "proximity", "texture", "guided-arc"];
 pub const PHOTO_REPAIR_CONTEXT_MIN: u32 = 32;
 pub const PHOTO_REPAIR_CONTEXT_MAX: u32 = 64;
 
@@ -31,6 +32,7 @@ enum RepairMethod {
     ContentAware,
     Proximity,
     Texture,
+    GuidedArc,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +46,8 @@ pub(crate) struct RepairStroke {
     preserve_edges: bool,
     #[serde(default, deserialize_with = "crate::present")]
     context_padding: Option<u32>,
+    #[serde(default, deserialize_with = "crate::present")]
+    edge_points: Option<[[f64; 2]; 3]>,
     #[serde(default)]
     stroke_smoothing: f64,
     #[serde(flatten)]
@@ -111,6 +115,7 @@ impl Document {
         stroke.validate()?;
         let padding = stroke
             .context_padding
+            .or(stroke.uses_guided_arc().then_some(PHOTO_REPAIR_CONTEXT_MIN))
             .ok_or("Area preview requires context padding")?;
         let index = self.repair_raster_target(self.resolve_selection(&stroke.id)?)?;
         let raster = self.layers[index]
@@ -140,13 +145,25 @@ impl Document {
 }
 
 impl RepairStroke {
+    pub(crate) fn uses_guided_arc(&self) -> bool {
+        matches!(self.method, RepairMethod::GuidedArc)
+    }
+
     fn validate(&self) -> Result<(), String> {
         if self.preserve_edges && !matches!(self.method, RepairMethod::Texture) {
             return Err("Preserve edges requires the texture repair method".into());
         }
+        if self.uses_guided_arc() != self.edge_points.is_some() {
+            return Err("Guided arc repair requires exactly three edge points".into());
+        }
+        if self.uses_guided_arc() && self.points.len() != 1 {
+            return Err("Guided arc repair takes one brush point".into());
+        }
         if let Some(padding) = self.context_padding {
-            if !matches!(self.method, RepairMethod::Texture) {
-                return Err("Context padding requires the texture repair method".into());
+            if !matches!(self.method, RepairMethod::Texture | RepairMethod::GuidedArc) {
+                return Err(
+                    "Context padding requires the texture or guided arc repair method".into(),
+                );
             }
             if !(PHOTO_REPAIR_CONTEXT_MIN..=PHOTO_REPAIR_CONTEXT_MAX).contains(&padding) {
                 return Err(format!(
@@ -180,6 +197,16 @@ fn fill_stroke(
     output: &mut [u8],
     work: &mut Work<'_>,
 ) -> Result<bool, String> {
+    if let Some(points) = stroke.edge_points {
+        let area = area::RepairArea::new(
+            size,
+            &mask,
+            stroke.context_padding.unwrap_or(PHOTO_REPAIR_CONTEXT_MIN),
+        )?;
+        let mut repair = Repair::new(size, original, &mask);
+        repair.preserve_alpha = true;
+        return repair.fill_guided_arc(area.context, points, output, stroke.settings.opacity, work);
+    }
     if let Some(padding) = stroke.context_padding {
         return area::RepairArea::new(size, &mask, padding)?
             .fill(stroke, size, original, mask, output, work);

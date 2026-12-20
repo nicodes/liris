@@ -3648,6 +3648,8 @@ struct PreviewRepair {
     board: Option<String>,
     #[serde(default)]
     areas: bool,
+    #[serde(default)]
+    before: bool,
 }
 
 #[derive(Deserialize)]

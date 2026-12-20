@@ -1577,18 +1577,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "repair" => (
             vec![argument("id", "raster-layer-id", true)],
             photo::stamp_options(verb),
-            "ID --points JSON [--method content-aware|proximity|texture] [--preserve-edges true|false] [--context-padding PIXELS] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
+            "ID --points JSON [--method content-aware|proximity|texture|guided-arc] [--edge-points JSON] [--preserve-edges true|false] [--context-padding PIXELS] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
             "drawing.json image-1 --points '[[20.5,20.5]]' --size 12".into(),
         ),
         "preview-repair" => {
             let mut options = photo::stamp_options(verb);
             options.push(json!({"name":"--board","type":"board-id","required":false}));
-            options.push(json!({"name":"--view","type":"enum","values":["result","areas"],"default":"result",
-                "required":false,"description":"Areas requires context padding and returns a marked source-pixel crop without an artboard."}));
+            options.push(json!({"name":"--view","type":"enum","values":["before","result","areas"],"default":"result",
+                "required":false,"description":"Before renders the saved artboard. Areas shows the brush and context in source coordinates."}));
             (
                 vec![argument("id","raster-layer-id",true), argument("output","path-or-stdout",true)],
                 options,
-                "ID OUTPUT.png|- --points JSON [--method content-aware|proximity|texture] [--preserve-edges true|false] [--context-padding PIXELS] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both] [--view result|areas] [--board ID] --if-revision N",
+                "ID OUTPUT.png|- --points JSON [--method content-aware|proximity|texture|guided-arc] [--edge-points JSON] [--preserve-edges true|false] [--context-padding PIXELS] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both] [--view before|result|areas] [--board ID] --if-revision N",
                 "drawing.json image-1 preview.png --points '[[20.5,20.5]]' --method texture --preserve-edges true --if-revision 0".into(),
             )
         }
@@ -2878,6 +2878,13 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "area_report": "Rectangles use source-pixel coordinates [x,y,width,height]. The marked crop shades affected pixels in cyan and the inference context in amber. The default result view returns the proposed artboard PNG, with raw PNG bytes when OUTPUT is -."
             });
             description["preserve_edges"] = photo::repair_edge_option();
+            description["guided_arc"] = json!({
+                "behavior":"Pick three visible points on the same circular edge, bracketing a single dab. The brush is the write region. Cyan in the area preview marks its exact support. The arc geometry comes from the supplied points. Use Heal or Clone for other shapes.",
+                "example_context":"Use edge.json seeded with the circular sign recipe.",
+                "before":"liris photo preview-repair edge.json image before.png --points '[[48.77,36.30]]' --edge-points '[[39.75,16.25],[44.24,20.99],[40.95,53.03]]' --size 13.4 --method guided-arc --view before --if-revision 0",
+                "after":"liris photo preview-repair edge.json image proposed.png --points '[[48.77,36.30]]' --edge-points '[[39.75,16.25],[44.24,20.99],[40.95,53.03]]' --size 13.4 --method guided-arc --if-revision 0",
+                "apply":"liris photo repair edge.json image --points '[[48.77,36.30]]' --edge-points '[[39.75,16.25],[44.24,20.99],[40.95,53.03]]' --size 13.4 --method guided-arc --if-revision 0"
+            });
         }
         "clone" | "heal" => {
             description["exactly_one_of"] = json!(["--source", "--offset"]);

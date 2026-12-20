@@ -641,9 +641,12 @@ pub(super) fn stamp_options(verb: &str) -> Vec<Value> {
     } else if matches!(verb, "repair" | "preview-repair") {
         options.push(json!({"name":"--method","required":false,"type":"enum","values":PHOTO_REPAIR_METHODS,"default":PHOTO_REPAIR_METHODS[0]}));
         options.push(json!({"name":"--preserve-edges","required":false,"type":"boolean","default":false,"requires":{"--method":"texture"}}));
+        options.push(json!({"name":"--edge-points","required":false,"type":"three source-coordinate pairs",
+            "batch_field":"edge_points","requires":{"--method":"guided-arc"},
+            "description":"Supply three clean points on one visible circular edge, with points on both sides of the damaged section. Guided arc uses one small dab and requires the reviewed revision."}));
         options.push(json!({"name":"--context-padding","required":false,"type":"integer",
             "minimum":PHOTO_REPAIR_CONTEXT_MIN,"maximum":PHOTO_REPAIR_CONTEXT_MAX,
-            "unit":"source pixels","batch_field":"context_padding","requires":{"--method":"texture"},
+            "unit":"source pixels","batch_field":"context_padding","methods":["texture","guided-arc"],
             "description":"Limit inference to the sampled brush bounding rectangle plus this margin, clipped to the layer's image bounds. Only the brush can change pixels. Preserve the layer alpha channel."}));
     } else if matches!(
         verb,
@@ -744,10 +747,10 @@ pub(super) fn preview_repair(mut snapshot: Snapshot, args: &[String]) -> Result<
                 "view":"areas","context_rect":context,"affected_rect":affected,"bytes":png.len()}),
             ));
         }
-        None | Some("result") => {}
-        Some(_) => return Err("--view requires result or areas".into()),
+        None | Some("result") => repair_preview(&mut snapshot, change)?,
+        Some("before") => {}
+        Some(_) => return Err("--view requires before, result, or areas".into()),
     }
-    repair_preview(&mut snapshot, change)?;
     if output == "-" {
         return crate::write_binary_stdout(&snapshot.document.render_png(board, 1, None)?);
     }
@@ -765,7 +768,8 @@ pub(super) fn repair_methods() -> Value {
         "default":"content-aware",
         "content-aware":"Follows nearby edges and repeated detail.",
         "proximity":"Matches a single dab to nearby pixels and follows surrounding detail during a drag.",
-        "texture":"Rebuilds detail from the texture of nearby clean pixels."
+        "texture":"Rebuilds detail from the texture of nearby clean pixels.",
+        "guided-arc":"Fits a circle through three user-supplied source edge points and fills one small dab between verified guide samples. The default context padding is 32 pixels. Requires opaque support and refuses ambiguous or unsupported guides."
     })
 }
 
@@ -821,6 +825,8 @@ pub(super) fn stamp_fields<'a>(
                 }
                 json!(value)
             }
+            "--edge-points" if verb == "repair" => serde_json::from_str::<Value>(value)
+                .map_err(|_| "Expected JSON with three edge point pairs")?,
             "--preserve-edges" if verb == "repair" => json!(
                 value
                     .parse::<bool>()
@@ -855,6 +861,8 @@ pub(super) fn stamp_fields<'a>(
         };
         let key = if flag == "--source-layer" {
             "source_layer"
+        } else if flag == "--edge-points" {
+            "edge_points"
         } else if flag == "--preserve-edges" {
             "preserve_edges"
         } else if flag == "--context-padding" {

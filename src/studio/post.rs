@@ -1990,7 +1990,17 @@ impl Studio {
                     .map_err(|_| {
                         ApiError::unavailable("Studio is rendering another export. Try again.")
                     })?;
-                let bytes = if request.areas {
+                let bytes = if request.before {
+                    if request.areas || request.change["op"] != "repair" {
+                        return Err(ApiError::invalid(
+                            "Expected one saved repair artboard preview",
+                        ));
+                    }
+                    snapshot
+                        .document
+                        .render_png(request.board.as_deref(), 1, None)
+                        .map_err(render_error)?
+                } else if request.areas {
                     if request.board.is_some() {
                         return Err(ApiError::invalid("Repair area preview uses source pixels"));
                     }

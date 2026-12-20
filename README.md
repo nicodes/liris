@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 05e2105185625b93ccff486ab259faf2845e10a9fb909eb189744ca30e6832f4 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 152b944bae51989444d22d969dee7281f7c100f4efb5880ba8a59e8b0fa9ecfe -->
 
 # Liris
 
@@ -2057,6 +2057,18 @@ liris photo repair project.json image --method texture --size 11 --points '[[36.
 ```
 
 The marked crop is in layer source coordinates. The cyan region shows affected brush pixels and amber shows the inference context. Omitting context padding keeps the standard repair.
+
+### Guide a repair along a circular edge
+
+Choose **Spot repair → Guided arc** in Photo. Pick three points on the visible boundary of the same circular edge, with guides on both sides of the damaged section. Make one small dab over the blemish. Review the saved and proposed artboards and keep incidental detail outside the cyan brush area. Apply to save one undoable edit or discard the proposal.
+
+Guided arc uses opaque supporting pixels and preserves the layer’s alpha and pixels outside the dab. It refuses inconsistent guides, unsupported edges and dabs that cover the guide samples. For shapes that need a sampled repair, choose Heal or Clone.
+
+```text
+liris photo preview-repair edge.json image proposed.png --method guided-arc --points '[[48.77,36.30]]' --edge-points '[[39.75,16.25],[44.24,20.99],[40.95,53.03]]' --size 13.4 --if-revision 0
+```
+
+The example uses the circular sign recipe. Use `--view before` for the saved artboard and `--view areas` for the marked source crop. Apply the same options with `liris photo repair` and the reviewed revision. The optional context padding is 32–64 source pixels.
 
 ### Blend a sampled repair into an image
 

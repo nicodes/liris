@@ -2907,6 +2907,13 @@ impl ProjectFile {
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
                 if expected_revision.is_none()
+                    && changes.iter().any(|change| matches!(change, Change::Repair(stroke) if stroke.uses_guided_arc()))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Guided arc repair requires an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
                     && changes
                         .iter()
                         .any(|change| matches!(change, Change::RelinkPublicationArtwork { .. }))

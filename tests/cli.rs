@@ -14326,7 +14326,7 @@ fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
         .unwrap();
     assert_eq!(
         method["values"],
-        json!(["content-aware", "proximity", "texture"])
+        json!(["content-aware", "proximity", "texture", "guided-arc"])
     );
     let options: Vec<_> = help["options"]
         .as_array()
@@ -14345,17 +14345,21 @@ fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
             "--spacing",
             "--method",
             "--preserve-edges",
+            "--edge-points",
             "--context-padding",
             "--stroke-smoothing",
             "--pressure",
             "--if-revision"
         ]
     );
-    let padding = &help["options"][8];
+    let edge_points = &help["options"][8];
+    assert_eq!(edge_points["batch_field"], "edge_points");
+    assert_eq!(edge_points["requires"]["--method"], "guided-arc");
+    let padding = &help["options"][9];
     assert_eq!(padding["minimum"], 32);
     assert_eq!(padding["maximum"], 64);
     assert_eq!(padding["required"], false);
-    assert_eq!(padding["requires"]["--method"], "texture");
+    assert_eq!(padding["methods"], json!(["texture", "guided-arc"]));
     assert!(
         photo(&["describe", "apply"])["operations"]
             .as_array()
