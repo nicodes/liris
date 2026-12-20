@@ -184,6 +184,7 @@ impl Studio {
             | Post::SculptTextureLayersAt(..)
             | Post::SculptTextureRay(..)
             | Post::SculptTextureStackPreview(..)
+            | Post::SculptTextureMix(..)
             | Post::SculptDecal(..)
             | Post::SculptGeometry(..)
             | Post::SculptOrganic(..)
@@ -2870,6 +2871,48 @@ impl Studio {
                 )
                 .map_err(ApiError::edit)?;
                 Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::SculptTextureMix(project, preview) => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Request {
+                    revision: u64,
+                    spec: Value,
+                }
+                let request: Request = decode(&body, "Invalid texture channel mix request")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != request.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let mut report = if preview {
+                    let _slot =
+                        Arc::clone(&self.png_exports)
+                            .try_acquire_owned()
+                            .map_err(|_| {
+                                ApiError::unavailable(
+                                    "Studio is rendering another export. Try again.",
+                                )
+                            })?;
+                    snapshot
+                        .document
+                        .preview_texture_channel_mix(&request.spec)
+                        .map_err(render_error)?
+                } else {
+                    let target: crate::sculpt_cli::texture_mix::Target =
+                        serde_json::from_value(request.spec)
+                            .map_err(|_| ApiError::invalid("Invalid texture channel mix target"))?;
+                    snapshot
+                        .document
+                        .texture_channel_mix(&target.material, target.tile, &target.layer)
+                        .map_err(render_error)?
+                };
+                report["revision"] = json!(snapshot.revision);
+                Ok(json_reply(StatusCode::OK, report))
             }
             Post::SculptTextureStackPreview(project) => {
                 #[derive(Deserialize)]

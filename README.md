@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3dffee97c785383f1a2aa798e6ee47cb8b8ae109371a702b19fc6d1ad2f6537f -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a387be49927fc46ac9c0a80d5500f7cfa34a5037fcf2154ed4a6df0d2a4f4810 -->
 
 # Liris
 
@@ -5909,6 +5909,18 @@ liris sculpt edit-texture-stack mesh.json --spec '{"material":"Card","tile":1001
 ```
 
 Find layer IDs and the saved revision with `sculpt inspect mesh.json`. Move requires a contiguous block. Its CLI index is the final zero-based position from the bottom. For duplication, use `"kind":"duplicate","new_ids":["ink-copy","shade-copy"]` in the action. Pair each new ID with the corresponding input ID. Copies preserve original relative order, channel data, masks and editable decals. The texture keeps at least one layer and allows at most sixteen. Preview and apply require the saved revision.
+
+### Blend texture channels independently
+
+In **Sculpt → Textures → Paint texture**, select a paint layer and open **Channel blending**. Inspect the effective opacity and blend for base color, roughness and metallic. Override either property on the channels present, preview the settings and apply one undoable edit. Use **Use layer defaults** to clear both channel overrides. A channel can also inherit just one property.
+
+```text
+liris sculpt read-texture-channel-mix mesh.json --spec '{"material":"Badge","tile":1001,"layer":"ink"}' --if-revision 5
+liris sculpt preview-texture-channel-mix mesh.json --spec '{"material":"Badge","tile":1001,"layer":"ink","channels":{"base-color":{"kind":"set","opacity":0.25,"blend":"multiply"}}}' --if-revision 5
+liris sculpt edit-texture-channel-mix mesh.json --spec '{"material":"Badge","tile":1001,"layer":"ink","channels":{"base-color":{"kind":"set","opacity":0.25,"blend":"multiply"}}}' --if-revision 5
+```
+
+Supported blends are `normal`, `multiply`, `screen` and `add`. A saved override replaces the matching layer property. Source coverage, layer visibility and the enabled mask still apply. The texture and scalar composite exports, GLB and contributing-layer inspection use the effective settings. Individual layer plane exports keep the raw paint. Removing a scalar plane clears its overrides.
 
 ### Paint a layer mask
 

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Blend, Document, Layer, Texture, charge, layer_index,
+    Blend, Document, Layer, MixChannel, Texture, charge, layer_index,
     plane::{apply_deposit, grayscale_png, sample, unpack},
     stack_assets,
 };
@@ -25,6 +25,13 @@ impl Channel {
             "roughness" => Ok(Self::Roughness),
             "metallic" => Ok(Self::Metallic),
             _ => Err("texture channel must be roughness or metallic".into()),
+        }
+    }
+
+    fn mix(self) -> MixChannel {
+        match self {
+            Self::Roughness => MixChannel::Roughness,
+            Self::Metallic => MixChannel::Metallic,
         }
     }
 
@@ -139,6 +146,7 @@ impl Document {
         if channel.slot(&mut stack[layer]).take().is_none() {
             return Err("texture layer has no matching scalar channel".into());
         }
+        stack[layer].channel_mix.clear(channel.mix());
         self.publish_stack(index, stack, work)
     }
 
@@ -337,9 +345,9 @@ fn raw(
 }
 
 fn contributors(stack: &[Layer], channel: Channel) -> impl Iterator<Item = &Layer> {
-    stack
-        .iter()
-        .filter(move |layer| layer.visible && layer.opacity > 0.0 && channel.get(layer).is_some())
+    stack.iter().filter(move |layer| {
+        layer.visible && layer.effective_mix(channel.mix()).0 > 0.0 && channel.get(layer).is_some()
+    })
 }
 
 fn evaluate(
@@ -355,6 +363,7 @@ fn evaluate(
     }
     let mut result = vec![channel.default_value(); count];
     for layer in layers {
+        let (opacity, blend) = layer.effective_mix(channel.mix());
         let pixels = load_plane(
             assets,
             channel.get(layer).expect("channel contributor"),
@@ -377,12 +386,12 @@ fn evaluate(
             if a == 0 {
                 continue;
             }
-            let mut alpha = f64::from(a) / 65535.0 * layer.opacity;
+            let mut alpha = f64::from(a) / 65535.0 * opacity;
             if let (Some(mask), Some(samples)) = (mask, &mask_pixels) {
                 alpha *= f64::from(mask.amount(&samples[i * 4..i * 4 + 4])) / 65535.0;
             }
             let s = f64::from(s) / 65535.0;
-            *d = match layer.blend {
+            *d = match blend {
                 Blend::Normal => (s - *d).mul_add(alpha, *d),
                 Blend::Multiply => (*d * s - *d).mul_add(alpha, *d),
                 Blend::Screen => ((1.0 - *d) * s).mul_add(alpha, *d),

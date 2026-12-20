@@ -12,6 +12,7 @@ mod layers;
 pub use layers::DECAL_SOURCE_MAX_BYTES;
 pub(in crate::sculpt) use layers::PickChannel;
 pub use layers::SCULPT_TEXTURE_MAX_LAYERS;
+pub(crate) use layers::TextureChannelMixEdit;
 pub use layers::TextureLayerPoint;
 pub(crate) use layers::{
     AddTextureLayer, AddTextureMask, Channel, CopyTextureMask, DuplicateTextureLayer,

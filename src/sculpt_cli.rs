@@ -27,6 +27,7 @@ pub(crate) mod motion_review;
 pub(crate) mod organic;
 pub(crate) mod physics;
 pub(crate) mod rigging;
+pub(crate) mod texture_mix;
 pub(crate) mod texture_picks;
 pub(crate) mod texture_ray;
 pub(crate) mod texture_stack;
@@ -205,6 +206,9 @@ pub(super) const VERBS: &[&str] = &[
     "add-texture-layer",
     "set-texture-layer",
     "duplicate-texture-layer",
+    "read-texture-channel-mix",
+    "preview-texture-channel-mix",
+    "edit-texture-channel-mix",
     "preview-texture-stack",
     "edit-texture-stack",
     "remove-texture-layer",
@@ -1290,7 +1294,7 @@ pub(crate) fn texture_channel(raw: &str) -> Result<&str> {
 pub(super) fn texture_channel_help() -> Value {
     json!({
         "state":"sculpt.textures[].layers[].roughness and metallic",
-        "behavior":"Paint independent linear scalar channels. Roughness defaults to 0.5 and metallic to 0. Fill replaces the channel with a value at full coverage. Erase requires an existing channel. Layers share opacity, blend, visibility, order and masks. Flatten retains scalar composites. GLB interchange bakes scalar composites and restores them as editable base-layer channels. The material preview uses both channels, and the roughness and metallic views show each channel as unlit grayscale.",
+        "behavior":"Paint independent linear scalar channels. Roughness defaults to 0.5 and metallic to 0. Fill replaces the channel with a value at full coverage. Erase requires an existing channel. Channels inherit layer opacity and blend unless overridden with edit-texture-channel-mix. Layer visibility, order and mask are shared. Flatten retains scalar composites. GLB interchange bakes scalar composites and restores them as editable base-layer channels. The material preview uses both channels, and the roughness and metallic views show each channel as unlit grayscale.",
         "route":"GET [PROJECT_PREFIX]/texture-channel.png?material=NAME&tile=UDIM&channel=NAME&revision=N[&layer=ID]",
         "export":"Exports a 16-bit grayscale composite. Specify a layer to export its scalar paint over the default, without layer properties.",
         "fill_texture_channel":{"op":"fill_texture_channel","material":"Stone","tile":1001,"layer":"base","channel":"roughness","value":0.3},

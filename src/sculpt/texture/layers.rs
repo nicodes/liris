@@ -21,6 +21,9 @@ mod decal;
 pub use decal::DECAL_SOURCE_MAX_BYTES;
 pub(crate) use decal::TextureDecalEdit;
 mod mask;
+mod mix;
+pub(crate) use mix::TextureChannelMixEdit;
+use mix::{ChannelMix, MixChannel};
 mod picks;
 mod plane;
 mod stack;
@@ -36,7 +39,7 @@ pub(crate) use stack::TextureStackEdit;
 
 pub const SCULPT_TEXTURE_MAX_LAYERS: usize = 16;
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Blend {
     #[default]
@@ -55,6 +58,8 @@ pub(crate) struct Layer {
     opacity: f64,
     blend: Blend,
     visible: bool,
+    #[serde(default, skip_serializing_if = "ChannelMix::is_empty")]
+    channel_mix: ChannelMix,
     #[serde(
         default,
         deserialize_with = "present",
@@ -171,6 +176,7 @@ impl Layer {
             opacity: 1.0,
             blend: Blend::Normal,
             visible: true,
+            channel_mix: ChannelMix::default(),
             mask: None,
             roughness: None,
             decal: None,
@@ -196,7 +202,7 @@ impl Layer {
         for plane in [&self.roughness, &self.metallic].into_iter().flatten() {
             plane.validate()?;
         }
-        Ok(())
+        self.validate_channel_mix()
     }
     pub(crate) fn assets(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.asset.as_str())
@@ -550,15 +556,16 @@ impl Document {
 fn visible_layers(stack: &[Layer]) -> impl DoubleEndedIterator<Item = &Layer> {
     stack
         .iter()
-        .filter(|layer| layer.visible && layer.opacity > 0.0)
+        .filter(|layer| layer.visible && layer.effective_mix(MixChannel::BaseColor).0 > 0.0)
 }
 
 fn direct_layer(stack: &[Layer]) -> Option<&Layer> {
     let mut visible = visible_layers(stack);
     let first = visible.next()?;
+    let (opacity, blend) = first.effective_mix(MixChannel::BaseColor);
     (visible.next().is_none()
-        && first.opacity == 1.0
-        && matches!(first.blend, Blend::Normal)
+        && opacity == 1.0
+        && matches!(blend, Blend::Normal)
         && first.mask_enabled().is_none())
     .then_some(first)
 }
@@ -567,12 +574,13 @@ type VisibleKey<'a> = (&'a str, u64, u8, Option<(&'a str, u8)>);
 
 fn visible_key<'a>(stack: impl Iterator<Item = &'a Layer>) -> Vec<VisibleKey<'a>> {
     stack
-        .filter(|layer| layer.visible && layer.opacity > 0.0)
+        .filter(|layer| layer.visible && layer.effective_mix(MixChannel::BaseColor).0 > 0.0)
         .map(|layer| {
+            let (opacity, blend) = layer.effective_mix(MixChannel::BaseColor);
             (
                 layer.asset.as_str(),
-                layer.opacity.to_bits(),
-                layer.blend as u8,
+                opacity.to_bits(),
+                blend as u8,
                 layer
                     .mask_enabled()
                     .map(|mask| (mask.asset.as_str(), mask.background_key())),
@@ -663,6 +671,7 @@ fn composite(assets: &Assets, width: u32, height: u32, stack: &[Layer]) -> Resul
         })
     });
     for layer in visible_layers(stack) {
+        let (opacity, blend) = layer.effective_mix(MixChannel::BaseColor);
         let image = assets
             .image(&layer.asset)
             .ok_or("missing Sculpt texture layer asset")?;
@@ -683,7 +692,7 @@ fn composite(assets: &Assets, width: u32, height: u32, stack: &[Layer]) -> Resul
             })
             .transpose()?;
         for (index, (dst, src)) in result.iter_mut().zip(pixels.chunks_exact(4)).enumerate() {
-            let mut sa = f32::from(src[3]) * (layer.opacity as f32 / 255.0);
+            let mut sa = f32::from(src[3]) * (opacity as f32 / 255.0);
             if let (Some(mask), Some(samples)) = (mask, &mask_pixels) {
                 let offset = index * 4;
                 sa *= f32::from(mask.amount(&samples[offset..offset + 4])) / 65535.0;
@@ -696,7 +705,7 @@ fn composite(assets: &Assets, width: u32, height: u32, stack: &[Layer]) -> Resul
             for i in 0..3 {
                 let s = linear[src[i] as usize];
                 let d = dst[i];
-                dst[i] = match layer.blend {
+                dst[i] = match blend {
                     Blend::Normal => s * sa + d * (1.0 - sa),
                     Blend::Multiply => s * sa * (1.0 - da) + d * (1.0 - sa) + s * d * sa,
                     Blend::Screen => s * sa + d - s * d * sa,

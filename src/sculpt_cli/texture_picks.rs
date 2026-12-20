@@ -44,7 +44,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "texture_layers_at":{
             "coordinate":"Zero-based integer pixel measured from the tile's top left; x increases right and y down.",
             "channels":["base-color","roughness","metallic"],
-            "behavior":"List layers from top to bottom with positive source coverage in the requested channels. Default to all three. Coverage multiplies source alpha, saved opacity and enabled mask amount, using the channel compositor's precision. Values in coverage match the order of channels.",
+            "behavior":"List layers from top to bottom with positive source coverage in the requested channels. Default to all three. Coverage multiplies source alpha, effective channel opacity and enabled mask amount, using the channel compositor's precision. Values in coverage and effective_mix match the order of channels. Top-level opacity and blend report the layer defaults.",
             "blend":"Layers with positive coverage are included even when another layer covers them or their blend leaves the visible pixel unchanged.",
             "pick":"Without --layer, pick the top listed layer. With --layer, require the specified layer to contribute in a requested channel. Picking returns an ID without editing the project.",
             "scope":"Saved texture tile pixels only. Independent mesh normal and occlusion maps have no editable layer in this lookup."

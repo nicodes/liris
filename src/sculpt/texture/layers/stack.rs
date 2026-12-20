@@ -167,7 +167,7 @@ impl Document {
             "layers":stack.iter().map(|layer| json!({
                 "id":layer.id, "name":layer.name, "visible":layer.visible, "opacity":layer.opacity,
                 "blend":layer.blend, "mask":layer.mask.is_some(), "roughness":layer.roughness.is_some(),
-                "metallic":layer.metallic.is_some(), "decal":layer.decal.is_some()
+                "metallic":layer.metallic.is_some(), "decal":layer.decal.is_some(), "channel_mix":layer.channel_mix
             })).collect::<Vec<_>>()
         }))
     }

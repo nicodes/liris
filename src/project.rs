@@ -3432,12 +3432,15 @@ impl ProjectFile {
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
                 if expected_revision.is_none()
-                    && changes
-                        .iter()
-                        .any(|change| matches!(change, Change::EditTextureStack { .. }))
+                    && changes.iter().any(|change| {
+                        matches!(
+                            change,
+                            Change::EditTextureStack { .. } | Change::EditTextureChannelMix { .. }
+                        )
+                    })
                 {
                     return Err(ProjectError::InvalidEdit(
-                        "Texture stack edits require an expected revision".into(),
+                        "Texture stack and channel mix edits require an expected revision".into(),
                     ));
                 }
                 if changes.iter().any(|change| {

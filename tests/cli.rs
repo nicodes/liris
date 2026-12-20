@@ -19980,6 +19980,78 @@ fn sculpt_glb_import_reopens_mesh_and_places_stdin_atomically() {
 }
 
 #[test]
+fn sculpt_texture_channel_mix_cli_reopens_and_undoes_overrides() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    for verb in [
+        "read-texture-channel-mix",
+        "preview-texture-channel-mix",
+        "edit-texture-channel-mix",
+    ] {
+        let help = sculpt(&["describe", verb]);
+        assert_eq!(help, sculpt(&[verb, "--help"]));
+    }
+    fs::write(workspace.0.join("mesh.obj"), support::TRIANGLE_OBJ).unwrap();
+    sculpt(&["import", PROJECT, "mesh.obj"]);
+    sculpt(&[
+        "create-texture",
+        PROJECT,
+        "--material",
+        "Stone",
+        "--tile",
+        "1001",
+        "--width",
+        "4",
+        "--height",
+        "4",
+        "--background",
+        "#203352",
+    ]);
+    let target = r#"{"material":"Stone","tile":1001,"layer":"base"}"#;
+    let set = r#"{"material":"Stone","tile":1001,"layer":"base","channels":{"base-color":{"kind":"set","opacity":0.4}}}"#;
+    let apply = [
+        "edit-texture-channel-mix",
+        PROJECT,
+        "--spec",
+        set,
+        "--if-revision",
+        "1",
+    ];
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let plan = sculpt(&[
+        "preview-texture-channel-mix",
+        PROJECT,
+        "--spec",
+        set,
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(before, fs::read(workspace.0.join(PROJECT)).unwrap());
+    let saved = sculpt(&apply);
+    assert_eq!(saved["channels"], plan["channels"]);
+    assert_ne!(saved["composite"], plan["before"]["composite"]);
+    workspace.workspace_fails("sculpt", &apply);
+    let read = |rev| {
+        sculpt(&[
+            "read-texture-channel-mix",
+            PROJECT,
+            "--spec",
+            target,
+            "--if-revision",
+            rev,
+        ])
+    };
+    assert_eq!(
+        read("2")["channels"]["base-color"]["effective"]["opacity"],
+        0.4
+    );
+    sculpt(&["undo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(read("3")["channels"]["base-color"]["override"], json!({}));
+    sculpt(&["redo", PROJECT, "--if-revision", "3"]);
+    assert_eq!(read("4")["channels"], saved["channels"]);
+}
+
+#[test]
 fn sculpt_texture_stack_cli_preview_retains_order_and_guards_undo() {
     let workspace = Workspace::new();
     let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);

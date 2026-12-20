@@ -5892,3 +5892,17 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   transform: translate(-50%, -50%);
   pointer-events: none;
 }
+#sculpt-mix-dialog {
+  width: min(590px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#sculpt-mix-dialog h2 { margin: 0; }
+#sculpt-mix-form { display: grid; gap: 9px; }
+#sculpt-mix-form fieldset { min-width: 0; display: grid; gap: 6px; }
+#sculpt-mix-form .mix-current { margin: 0; }
+#sculpt-mix-dialog :is(.mix-buttons, .mix-fields) { display: flex; flex-wrap: wrap; gap: 8px; }
+#sculpt-mix-dialog :is(input, select) { max-width: 100%; }
+#sculpt-mix-dialog input { width: 110px; }
+#sculpt-mix-dialog [hidden] { display: none !important; }

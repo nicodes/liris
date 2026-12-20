@@ -4683,6 +4683,7 @@ enum Post {
     SculptTextureLayersAt(Option<String>),
     SculptTextureRay(Option<String>),
     SculptTextureStackPreview(Option<String>),
+    SculptTextureMix(Option<String>, bool),
     SculptGeometry(Option<String>, u64),
     SculptOrganic(Option<String>, u64),
     EpisodeAudio(Option<String>, u64),
@@ -5900,6 +5901,18 @@ impl Post {
                         return Err(ApiError::invalid("Mask effect review takes JSON options"));
                     }
                     return Ok(Self::PreviewPhotoMaskEffect(id.map(str::to_owned)));
+                }
+                if matches!(
+                    operation,
+                    "read-texture-channel-mix" | "preview-texture-channel-mix"
+                ) {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Texture channel mix takes JSON options"));
+                    }
+                    return Ok(Self::SculptTextureMix(
+                        id.map(str::to_owned),
+                        operation == "preview-texture-channel-mix",
+                    ));
                 }
                 if operation == "preview-texture-stack" {
                     if query.is_some() {
@@ -8182,6 +8195,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/sculpt-components.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/sculpt-texture-mix.js" => (
+            include_bytes!("../studio/sculpt-texture-mix.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/sculpt-texture-stack.js" => (
             include_bytes!("../studio/sculpt-texture-stack.js"),
             "text/javascript; charset=utf-8",
@@ -8587,6 +8604,11 @@ where
             JSON,
             crate::sculpt_cli::texture_picks::MAX_BODY,
             "Expected a texture layer point query",
+        ),
+        Post::SculptTextureMix(..) => (
+            JSON,
+            crate::sculpt_cli::texture_mix::MAX_BYTES,
+            "Expected texture channel mix JSON of at most 8 KiB",
         ),
         Post::SculptTextureStackPreview(..) => (
             JSON,

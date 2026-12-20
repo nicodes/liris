@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Document, Layer, Texture, layer_index, plane::unpack, visible_layers};
+use super::{Document, Layer, MixChannel, Texture, layer_index, plane::unpack};
 use crate::raster::{Assets, texture_pixel};
 
 /// A read-only point query on a saved texture tile. Coordinates count from the top left.
@@ -23,6 +23,23 @@ pub(in crate::sculpt) enum PickChannel {
     Metallic,
 }
 
+impl PickChannel {
+    fn mix(self) -> MixChannel {
+        match self {
+            Self::BaseColor => MixChannel::BaseColor,
+            Self::Roughness => MixChannel::Roughness,
+            Self::Metallic => MixChannel::Metallic,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct EffectiveMix {
+    channel: PickChannel,
+    opacity: f64,
+    blend: super::Blend,
+}
+
 fn all_channels() -> Vec<PickChannel> {
     vec![
         PickChannel::BaseColor,
@@ -39,6 +56,7 @@ struct Hit<'a> {
     opacity: f64,
     channels: Vec<PickChannel>,
     coverage: Vec<f64>,
+    effective_mix: Vec<EffectiveMix>,
 }
 
 struct Pixel<'a> {
@@ -77,12 +95,17 @@ impl Pixel<'_> {
             opacity: layer.opacity,
             channels: Vec::new(),
             coverage: Vec::new(),
+            effective_mix: Vec::new(),
         };
         for &channel in channels {
+            let (opacity, blend) = layer.effective_mix(channel.mix());
+            if opacity == 0.0 {
+                continue;
+            }
             let alpha = match channel {
                 PickChannel::BaseColor => {
                     let source = f32::from(self.sample(&layer.asset)?[3]);
-                    f64::from(source * (layer.opacity as f32 / 255.0) * (f32::from(mask) / 65535.0))
+                    f64::from(source * (opacity as f32 / 255.0) * (f32::from(mask) / 65535.0))
                 }
                 PickChannel::Roughness | PickChannel::Metallic => {
                     let plane = match channel {
@@ -92,12 +115,17 @@ impl Pixel<'_> {
                     };
                     let Some(plane) = plane else { continue };
                     let (_, source) = unpack(&self.sample(&plane.asset)?);
-                    f64::from(source) / 65535.0 * layer.opacity * (f64::from(mask) / 65535.0)
+                    f64::from(source) / 65535.0 * opacity * (f64::from(mask) / 65535.0)
                 }
             };
             if alpha > 0.0 {
                 hit.channels.push(channel);
                 hit.coverage.push(alpha);
+                hit.effective_mix.push(EffectiveMix {
+                    channel,
+                    opacity,
+                    blend,
+                });
             }
         }
         Ok((!hit.channels.is_empty()).then_some(hit))
@@ -177,7 +205,7 @@ impl Document {
             at: point.pixel,
         };
         let mut hits = Vec::new();
-        for entry in visible_layers(&stack).rev() {
+        for entry in stack.iter().rev().filter(|layer| layer.visible) {
             if let Some(hit) = pixel.hit(entry, &point.channels)? {
                 hits.push(hit);
             }

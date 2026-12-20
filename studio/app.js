@@ -32669,7 +32669,8 @@ function sculptTextureEditorDialog() {
     </section>
     <p id="sculpt-paint-status" role="status" hidden></p>
   </dialog>
-  ${SculptTextureStack.markup()}`
+  ${SculptTextureStack.markup()}
+  ${SculptTextureMix.markup()}`
 }
 
 function currentEditorSlot(editor = textureEditor) {
@@ -33072,6 +33073,7 @@ function sculptTextureLayersPanel() {
       <button type="button" id="sculpt-layer-remove">Remove</button>
       <button type="button" id="sculpt-layer-flatten">Flatten</button>
     </div>
+    <button type="button" id="sculpt-mix-open" aria-haspopup="dialog">Channel blending…</button>
     <button type="button" id="sculpt-stack-open" aria-haspopup="dialog">Selected layer actions…</button>
     <form id="sculpt-layer-add-form" class="sculpt-layer-actions">
       <label class="sculpt-layer-field">New layer<select id="sculpt-layer-background"><option value="transparent">Transparent</option><option value="color">Solid color</option></select></label>
@@ -33134,6 +33136,7 @@ function syncSculptLayerControls(editor,texture) {
   syncSculptMask(editor,layer,blocked || Boolean(draft))
   syncSculptChannels(editor,layer,blocked || Boolean(draft))
   SculptTextureStack.sync(editor, blocked || Boolean(draft))
+  SculptTextureMix.sync(editor, layer, blocked || Boolean(draft))
 }
 
 function nextSculptLayerId(layers) {
@@ -33628,6 +33631,10 @@ async function saveSculptPaint(editor, change, revision, history, onSave) {
 function setupSculptTextureEditor() {
   const dialog = $('#sculpt-texture-editor'), canvas = $('#sculpt-paint-canvas')
   setupSculptLayerControls()
+  SculptTextureMix.mount({
+    current:()=>textureEditor, layer:editor=>sculptSelectedLayer(editor,currentEditorSlot(editor)?.texture),
+    revision:()=>doc.revision, prefix:()=>projectPrefix, request, save:saveSculptPaint,
+  })
   SculptTextureStack.mount({
     current:()=>textureEditor, layers:editor=>sculptTextureLayers(currentEditorSlot(editor)?.texture),
     revision:()=>doc.revision, prefix:()=>projectPrefix, request,
