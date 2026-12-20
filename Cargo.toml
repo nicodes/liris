@@ -28,7 +28,7 @@ png = "=0.18.1"
 resvg = { version = "=0.51.0", default-features = false, features = ["raster-images"] }
 roxmltree = "0.21.1"
 rusty_flac = "=0.5.2"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "=0.10.9"
 skrifa = { version = "=0.50.0", default-features = false, features = ["std"] }

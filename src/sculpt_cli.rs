@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::Result;
 
 pub(crate) mod components;
+pub(crate) mod geometry;
 pub(crate) mod lighting;
 pub(crate) mod modifiers;
 
@@ -30,6 +31,10 @@ pub(super) const VERBS: &[&str] = &[
     "read-modifier-edges",
     "preview-modifier-edit",
     "apply-modifier-edit",
+    "geometry-template",
+    "read-geometry",
+    "preview-geometry",
+    "edit-geometry",
     "set-detail-source",
     "clear-detail-source",
     "import-sbs",

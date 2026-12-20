@@ -5,6 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use super::geometry::{GeometryGraph, GeometryRecipe};
 use super::{
     Bounds, Document, EvaluatedMesh, MAX_COORD, MAX_TRIANGLES, MAX_VERTICES, MeshAsset, Point,
     Sculpt, bounded, cross, dot, normalize, sub,
@@ -162,6 +163,13 @@ pub enum SceneOperation {
         primitive: Primitive,
         #[serde(default)]
         unit: SceneUnit,
+        #[serde(default)]
+        local: SceneTransform,
+    },
+    CreateGeometry {
+        id: String,
+        name: String,
+        graph: GeometryGraph,
         #[serde(default)]
         local: SceneTransform,
     },
@@ -396,19 +404,19 @@ impl Scene {
             } => {
                 let (digest, asset) = MeshAsset::new_checked(primitive.mesh(unit)?)?;
                 let sculpt = Sculpt::from_asset(digest.clone(), &asset);
-                let first = self.objects.is_empty();
-                self.objects.push(Object {
-                    id: id.clone(),
-                    name,
-                    collection: None,
-                    parent: None,
-                    local,
-                    parked: if first { None } else { Some(sculpt.clone()) },
-                });
-                if first {
-                    self.active = id;
-                    *active = Some(sculpt);
-                }
+                self.push_mesh(id, name, local, sculpt, active);
+                mesh_assets.0.insert(digest, asset);
+            }
+            SceneOperation::CreateGeometry {
+                id,
+                name,
+                graph,
+                local,
+            } => {
+                let (digest, asset) = MeshAsset::new_checked(graph.mesh()?)?;
+                let mut sculpt = Sculpt::from_asset(digest.clone(), &asset);
+                sculpt.geometry = Some(GeometryRecipe::new(graph, digest.clone()));
+                self.push_mesh(id, name, local, sculpt, active);
                 mesh_assets.0.insert(digest, asset);
             }
             SceneOperation::Duplicate { source, id, name } => {
@@ -457,6 +465,31 @@ impl Scene {
             self.validate(active.as_ref())?;
         }
         Ok(())
+    }
+
+    fn push_mesh(
+        &mut self,
+        id: String,
+        name: String,
+        local: SceneTransform,
+        sculpt: Sculpt,
+        active: &mut Option<Sculpt>,
+    ) {
+        let parked = if self.objects.is_empty() {
+            self.active.clone_from(&id);
+            *active = Some(sculpt);
+            None
+        } else {
+            Some(sculpt)
+        };
+        self.objects.push(Object {
+            id,
+            name,
+            collection: None,
+            parent: None,
+            local,
+            parked,
+        });
     }
 }
 
@@ -749,6 +782,25 @@ impl Document {
             material_indices: &mesh.material_indices,
             materials: &mesh.materials,
         })
+    }
+
+    pub(super) fn sculpt_object_state_mut(&mut self, id: &str) -> Result<&mut Sculpt, String> {
+        if self.active_sculpt_object() == Some(id) {
+            return self
+                .sculpt
+                .as_mut()
+                .ok_or_else(|| "Document has no Sculpt mesh".into());
+        }
+        let scene = Arc::make_mut(
+            self.sculpt_scene
+                .as_mut()
+                .ok_or("Document has no Sculpt scene")?,
+        );
+        let index = scene.index(id)?;
+        scene.objects[index]
+            .parked
+            .as_mut()
+            .ok_or_else(|| format!("Sculpt object {id:?} has no saved mesh"))
     }
 
     /// Replace one object's immutable base mesh if its digest still matches the edit.

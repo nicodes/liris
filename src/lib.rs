@@ -268,6 +268,7 @@ pub use raster::{
     SEQUENCE_MIN_FRAMES,
 };
 pub use sculpt::components as sculpt_components;
+pub use sculpt::geometry as sculpt_geometry;
 pub use sculpt::lighting as sculpt_lighting;
 pub use sculpt::modifiers as sculpt_modifiers;
 pub use sculpt::scene as sculpt_scene;
@@ -1425,6 +1426,9 @@ enum Change {
     SculptLighting {
         edit: sculpt_lighting::LightingEdit,
     },
+    SculptGeometry {
+        edit: sculpt_geometry::GeometryEdit,
+    },
     RemoveMesh {},
     SculptCamera {
         edit: sculpt::camera::CameraEdit,
@@ -1994,6 +1998,7 @@ impl Change {
             | Self::SetSlideTheme { .. }
             | Self::SetMesh(..)
             | Self::SculptScene { .. }
+            | Self::SculptGeometry { .. }
             | Self::SculptLighting { .. }
             | Self::RemoveMesh {}
             | Self::SculptCamera { .. }
@@ -3193,6 +3198,7 @@ impl Document {
             Change::SetMesh(patch) => self.set_mesh(patch)?,
             Change::SculptScene { edit } => self.edit_sculpt_scene(edit)?,
             Change::SculptLighting { edit } => self.edit_sculpt_lighting(edit)?,
+            Change::SculptGeometry { edit } => self.edit_sculpt_geometry(edit)?,
             Change::RemoveMesh {} => self.remove_mesh()?,
             Change::SculptCamera { edit } => self.edit_sculpt_camera(edit)?,
             Change::CreateTexture(args) => self.create_texture(args, processed_pixels)?,

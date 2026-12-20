@@ -133,6 +133,7 @@ impl Studio {
             | Post::ApplyMaterial(..)
             | Post::SculptComponents(..)
             | Post::SculptModifiers(..)
+            | Post::SculptGeometry(..)
             | Post::ImportMesh(..)
             | Post::SculptDetailSource { .. }
             | Post::PlaceMesh(..) => self.post_sculpt(action, body, filename, cancelled),
@@ -2155,6 +2156,17 @@ impl Studio {
                 let (_, path) = self.map_project(project.as_deref())?;
                 let request = serde_json::from_slice(&body).map_err(ApiError::invalid)?;
                 let result = crate::sculpt_cli::components::execute(
+                    &ProjectFile::new(path),
+                    Some(revision),
+                    request,
+                )
+                .map_err(ApiError::edit)?;
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::SculptGeometry(project, revision) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let request = decode(&body, "Invalid Sculpt geometry request")?;
+                let result = crate::sculpt_cli::geometry::execute(
                     &ProjectFile::new(path),
                     Some(revision),
                     request,

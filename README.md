@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b99bb27d927e18e9f8134cd5030ca00e5e454ccf8ceaf30ca4018e74123233cd -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c2bd6967a3c23f27516e5eee6e050a352ebc62be37dde567c2370038a38b35ec -->
 
 # Liris
 
@@ -3805,6 +3805,27 @@ liris sculpt path-sequence medal.json hold 0 4 '{"camera":{"camera":"Detail","wi
 ```
 
 To resume an interrupted sequence, keep the folder and repeat the request with the same revision, settings and frame range. A changed output fails verification. Choose a fresh folder after an edit. Inspect the effective camera and color profile in the render response.
+
+### Shape a fluted vessel
+
+In **Geometry nodes**, start a vase or select one that already has a graph. Change its profile, flute spacing or revolve resolution, then choose **Preview geometry**. Check the mesh before you choose **Apply geometry**.
+
+This shell example creates a vase and then changes just the flute count. It reads the saved mesh identifier before the second edit, so an agent can check both the mesh and the project revision.
+
+```sh
+liris sculpt new vase.json
+liris sculpt geometry-template > starter.json
+spec=$(python3 -c 'import json; data=json.load(open("starter.json")); data.update(action="create", id="vase", name="Fluted vase"); print(json.dumps(data))')
+liris sculpt preview-geometry vase.json --spec "$spec" --if-revision 0
+liris sculpt edit-geometry vase.json --spec "$spec" --if-revision 0
+liris sculpt read-geometry vase.json --object vase > vessel.json
+spec=$(python3 -c 'import json; asset=json.load(open("vessel.json"))["geometry"]["asset"]; print(json.dumps(dict(action="parameters", object="vase", expected_asset=asset, values={"flute-count":{"type":"count","value":16}})))')
+liris sculpt preview-geometry vase.json --spec "$spec" --if-revision 1
+liris sculpt edit-geometry vase.json --spec "$spec" --if-revision 1
+liris sculpt read-geometry vase.json --object vase
+```
+
+The graph supports a vase profile, optional radial flutes and one surface of revolution. Choose at least four sides per flute to keep the grooves visible.
 
 ### Render a mesh preview
 

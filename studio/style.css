@@ -4536,3 +4536,43 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #sculpt-modifiers-form { display:grid; gap:.65rem; }
 #sculpt-modifiers-dialog input:not([type=checkbox]), #sculpt-modifiers-dialog select { inline-size:100%; min-inline-size:0; box-sizing:border-box; }
 #sculpt-modifiers-proof { display:block; max-inline-size:100%; margin-block:.6rem; border:1px solid var(--border,#596471); }
+/* Sculpt geometry nodes */
+#sculpt-geometry-dialog {
+  width: min(51rem, calc(100vw - 1.25rem));
+  max-height: calc(100dvh - 1.25rem);
+  overflow: auto;
+  padding: clamp(.85rem, 2.5vw, 1.65rem);
+}
+#sculpt-geometry-dialog :is(label, fieldset) { min-width: 0; max-width: 100%; }
+#sculpt-geometry-dialog label {
+  display: grid;
+  gap: .3rem;
+  margin-block: .35rem;
+}
+#sculpt-geometry-dialog :is(input, select) {
+  width: 100%;
+  min-height: 2rem;
+  padding: .35rem .55rem;
+  background: #191b21;
+  border: 1px solid #616472;
+  border-radius: .3rem;
+  color: inherit;
+  font: inherit;
+}
+#sculpt-geometry-dialog fieldset { margin: .45rem 0; padding: .5rem; border: 1px solid #42444d; }
+.sculpt-geometry-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: .3rem .65rem;
+}
+.sculpt-geometry-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-block: .55rem; }
+#sculpt-geometry-graph {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: 1rem 1.6rem;
+  padding-inline-start: 1.2rem;
+}
+#sculpt-geometry-graph li { min-width: 0; overflow-wrap: anywhere; }
+#sculpt-geometry-dialog summary { cursor: pointer; }
+#sculpt-geometry-proof { display: block; max-width: 100%; max-height: 40dvh; object-fit: contain; margin: .6rem 0; }
+#sculpt-geometry-dialog p { overflow-wrap: anywhere; }

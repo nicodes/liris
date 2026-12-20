@@ -253,6 +253,30 @@ fn sequence_upload_help() -> Value {
     })
 }
 
+fn sculpt_routes_help() -> Value {
+    json!({
+        "import":"POST /import-obj",
+        "place":"POST [PROJECT_PREFIX]/place-obj?revision=N",
+        "mesh":"GET [PROJECT_PREFIX]/mesh.json?revision=N",
+        "geometry":{"route":"POST [PROJECT_PREFIX]/sculpt-geometry?revision=N","actions":["read","preview","apply"],
+                    "cli_describe":"liris sculpt describe edit-geometry"},
+        "export":"GET [PROJECT_PREFIX]/export.obj?revision=N",
+        "png":"GET [PROJECT_PREFIX]/sculpt.png?revision=N[&width=N&height=N&view=shaded|color|wire|uv|material|roughness|metallic&camera=NAME or projection=ortho|perspective&yaw=DEGREES&pitch=DEGREES&zoom=FACTOR&target=X,Y,Z&distance=RADII&background=transparent|%23RRGGBB]",
+        "png_media_type":PNG,
+        "set_texture":"POST [PROJECT_PREFIX]/set-texture?revision=N&material=NAME&tile=UDIM",
+        "remove_texture":{"op":"remove_texture","material":"NAME","tile":1001},
+        "texture_asset":"GET [PROJECT_PREFIX]/assets/SHA256.png",
+        "texture_upload_media_type":PNG,
+        "texture_limits":crate::sculpt_cli::texture_limits(),
+        "maximum_png_pixels":liris::SCULPT_PNG_MAX_PIXELS,
+        "png_options":crate::sculpt_cli::render_option_help(),
+        "upload_media_type":TXT,
+        "export_media_type":OBJ,
+        "maximum_upload_bytes":OBJ_IMPORT_MAX_BYTES,
+        "scope":crate::sculpt_cli::SCOPE
+    })
+}
+
 fn docs_routes_help() -> Value {
     let mut help = json!({
         "import":"POST /import-txt",
@@ -411,25 +435,7 @@ pub(super) fn help() -> Value {
             "media_type":"audio/wav",
             "maximum_upload_bytes":WAV_IMPORT_MAX_BYTES
         },
-        "sculpt_routes":{
-            "import":"POST /import-obj",
-            "place":"POST [PROJECT_PREFIX]/place-obj?revision=N",
-            "mesh":"GET [PROJECT_PREFIX]/mesh.json?revision=N",
-            "export":"GET [PROJECT_PREFIX]/export.obj?revision=N",
-            "png":"GET [PROJECT_PREFIX]/sculpt.png?revision=N[&width=N&height=N&view=shaded|color|wire|uv|material|roughness|metallic&camera=NAME or projection=ortho|perspective&yaw=DEGREES&pitch=DEGREES&zoom=FACTOR&target=X,Y,Z&distance=RADII&background=transparent|%23RRGGBB]",
-            "png_media_type":PNG,
-            "set_texture":"POST [PROJECT_PREFIX]/set-texture?revision=N&material=NAME&tile=UDIM",
-            "remove_texture":{"op":"remove_texture","material":"NAME","tile":1001},
-            "texture_asset":"GET [PROJECT_PREFIX]/assets/SHA256.png",
-            "texture_upload_media_type":PNG,
-            "texture_limits":crate::sculpt_cli::texture_limits(),
-            "maximum_png_pixels":liris::SCULPT_PNG_MAX_PIXELS,
-            "png_options":crate::sculpt_cli::render_option_help(),
-            "upload_media_type":TXT,
-            "export_media_type":OBJ,
-            "maximum_upload_bytes":OBJ_IMPORT_MAX_BYTES,
-            "scope":crate::sculpt_cli::SCOPE
-        },
+        "sculpt_routes":sculpt_routes_help(),
         "spreadsheet_edits":spreadsheet_edits_help(),
         "docs_routes":docs_routes_help(),
         "merge_routes":merge_routes_help(),
@@ -3786,6 +3792,7 @@ enum Post {
     EpisodeThumbnail(Option<String>, u64),
     SculptComponents(Option<String>, u64),
     SculptModifiers(Option<String>, u64),
+    SculptGeometry(Option<String>, u64),
     EpisodeAudio(Option<String>, u64),
     EpisodePublication(Option<String>, u64),
     EpisodeGraphics(Option<String>, u64),
@@ -4067,6 +4074,12 @@ impl Post {
             return Ok(Self::SculptComponents(
                 project.map(str::to_owned),
                 required_revision(query, "Sculpt components")?,
+            ));
+        }
+        if endpoint == "sculpt-geometry" {
+            return Ok(Self::SculptGeometry(
+                project.map(str::to_owned),
+                required_revision(query, "Sculpt geometry nodes")?,
             ));
         }
         if endpoint == "brand-kit" {
@@ -6722,6 +6735,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/sculpt-components.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/sculpt-geometry.js" => (
+            include_bytes!("../studio/sculpt-geometry.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/brand-kit.js" => (
             include_bytes!("../studio/brand-kit.js"),
             "text/javascript; charset=utf-8",
@@ -7032,6 +7049,11 @@ where
         Post::SculptModifiers(..) => (JSON, 8192, "Expected a bounded Sculpt modifier request"),
         Post::SculptPath(..) => (JSON, 8192, "Expected bounded Sculpt path render settings"),
         Post::SculptComponents(..) => (JSON, 8192, "Expected a bounded Sculpt component request"),
+        Post::SculptGeometry(..) => (
+            JSON,
+            crate::sculpt_cli::geometry::MAX_BODY,
+            "Expected a bounded Sculpt geometry request",
+        ),
         Post::EpisodeBrand(..) => (
             JSON,
             liris::episode::brand::BRAND_KIT_MAX_BYTES + 128 * 1024,

@@ -390,6 +390,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         && let Some(description) = sculpt_cli::describe_detail(verb)
             .or_else(|| sculpt_cli::components::describe(verb))
             .or_else(|| sculpt_cli::modifiers::describe(verb))
+            .or_else(|| sculpt_cli::geometry::describe(verb))
     {
         return Ok(description);
     }
@@ -2809,7 +2810,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "transform": "3×4 row-major affine matrix acting on column vectors",
                 "legacy_object": "object",
                 "studio": "POST [PROJECT_PREFIX]/apply with revision and a sculpt_scene change",
-                "operations": ["create_primitive", "duplicate", "select", "rename", "collect", "transform", "reparent", "remove"],
+                "operations": ["create_primitive", "create_geometry", "duplicate", "select", "rename", "collect", "transform", "reparent", "remove"],
                 "primitive_example": {
                     "operations": [
                         {"action":"create_primitive","id":"base","name":"Base","unit":"cm","primitive":{"kind":"box","width":40,"height":15,"depth":30}},
@@ -3829,6 +3830,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     json!("edit_stencil"),
                     json!("sculpt_camera"),
                     json!("sculpt_scene"),
+                    json!("sculpt_geometry"),
                 ]);
                 description["stencil"] = stencil_cli::help();
             }
@@ -4123,6 +4125,10 @@ fn help(workspace: Workspace) -> Value {
     } else if workspace == Workspace::Sculpt {
         help["mesh_scope"] = json!(sculpt_cli::SCOPE);
         help["cameras"] = sculpt_cli::camera_help();
+        help["geometry_nodes"] = json!({
+            "template":"liris sculpt geometry-template","read":"liris sculpt read-geometry",
+            "preview":"liris sculpt preview-geometry","edit":"liris sculpt edit-geometry",
+        });
         help["sketch"] = sketch_cli::help();
         help["dxf"] = sketch_dxf_cli::help();
         help["dwg"] = sketch_dxf_cli::dwg_help();
@@ -5458,6 +5464,9 @@ fn run() -> Result<Option<Value>> {
     if workspace == Workspace::Sculpt && sculpt_cli::components::VERBS.contains(&input[0].as_str())
     {
         return sculpt_cli::components::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Sculpt && sculpt_cli::geometry::VERBS.contains(&input[0].as_str()) {
+        return sculpt_cli::geometry::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Canvas && canvas::brand::VERBS.contains(&input[0].as_str()) {
         return canvas::brand::run(&input[0], &input[1..]);

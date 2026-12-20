@@ -5931,6 +5931,155 @@ fn docs_docx_interchange_supports_files_pipes_and_format_override() {
 }
 
 #[test]
+fn sculpt_geometry_preserves_other_objects_texture_history_and_guarded_base() {
+    use liris::ProjectFile;
+    let workspace = Workspace::new();
+    let path = workspace.0.join(PROJECT);
+    let file = ProjectFile::new(&path);
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let revision = || file.read().unwrap().revision.to_string();
+    let call = |verb: &str, data: &Value| {
+        sculpt(&[
+            verb,
+            PROJECT,
+            "--spec",
+            &data.to_string(),
+            "--if-revision",
+            &revision(),
+        ])
+    };
+    let read = || sculpt(&["read-geometry", PROJECT, "--object", "vase"])["geometry"].clone();
+    sculpt(&["new", PROJECT]);
+    sculpt(&[
+        "edit-scene",
+        PROJECT,
+        r#"{"operations":[{"action":"create_primitive","id":"plate","name":"Display plate","primitive":{"kind":"plane","width":0.4,"depth":0.4}}]}"#,
+        "--if-revision",
+        "0",
+    ]);
+    let mut other = sculpt(&["read-scene", PROJECT])["objects"][0].clone();
+    let help = sculpt(&["describe", "edit-scene"]);
+    assert!(
+        help["scene"]["operations"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("create_geometry"))
+    );
+    let recipe = sculpt(&["geometry-template"])["graph"].clone();
+    let create = json!({"action":"create","id":"vase","name":"Fluted vase","graph":recipe});
+    let before = fs::read(&path).unwrap();
+    let preview = call("preview-geometry", &create);
+    assert!(preview["png"].as_str().unwrap().len() > 100);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(
+        call("edit-geometry", &create)["geometry"]["asset"],
+        preview["geometry"]["asset"]
+    );
+    sculpt(&[
+        "edit-scene",
+        PROJECT,
+        r#"{"operations":[{"action":"rename","id":"plate","name":"Studio base"},{"action":"transform","id":"vase","local":[[1,0,0,0.04],[0,1,0,0.08],[0,0,1,0]]}]}"#,
+        "--if-revision",
+        &revision(),
+    ]);
+    other["name"] = json!("Studio base");
+    sculpt(&[
+        "create-texture",
+        PROJECT,
+        "--material",
+        "surface",
+        "--tile",
+        "1001",
+        "--width",
+        "8",
+        "--height",
+        "8",
+        "--background",
+        "#9C6244",
+        "--if-revision",
+        &revision(),
+    ]);
+    let original = read();
+    let original_doc = file.read().unwrap().document;
+    let texture = original_doc.texture_png("surface", 1001).unwrap().to_vec();
+    let original_mesh = original_doc.sculpt_object_mesh("vase").unwrap();
+    let update = json!({"action":"parameters","object":"vase","expected_asset":original["asset"],
+        "values":{"height":{"type":"length","value":0.37},"radius":{"type":"length","value":0.12},
+                  "flute-count":{"type":"count","value":16}}});
+    let changed = call("edit-geometry", &update)["geometry"].clone();
+    assert_ne!(changed["asset"], original["asset"]);
+    assert_eq!(changed["vertices"], original["vertices"]);
+    assert_eq!(changed["triangles"], original["triangles"]);
+    assert_eq!(changed["bounds"]["min"][1], original["bounds"]["min"][1]);
+    let height = changed["bounds"]["max"][1].as_f64().unwrap()
+        - changed["bounds"]["min"][1].as_f64().unwrap();
+    assert!((height - 0.37).abs() < 1e-12);
+    let revised_doc = file.read().unwrap().document;
+    let revised_mesh = revised_doc.sculpt_object_mesh("vase").unwrap();
+    assert_eq!(revised_mesh.triangles, original_mesh.triangles);
+    assert_eq!(revised_mesh.uvs, original_mesh.uvs);
+    assert_eq!(revised_doc.texture_png("surface", 1001).unwrap(), texture);
+    assert_eq!(sculpt(&["read-scene", PROJECT])["objects"][0], other);
+    assert_eq!(read(), changed);
+    sculpt(&["undo", PROJECT]);
+    assert_eq!(read(), original);
+    sculpt(&["redo", PROJECT]);
+    assert_eq!(read(), changed);
+
+    let mut cycle = recipe;
+    cycle["nodes"][1]["effect"]["profile"] = json!("vase");
+    let bad_graph = json!({"action":"replace_graph","object":"vase","expected_asset":changed["asset"],"graph":cycle});
+    let unchanged = fs::read(&path).unwrap();
+    for (edit, expected_revision) in [
+        (&bad_graph, revision()),
+        (&update, revision()),
+        (&update, "1".into()),
+    ] {
+        workspace.workspace_fails(
+            "sculpt",
+            &[
+                "edit-geometry",
+                PROJECT,
+                "--spec",
+                &edit.to_string(),
+                "--if-revision",
+                &expected_revision,
+            ],
+        );
+        assert_eq!(fs::read(&path).unwrap(), unchanged);
+    }
+
+    let component = json!({"target":{"object":"vase","base_asset":changed["asset"]},
+        "operation":{"action":"move_vertices","ids":[0],"offset":[0.0001,0,0]}});
+    call("apply-component-edit", &component);
+    let edited = read();
+    assert_eq!(edited["current"], false);
+    assert_eq!(edited["generated_asset"], changed["asset"]);
+    let attempt = json!({"action":"parameters","object":"vase","expected_asset":edited["asset"],
+        "values":{"height":{"type":"length","value":0.3}}});
+    workspace.workspace_fails(
+        "sculpt",
+        &[
+            "edit-geometry",
+            PROJECT,
+            "--spec",
+            &attempt.to_string(),
+            "--if-revision",
+            &revision(),
+        ],
+    );
+    assert_eq!(read(), edited);
+    call(
+        "edit-geometry",
+        &json!({"action":"detach","object":"vase","expected_asset":edited["asset"]}),
+    );
+    assert_eq!(read()["asset"], edited["asset"]);
+    assert!(read()["graph"].is_null());
+    sculpt(&["undo", PROJECT]);
+    assert_eq!(read(), edited);
+}
+
+#[test]
 fn sculpt_scene_primitives_are_guarded_editable_and_undoable() {
     let workspace = Workspace::new();
     let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);

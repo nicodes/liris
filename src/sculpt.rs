@@ -19,6 +19,7 @@ pub use bake::{
 };
 pub use bake_source::SculptDetailSource;
 mod atlas;
+pub mod geometry;
 mod glb;
 pub mod lighting;
 mod mesh_map;
@@ -253,6 +254,8 @@ struct Summary {
 #[serde(deny_unknown_fields)]
 pub(super) struct Sculpt {
     asset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    geometry: Option<geometry::GeometryRecipe>,
     transform: MeshTransform,
     summary: Summary,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -289,6 +292,7 @@ impl Sculpt {
     fn from_asset(digest: String, asset: &MeshAsset) -> Self {
         Self {
             asset: digest,
+            geometry: None,
             transform: MeshTransform::default(),
             summary: (*asset.summary).clone(),
             bake_source: None,

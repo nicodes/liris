@@ -150,6 +150,9 @@ impl MeshPool {
             if let Some(source) = &sculpt.bake_source {
                 references.insert(source.asset().into(), self.get(source.asset())?.clone());
             }
+            if let Some(recipe) = &sculpt.geometry {
+                references.insert(recipe.asset().into(), self.get(recipe.asset())?.clone());
+            }
         }
         Ok(Self(references))
     }
@@ -159,6 +162,10 @@ impl MeshPool {
         sculpt.transform.validate()?;
         if let Some(source) = &sculpt.bake_source {
             source.validate(self)?;
+        }
+        if let Some(recipe) = &sculpt.geometry {
+            recipe.validate()?;
+            self.get(recipe.asset())?;
         }
         let mut summary = (*asset.summary).clone();
         if sculpt.transform != MeshTransform::default() {

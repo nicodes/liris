@@ -19,6 +19,51 @@ use serde_json::{Value, json};
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[test]
+fn studio_sculpt_geometry_previews_guarded_typed_edits_and_rejects_malformed_graphs() {
+    let workspace = Workspace::new();
+    workspace.new_project("vase.json");
+    let studio = workspace.serve(&["vase.json"]);
+    let request = |operation: &str, revision: u64, body: Value| {
+        studio.post(
+            &format!("/sculpt-geometry?revision={revision}"),
+            json!({"action":operation,"edit":body}),
+        )
+    };
+    let state = studio.post(
+        "/sculpt-geometry?revision=0",
+        json!({"action":"read","object":null}),
+    );
+    state.assert_status(200);
+    let graph = state.json()["template"].clone();
+    let create = json!({"action":"create","id":"vase","name":"Fluted vase","graph":graph});
+    let original = fs::read(workspace.0.join("vase.json")).unwrap();
+    request("preview", 1, create.clone()).assert_status(409);
+    let preview = request("preview", 0, create.clone());
+    preview.assert_status(200);
+    assert!(preview.json()["png"].as_str().unwrap().starts_with("iVBOR"));
+    assert_eq!(fs::read(workspace.0.join("vase.json")).unwrap(), original);
+    let mut wrong = create.clone();
+    wrong["graph"]["nodes"][1]["effect"]["profile"] = json!("vase");
+    let cycle = request("apply", 0, wrong);
+    cycle.assert_status(422);
+    assert!(cycle.json()["error"].as_str().unwrap().contains("cycle"));
+    assert_eq!(fs::read(workspace.0.join("vase.json")).unwrap(), original);
+    let applied = request("apply", 0, create);
+    applied.assert_status(200);
+    assert_eq!(applied.json()["revision"], 1);
+    assert_eq!(
+        applied.json()["geometry"]["asset"],
+        preview.json()["geometry"]["asset"]
+    );
+    let result = studio.post(
+        "/sculpt-geometry?revision=1",
+        json!({"action":"read","object":"vase"}),
+    );
+    result.assert_status(200);
+    assert_eq!(result.json()["geometry"], applied.json()["geometry"]);
+}
+
+#[test]
 fn studio_episode_package_requires_saved_revision_and_registered_thumbnail() {
     let workspace = Workspace::new();
     workspace.new_project("delivery.json");
