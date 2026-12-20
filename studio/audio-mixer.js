@@ -66,6 +66,30 @@ function audioMixerDialog() {
         <button type="submit" id="audio-mixer-apply" class="cta">Apply mix</button>
       </div>
     </form>
+    <details id="audio-mixer-write">
+      <summary>Write automation range</summary>
+      <div class="mix-section">
+        <p class="muted">Hold a value over an exact sample range. Existing keys still control the samples outside it.</p>
+        <div class="mix-fields">
+          <label>Automation lane<select id="audio-mixer-write-lane">
+            <option value="gain">Gain (dB)</option><option value="pan">Pan</option>
+          </select></label>
+          <label>Value<input id="audio-mixer-write-value" type="number" step="any" required></label>
+          <label>First sample<input id="audio-mixer-write-start" type="number" min="0" max="8388596" step="1" required></label>
+          <label>End sample (exclusive)<input id="audio-mixer-write-end" type="number" min="1" max="8388597" step="1" required></label>
+        </div>
+        <div class="mix-actions">
+          <button type="button" id="audio-mixer-write-head">Start at playhead</button>
+          <button type="button" id="audio-mixer-write-preview">Preview range</button>
+          <button type="button" id="audio-mixer-write-apply" class="cta">Write range</button>
+        </div>
+        <p id="audio-mixer-write-status" role="status"></p>
+        <ul id="audio-mixer-write-plan" aria-label="Range preview" hidden></ul>
+        <details id="audio-mixer-write-saved" hidden>
+          <summary>Saved holds</summary><ul id="audio-mixer-write-holds"></ul>
+        </details>
+      </div>
+    </details>
     <details id="audio-mixer-strip">
       <summary>Mixer strip preset</summary>
       <div class="mix-section">
@@ -142,6 +166,7 @@ function createAudioMixer(hooks) {
   const node = key => document.getElementById('audio-mixer-' + key)
   const dialog = node('dialog'), form = node('form'), drafts = new Map()
   let state, busy = false, epoch = 0, editedFrame, stripPreview, printPreview, printInput = 0
+  let writePreview, writeInput = 0
   const select = node('track'), lane = node('automation')
   const chosen = () => state?.tracks.find(track => track.id === select.value)
   const pending = () => drafts.get(select.value)
@@ -198,6 +223,13 @@ function createAudioMixer(hooks) {
     if (printPreview && (stale || printPreview.change.source !== channel?.id.slice(6) || draft)) {
       clearPrint('Preview again after reviewing the saved mixer.')
     }
+    const canWrite = !disabled && !draft
+    node('write-head').disabled = !canWrite
+    node('write-preview').disabled = !canWrite
+    node('write-apply').disabled = !canWrite || !writePreview?.report.changed
+    if (writePreview && (stale || writePreview.change.track !== channel?.id || draft)) {
+      clearWrite('Preview again after reviewing the saved mixer.')
+    }
     const auditionActive = hooks.rangeActive()
     const auditionStart = node('audition-start'), auditionEnd = node('audition-end')
     auditionStart.max = String(Math.max(0,hooks.extent()-1))
@@ -207,6 +239,43 @@ function createAudioMixer(hooks) {
     node('audition-play').disabled = !(auditionActive || rangeAvailable && auditionStart.checkValidity() && auditionEnd.checkValidity())
     node('audition-play').textContent = auditionActive ? 'Stop range' : 'Play range'
     if (stale && !busy) report('The project changed. Review the latest mixer before applying.')
+  }
+
+  function clearWrite(message = '') {
+    writeInput++
+    writePreview = undefined
+    node('write-status').textContent = message
+    node('write-plan').hidden = true
+    node('write-plan').replaceChildren()
+    node('write-apply').disabled = true
+  }
+
+  function paintWrite() {
+    const gain = node('write-lane').value === 'gain'
+    const value = node('write-value')
+    value.min = gain ? -144 : -1
+    value.max = gain ? 36 : 1
+    if (!value.value) value.value = (gain ? saved()?.gain_db : saved()?.pan) ?? 0
+    const holds = (gain ? saved()?.gain_holds : saved()?.pan_holds) ?? []
+    const list = node('write-holds')
+    const unit = gain ? ' dB' : ''
+    list.replaceChildren(...holds.map(hold => {
+      const item = document.createElement('li')
+      item.textContent = `Samples ${hold.start.toLocaleString()}–${hold.end.toLocaleString()} exclusive · ${hold.value}${unit}`
+      return item
+    }))
+    node('write-saved').hidden = !holds.length
+  }
+
+  function fillWriteStart(force) {
+    if (!state) return
+    const start = node('write-start'), end = node('write-end')
+    if (force || !start.value || !end.value) {
+      start.value = Math.min(hooks.frame(), 8388596)
+      end.value = Math.min(8388597, Math.max(Number(start.value)+1,
+        Math.min(Number(start.value)+state.sample_rate,hooks.extent())))
+    }
+    paintWrite()
   }
 
   function clearStrip(message = '') {
@@ -428,6 +497,7 @@ function createAudioMixer(hooks) {
     node('key-frame').value = hooks.frame()
     node('key-value').value = lane.value === 'gain_keys' ? mix.gain_db ?? 0 : mix.pan ?? 0
     paintKeys()
+    if (node('write').open) fillWriteStart(false)
     paintSignal()
     paintRack()
     paintDucking()
@@ -625,9 +695,70 @@ function createAudioMixer(hooks) {
     clearPrint()
     await commit([next.change],undefined,'audio:'+next.change.track)
   })
+  node('write').addEventListener('toggle',()=>{
+    if (node('write').open) fillWriteStart(false)
+    else clearWrite()
+    sync()
+  })
+  node('write').addEventListener('input',event=>{
+    if (event.target === node('write-lane')) {
+      node('write-value').value = ''
+      paintWrite()
+    }
+    clearWrite()
+    sync()
+  })
+  node('write-head').addEventListener('click',()=>{
+    fillWriteStart(true)
+    clearWrite()
+    sync()
+  })
+  node('write-preview').addEventListener('click',async()=>{
+    clearWrite()
+    const token = writeInput
+    const fields = ['write-start','write-end','write-value'].map(node)
+    for (const field of fields) {
+      if (!field.reportValidity()) return
+    }
+    const [start,end,value] = fields.map(field=>field.valueAsNumber)
+    if (start >= end) {clearWrite('The end sample must be after the first sample.');return}
+    const lane = node('write-lane').value
+    const result = await readSavedChannel(async(track,revision)=>{
+      const change = {op:'write_mix_range',track,lane,start,end,value}
+      return {change,report:await hooks.previewEdit(change,revision),revision}
+    },clearWrite)
+    if (!result || token!==writeInput) return
+    const p = result.report
+    const unit = lane === 'gain' ? ' dB' : ''
+    const number = value => value.toLocaleString(undefined,{maximumFractionDigits:6})
+    const details = [
+      `Samples ${number(p.start)} through ${number(p.end-1)} · ${number(value)}${unit}`,
+      `Previous value at first sample: ${number(p.first_before.value)}${unit}. At last sample: ${number(p.last_before.value)}${unit}.`,
+      ...[p.outside_before,p.outside_after].filter(Boolean).map(({sample,value})=>
+        `Sample ${number(sample)} stays at ${number(value)}${unit}.`),
+    ]
+    const plan = node('write-plan')
+    plan.replaceChildren(...details.map(text=>{
+      const item = document.createElement('li')
+      item.textContent = text
+      return item
+    }))
+    plan.hidden = false
+    writePreview = result
+    node('write-status').textContent = p.changed ? `Preview for ${chosen().name}.` : 'This hold is already saved.'
+    sync()
+  })
+  node('write-apply').addEventListener('click',async()=>{
+    const next = writePreview
+    if (!next?.report.changed || next.revision !== hooks.revision() || pending()) return
+    clearWrite()
+    await commit([next.change])
+  })
   select.addEventListener('change',()=>{
     clearStrip()
     clearPrint()
+    clearWrite()
+    node('write-value').value = ''
     for (const field of ['print-name','print-track','print-clip','print-tail']) node(field).value=''
     if (node('print').open) fillPrintDefaults()
     paint()
@@ -706,7 +837,7 @@ function createAudioMixer(hooks) {
   dialog.addEventListener('close',()=>{
     hooks.stopRange()
     node('audition-status').textContent=''
-    epoch++;busy=false;clearStrip();clearPrint();node('strip-file').value=''
+    epoch++;busy=false;clearStrip();clearPrint();clearWrite();node('strip-file').value=''
   })
   return {
     open(){dialog.showModal();load()},

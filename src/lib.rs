@@ -1334,6 +1334,7 @@ enum Change {
     ConsolidateClips(audio::consolidate::ConsolidateClips),
     RepeatAudioClip(audio::repeat::RepeatAudioClip),
     PrintAudioTrack(audio::mixer::print::PrintAudioTrack),
+    WriteMixRange(audio::mixer::write::WriteMixRange),
     RemoveClip {
         id: String,
     },
@@ -2077,6 +2078,7 @@ impl Change {
             | Self::ConsolidateClips(_)
             | Self::RepeatAudioClip(_)
             | Self::PrintAudioTrack(_)
+            | Self::WriteMixRange(_)
             | Self::RemoveClip { .. }
             | Self::Sequence(_)
             | Self::RemoveWorkbookMacros
@@ -3290,6 +3292,7 @@ impl Document {
             Change::ConsolidateClips(edit) => self.consolidate_clips(edit)?,
             Change::RepeatAudioClip(edit) => self.repeat_audio_clip(edit)?,
             Change::PrintAudioTrack(edit) => self.print_audio_track(edit)?,
+            Change::WriteMixRange(edit) => self.write_mix_range(edit)?,
             Change::RemoveClip { id } => self.remove_clip(&id)?,
             Change::Sequence(edit) => self.edit_sequence(edit)?,
             Change::RemoveWorkbookMacros => self.remove_workbook_macros()?,

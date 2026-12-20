@@ -126,7 +126,7 @@ impl Document {
         {
             return Err("printed WAV exceeds the 16 MiB source limit".into());
         }
-        let split_mono = mono && (channel.pan != 0.0 || !channel.pan_keys.is_empty());
+        let split_mono = mono && channel.splits_mono();
         render::check_track_print_work(
             channel,
             audio.sample_rate,

@@ -409,7 +409,7 @@ fn clip_sources<'a>(
     end: u32,
     solo_clip: Option<&str>,
 ) -> Result<(Vec<ClipSource<'a>>, Vec<ClipSource<'a>>, u64), String> {
-    let split_mono = channel.pan != 0.0 || !channel.pan_keys.is_empty();
+    let split_mono = channel.splits_mono();
     let mut stereo = Vec::new();
     let mut mono = Vec::new();
     let mut work = 0;
@@ -562,22 +562,42 @@ impl Channel {
     }
 }
 
-struct Automation<'a> {
+pub(super) struct Automation<'a> {
     base: f64,
     keys: &'a [Key],
+    holds: &'a [super::Hold],
+    next_hold: usize,
     next: usize,
 }
 
 impl<'a> Automation<'a> {
-    fn new(base: f64, keys: &'a [Key], start: u32) -> Self {
+    pub(super) fn new(base: f64, keys: &'a [Key], holds: &'a [super::Hold], start: u32) -> Self {
         Self {
             base,
             keys,
+            holds,
+            next_hold: holds.partition_point(|hold| hold.end <= start),
             next: keys.partition_point(|key| key.frame <= start),
         }
     }
 
-    fn at(&mut self, frame: u32) -> f64 {
+    fn is_empty(&self) -> bool {
+        self.keys.is_empty() && self.holds.is_empty()
+    }
+
+    pub(super) fn at(&mut self, frame: u32) -> f64 {
+        while self
+            .holds
+            .get(self.next_hold)
+            .is_some_and(|hold| hold.end <= frame)
+        {
+            self.next_hold += 1;
+        }
+        if let Some(hold) = self.holds.get(self.next_hold)
+            && hold.start <= frame
+        {
+            return hold.value;
+        }
         while self
             .keys
             .get(self.next)
@@ -638,8 +658,13 @@ fn mono_pan(pan: f64) -> Stereo {
 impl<'a> Processor<'a> {
     fn new(channel: &'a Channel, rate: u32, start: u32, mono: bool) -> Self {
         Self {
-            gain: Automation::new(channel.gain_db, &channel.gain_keys, start),
-            pan: Automation::new(channel.pan, &channel.pan_keys, start),
+            gain: Automation::new(
+                channel.gain_db,
+                &channel.gain_keys,
+                &channel.gain_holds,
+                start,
+            ),
+            pan: Automation::new(channel.pan, &channel.pan_keys, &channel.pan_holds, start),
             fixed_gain: 10_f64.powf(channel.gain_db / 20.0),
             fixed_balance: balance(channel.pan),
             fixed_mono_pan: mono_pan(channel.pan),
@@ -667,12 +692,12 @@ impl<'a> Processor<'a> {
                 .frame([mono; 2])[0]
         });
         let pre = input.map(|sample| sample + mono.unwrap_or(0.0));
-        let gain = if self.gain.keys.is_empty() {
+        let gain = if self.gain.is_empty() {
             self.fixed_gain
         } else {
             10_f64.powf(self.gain.at(frame) / 20.0)
         };
-        let automated_pan = (!self.pan.keys.is_empty()).then(|| self.pan.at(frame));
+        let automated_pan = (!self.pan.is_empty()).then(|| self.pan.at(frame));
         let stereo = automated_pan.map_or(self.fixed_balance, balance);
         let mut result = [input[0] * stereo[0], input[1] * stereo[1]];
         if let Some(mono) = mono {

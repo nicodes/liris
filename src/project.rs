@@ -3041,6 +3041,15 @@ impl ProjectFile {
                 if expected_revision.is_none()
                     && changes
                         .iter()
+                        .any(|change| matches!(change, Change::WriteMixRange(_)))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Writing mixer automation requires an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
                         .any(|change| matches!(change, Change::PrintAudioTrack(_)))
                 {
                     return Err(ProjectError::InvalidEdit(

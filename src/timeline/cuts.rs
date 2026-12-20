@@ -128,6 +128,7 @@ impl Document {
         match &change {
             Change::RepeatAudioClip(edit) => return self.preview_repeat_audio_clip(edit),
             Change::PrintAudioTrack(edit) => return self.preview_audio_track_print(edit),
+            Change::WriteMixRange(edit) => return self.preview_mix_range(edit),
             Change::ApplyMixStrip { track, preset } => {
                 return self.preview_mix_strip(track, preset.clone());
             }

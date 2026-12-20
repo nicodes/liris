@@ -14,12 +14,14 @@ mod render;
 mod routing;
 pub(crate) mod sidechain;
 pub(crate) mod strip;
+pub(crate) mod write;
 use inserts::Insert;
 pub use inserts::mixer_effect_catalog;
 pub(super) use render::Render;
 use routing::{Bus, Send};
 pub use routing::{MAX_MIX_BUSES, MAX_MIX_SENDS};
 use sidechain::Sidechain;
+use write::Hold;
 
 pub const MIXER_MAX_KEYS: usize = 128;
 pub const MIXER_MAX_ECHO_MS: u32 = 500;
@@ -52,6 +54,10 @@ struct Channel {
     gain_keys: Vec<Key>,
     #[serde(deserialize_with = "keys")]
     pan_keys: Vec<Key>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    gain_holds: Vec<Hold>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pan_holds: Vec<Hold>,
     low_pass_hz: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     echo: Option<Echo>,
@@ -236,12 +242,20 @@ impl Channel {
         }
     }
 
+    fn splits_mono(&self) -> bool {
+        self.pan != 0.0
+            || !self.pan_keys.is_empty()
+            || self.pan_holds.iter().any(|hold| hold.value != 0.0)
+    }
+
     fn validate(&self) -> Result<(), String> {
         let gain = AUDIO_MIN_GAIN_DB..=AUDIO_MAX_GAIN_DB;
         let pan = -1.0..=1.0;
         if !gain.contains(&self.gain_db) || !pan.contains(&self.pan) {
             return Err("mixer gain must be -144 to 36 dB and balance must be -1 to 1".into());
         }
+        write::validate_holds(&self.gain_holds, gain.clone())?;
+        write::validate_holds(&self.pan_holds, pan.clone())?;
         for (keys, range) in [(&self.gain_keys, gain), (&self.pan_keys, pan)] {
             if keys.len() > MIXER_MAX_KEYS
                 || keys.windows(2).any(|pair| pair[0].frame >= pair[1].frame)

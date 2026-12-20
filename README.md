@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b3f7f70ce4f031d898aef23406c43c792a50ce3e86a68a4fa6324688e45511c9 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6472b11a9b296838928091339d43212ef6dc4276aff385e8b434834b0922faf2 -->
 
 # Liris
 
@@ -2850,6 +2850,18 @@ liris audio audition-mix-range session.json --from 2400 --to 12000 --if-revision
 ```
 
 The default CLI output describes the bounds, format and revision. The WAV contains 32-bit float stereo samples and preserves mixer processing before and inside the chosen range.
+
+### Write an exact mixer automation range
+
+In **Audio → Mixer**, select a track and open **Write automation range**. Choose **Gain (dB)** or **Pan**, enter the first sample and exclusive end, then enter a value. Preview the first and last affected values and the adjacent samples before selecting **Write range**. The underlying keys continue to govern the rest of the lane. A later write replaces an earlier hold only on their shared interval.
+
+```text
+liris audio preview-mix-range session.json audio:audio-1 --lane gain --from 120 --to 400 --value -6 --if-revision 4
+liris audio write-mix-range session.json audio:audio-1 --lane gain --from 120 --to 400 --value -6 --if-revision 4
+liris audio undo session.json --if-revision 5
+```
+
+Gain accepts −144 to 36 dB and pan accepts −1 to +1. The endpoints are absolute sample numbers, with a single-sample hold specified as `--from N --to N+1`. Mixer effects with memory can carry an audible effect beyond the written interval. A pan edit that would regroup mixed mono and stereo clips outside the range is refused.
 
 ### Edit a group of notes
 

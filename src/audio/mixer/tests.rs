@@ -501,3 +501,124 @@ fn mixer_strip_presets_change_only_portable_fields() {
     assert!(doc.edit(&[change]).is_err());
     assert_eq!(doc.read_mixer().unwrap(), after);
 }
+
+#[test]
+fn mixer_range_write_keeps_interpolation_and_boundaries_sample_exact() {
+    let input = wave(48_000, 2, &[[0.5, -0.375]; 32]);
+    let mut doc = Document::from_wav(&input, "cue").unwrap();
+    doc.edit(&[json!({"op":"set_mix_track","track":"audio:audio-1","mix":{
+        "gain_db":-3,"pan":0.3,
+        "gain_keys":[{"frame":4,"value":-11.1},{"frame":18,"value":-13.9},{"frame":27,"value":-3.2}],
+        "pan_keys":[{"frame":9,"value":-0.75},{"frame":14,"value":0.125},{"frame":30,"value":0.1875}]
+    }})]).unwrap();
+    let original = take(&doc, None, None);
+    let before = doc.read_mixer().unwrap();
+    let gain = json!({"op":"write_mix_range","track":"audio:audio-1","lane":"gain","start":4,"end":18,"value":-6});
+    let preview = doc.preview_edit(gain.clone()).unwrap();
+    assert_eq!(preview["first_before"], json!({"sample":4,"value":-11.1}));
+    assert_eq!(preview["outside_after"], json!({"sample":18,"value":-13.9}));
+    assert_eq!(preview["underlying_keys"], 3);
+    assert_eq!(doc.read_mixer().unwrap(), before);
+    let mut flat = doc.clone();
+    flat.edit(&[
+        json!({"op":"set_mix_track","track":"audio:audio-1","mix":{"gain_db":-6,"gain_keys":[]}}),
+    ])
+    .unwrap();
+    doc.edit(std::slice::from_ref(&gain)).unwrap();
+    let gain_only = take(&doc, None, None);
+    assert_eq!(gain_only[..4], original[..4]);
+    assert_eq!(gain_only[4..18], take(&flat, Some(4), Some(18)));
+    assert_eq!(gain_only[18..], original[18..]);
+    assert_eq!(doc.preview_edit(gain).unwrap()["changed"], false);
+    assert_eq!(
+        doc.read_mixer().unwrap()["tracks"][0]["mix"]["gain_keys"],
+        before["tracks"][0]["mix"]["gain_keys"]
+    );
+
+    let pan = json!({"op":"write_mix_range","track":"audio:audio-1","lane":"pan","start":7,"end":14,"value":0.5});
+    let mut flat_pan = doc.clone();
+    flat_pan
+        .edit(&[
+            json!({"op":"set_mix_track","track":"audio:audio-1","mix":{"pan":0.5,"pan_keys":[]}}),
+        ])
+        .unwrap();
+    doc.edit(&[pan]).unwrap();
+    let mixed = take(&doc, None, None);
+    assert_eq!(mixed[..7], gain_only[..7]);
+    assert_eq!(mixed[7..14], take(&flat_pan, Some(7), Some(14)));
+    assert_eq!(mixed[14..], gain_only[14..]);
+    for (start, end) in [(0, 1), (4, 18), (8, 20), (14, 32)] {
+        assert_eq!(
+            take(&doc, Some(start), Some(end)),
+            mixed[start as usize..end as usize]
+        );
+    }
+    let narrow = json!({"op":"write_mix_range","track":"audio:audio-1","lane":"gain","start":8,"end":9,"value":-12});
+    assert_eq!(
+        doc.preview_edit(narrow.clone()).unwrap()["resulting_holds"],
+        json!([
+            {"start":4,"end":8,"value":-6.0},{"start":8,"end":9,"value":-12.0},{"start":9,"end":18,"value":-6.0},
+        ])
+    );
+    doc.edit(&[narrow]).unwrap();
+    let corrected = take(&doc, None, None);
+    assert_eq!(corrected[..8], mixed[..8]);
+    assert_ne!(corrected[8], mixed[8]);
+    assert_eq!(corrected[9..], mixed[9..]);
+}
+
+#[test]
+fn mixer_range_checks_invalid_bounds_limits_and_mixed_pan_routes() {
+    let mut doc = Document::from_wav(&wave(48_000, 1, &[[0.25, 0.0]; 12]), "mono").unwrap();
+    doc.apply_wav(WavPlacement::new(&wave(48_000, 2, &[[0.25, 0.25]; 12]), "stereo", 12).unwrap())
+        .unwrap();
+    doc.edit(&[
+        json!({"op":"save_audio_tracks"}),
+        json!({"op":"move_to_track","id":"stereo","track":"audio-1"}),
+    ])
+    .unwrap();
+    let untouched = doc.read_mixer().unwrap();
+    let edit = |track, lane, start, end, value| json!({"op":"write_mix_range","track":track,"lane":lane,"start":start,"end":end,"value":value});
+    for malformed in [
+        edit("audio:audio-1", "pan", 1, 2, 0.5),
+        edit("audio:missing", "gain", 0, 2, -6.0),
+        edit("master", "gain", 20, 10, -6.0),
+        edit("master", "gain", 0, 1, -145.0),
+        edit("master", "gain", AUDIO_MAX_END, AUDIO_MAX_END + 1, -6.0),
+    ] {
+        assert!(doc.preview_edit(malformed.clone()).is_err());
+        assert!(doc.edit(&[malformed]).is_err());
+        assert_eq!(doc.read_mixer().unwrap(), untouched);
+    }
+    assert!(
+        doc.preview_edit(edit("master", "gain", 0, 1, -6.0))
+            .unwrap()["outside_before"]
+            .is_null()
+    );
+    assert!(
+        doc.preview_edit(edit(
+            "master",
+            "gain",
+            AUDIO_MAX_END - 1,
+            AUDIO_MAX_END,
+            -6.0
+        ))
+        .unwrap()["outside_after"]
+            .is_null()
+    );
+
+    let holds = (0..MIXER_MAX_KEYS as u32)
+        .map(|index| write::Hold {
+            start: index * 2,
+            end: index * 2 + 1,
+            value: -6.0,
+        })
+        .collect();
+    doc.audio.as_mut().unwrap().mixer.master.gain_holds = holds;
+    let excessive = edit("master", "gain", 500, 501, -3.0);
+    assert!(doc.preview_edit(excessive).unwrap_err().contains("128"));
+    assert_eq!(
+        doc.audio.as_ref().unwrap().mixer.master.gain_holds.len(),
+        MIXER_MAX_KEYS
+    );
+}
