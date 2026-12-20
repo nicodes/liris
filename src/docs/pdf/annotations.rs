@@ -25,7 +25,13 @@ impl Markup {
         self.author.is_none() && self.quads.is_empty() && self.reply_to.is_none()
     }
 
-    pub(super) fn view(&self, value: &mut Value, matrix: [f64; 6], orphaned: bool) {
+    pub(super) fn view(
+        &self,
+        value: &mut Value,
+        matrix: [f64; 6],
+        [dx, dy]: [f64; 2],
+        orphaned: bool,
+    ) {
         if let Some(author) = &self.author {
             value["author"] = json!(author);
         }
@@ -36,7 +42,16 @@ impl Markup {
             }
         }
         if !self.quads.is_empty() {
-            value["quad_points"] = json!(self.quads);
+            value["quad_points"] = json!(
+                self.quads
+                    .iter()
+                    .map(|quad| {
+                        std::array::from_fn::<_, 8, _>(|index| {
+                            quad[index] + if index % 2 == 0 { dx } else { dy }
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            );
             let [a, b, c, d, e, f] = matrix;
             value["display_quads"] = json!(
                 self.quads

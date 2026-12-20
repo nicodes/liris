@@ -113,7 +113,7 @@ fn write_document(
         .map(|item| (item.id.as_str(), output.reserve()))
         .collect::<BTreeMap<_, _>>();
     for item in &pdf.annotations {
-        let page = pdf.page(source, item.page)?;
+        let page = pdf.original_page(source, item.page)?;
         let id = annotation_objects[item.id.as_str()];
         let appearance = output.reserve();
         let preserved = markup::anchored(item, &page);

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Pdf, PdfBox, display,
+    Pdf, PdfBox,
     pages::{self, Page},
     parse::{self, File, Value as Object, get},
 };
@@ -275,6 +275,14 @@ impl Form {
             .ok_or_else(|| format!("unknown PDF form field {id:?}"))
     }
 
+    pub(super) fn widgets_on(&self, page: usize) -> impl Iterator<Item = PdfBox> + '_ {
+        self.fields
+            .iter()
+            .flat_map(|field| &field.widgets)
+            .filter(move |widget| widget.page == page)
+            .map(|widget| widget.bounds)
+    }
+
     pub(super) fn views(
         &self,
         pdf: &Pdf,
@@ -298,8 +306,10 @@ impl Form {
                     continue;
                 };
                 let original = source.page(widget.page)?;
+                let crop = edit.crop.unwrap_or(original.crop);
                 widgets.push(json!({"page":super::page_id(widget.page),"position":index+1,
-                    "bounds":widget.bounds,"display_bounds":widget.bounds.transformed(display(original.crop,edit.rotation)),
+                    "bounds":original.crop.translate_crop_bounds(widget.bounds,crop),
+                    "display_bounds":widget.bounds.transformed(original.crop.display_in(crop,edit.rotation)),
                     "visible":widget.visible(),"rotation":widget.rotation}));
             }
             if widgets.is_empty() {

@@ -27,6 +27,17 @@ impl PageEdit {
     }
 
     pub(super) fn artwork<'a>(&self, source: &'a Source) -> Result<Cow<'a, Page>, String> {
+        let mut page = self.source_artwork(source)?;
+        if let Some(crop) = self.crop {
+            crop.check_in_media(page.media)?;
+            if crop != page.crop {
+                page.to_mut().crop = crop;
+            }
+        }
+        Ok(page)
+    }
+
+    pub(super) fn source_artwork<'a>(&self, source: &'a Source) -> Result<Cow<'a, Page>, String> {
         if let Some(id) = self.source_id() {
             return source.page(id).map(Cow::Borrowed);
         }
@@ -59,7 +70,10 @@ impl PageEdit {
         {
             return Err("invalid PDF inserted page identity".into());
         }
-        self.artwork(source)?;
+        let original = self.source_artwork(source)?;
+        if let Some(crop) = self.crop {
+            crop.check_in_media(original.media)?;
+        }
         Ok(())
     }
 
@@ -95,6 +109,18 @@ impl Pdf {
             .artwork(source)
     }
 
+    pub(super) fn original_page<'a>(
+        &self,
+        source: &'a Source,
+        id: usize,
+    ) -> Result<Cow<'a, Page>, String> {
+        self.pages
+            .iter()
+            .find(|edit| edit.id == id)
+            .ok_or_else(|| format!("unknown PDF page {}", super::page_id(id)))?
+            .source_artwork(source)
+    }
+
     pub(super) fn insert_blank(
         &mut self,
         at: usize,
@@ -102,7 +128,7 @@ impl Pdf {
         height: f64,
     ) -> Result<(), String> {
         blank_bounds(width, height)?;
-        self.insert_page(at, 0, PageBacking::Blank { width, height })
+        self.insert_page(at, 0, PageBacking::Blank { width, height }, None)
     }
 
     pub(super) fn duplicate_page(
@@ -127,7 +153,7 @@ impl Pdf {
         let backing = edit
             .backing
             .unwrap_or(PageBacking::Duplicate { source: edit.id });
-        self.insert_page(at, edit.rotation, backing)
+        self.insert_page(at, edit.rotation, backing, edit.crop)
     }
 
     fn insert_page(
@@ -135,6 +161,7 @@ impl Pdf {
         at: usize,
         rotation: i32,
         backing: PageBacking,
+        crop: Option<PdfBox>,
     ) -> Result<(), String> {
         if self.pages.len() == PDF_MAX_PAGES {
             return Err(format!(
@@ -156,6 +183,7 @@ impl Pdf {
                 id,
                 rotation,
                 backing: Some(backing),
+                crop,
             },
         );
         self.last_new_page = Some(id);

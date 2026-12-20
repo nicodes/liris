@@ -47,6 +47,8 @@ pub(super) const VERBS: &[&str] = &[
     "duplicate-pdf-page",
     "move-pdf-page",
     "rotate-pdf-page",
+    "set-pdf-page-crop",
+    "reset-pdf-page-crop",
     "remove-pdf-page",
     "set-pdf-annotation",
     "remove-pdf-annotation",

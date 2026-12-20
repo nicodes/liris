@@ -23,6 +23,7 @@ pub(crate) mod outline;
 mod redaction;
 pub use form::{PDF_MAX_FIELD_BYTES, PDF_MAX_FIELD_WIDGETS, PDF_MAX_FIELDS, PdfFieldValue};
 pub use redaction::{PDF_MAX_REDACTIONS, PDF_REDACTION_DEFAULT_DPI};
+mod page_box;
 mod pages;
 mod security;
 mod signature;
@@ -164,10 +165,14 @@ struct PdfAnnotation {
 
 impl PdfAnnotation {
     fn validate(&self, crop: PdfBox) -> Result<(), String> {
+        self.validate_bounds(self.bounds, crop)
+    }
+
+    fn validate_bounds(&self, bounds: PdfBox, crop: PdfBox) -> Result<(), String> {
         if !valid_id(&self.id) || !valid_text(&self.text, PDF_MAX_NOTE_BYTES) {
             return Err("invalid PDF annotation ID or text".into());
         }
-        self.bounds.verify_within(crop)
+        bounds.verify_within(crop)
     }
 }
 
@@ -189,6 +194,12 @@ struct PageEdit {
     rotation: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     backing: Option<insert::PageBacking>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::present"
+    )]
+    crop: Option<PdfBox>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -253,6 +264,13 @@ pub(crate) enum PdfEdit {
         degrees: i32,
     },
     RemovePage {
+        page: String,
+    },
+    SetPageCrop {
+        page: String,
+        bounds: [f64; 4],
+    },
+    ResetPageCrop {
         page: String,
     },
     SetAnnotation {
@@ -490,7 +508,8 @@ impl Pdf {
             if !pages.contains(&item.page) || !ids.insert(&item.id) {
                 return Err("duplicate PDF annotation or annotation on an absent page".into());
             }
-            item.validate(self.page(source, item.page)?.crop)?;
+            let (original, crop) = self.crop_geometry(source, item.page)?;
+            item.validate_bounds(original.translate_crop_bounds(item.bounds, crop), crop)?;
         }
         ids.clear();
         for item in &self.locations {
@@ -498,8 +517,10 @@ impl Pdf {
                 return Err("duplicate or invalid PDF search location".into());
             }
             check_query(&item.query)?;
-            item.bounds
-                .verify_within(self.page(source, item.page)?.crop)?;
+            let (original, crop) = self.crop_geometry(source, item.page)?;
+            original
+                .translate_crop_bounds(item.bounds, crop)
+                .verify_within(crop)?;
         }
         ids.clear();
         for item in &self.redactions {
@@ -521,6 +542,11 @@ impl Pdf {
                 return Err("PDF field edit targets a read-only or absent field".into());
             }
             field.validate(value)?;
+        }
+        for edit in &self.pages {
+            if let Some(crop) = edit.crop {
+                self.check_page_crop(source, edit.id, crop)?;
+            }
         }
         ocr::validate(self, source)
     }
@@ -602,6 +628,10 @@ impl Pdf {
                 self.pages[index].rotation =
                     (self.pages[index].rotation + degrees.rem_euclid(360)).rem_euclid(360);
             }
+            PdfEdit::SetPageCrop { page, bounds } => {
+                self.set_page_crop(source, &page, Some(bounds))?
+            }
+            PdfEdit::ResetPageCrop { page } => self.set_page_crop(source, &page, None)?,
             PdfEdit::RemovePage { page } => {
                 let index = self.position(&page)?;
                 if self.pages.len() == 1 {
@@ -640,14 +670,16 @@ impl Pdf {
                     text,
                     source_annotation: None,
                 };
-                item.validate(self.page(source, page)?.crop)?;
+                let (basis, crop) = self.crop_geometry(source, page)?;
+                item.validate(crop)?;
+                item.bounds = crop.translate_crop_bounds(item.bounds, basis);
                 if let Some(index) = self
                     .annotations
                     .iter()
                     .position(|existing| existing.id == item.id)
                 {
                     let existing = &self.annotations[index];
-                    let original_page = self.page(source, existing.page)?;
+                    let original_page = self.original_page(source, existing.page)?;
                     if annotations::anchored(existing, &original_page).is_some()
                         || annotations::has_replies(&original_page, existing, &self.annotations)
                     {
@@ -676,7 +708,7 @@ impl Pdf {
             }
             PdfEdit::RemoveAnnotation { id } => {
                 if self.annotations.iter().any(|item| {
-                    self.page(source, item.page).is_ok_and(|page| {
+                    self.original_page(source, item.page).is_ok_and(|page| {
                         annotations::anchored(item, &page)
                             .is_some_and(|markup| markup.reply_to.as_deref() == Some(id.as_str()))
                             && annotations::linked_parent(&self.annotations, &page, &id).is_some()
@@ -704,7 +736,10 @@ impl Pdf {
                     id,
                     page: result.page,
                     query,
-                    bounds: result.bounds,
+                    bounds: self.page(source, result.page)?.crop.translate_crop_bounds(
+                        result.bounds,
+                        self.original_page(source, result.page)?.crop,
+                    ),
                     recognized: result.recognized,
                 };
                 if let Some(existing) = self
@@ -724,22 +759,27 @@ impl Pdf {
 
     fn page_view(&self, source: &Source, position: usize) -> Result<Value, String> {
         let edit = &self.pages[position];
-        let page = edit.artwork(source)?;
-        let matrix = display(page.crop, edit.rotation);
-        let bounds = page.crop.local().transformed(matrix);
+        let original = edit.source_artwork(source)?;
+        let crop = edit.crop.unwrap_or(original.crop);
+        let matrix = display(crop, edit.rotation);
+        let stable_matrix = original.crop.display_in(crop, edit.rotation);
+        let bounds = crop.local().transformed(matrix);
         let mut info = json!({"id":page_id(edit.id),"position":position+1,"rotation":edit.rotation,"backing":edit.backing_report(),
-            "media_box":page.media,"crop_box":page.crop,"source_width":page.crop.width(),
-            "source_height":page.crop.height(),"width":bounds.width(),"height":bounds.height(),
+            "media_box":original.media,"crop_box":crop,"source_crop_box":original.crop,"crop_edited":edit.crop.is_some(),
+            "crop_locked":self.ocr.contains_key(&edit.id) || self.redactions.iter().any(|item| item.page == edit.id),
+            "source_width":crop.width(),
+            "source_height":crop.height(),"width":bounds.width(),"height":bounds.height(),
             "source_to_display":matrix});
         info["annotations"] = self
             .annotations
             .iter()
             .filter(|item| item.page == edit.id)
             .map(|item| {
-                let mut annotation = json!({"id":item.id,"kind":item.kind,"text":item.text,"bounds":item.bounds,
-                    "display_bounds":item.bounds.transformed(matrix)});
-                let preserved = annotations::anchored(item,&page);
-                let has_replies = annotations::has_replies(&page,item,&self.annotations);
+                let mut annotation = json!({"id":item.id,"kind":item.kind,"text":item.text,
+                    "bounds":original.crop.translate_crop_bounds(item.bounds,crop),
+                    "display_bounds":item.bounds.transformed(stable_matrix)});
+                let preserved = annotations::anchored(item, &original);
+                let has_replies = annotations::has_replies(&original, item, &self.annotations);
                 if preserved.is_some() || has_replies {
                     annotation["geometry_locked"] = json!(true);
                 }
@@ -747,9 +787,15 @@ impl Pdf {
                     annotation["has_replies"] = json!(true);
                 }
                 if let Some(markup) = preserved {
-                    let orphaned = markup.reply_to.as_deref()
-                        .is_some_and(|parent| annotations::linked_parent(&self.annotations,&page,parent).is_none());
-                    markup.view(&mut annotation,matrix,orphaned);
+                    let orphaned = markup.reply_to.as_deref().is_some_and(|parent| {
+                        annotations::linked_parent(&self.annotations, &original, parent).is_none()
+                    });
+                    markup.view(
+                        &mut annotation,
+                        stable_matrix,
+                        original.crop.crop_offset(crop),
+                        orphaned,
+                    );
                 }
                 annotation
             })
@@ -874,6 +920,7 @@ impl crate::Document {
                     id: page.object,
                     rotation: page.rotation,
                     backing: None,
+                    crop: None,
                 })
                 .collect(),
             last_new_page: None,
@@ -923,10 +970,10 @@ impl crate::Document {
         for location in &pdf.locations {
             let id = page_id(location.page);
             let position = pdf.position(&id)?;
-            let crop = pdf.page(source, location.page)?.crop;
+            let (basis, crop) = pdf.crop_geometry(source, location.page)?;
             locations.push(json!({"id":location.id,"page":id,"position":position+1,
-                "query":location.query,"bounds":location.bounds,
-                "display_bounds":location.bounds.transformed(display(crop,pdf.pages[position].rotation))}));
+                "query":location.query,"bounds":basis.translate_crop_bounds(location.bounds,crop),
+                "display_bounds":location.bounds.transformed(basis.display_in(crop,pdf.pages[position].rotation))}));
         }
         let mut result = json!({"unit":"pt","coordinate_space":"unrotated_crop_top_left_y_down",
             "pages":pages,"locations":locations,"pending_redactions":pdf.redactions.len(),

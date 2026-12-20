@@ -45,6 +45,8 @@ pub(super) const VERBS: &[&str] = &[
     "duplicate-pdf-page",
     "move-pdf-page",
     "rotate-pdf-page",
+    "set-pdf-page-crop",
+    "reset-pdf-page-crop",
     "remove-pdf-page",
     "set-pdf-annotation",
     "remove-pdf-annotation",
@@ -67,7 +69,14 @@ const BOOKMARK_EDITS: &[&str] = &[
 ];
 
 fn requires_revision(verb: &str) -> bool {
-    BOOKMARK_EDITS.contains(&verb) || matches!(verb, "insert-pdf-blank-page" | "duplicate-pdf-page")
+    BOOKMARK_EDITS.contains(&verb)
+        || matches!(
+            verb,
+            "insert-pdf-blank-page"
+                | "duplicate-pdf-page"
+                | "set-pdf-page-crop"
+                | "reset-pdf-page-crop"
+        )
 }
 
 pub(super) fn help() -> Value {
@@ -76,8 +85,12 @@ pub(super) fn help() -> Value {
         "edit":"Stable source page IDs survive moves and quarter-turn rotations. Page positions and search hit numbers start at 1. Removing a page also removes its annotations, saved locations and page bookmarks from the active document. Undo restores them.",
         "page_insertion":{"positions":"Use a one-based destination slot from 1 through page count plus one.",
             "blank":"Insert explicit point dimensions between 1 and 2000 pt independently.",
-            "duplicate":"Copy source artwork and the current rotation to an independent page. Pages with annotations, OCR, interactive widgets or pending redactions are refused. Shared artwork cannot be marked for redaction while other copies remain.",
+            "duplicate":"Copy source artwork, current rotation and crop to an independent page. Pages with annotations, OCR, interactive widgets or pending redactions are refused. Shared artwork cannot be marked for redaction while other copies remain.",
             "batch":{"op":"edit_pdf","edit":{"kind":"insert_blank_page","at":2,"width":115,"height":95}}},
+        "page_crop":{"coordinates":"Absolute unrotated PDF points [left,bottom,right,top] inside MediaBox; y increases upwards.",
+            "reset":"Restore the original source crop. Changes are revision-guarded and undoable.",
+            "scope":"The crop hides content in previews and local search. Ordinary PDF export retains source artwork and searchable content outside the crop. Changes that clip annotations, saved search locations or form widgets are refused. Pages with saved recognition or pending redactions cannot change crop.",
+            "batch_example":{"op":"edit_pdf","edit":{"kind":"set_page_crop","page":"page-5","bounds":[15,35,190,135]}}},
         "bookmarks":"Read and edit an ordered flat outline of local page destinations. New or retargeted bookmarks fit the whole page. Existing checked /Fit and /XYZ destinations persist through edited PDF export. Unsupported outlines block editable export. Image-only redaction export contains no outline titles or destinations.",
         "search":"Case-insensitive, whitespace-normalized matches from supported simple font text. Reports missing or simplified content per page. Search locations save a result's source coordinates and stable page ID.",
         "signatures":"Sign a saved PDF copy with a local PKCS#12 identity. Supply its passphrase on standard input. Inspect signature integrity and byte coverage on a local PDF without assessing certificate trust.",
@@ -264,6 +277,22 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             vec![option("degrees", "signed-multiple-of-90", true)],
             "FILE ID --degrees N",
             "field.json page-5 --degrees 90",
+        ),
+        "set-pdf-page-crop" => (
+            vec![file, page()],
+            vec![option(
+                "box",
+                "left,bottom,right,top-absolute-unrotated-pdf-points",
+                true,
+            )],
+            "FILE PAGE --box LEFT,BOTTOM,RIGHT,TOP",
+            "field.json page-5 --box 15,35,190,135 --if-revision 3",
+        ),
+        "reset-pdf-page-crop" => (
+            vec![file, page()],
+            vec![],
+            "FILE PAGE",
+            "field.json page-5 --if-revision 4",
         ),
         "remove-pdf-page" => (vec![file, page()], vec![], "FILE ID", "field.json page-7"),
         "set-pdf-annotation" => (
@@ -749,6 +778,11 @@ fn edit(verb: &str, id: &str, mut flags: BTreeMap<&str, &str>) -> Result<Value> 
         "rotate-pdf-page" => {
             json!({"kind":"rotate_page","page":id,"degrees":required(&mut flags,"--degrees")?.parse::<i32>().map_err(|_|"--degrees requires signed integer degrees")?})
         }
+        "set-pdf-page-crop" => {
+            let bounds = box_coordinates(&mut flags, "--box")?;
+            json!({"kind":"set_page_crop","page":id,"bounds":bounds})
+        }
+        "reset-pdf-page-crop" => json!({"kind":"reset_page_crop","page":id}),
         "remove-pdf-page" => json!({"kind":"remove_page","page":id}),
         "set-pdf-annotation" => {
             let page = required(&mut flags, "--page")?;
@@ -780,12 +814,16 @@ fn dpi(flags: &mut BTreeMap<&str, &str>) -> Result<u32> {
 }
 
 fn bounds(flags: &mut BTreeMap<&str, &str>) -> Result<Vec<f64>> {
-    let bounds = required(flags, "--bounds")?
+    box_coordinates(flags, "--bounds")
+}
+
+fn box_coordinates(flags: &mut BTreeMap<&str, &str>, option: &str) -> Result<Vec<f64>> {
+    let bounds = required(flags, option)?
         .split(',')
-        .map(|value| finite_number(value, "--bounds"))
+        .map(|value| finite_number(value, option))
         .collect::<Result<Vec<_>>>()?;
     if bounds.len() != 4 {
-        return Err("--bounds requires x0,y0,x1,y1 in points".into());
+        return Err(format!("{option} requires four coordinates in points"));
     }
     Ok(bounds)
 }

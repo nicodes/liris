@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 61cfd9d49ea3516ff8276dc963e55463f2fbc2f3d0a07b4235a7515251d5345d -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 96f8c47b9501194b9c505d35170ea26d46f78cd74253f762759241e998ddc0a8 -->
 
 # Liris
 
@@ -186,6 +186,18 @@ liris sculpt fit-camera scene.json --width 1600 --height 900 --margin 48 --camer
 ```
 
 The CLI reports the suggested pose and pixel bounds in left, top, right, bottom order. Pass that pose to `add-camera` or `set-camera` with the reported revision. Use `--object ID` to fit one visible object in the scene. Fit each needed frame when motion changes the composition.
+
+### Crop a PDF page and restore its source crop
+
+In Docs, select a page under **PDF pages → Page crop**. Enter left, bottom, right and top in absolute unrotated PDF points. The coordinates stay fixed when the page rotates. **Restore source crop** returns to the imported page’s crop. A duplicate starts with the same crop and can be changed independently.
+
+```text
+liris docs read-pdf survey.json
+liris docs set-pdf-page-crop survey.json page-8 --box 40,20,230,130 --if-revision 0
+liris docs reset-pdf-page-crop survey.json page-8 --if-revision 1
+```
+
+Each change uses one Undo step. Keep annotations, form widgets and saved search locations inside the visible page. Pages with saved recognition or pending redactions keep their current crop. Cropping hides artwork and text in Liris’s page preview and search. Ordinary PDF export still contains the underlying content.
 
 ### Preserve imported PDF annotations
 

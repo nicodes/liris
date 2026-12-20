@@ -29,6 +29,21 @@ const PdfEditor = (() => {
             <button id="pdf-move-down" type="button">Move later</button>
             <button id="pdf-remove-page" type="button">Remove page</button>
           </div>
+          <details id="pdf-page-crop">
+            <summary>Page crop</summary>
+            <form id="pdf-page-crop-form">
+              <label>Crop box (absolute PDF points)
+                <input id="pdf-crop-box" type="text" inputmode="text" required aria-describedby="pdf-crop-help pdf-crop-media">
+              </label>
+              <small id="pdf-crop-media"></small>
+              <p id="pdf-crop-help">Enter left, bottom, right and top. Coordinates stay fixed when the page rotates. The crop hides content from view. The exported PDF still contains it.</p>
+              <small id="pdf-crop-lock" hidden>Pages with saved recognition or pending redactions cannot change crop.</small>
+              <div class="pdf-actions">
+                <button id="pdf-apply-crop" type="submit">Apply crop</button>
+                <button id="pdf-reset-crop" type="button">Restore source crop</button>
+              </div>
+            </form>
+          </details>
           <details id="pdf-page-insert">
             <summary>Insert pages</summary>
             <form id="pdf-page-insert-form">
@@ -559,6 +574,12 @@ const PdfEditor = (() => {
       el('move-up').disabled = page.position <= 1
       el('move-down').disabled = page.position >= data.pages.length
       el('remove-page').disabled = data.pages.length <= 1
+      el('crop-box').value = page.crop_box.join(', ')
+      el('crop-box').readOnly = page.crop_locked
+      el('crop-media').textContent = `Media box ${page.media_box.join(', ')} · Source crop ${page.source_crop_box.join(', ')}`
+      el('crop-lock').hidden = !page.crop_locked
+      el('apply-crop').disabled = page.crop_locked
+      el('reset-crop').disabled = page.crop_locked || !page.crop_edited
       el('insert-position').max = data.pages.length + 1
       el('insert-position').value = page.position + 1
       el('insert-blank').disabled = el('duplicate-page').disabled = data.pages.length >= 256
@@ -625,6 +646,10 @@ const PdfEditor = (() => {
       status('Loading saved PDF…')
       const info = await api.request(endpoint('pdf-pages'), {cache:'no-store'})
       if (!dialog.open) return
+      const previousCrops = new Map(documentPdf?.pages.map(page => [page.id,page.crop_box.join(',')]))
+      if (info.pages.some(page => previousCrops.has(page.id) && previousCrops.get(page.id) !== page.crop_box.join(','))) {
+        clearSearch()
+      }
       const positions = new Map(info.pages.map(page => [page.id, page.position]))
       if (selectedHit && !positions.has(selectedHit.page)) {
         selectedHit = null
@@ -926,6 +951,22 @@ const PdfEditor = (() => {
     click('move-up', () => commit({kind:'move_page',page:selectedId,to:selectedPage().position-1}))
     click('move-down', () => commit({kind:'move_page',page:selectedId,to:selectedPage().position+1}))
     click('remove-page', () => commit({kind:'remove_page',page:selectedId}))
+    submit('page-crop-form', () => {
+      const values = el('crop-box').value.split(',')
+      const bounds = values.map(Number)
+      if (values.length !== 4 || values.some(value => !value.trim()) || bounds.some(value => !Number.isFinite(value))) {
+        error('Enter four finite crop coordinates separated by commas.')
+        return
+      }
+      if (selectedPage() && !selectedPage().crop_locked) {
+        commit({kind:'set_page_crop',page:selectedId,bounds})
+      }
+    })
+    click('reset-crop', () => {
+      if (selectedPage()?.crop_edited && !selectedPage().crop_locked) {
+        commit({kind:'reset_page_crop',page:selectedId})
+      }
+    })
     el('preview').addEventListener('error', () => {
       if (!selectedPage() || !dialog.open) return
       el('preview-warning').hidden = false
