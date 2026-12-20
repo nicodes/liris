@@ -5504,3 +5504,22 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   overflow: auto;
   overflow-wrap: anywhere;
 }
+
+#photo-develop-variants {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#photo-develop-variants label {
+  display: block;
+  margin-block-start: .5rem;
+}
+
+#photo-develop-variants :is(input,select) {
+  width: 100%;
+  min-width: 0;
+}
+
+#photo-develop-variants dd {
+  margin-inline-start: 1rem;
+}

@@ -3485,6 +3485,15 @@ impl ProjectFile {
                             .into(),
                     ));
                 }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::PhotoDevelopVariant(_)))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Develop variant edits require an expected revision".into(),
+                    ));
+                }
                 if changes
                     .iter()
                     .any(|change| matches!(change, Change::GroupSubtotals(_)))

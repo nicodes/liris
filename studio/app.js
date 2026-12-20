@@ -22337,6 +22337,8 @@ function setupPhotoCatalogCrop() {
   new ResizeObserver(()=>{if (photoDevelopSession?.cropFrame)syncPhotoDevelop()}).observe(overlay.parentElement)
 }
 
+let photoDevelopVariants
+
 function photoDevelopDialog() {
   return `<dialog id="photo-develop-dialog" aria-labelledby="photo-develop-heading">
     <header class="photo-library-heading"><div><h2 id="photo-develop-heading">Develop photo</h2><p id="photo-develop-name" class="muted"></p></div>
@@ -22360,6 +22362,7 @@ function photoDevelopDialog() {
         ${photoCatalogOpticsEditor()}
         ${photoToneCurveEditor()}
         ${photoLocalMaskEditor()}
+        ${photoDevelopVariantsMarkup()}
         <button type="button" id="photo-develop-reset">Reset development</button>
         <p class="muted">Adjustments use the library original. Reset development also clears the crop. Changes apply to future placements.</p>
       </form>
@@ -22432,6 +22435,7 @@ function syncPhotoDevelop() {
   const photo=libraryPhoto(session.id), dirty=pendingPhotoDevelopment(session), stale=session.revision!==doc.revision
   const values=photoDevelopValues(session,photo)
   const blocked=session.applying || !photo || mode!=='photo' || stale
+  photoDevelopVariants?.sync()
   const conflict=Boolean(stale && photo && photoMaskConflict(session,photo))
   const curveConflict=Boolean(stale && photo && photoCurveConflict(session,photo))
   const opticsConflict=Boolean(stale && photo && photoCatalogOpticsConflict(session,photo))
@@ -22621,6 +22625,41 @@ function setupPhotoDevelopment() {
   setupPhotoCatalogOptics()
   setupPhotoCatalogCrop()
   const dialog=$('#photo-develop-dialog'),form=$('#photo-develop-form')
+  photoDevelopVariants=setupPhotoDevelopVariants({
+    current:()=>{
+      const session=photoDevelopSession
+      if(!session)return null
+      const photo=libraryPhoto(session.id)
+      return {session,photo,revision:doc.revision,dirty:pendingPhotoDevelopment(session),
+        blocked:!photo||mode!=='photo'||busy||session.applying||session.revision!==doc.revision||session.cropFrame||Boolean(session.maskDrag)}
+    },
+    preview:(change,revision,signal)=>request(projectPrefix+'/preview-edit',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({change,revision}),signal,
+    }),
+    apply:async(change,revision,reportError)=>{
+      const session=photoDevelopSession
+      if(!session||session.revision!==revision||doc.revision!==revision||pendingPhotoDevelopment(session))return false
+      session.applying=true
+      syncPhotoDevelop()
+      try {
+        const saved=await apply([change],revision,reportError)
+        if(saved&&photoDevelopSession===session) {
+          const photo=libraryPhoto(session.id)
+          session.revision=doc.revision
+          session.maskBase=photoMasksSignature(photo)
+          session.curveBase=photoCurveSignature(photo)
+          session.opticsBase=savedPhotoOptics(photo)
+          session.cropBase=photoCropSignature(photo)
+          session.original=false
+          clearPhotoDevelopPreview(session)
+        }
+        return saved
+      } finally {
+        session.applying=false
+        syncPhotoDevelop()
+      }
+    },
+  })
   $('#photo-library-develop').addEventListener('click',openPhotoDevelop)
   form.addEventListener('input',event=>{
     const session=photoDevelopSession, key=event.target.dataset.developField
@@ -22682,6 +22721,7 @@ function setupPhotoDevelopment() {
   dialog.addEventListener('close',()=>{
     if (photoDevelopSession) clearPhotoDevelopPreview(photoDevelopSession)
     photoDevelopSession=undefined
+    photoDevelopVariants.sync()
     $('#photo-develop-image').removeAttribute('src')
     $('#photo-library-develop:enabled')?.focus({preventScroll:true})
   })

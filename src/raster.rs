@@ -34,7 +34,7 @@ use crate::{
 
 mod adjust;
 mod brush;
-mod catalog;
+pub(crate) mod catalog;
 mod heal_solver;
 pub(crate) use catalog::{
     AddPhoto, Photo, PhotoImportWork, PhotoLibrary, PlacePhoto, SavePhotoFilter, SetPhoto,
@@ -57,8 +57,9 @@ pub use catalog::{
     PhotoPrintStack, PhotoPrintTemplate, PhotoQuery,
 };
 pub use catalog::{
-    PHOTO_MAX_LOCAL_COMPONENTS, PHOTO_MAX_LOCAL_MASKS, PHOTO_MAX_MASK_COMPONENTS,
-    PHOTO_MAX_MASK_WORK, PhotoDevelopmentEdit, PhotoExportFormat, PhotoLocalMask,
+    PHOTO_MAX_DEVELOP_VARIANTS, PHOTO_MAX_LIBRARY_DEVELOP_VARIANTS, PHOTO_MAX_LOCAL_COMPONENTS,
+    PHOTO_MAX_LOCAL_MASKS, PHOTO_MAX_MASK_COMPONENTS, PHOTO_MAX_MASK_WORK, PhotoDevelopmentEdit,
+    PhotoExportFormat, PhotoLocalMask,
 };
 pub use catalog::{
     PHOTO_MAX_SMART_ALBUMS, PHOTO_SMART_MAX_DEPTH, PHOTO_SMART_MAX_NODES, PHOTO_SMART_MAX_TEXT,

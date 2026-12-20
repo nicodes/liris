@@ -289,7 +289,8 @@ use raster::{
     SampleMode, Stroke,
 };
 pub use raster::{
-    JPEG_IMPORT_MAX_BYTES, PHOTO_IMPORT_MAX_BATCH_BYTES, PHOTO_MAX_ALBUMS, PHOTO_MAX_FILTERS,
+    JPEG_IMPORT_MAX_BYTES, PHOTO_IMPORT_MAX_BATCH_BYTES, PHOTO_MAX_ALBUMS,
+    PHOTO_MAX_DEVELOP_VARIANTS, PHOTO_MAX_FILTERS, PHOTO_MAX_LIBRARY_DEVELOP_VARIANTS,
     PHOTO_MAX_LOCAL_COMPONENTS, PHOTO_MAX_LOCAL_MASKS, PHOTO_MAX_MASK_COMPONENTS,
     PHOTO_MAX_MASK_WORK, PHOTO_MAX_NAME_CHARS, PHOTO_MAX_PHOTOS, PHOTO_MAX_TONE_POINTS,
     PHOTO_PRINT_MAX_CELLS, PHOTO_PRINT_MAX_PAGES, PHOTO_PRINT_MAX_TEMPLATES,
@@ -1896,6 +1897,7 @@ enum Change {
     },
     SetPhoto(raster::SetPhoto),
     DevelopPhoto(PhotoDevelopmentEdit),
+    PhotoDevelopVariant(raster::catalog::develop_variants::Edit),
     SyncPhotoCatalog(PhotoCatalogSync),
     EditPhotoSmartAlbum {
         edit: PhotoSmartAlbumEdit,
@@ -2204,6 +2206,7 @@ impl Change {
             | Self::DetachVirtualCopy { .. }
             | Self::SetPhoto(_)
             | Self::DevelopPhoto(_)
+            | Self::PhotoDevelopVariant(_)
             | Self::SyncPhotoCatalog(_)
             | Self::EditPhotoSmartAlbum { .. }
             | Self::EditPhotoCatalogFields { .. }
@@ -3846,6 +3849,9 @@ impl Document {
             }
             Change::DetachVirtualCopy { id } => self.detach_virtual_copy(&id)?,
             Change::SetPhoto(args) => self.set_photo(args)?,
+            Change::PhotoDevelopVariant(edit) => {
+                self.edit_develop_variant(edit, processed_pixels, &mut photo_work.mask_work)?
+            }
             Change::DevelopPhoto(args) => {
                 self.develop_photo(args, processed_pixels, &mut photo_work.mask_work)?
             }

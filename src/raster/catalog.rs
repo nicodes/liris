@@ -18,6 +18,8 @@ pub use collection_export::{
     PhotoCollectionRow, PhotoCollectionSpec, PhotoCollectionStatus,
 };
 mod crop;
+pub(crate) mod develop_variants;
+pub use develop_variants::{PHOTO_MAX_DEVELOP_VARIANTS, PHOTO_MAX_LIBRARY_DEVELOP_VARIANTS};
 mod development;
 mod fields;
 pub use fields::{
@@ -242,6 +244,12 @@ pub(crate) struct Photo {
         skip_serializing_if = "Option::is_none"
     )]
     crop: Option<Crop>,
+    #[serde(
+        default,
+        deserialize_with = "develop_variants::deserialize",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    develop_variants: Vec<develop_variants::Variant>,
     pub(crate) width: u32,
     pub(crate) height: u32,
     #[serde(default, skip_serializing_if = "fields::Editorial::is_empty")]
@@ -477,7 +485,19 @@ impl PhotoLibrary {
                 .map(|f| (f.id.as_str(), f.name.as_str())),
             "filter",
         )?;
+        if self
+            .photos
+            .iter()
+            .map(|photo| photo.develop_variants.len())
+            .sum::<usize>()
+            > PHOTO_MAX_LIBRARY_DEVELOP_VARIANTS
+        {
+            return Err(format!(
+                "A library can retain at most {PHOTO_MAX_LIBRARY_DEVELOP_VARIANTS} develop variants"
+            ));
+        }
         for photo in &self.photos {
+            develop_variants::validate(photo)?;
             if let Some(id) = &photo.copy_of {
                 let origin = &self.photos[self.photo_index(id)?];
                 if origin.copy_of.is_some()
@@ -798,6 +818,7 @@ impl Document {
             master_curve: None,
             optics: None,
             crop: None,
+            develop_variants: Vec::new(),
             width: image.width,
             height: image.height,
             editorial: fields::Editorial::default(),
@@ -830,6 +851,7 @@ impl Document {
         }
         copy.id = id;
         copy.name = name;
+        copy.develop_variants.clear();
         library.photos.push(copy);
         Ok(())
     }

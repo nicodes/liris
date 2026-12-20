@@ -4,6 +4,7 @@ pub(crate) mod catalog_sync;
 pub(crate) mod collection_export;
 pub(crate) mod contact_sheet;
 pub(crate) mod depth;
+pub(crate) mod develop_variants;
 pub(crate) mod development;
 pub(crate) mod dimensions;
 pub(crate) mod layer_comps;
@@ -89,6 +90,12 @@ pub(super) const VERBS: &[&str] = &[
     "read-smart-albums",
     "preview-smart-album",
     "edit-smart-album",
+    "list-develop-variants",
+    "save-develop-variant",
+    "preview-develop-variant",
+    "restore-develop-variant",
+    "rename-develop-variant",
+    "remove-develop-variant",
     "preview-catalog-fields",
     "edit-catalog-fields",
     "preview-catalog-sync",

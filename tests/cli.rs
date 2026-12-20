@@ -45200,3 +45200,217 @@ fn canvas_component_override_transfer_is_scoped_and_revision_guarded() {
         "#334455"
     );
 }
+
+#[test]
+fn photo_develop_variants_restore_settings_and_pixels_for_only_one_catalog_entry() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("photo", args);
+    let revision = || {
+        let raw = fs::read(workspace.0.join(PROJECT)).unwrap();
+        serde_json::from_slice::<Value>(&raw).unwrap()["revision"]
+            .as_u64()
+            .unwrap()
+            .to_string()
+    };
+    let state = || {
+        photo(&["photos", PROJECT])["photos"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let export = |id: &str| {
+        let output = workspace
+            .workspace_command("photo", &["export-photo", PROJECT, id, "-"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        output.stdout
+    };
+    photo(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    fs::write(workspace.0.join("source.dng"), support::tiny_linear_dng()).unwrap();
+    fs::write(workspace.0.join("masks.json"),
+        br#"[{"id":"shade","name":"Shade","exposure":-0.125,"components":[{"kind":"linear","start":[0,0],"end":[1,0]}]}]"#).unwrap();
+    for id in ["cedar", "dune"] {
+        photo(&["add-photo", PROJECT, id, "source.dng"]);
+    }
+    let original = state();
+    let raw = fs::read(workspace.0.join(PROJECT)).unwrap();
+    fail(&["save-develop-variant", PROJECT, "cedar", "warm", "Warm"]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), raw);
+    photo(&[
+        "develop",
+        PROJECT,
+        "cedar",
+        "--exposure",
+        "0.5",
+        "--crop",
+        "1,0,1,1",
+        "--masks",
+        "masks.json",
+        "--if-revision",
+        &revision(),
+    ]);
+    let warm = export("cedar");
+    photo(&[
+        "save-develop-variant",
+        PROJECT,
+        "cedar",
+        "warm",
+        "Warm",
+        "--if-revision",
+        &revision(),
+    ]);
+    photo(&[
+        "develop",
+        PROJECT,
+        "cedar",
+        "--reset",
+        "--if-revision",
+        &revision(),
+    ]);
+    photo(&[
+        "develop",
+        PROJECT,
+        "cedar",
+        "--exposure",
+        "1.2",
+        "--if-revision",
+        &revision(),
+    ]);
+    let bright = export("cedar");
+    assert_ne!(bright, warm);
+    photo(&[
+        "save-develop-variant",
+        PROJECT,
+        "cedar",
+        "bright",
+        "Bright",
+        "--if-revision",
+        &revision(),
+    ]);
+    photo(&[
+        "develop",
+        PROJECT,
+        "dune",
+        "--exposure",
+        "-0.5",
+        "--if-revision",
+        &revision(),
+    ]);
+    photo(&[
+        "set-photo",
+        PROJECT,
+        "cedar",
+        "--rating",
+        "4",
+        "--if-revision",
+        &revision(),
+    ]);
+    photo(&[
+        "create-virtual-copy",
+        PROJECT,
+        "cedar",
+        "copy",
+        "--name",
+        "Test copy",
+        "--if-revision",
+        &revision(),
+    ]);
+    assert_eq!(
+        photo(&["list-develop-variants", PROJECT, "copy"])["variants"],
+        json!([])
+    );
+    let other = export("dune");
+    let before = state();
+    let raw = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let rev = revision();
+    let preview = photo(&[
+        "preview-develop-variant",
+        PROJECT,
+        "cedar",
+        "warm",
+        "--if-revision",
+        &rev,
+    ]);
+    assert_eq!(preview["after"]["global"]["exposure"], 0.5);
+    assert_eq!(preview["after"]["masks"][0]["name"], "Shade");
+    assert_eq!(preview["after_size"], json!([1, 1]));
+    fail(&[
+        "restore-develop-variant",
+        PROJECT,
+        "cedar",
+        "warm",
+        "--if-revision",
+        "0",
+    ]);
+    fail(&[
+        "restore-develop-variant",
+        PROJECT,
+        "dune",
+        "warm",
+        "--if-revision",
+        &rev,
+    ]);
+    fail(&[
+        "save-develop-variant",
+        PROJECT,
+        "cedar",
+        "duplicate",
+        "warm",
+        "--if-revision",
+        &rev,
+    ]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), raw);
+    photo(&[
+        "restore-develop-variant",
+        PROJECT,
+        "cedar",
+        "warm",
+        "--if-revision",
+        &rev,
+    ]);
+    assert_eq!(export("cedar"), warm);
+    assert_eq!(export("dune"), other);
+    let after = state();
+    assert_eq!(after[0]["rating"], 4);
+    assert_eq!(after[0]["raw_asset"], original[0]["raw_asset"]);
+    assert_eq!(after[1..], before[1..]);
+    assert_eq!(after[0]["develop_variants"], before[0]["develop_variants"]);
+    photo(&["undo", PROJECT, "--if-revision", &revision()]);
+    assert_eq!(export("cedar"), bright);
+    assert_eq!(state(), before);
+    photo(&["redo", PROJECT, "--if-revision", &revision()]);
+    assert_eq!(state(), after);
+
+    photo(&[
+        "rename-develop-variant",
+        PROJECT,
+        "cedar",
+        "warm",
+        "Window light",
+        "--if-revision",
+        &revision(),
+    ]);
+    photo(&[
+        "remove-develop-variant",
+        PROJECT,
+        "cedar",
+        "warm",
+        "--if-revision",
+        &revision(),
+    ]);
+    assert_eq!(
+        photo(&["list-develop-variants", PROJECT, "cedar"])["variants"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(export("cedar"), warm);
+    photo(&["undo", PROJECT, "--if-revision", &revision()]);
+    assert_eq!(
+        photo(&["list-develop-variants", PROJECT, "cedar"])["variants"][0]["name"],
+        "Window light"
+    );
+}

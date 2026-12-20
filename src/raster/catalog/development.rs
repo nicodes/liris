@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 use crate::{Document, JPEG_DEFAULT_QUALITY, JPEG_MAX_BYTES, jpeg_render::encode_jpeg, present};
 
 use super::{
-    Crop, Optics, Photo, PhotoCatalogCropEdit, PhotoOpticsEdit, PhotoToneCurve, digest,
+    Crop, Optics, Photo, PhotoCatalogCropEdit, PhotoOpticsEdit, PhotoToneCurve,
+    develop_variants::Settings,
+    digest,
     local_masks::{LocalExposure, PhotoLocalMask, optional_masks, validate_masks},
 };
 use crate::raster::{Image, MAX_RASTER_EDIT_PIXELS, decode_rgba, dng, encode_image};
@@ -92,12 +94,12 @@ pub struct PhotoDevelopmentEdit {
     pub(super) crop: Option<PhotoCatalogCropEdit>,
 }
 
-struct EffectiveDevelopment<'a> {
-    global: Development,
-    masks: &'a [PhotoLocalMask],
-    curve: Option<&'a PhotoToneCurve>,
-    optics: Optics,
-    crop: Option<Crop>,
+pub(super) struct EffectiveDevelopment<'a> {
+    pub(super) global: Development,
+    pub(super) masks: &'a [PhotoLocalMask],
+    pub(super) curve: Option<&'a PhotoToneCurve>,
+    pub(super) optics: Optics,
+    pub(super) crop: Option<Crop>,
 }
 
 impl PhotoDevelopmentEdit {
@@ -164,7 +166,7 @@ pub enum PhotoExportFormat {
 }
 
 impl Document {
-    fn render_photo_development(
+    pub(super) fn render_photo_development(
         &self,
         photo: &Photo,
         settings: &EffectiveDevelopment<'_>,
@@ -254,11 +256,37 @@ impl Document {
         let photo = &self.photo_library.photos[index];
         let settings = edit.settings(photo)?;
         let image = self.render_photo_development(photo, &settings, work, mask_work)?;
-        let masks = settings.masks.to_vec();
-        let curve = settings.curve.cloned();
-        let global = settings.global;
-        let optics = settings.optics;
-        let crop = settings.crop;
+        let settings = Settings::copy_effective(&settings);
+        self.persist_photo_settings(index, settings, image);
+        Ok(())
+    }
+
+    pub(super) fn apply_photo_settings(
+        &mut self,
+        index: usize,
+        settings: Settings,
+        work: &mut u64,
+        mask_work: &mut u64,
+    ) -> Result<(), String> {
+        let image = self.render_photo_development(
+            &self.photo_library.photos[index],
+            &settings.effective(),
+            work,
+            mask_work,
+        )?;
+        self.persist_photo_settings(index, settings, image);
+        Ok(())
+    }
+
+    fn persist_photo_settings(&mut self, index: usize, settings: Settings, image: Image) {
+        let Settings {
+            global,
+            masks,
+            curve,
+            optics,
+            crop,
+        } = settings;
+        let photo = &self.photo_library.photos[index];
         let asset = digest(&image.png);
         let source = photo.source_digest().to_owned();
         let (width, height) = (image.width, image.height);
@@ -273,7 +301,6 @@ impl Document {
         photo.master_curve = curve;
         photo.development = (global != Development::NEUTRAL).then_some(global);
         photo.optics = (optics != Optics::default()).then_some(optics);
-        Ok(())
     }
 
     /// Previews an adjustment from the photo's original pixels without editing the document.

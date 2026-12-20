@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: db751170fc34e9b8d4fa1e594d613d606a913acdc11940553ce517ef95f77bc8 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c28ba2bc926ef42ec6c115c72411751cb0efe7a01a79737db444b28fd16c778f -->
 
 # Liris
 
@@ -2539,6 +2539,21 @@ DNG support covers small, single-image classic TIFF files with uncompressed 16-b
 In the Photo library, select a catalog photo and choose **Create virtual copy**. Name the new entry and adjust its development independently. The new copy starts with the selected variant’s settings and continues to point to the first original. Export the entries separately to compare their adjustment choices.
 
 Keep the original while variants refer to it. Use **Detach copy** to turn a variant into an independent catalog entry while preserving its current image and adjustments. Use `photo photos` to inspect origin IDs and `photo create-virtual-copy` or `photo detach-virtual-copy` with the current revision.
+
+### Save named Develop variants
+
+Open **Photo library**, select a photo and choose **Develop → Develop variants**. Save the current development under a name. Later select the variant, use **Review restore** and apply **Restore variant**. Save or discard pending adjustment drafts before using variants. You can rename or remove a saved variant directly.
+
+```text
+liris photo save-develop-variant catalog.json cedar warm 'Warm exposure' --if-revision 6
+liris photo list-develop-variants catalog.json cedar
+liris photo preview-develop-variant catalog.json cedar warm --if-revision 7
+liris photo restore-develop-variant catalog.json cedar warm --if-revision 7
+liris photo rename-develop-variant catalog.json cedar warm 'Window light' --if-revision 8
+liris photo remove-develop-variant catalog.json cedar warm --if-revision 9
+```
+
+Variants remember exposure, white balance, tint, the master tone curve, local masks, manual optics and crop using the selected photo's retained original. The preview reports current and proposed settings, dimensions and the predicted PNG digest. Restore changes only that photo's development in one undoable edit. Catalog metadata, other photos, and pixels on already placed layers keep their own edits. A newly created virtual copy starts with its own empty set of variants. The limits are 16 variants per photo and 256 per library.
 
 ## Adjust exposure in part of a photo
 
