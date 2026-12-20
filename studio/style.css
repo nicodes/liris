@@ -464,6 +464,11 @@ dialog button{background:#ffffff0d}
   transform:translateX(-50%) rotate(45deg);background:var(--accent)}
 .video-marker[aria-current]{background:var(--primary);outline:1px solid var(--ink)}
 .video-marker:hover{background:var(--ink)}
+.video-title-keys fieldset,.video-title-keys label{display:grid;gap:5px;min-width:0}
+.video-title-keys :is(input,textarea){width:100%;min-width:0;box-sizing:border-box}
+.video-title-keys ul{margin:6px 0;padding:0;list-style:none}
+.video-title-keys li{display:grid;gap:4px;margin:6px 0}
+.video-title-key-label{overflow-wrap:anywhere}
 .video-settings .field,.video-channel .field{display:grid;gap:4px}
 .video-settings .field input,.video-channel .field input{width:100%}
 .video-settings select[name="fps-preset"]{width:100%;min-width:0;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:4px;padding:4px}

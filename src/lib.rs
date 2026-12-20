@@ -1172,6 +1172,15 @@ enum Change {
     },
     AddText(AddText),
     AddTitle(typography::AddTitle),
+    SetTitleKey {
+        id: String,
+        frame: u32,
+        text: String,
+    },
+    RemoveTitleKey {
+        id: String,
+        frame: u32,
+    },
     AddSymbol(timeline::symbols::AddSymbol),
     AddComposition(timeline::symbols::AddSymbol),
     SetComposition(timeline::symbols::SetSymbol),
@@ -2054,6 +2063,8 @@ impl Change {
             | Self::SetText(SetText { id, .. })
             | Self::TextOnPath(TextOnPath { id, .. })
             | Self::OutlineText { id, .. }
+            | Self::SetTitleKey { id, .. }
+            | Self::RemoveTitleKey { id, .. }
             | Self::OutlineStroke { id }
             | Self::SetAdjustment { id, .. }
             | Self::Move { id, .. }
@@ -2977,6 +2988,9 @@ impl Document {
             }) {
                 state["layers"][index]["raster"]["frame_asset"] = Value::String(asset.to_owned());
             }
+            if let Some(geometry) = layer.title_key_geometry() {
+                state["layers"][index]["typography"]["title_key_geometry"] = geometry;
+            }
             if let Some(axes) = layer.available_font_axes(&self.font_assets) {
                 state["layers"][index]["typography"]["available_axes"] = axes;
             }
@@ -3126,6 +3140,10 @@ impl Document {
             }
             Change::AddText(args) => self.add_text(args, text_work)?,
             Change::AddTitle(args) => self.add_title(args, text_work)?,
+            Change::SetTitleKey { id, frame, text } => {
+                self.set_title_key(&id, frame, text, text_work)?
+            }
+            Change::RemoveTitleKey { id, frame } => self.remove_title_key(&id, frame)?,
             Change::AddSymbol(args) => self.add_symbol(args, false)?,
             Change::AddComposition(args) => self.add_symbol(args, true)?,
             Change::SetComposition(args) => self.set_composition(args)?,

@@ -13027,7 +13027,7 @@ function chooseTimelineZip(opener) {
 
 function hasMediaImportDrafts() {
   return [boardDrafts, projectColorDrafts, projectColorBindingDrafts, colorModeDrafts, prototypeDrafts, canvasFrameDrafts, canvasFrameItemDrafts, nodeAppearanceDrafts, geometryDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
-    videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, audioDrafts, beatDrafts, docsDrafts, sheetDrafts, slideDrafts].some(drafts => drafts.size > 0)
+    videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, videoTitleDrafts, audioDrafts, beatDrafts, docsDrafts, sheetDrafts, slideDrafts].some(drafts => drafts.size > 0)
     || Boolean(sheetChart?.draft || sheetTable?.draftRevision!==undefined || sheetPivot?.revision!==undefined || adjustmentDraft || videoSettingsDraft || typeDraft || photoLibrarySession?.draft || photoXmpSession?.packet || photoDevelopSession && pendingPhotoDevelopment(photoDevelopSession) || videoTrackSession?.revision!==undefined || fontCollectionSession?.revision!==undefined || sculptDraft || slideOutline?.text.trim())
 }
 
@@ -15488,6 +15488,103 @@ function nativeVideoAdjustmentFrame(art,board) {
     'pointer-events':'none','data-video-native-adjustment':''}))
 }
 
+const videoTitleDrafts = new Map()
+const videoTitleDraftID = id => `${projectPrefix}:${id}`
+
+function sampledTitleLayer(layer) {
+  const text = layer.typography
+  const index = text?.title_keys?.findLastIndex(key => key.frame <= videoFrame) ?? -1
+  const geometry = text?.title_key_geometry?.[index]
+  if (!geometry) return layer
+  return {...layer, d:geometry.d, view_width:geometry.view_width, view_height:geometry.view_height,
+    width:geometry.view_width * (layer.width / layer.view_width),
+    height:geometry.view_height * (layer.height / layer.view_height),
+    typography:{...text,text:text.title_keys[index].text,empty:geometry.empty}}
+}
+
+function videoTitleKeyPanel(layer) {
+  const typography = layer?.typography
+  if (!typography || typography.baseline || !layer.span || !doc.timeline) return ''
+  const {start,end} = layer.span, keys = typography.title_keys ?? []
+  const draft = videoTitleDrafts.get(videoTitleDraftID(layer.id))
+  const current = $('#video-title-key-panel details')
+  const open = current?.dataset.titleLayer === layer.id && current.open
+  const frame = draft?.frame ?? Math.max(start, Math.min(end - 1, videoFrame))
+  const text = draft?.text ?? keys.findLast(key=>key.frame<=frame)?.text ?? typography.text
+  const stale = draft && draft.revision !== doc.revision
+  const readonly = itemLocked(layer) || lockedNodes.has(layer.id)
+  const disabled = readonly || stale
+  const message = stale ? 'The project changed. Discard this draft before changing the saved keys.' : draft?.error
+  return `<details class="block video-title-keys" data-title-layer="${escape(layer.id)}" ${open?'open':''}>
+    <summary>Title text keys${keys.length?' · '+keys.length:''}</summary>
+    <form data-video-title-key="${escape(layer.id)}" data-revision="${draft?.revision ?? doc.revision}">
+      <fieldset ${disabled?'disabled':''}>
+        <legend>Set a held text key</legend>
+        <label class="field">Key frame<input name="frame" type="number" step="1" min="${start}" max="${end-1}" value="${escape(frame)}" required></label>
+        <button type="button" data-action="video-title-playhead">Use playhead</button>
+        <label class="field">Held text<textarea name="text" rows="3" maxlength="4096">${escape(text)}</textarea></label>
+        <button type="submit" class="cta">Save title key</button>
+      </fieldset>
+      <button type="button" data-action="video-title-discard" ${draft?'':'hidden'}>Discard title key draft</button>
+      <p role="status" ${message?'':'hidden'}>${escape(message ?? '')}</p>
+    </form>
+    ${keys.length?`<ul aria-label="Saved title keys">${keys.map(key=>`<li>
+      <span class="video-title-key-label">Frame ${key.frame}${key.frame<start||key.frame>=end?' (trimmed)':''} · ${escape(key.text || '(empty)')}</span>
+      <div class="cluster"><button type="button" data-action="video-title-goto" data-value="${key.frame}" ${draft?'disabled':''} aria-label="Edit title key at frame ${key.frame}">Edit</button>
+      <button type="button" data-action="video-title-remove" data-value="${key.frame}" data-revision="${doc.revision}" ${readonly||draft?'disabled':''} aria-label="Remove title key at frame ${key.frame}">Remove</button></div>
+    </li>`).join('')}</ul>`:''}
+  </details>`
+}
+
+function readVideoTitleDraft(form) {
+  const id = form.dataset.videoTitleKey, key = videoTitleDraftID(id)
+  const prior = videoTitleDrafts.get(key)
+  const draft = {frame:form.elements.frame.value,text:form.elements.text.value,
+    revision:prior?.revision ?? Number(form.dataset.revision)}
+  videoTitleDrafts.set(key,draft)
+  form.querySelector('[data-action="video-title-discard"]').hidden = false
+  form.querySelector('[role="status"]').hidden = true
+  for (const button of form.parentElement.querySelectorAll('[data-action="video-title-goto"],[data-action="video-title-remove"]')) button.disabled = true
+  return draft
+}
+
+async function saveVideoTitleKey(form) {
+  const layer = videoLayer(), id = form.dataset.videoTitleKey
+  if (mode!=='video' || busy || layer?.id!==id || itemLocked(layer) || !form.reportValidity()) return
+  const draft = readVideoTitleDraft(form), key = videoTitleDraftID(id)
+  if (draft.revision !== doc.revision) return
+  const change = {op:'set_title_key',id,frame:Number(draft.frame),text:draft.text}
+  if (await apply([change],draft.revision,message=>{draft.error=message})) videoTitleDrafts.delete(key)
+  panels()
+}
+
+async function videoTitleKeyAction(action, control) {
+  const layer = videoLayer()
+  if (mode!=='video' || !layer?.span || !layer.typography || busy) return
+  const key = videoTitleDraftID(layer.id), form = $('#video-title-key-panel form')
+  if (!form) return
+  const frame = Number(control.dataset.value)
+  if (action==='video-title-discard') {
+    videoTitleDrafts.delete(key)
+    panels()
+    $('#video-title-key-panel [name=text]')?.focus({preventScroll:true})
+  } else if (action==='video-title-playhead') {
+    form.elements.frame.value = Math.max(layer.span.start,Math.min(layer.span.end-1,videoFrame))
+    readVideoTitleDraft(form)
+    form.elements.text.focus({preventScroll:true})
+  } else if (action==='video-title-goto') {
+    const titleKey = layer.typography.title_keys?.find(key=>key.frame===frame)
+    if (!titleKey || videoTitleDrafts.has(key)) return
+    seekVideo(frame)
+    form.elements.frame.value = frame
+    form.elements.text.value = titleKey.text
+    form.elements.text.focus({preventScroll:true})
+  } else if (action==='video-title-remove' && !itemLocked(layer) && !videoTitleDrafts.has(key)) {
+    await apply([{op:'remove_title_key',id:layer.id,frame}],Number(control.dataset.revision))
+    $('#video-title-key-panel summary')?.focus({preventScroll:true})
+  }
+}
+
 function videoInspector() {
   const saved = doc.timeline || {fps: 24, frames: 120}
   const linked = audioClips().some(clip => clip.linked_layer)
@@ -15519,7 +15616,7 @@ function videoInspector() {
     ${revision !== doc.revision ? '<p class="muted" role="status">Timeline changed while editing.</p><button type="button" data-action="video-review-settings">Use latest revision</button>' : ''}
     ${linked ? '<p id="video-linked-fps" class="muted">Unlink all paired clips to change the frame rate.</p>' : ''}
     <p class="muted">Animation is shown here. Draw, Canvas, and Photo show the original artwork.</p>
-  </section>${videoAdjustmentInspector(layer)}${layer?.adjustment?'':videoSpanInspector()}<div id="video-key-panel">${layer?.adjustment?'':videoKeyInspector()}</div>${showStroke?`<section class="block video-stroke-style">${strokeStyleForm(layer)}</section>`:''}`
+  </section>${videoAdjustmentInspector(layer)}${layer?.adjustment?'':videoSpanInspector()}<div id="video-title-key-panel">${videoTitleKeyPanel(layer)}</div><div id="video-key-panel">${layer?.adjustment?'':videoKeyInspector()}</div>${showStroke?`<section class="block video-stroke-style">${strokeStyleForm(layer)}</section>`:''}`
 }
 
 const videoMotionProperties = ['rotation', 'scale_x', 'scale_y', 'anchor_x', 'anchor_y']
@@ -34918,7 +35015,7 @@ function scene(art, draft) {
       }
       return {...layer, visible: false, videoInactive: true}
     }
-    return videoLayerPose(sampleVideoLayer(sequenceRasterFrame(layer), poseDraft?.id === id ? poseDraft : null, !playback && videoLayer()?.id === id))
+    return videoLayerPose(sampleVideoLayer(sampledTitleLayer(sequenceRasterFrame(layer)), poseDraft?.id === id ? poseDraft : null, !playback && videoLayer()?.id === id))
   }
   const filled = (layer, attrs = {}) => {
     const layerMask = layer.raster?.mask
@@ -36688,6 +36785,9 @@ function connection(label, offline = false) {
 async function edit(action, changes, revision = doc.revision, reportError = message => say(message, true)) {
   if (busy || drag?.handle || drag?.brush) return
   busy = true
+  // A state reload can rebuild the panel before this save finishes.
+  const titlePanel = mode === 'video' && $('#video-title-key-panel')
+  if (titlePanel) titlePanel.inert = true
   connection('Saving…')
   let saved = false, capture
   try {
@@ -36707,6 +36807,7 @@ async function edit(action, changes, revision = doc.revision, reportError = mess
     say(error.message)
   } finally {
     busy = false
+    if (titlePanel) titlePanel.inert = false
     if (mode === 'audio') syncAudioTransport()
     if (mode === 'video') updateVideoTransport()
     if (mode === 'sculpt' && sculptInspectorTab === 'textures') panels()
@@ -36916,6 +37017,7 @@ document.addEventListener('input', event => {
   if (event.target.id === 'docs-text') { writeDocsDraft('text', event.target.value); return }
   if (rememberSculptEdit(event.target)) return
   const input = event.target
+  if (input.form?.hasAttribute('data-video-title-key')) { readVideoTitleDraft(input.form); return }
   if (rememberAudioEdit(input)) return
   if (rememberVideoLink(input) || rememberVideoSpan(input)) return
   if (rememberVideoPath(input) || rememberVideoHints(input) || rememberVideoShape(input)) return
@@ -36962,6 +37064,11 @@ document.addEventListener('submit', async event => {
     return
   }
   const form = event.target
+  if (form.hasAttribute('data-video-title-key')) {
+    event.preventDefault()
+    await saveVideoTitleKey(form)
+    return
+  }
   if (form.hasAttribute('data-video-adjustment')) {
     event.preventDefault()
     await saveVideoAdjustment(form)
@@ -38272,6 +38379,7 @@ document.addEventListener('click', async event => {
     panels()
     focusControl(videoAdjustmentCreating ? $('[data-video-adjustment] input[name=start]') : $('#video-add-adjustment'))
   }
+  else if (action.startsWith('video-title-')) await videoTitleKeyAction(action, control)
   else if (action.startsWith('video-')) videoAction(action, value, control, event)
   else if (action === 'fit-board') fitBoard(value)
   else if (action === 'review-node-appearance' || action === 'discard-node-appearance') {
@@ -38933,7 +39041,7 @@ function editingField() {
   const field = document.activeElement
   // These forms keep revision-pinned drafts and can be rebuilt during a remote update.
   if (docsComposing) return true
-  if (field?.closest('[data-node-appearance], [data-layer-geometry], #sculpt-transform, #draw-envelope-form')) return false
+  if (field?.closest('[data-video-title-key], [data-node-appearance], [data-layer-geometry], #sculpt-transform, #draw-envelope-form')) return false
   return field?.matches('#inspector :is(input:not(#canvas-frame-wrap,#project-color-collection), textarea, select:not(#video-link-clip,#canvas-frame-item-member,#canvas-frame-lines,#prototype-layer,#prototype-action,#prototype-target,#project-color-token,#project-color-layer,#project-color-field,#project-color-bind-token,#project-color-mode,#project-color-mode-from)), #inspector :is([data-board-form], [data-raster-adjust], [data-video-settings], [data-video-key], [data-video-span], [data-audio-edit]) button:not(#video-keep-area)')
 }
 

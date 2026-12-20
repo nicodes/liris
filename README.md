@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: eccd1d55999a909ce86caf6bad0d161e89d09f2f9ecd556b44ddc34d11a40fc4 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a1e14d53faa5174b6342f2ceb32197a18e8cd74075c7c30058c0a943ae685717 -->
 
 # Liris
 
@@ -709,6 +709,19 @@ liris video edit-motion-controller cut.json '{"kind":"detach","layer":"label","f
 Attach records the controller's position at that frame as the offset origin. Future edits to the controller can change where the picture appears at that frame. Detach keeps the current offset as a constant across the child's keys. The detached picture can move differently on other frames. Undo reverses the edit.
 
 Use one composition and ungrouped 2D layers. Depth, scale, rotation, envelopes, expressions, and motion paths require detaching the layer first. Duplicate and Split retain the controller link. Detach before deleting a linked layer or removing its controller. Export finished frames or a movie to preserve the visible motion. Editable timeline exchange and vector Lottie refuse projects with controllers.
+
+### Hold replacement text on a timed title
+
+Select an editable timed title in **Video**, then open **Title text keys** in the inspector. Enter a frame and replacement text, or use the playhead for the frame. Existing keys can be edited or removed. The base title text appears before the first key. Each key applies from its own frame until the next key. All its text uses the title's saved styling and animation.
+
+```text
+liris video read-title-keys edit.json title --frame 5 --if-revision 3
+liris video set-title-key edit.json title --frame 6 --text 'West pier' --if-revision 3
+liris video set-title-key edit.json title --frame 10 --text 'North pier' --if-revision 4
+liris video remove-title-key edit.json title --frame 6 --if-revision 5
+```
+
+Moving the title shifts every key with it. Trimming retains the keys. A key before the visible span still supplies text until the next key, and extending the span can show trimmed keys again. New keys must lie inside the visible span. An empty value (`--text ''`) hides the title until the following key or the end of the span. The original title still needs visible text. Remove the keys before clearing the title span or outlining the title. Native projects keep the keys editable. Rendered frames, movies and frames-mode Lottie include the held text. Editable OTIO, FCPXML and vector Lottie do not exchange this title animation.
 
 ### Leave a project note
 

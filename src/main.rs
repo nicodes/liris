@@ -504,6 +504,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| video::multicam::describe(verb))
             .or_else(|| video::window_link::describe(verb))
             .or_else(|| video::motion_scene::describe(verb))
+            .or_else(|| video::title_holds::describe(verb))
             .or_else(|| video::controller::describe(verb))
             .or_else(|| video::expression::describe(verb))
             .or_else(|| video::animation_exchange::describe(verb))
@@ -4506,6 +4507,7 @@ fn help(workspace: Workspace) -> Value {
         help["mp4"] = video::quicktime::mp4_help();
         help["prores"] = video::quicktime::prores_help();
         help["captions"] = video::captions::help();
+        help["title_keys"] = video::title_holds::help();
         help["quicktime_import"] = video::movie_import::help();
         help["otio_import"] = video::movie_import::otio_import_help();
         help["timeline_import"] = video::movie_import::timeline_import_help();
@@ -6520,6 +6522,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Audio && matches!(op.as_str(), "record-pcm" | "record-midi") {
         return audio::recording::run(&project, &op, args, expected).map(Some);
+    }
+    if workspace == Workspace::Video && video::title_holds::VERBS.contains(&op.as_str()) {
+        return video::title_holds::run(&project, &op, args, expected);
     }
     let read_only = matches!(
         op.as_str(),

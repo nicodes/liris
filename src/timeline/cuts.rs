@@ -244,6 +244,7 @@ impl Document {
                 }
             }
             if edit.key_shift != 0 {
+                layer.shift_title_keys(edit.key_shift);
                 for key in &mut layer.keyframes {
                     // The planner bounds the first and last frame, keeping all keys in range.
                     key.frame = (i64::from(key.frame) + edit.key_shift) as u32;

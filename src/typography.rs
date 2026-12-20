@@ -19,6 +19,7 @@ use baseline::{Baseline, BaselinePatch, BaselinePlan};
 mod browser;
 mod collections;
 mod glyf_limits;
+mod title_holds;
 pub(crate) use collections::{
     AddFont, AddFontCollection, AddFontFamily, FontCollection, SetFontCollection,
     deserialize_collections,
@@ -26,6 +27,7 @@ pub(crate) use collections::{
 pub use collections::{
     FONT_COLLECTION_DEFAULT_COLOR, FONT_COLLECTION_MAX_NAME_CHARS, FONT_MAX_COLLECTIONS,
 };
+use title_holds::{ShapedTitle, TitleKey};
 mod variations;
 pub use browser::{
     FONT_DEFAULT_SAMPLE, FONT_MAX_BYTES, FONT_SAMPLE_MAX_CHARS, inspect_font, preview_font,
@@ -82,6 +84,10 @@ pub(super) struct Typography {
         skip_serializing_if = "Option::is_none"
     )]
     overflow: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    title_keys: Vec<TitleKey>,
+    #[serde(skip)]
+    title_layouts: Vec<ShapedTitle>,
     #[serde(skip)]
     work: usize,
 }
@@ -278,6 +284,7 @@ impl Typography {
 #[derive(Default)]
 pub(super) struct LayoutValidation {
     seen: HashMap<[u8; 32], usize>,
+    title_layouts: HashMap<[u8; 32], ShapedTitle>,
     work: usize,
 }
 
@@ -305,7 +312,11 @@ impl LayoutValidation {
                 .view_height
                 .ok_or("text layer is missing its logical height")?;
             let mut key = Sha256::new();
-            key.update(serde_json::to_vec(text).map_err(|error| error.to_string())?);
+            let base = text.without_title_keys();
+            key.update(
+                serde_json::to_vec(base.as_ref().unwrap_or(text))
+                    .map_err(|error| error.to_string())?,
+            );
             key.update(width.to_le_bytes());
             key.update(height.to_le_bytes());
             key.update(path.as_str());
@@ -329,6 +340,7 @@ impl LayoutValidation {
                 text.work = self.work - before;
                 self.seen.insert(key, text.work);
             }
+            self.read_title_layouts(text, fonts)?;
         }
         Ok(())
     }
@@ -404,6 +416,7 @@ fn shape_line(
     })
 }
 
+#[derive(Debug)]
 struct Layout {
     width: f64,
     height: f64,
@@ -420,6 +433,20 @@ impl Layout {
         text: &Typography,
         font: &pool::EmbeddedFont,
         work: &mut usize,
+    ) -> Result<Self, String> {
+        Self::shape(text, font, work, false)
+    }
+
+    // Only an explicitly empty held value can hide a timed title.
+    fn held_value(text: &Typography, fonts: &FontPool, work: &mut usize) -> Result<Self, String> {
+        Self::shape(text, fonts.get(&text.font)?, work, text.text.is_empty())
+    }
+
+    fn shape(
+        text: &Typography,
+        font: &pool::EmbeddedFont,
+        work: &mut usize,
+        allow_empty: bool,
     ) -> Result<Self, String> {
         text.validate()?;
         pay(work, text.text.len())?;
@@ -533,7 +560,7 @@ impl Layout {
                 pay(work, outline.segments - before)?;
             }
         }
-        if outline.segments == 0 || !outline.drawable {
+        if !allow_empty && (outline.segments == 0 || !outline.drawable) {
             return Err("text must contain a visible glyph".into());
         }
         Ok(Self {
@@ -624,7 +651,7 @@ impl Layer {
     pub(super) fn empty_path_text(&self) -> bool {
         self.typography
             .as_ref()
-            .is_some_and(|text| text.baseline.is_some())
+            .is_some_and(|text| text.baseline.is_some() || !text.title_keys.is_empty())
             && self
                 .d
                 .as_ref()
@@ -637,13 +664,22 @@ impl Document {
         self.layers
             .iter()
             .filter_map(|layer| layer.typography.as_ref())
-            .map(|text| text.work)
+            .map(|text| text.work + text.title_layout_work())
             .sum()
     }
 
     pub(super) fn validate_typography_budget(&self) -> Result<(), String> {
         if self.typography_work() > MAX_LAYOUT_WORK {
             return Err("document exceeds the text layout work limit".into());
+        }
+        let outlines: usize = self
+            .layers
+            .iter()
+            .filter_map(|layer| layer.typography.as_ref())
+            .map(Typography::title_outline_bytes)
+            .sum();
+        if outlines > title_holds::MAX_TITLE_OUTLINE_BYTES {
+            return Err("document exceeds the held title outline budget".into());
         }
         Ok(())
     }
@@ -764,6 +800,8 @@ impl Document {
             align: args.align,
             baseline: None,
             overflow: None,
+            title_keys: Vec::new(),
+            title_layouts: Vec::new(),
             work: 0,
         };
         let before = *work;
@@ -846,6 +884,8 @@ impl Document {
             align: args.align,
             baseline: Some(baseline),
             overflow: None,
+            title_keys: Vec::new(),
+            title_layouts: Vec::new(),
             work: 0,
         };
         let before = *work;
@@ -930,6 +970,7 @@ impl Document {
         let before = *work;
         let layout = Layout::new(&text, &self.font_assets, work)?;
         text.work = *work - before;
+        text.refresh_titles(&self.font_assets, work)?;
         let layer = &mut self.layers[index];
         if text.baseline.is_none() {
             layer.width = layout.width * (layer.width / layer.view_width.expect("validated path"));
@@ -947,6 +988,9 @@ impl Document {
     pub(super) fn outline_text(&mut self, id: &str) -> Result<(), String> {
         let index = self.unlocked_index(id)?;
         let layer = &mut self.layers[index];
+        if layer.has_title_keys() {
+            return Err("remove title text keys before outlining the title".into());
+        }
         let empty = layer.empty_path_text();
         if layer.typography.take().is_none() {
             return Err(format!("layer {id:?} is not editable text"));

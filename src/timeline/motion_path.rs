@@ -250,19 +250,27 @@ impl Layer {
     }
 
     pub(in crate::timeline) fn keyframe_extent(&self) -> Option<(u32, u32)> {
-        let first = self.keyframes.first()?.frame;
-        let last = self.keyframes.last()?.frame;
-        let end = self
+        let motion = self
             .keyframes
-            .iter()
-            .rev()
-            .find_map(|key| {
-                key.motion_path
-                    .as_ref()
-                    .map(|path| key.frame + path.duration())
-            })
-            .unwrap_or(last);
-        Some((first, last.max(end)))
+            .first()
+            .zip(self.keyframes.last())
+            .map(|(first, last)| {
+                let end = self
+                    .keyframes
+                    .iter()
+                    .rev()
+                    .find_map(|key| {
+                        key.motion_path
+                            .as_ref()
+                            .map(|path| key.frame + path.duration())
+                    })
+                    .unwrap_or(last.frame);
+                (first.frame, last.frame.max(end))
+            });
+        match (motion, self.title_key_extent()) {
+            (Some((a, b)), Some((c, d))) => Some((a.min(c), b.max(d))),
+            (motion, None) | (None, motion) => motion,
+        }
     }
 }
 

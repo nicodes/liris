@@ -148,6 +148,7 @@ impl Document {
                     instance.source_origin = Some(origin);
                 }
             }
+            layer.shift_title_keys(plan.key_shift);
             for key in &mut layer.keyframes {
                 key.frame = (i64::from(key.frame) + plan.key_shift) as u32;
             }

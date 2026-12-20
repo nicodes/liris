@@ -856,6 +856,7 @@ impl Document {
                     )
                 })?;
             }
+            layer.validate_title_keys(timeline)?;
             if let Some(last) = layer.keyframes.last()
                 && last.frame >= timeline.frames
             {
@@ -879,6 +880,9 @@ impl Document {
             .filter(|instance| instance.source_origin.is_some())
             .map(|instance| self.composition_bounds(instance))
             .transpose()?;
+        if layer.has_title_keys() {
+            return Err("remove title text keys before clearing the title span".into());
+        }
         let source_bounds = layer_sequence(layer)
             .map(|sequence| sequence.bounds())
             .transpose()?
@@ -1021,9 +1025,13 @@ impl Document {
         }
         let (mut shape_keys, mut contour_cost) = (0, 0);
         for layer in self.layers.iter().filter(|layer| {
-            layer.span.is_some() || !layer.keyframes.is_empty() || layer_sequence(layer).is_some()
+            layer.span.is_some()
+                || !layer.keyframes.is_empty()
+                || layer.has_title_keys()
+                || layer_sequence(layer).is_some()
         }) {
             let timeline = self.require_timeline()?;
+            layer.validate_title_keys(timeline)?;
             if let Some(sequence) = layer_sequence(layer) {
                 let span = layer.span.ok_or_else(|| {
                     format!(
@@ -1139,6 +1147,7 @@ impl Document {
                     )
                 })?);
             }
+            layer.apply_title_hold(frame)?;
             let expression = self.expressions.get(&layer.id);
             if layer.keyframes.is_empty() && expression.is_none() {
                 continue;

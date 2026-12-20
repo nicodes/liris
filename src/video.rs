@@ -28,6 +28,7 @@ pub(crate) mod sequence;
 pub(crate) mod speech;
 pub(crate) mod sprite_sheet;
 pub(crate) mod symbols;
+pub(crate) mod title_holds;
 pub(crate) mod tracks;
 pub(crate) mod transcripts;
 pub(crate) mod window_link;
@@ -232,6 +233,9 @@ pub(super) const VERBS: &[&str] = &[
     "import-captions",
     "export-captions",
     "add-title",
+    "read-title-keys",
+    "set-title-key",
+    "remove-title-key",
     "set-text",
     "save-tracks",
     "add-track",
