@@ -21690,6 +21690,8 @@ const libraryPhoto=id=>photoLibraryState().photos.find(photo=>photo.id===id)
 const libraryAlbum=id=>photoLibraryState().albums.find(album=>album.id===id)
 const libraryQueryAlbums=()=>[...photoLibraryState().albums,...(photoLibraryState().smart_albums || [])]
 const libraryQueryAlbum=id=>libraryQueryAlbums().find(album=>album.id===id)
+const libraryTrash=()=>(photoLibraryState().trash || []).map(entry=>entry.photo)
+const libraryReservedPhotos=()=>[...photoLibraryState().photos,...libraryTrash()]
 const libraryStacks=()=>photoLibraryState().stacks || []
 const libraryFilter=id=>photoLibraryState().filters.find(filter=>filter.id===id)
 const libraryAsset=asset=>/^[a-f0-9]{64}$/.test(asset)?`${projectPrefix}/assets/${asset}.png`:''
@@ -23463,6 +23465,7 @@ function photoLibraryDialog() {
       <label>Saved filter<select id="photo-library-filter"></select></label>
     </div>
     <div class="photo-library-actions">
+      <button type="button" id="photo-recovery-open" aria-haspopup="dialog">Recently deleted</button>
       <button type="button" id="photo-stack-open" aria-haspopup="dialog">Photo stacks…</button>
       <label id="photo-library-show-stacks" hidden><input type="checkbox" id="photo-library-all-stack-photos"> Show all photos</label>
     </div>
@@ -23496,6 +23499,7 @@ function photoLibraryDialog() {
             <button type="button" id="photo-library-place">Place on canvas</button>
             <button type="button" id="photo-library-copy-open">Create virtual copy…</button>
             <button type="button" id="photo-library-detach" hidden>Detach copy</button>
+            <button type="button" id="photo-recovery-move" aria-haspopup="dialog">Move to trash</button>
             <button type="button" id="photo-library-remove">Remove</button></div>
           <p class="muted" id="photo-library-origin" hidden></p>
           <p class="muted">Placing makes an editable copy and keeps the library photo.</p>
@@ -23638,6 +23642,7 @@ function syncPhotoLibrary() {
   $('#photo-library-count').textContent=shown.length===photos.length?`${photos.length} ${photos.length===1?'photo':'photos'}`:`${shown.length} of ${photos.length} photos`
   $('#photo-library-more').hidden=visible.length===shown.length
   $('#photo-stack-open').disabled=allBlocked || Boolean(draft)
+  $('#photo-recovery-open').disabled=allBlocked || Boolean(draft)
   $('#photo-library-show-stacks').hidden=!plain || !stacks.some(stack=>stack.collapsed)
   $('#photo-library-all-stack-photos').disabled=allBlocked || Boolean(draft)
   $('#photo-library-all-stack-photos').checked=Boolean(session.showAllStackPhotos)
@@ -23674,6 +23679,7 @@ function syncPhotoLibrary() {
   $('#photo-library-sync-open').disabled=photoBlocked || photos.length<2
   $('#photo-library-fields-open').disabled=photoBlocked
   $('#photo-library-remove').disabled=photoBlocked || copies>0
+  $('#photo-recovery-move').disabled=photoBlocked
   $('#photo-library-copy-open').disabled=photoBlocked || photos.length>=128
   $('#photo-library-detach').hidden=!photo?.copy_of
   $('#photo-library-detach').disabled=photoBlocked
@@ -23843,7 +23849,7 @@ async function commitPhotoLibrary(action) {
       syncPhotoLibrary()
       return
     }
-    change={op:'create_virtual_copy',source:draft.id,id:makeLibraryId('photo-',photos)(),name}
+    change={op:'create_virtual_copy',source:draft.id,id:makeLibraryId('photo-',libraryReservedPhotos())(),name}
   } else if (collectionAction && draft?.kind===(action==='save-album'?'album':'filter')) {
     const name=draft.name.trim()
     if (!validLibraryName(name)) {
@@ -23880,7 +23886,7 @@ async function commitPhotoLibrary(action) {
   try {
     let changes
     if (action==='import') {
-      const next=makeLibraryId('photo-',photos)
+      const next=makeLibraryId('photo-',libraryReservedPhotos())
       changes=[]
       for (const file of draft.files) changes.push({op:'add_photo',id:next(),name:file.name,image_data:await fileBase64(file)})
     } else changes=[change]
@@ -23948,6 +23954,19 @@ function setupPhotoLibrary() {
   PhotoPrint.bind()
   PhotoLayerComps.bind()
   setupPhotoXmp()
+  PhotoTrash.setup({
+    context:()=>({photos:photoLibraryState().photos,trash:libraryTrash(),
+      selected:photoLibrarySession?.photo,revision:doc?.revision,project:projectPrefix,
+      allowed:mode==='photo' && Boolean(photoLibrarySession)}),
+    apply:(edit,revision,onError)=>apply([{op:'edit_photo_trash',edit}],revision,onError),
+    refresh:reloadState,
+    notify:edit=>{
+      if (!photoLibrarySession) return
+      if (edit.action==='restore') photoLibrarySession.photo=edit.id
+      photoLibrarySession.message=edit.action==='restore'?'Restored photo.':'Moved photo to Recently deleted.'
+      photoLibraryChanged()
+    }
+  })
   PhotoStacks.setup({
     context:()=>({photos:photoLibraryState().photos,stacks:libraryStacks(),
       selected:photoLibrarySession?.photo,revision:doc?.revision,project:projectPrefix,
@@ -24013,7 +24032,7 @@ function setupPhotoLibrary() {
       return {draft,revision:doc.revision,blocked:busy||session.saving||Boolean(draft.raw&&!draft.consent)}
     },
     prepare:async (draft,duplicates,recipe)=>{
-      const next=makeLibraryId('photo-',photoLibraryState().photos)
+      const next=makeLibraryId('photo-',libraryReservedPhotos())
       const photos=[]
       for(const file of draft.files)photos.push({id:next(),name:file.name,image_data:await fileBase64(file)})
       return {op:'import_photo_choices',duplicates,photos,...(Object.keys(recipe).length?{recipe}:{})}
@@ -37169,6 +37188,7 @@ function update(next) {
   photoDevelopmentChanged()
   syncPhotoXmp()
   PhotoCatalogSync.sync()
+  PhotoTrash.sync()
   PhotoStacks.sync()
   PhotoSmartAlbums.sync()
   PhotoCatalogFields.sync()
@@ -38044,10 +38064,10 @@ function cliCommands(cli, filePath, shell) {
       commandFor('photo', 'import', 'new-import.json', 'source.jpg'),
       command('photos','--rating','3','--rating-op','at-least','--if-revision',String(doc.revision)),
       command('export-slides','photo-album.pptx','--layout','4title','--captions','--if-revision',String(doc.revision)),
-      command('add-photo',makeLibraryId('photo-',photoLibraryState().photos)(),'source.jpg','--if-revision',String(doc.revision)),
+      command('add-photo',makeLibraryId('photo-',libraryReservedPhotos())(),'source.jpg','--if-revision',String(doc.revision)),
       ...(photoLibraryState().photos[0] ? [
         ...(photoLibraryState().photos.length<128?[command('create-virtual-copy',photoLibraryState().photos[0].id,
-          makeLibraryId('photo-',photoLibraryState().photos)(),'--name','Alternate grade','--if-revision',String(doc.revision))]:[]),
+          makeLibraryId('photo-',libraryReservedPhotos())(),'--name','Alternate grade','--if-revision',String(doc.revision))]:[]),
         command('preview-xmp',photoLibraryState().photos[0].id,'source.xmp','--scope','metadata','--if-revision',String(doc.revision)),
         command('export-xmp',photoLibraryState().photos[0].id,'saved-photo.xmp','--if-revision',String(doc.revision)),
         command('preview-development',photoLibraryState().photos[0].id,'preview.png','--exposure','0.5','--if-revision',String(doc.revision)),

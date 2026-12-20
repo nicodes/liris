@@ -38,7 +38,9 @@ mod optics;
 mod print_layout;
 mod smart_album;
 mod stacks;
+mod trash;
 pub use stacks::{PHOTO_MAX_STACKS, PHOTO_STACK_MAX_MEMBERS, PhotoStackEdit};
+pub use trash::{PHOTO_MAX_TRASH, PhotoTrashEdit};
 mod sync;
 pub use smart_album::{
     PHOTO_MAX_SMART_ALBUMS, PHOTO_SMART_MAX_DEPTH, PHOTO_SMART_MAX_NODES, PHOTO_SMART_MAX_TEXT,
@@ -322,6 +324,12 @@ pub(crate) struct PhotoLibrary {
         skip_serializing_if = "Vec::is_empty"
     )]
     stacks: Vec<stacks::Stack>,
+    #[serde(
+        default,
+        deserialize_with = "trash::deserialize",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    trash: Vec<trash::TrashEntry>,
     #[serde(default, skip_serializing_if = "print_layout::PhotoPrints::is_empty")]
     print: print_layout::PhotoPrints,
     #[serde(
@@ -488,6 +496,7 @@ impl PhotoLibrary {
             && self.filters.is_empty()
             && self.smart_albums.is_empty()
             && self.stacks.is_empty()
+            && self.trash.is_empty()
             && self.print.is_empty()
             && self.mask_effects.is_empty()
     }
@@ -503,6 +512,7 @@ impl PhotoLibrary {
         )?;
         self.validate_smart_albums(&album_ids)?;
         self.validate_stacks(&photo_ids)?;
+        self.validate_trash(&photo_ids)?;
         mask_effects::validate(&self.mask_effects)?;
         check_records(
             self.filters
@@ -511,8 +521,7 @@ impl PhotoLibrary {
             "filter",
         )?;
         if self
-            .photos
-            .iter()
+            .retained_photos()
             .map(|photo| photo.develop_variants.len())
             .sum::<usize>()
             > PHOTO_MAX_LIBRARY_DEVELOP_VARIANTS
@@ -521,7 +530,7 @@ impl PhotoLibrary {
                 "A library can retain at most {PHOTO_MAX_LIBRARY_DEVELOP_VARIANTS} develop variants"
             ));
         }
-        for photo in &self.photos {
+        for photo in self.retained_photos() {
             develop_variants::validate(photo)?;
             if let Some(id) = &photo.copy_of {
                 let origin = &self.photos[self.photo_index(id)?];
@@ -614,7 +623,7 @@ impl PhotoLibrary {
     }
 
     pub(super) fn assets(&self) -> impl Iterator<Item = (&str, u32, u32)> {
-        self.photos.iter().flat_map(|photo| {
+        self.retained_photos().flat_map(|photo| {
             let [width, height] = photo.source_size();
             std::iter::once((photo.asset.as_str(), photo.width, photo.height)).chain(
                 photo
@@ -626,7 +635,7 @@ impl PhotoLibrary {
     }
 
     pub(super) fn raw_assets(&self) -> impl Iterator<Item = (&str, u32, u32)> {
-        self.photos.iter().filter_map(|photo| {
+        self.retained_photos().filter_map(|photo| {
             let [width, height] = photo.source_size();
             Some((photo.raw_asset.as_deref()?, width, height))
         })
@@ -781,6 +790,7 @@ impl Document {
         work: &mut PhotoImportWork,
         processed_pixels: &mut u64,
     ) -> Result<(), String> {
+        self.photo_library.check_trashed_id(&args.id)?;
         check_new(
             &self.photo_library.photos,
             "photo",
@@ -875,6 +885,7 @@ impl Document {
         name: String,
     ) -> Result<(), String> {
         let library = &mut self.photo_library;
+        library.check_trashed_id(&id)?;
         check_new(
             &library.photos,
             "photo",
@@ -952,10 +963,19 @@ impl Document {
                 "Photo {id:?} belongs to stack {stack:?}. Update or unstack it before deleting the photo."
             ));
         }
+        library.forget_photo_slot(index);
         library.photos.remove(index);
         library.print.unassign_photo(id);
-        for album in &mut library.albums {
-            album.photos.retain(|member| member != id);
+        for album in 0..library.albums.len() {
+            if let Some(position) = library.albums[album]
+                .photos
+                .iter()
+                .position(|member| member == id)
+            {
+                let album_id = library.albums[album].id.clone();
+                library.forget_album_slot(&album_id, position);
+                library.albums[album].photos.remove(position);
+            }
         }
         Ok(())
     }
@@ -1020,6 +1040,7 @@ impl Document {
                 filter.id
             ));
         }
+        library.forget_album(id);
         library.albums.remove(index);
         Ok(())
     }
@@ -1032,13 +1053,16 @@ impl Document {
     ) -> Result<(), String> {
         let library = &mut self.photo_library;
         library.photo_index(id)?;
-        let index = library.album_index(album)?;
-        let members = &mut library.albums[index].photos;
-        let existing = members.iter().position(|member| member == id);
+        let album_index = library.album_index(album)?;
+        let existing = library.albums[album_index]
+            .photos
+            .iter()
+            .position(|member| member == id);
         match (include, existing) {
-            (true, None) => members.push(id.to_owned()),
+            (true, None) => library.albums[album_index].photos.push(id.to_owned()),
             (false, Some(index)) => {
-                members.remove(index);
+                library.forget_album_slot(album, index);
+                library.albums[album_index].photos.remove(index);
             }
             (true, Some(_)) => {
                 return Err(format!("photo {id:?} already belongs to album {album:?}"));
@@ -1248,6 +1272,121 @@ mod tests {
         assert!(
             doc.asset_png(original).is_some(),
             "the raster layer retains its original for reset"
+        );
+    }
+
+    #[test]
+    fn photo_trash_preserves_order_through_multiple_deletions_and_album_id_reuse() {
+        let mut doc = Document::new(16, 12).unwrap();
+        let png = png();
+        doc.edit(&[
+            add("cedar", "Cedar.png", &png),
+            add("dune", "Dune.png", &png),
+            add("harbor", "Harbor.png", &png),
+            add("pond", "Pond.png", &png),
+            json!({"op":"add_album","id":"keep","name":"Keep"}),
+            json!({"op":"add_album","id":"reuse","name":"Removed album"}),
+            json!({"op":"include_photo","id":"harbor","album":"keep"}),
+            json!({"op":"include_photo","id":"dune","album":"keep"}),
+            json!({"op":"include_photo","id":"cedar","album":"keep"}),
+            json!({"op":"include_photo","id":"cedar","album":"reuse"}),
+            json!({"op":"set_photo","id":"cedar","rating":4}),
+        ])
+        .unwrap();
+        let change = |action, id| json!({"op":"edit_photo_trash","edit":{"action":action,"id":id}});
+        let before = doc.inspect();
+        assert_eq!(
+            doc.preview_edit(change("trash", "cedar")).unwrap()["photo"]["rating"],
+            4
+        );
+        assert_eq!(doc.inspect(), before);
+        doc.edit(&[change("trash", "dune"), change("trash", "cedar")])
+            .unwrap();
+        assert_eq!(
+            ids(&doc.photos(&PhotoQuery::default(), None).unwrap()),
+            ["harbor", "pond"]
+        );
+        assert!(
+            doc.edit(&[add("cedar", "Conflict.png", &png)])
+                .unwrap_err()
+                .contains("Recently deleted")
+        );
+        doc.edit(&[
+            json!({"op":"remove_photo","id":"harbor"}),
+            json!({"op":"include_photo","id":"pond","album":"keep"}),
+            json!({"op":"remove_album","id":"reuse"}),
+            json!({"op":"add_album","id":"reuse","name":"Replacement album"}),
+            json!({"op":"set_photo","id":"pond","rating":2}),
+            change("restore", "cedar"),
+            change("restore", "dune"),
+        ])
+        .unwrap();
+        let view = doc.photos(&PhotoQuery::default(), None).unwrap();
+        assert_eq!(ids(&view), ["cedar", "dune", "pond"]);
+        assert_eq!(
+            view["albums"][0]["photos"],
+            json!(["dune", "cedar", "pond"])
+        );
+        assert_eq!(view["albums"][1]["photos"], json!([]));
+        assert_eq!(view["photos"][0]["rating"], 4);
+        assert_eq!(view["photos"][2]["rating"], 2);
+    }
+
+    #[test]
+    fn photo_trash_guards_linked_dependencies_and_retains_assets() {
+        let mut doc = Document::new(16, 12).unwrap();
+        let png = png();
+        doc.edit(&[
+            add("source", "Source.png", &png),
+            add("other", "Other.png", &png),
+        ])
+        .unwrap();
+        let action = |action, id| json!({"op":"edit_photo_trash","edit":{"action":action,"id":id}});
+        doc.edit(&[
+            json!({"op":"create_virtual_copy","source":"source","id":"variant","name":"Copy"}),
+        ])
+        .unwrap();
+        for id in ["source", "variant"] {
+            assert!(
+                doc.preview_edit(action("trash", id))
+                    .unwrap_err()
+                    .contains("virtual copies")
+            );
+        }
+        doc.edit(&[
+            json!({"op":"remove_photo","id":"variant"}),
+            json!({"op":"edit_photo_stack","edit":{"action":"create","id":"stack","name":"Stack","members":["source","other"]}}),
+        ]).unwrap();
+        assert!(
+            doc.preview_edit(action("trash", "source"))
+                .unwrap_err()
+                .contains("belongs to stack")
+        );
+        doc.edit(&[
+            json!({"op":"edit_photo_stack","edit":{"action":"unstack","id":"stack"}}),
+            json!({"op":"develop_photo","id":"source","exposure":0.75}),
+        ])
+        .unwrap();
+        let view = doc.photos(&PhotoQuery::default(), None).unwrap();
+        let source = &view["photos"][0];
+        let processed = source["asset"].as_str().unwrap();
+        let original = source["source_asset"].as_str().unwrap();
+        assert_ne!(original, processed);
+        doc.edit(&[
+            action("trash", "source"),
+            json!({"op":"remove_photo","id":"other"}),
+        ])
+        .unwrap();
+        assert!(doc.asset_png(original).is_some());
+        assert!(doc.asset_png(processed).is_some());
+        assert_eq!(
+            doc.read_photo_trash(Some("source")).unwrap()["trash"][0]["photo"],
+            *source
+        );
+        doc.edit(&[action("restore", "source")]).unwrap();
+        assert_eq!(
+            doc.photos(&PhotoQuery::default(), None).unwrap()["photos"][0],
+            *source
         );
     }
 

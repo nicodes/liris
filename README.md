@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: afd2224d228060b252a6964912256455fcaea2b3e98ff8d7f35973fd4203fcfb -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: be46da2350b74f577c9d2d5cf93ce5186402ad59046762d2b712e6aff04cbc0a -->
 
 # Liris
 
@@ -864,6 +864,22 @@ liris photo edit-photo-stack shoot.json --spec '{"action":"set_cover","id":"brac
 ```
 
 Use **Show all photos** to browse every stack member without saving a change. Filters and searches include every matching photo. CLI queries, albums and print/export selections retain all photos in catalog order. Each photo can belong to one stack, with 2–32 members per stack. Virtual copies start outside stacks. Before deleting a photo in a stack, remove it from the stack or unstack. Unstack retains every original and its catalog metadata. Stack edits are undoable.
+
+### Recover a library photo
+
+In **Photo → Photo library**, select a photo and choose **Move to trash**. Preview the change, then confirm. Open **Recently deleted** to select a photo, preview the surviving album memberships and restore it. Later edits to other photos stay in place.
+
+```text
+liris photo preview-photo-trash shoot.json --spec '{"action":"trash","id":"cedar"}' --if-revision 6
+liris photo edit-photo-trash shoot.json --spec '{"action":"trash","id":"cedar"}' --if-revision 6
+liris photo read-photo-trash shoot.json cedar
+liris photo preview-photo-trash shoot.json --spec '{"action":"restore","id":"cedar"}' --if-revision 7
+liris photo edit-photo-trash shoot.json --spec '{"action":"restore","id":"cedar"}' --if-revision 7
+```
+
+The project keeps the original source, edited image, settings, metadata and stable ID in Recently deleted. Live queries and exports exclude the photo until it is restored. Restore returns it to the catalog and to surviving manual albums in their retained order. If an album was removed, preview reports that membership as skipped even if another album now uses the same ID. Smart albums reevaluate from current metadata.
+
+Detach linked virtual copies, remove stack membership and unassign print cells before moving the photo to trash. Recently deleted holds up to 24 photos and does not expire entries. Moving or restoring a photo is undoable. This workflow leaves files outside the project untouched.
 
 ### Leave a project note
 

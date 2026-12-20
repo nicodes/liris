@@ -172,6 +172,7 @@ impl Document {
                 return self.preview_stencil_mat(edit.clone());
             }
             Change::ApplyLayoutSuggestion(args) => return self.preview_layout_suggestion(args),
+            Change::EditPhotoTrash { edit } => return self.preview_photo_trash(edit),
             Change::EditPhotoStack { edit } => return self.preview_photo_stack(edit),
             Change::EditPhotoSmartAlbum { edit } => return self.preview_photo_smart_album(edit),
             Change::EditPhotoDimensions {

@@ -7806,6 +7806,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/photo-collection-export.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/photo-trash.js" => (
+            include_bytes!("../studio/photo-trash.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/photo-stacks.js" => (
             include_bytes!("../studio/photo-stacks.js"),
             "text/javascript; charset=utf-8",

@@ -5646,3 +5646,17 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #photo-mask-effect-settings dd {
   margin: 0;
 }
+
+#photo-recovery-dialog {
+  box-sizing: border-box;
+  width: min(36rem, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#photo-recovery-select {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  margin-block: 0.4rem;
+}

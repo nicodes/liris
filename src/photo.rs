@@ -18,6 +18,7 @@ pub(crate) mod smart_albums;
 pub(crate) mod stack_modes;
 pub(crate) mod stacks;
 pub(crate) mod thumbnail;
+pub(crate) mod trash;
 
 use std::{
     fs::File,
@@ -98,6 +99,9 @@ pub(super) const VERBS: &[&str] = &[
     "place-photo",
     "develop",
     "preview-development",
+    "read-photo-trash",
+    "preview-photo-trash",
+    "edit-photo-trash",
     "read-photo-stacks",
     "preview-photo-stack",
     "edit-photo-stack",

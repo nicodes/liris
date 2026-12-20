@@ -361,6 +361,15 @@ impl PhotoPrints {
         Ok(())
     }
 
+    pub(super) fn has_photo(&self, id: &str) -> bool {
+        self.layout.as_ref().is_some_and(|layout| {
+            layout
+                .cells
+                .iter()
+                .any(|cell| cell.photo.as_deref() == Some(id))
+        })
+    }
+
     pub(super) fn unassign_photo(&mut self, id: &str) {
         if let Some(layout) = &mut self.layout {
             for cell in &mut layout.cells {

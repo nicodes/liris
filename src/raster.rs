@@ -36,6 +36,7 @@ mod adjust;
 mod brush;
 pub(crate) mod catalog;
 pub use catalog::{PHOTO_MAX_STACKS, PHOTO_STACK_MAX_MEMBERS, PhotoStackEdit};
+pub use catalog::{PHOTO_MAX_TRASH, PhotoTrashEdit};
 mod heal_solver;
 pub(crate) use catalog::{
     AddPhoto, Photo, PhotoImportWork, PhotoLibrary, PlacePhoto, SavePhotoFilter, SetPhoto,

@@ -1441,6 +1441,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "SOURCE.svg or - for stdin",
             "drawing.json drawing.svg".into(),
         ),
+        "read-photo-trash" => (
+            vec![argument("photo", "photo-id", false)], vec![],
+            "[PHOTO] [--if-revision N]", "shoot.json cedar --if-revision 7".into(),
+        ),
+        "preview-photo-trash" | "edit-photo-trash" => (
+            vec![], photo::trash::options(), "--spec JSON|- --if-revision N",
+            photo::trash::TRASH_EXAMPLE.into(),
+        ),
         "read-photo-stacks" => (
             vec![argument("stack", "photo-stack-id", false)], vec![],
             "[STACK] [--if-revision N]", "shoot.json bracket --if-revision 4".into(),
@@ -2858,6 +2866,30 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 description["batch_example"] = json!([help["batch_example"]]);
             }
             description["photo_xmp"] = help;
+        }
+        "read-photo-trash" | "preview-photo-trash" | "edit-photo-trash" => {
+            let help = photo::trash::help();
+            if verb != "read-photo-trash" {
+                description["requires_revision"] = json!(true);
+                if let Some(flag) = description["options"].as_array_mut().and_then(|options| {
+                    options
+                        .iter_mut()
+                        .find(|option| option["name"] == "--if-revision")
+                }) {
+                    flag["required"] = json!(true);
+                }
+                description["examples"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!(format!(
+                        "liris photo {verb} {}",
+                        photo::trash::RESTORE_EXAMPLE
+                    )));
+            }
+            if verb == "edit-photo-trash" {
+                description["batch_example"] = json!([help["batch_example"]]);
+            }
+            description["photo_trash"] = help;
         }
         "read-photo-stacks" | "preview-photo-stack" | "edit-photo-stack" => {
             let help = photo::stacks::help();
@@ -5032,6 +5064,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             _,
         ) => return photo::library::steps(op, a),
         ("import-xmp", _) => return Ok(vec![photo::sidecar::change(a)?]),
+        ("edit-photo-trash", _) => return Ok(vec![photo::trash::change(a)?]),
         ("edit-photo-stack", _) => return Ok(vec![photo::stacks::change(a)?]),
         ("edit-smart-album", _) => return Ok(vec![photo::smart_albums::change(a)?]),
         ("edit-catalog-fields", _) => return Ok(vec![photo::catalog_fields::change(a)?]),
@@ -6410,6 +6443,8 @@ fn run() -> Result<Option<Value>> {
             | "edit-smart-album"
             | "preview-photo-stack"
             | "edit-photo-stack"
+            | "preview-photo-trash"
+            | "edit-photo-trash"
     ) {
         (0..input.len())
             .step_by(2)
@@ -6641,6 +6676,9 @@ fn run() -> Result<Option<Value>> {
     {
         return Err("Photo catalog fields preview and apply require --if-revision".into());
     }
+    if matches!(op.as_str(), "preview-photo-trash" | "edit-photo-trash") && expected.is_none() {
+        return Err("Photo recovery preview and apply require --if-revision".into());
+    }
     if matches!(op.as_str(), "preview-photo-stack" | "edit-photo-stack") && expected.is_none() {
         return Err("Photo stack preview and apply require --if-revision".into());
     }
@@ -6735,6 +6773,8 @@ fn run() -> Result<Option<Value>> {
             | "export-smart"
             | "preview-development"
             | "preview-catalog-sync"
+            | "read-photo-trash"
+            | "preview-photo-trash"
             | "read-photo-stacks"
             | "preview-photo-stack"
             | "read-smart-albums"
@@ -6892,6 +6932,8 @@ fn run() -> Result<Option<Value>> {
             "slides" => docs_cli::slides(&snapshot, args).map(Some),
             "preview-development" => photo::development::preview(&snapshot, args),
             "preview-catalog-sync" => photo::catalog_sync::preview(&snapshot, args).map(Some),
+            "read-photo-trash" => photo::trash::read(&snapshot, args).map(Some),
+            "preview-photo-trash" => photo::trash::preview(&snapshot, args).map(Some),
             "read-photo-stacks" => photo::stacks::read(&snapshot, args).map(Some),
             "preview-photo-stack" => photo::stacks::preview(&snapshot, args).map(Some),
             "read-smart-albums" => photo::smart_albums::read(&snapshot, args).map(Some),

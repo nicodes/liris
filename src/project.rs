@@ -3582,6 +3582,15 @@ impl ProjectFile {
                 if expected_revision.is_none()
                     && changes
                         .iter()
+                        .any(|change| matches!(change, Change::EditPhotoTrash { .. }))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Photo recovery edits require an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
                         .any(|change| matches!(change, Change::EditPhotoStack { .. }))
                 {
                     return Err(ProjectError::InvalidEdit(

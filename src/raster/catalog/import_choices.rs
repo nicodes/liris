@@ -127,8 +127,7 @@ impl Document {
         let existing_count = self.photo_library.photos.len();
         let existing_ids: HashSet<_> = self
             .photo_library
-            .photos
-            .iter()
+            .retained_photos()
             .map(|photo| photo.id.clone())
             .collect();
         let mut existing = BTreeMap::new();
