@@ -52,6 +52,13 @@ impl Document {
         if let Some(code) = macros.and_then(|macros| macros.workbook_code()) {
             write!(workbook, r#"<workbookPr codeName="{code}"/>"#).unwrap();
         }
+        if docs
+            .sheets
+            .iter()
+            .any(|sheet| !sheet.freeze_panes.is_clear())
+        {
+            workbook.push_str(r#"<bookViews><workbookView activeTab="0"/></bookViews>"#);
+        }
         workbook.push_str("<sheets>");
         for (index, sheet) in docs.sheets.iter().enumerate() {
             let name = &sheet.name;
@@ -251,6 +258,7 @@ fn worksheet<'a>(
     if let Some(code) = code_name {
         write!(xml, r#"<sheetPr codeName="{code}"/>"#).unwrap();
     }
+    super::panes::write(&mut xml, sheet.freeze_panes);
     xml.push_str("<sheetData>");
     let mut previous_row = None;
     let mut any_dynamic = false;

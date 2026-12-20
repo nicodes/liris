@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 58a785765db5ba93d42dd4a33b0e902eef2762a0b1767971100c32de291b7915 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4e24405557c252df62c7233ae1157e5181d46d1dab094a378cc7df980e4519ec -->
 
 # Liris
 
@@ -433,6 +433,18 @@ liris draw jump-revision trail.json 3 --if-revision 4
 ```
 
 Replace the numbers with the retained saved IDs and the current write revision from list-revisions. A jump updates the write revision once. It preserves saved IDs, named versions, notes and retained content on both sides of the cursor. Unidentified legacy entries can remain in the path but cannot be selected by ID. Use the same verbs in any workspace. If another editor saves, refresh and preview again.
+
+### Freeze worksheet panes
+
+In **Docs → Sheets → Freeze panes**, use the active cell, freeze the top row or first column, or enter the first scrolling cell. Rows above and columns left of that cell stay visible when there is room. The app keeps the saved boundary even if the window is too small to show a frozen region alongside scrolling cells.
+
+```text
+liris docs read-freeze-panes budget.json sheet-1 --if-revision 8
+liris docs set-freeze-panes budget.json sheet-1 B2 --if-revision 8
+liris docs clear-freeze-panes budget.json sheet-1 --if-revision 9
+```
+
+Workbook notes and cell inputs stay unchanged. Each sheet saves its own boundary, and A1 clears both axes. XLSX exchanges ordinary frozen panes. If an imported worksheet has a split, combined split and frozen, or ambiguous pane layout, the cells open with a diagnostic and the unsupported view is omitted.
 
 ### Leave a project note
 

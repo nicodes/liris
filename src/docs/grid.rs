@@ -30,9 +30,11 @@ pub(crate) use split::SplitColumn;
 mod evaluate;
 mod format;
 mod formula;
+mod freeze;
 use format::CellStyle;
 pub(crate) use format::FormatRange;
 pub use format::{GRID_MAX_DECIMALS, GRID_MAX_STYLED_CELLS};
+pub(crate) use freeze::SetFreezePanes;
 mod pivot;
 pub use pivot::GRID_MAX_PIVOTS;
 pub(crate) use pivot::PivotEdit;
@@ -294,6 +296,10 @@ pub(super) struct Sheet {
     list_validation: Vec<validation::ListRule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     highlight_rules: Vec<highlight::Rule>,
+    #[serde(default, skip_serializing_if = "freeze::FreezePanes::is_clear")]
+    freeze_panes: freeze::FreezePanes,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    freeze_import_warning: Option<freeze::FreezeImportWarning>,
 }
 
 #[derive(Deserialize)]
@@ -378,6 +384,7 @@ fn validate_sheets(sheets: &[Sheet]) -> Result<(), String> {
             return Err(format!("invalid or duplicate sheet ID {:?}", sheet.id));
         }
         validate_name(&sheet.name)?;
+        sheet.freeze_panes.validate()?;
         if !names.insert(sheet.name.trim().to_lowercase()) {
             return Err(format!("duplicate sheet name {:?}", sheet.name));
         }
@@ -536,6 +543,12 @@ impl Docs {
                         "csv_separator": sheet.csv_separator,
                         "cells": views,
                     });
+                    if !sheet.freeze_panes.is_clear() {
+                        info["freeze_panes"] = json!(sheet.freeze_panes);
+                    }
+                    if let Some(warning) = sheet.freeze_import_warning {
+                        info["freeze_import_warning"] = json!(warning.detail());
+                    }
                     if let Some(error) = error {
                         info["error"] = json!(error);
                     }
@@ -633,6 +646,8 @@ impl Document {
                 pivots: Vec::new(),
                 list_validation: Vec::new(),
                 highlight_rules: Vec::new(),
+                freeze_panes: Default::default(),
+                freeze_import_warning: None,
             })
     }
 

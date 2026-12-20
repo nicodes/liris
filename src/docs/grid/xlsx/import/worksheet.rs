@@ -80,6 +80,8 @@ pub(super) struct ImportedSheet {
     pub(super) tables: Vec<String>,
     pub(super) list_validation: Vec<super::super::super::validation::ListRule>,
     pub(super) highlight_rules: Vec<super::super::super::highlight::Rule>,
+    pub(super) freeze_panes: super::super::super::freeze::FreezePanes,
+    pub(super) freeze_import_warning: Option<super::super::super::freeze::FreezeImportWarning>,
 }
 
 pub(super) fn parse_sheet(
@@ -193,7 +195,10 @@ pub(super) fn parse_sheet(
     } else {
         Vec::new()
     };
+    let (freeze_panes, freeze_import_warning) = super::super::panes::read(root, ns);
     let mut result = ImportedSheet {
+        freeze_panes,
+        freeze_import_warning,
         drawing,
         tables,
         list_validation,

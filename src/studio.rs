@@ -405,6 +405,7 @@ pub(super) fn help() -> Value {
             "cli_describe":["liris draw describe align","liris canvas describe distribute"]
         },
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N[&revision=N][&burn_captions=TRACK]",
+        "freeze_panes":{"read":"GET [PROJECT_PREFIX]/state (docs.sheets[].freeze_panes)","edit":"POST [PROJECT_PREFIX]/apply with revision","example":{"op":"set_freeze_panes","sheet":"sheet-1","anchor":"B2"}},
         "draw_find_similar":"GET [PROJECT_PREFIX]/draw-find-similar?revision=N&id=ID&by=CRITERION",
         "preview_draw_object_blend":"POST [PROJECT_PREFIX]/preview-draw-object-blend with revision, edit and optional board",
         "draw_scenes":{"stretch_preview":"GET [PROJECT_PREFIX]/draw-scene-stretch?revision=N&id=ID&frames=N[&frame=LOCAL]","read":"GET [PROJECT_PREFIX]/draw-scenes?revision=N[&id=ID][&step=previous|next]","preview":"GET [PROJECT_PREFIX]/symbols.svg?revision=N&frame=N","edits":"POST [PROJECT_PREFIX]/apply","example":{"op":"edit_draw_scene","edit":{"action":"create","id":"intro","name":"Intro","frames":12}}},

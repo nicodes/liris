@@ -26114,6 +26114,7 @@ function sheetStage() {
       <button type="button" id="sheet-highlight-open" aria-label="Conditional colors" aria-haspopup="dialog"><span>Highlight</span></button>
       <button type="button" id="sheet-validation-open" aria-label="List validation" aria-haspopup="dialog"><span>Validation</span></button>
       <button type="button" id="sheet-split-open" aria-haspopup="dialog">Split column…</button>
+      <button type="button" id="sheet-freeze-open" aria-haspopup="dialog" aria-label="Freeze panes">Freeze panes…</button>
       <button type="button" id="sheet-open-paste" data-action="sheet-paste" title="Paste cells" aria-label="Paste cells">${icon('clipboard')}</button>
       </div>
     </div>
@@ -26141,6 +26142,7 @@ function sheetStage() {
         <button type="button" data-action="sheet-open-delimited">${icon('folder-open')}Open as new project…</button>
       </div></div>
     </div>
+    <p id="sheet-freeze-note" role="status" hidden></p>
     <div id="sheet-grid" role="grid" aria-label="Worksheet cells" aria-rowcount="${sheetRows + 1}" aria-colcount="${sheetColumns + 1}"
       aria-multiselectable="true" tabindex="0">
       <div id="sheet-plane" role="presentation" style="width:${sheetRowHead + sheetColumns * sheetCellWidth}px;height:${(sheetRows + 1) * sheetCellHeight}px">
@@ -26160,6 +26162,7 @@ function sheetStage() {
     </footer>
   </div>
   ${sheetFormatDialog()}
+  ${sheetFreezeDialog()}
   ${sheetSplitDialog()}
   ${sheetValidationDialog()}
   ${sheetHighlightDialog()}
@@ -26236,24 +26239,152 @@ function sheetCellDisplay(cell, formatted = true) {
   return (formatted ? cell?.display : undefined) ?? cell?.value ?? ''
 }
 
+let sheetFreezeSession
+
+function sheetFreezeDialog() {
+  return `<dialog id="sheet-freeze-dialog" aria-labelledby="sheet-freeze-title">
+    <div class="between"><h2 id="sheet-freeze-title">Freeze panes</h2>
+      <form method="dialog"><button type="submit">Close</button></form>
+    </div>
+    <p id="sheet-freeze-current"></p>
+    <form id="sheet-freeze-form">
+      <div class="cluster">
+        <button type="button" data-freeze-anchor="selection">Freeze at selection</button>
+        <button type="button" data-freeze-anchor="A2">Freeze top row</button>
+        <button type="button" data-freeze-anchor="B1">Freeze first column</button>
+      </div>
+      <label>First scrolling cell <input name="anchor" autocomplete="off" maxlength="10" required autofocus></label>
+      <p class="muted">Rows above and columns left of this cell stay visible when there is room.</p>
+      <div class="cluster">
+        <button type="submit" class="cta">Apply boundary</button>
+        <button type="button" data-freeze-anchor="A1">Unfreeze panes</button>
+      </div>
+    </form>
+    <p id="sheet-freeze-message" role="status"></p>
+  </dialog>`
+}
+
+function syncSheetFreezeDialog(sheet) {
+  const session = sheetFreezeSession
+  const open = $('#sheet-freeze-open')
+  open.disabled = !sheet || sheetWorking
+  if (!session || session.saving) return
+  const dialog = $('#sheet-freeze-dialog')
+  if (!sheet || sheet.id !== session.id || projectPrefix !== session.prefix) {
+    dialog.close()
+    return
+  }
+  const stale = session.revision !== doc.revision
+  for (const control of $('#sheet-freeze-form').elements) control.disabled = stale || sheetWorking
+  if (stale) $('#sheet-freeze-message').textContent = 'The workbook changed. Reopen to review the latest freeze boundary.'
+  else {
+    const freeze = sheet.freeze_panes
+    const anchor = freeze ? sheetAddress([freeze.columns,freeze.rows]) : 'A1'
+    $('#sheet-freeze-current').textContent = `${sheet.name} · ${anchor==='A1'?'No frozen panes':`First scrolling cell: ${anchor}`}`
+    $('[data-freeze-anchor="A1"]').disabled = anchor==='A1' && !sheet.freeze_import_warning || sheetWorking
+  }
+}
+
+function setupSheetFreeze() {
+  const dialog = $('#sheet-freeze-dialog'), form = $('#sheet-freeze-form'), field = form.elements.anchor
+  const message = $('#sheet-freeze-message')
+  $('#sheet-freeze-open').addEventListener('click',()=>{
+    const sheet = currentSheet()
+    if (!sheet || busy || sheetWorking) return
+    sheetFreezeSession = {id:sheet.id,revision:doc.revision,prefix:projectPrefix,saving:false}
+    field.value = sheetAddress(sheetActive)
+    message.textContent = sheet.freeze_import_warning || ''
+    syncSheetFreezeDialog(sheet)
+    dialog.showModal()
+  })
+  dialog.addEventListener('close',()=>{
+    sheetFreezeSession = undefined
+    focusControl($('#sheet-freeze-open')) || focusControl($('#sheet-grid'))
+  })
+  dialog.addEventListener('cancel',event=>{if (sheetFreezeSession?.saving) event.preventDefault()})
+  async function save(value) {
+    const session = sheetFreezeSession
+    if (!session || session.saving || busy || sheetWorking || session.id!==sheetId ||
+        session.revision!==doc.revision || session.prefix!==projectPrefix) return
+    const parsed = parseSheetAddress(value)
+    if (!parsed) {message.textContent = 'Enter a cell from A1 to IV65536.';return}
+    const anchor = sheetAddress(parsed)
+    const freeze = currentSheet().freeze_panes
+    if (anchor === (freeze ? sheetAddress([freeze.columns,freeze.rows]) : 'A1') && !currentSheet().freeze_import_warning) {
+      message.textContent = 'This freeze boundary is already saved.'
+      return
+    }
+    session.saving = true
+    for (const control of form.elements) control.disabled = true
+    const saved = await sheetEdit([{op:'set_freeze_panes',sheet:session.id,anchor}],session.revision)
+    if (session!==sheetFreezeSession) return
+    session.saving = false
+    if (saved) {
+      revealSheetCell()
+      queueSheetGrid()
+      dialog.close()
+    } else {
+      message.textContent = sheetMessage || 'The freeze boundary could not be saved.'
+      syncSheetFreezeDialog(currentSheet())
+    }
+  }
+  form.addEventListener('submit',event=>{event.preventDefault();save(field.value)})
+  form.addEventListener('click',event=>{
+    const button = event.target.closest('[data-freeze-anchor]')
+    if (button) save(button.dataset.freezeAnchor==='selection' ? sheetAddress(sheetActive) : button.dataset.freezeAnchor)
+  })
+}
+
+function sheetFreezeLayout(sheet, width, height) {
+  const {rows=0,columns=0} = sheet?.freeze_panes ?? {}
+  const pinRows = (rows + 2) * sheetCellHeight <= height ? rows : 0
+  const pinColumns = sheetRowHead + (columns + 1) * sheetCellWidth <= width ? columns : 0
+  return {rows,columns,pinRows,pinColumns}
+}
+
+function frozenSheetIndices(first,last,pinned) {
+  return [...Array.from({length:pinned},(_,index)=>index),
+    ...Array.from({length:Math.max(0,last-Math.max(first,pinned)+1)},(_,index)=>Math.max(first,pinned)+index)]
+}
+
+function syncSheetFreezeNote(sheet, freeze) {
+  const note = $('#sheet-freeze-note')
+  const paused = []
+  if (freeze.rows && !freeze.pinRows) paused.push('rows')
+  if (freeze.columns && !freeze.pinColumns) paused.push('columns')
+  const line = [
+    sheet?.freeze_import_warning,
+    paused.length ? `Frozen ${paused.join(' and ')} are paused at this window size.` : '',
+  ].filter(Boolean).join(' ')
+  if (note.textContent !== line) note.textContent = line
+  note.hidden = !line
+}
+
 function renderSheetGrid() {
   sheetGridFrame = 0
   const sheet = currentSheet(), grid = $('#sheet-grid')
   if (mode !== 'docs' || docsView !== 'sheets' || !sheet || grid.hidden) return
   const {scrollTop, scrollLeft, clientWidth, clientHeight} = grid
+  const freeze = sheetFreezeLayout(sheet,clientWidth,clientHeight)
+  const {pinRows,pinColumns}=freeze
+  syncSheetFreezeNote(sheet,freeze)
   const firstRow = Math.max(0, Math.floor(scrollTop / sheetCellHeight) - 1)
   const lastRow = Math.min(sheetRows - 1, Math.ceil((scrollTop + clientHeight) / sheetCellHeight))
   const firstCol = Math.max(0, Math.floor(scrollLeft / sheetCellWidth) - 1)
   const lastCol = Math.min(sheetColumns - 1, Math.ceil((scrollLeft + clientWidth) / sheetCellWidth))
   const {left, top, right, bottom} = sheetBounds()
+  const rowIndices=frozenSheetIndices(firstRow,lastRow,pinRows)
+  const colIndices=frozenSheetIndices(firstCol,lastCol,pinColumns)
+  const columnX=col=>sheetRowHead+col*sheetCellWidth+(col<pinColumns?scrollLeft:0)
   const heading = []
-  for (let col = firstCol; col <= lastCol; col++) {
-    heading.push(`<div class="sheet-col-head ${col >= left && col <= right ? 'sheet-head-selected' : ''}" role="columnheader"
-      aria-colindex="${col + 2}" style="left:${sheetRowHead + col * sheetCellWidth}px">${sheetColumnName(col)}</div>`)
+  for (const col of colIndices) {
+    heading.push(`<div class="sheet-col-head ${col >= left && col <= right ? 'sheet-head-selected' : ''}${col<pinColumns?' sheet-frozen-column':''}" role="columnheader"
+      aria-colindex="${col + 2}" style="left:${columnX(col)}px">${sheetColumnName(col)}</div>`)
   }
   $('#sheet-columns').innerHTML = heading.join('')
   const tables=(sheet.tables ?? []).map(definition=>({definition,area:sheetTableBounds(definition.range)}))
-    .filter(({area})=>area && area.left<=lastCol && area.right>=firstCol && area.top<=lastRow && area.bottom>=firstRow)
+    .filter(({area})=>area && rowIndices.some(row=>row>=area.top && row<=area.bottom) &&
+      colIndices.some(col=>col>=area.left && col<=area.right))
   const pivots=(sheet.pivots ?? []).flatMap(item=>{
     const area=sheetTableBounds(item.output_range)
     const totals=item.grand_totals ?? 'on'
@@ -26262,14 +26393,15 @@ function renderSheetGrid() {
   })
   const invalid = new Set(sheet.list_validation_invalid ?? [])
   const rows = [], labels = []
-  for (let row = firstRow; row <= lastRow; row++) {
-    const y = (row + 1) * sheetCellHeight
-    labels.push(`<div class="sheet-row-head ${row >= top && row <= bottom ? 'sheet-head-selected' : ''}" aria-hidden="true"
+  for (const row of rowIndices) {
+    const frozen = row < pinRows
+    const y = (row + 1) * sheetCellHeight + (frozen ? scrollTop : 0)
+    labels.push(`<div class="sheet-row-head ${row >= top && row <= bottom ? 'sheet-head-selected' : ''}${frozen?' sheet-frozen-row':''}" aria-hidden="true"
       style="top:${y}px">${row + 1}</div>`)
     const rowTables=tables.filter(({area})=>row>=area.top && row<=area.bottom)
     const rowPivots=pivots.filter(area=>row>=area.top && row<=area.bottom)
     const cells = []
-    for (let col = firstCol; col <= lastCol; col++) {
+    for (const col of colIndices) {
       const table=rowTables.find(({area})=>col>=area.left && col<=area.right)
       const tableClass=sheetTableCellClasses(table,col,row)
       const pivot=rowPivots.find(area=>col>=area.left && col<=area.right)
@@ -26288,12 +26420,12 @@ function renderSheetGrid() {
       const outsideList = invalid.has(address)
       const title = outsideList ? 'Value is outside list choices'
         : cell?.spill_from ? `Spilled from ${cell.spill_from}` : cell?.spill_range ? `Spills into ${cell.spill_range}` : ''
-      cells.push(`<div class="sheet-cell${outsideList ? ' sheet-invalid-list' : ''}${tableClass}${pivotClass}${selected ? ' sheet-selected' : ''}${active ? ' sheet-active' : ''}${draft ? ' sheet-dirty' : ''}${cell?.error ? ' sheet-error' : ''}${sheetColor.test(style?.fill) ? ' sheet-custom-fill' : ''}
+      cells.push(`<div class="sheet-cell${col<pinColumns?' sheet-frozen-column':''}${outsideList ? ' sheet-invalid-list' : ''}${tableClass}${pivotClass}${selected ? ' sheet-selected' : ''}${active ? ' sheet-active' : ''}${draft ? ' sheet-dirty' : ''}${cell?.error ? ' sheet-error' : ''}${sheetColor.test(style?.fill) ? ' sheet-custom-fill' : ''}
         ${typeof cell?.value === 'number' ? ' sheet-number' : ''}" id="sheet-cell-${address}" data-cell="${address}"
         role="gridcell" aria-colindex="${col + 2}" aria-selected="${selected}" aria-label="${address}${display ? ' ' + display : ''}${outsideList ? ', outside list choices' : ''}${highlight ? ', conditional color' : ''}"
-        ${title ? `title="${escape(title)}"` : ''} style="left:${sheetRowHead + col * sheetCellWidth}px;${styled}">${display}${cell?.spill_from || cell?.spill_range ? '<i class="sheet-spill" aria-hidden="true"></i>' : ''}</div>`)
+        ${title ? `title="${escape(title)}"` : ''} style="left:${columnX(col)}px;${styled}">${display}${cell?.spill_from || cell?.spill_range ? '<i class="sheet-spill" aria-hidden="true"></i>' : ''}</div>`)
     }
-    rows.push(`<div class="sheet-data-row" role="row" aria-rowindex="${row + 2}" style="top:${y}px">${cells.join('')}</div>`)
+    rows.push(`<div class="sheet-data-row${frozen?' sheet-frozen-row':''}" role="row" aria-rowindex="${row + 2}" style="top:${y}px">${cells.join('')}</div>`)
   }
   $('#sheet-rows').innerHTML = labels.join('')
   $('#sheet-cells').innerHTML = rows.join('')
@@ -26310,10 +26442,17 @@ function revealSheetCell() {
   const grid = $('#sheet-grid')
   const [column, row] = sheetActive
   const x = sheetRowHead + column * sheetCellWidth, y = (row + 1) * sheetCellHeight
-  if (x < grid.scrollLeft + sheetRowHead) grid.scrollLeft = x - sheetRowHead
-  else if (x + sheetCellWidth > grid.scrollLeft + grid.clientWidth) grid.scrollLeft = x + sheetCellWidth - grid.clientWidth
-  if (y < grid.scrollTop + sheetCellHeight) grid.scrollTop = y - sheetCellHeight
-  else if (y + sheetCellHeight > grid.scrollTop + grid.clientHeight) grid.scrollTop = y + sheetCellHeight - grid.clientHeight
+  const {pinRows,pinColumns} = sheetFreezeLayout(currentSheet(),grid.clientWidth,grid.clientHeight)
+  const left = sheetRowHead + pinColumns*sheetCellWidth
+  const top = (1+pinRows)*sheetCellHeight
+  if (column >= pinColumns) {
+    if (x < grid.scrollLeft + left) grid.scrollLeft = x - left
+    else if (x + sheetCellWidth > grid.scrollLeft + grid.clientWidth) grid.scrollLeft = x + sheetCellWidth - grid.clientWidth
+  }
+  if (row >= pinRows) {
+    if (y < grid.scrollTop + top) grid.scrollTop = y - top
+    else if (y + sheetCellHeight > grid.scrollTop + grid.clientHeight) grid.scrollTop = y + sheetCellHeight - grid.clientHeight
+  }
 }
 
 function sheetCellInPivot(sheet,point) {
@@ -26404,6 +26543,7 @@ function renderSheets() {
   }
   syncSheetValidationDialog()
   syncSheetHighlight()
+  syncSheetFreezeDialog(sheet)
   paintSheetFormatDialog()
 }
 
@@ -26786,6 +26926,7 @@ function sheetAction(action, value) {
 }
 
 function setupSheets() {
+  setupSheetFreeze()
   setupSheetFormat()
   setupSheetSplit()
   setupSheetCharts()
@@ -26802,9 +26943,14 @@ function setupSheets() {
     if (mode !== 'docs' || docsView !== 'sheets' || !width || !height) { viewport = null; return }
     const [column, row] = sheetActive
     const x = sheetRowHead + column * sheetCellWidth, y = (row + 1) * sheetCellHeight
-    const wasVisible = !viewport || (x >= scrollLeft + sheetRowHead &&
-      x + sheetCellWidth <= scrollLeft + viewport.width && y >= scrollTop + sheetCellHeight &&
+    const previous = viewport && sheetFreezeLayout(currentSheet(),viewport.width,viewport.height)
+    const horizontal = !previous || column < previous.pinColumns || (
+      x >= scrollLeft + sheetRowHead + previous.pinColumns * sheetCellWidth &&
+      x + sheetCellWidth <= scrollLeft + viewport.width)
+    const vertical = !previous || row < previous.pinRows || (
+      y >= scrollTop + (1 + previous.pinRows) * sheetCellHeight &&
       y + sheetCellHeight <= scrollTop + viewport.height)
+    const wasVisible = horizontal && vertical
     viewport = {width, height}
     if (wasVisible) revealSheetCell()
     queueSheetGrid()

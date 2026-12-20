@@ -1452,6 +1452,7 @@ enum Change {
         range: String,
     },
     SetListValidation(docs::SetListValidation),
+    SetFreezePanes(docs::SetFreezePanes),
     ClearListValidation {
         sheet: String,
         range: String,
@@ -2170,6 +2171,7 @@ impl Change {
             | Self::AddHighlightRule(_)
             | Self::ClearHighlightRules { .. }
             | Self::SetListValidation(_)
+            | Self::SetFreezePanes(_)
             | Self::ClearListValidation { .. }
             | Self::AddParagraph { .. }
             | Self::SetParagraph { .. }
@@ -3437,6 +3439,7 @@ impl Document {
                 self.clear_highlight_rules(&sheet, &range)?
             }
             Change::SetListValidation(edit) => self.set_list_validation(edit)?,
+            Change::SetFreezePanes(edit) => self.set_freeze_panes(edit)?,
             Change::ClearListValidation { sheet, range } => {
                 self.clear_list_validation(&sheet, &range)?
             }

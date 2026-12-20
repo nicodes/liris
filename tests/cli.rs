@@ -44261,3 +44261,96 @@ fn draw_object_blend_rehomes_selection_when_a_step_disappears() {
     workspace.ok(&["undo", PROJECT, "--if-revision", "4"]);
     assert_eq!(workspace.inspect()["selection"], "fade-step-3");
 }
+
+#[test]
+fn docs_freeze_panes_round_trip_named_sheets_and_preserve_formula_state() {
+    use std::io::Read as _;
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    let workbook = json!([
+        {"op":"add_sheet","id":"sales","name":"Monthly Sales"},
+        {"op":"add_sheet","id":"report","name":"Report"},
+        {"op":"set_cell","sheet":"sales","cell":"A1","input":"=SEQUENCE(2,2)"},
+        {"op":"set_cell","sheet":"report","cell":"A1","input":"=SUM('Monthly Sales'!A1#)"}
+    ]);
+    docs(&[
+        "apply",
+        PROJECT,
+        &workbook.to_string(),
+        "--if-revision",
+        "0",
+    ]);
+    let cells = |project| docs(&["inspect", project])["docs"]["sheets"][0]["cells"].clone();
+    let before = cells(PROJECT);
+    let original = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let read =
+        |project, sheet, rev| docs(&["read-freeze-panes", project, sheet, "--if-revision", rev]);
+    assert_eq!(read(PROJECT, "sales", "1")["anchor"], "A1");
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), original);
+    assert_eq!(
+        docs(&[
+            "set-freeze-panes",
+            PROJECT,
+            "sales",
+            "$C$3",
+            "--if-revision",
+            "1"
+        ])["anchor"],
+        "C3"
+    );
+    assert_eq!(
+        docs(&[
+            "set-freeze-panes",
+            PROJECT,
+            "report",
+            "A2",
+            "--if-revision",
+            "2"
+        ])["rows"],
+        1
+    );
+    assert_eq!(read(PROJECT, "report", "3")["columns"], 0);
+    workspace.workspace_fails(
+        "docs",
+        &["clear-freeze-panes", PROJECT, "sales", "--if-revision", "1"],
+    );
+    workspace.workspace_fails(
+        "docs",
+        &[
+            "set-freeze-panes",
+            PROJECT,
+            "sales",
+            "XFD1048576",
+            "--if-revision",
+            "3",
+        ],
+    );
+    assert_eq!(cells(PROJECT), before);
+    docs(&["export", PROJECT, "frozen.xlsx", "--if-revision", "3"]);
+    let file = fs::read(workspace.0.join("frozen.xlsx")).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&file)).unwrap();
+    let mut sheet = String::new();
+    zip.by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut sheet)
+        .unwrap();
+    let tree = roxmltree::Document::parse(&sheet).unwrap();
+    let pane = tree
+        .descendants()
+        .find(|node| node.has_tag_name("pane"))
+        .unwrap();
+    assert_eq!(pane.attribute("xSplit"), Some("2"));
+    assert_eq!(pane.attribute("ySplit"), Some("2"));
+    assert_eq!(pane.attribute("activePane"), Some("bottomRight"));
+    docs(&["import", "opened.json", "frozen.xlsx"]);
+    assert_eq!(read("opened.json", "sheet-1", "0")["anchor"], "C3");
+    assert_eq!(read("opened.json", "sheet-2", "0")["anchor"], "A2");
+    assert_eq!(cells("opened.json"), before);
+
+    docs(&["clear-freeze-panes", PROJECT, "sales", "--if-revision", "3"]);
+    assert_eq!(read(PROJECT, "sales", "4")["anchor"], "A1");
+    docs(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(read(PROJECT, "sales", "5")["anchor"], "C3");
+    assert_eq!(read(PROJECT, "report", "5")["anchor"], "A2");
+}

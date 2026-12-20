@@ -285,6 +285,8 @@ impl SheetImport {
             pivots: Vec::new(),
             list_validation: Vec::new(),
             highlight_rules: Vec::new(),
+            freeze_panes: Default::default(),
+            freeze_import_warning: None,
             id: id.to_owned(),
             name: name.to_owned(),
             cells,

@@ -197,6 +197,8 @@ impl Document {
             sheet.styles = imported.styles;
             sheet.list_validation = imported.list_validation;
             sheet.highlight_rules = imported.highlight_rules;
+            sheet.freeze_panes = imported.freeze_panes;
+            sheet.freeze_import_warning = imported.freeze_import_warning;
             if !imported.tables.is_empty() {
                 sheet.tables = tables
                     .read_sheet(&mut package, &part.target, &imported.tables, ns)

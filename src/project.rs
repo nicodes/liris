@@ -3148,6 +3148,15 @@ impl ProjectFile {
                         "Draw object blend editing requires an expected revision".into(),
                     ));
                 }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::SetFreezePanes(_)))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Editing freeze panes requires an expected revision".into(),
+                    ));
+                }
                 if changes
                     .iter()
                     .any(|change| matches!(change, Change::EditPhotoCatalogFields { .. }))

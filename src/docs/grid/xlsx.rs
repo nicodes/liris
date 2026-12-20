@@ -3,6 +3,7 @@
 mod conditional;
 mod export;
 mod import;
+mod panes;
 mod validation;
 
 /// Maximum compressed size accepted by XLSX import.

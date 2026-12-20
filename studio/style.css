@@ -1129,11 +1129,11 @@ dialog button{background:#ffffff0d}
 #editor[data-workspace="docs"][data-docs-view="sheets"] :is(#layers,#inspector){display:none}
 #sheets-stage{--sheet-paper:#fcfdfb;--sheet-head:#edf2ee;--sheet-rule:#d9e2db;--sheet-accent:#287a65;--sheet-ink:#24372f;--sheet-active:#e2f2e8;
   padding:12px;gap:0;min-width:0}
-#sheet-toolbar{display:flex;align-items:center;gap:5px;padding:7px 8px;background:#f1f5f0;color:var(--sheet-ink);
+#sheet-toolbar{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto;align-items:center;gap:6px 5px;padding:7px 8px;background:#f1f5f0;color:var(--sheet-ink);
   border:1px solid #cfdad0;border-bottom:0;border-radius:8px 8px 0 0}
 #sheet-toolbar :is(input,textarea){height:29px;min-width:0;border:1px solid #c8d6cc;border-radius:4px;padding:4px 7px;color:var(--sheet-ink);background:white;font:12px var(--mono)}
 #sheet-address{width:98px;flex:none}
-#sheet-formula{flex:1;resize:none;field-sizing:content;height:auto;min-height:29px;max-height:84px;line-height:18px}
+#sheet-formula{width:100%;resize:none;field-sizing:content;height:auto;min-height:29px;max-height:84px;line-height:18px}
 .sheet-fx{font:italic 14px/1 Georgia,serif;padding:0 4px;color:#567568}
 #sheet-commit{height:28px;min-width:30px;gap:4px;padding:4px 7px;background:#dcece2;color:#215940;font-size:11px}
 #sheet-commit .i{width:13px;height:13px}
@@ -2363,14 +2363,19 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #sheet-tables-open{height:28px;min-width:28px;gap:4px;padding:4px 6px;color:#254e40;background:#e0ece4;font-size:11px}
 #sheet-tables-open .i{width:13px;height:13px}
 
-.sheet-analysis-tools{display:flex;align-items:center;gap:5px}
 #sheet-pivots-open{height:28px;min-width:28px;gap:4px;padding:4px 6px;color:#254e40;background:#e0ece4;font-size:11px}
 #sheet-pivots-open .i{width:13px;height:13px}
-@media(max-width:560px){
-  #sheet-toolbar{flex-wrap:wrap}
-  #sheet-formula{min-width:calc(100% - 170px)}
-  .sheet-analysis-tools{flex:0 0 100%;justify-content:flex-start;flex-wrap:wrap}
-  #sheet-toolbar .sheet-analysis-tools button span{display:inline}
+#sheet-toolbar .sheet-analysis-tools{grid-column:1/-1;display:flex;min-width:0;align-items:center;gap:4px;flex-wrap:wrap}
+#sheet-toolbar .sheet-analysis-tools button{min-height:28px;padding:4px 6px;font-size:11px;gap:4px;color:#254e40;background:#e0ece4}
+#sheet-toolbar .sheet-analysis-tools button:hover:enabled{background:#cce1d5;color:#123e2f}
+#sheet-toolbar .sheet-analysis-tools button:focus-visible{outline:2px solid #287a65;outline-offset:-2px}
+#sheet-toolbar .sheet-analysis-tools button span{display:inline}
+@container(max-width:640px){
+  #sheet-toolbar .sheet-analysis-tools{gap:3px}
+  #sheet-toolbar .sheet-analysis-tools button{padding-inline:4px}
+}
+@media(max-height:650px){
+  #sheet-toolbar .sheet-analysis-tools{max-height:64px;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
 }
 
 #sheet-pivot-dialog{width:min(550px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:14px;overflow:auto}
@@ -5050,3 +5055,14 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #object-blend-result{margin:8px 0}
 #object-blend-image{display:block;max-width:100%;max-height:200px;object-fit:contain}
 #object-blend-dialog button{min-height:32px}
+
+#sheet-freeze-note{margin:0;padding:4px 8px;background:#edf4ee;color:#374b3e;font-size:11px}
+#sheet-cells .sheet-data-row.sheet-frozen-row{z-index:3}
+#sheet-cells .sheet-cell.sheet-frozen-column{z-index:2}
+#sheet-rows .sheet-row-head.sheet-frozen-row,#sheet-columns .sheet-col-head.sheet-frozen-column{z-index:1}
+#sheet-rows{z-index:5}
+#sheet-columns{z-index:6}
+.sheet-corner{z-index:7}
+#sheet-freeze-dialog{width:min(370px,calc(100% - 24px));max-height:calc(100dvh - 24px);overflow:auto}
+#sheet-freeze-dialog label{display:grid;gap:4px}
+#sheet-freeze-dialog .cluster{flex-wrap:wrap}

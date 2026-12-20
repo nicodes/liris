@@ -390,6 +390,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if workspace == Workspace::Docs
         && let Some(value) = docs_cli::compare::describe(verb)
             .or_else(|| docs_cli::find::describe(verb))
+            .or_else(|| docs_cli::freeze::describe(verb))
             .or_else(|| pdf_cli::describe(verb))
             .or_else(|| report_cli::describe(verb))
             .or_else(|| workbook_cli::describe(verb))
@@ -4123,6 +4124,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "set_slide_playback",
                 "edit_slide_av",
                 "add_sheet",
+                "set_freeze_panes",
                 "remove_workbook_macros",
                 "rename_sheet",
                 "remove_sheet",
@@ -5791,6 +5793,9 @@ fn run() -> Result<Option<Value>> {
     ) && asset_links_cli::VERBS.contains(&input[0].as_str())
     {
         return asset_links_cli::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Docs && docs_cli::freeze::VERBS.contains(&input[0].as_str()) {
+        return docs_cli::freeze::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Draw && draw_similar_cli::VERBS.contains(&input[0].as_str()) {
         return draw_similar_cli::run(&input[1..]);
