@@ -3943,7 +3943,9 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #beats-note-tool fieldset{margin:.55rem 0;padding:.4rem .65rem;border:1px solid #475c62;border-radius:.45rem}
 #beats-note-tool-changes{max-block-size:8rem;overflow:auto;padding-inline-start:1.2rem}
 
-#path-simplify-dialog{max-height:90dvh;overflow:auto}
+#path-simplify-dialog,#stroke-outline-dialog{max-height:90dvh;overflow:auto}
+#stroke-outline-layer{overflow-wrap:anywhere}
+#stroke-outline-preview{display:block;width:100%;height:clamp(105px,25vh,230px);border:1px solid var(--line);border-radius:6px;background:var(--input)}
 #path-simplify-dialog .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 #path-simplify-dialog .field{display:grid}
 #path-simplify-dialog .field input{width:100%}

@@ -832,6 +832,16 @@ function mount() {
       </div>
     </form>
   </dialog>
+  <dialog id="stroke-outline-dialog" aria-labelledby="stroke-outline-title">
+    <h2 id="stroke-outline-title">Outline stroke</h2>
+    <p id="stroke-outline-layer"></p>
+    <svg id="stroke-outline-preview" role="img" aria-label="Proposed filled stroke outline" style="display:none"></svg>
+    <p id="stroke-outline-status" role="status"></p>
+    <div class="cluster">
+      <button type="button" id="stroke-outline-close">Close</button>
+      <button type="button" id="stroke-outline-save" class="cta" disabled>Apply outline</button>
+    </div>
+  </dialog>
   <dialog id="selection-transfer" aria-labelledby="selection-transfer-title">
     <form id="selection-transfer-form">
       <div class="between"><h2 id="selection-transfer-title">Paste selection</h2>
@@ -1208,6 +1218,7 @@ function mount() {
   setupArtworkViewport()
   setupSelectionTransfer()
   setupPathSimplify()
+  setupStrokeOutline()
   setupCanvasFrames()
   setupLayoutSuggestion()
   setupSculptPng()
@@ -4957,6 +4968,7 @@ const finderButtons = {
   'vector-appearance': ['[data-action="draw-appearance-open"]','#draw-appearance-dialog'],
   'vector-compounds': ['[data-action="draw-compounds-open"]','#draw-compound-dialog'],
   'simplify-path': ['#path-simplify-open','#path-simplify-dialog'],
+  'outline-stroke': ['#stroke-outline-open','#stroke-outline-dialog'],
   'sheet-tables': ['#sheet-tables-open','#sheet-table-dialog'],
   'sheet-pivots': ['#sheet-pivots-open','#sheet-pivot-dialog'],
   'sheet-charts': ['#sheet-charts-open','#sheet-chart-dialog'],
@@ -5646,7 +5658,9 @@ function properties(layer) {
     ${mode === 'draw' && videoHintSpan(layer) ? `<div class="block"><button type="button" class="draw-shape-hints"
       id="draw-open-shape-hints" data-action="open-shape-hints">${icon('spline')}Edit shape hints in Video</button></div>` : ''}
     ${mode === 'draw' && typePanelLayer(layer) ? (layer.typography ? typeInspector(layer) : ordinaryPathTypeInspector(layer)) : ''}
-    ${mode === 'draw' && layer.kind === 'path' && !layer.typography && !layer.guide ? `<div class="block"><button type="button" id="path-simplify-open" data-action="path-simplify" ${itemLocked(layer)?'disabled':''}>Simplify path…</button></div>` : ''}
+    ${mode === 'draw' && layer.kind === 'path' && !layer.typography && !layer.guide ? `<div class="block cluster"><button type="button" id="path-simplify-open" data-action="path-simplify" ${itemLocked(layer)?'disabled':''}>Simplify path…</button>
+      ${layer.stroke!=='none' && layer.stroke_width>0 ? `<button type="button" id="stroke-outline-open" data-action="stroke-outline" aria-haspopup="dialog" ${itemLocked(layer)?'disabled':''}>Outline stroke…</button>` : ''}
+    </div>` : ''}
     ${mode === 'photo' && layer.raster?.smart ? photoSmartInspector(layer) : ''}
     ${mode === 'photo' && raster ? photoMaskInspector(layer) : ''}
     ${nodeAppearance(layer)}
@@ -32209,6 +32223,7 @@ function update(next) {
   syncPrototypePreview()
   checkSelectionTransferRevision()
   syncPathSimplify()
+  syncStrokeOutline()
   if (midiImport) syncMidiImport()
   if (!doc.sculpt && !sculptDraft) sculptFrameAsset = null
   const meshPlace = $('#project-menu [data-action="sculpt-place"]')
@@ -33104,7 +33119,7 @@ async function setup() {
 }
 
 const selectionClipboardLimit = 8 * 1024 * 1024
-let selectionTransfer, pathSimplifySession
+let selectionTransfer, pathSimplifySession, strokeOutlineSession
 
 function editableClipboardTarget(target) {
   return target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable=false])')
@@ -33430,7 +33445,75 @@ function setupPathSimplify() {
   })
 }
 
+function syncStrokeOutline() {
+  const session = strokeOutlineSession
+  if (!session || session.saving || session.revision === doc.revision && session.prefix === projectPrefix && mode === 'draw') return
+  $('#stroke-outline-preview').style.display = 'none'
+  $('#stroke-outline-save').disabled = true
+  $('#stroke-outline-status').textContent = 'The project changed. Reopen Outline stroke to preview the latest path.'
+}
+
+async function openStrokeOutline() {
+  const layer = displayedLayer()
+  if (mode !== 'draw' || layer?.kind !== 'path' || itemLocked(layer) || busy) return
+  const dialog = $('#stroke-outline-dialog'), svg = $('#stroke-outline-preview')
+  const status = $('#stroke-outline-status'), save = $('#stroke-outline-save')
+  const {id} = layer, revision = doc.revision, prefix = projectPrefix
+  const session = {id,revision,prefix}
+  strokeOutlineSession = session
+  $('#stroke-outline-layer').textContent = title(layer)
+  svg.replaceChildren()
+  svg.style.display = 'none'
+  save.disabled = true
+  status.textContent = 'Preparing outline…'
+  dialog.showModal()
+  try {
+    const result = await request(prefix + '/preview-outline-stroke', {
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,revision}),
+    })
+    if (strokeOutlineSession !== session || !dialog.open) return
+    if (revision !== doc.revision || prefix !== projectPrefix || mode !== 'draw') return syncStrokeOutline()
+    if (result.revision !== revision || result.outline?.id !== id) throw Error('Studio did not return a stroke outline.')
+    const {path,bounds,transform,contours,retains_fill} = result.outline
+    const [x,y,w,h] = bounds, pad = Math.max(w,h)*.08
+    svg.setAttribute('viewBox',[x-pad,y-pad,w+2*pad,h+2*pad].join(' '))
+    svg.replaceChildren(svgEl('path',{d:path,fill:layer.stroke,transform:`matrix(${transform.join(' ')})`}))
+    svg.style.display = ''
+    status.textContent = `${contours} editable ${contours===1?'contour':'contours'}.${retains_fill?' The original fill stays underneath.':''}`
+    save.disabled = false
+  } catch (error) {
+    if (strokeOutlineSession === session) status.textContent = error.message
+  }
+}
+
+function setupStrokeOutline() {
+  const dialog = $('#stroke-outline-dialog'), save = $('#stroke-outline-save')
+  $('#stroke-outline-close').addEventListener('click',()=>dialog.close())
+  dialog.addEventListener('close',()=>{
+    strokeOutlineSession = null
+    focusControl($('#stroke-outline-open')) || focusControl($('#stage'))
+  })
+  save.addEventListener('click',async ()=>{
+    syncStrokeOutline()
+    const session = strokeOutlineSession
+    if (!session || save.disabled || busy) return
+    session.saving = save.disabled = true
+    const status = $('#stroke-outline-status')
+    if (await apply([{op:'outline_stroke',id:session.id}],session.revision,error=>{status.textContent=error})) {
+      if (strokeOutlineSession === session && dialog.open) dialog.close()
+    } else {
+      session.saving = false
+      if (strokeOutlineSession === session && doc.revision===session.revision) save.disabled = false
+      else syncStrokeOutline()
+    }
+  })
+}
+
 document.addEventListener('click', async event => {
+  if (event.target.closest('[data-action="stroke-outline"]')) {
+    openStrokeOutline()
+    return
+  }
   if (event.target.closest('[data-action="path-simplify"]')) {
     openPathSimplify()
     return

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 21f70fe0167694d801cf08116a328295046cbf7aec80d6fb05e28bd47846fa27 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ee4000b00a1e78b54a1fd8fe3ff8cb131f8e3d48a9e9d23efa83982136990ebe -->
 
 # Liris
 
@@ -444,6 +444,17 @@ liris draw export panel.json released.svg
 The grid has two vanishing points. Choose `left` or `right`. A linked path retains its own plane when the visible grid changes. **Release path** keeps the projected outline. SVG contains the geometry. Keep the native file to edit the grid and attachments.
 
 Use an unlocked top-level path at its original scale, with straight segments and a solid fill or stroke. Curves, groups, live effects, text, transformed paths and animated artwork require separate preparation.
+
+### Convert a stroke to editable fills
+
+Select a static path in Draw and open **Outline stroke**. Review the contours before applying the conversion at the saved revision. Caps, joins, dashes and supported transforms affect the preview. An opaque normal-blend fill can remain beneath the new outline.
+
+```text
+liris draw preview-outline-stroke art.json mark --if-revision 1
+liris draw outline-stroke art.json mark --if-revision 1
+```
+
+Edit the resulting filled paths or use Undo to return to the original stroke.
 
 ### Put text on a path
 

@@ -173,6 +173,12 @@ const STUDIO_LINKS: &[StudioLink] = &[
         "Simplify path",
     ),
     StudioLink::new(
+        &[Draw],
+        &["preview-outline-stroke"],
+        "outline-stroke",
+        "Outline stroke",
+    ),
+    StudioLink::new(
         &[Docs],
         &["read-table", "set-table"],
         "sheet-tables",

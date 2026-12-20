@@ -479,7 +479,13 @@ pub(super) fn help() -> Value {
         "preview":"POST [PROJECT_PREFIX]/preview-simplify-path",
         "edit":"POST [PROJECT_PREFIX]/simplify-path",
         "example":{"revision":1,"id":"outline","options":{"tolerance":0.5,"corner_angle":30}},
-        "commands":crate::path_cli::VERBS,
+        "commands":crate::path_cli::SIMPLIFY_VERBS,
+    });
+    help["stroke_outline"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-outline-stroke",
+        "edit":"POST [PROJECT_PREFIX]/apply using outline_stroke",
+        "request":{"revision":1,"id":"ribbon"},
+        "commands":crate::path_cli::OUTLINE_VERBS,
     });
     help["slide_masters"]["formats"] = json!({"import":"POST /import-pptx, /import-potx or /import-ppsx","export":"GET [PROJECT_PREFIX]/slides.pptx, slides.potx or slides.ppsx with revision=N&visible=true|false"});
 
@@ -3868,6 +3874,13 @@ struct SimplifyPathRequest {
     options: liris::SimplifyPathOptions,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrokeOutlineRequest {
+    revision: u64,
+    id: String,
+}
+
 enum Post {
     DocsCompare(Option<String>, bool),
     GradientPresets(Option<String>),
@@ -3909,6 +3922,7 @@ enum Post {
     NamedVersion(Option<String>),
     SelectionTransfer(Option<String>, SelectionTransfer),
     SimplifyPath(Option<String>, bool),
+    PreviewStrokeOutline(Option<String>),
     AudioKeys(Option<String>, bool),
     PointTrack(Option<String>, bool),
     SceneDetection(Option<String>, bool),
@@ -4425,6 +4439,14 @@ impl Post {
                 project.map(str::to_owned),
                 endpoint == "preview-audio-keys",
             ));
+        }
+        if endpoint == "preview-outline-stroke" {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Stroke outlines take a guarded JSON body",
+                ));
+            }
+            return Ok(Self::PreviewStrokeOutline(project.map(str::to_owned)));
         }
         if matches!(endpoint, "preview-simplify-path" | "simplify-path") {
             if query.is_some() {
@@ -7658,6 +7680,7 @@ where
         Post::AudioKeys(..) => (JSON, 4096, "Expected bounded audio key options"),
         Post::SceneDetection(..) => (JSON, 4096, "Expected bounded scene detection options"),
         Post::PointTrack(..) => (JSON, 4096, "Expected bounded point tracking options"),
+        Post::PreviewStrokeOutline(..) => (JSON, 4096, "Expected a guarded stroke outline request"),
         Post::SimplifyPath(..) => (JSON, 4096, "Expected bounded path simplification options"),
         Post::RevisionReview(..) | Post::NamedVersion(..) => (
             JSON,

@@ -347,8 +347,11 @@ impl Document {
 }
 
 fn fixed_control_length(layer: &Layer, parent: Matrix) -> Result<(f64, usize), String> {
+    Ok(kurbo_control_length(&layer.fixed_stroke_path(parent)?))
+}
+
+pub(super) fn kurbo_control_length(path: &kurbo::BezPath) -> (f64, usize) {
     use kurbo::PathEl;
-    let path = layer.fixed_stroke_path(parent)?;
     let mut length = 0.0;
     let mut contours = 0;
     let mut cursor = kurbo::Point::ORIGIN;
@@ -371,7 +374,7 @@ fn fixed_control_length(layer: &Layer, parent: Matrix) -> Result<(f64, usize), S
             cursor = point;
         }
     }
-    Ok((length, contours))
+    (length, contours)
 }
 
 fn control_length(layer: &Layer) -> (f64, usize) {

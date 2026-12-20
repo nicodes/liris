@@ -3,7 +3,9 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod outline;
 mod simplify;
+pub use outline::{MAX_OUTLINE_OUTPUT_COMMANDS, MAX_OUTLINE_SOURCE_COMMANDS, StrokeOutline};
 pub use simplify::{MAX_SIMPLIFY_PATH_COMMANDS, PathSimplification, SimplifyPathOptions};
 
 /// Path text checked against the supported subset of SVG path syntax.

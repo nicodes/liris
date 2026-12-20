@@ -49,6 +49,7 @@ impl Studio {
             | Post::ArtworkView(..)
             | Post::DrawPerspective(..)
             | Post::SimplifyPath(..)
+            | Post::PreviewStrokeOutline(..)
             | Post::SelectionTransfer(..)
             | Post::Font { .. }
             | Post::PreviewColors(..)
@@ -722,6 +723,17 @@ impl Studio {
                     json!({"revision":saved.revision})
                 };
                 Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::PreviewStrokeOutline(project) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let request: StrokeOutlineRequest = decode(&body, "Invalid stroke outline")?;
+                let outline = ProjectFile::new(path)
+                    .preview_outline_stroke(request.revision, &request.id)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":request.revision,"outline":outline}),
+                ))
             }
             Post::SimplifyPath(project, preview) => {
                 let (_, path) = self.map_project(project.as_deref())?;

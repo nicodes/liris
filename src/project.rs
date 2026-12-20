@@ -2517,6 +2517,24 @@ impl ProjectFile {
             .map_err(ProjectError::InvalidEdit)
     }
 
+    /// Previews a stroke outline against one committed drawing revision.
+    pub fn preview_outline_stroke(
+        &self,
+        revision: u64,
+        id: &str,
+    ) -> Result<crate::StrokeOutline, ProjectError> {
+        let snapshot = self.read()?;
+        if snapshot.revision != revision {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        snapshot
+            .document
+            .preview_outline_stroke(id)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
     /// Reads an editable selection without changing the project.
     pub fn copy_selection(
         &self,
@@ -2762,6 +2780,15 @@ impl ProjectFile {
                 project.commit_document(edited, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::OutlineStroke { .. }))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Outlining a stroke requires an expected revision".into(),
+                    ));
+                }
                 if expected_revision.is_none()
                     && changes.iter().any(|change| match change {
                         Change::SetPrototypeBoolean(_) | Change::ClearPrototypeBoolean { .. } => {

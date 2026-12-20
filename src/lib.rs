@@ -242,7 +242,10 @@ pub use docs::{PhotoContactSheetOptions, PhotoContactSheetPaper, PhotoContactShe
 use groups::{Group, Matrix};
 pub use jpeg_render::{JPEG_DEFAULT_QUALITY, JPEG_MAX_BYTES};
 use path::PathData;
-pub use path::{MAX_SIMPLIFY_PATH_COMMANDS, PathSimplification, SimplifyPathOptions};
+pub use path::{
+    MAX_OUTLINE_OUTPUT_COMMANDS, MAX_OUTLINE_SOURCE_COMMANDS, MAX_SIMPLIFY_PATH_COMMANDS,
+    PathSimplification, SimplifyPathOptions, StrokeOutline,
+};
 pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES};
 use presentation::Blend;
 pub use presentation::{BLEND_MODES, MAX_DISPLAY_NAME_BYTES};
@@ -1131,6 +1134,9 @@ enum Change {
     OutlineText {
         id: String,
     },
+    OutlineStroke {
+        id: String,
+    },
     Align(Arrange),
     Distribute(Arrange),
     Create {
@@ -1893,6 +1899,7 @@ impl Change {
             | Self::SetText(SetText { id, .. })
             | Self::TextOnPath(TextOnPath { id, .. })
             | Self::OutlineText { id, .. }
+            | Self::OutlineStroke { id }
             | Self::Move { id, .. }
             | Self::MovePoint { id, .. }
             | Self::Set { id, .. }
@@ -2898,6 +2905,7 @@ impl Document {
             Change::SetText(args) => self.set_text(args, text_work)?,
             Change::TextOnPath(args) => self.text_on_path(args, text_work)?,
             Change::OutlineText { id } => self.outline_text(&id)?,
+            Change::OutlineStroke { id } => self.outline_stroke(&id)?,
             Change::Create {
                 kind,
                 id,

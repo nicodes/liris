@@ -126,6 +126,8 @@ const DRAW_VERBS: &[&str] = &[
     "points",
     "move-point",
     "preview-simplify-path",
+    "preview-outline-stroke",
+    "outline-stroke",
     "read-perspective",
     "preview-perspective",
     "edit-perspective",
@@ -3791,6 +3793,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "remove_track",
                 "move_to_track",
                 "outline_text",
+                "outline_stroke",
                 "add_photo",
                 "set_photo",
                 "remove_photo",
@@ -5702,7 +5705,10 @@ fn run() -> Result<Option<Value>> {
     }
     let op = input.remove(0);
     let project = ProjectFile::new(input.remove(0));
-    if workspace == Workspace::Draw && path_cli::VERBS.contains(&op.as_str()) {
+    if workspace == Workspace::Draw
+        && (path_cli::SIMPLIFY_VERBS.contains(&op.as_str())
+            || path_cli::OUTLINE_VERBS.contains(&op.as_str()))
+    {
         return path_cli::run(&project, &op, &input).map(Some);
     }
     if handoff_cli::VERBS.contains(&op.as_str()) {
