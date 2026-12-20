@@ -42554,7 +42554,8 @@ fn report_find_replace_is_guarded_styled_anchor_safe_and_undoable() {
         "preview-replace-report",
         PROJECT,
         "water",
-        &"x".repeat(40_000),
+        // Keep 40,000 UTF-8 bytes while fitting the Windows command line.
+        &"é".repeat(20_000),
         "--if-revision",
         &revision,
     ]);
