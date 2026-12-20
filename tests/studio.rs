@@ -18296,3 +18296,41 @@ fn studio_photo_master_curve_and_local_color_preview_is_revision_guarded() {
     saved.assert_status(200);
     assert_eq!(saved.body, preview.body);
 }
+
+#[test]
+fn studio_catalog_optics_uses_checked_preview_and_committed_export() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"add_photo","id":"lens","name":"Lens",
+        "image_data":STANDARD.encode(support::photo_png([118,118,118,255]))}]}),
+        )
+        .assert_status(200);
+    let before = fs::read(&studio.project).unwrap();
+    let optics = json!({"distortion":-35,"vignetting":45});
+    studio
+        .post(
+            "/preview-development",
+            json!({"revision":0,"id":"lens","optics":optics}),
+        )
+        .assert_status(409);
+    let review = studio.post(
+        "/preview-development",
+        json!({"revision":1,"id":"lens","optics":optics}),
+    );
+    review.assert_status(200);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"develop_photo","id":"lens","optics":optics}]}),
+        )
+        .assert_status(200);
+    let saved = studio.post("/export-photo", json!({"revision":2,"id":"lens"}));
+    saved.assert_status(200);
+    assert_eq!(review.body, saved.body);
+}

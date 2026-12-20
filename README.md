@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e96af2d6623286da95ee84f9816f308ee59902ebf56c80433ae6b23b467e7c05 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fb3fa99c4986a6977c01d074fd1748e636b8fc9dfd6e0a51dd829b99e1ebed3e -->
 
 # Liris
 
@@ -329,6 +329,18 @@ liris video check-transcript-timing episode.json take --kind overlap --clip fast
 ```
 
 Each approved repeat is shown separately at its own speed-mapped position. A zero stamp counts at a clip’s start and is excluded from its end. Use `next_offset` from the report as the next request’s `--offset` with the same revision and filters.
+
+### Adjust manual catalog lens optics
+
+Open **Photo library → Develop → Manual lens optics**. Distortion moves pixels radially about the center. The original canvas size stays fixed and the resampler extends source edges when needed. Positive corner illumination brightens corners. Negative values darken them. Both controls range from −100 to 100. Corner illumination adjusts developed source pixels in linear light before distortion, up to ±1.5 EV at the normalized corners.
+
+```text
+liris photo preview-development catalog.json ridge review.png --distortion -35 --vignetting 45 --if-revision 3
+liris photo develop catalog.json ridge --distortion -35 --vignetting 45 --if-revision 3
+liris photo develop catalog.json ridge --reset-optics --if-revision 4
+```
+
+Existing mask positions refer to the original photo, so the interactive placement handles are hidden while distortion is active. Numeric positions remain editable. Resetting optics retains exposure, white balance, curves and local adjustments. Normal image exports include the rendered result. XMP omits the catalog lens settings.
 
 ### Leave a project note
 

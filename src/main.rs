@@ -1382,9 +1382,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             },
             photo::development::options(),
             if verb == "develop" {
-                "ID ([--exposure N] [--temperature K] [--tint N] [--masks FILE|- | --clear-masks] [--master-curve FILE|- | --clear-master-curve] | --reset)"
+                "ID ([--exposure N] [--temperature K] [--tint N] [--masks FILE|- | --clear-masks] [--master-curve FILE|- | --clear-master-curve] [--distortion N] [--vignetting N] [--reset-optics] | --reset)"
             } else {
-                "ID OUTPUT|- ([--exposure N] [--temperature K] [--tint N] [--masks FILE|- | --clear-masks] [--master-curve FILE|- | --clear-master-curve] | --reset)"
+                "ID OUTPUT|- ([--exposure N] [--temperature K] [--tint N] [--masks FILE|- | --clear-masks] [--master-curve FILE|- | --clear-master-curve] [--distortion N] [--vignetting N] [--reset-optics] | --reset)"
             },
             if verb == "develop" {"shoot.json frame --exposure 1.25"} else {"shoot.json frame preview.png --temperature 7200"}.into(),
         ),
@@ -6707,7 +6707,7 @@ fn run() -> Result<Option<Value>> {
             let changes = steps(workspace, &op, args)?;
             if expected.is_none() && changes.iter().any(photo::development::requires_revision) {
                 return Err(
-                    "Saving a master tone curve or local color adjustment requires --if-revision"
+                    "Saving a master tone curve, local color adjustment or catalog optics requires --if-revision"
                         .into(),
                 );
             }

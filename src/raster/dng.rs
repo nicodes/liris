@@ -139,6 +139,25 @@ pub(crate) fn adjust_rgba_local(
     Ok(())
 }
 
+pub(crate) fn corner_light(rgba: &mut [u8], width: u32, height: u32, amount: f64) {
+    let [cx, cy] = [f64::from(width) / 2.0, f64::from(height) / 2.0];
+    let rate = (1.5 * amount / 100.0) / (cx * cx + cy * cy).powi(2);
+    let linear = std::array::from_fn::<_, 256, _>(|i| color::srgb_decode(i as u8));
+    for (i, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+        if pixel[3] == 0 {
+            continue;
+        }
+        let x = (i as u32) % width;
+        let y = (i as u32) / width;
+        let [dx, dy] = [f64::from(x) + 0.5 - cx, f64::from(y) + 0.5 - cy];
+        let strength = rate * (dx * dx + dy * dy).powi(2);
+        let gain = strength.exp2();
+        for channel in &mut pixel[..3] {
+            *channel = color::srgb_encode(linear[usize::from(*channel)] * gain);
+        }
+    }
+}
+
 fn finish_color(
     linear: [f64; 3],
     saturation: f64,

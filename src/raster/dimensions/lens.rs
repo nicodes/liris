@@ -38,7 +38,7 @@ pub struct PhotoLensReport {
 }
 
 impl PhotoLensReport {
-    pub(super) fn new(
+    pub(crate) fn new(
         [width, height]: [u32; 2],
         density: Option<PrintDensity>,
         lens: PhotoRadialLens,
@@ -56,7 +56,7 @@ impl PhotoLensReport {
         })
     }
 
-    pub(super) fn pixels(&self, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    pub(crate) fn pixels(&self, rgba: &[u8]) -> Result<Vec<u8>, String> {
         let mut result = Vec::new();
         result
             .try_reserve_exact(4 * pixel_count(self.width, self.height) as usize)

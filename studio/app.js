@@ -20209,7 +20209,7 @@ function photoLocalMaskEditor() {
         ${Object.entries(photoMaskGeometry).map(([key,[name,min,max]])=>`<label data-mask-geometry="${key}">${name}
           <input type="number" data-photo-mask-field="${key}" min="${min}" max="${max}" step="any"></label>`).join('')}
       </div>
-      <p class="muted">Drag the points on the photo or enter positions from 0 to 1. Radii use the longer side as 1.</p>
+      <p class="muted" id="photo-mask-source-coordinates">Drag the points on the photo or enter positions from 0 to 1. Radii use the longer side as 1.</p>
       <div class="photo-local-mask-actions">
         <button type="button" id="photo-mask-component-add-linear">+ Linear</button>
         <button type="button" id="photo-mask-component-add-radial">+ Radial</button>
@@ -20299,7 +20299,8 @@ function syncPhotoLocalMasks(session,photo,blocked) {
 
 function photoMaskOverlay(session,photo) {
   const svg=$('#photo-develop-mask-overlay'), frame=svg.parentElement, part=photoMaskPart(session,photo)
-  const visible=Boolean(photo && part && session.handles && !session.original && $('#photo-develop-masks').open)
+  const visible=Boolean(photo && part && session.handles && !session.original && !photoOpticsValues(session,photo).distortion &&
+    $('#photo-develop-masks').open)
   svg.toggleAttribute('hidden',!visible)
   if (!visible) return
   const {width,height}=photo, scale=Math.min(frame.clientWidth/width,frame.clientHeight/height)
@@ -20421,7 +20422,7 @@ function setupPhotoLocalMasks() {
     const handle=event.target.dataset.photoMaskHandle, session=photoDevelopSession
     if (!handle || event.button!==0 || !session || session.applying || session.revision!==doc.revision) return
     event.preventDefault()
-    const previous={masks:session.masks&&structuredClone(session.masks),curve:session.curve,reset:session.reset,patch:{...session.patch}}
+    const previous={masks:session.masks&&structuredClone(session.masks),curve:session.curve,optics:session.optics,reset:session.reset,patch:{...session.patch}}
     session.maskDrag={id:event.pointerId,handle,previous,moved:false}
     overlay.setPointerCapture(event.pointerId)
   })
@@ -20477,14 +20478,16 @@ function expandPhotoDevelopReset(session) {
   session.patch=savedPhotoDevelopment(null)
   session.masks=[]
   session.curve=[]
+  session.optics={reset:true}
   session.reset=false
 }
 
 function reviewPhotoDevelopRevision(session,photo) {
-  if (photoMaskConflict(session,photo) || photoCurveConflict(session,photo)) return false
+  if (photoMaskConflict(session,photo) || photoCurveConflict(session,photo) || photoCatalogOpticsConflict(session,photo)) return false
   session.revision=doc.revision
   session.maskBase=photoMasksSignature(photo)
   session.curveBase=photoCurveSignature(photo)
+  session.opticsBase=savedPhotoOptics(photo)
   return true
 }
 
@@ -20591,6 +20594,63 @@ function setupPhotoToneCurve() {
   })
 }
 
+const photoOpticsControls={distortion:'Distortion',vignetting:'Corner illumination'}
+const savedPhotoOptics=photo=>({distortion:photo?.optics?.distortion ?? 0,vignetting:photo?.optics?.vignetting ?? 0})
+const photoOpticsValues=(session,photo)=>session.reset || session.optics?.reset
+  ? savedPhotoOptics(null) : {...savedPhotoOptics(photo),...session.optics}
+
+function photoCatalogOpticsConflict(session,photo) {
+  const saved=savedPhotoOptics(photo)
+  const touched=session.reset || session.optics?.reset ? Object.keys(saved) : Object.keys(session.optics ?? {})
+  return touched.some(key=>saved[key]!==session.opticsBase[key])
+}
+
+function photoCatalogOpticsEditor() {
+  return `<details id="photo-catalog-optics"><summary>Manual lens optics</summary>
+    <div class="photo-local-grid">${Object.entries(photoOpticsControls).map(([key,label])=>`
+      <label>${label}<input type="number" id="photo-optics-${key}" data-catalog-optic="${key}" min="-100" max="100" step="any"></label>`).join('')}
+    </div>
+    <p class="muted">The original frame stays fixed. Distortion extends edge pixels when needed. Positive corner illumination brightens the corners.</p>
+    <button type="button" id="photo-optics-reset">Reset optics</button>
+  </details>`
+}
+
+function syncPhotoCatalogOptics(session,photo,blocked) {
+  const values=photoOpticsValues(session,photo)
+  for (const [key,value] of Object.entries(values)) {
+    const input=$('#photo-optics-'+key)
+    if (input!==document.activeElement) input.value=Number.isFinite(value)?String(value):''
+    input.disabled=blocked
+  }
+  $('#photo-optics-reset').disabled=blocked || !Object.values(values).some(value=>value!==0)
+}
+
+function setupPhotoCatalogOptics() {
+  const edit=action=>{
+    const session=photoDevelopSession,photo=session&&libraryPhoto(session.id)
+    if (!photo || session.applying || session.revision!==doc.revision) return
+    expandPhotoDevelopReset(session)
+    session.optics=action(session.optics?.reset ? savedPhotoOptics(null) : session.optics ?? {})
+    session.original=false
+    session.message=''
+    schedulePhotoDevelopPreview()
+  }
+  $('#photo-catalog-optics').addEventListener('input',event=>{
+    const key=event.target.dataset.catalogOptic
+    if (key) edit(values=>({...values,[key]:event.target.valueAsNumber}))
+  })
+  $('#photo-optics-reset').addEventListener('click',()=>edit(()=>({reset:true})))
+  $('#photo-optics-discard-conflict').addEventListener('click',()=>{
+    const session=photoDevelopSession,photo=libraryPhoto(session.id)
+    expandPhotoDevelopReset(session)
+    session.optics=undefined
+    session.opticsBase=savedPhotoOptics(photo)
+    reviewPhotoDevelopRevision(session,photo)
+    session.message='Using the saved optics. Other draft settings were kept.'
+    schedulePhotoDevelopPreview(0)
+  })
+}
+
 function photoDevelopDialog() {
   return `<dialog id="photo-develop-dialog" aria-labelledby="photo-develop-heading">
     <header class="photo-library-heading"><div><h2 id="photo-develop-heading">Develop photo</h2><p id="photo-develop-name" class="muted"></p></div>
@@ -20610,6 +20670,7 @@ function photoDevelopDialog() {
           <input type="number" id="photo-develop-${key}" data-develop-field="${key}" min="${min}" max="${max}" step="${key==='temperature'?1:'any'}" value="${base}">
           <input type="range" id="photo-develop-${key}-slider" data-develop-field="${key}" aria-label="${name} slider" min="${min}" max="${max}" step="${step}" value="${base}">
         </div>`).join('')}
+        ${photoCatalogOpticsEditor()}
         ${photoToneCurveEditor()}
         ${photoLocalMaskEditor()}
         <button type="button" id="photo-develop-reset">Reset development</button>
@@ -20621,6 +20682,7 @@ function photoDevelopDialog() {
       <div class="photo-library-actions">
         <button type="submit" form="photo-develop-form" id="photo-develop-apply" class="cta">Apply adjustments</button>
         <button type="button" id="photo-develop-review" hidden>Review latest</button>
+        <button type="button" id="photo-optics-discard-conflict" hidden>Use saved optics</button>
         <button type="button" id="photo-master-curve-discard-conflict" hidden>Use saved curve</button>
         <button type="button" id="photo-local-mask-discard-conflict" hidden>Use saved masks</button>
         <button type="button" id="photo-develop-discard" hidden>Discard draft</button>
@@ -20634,7 +20696,7 @@ function savedPhotoDevelopment(photo) {
 }
 
 function pendingPhotoDevelopment(session) {
-  return session.reset || session.masks!==undefined || session.curve!==undefined || Object.keys(session.patch).length>0
+  return session.reset || session.masks!==undefined || session.curve!==undefined || session.optics!==undefined || Object.keys(session.patch).length>0
 }
 
 function photoDevelopValues(session,photo) {
@@ -20657,6 +20719,10 @@ function photoDevelopPatch(session) {
     if (photoCurveProblem(session.curve)) return null
     patch.master_curve=session.curve
   }
+  if (session.optics!==undefined) {
+    if (!session.optics.reset && Object.values(session.optics).some(value=>!Number.isFinite(value) || Math.abs(value)>100)) return null
+    patch.optics=session.optics
+  }
   return patch
 }
 
@@ -20676,11 +20742,18 @@ function syncPhotoDevelop() {
   const blocked=session.applying || !photo || mode!=='photo' || stale
   const conflict=Boolean(stale && photo && photoMaskConflict(session,photo))
   const curveConflict=Boolean(stale && photo && photoCurveConflict(session,photo))
+  const opticsConflict=Boolean(stale && photo && photoCatalogOpticsConflict(session,photo))
+  const distorted=Boolean(photoOpticsValues(session,photo).distortion)
+
   const patch=photoDevelopPatch(session)
   syncPhotoLocalMasks(session,photo,blocked)
   syncPhotoToneCurve(session,photo,blocked)
+  syncPhotoCatalogOptics(session,photo,blocked)
   const handles=$('#photo-mask-handles')
-  handles.hidden=!photoMaskPart(session,photo)
+  handles.hidden=distorted || !photoMaskPart(session,photo)
+  $('#photo-mask-source-coordinates').textContent=distorted
+    ? 'Mask positions refer to the original. Image handles are hidden while distortion is active.'
+    : 'Drag the points on the photo or enter positions from 0 to 1. Radii use the longer side as 1.'
   handles.disabled=session.original
   handles.setAttribute('aria-pressed',String(session.handles))
   handles.textContent=session.handles?'Hide handles':'Show handles'
@@ -20705,12 +20778,14 @@ function syncPhotoDevelop() {
   else if (!url) image.removeAttribute('src')
   image.alt=photo?`${photo.name}, ${session.original?'original':preview?'preview':'saved development'}`:''
   $('#photo-develop-apply').disabled=blocked || !dirty || !patch || !preview || Boolean(session.preview || session.maskDrag)
-  $('#photo-develop-reset').disabled=blocked || (!dirty&&!photo?.development&&!photo?.master_curve&&!photo?.local_masks?.length)
+  $('#photo-develop-reset').disabled=blocked || (!dirty&&!photo?.development&&!photo?.master_curve&&!photo?.optics&&!photo?.local_masks?.length)
   $('#photo-develop-cancel').disabled=session.applying
   $('#photo-develop-cancel').textContent=dirty?'Cancel':'Close'
   $('#photo-develop-retry').hidden=!session.error || stale || !dirty || !patch
   $('#photo-develop-retry').disabled=blocked || Boolean(session.preview)
-  $('#photo-develop-review').hidden=!stale || !photo || conflict || curveConflict
+  $('#photo-develop-review').hidden=!stale || !photo || conflict || curveConflict || opticsConflict
+  $('#photo-optics-discard-conflict').hidden=!opticsConflict
+  $('#photo-optics-discard-conflict').disabled=session.applying
   $('#photo-master-curve-discard-conflict').hidden=!curveConflict
   $('#photo-master-curve-discard-conflict').disabled=session.applying
   $('#photo-local-mask-discard-conflict').hidden=!conflict
@@ -20721,6 +20796,7 @@ function syncPhotoDevelop() {
   const status=$('#photo-develop-status')
   const saved=savedPhotoDevelopment(photo)
   status.textContent=!photo?'This photo was removed. Close or discard the draft.'
+    : opticsConflict?'The saved optics changed while you were editing. Use saved optics to keep the other draft settings, or discard the draft.'
     : curveConflict?'The saved curve changed while you were editing. Use the saved curve to keep other draft settings, or discard the whole draft.'
     : conflict?'The saved masks changed while you were editing. Use the saved masks to keep other draft settings, or discard the whole draft.'
       : stale?`The photo changed. Saved settings are ${saved.exposure} EV, ${saved.temperature} K and tint ${saved.tint}. Review to keep only your changes.`
@@ -20784,6 +20860,7 @@ function photoDevelopmentChanged() {
       session.revision=doc.revision
       session.maskBase=photoMasksSignature(libraryPhoto(session.id))
       session.curveBase=photoCurveSignature(libraryPhoto(session.id))
+      session.opticsBase=savedPhotoOptics(libraryPhoto(session.id))
     }
   }
   syncPhotoDevelop()
@@ -20793,9 +20870,10 @@ function openPhotoDevelop() {
   const library=photoLibrarySession, photo=libraryPhoto(library?.photo)
   if (mode!=='photo' || !photo || library.draft || library.saving || busy || photoDevelopSession) return
   photoDevelopSession={id:photo.id,revision:doc.revision,patch:{},message:'',error:'',original:false,
-    maskBase:photoMasksSignature(photo),curveBase:photoCurveSignature(photo),handles:true}
+    maskBase:photoMasksSignature(photo),curveBase:photoCurveSignature(photo),opticsBase:savedPhotoOptics(photo),handles:true}
   $('#photo-develop-masks').open=Boolean(photo.local_masks?.length)
   $('#photo-master-curve').open=Boolean(photo.master_curve?.length)
+  $('#photo-catalog-optics').open=Boolean(photo.optics)
   syncPhotoDevelop()
   $('#photo-develop-dialog').showModal()
   $('#photo-develop-exposure').focus()
@@ -20815,8 +20893,10 @@ async function applyPhotoDevelopment(event) {
       session.patch={}
       session.masks=undefined
       session.curve=undefined
+      session.optics=undefined
       session.maskBase=photoMasksSignature(libraryPhoto(session.id))
       session.curveBase=photoCurveSignature(libraryPhoto(session.id))
+      session.opticsBase=savedPhotoOptics(libraryPhoto(session.id))
       session.reset=false
       session.revision=doc.revision
       session.original=false
@@ -20833,6 +20913,7 @@ async function applyPhotoDevelopment(event) {
 function setupPhotoDevelopment() {
   setupPhotoLocalMasks()
   setupPhotoToneCurve()
+  setupPhotoCatalogOptics()
   const dialog=$('#photo-develop-dialog'),form=$('#photo-develop-form')
   $('#photo-library-develop').addEventListener('click',openPhotoDevelop)
   form.addEventListener('input',event=>{
@@ -20849,6 +20930,7 @@ function setupPhotoDevelopment() {
     photoDevelopSession.patch={}
     photoDevelopSession.masks=undefined
     photoDevelopSession.curve=undefined
+    photoDevelopSession.optics=undefined
     photoDevelopSession.reset=true
     photoDevelopSession.original=false
     schedulePhotoDevelopPreview()
@@ -20869,8 +20951,10 @@ function setupPhotoDevelopment() {
     session.patch={}
     session.masks=undefined
     session.curve=undefined
+    session.optics=undefined
     session.maskBase=photoMasksSignature(libraryPhoto(session.id))
     session.curveBase=photoCurveSignature(libraryPhoto(session.id))
+    session.opticsBase=savedPhotoOptics(libraryPhoto(session.id))
     session.reset=false
     session.original=false
     session.revision=doc.revision

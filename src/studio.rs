@@ -3944,6 +3944,12 @@ struct PhotoDevelopmentRequest {
         skip_serializing_if = "Option::is_none"
     )]
     master_curve: Option<liris::PhotoToneCurve>,
+    #[serde(
+        default,
+        deserialize_with = "present_photo_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    optics: Option<liris::PhotoOpticsEdit>,
 }
 
 impl PhotoDevelopmentRequest {

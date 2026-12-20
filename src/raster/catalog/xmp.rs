@@ -443,6 +443,7 @@ impl Document {
                         reset: None,
                         masks: None,
                         master_curve: None,
+                        optics: None,
                     },
                     pixels,
                     &mut work.mask_work,

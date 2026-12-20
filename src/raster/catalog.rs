@@ -18,6 +18,7 @@ pub use fields::{
     PHOTO_FIELDS_MAX_KEYWORDS, PHOTO_FIELDS_MAX_TARGETS, PhotoCatalogFieldEdit,
 };
 mod local_masks;
+mod optics;
 mod print_layout;
 mod sync;
 mod tone_curve;
@@ -31,6 +32,8 @@ pub use local_masks::{
     PHOTO_MAX_MASK_WORK, PhotoLocalMask,
 };
 use local_masks::{deserialize_masks, validate_masks};
+use optics::Optics;
+pub use optics::PhotoOpticsEdit;
 pub use print_layout::{
     PHOTO_PRINT_MAX_CELLS, PHOTO_PRINT_MAX_PAGES, PHOTO_PRINT_MAX_TEMPLATES,
     PHOTO_PRINT_TEMPLATE_MAX_BYTES, PhotoPrintCell, PhotoPrintEdit, PhotoPrintFit,
@@ -207,6 +210,12 @@ pub(crate) struct Photo {
         skip_serializing_if = "Option::is_none"
     )]
     master_curve: Option<PhotoToneCurve>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    optics: Option<Optics>,
     #[serde(
         default,
         deserialize_with = "deserialize_masks",
@@ -456,12 +465,19 @@ impl PhotoLibrary {
                         || source == photo.asset
                         || (photo.development.is_none()
                             && photo.master_curve.is_none()
+                            && photo.optics.is_none()
                             && photo.local_masks.is_empty())
                 })
             {
                 return Err("invalid retained photo source metadata".into());
             }
             validate_masks(&photo.local_masks)?;
+            if let Some(optics) = photo.optics {
+                optics.validate()?;
+                if optics == Optics::default() {
+                    return Err("Neutral catalog optics must be omitted".into());
+                }
+            }
             if photo
                 .master_curve
                 .as_ref()
@@ -725,6 +741,7 @@ impl Document {
             development: None,
             local_masks: Vec::new(),
             master_curve: None,
+            optics: None,
             width: image.width,
             height: image.height,
             editorial: fields::Editorial::default(),

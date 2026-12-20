@@ -20,6 +20,15 @@ pub(crate) fn help() -> Value {
         "dng":"Classic TIFF DNG with a single full-image directory, uncompressed stripped 16-bit unsigned RGB LinearRaw or one of four Bayer layouts, standard orientation, black and white levels, ColorMatrix1 and AsShotNeutral. Dimensions 2–16,384 per axis and at most 9 million pixels. Other RAW formats are outside scope.",
         "privacy":"DNG imports embed the original file, including its metadata, in the saved project. Photo queries, inspect and Studio assets expose only normalized PNGs or digests.",
         "limits":{"maximum_batch_import_bytes":liris::PHOTO_IMPORT_MAX_BATCH_BYTES,"maximum_project_bytes":liris::MAX_FILE_BYTES},
+        "optics":{
+            "controls":{
+                "distortion":{"minimum":-100,"maximum":100,"default":0},
+                "vignetting":{"minimum":-100,"maximum":100,"default":0,"positive":"lightens corners"}
+            },
+            "frame":"The original canvas dimensions are preserved. Distortion uses centered bicubic correction with extended edges. Local masks keep their original source positions.",
+            "illumination":"Radial fourth-power falloff in linear light, reaching ±1.5 EV at the normalized corners. Runs before lens resampling.",
+            "reset":"--reset-optics clears only catalog lens settings. Pass --if-revision when saving or resetting optics."
+        },
         "master_curve":{
             "input":"--master-curve FILE|- reads ordered [input,output] pairs in 0–1. Use [] or --clear-master-curve to clear only the curve.",
             "limits":{"max_points":liris::PHOTO_MAX_TONE_POINTS,"minimum_input_spacing":1.0/1024.0,"maximum_input_bytes":CURVE_INPUT_MAX_BYTES},
@@ -46,6 +55,7 @@ pub(crate) fn help() -> Value {
             "develop":{"op":"develop_photo","id":"frame","exposure":1.25,"temperature":7200,"tint":-12},
             "masks":{"op":"develop_photo","id":"frame","masks":[{"id":"sky","name":"Sky","exposure":-1,"components":[{"kind":"linear","start":[0,0],"end":[0,0.6]}]}]},
             "curve":{"op":"develop_photo","id":"frame","master_curve":[[0,0],[0.25,0.35],[1,1]]},
+            "optics":{"op":"develop_photo","id":"frame","optics":{"distortion":-35,"vignetting":45}},
             "reset":{"op":"develop_photo","id":"frame","reset":true}
         }
     })
@@ -60,6 +70,9 @@ pub(crate) fn options() -> Vec<Value> {
         json!({"name":"--clear-masks","type":"switch","required":false,"conflicts_with":["--reset","--masks"]}),
         json!({"name":"--master-curve","type":"file-or-stdin","required":false,"maximum_bytes":CURVE_INPUT_MAX_BYTES,"conflicts_with":["--reset","--clear-master-curve"]}),
         json!({"name":"--clear-master-curve","type":"switch","required":false,"conflicts_with":["--reset","--master-curve"]}),
+        json!({"name":"--distortion","type":"number","minimum":-100,"maximum":100,"required":false,"conflicts_with":["--reset-optics"]}),
+        json!({"name":"--vignetting","type":"number","minimum":-100,"maximum":100,"required":false,"conflicts_with":["--reset-optics"]}),
+        json!({"name":"--reset-optics","type":"switch","required":false,"conflicts_with":["--distortion","--vignetting"]}),
         json!({"name":"--reset","type":"switch","required":false,"exclusive":true}),
     ]
 }
@@ -68,7 +81,7 @@ pub(crate) fn revision_index(args: &[String], mut index: usize) -> Option<usize>
     while let Some(option) = args.get(index).map(String::as_str) {
         match option {
             "--if-revision" => return Some(index),
-            "--reset" | "--clear-masks" | "--clear-master-curve" => index += 1,
+            "--reset" | "--clear-masks" | "--clear-master-curve" | "--reset-optics" => index += 1,
             _ => index += 2,
         }
     }
@@ -85,6 +98,31 @@ fn patch(id: &str, flags: &[String]) -> Result<PhotoDevelopmentEdit> {
         }
         let mut flags = flags.iter();
         while let Some(flag) = flags.next().map(String::as_str) {
+            if matches!(flag, "--distortion" | "--vignetting" | "--reset-optics") {
+                if patch.get("optics").is_none() {
+                    patch["optics"] = json!({});
+                }
+                let optics = patch["optics"]
+                    .as_object_mut()
+                    .expect("optics options object");
+                if flag == "--reset-optics" {
+                    if !optics.is_empty() {
+                        return Err("--reset-optics cannot be combined with optical amounts".into());
+                    }
+                    optics.insert("reset".into(), json!(true));
+                } else {
+                    let field = &flag[2..];
+                    if optics.contains_key("reset") || optics.contains_key(field) {
+                        return Err(format!("Repeated or conflicting development option {flag}"));
+                    }
+                    let value = flags
+                        .next()
+                        .ok_or_else(|| format!("{flag} requires a value"))?;
+                    optics.insert(field.into(), json!(finite_number(value, flag)?));
+                }
+                continue;
+            }
+
             let field = match flag {
                 "--exposure" => "exposure",
                 "--tint" => "tint",
@@ -140,6 +178,7 @@ fn patch(id: &str, flags: &[String]) -> Result<PhotoDevelopmentEdit> {
 pub(crate) fn requires_revision(change: &Value) -> bool {
     change["op"] == "develop_photo"
         && (change.get("master_curve").is_some()
+            || change.get("optics").is_some()
             || change["masks"].as_array().is_some_and(|masks| {
                 masks
                     .iter()

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Document, JPEG_DEFAULT_QUALITY, JPEG_MAX_BYTES, jpeg_render::encode_jpeg, present};
 
 use super::{
-    Photo, PhotoToneCurve, digest,
+    Optics, Photo, PhotoOpticsEdit, PhotoToneCurve, digest,
     local_masks::{LocalExposure, PhotoLocalMask, optional_masks, validate_masks},
 };
 use crate::raster::{Image, MAX_RASTER_EDIT_PIXELS, decode_rgba, dng, encode_image};
@@ -78,34 +78,43 @@ pub struct PhotoDevelopmentEdit {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) master_curve: Option<PhotoToneCurve>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) optics: Option<PhotoOpticsEdit>,
+}
+
+struct EffectiveDevelopment<'a> {
+    global: Development,
+    masks: &'a [PhotoLocalMask],
+    curve: Option<&'a PhotoToneCurve>,
+    optics: Optics,
 }
 
 impl PhotoDevelopmentEdit {
-    fn settings<'a>(
-        &'a self,
-        photo: &'a Photo,
-    ) -> Result<
-        (
-            Development,
-            &'a [PhotoLocalMask],
-            Option<&'a PhotoToneCurve>,
-        ),
-        String,
-    > {
+    fn settings<'a>(&'a self, photo: &'a Photo) -> Result<EffectiveDevelopment<'a>, String> {
         let has_controls = self.exposure.is_some()
             || self.temperature.is_some()
             || self.tint.is_some()
             || self.masks.is_some()
-            || self.master_curve.is_some();
+            || self.master_curve.is_some()
+            || self.optics.is_some();
         if let Some(reset) = self.reset {
             if !reset || has_controls {
                 return Err("photo development reset must be true and supplied by itself".into());
             }
-            return Ok((Development::NEUTRAL, &[], None));
+            return Ok(EffectiveDevelopment {
+                global: Development::NEUTRAL,
+                masks: &[],
+                curve: None,
+                optics: Optics::default(),
+            });
         }
         if !has_controls {
             return Err(
-                "photo development requires an exposure, temperature, tint, masks, a master curve or reset".into(),
+                "photo development requires an exposure, temperature, tint, masks, a master curve, optics or reset".into(),
             );
         }
         let current = photo.development.unwrap_or(Development::NEUTRAL);
@@ -122,7 +131,14 @@ impl PhotoDevelopmentEdit {
             .as_ref()
             .or(photo.master_curve.as_ref())
             .filter(|curve| !curve.is_empty());
-        Ok((next, masks, curve))
+        let optics = photo.optics.unwrap_or_default();
+        let optics = self.optics.map_or(Ok(optics), |edit| edit.apply(optics))?;
+        Ok(EffectiveDevelopment {
+            global: next,
+            masks,
+            curve,
+            optics,
+        })
     }
 }
 
@@ -138,15 +154,19 @@ impl Document {
     fn render_photo_development(
         &self,
         photo: &Photo,
-        settings: Development,
-        masks: &[PhotoLocalMask],
-        curve: Option<&PhotoToneCurve>,
+        settings: &EffectiveDevelopment<'_>,
         work: &mut u64,
         mask_work: &mut u64,
     ) -> Result<Image, String> {
+        let EffectiveDevelopment {
+            global,
+            masks,
+            curve,
+            optics,
+        } = *settings;
         let pixels = u64::from(photo.width) * u64::from(photo.height);
         *work = work
-            .checked_add(pixels)
+            .checked_add(pixels * (1 + optics.passes()))
             .filter(|&total| total <= MAX_RASTER_EDIT_PIXELS)
             .ok_or_else(|| {
                 format!("photo development exceeds the {MAX_RASTER_EDIT_PIXELS} pixel batch limit")
@@ -156,15 +176,17 @@ impl Document {
             .assets
             .image(photo.source_digest())
             .ok_or("missing original photo PNG")?;
-        if settings == Development::NEUTRAL
+        if global == Development::NEUTRAL
+            && optics == Optics::default()
             && local.is_empty()
             && curve.is_none_or(PhotoToneCurve::is_identity)
         {
             return Ok(base.clone());
         }
-        if photo.development.unwrap_or(Development::NEUTRAL) == settings
+        if photo.development.unwrap_or(Development::NEUTRAL) == global
             && photo.local_masks == masks
             && photo.master_curve.as_ref() == curve
+            && photo.optics.unwrap_or_default() == optics
         {
             return self
                 .assets
@@ -178,9 +200,9 @@ impl Document {
         let rgba = if let Some(raw) = &photo.raw_asset {
             dng::develop_local(
                 self.raw_assets.bytes(raw)?,
-                settings.exposure,
-                settings.temperature,
-                settings.tint,
+                global.exposure,
+                global.temperature,
+                global.tint,
                 &local,
                 tone.as_ref(),
             )?
@@ -189,14 +211,15 @@ impl Document {
             dng::adjust_rgba_local(
                 &mut rgba,
                 (photo.width, photo.height),
-                settings.exposure,
-                settings.temperature,
-                settings.tint,
+                global.exposure,
+                global.temperature,
+                global.tint,
                 &local,
                 tone.as_ref(),
             )?;
             rgba
         };
+        let rgba = optics.render(rgba, photo.width, photo.height)?;
         encode_image(photo.width, photo.height, rgba)
     }
 
@@ -208,11 +231,12 @@ impl Document {
     ) -> Result<(), String> {
         let index = self.photo_library.photo_index(&edit.id)?;
         let photo = &self.photo_library.photos[index];
-        let (settings, masks, curve) = edit.settings(photo)?;
-        let image =
-            self.render_photo_development(photo, settings, masks, curve, work, mask_work)?;
-        let masks = masks.to_vec();
-        let curve = curve.cloned();
+        let settings = edit.settings(photo)?;
+        let image = self.render_photo_development(photo, &settings, work, mask_work)?;
+        let masks = settings.masks.to_vec();
+        let curve = settings.curve.cloned();
+        let global = settings.global;
+        let optics = settings.optics;
         let asset = digest(&image.png);
         let source = photo.source_digest().to_owned();
         self.assets.insert(asset.clone(), image);
@@ -221,15 +245,16 @@ impl Document {
         photo.asset = asset;
         photo.local_masks = masks;
         photo.master_curve = curve;
-        photo.development = (settings != Development::NEUTRAL).then_some(settings);
+        photo.development = (global != Development::NEUTRAL).then_some(global);
+        photo.optics = (optics != Optics::default()).then_some(optics);
         Ok(())
     }
 
     /// Previews an adjustment from the photo's original pixels without editing the document.
     pub fn preview_development(&self, edit: PhotoDevelopmentEdit) -> Result<Vec<u8>, String> {
         let photo = &self.photo_library.photos[self.photo_library.photo_index(&edit.id)?];
-        let (settings, masks, curve) = edit.settings(photo)?;
-        let image = self.render_photo_development(photo, settings, masks, curve, &mut 0, &mut 0)?;
+        let settings = edit.settings(photo)?;
+        let image = self.render_photo_development(photo, &settings, &mut 0, &mut 0)?;
         Ok(image.png.as_ref().clone())
     }
 
@@ -359,6 +384,81 @@ mod tests {
 
     fn photo(doc: &Document) -> Value {
         doc.inspect()["photo_library"]["photos"][0].clone()
+    }
+
+    #[test]
+    fn catalog_optics_preview_and_reset_preserve_original_frame_and_other_development() {
+        let mut doc = Document::new(20, 16).unwrap();
+        let source = encode_png(21, 15, [118, 118, 118, 137].repeat(21 * 15)).unwrap();
+        doc.edit(&[add("shot", &source)]).unwrap();
+        let original = photo(&doc);
+        let positive = doc
+            .preview_development(patch(json!({"optics":{"vignetting":45}})))
+            .unwrap();
+        let negative = doc
+            .preview_development(patch(json!({"optics":{"vignetting":-45}})))
+            .unwrap();
+        let (w, h, light) = decode_rgba(&positive, true).unwrap();
+        let (_, _, dark) = decode_rgba(&negative, true).unwrap();
+        assert_eq!((w, h), (21, 15));
+        assert_eq!(photo(&doc), original);
+        let center = (7 * 21 + 10) * 4;
+        assert_eq!(light[center..center + 4], [118, 118, 118, 137]);
+        assert_eq!(dark[center..center + 4], [118, 118, 118, 137]);
+        assert!(light[0] > 129 && dark[0] < 108);
+        assert!(light.chunks_exact(4).all(|pixel| pixel[3] == 137));
+        assert!(dark.chunks_exact(4).all(|pixel| pixel[3] == 137));
+
+        let baseline = json!({"exposure":0.25,"master_curve":[[0,0],[0.35,0.40],[1,1]],"masks":[
+            {"id":"color","name":"Local color","saturation":-25,
+             "components":[{"kind":"radial","center":[0.4,0.45],"rx":0.2,"ry":0.2}]}]});
+        doc.edit(&[edit(baseline)]).unwrap();
+        let before = photo(&doc);
+        let pixels = doc
+            .export_photo("shot", PhotoExportFormat::Png, None)
+            .unwrap();
+        let all = json!({"optics":{"distortion":-35,"vignetting":45}});
+        let preview = doc.preview_development(patch(all.clone())).unwrap();
+        doc.edit(&[edit(all)]).unwrap();
+        let current = photo(&doc);
+        assert_eq!(
+            current["optics"],
+            json!({"distortion":-35., "vignetting":45.})
+        );
+        assert_eq!(current["source_asset"], original["asset"]);
+        assert_eq!(current["master_curve"], before["master_curve"]);
+        assert_eq!(current["local_masks"], before["local_masks"]);
+        assert_eq!(
+            doc.export_photo("shot", PhotoExportFormat::Png, None)
+                .unwrap(),
+            preview
+        );
+        for optics in [
+            json!({"reset":true,"distortion":10}),
+            json!({"distortion":101}),
+            json!({}),
+        ] {
+            assert!(doc.edit(&[edit(json!({"optics":optics}))]).is_err());
+            assert_eq!(photo(&doc), current);
+        }
+        let mut reopened: Document =
+            serde_json::from_slice(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        reopened
+            .edit(&[edit(json!({"optics":{"distortion":35}}))])
+            .unwrap();
+        assert_eq!(photo(&reopened)["optics"]["vignetting"], 45.0);
+        assert_eq!(photo(&reopened)["width"], 21);
+        assert_eq!(photo(&reopened)["height"], 15);
+        reopened
+            .edit(&[edit(json!({"optics":{"reset":true}}))])
+            .unwrap();
+        assert_eq!(photo(&reopened), before);
+        assert_eq!(
+            reopened
+                .export_photo("shot", PhotoExportFormat::Png, None)
+                .unwrap(),
+            pixels
+        );
     }
 
     #[test]

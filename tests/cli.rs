@@ -43425,3 +43425,103 @@ fn photo_editorial_fields_validate_and_clear_without_erasing_unselected_fields()
             .is_none()
     );
 }
+
+#[test]
+fn photo_catalog_optics_cli_matches_review_and_preserves_other_edits() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    photo(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    fs::write(workspace.0.join("capture.dng"), support::tiny_linear_dng()).unwrap();
+    photo(&["add-photo", PROJECT, "lens", "capture.dng"]);
+    photo(&[
+        "develop",
+        PROJECT,
+        "lens",
+        "--tint",
+        "4",
+        "--if-revision",
+        "1",
+    ]);
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    photo(&[
+        "preview-development",
+        PROJECT,
+        "lens",
+        "preview.png",
+        "--distortion",
+        "-35",
+        "--vignetting",
+        "45",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    workspace.workspace_fails(
+        "photo",
+        &["develop", PROJECT, "lens", "--distortion", "-35"],
+    );
+    workspace.workspace_fails(
+        "photo",
+        &[
+            "develop",
+            PROJECT,
+            "lens",
+            "--reset-optics",
+            "--vignetting",
+            "15",
+            "--if-revision",
+            "2",
+        ],
+    );
+    workspace.workspace_fails(
+        "photo",
+        &[
+            "develop",
+            PROJECT,
+            "lens",
+            "--vignetting",
+            "45",
+            "--if-revision",
+            "1",
+        ],
+    );
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    photo(&[
+        "develop",
+        PROJECT,
+        "lens",
+        "--distortion",
+        "-35",
+        "--vignetting",
+        "45",
+        "--if-revision",
+        "2",
+    ]);
+    photo(&[
+        "export-photo",
+        PROJECT,
+        "lens",
+        "export.png",
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(
+        fs::read(workspace.0.join("preview.png")).unwrap(),
+        fs::read(workspace.0.join("export.png")).unwrap()
+    );
+    let saved = photo(&["photos", PROJECT])["photos"][0].clone();
+    assert_eq!(saved["optics"], json!({"distortion":-35.,"vignetting":45.}));
+    photo(&[
+        "develop",
+        PROJECT,
+        "lens",
+        "--reset-optics",
+        "--if-revision",
+        "3",
+    ]);
+    let reset = photo(&["photos", PROJECT])["photos"][0].clone();
+    assert!(reset.get("optics").is_none());
+    assert_eq!(reset["development"]["tint"], 4.0);
+    photo(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(photo(&["photos", PROJECT])["photos"][0], saved);
+}
