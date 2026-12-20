@@ -2,7 +2,10 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Deserializer, Serialize, de};
 
-use super::{Align, Document, Frame, Hierarchy, MAX_DIMENSION, Matrix, Node};
+use super::{
+    Align, Document, Frame, Hierarchy, MAX_DIMENSION, Matrix, Node,
+    pins::{ResizeRule, resize_target},
+};
 use crate::{Shape, present};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -38,6 +41,10 @@ pub(crate) struct FrameItem {
     max_height: Option<f64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) absolute: bool,
+    #[serde(default, skip_serializing_if = "ResizeRule::is_fixed")]
+    resize_x: ResizeRule,
+    #[serde(default, skip_serializing_if = "ResizeRule::is_fixed")]
+    resize_y: ResizeRule,
     #[serde(
         default,
         deserialize_with = "present",
@@ -82,6 +89,14 @@ fn present_span<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u8>
 }
 
 impl FrameItem {
+    pub(super) fn resize_rules(self) -> [ResizeRule; 2] {
+        [self.resize_x, self.resize_y]
+    }
+
+    pub(crate) fn has_resize_rules(self) -> bool {
+        self.resize_rules().into_iter().any(|rule| !rule.is_fixed())
+    }
+
     pub(crate) fn fill(self, axis: usize) -> bool {
         [self.fill_width, self.fill_height][axis]
     }
@@ -115,6 +130,9 @@ impl FrameItem {
         {
             return Err("grid item indices must be 0–127 and spans must be 1–128".into());
         }
+        if self.has_resize_rules() && !self.absolute {
+            return Err("frame resize rules require an absolute child".into());
+        }
         if self.absolute && (self.fill_width || self.fill_height) {
             return Err("an absolute frame item cannot fill an axis".into());
         }
@@ -137,6 +155,9 @@ impl FrameItem {
 
     pub(crate) fn validate_target(self, document: &Document, node: Node) -> Result<(), String> {
         self.validate()?;
+        if self.has_resize_rules() {
+            resize_target(document, node, self.resize_rules())?;
+        }
         if !self.fill_width && !self.fill_height {
             return Ok(());
         }

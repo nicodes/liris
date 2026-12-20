@@ -625,6 +625,14 @@ impl<'a> Export<'a> {
         let mut children = Vec::new();
         let mut keep_layout = false;
         if let Some(frame) = &group.frame {
+            if group
+                .frame_items
+                .values()
+                .any(|item| item.has_resize_rules())
+            {
+                self.report
+                    .warn("Canvas frame resize rules retain their current geometry in Penpot");
+            }
             row["showContent"] = json!(true);
             let object = serde_json::to_value(frame).map_err(|error| error.to_string())?;
             let dir = object["direction"].as_str().unwrap_or("row");

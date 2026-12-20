@@ -12,6 +12,8 @@ use crate::{
 
 mod grid;
 mod item;
+mod pins;
+use pins::PinBasis;
 mod suggest;
 pub(crate) use item::{FrameItem, SetFrameItem, deserialize_items};
 use item::{filled, shared_size};
@@ -220,6 +222,15 @@ impl Document {
     }
 
     pub(super) fn reflow_frames(&mut self, work: &mut usize) -> Result<bool, String> {
+        let previous = self.frame_pin_basis();
+        self.reflow_resized_frames(work, previous)
+    }
+
+    pub(crate) fn reflow_resized_frames(
+        &mut self,
+        work: &mut usize,
+        previous: PinBasis,
+    ) -> Result<bool, String> {
         if self.groups.iter().all(|group| group.frame.is_none()) {
             return Ok(false);
         }
@@ -258,6 +269,7 @@ impl Document {
                 changed = true;
             }
         }
+        changed |= self.apply_resize_pins(previous, work)?;
         if coupled {
             tree.validate_layout(self, work)?;
         }

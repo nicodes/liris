@@ -2630,6 +2630,7 @@ impl Document {
                         | Change::Ripple { .. }
                 );
                 let affects_frames = change.affects_frames();
+                let frame_pins = affects_frames.then(|| candidate.frame_pin_basis());
                 let prior_layers = candidate.layers.len();
                 let prior_groups = candidate.groups.len();
                 let absolute_anchor = match &change {
@@ -2659,7 +2660,11 @@ impl Document {
                 if affects_tracks {
                     candidate.reconcile_saved_tracks()?;
                 }
-                let reflowed = affects_frames && candidate.reflow_frames(&mut frame_work)?;
+                let reflowed = if let Some(previous) = frame_pins {
+                    candidate.reflow_resized_frames(&mut frame_work, previous)?
+                } else {
+                    false
+                };
                 let restored = if let Some(anchor) = absolute_anchor {
                     anchor.restore(&mut candidate)?
                 } else {

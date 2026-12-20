@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f861253af3b302a829624a37fec82425f09356f0c0af137ddc4993a1e3c1c300 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4f5d99fe4d3e8379395a25ad01729e4993104cd02043f29455d1d3fde506c970 -->
 
 # Liris
 
@@ -734,6 +734,18 @@ liris audio stream-approved-effect --clap ./gain.clap --effect EFFECT_ID --sha25
 Wet fraction runs from 0 through 1 and dry weight is one minus that fraction. Gain runs from −96 through 0 dB. The parent applies gain to the blend, then clamps to ±1 before emitting samples. Stereo meters report input, processed and output peaks, earlier over-full-scale sample counts and actual clamped output counts. When exchanging blocks with the process, read the PCM block and its meter line before sending the next block. The last block can be shorter than 1024 frames. Treat PCM as provisional until the process exits successfully with a `complete` line.
 
 Both monitor options can be omitted for the original fully processed output and two-line status protocol. ***Audio → External plug-in bounce*** contains a terminal command template. Its approved offline bounce and audition controls remain separate from monitoring.
+
+### Resize absolute items with their frame
+
+Select a frame in **Canvas → Frame → Item sizing**. Choose a direct child and enable **Absolute**. Set its horizontal and vertical resize rules independently. Fixed keeps existing placement. Choose an edge or the center to move with that reference. Stretch keeps both margins, and Scale keeps the relative position and size. Rules use the frame's local origin and final size, including a nested frame resized by its surrounding layout.
+
+```text
+liris canvas set-frame-item layout.json badge --absolute true --resize-x high --resize-y center --if-revision 6
+liris canvas set-frame layout.json card --width 180 --height 120 --if-revision 7
+liris canvas inspect layout.json badge --if-revision 8
+```
+
+Move-only rules apply to ordinary translation-only static layers. Stretch and Scale apply to rectangles and ellipses. An edit that would move a locked child, create nonpositive dimensions or change unsupported geometry is refused as a whole. Set an axis to `fixed` to remove its resize rule, or turn off Absolute to return the item to flow. Native projects retain the rules. Penpot's export review reports that the current geometry is retained while the resize rules are omitted.
 
 ### Leave a project note
 

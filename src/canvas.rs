@@ -503,6 +503,8 @@ pub(super) const FRAME_ITEM_FLAGS: &[(&str, &str)] = &[
     ("min-height", "number-or-none"),
     ("max-height", "number-or-none"),
     ("absolute", "true|false"),
+    ("resize-x", "fixed|low|high|center|stretch|scale"),
+    ("resize-y", "fixed|low|high|center|stretch|scale"),
     ("column", "integer-0-through-127-or-auto"),
     ("row", "integer-0-through-127-or-auto"),
     ("column-span", "integer-1-through-128"),
@@ -516,7 +518,14 @@ pub(super) fn frame_item_help() -> Value {
         "state":"groups[].frame_items[CHILD_ID]",
         "target":"Use a direct child ID or @selection for the selected layer.",
         "fill":"Fill sizes translation-only rectangles, ellipses and nested frames on the selected axes. Nested frames must have hugging off on a filled axis. Minimums are nonnegative, maximums positive, and limits apply only to filled axes. Use none to remove a limit. Turning fill off clears limits on that axis.",
-        "absolute":"Absolute children keep their positions outside the layout flow and cannot fill either axis.",
+        "absolute":"Absolute children stay outside layout flow and cannot fill either axis. Fixed preserves the existing position and size on that axis.",
+        "resize":{
+            "axes":["resize_x","resize_y"],
+            "rules":["fixed","low","high","center","stretch","scale"],
+            "behavior":"Low follows the left or top edge, high follows the right or bottom edge, and center follows the midpoint. Stretch preserves both margins. Scale preserves relative position and size. Rules use the frame’s local origin and its final size, including when an enclosing grid or flow changes a nested frame.",
+            "limits":"Rules require a direct absolute translation-only static layer. Stretch and scale resize rectangles and ellipses. Incompatible geometry, locked children and nonpositive dimensions refuse the entire edit.",
+            "example":{"op":"set_frame_item","id":"badge","absolute":true,"resize_x":"high","resize_y":"low"}
+        },
         "apply":"set_frame_item replaces the settings. Omitted booleans default to false and omitted limits are unset. clear_frame_item restores ordinary flow.",
         "grid":{
             "coordinates":"Zero-based row and column, 0 through 127. The default span is 1 on each axis. Use auto to clear a pinned coordinate or alignment override. Grid settings stay saved outside Grid or while an item is absolute.",
@@ -554,6 +563,17 @@ pub(super) fn set_frame_item(snapshot: &Snapshot, args: &[String]) -> Result<Vec
                     .parse::<bool>()
                     .map_err(|_| format!("{flag} requires true or false"))?
             ),
+            "--resize-x" | "--resize-y" if value == "fixed" => Value::Null,
+            "--resize-x" | "--resize-y"
+                if matches!(value, "low" | "high" | "center" | "stretch" | "scale") =>
+            {
+                json!(value)
+            }
+            "--resize-x" | "--resize-y" => {
+                return Err(format!(
+                    "{flag} requires fixed, low, high, center, stretch or scale"
+                ));
+            }
             "--min-width" | "--max-width" | "--min-height" | "--max-height" if value == "none" => {
                 Value::Null
             }
@@ -598,6 +618,10 @@ pub(super) fn set_frame_item(snapshot: &Snapshot, args: &[String]) -> Result<Vec
             item.remove(min);
             item.remove(max);
         }
+    }
+    if patch.get("absolute").and_then(Value::as_bool) == Some(false) {
+        item.remove("resize_x");
+        item.remove("resize_y");
     }
     for (key, value) in patch {
         if value.is_null() {

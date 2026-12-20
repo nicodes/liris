@@ -2105,12 +2105,14 @@ function savedCanvasFrameItem(group,id) {
 }
 
 function canvasFrameItemValues(group,id,draft) {
-  return {fill_width:false,fill_height:false,absolute:false,
+  return {fill_width:false,fill_height:false,absolute:false,resize_x:'fixed',resize_y:'fixed',
     ...savedCanvasFrameItem(group,id),...draft?.fields}
 }
 
 function canvasFrameItemHint(group,id,values) {
-  if (values.absolute) return 'This item keeps its current position and size when the frame reflows.'
+  if (values.absolute) return values.resize_x==='fixed' && values.resize_y==='fixed'
+    ? 'Fixed keeps the item’s position and size on that axis.'
+    : 'The item follows its saved resize rules as the frame changes.'
   if (!canvasFrameItemCanFill(id)) return 'Fill requires an unscaled rectangle, ellipse, or nested frame.'
   const nested = groups.get(id)?.frame
   if (nested?.hug_width && nested?.hug_height) return 'Set a fixed axis on the nested frame before enabling Fill.'
@@ -2142,6 +2144,24 @@ function canvasFrameItemGridControls(saved,draft) {
     <div class="canvas-frame-item-grid-pair">${span('column','Column span')}${span('row','Row span')}</div>
     <div class="canvas-frame-item-grid-pair">${align('horizontal','Horizontal')}${align('vertical','Vertical')}</div>
     <p id="canvas-frame-item-grid-help" class="muted">Positions start at 1. Leave either blank for Auto. Setting both reserves cells first and can overlap another item. Rows extend as needed. Columns clamp to fit.</p>
+  </div>`
+}
+
+function canvasFrameItemResizeControls(id,values) {
+  const layer = layers.get(id)
+  const [a,b,c,d] = layer?.transform ?? [1,0,0,1]
+  const supported = layer && a===1 && b===0 && c===0 && d===1 &&
+    !layer.instance && !layer.span && !layer.keyframes?.length && !layer.adjustment && !layer.guide
+  if (!supported) return ''
+  const canResize = layer.kind==='rectangle' || layer.kind==='ellipse'
+  const options = axis=>[['fixed','Fixed'],['low',axis==='x'?'Left edge':'Top edge'],
+    ['high',axis==='x'?'Right edge':'Bottom edge'],['center','Center'],
+    ...(canResize ? [['stretch','Stretch'],['scale','Scale']] : [])]
+  return `<div class="canvas-frame-item-grid-pair" role="group" aria-label="On frame resize">
+    ${['x','y'].map(axis=>`<label class="canvas-frame-field">${axis==='x'?'Horizontal resize':'Vertical resize'}
+      <select name="resize_${axis}" id="canvas-frame-item-resize-${axis}">${options(axis).map(([value,label])=>
+        `<option value="${value}" ${values['resize_'+axis]===value?'selected':''}>${label}</option>`).join('')}</select>
+    </label>`).join('')}
   </div>`
 }
 
@@ -2186,7 +2206,7 @@ function canvasFrameItemInspector(group) {
       <fieldset ${locked ? 'disabled' : ''}>
         <label class="canvas-frame-absolute"><input type="checkbox" name="absolute" id="canvas-frame-item-absolute"
           ${values.absolute ? 'checked' : ''}> Absolute <span>Skip layout</span></label>
-        ${axes.map(controls).join('')}
+        ${values.absolute ? canvasFrameItemResizeControls(id,values) : axes.map(controls).join('')}
         ${group.frame.direction === 'grid' && !values.absolute ? canvasFrameItemGridControls(saved,draft) : ''}
         <p class="muted" id="canvas-frame-item-hint" ${hint ? '' : 'hidden'}>${hint}</p>
         <div class="canvas-frame-actions">
@@ -2228,7 +2248,7 @@ function rememberCanvasFrameItem(field) {
   draft.fields[field.name] = field.name === 'absolute' ? field.checked : field.name.startsWith('fill_') ? field.value === 'true' : field.value
   canvasFrameItemDrafts.set(key,draft)
   canvasFrameItemError = ''
-  if (field.name === 'absolute' || field.name.startsWith('fill_')) panels()
+  if (field.name === 'absolute' || field.name.startsWith('fill_') || field.name.startsWith('resize_')) panels()
   else {
     if (draft.revision === doc.revision) {
       $('#canvas-frame-item-status').hidden = true
@@ -2263,7 +2283,13 @@ function canvasFrameItemGridChange(saved,draft) {
 function canvasFrameItemChange(group,id,draft) {
   const values = canvasFrameItemValues(group,id,draft)
   const grid = canvasFrameItemGridChange(savedCanvasFrameItem(group,id),draft)
-  if (values.absolute) return {op:'set_frame_item',id,absolute:true,...grid}
+  if (values.absolute) {
+    const change = {op:'set_frame_item',id,absolute:true,...grid}
+    for (const key of ['resize_x','resize_y']) {
+      if (values[key]!=='fixed') change[key] = values[key]
+    }
+    return change
+  }
   const change = {op:'set_frame_item',id,fill_width:values.fill_width,fill_height:values.fill_height,...grid}
   if (['width','height'].some(axis=>change['fill_'+axis] && !canvasFrameItemCanFill(id,axis)))
     throw Error('Fill needs supported artwork or a fixed axis on a nested frame.')
