@@ -427,3 +427,117 @@ fn material_layout_checks_duplicates_span_and_tie_order() {
         assert!(doc.edit(&[invalid]).is_err());
     }
 }
+
+#[test]
+fn bypassed_nodes_alias_their_input_in_map_preview_application_and_sbs() {
+    let mut doc = Document::new(120, 120).unwrap();
+    doc.edit(&[operation(
+        json!({"action":"new","preset":"sbs","name":"Gravel","seed":9}),
+    )])
+    .unwrap();
+    let read = |document: &Document, output| document.material_map_png(output, 64, 64, 16).unwrap();
+    let enabled = read(&doc, MaterialOutput::Roughness);
+    let height = read(&doc, MaterialOutput::Height);
+    let normals = read(&doc, MaterialOutput::Normal);
+    assert_ne!(enabled, height);
+    let preview = MaterialPreview {
+        width: 192,
+        height: 144,
+        size: 64,
+        ..MaterialPreview::default()
+    };
+    let surface = doc.material_preview_png(&preview).unwrap();
+    let edit =
+        |id, bypassed| operation(json!({"action":"set_node_bypass","id":id,"bypassed":bypassed}));
+    let before = doc.material_graph_state().unwrap();
+    for id in ["gradient", "color", "normal"] {
+        assert!(doc.edit(&[edit(id, true)]).is_err());
+    }
+    assert_eq!(doc.material_graph_state().unwrap(), before);
+    doc.edit(&[edit("roughness", true)]).unwrap();
+    assert_eq!(read(&doc, MaterialOutput::Roughness), height);
+    assert_eq!(
+        doc.material_node_png("roughness", 64, 64, 16).unwrap(),
+        height
+    );
+    assert_eq!(read(&doc, MaterialOutput::Normal), normals);
+    assert_ne!(doc.material_preview_png(&preview).unwrap(), surface);
+    let bypassed = doc.material_graph_state().unwrap();
+    assert_eq!(before["links"], bypassed["links"]);
+    assert_eq!(before["outputs"], bypassed["outputs"]);
+    assert_eq!(before["nodes"][2]["spec"], bypassed["nodes"][2]["spec"]);
+    assert!(
+        doc.edit(&[operation(
+            json!({"action":"connect","node":"roughness","port":"source","source":null})
+        )])
+        .is_err()
+    );
+    assert!(
+        doc.edit(&[operation(json!({"action":"remove_node","id":"gradient"}))])
+            .is_err()
+    );
+    assert_eq!(doc.material_graph_state().unwrap(), bypassed);
+
+    let mesh = b"v -1 -1 0\nv 1 -1 0\nv 1 1 0\nv -1 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nusemtl plate\nf 1/1 2/2 3/3 4/4\n";
+    let mut applied = Document::from_obj(mesh).unwrap();
+    applied.material_graph = doc.material_graph.clone();
+    applied
+        .apply_material_graph(MaterialApply {
+            material: "plate".into(),
+            tile: 1001,
+            size: 64,
+            replace: false,
+        })
+        .unwrap();
+    let result = applied
+        .texture_channel_png("plate", 1001, "roughness", None)
+        .unwrap();
+    assert_eq!(decode(&result).1, decode(&height).1);
+
+    let report = doc.material_sbs_report().unwrap();
+    assert_eq!(report["requires_allow_loss"], true);
+    assert!(doc.material_sbs(false).is_err());
+    let sbs = String::from_utf8(doc.material_sbs(true).unwrap()).unwrap();
+    assert!(sbs.contains("materialcraftDisabled"));
+    let round_trip = crate::MaterialSbsImport::read(sbs.as_bytes())
+        .unwrap()
+        .into_document(false)
+        .unwrap();
+    assert_eq!(read(&round_trip, MaterialOutput::Roughness), height);
+    let invalid = sbs.replace(
+        "materialcraftDisabled v=\"1\"",
+        "materialcraftDisabled v=\"2\"",
+    );
+    assert!(crate::MaterialSbsImport::read(invalid.as_bytes()).is_err());
+
+    doc.edit(&[
+        operation(
+            json!({"action":"add_node","id":"invert","label":"Inverse","spec":{"kind":"invert"}}),
+        ),
+        operation(json!({"action":"connect","node":"invert","port":"source","source":"roughness"})),
+        edit("invert", true),
+        operation(json!({"action":"assign","output":"metallic","source":"invert"})),
+    ])
+    .unwrap();
+    assert_eq!(read(&doc, MaterialOutput::Metallic), height);
+    assert!(doc.material_sbs(true).is_err());
+    let saved = serde_json::to_vec(&doc).unwrap();
+    doc = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(read(&doc, MaterialOutput::Metallic), height);
+    doc.edit(&[edit("roughness", false)]).unwrap();
+    assert_eq!(read(&doc, MaterialOutput::Roughness), enabled);
+    assert_eq!(read(&doc, MaterialOutput::Metallic), enabled);
+    doc.edit(&[
+        edit("roughness",true),
+        operation(json!({"action":"controls","edit":{"action":"expose","id":"finish","node":"roughness","parameter":"output_high"}})),
+        operation(json!({"action":"controls","edit":{"action":"set","id":"finish","value":0.9}})),
+    ]).unwrap();
+    assert_eq!(read(&doc, MaterialOutput::Roughness), height);
+    assert_eq!(
+        doc.material_graph_state().unwrap()["controls"][0]["bindings"][0]["node"],
+        "roughness"
+    );
+    doc.edit(&[edit("roughness", false)]).unwrap();
+    assert_ne!(read(&doc, MaterialOutput::Roughness), enabled);
+    assert_ne!(read(&doc, MaterialOutput::Roughness), height);
+}

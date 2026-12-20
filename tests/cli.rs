@@ -45875,3 +45875,47 @@ fn stencil_manual_registration_preserves_original_geometry_and_refuses_stale_exp
     assert!(output.status.success());
     assert_eq!(output.stdout, proof.as_bytes());
 }
+
+#[test]
+fn material_node_bypass_requires_revision_and_can_be_undone_after_reopen() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("sculpt", args);
+    sculpt(&["new-material", PROJECT, "--preset", "sbs", "--seed", "9"]);
+    let read = || sculpt(&["read-material", PROJECT]);
+    let original = read();
+    reject(&[
+        "set-material-node-bypass",
+        PROJECT,
+        "roughness",
+        "--bypassed",
+        "true",
+    ]);
+    reject(&[
+        "set-material-node-bypass",
+        PROJECT,
+        "roughness",
+        "--bypassed",
+        "true",
+        "--if-revision",
+        "1",
+    ]);
+    sculpt(&[
+        "set-material-node-bypass",
+        PROJECT,
+        "roughness",
+        "--bypassed",
+        "true",
+        "--if-revision",
+        "0",
+    ]);
+    let disabled = read();
+    assert_eq!(disabled["nodes"][2]["bypassed"], true);
+    assert_eq!(disabled["links"], original["links"]);
+    reject(&["export-sbs", PROJECT, "refused.sbs", "--if-revision", "1"]);
+    assert!(!workspace.0.join("refused.sbs").exists());
+    sculpt(&["undo", PROJECT, "--if-revision", "1"]);
+    assert_eq!(read()["nodes"], original["nodes"]);
+    sculpt(&["redo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(read()["nodes"], disabled["nodes"]);
+}

@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::Document;
 use crate::{presentation::validate_name, valid_layer_id};
 
+pub(crate) mod bypass;
 pub(crate) mod controls;
 mod evaluate;
 pub(crate) mod layout;
@@ -90,6 +91,12 @@ struct Node {
     at: [i32; 2],
     label: String,
     spec: MaterialNode,
+    #[serde(default, skip_serializing_if = "is_false")]
+    bypassed: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -368,6 +375,7 @@ impl MaterialGraph {
                 label: label.into(),
                 at,
                 spec,
+                bypassed: false,
             });
         }
         graph.links = [
@@ -445,6 +453,7 @@ impl MaterialGraph {
                 label: label.into(),
                 at,
                 spec,
+                bypassed: false,
             });
         }
         graph.links = ["color", "roughness", "normal"]
@@ -596,12 +605,14 @@ impl MaterialGraph {
         for item in 0..self.nodes.len() {
             visit(item, &inputs, &mut marks, &mut order, 0)?;
         }
+        let representatives = bypass::representatives(&self.nodes, &inputs, &order)?;
         Ok(Plan {
             graph: self,
             specs: self.resolve_specs()?,
             order,
             index,
             inputs,
+            representatives,
         })
     }
 }
@@ -653,6 +664,7 @@ struct Plan<'a> {
     order: Vec<usize>,
     index: HashMap<&'a str, usize>,
     inputs: Vec<[Option<usize>; 3]>,
+    representatives: Vec<usize>,
 }
 
 #[derive(Deserialize)]
@@ -687,6 +699,10 @@ pub(crate) enum MaterialEdit {
         label: Option<String>,
         at: Option<[i32; 2]>,
         spec: Option<MaterialNode>,
+    },
+    SetNodeBypass {
+        id: String,
+        bypassed: bool,
     },
     RemoveNode {
         id: String,
@@ -761,6 +777,7 @@ impl Document {
                     label,
                     at,
                     spec,
+                    bypassed: false,
                 });
             }
             SetNode {
@@ -784,6 +801,7 @@ impl Document {
                     node.spec = spec;
                 }
             }
+            SetNodeBypass { id, bypassed } => graph.set_node_bypass(&id, bypassed)?,
             RemoveNode { id } => {
                 let index = graph
                     .nodes
@@ -834,7 +852,10 @@ impl Document {
         state["control_fields"] = json!(graph.control_fields());
         state["ports"] = json!(graph.nodes.iter().map(|node| {
             let ports = node.spec.ports().iter().map(|(name,kind,required)| json!({"name":name,"type":kind,"required":required})).collect::<Vec<_>>();
-            (&node.id,json!({"inputs":ports,"output":node.spec.signal()}))
+            let can_bypass = node.spec.supports_bypass() && graph.links.iter().any(|link|
+                link.node == node.id && link.port == "source"
+            );
+            (&node.id,json!({"inputs":ports,"output":node.spec.signal(),"can_bypass":can_bypass}))
         }).collect::<BTreeMap<_,_>>());
         Ok(state)
     }

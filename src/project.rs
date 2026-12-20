@@ -3416,6 +3416,20 @@ impl ProjectFile {
             ProjectEdit::Batch(EditBatch(changes)) => {
                 if expected_revision.is_none()
                     && changes.iter().any(|change| {
+                        matches!(
+                            change,
+                            Change::EditMaterial {
+                                edit: crate::sculpt::procedural::MaterialEdit::SetNodeBypass { .. }
+                            }
+                        )
+                    })
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Material node bypass requires an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
+                    && changes.iter().any(|change| {
                         matches!(change, Change::DevelopPhoto(edit)
                     if project.document.requires_photo_section_revision(edit))
                     })

@@ -19,6 +19,7 @@ pub(super) fn help() -> Value {
         "workflow":["read-sbs","import-sbs","read-material-sbs","export-sbs"],
         "export":"Choose the sbs graph preset to start with compatible nodes. Use SBS ramp and normal methods, and set Levels gamma to 1.",
         "losses":"Explicit acceptance for color rounding, omitted annotations or normalized positions. Unsupported node types, shader programs, external dependencies, archives and binary materials are rejected.",
+        "bypass":"Connected Levels nodes use the materialcraftDisabled bypass flag. Export requires --allow-loss true because other SBS readers may ignore it.",
         "limits":{"max_bytes":MAX_SBS_BYTES,"max_nodes":64,"max_links":128,"max_dag_depth":32},
     })
 }

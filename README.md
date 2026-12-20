@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8bdad2d388d085ed0e08a827ee301146a9aabfbb29c3a52ea008a65dd2de729a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 32cb47c1b0171ad2383d2d8411884420bb4155241dda1590959e15ea41470ab6 -->
 
 # Liris
 
@@ -5329,6 +5329,19 @@ liris sculpt import-sbs reopened-glaze.json glaze.sbs
 Use `describe add-material-node` to see node specifications and compatible ports. A fixed seed makes repeated exports deterministic in Liris. Other applications can draw different random pixels for the same seed. The supported SBS XML subset includes uniform colors and values, coordinate gradients, random pixels, two-stop ramps, simple levels and normal maps. Check `read-sbs` before importing and `read-material-sbs` before exporting. Only accept reported losses after review. SBS archives and external resources are unsupported.
 
 In a mesh project, use `init-material` to add a graph. **Apply to mesh** bakes base color, roughness, metallic and an optional normal map to a material and UV tile. The CLI equivalent is `liris sculpt apply-material mesh.json Stone 1001 --size 256 --if-revision 3`. For an occupied slot, `--replace true` replaces all texture layers, masks and the normal map there. Undo restores them together. Export height separately. For a surface preview, `--size` sets the map resolution while `--width` and `--height` set the PNG dimensions.
+
+### Bypass a material processor
+
+In **Sculpt → Material graph**, select connected **Levels** or **Invert**, then choose **Bypass processor**. While bypassed, the node passes its scalar input through to downstream nodes, previews and any new texture application. Its connections, parameters and exposed controls remain editable. Toggle bypass off to apply the current parameters, or use **Undo** to restore the previous state.
+
+```text
+liris sculpt read-material material.json
+liris sculpt set-material-node-bypass material.json roughness --bypassed true --if-revision 3
+liris sculpt export-material-map material.json roughness bypassed.png --depth 16 --if-revision 4
+liris sculpt set-material-node-bypass material.json roughness --bypassed false --if-revision 4
+```
+
+Bypass needs a connected scalar source. Turn bypass off before disconnecting or deleting its source. Native projects retain the authored state. For SBS-compatible Levels, editable exchange preserves the `materialcraftDisabled` bypass extension. Export requires **Accept the listed losses** or **--allow-loss true** because other SBS readers may ignore that extension. Invert and other unsupported graph setups stay native.
 
 ### Connect material parameters
 

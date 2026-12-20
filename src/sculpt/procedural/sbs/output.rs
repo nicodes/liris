@@ -41,6 +41,9 @@ pub(super) fn diagnostics(graph: &MaterialGraph) -> Result<Diagnostics, String> 
             }
         }
     }
+    if graph.nodes.iter().any(|node| node.bypassed) {
+        info.loss(BYPASS_PORTABILITY);
+    }
     check_complete(graph)?;
     info.warn("SBS assigns numeric component IDs and exports with a 256 × 256 default size. Map render size can be selected separately.");
     Ok(info)
@@ -113,6 +116,9 @@ pub(super) fn write(graph: &MaterialGraph) -> Result<Vec<u8>, String> {
         let &(uid, port_uid) = &handles[node.id.as_str()];
         writer.open("compNode");
         writer.value("uid", uid);
+        if node.bypassed {
+            writer.value(BYPASS_MARKER, 1);
+        }
         writer.position(node.at);
         writer.open("attributes");
         writer.value("label", &node.label);

@@ -34,11 +34,11 @@ pub(super) struct Baked<'a> {
 impl Baked<'_> {
     pub(super) fn output(&self, output: MaterialOutput) -> Option<&Raster> {
         let source = self.plan.graph.outputs.get(&output)?;
-        self.maps[self.plan.index[source.as_str()]].as_ref()
+        self.node(source)
     }
 
     fn node(&self, id: &str) -> Option<&Raster> {
-        self.maps[*self.plan.index.get(id)?].as_ref()
+        self.maps[self.plan.representatives[*self.plan.index.get(id)?]].as_ref()
     }
 }
 
@@ -57,7 +57,10 @@ impl MaterialGraph {
 impl<'a> Plan<'a> {
     fn run(self, size: Size, roots: &[usize]) -> Result<Baked<'a>, String> {
         let mut used = vec![false; self.graph.nodes.len()];
-        let mut pending = roots.to_vec();
+        let mut pending: Vec<_> = roots
+            .iter()
+            .map(|&node| self.representatives[node])
+            .collect();
         while let Some(node) = pending.pop() {
             if used[node] {
                 continue;
@@ -67,7 +70,7 @@ impl<'a> Plan<'a> {
                 self.graph.nodes[node].spec.ports().iter().enumerate()
             {
                 match self.inputs[node][index] {
-                    Some(source) => pending.push(source),
+                    Some(source) => pending.push(self.representatives[source]),
                     None if *required => {
                         return Err(format!(
                             "connect the {port:?} port on node {:?}",
@@ -97,8 +100,9 @@ impl<'a> Plan<'a> {
             if !used[node] {
                 continue;
             }
-            let input =
-                |port: usize| self.inputs[node][port].and_then(|index| maps[index].as_ref());
+            let input = |port: usize| {
+                self.inputs[node][port].and_then(|index| maps[self.representatives[index]].as_ref())
+            };
             let map = evaluate(
                 &self.specs[node],
                 self.graph.seed,

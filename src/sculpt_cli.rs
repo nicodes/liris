@@ -69,6 +69,7 @@ pub(super) const VERBS: &[&str] = &[
     "layout-material-nodes",
     "add-material-node",
     "set-material-node",
+    "set-material-node-bypass",
     "remove-material-node",
     "connect-material",
     "assign-material-output",

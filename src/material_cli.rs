@@ -19,6 +19,7 @@ pub(super) const VERBS: &[&str] = &[
     "layout-material-nodes",
     "add-material-node",
     "set-material-node",
+    "set-material-node-bypass",
     "remove-material-node",
     "connect-material",
     "assign-material-output",
@@ -109,6 +110,12 @@ fn command(verb: &str) -> Option<Command> {
             NODE_OPTIONS,
             Some("set_node"),
             "Edit a node's parameters, label or card position.",
+        ),
+        "set-material-node-bypass" => (
+            &["node"],
+            &[("bypassed", "boolean")],
+            Some("set_node_bypass"),
+            "Pass the input of a connected Levels or Invert processor through unchanged. Links and authored settings stay editable.",
         ),
         "remove-material-node" => (
             &["node"],
@@ -246,7 +253,12 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             option(
                 name,
                 kind,
-                verb == "add-material-node" && name == "spec" || name == "nodes",
+                matches!(
+                    (verb, name),
+                    (_, "nodes")
+                        | ("add-material-node", "spec")
+                        | ("set-material-node-bypass", "bypassed")
+                ),
             )
         })
         .collect::<Vec<_>>();
@@ -260,6 +272,7 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
                     | "edit-material-controls"
                     | "preview-material-layout"
                     | "layout-material-nodes"
+                    | "set-material-node-bypass"
             ),
         ));
     }
@@ -293,6 +306,7 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             "basalt.json tint --spec '{\"kind\":\"color\",\"color\":\"#286981\"}'"
         }
         "set-material-node" => "basalt.json grain --label 'River stone'",
+        "set-material-node-bypass" => "basalt.json rough --bypassed true --if-revision 3",
         "remove-material-node" => "basalt.json rough",
         "connect-material" => "basalt.json normal source grain",
         "assign-material-output" => "basalt.json roughness grain",
@@ -383,8 +397,10 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
         return Err("Material layout preview and apply require --if-revision N".into());
     }
     if let Some(action) = command.action {
-        if verb == "edit-material-controls" && revision.is_none() {
-            return Err("edit-material-controls requires --if-revision N".into());
+        if matches!(verb, "edit-material-controls" | "set-material-node-bypass")
+            && revision.is_none()
+        {
+            return Err(format!("{verb} requires --if-revision N"));
         }
         let batch = EditBatch::try_from(vec![mutation(action, positionals, values)?])
             .map_err(|error| error.to_string())?;
@@ -550,6 +566,12 @@ fn mutation(action: &str, args: &[String], mut options: Value) -> Result<Value> 
             }
             options["layout"] =
                 json!({"mode":args[0],"nodes":nodes.split(',').map(str::trim).collect::<Vec<_>>()});
+        }
+        "set_node_bypass" => {
+            options["id"] = json!(args[0]);
+            if options.get("bypassed").is_none() {
+                return Err("set-material-node-bypass requires --bypassed true or false".into());
+            }
         }
         "remove_node" => options["id"] = json!(args[0]),
         "connect" => {

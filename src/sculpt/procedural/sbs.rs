@@ -17,6 +17,9 @@ struct Diagnostics {
     losses: Vec<String>,
 }
 
+const BYPASS_MARKER: &str = "materialcraftDisabled";
+const BYPASS_PORTABILITY: &str = "Bypass uses the materialcraftDisabled SBS extension. Readers that ignore this extension may evaluate the enabled node.";
+
 const RANDOM_WARNING: &str = "Random pixels use the graph seed. Other renderers can produce a different noise pattern for the same seed.";
 
 impl Diagnostics {

@@ -150,6 +150,7 @@ fn parse_graph(graph: Xml<'_, '_>) -> Result<MaterialSbsImport, String> {
                 "connections",
                 "compImplementation",
                 "attributes",
+                BYPASS_MARKER,
             ],
         )?;
         let uid = number::<u32>(comp, "uid")?;
@@ -160,8 +161,22 @@ fn parse_graph(graph: Xml<'_, '_>) -> Result<MaterialSbsImport, String> {
         let imp = required(comp, "compImplementation")?;
         only(imp, &["compFilter", "compOutputBridge"])?;
         let links = connections(child(comp, "connections")?)?;
+        let bypass_marker = child(comp, BYPASS_MARKER)?;
+        if bypass_marker.is_some_and(|node| node.attributes().len() != 1) {
+            return Err("Malformed materialcraftDisabled bypass marker in SBS".into());
+        }
+        let bypassed = match bypass_marker.map(attr).transpose()? {
+            None | Some("0") => false,
+            Some("1") => true,
+            _ => {
+                return Err("The materialcraftDisabled bypass marker in SBS must be 0 or 1".into());
+            }
+        };
         if let Some(bridge) = child(imp, "compOutputBridge")? {
-            if child(imp, "compFilter")?.is_some() || child(comp, "compOutputs")?.is_some() {
+            if child(imp, "compFilter")?.is_some()
+                || child(comp, "compOutputs")?.is_some()
+                || bypass_marker.is_some()
+            {
                 return Err("invalid SBS output bridge".into());
             }
             only(bridge, &["output"])?;
@@ -204,6 +219,14 @@ fn parse_graph(graph: Xml<'_, '_>) -> Result<MaterialSbsImport, String> {
         } else {
             fallback.to_owned()
         };
+        if bypass_marker.is_some() && !spec.supports_bypass() {
+            return Err(format!(
+                "SBS bypass has no supported passthrough for component {uid} ({kind})"
+            ));
+        }
+        if bypassed {
+            diagnostics.warn(BYPASS_PORTABILITY);
+        }
         let native_ports = spec.ports();
         for connection in links {
             if connection.port != "input1" || native_ports.len() != 1 {
@@ -219,6 +242,7 @@ fn parse_graph(graph: Xml<'_, '_>) -> Result<MaterialSbsImport, String> {
             at,
             label,
             spec,
+            bypassed,
         });
     }
     let find = |connection: &Connection| -> Result<&(u32, String, Signal), String> {

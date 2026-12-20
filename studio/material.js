@@ -201,7 +201,7 @@ const SculptMaterials = (() => {
       height = Math.max(height,y+135+ports.inputs.length*24)
       return `<article class="material-card" data-material-card="${html(node.id)}" data-signal="${ports.output}" data-selected="${selection === node.id}" style="--x:${x}px;--y:${y}px">
         <button type="button" class="material-card-title" data-material-select="${html(node.id)}" aria-pressed="${selection === node.id}">
-          <strong>${html(node.label)}</strong><small>${labelFor(node.spec.kind)}</small>
+          <strong>${html(node.label)}</strong><small>${labelFor(node.spec.kind)}${node.bypassed?' · Bypassed':''}</small>
         </button>
         ${ports.inputs.map(({name,required,type}) => `<button type="button" class="material-in" data-material-port="${name}" data-node="${html(node.id)}" data-type="${type}" aria-label="${html(node.label)} ${name} input">
           <i></i>${html(name)}${required ? '' : ' (optional)'}</button>`).join('')}
@@ -330,6 +330,8 @@ const SculptMaterials = (() => {
       return
     }
     const [,parameters] = library[node.spec.kind]
+    const ports = material.ports[node.id]
+    const supportsBypass = ['levels','invert'].includes(node.spec.kind)
     const numeric = ([key,[label,,type,min,max,step]]) => {
       const control = controlFor(node.id,key)
       const value = control?.value ?? node.spec[key]
@@ -341,6 +343,11 @@ const SculptMaterials = (() => {
       return type === 'select' ? `<label>${label}<select name="${key}">${choices.map(value => opt(value,value,node.spec[key])).join('')}</select></label>` : numeric(entry)
     }
     inspect().innerHTML = `<h3>${html(node.label)}</h3>
+      ${supportsBypass?`<div class="material-bypass">
+        <button type="button" id="material-bypass" data-material-action="toggle-bypass" data-node="${html(node.id)}"
+          data-revision="${state().revision}" aria-pressed="${Boolean(node.bypassed)}" ${ports.can_bypass?'':'disabled'}>Bypass processor</button>
+        <p class="muted">${ports.can_bypass?'Bypass uses the source directly. Node settings stay editable.':'Connect the scalar source before bypassing.'}</p>
+      </div>`:''}
       <form id="material-node-settings" data-id="${html(node.id)}" data-revision="${state().revision}">
         <label>Label<input name="label" value="${html(node.label)}" maxlength="80" required></label>
         ${Object.entries(parameters).map(entry => property(entry) + bindingControl(node,entry)).join('')}
@@ -608,6 +615,18 @@ const SculptMaterials = (() => {
         releasePreview()
         schedulePreview()
       }
+    } else if (materialAction === 'toggle-bypass') {
+      const saved = graph().nodes.find(item=>item.id===node)
+      const form = $('#material-node-settings')
+      if (!saved || !form || form.dataset.id!==node) return
+      const fields = new FormData(form)
+      const spec = captureSpec(saved,fields)
+      if (!form.checkValidity() || fields.get('label')!==saved.label ||
+          Object.keys(spec).some(key=>spec[key]!==saved.spec[key])) {
+        return status('Save the node settings before changing bypass.')
+      }
+      await commit({action:'set_node_bypass',id:node,bypassed:!saved.bypassed},Number(button.dataset.revision))
+      $('#material-bypass')?.focus({preventScroll:true})
     } else if (materialAction === 'remove-node') {
       if (selection) await commit({action:'remove_node',id:selection})
     } else if (materialAction === 'undo' || materialAction === 'redo') {
