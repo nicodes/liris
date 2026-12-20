@@ -703,3 +703,166 @@ fn episode_shot_replacement_checks_local_identity_before_staging_and_applying() 
         original
     );
 }
+
+#[test]
+fn thumbnail_native_sdr_conversion_preserves_odd_size_and_frame_provenance() {
+    let Some(ffmpeg) =
+        std::env::var_os("LIRIS_FFMPEG").filter(|_| liris::CodecTools::discover().is_ok())
+    else {
+        eprintln!("Native thumbnail color proof requires optional local FFmpeg");
+        return;
+    };
+    for (name, tags) in [
+        ("untagged.mov", &[][..]),
+        (
+            "tagged.mov",
+            &[
+                "-x264-params",
+                "colorprim=smpte170m:transfer=bt709:colormatrix=smpte170m:range=tv",
+                "-movflags",
+                "+write_colr",
+                "-color_primaries",
+                "smpte170m",
+                "-color_trc",
+                "bt709",
+                "-colorspace",
+                "smpte170m",
+                "-color_range",
+                "tv",
+            ][..],
+        ),
+    ] {
+        let workspace = Project::new();
+        successful(
+            Command::new(&ffmpeg)
+                .current_dir(&workspace.0)
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=s=400x226:r=24:d=1,format=yuv444p,crop=400:225",
+                    "-an",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv444p",
+                    "-threads:v",
+                    "1",
+                    "-video_track_timescale",
+                    "12288",
+                ])
+                .args(tags)
+                .arg(name)
+                .output()
+                .unwrap(),
+        );
+        let project = "edit.json";
+        workspace.ok(&["new", project, "--width", "400", "--height", "226"]);
+        workspace.ok(&[
+            "set-timeline",
+            project,
+            "--fps",
+            "24",
+            "--frames",
+            "24",
+            "--if-revision",
+            "0",
+        ]);
+        workspace.ok(&[
+            "attach-recording",
+            project,
+            name,
+            "--id",
+            "original",
+            "--if-revision",
+            "1",
+        ]);
+        workspace.ok(&[
+            "save-episode-draft", project, "--if-revision", "2", "--spec",
+            r#"{"brief":{"audience":"Workshop","target_duration_us":500000},"clips":[{"id":"sample","source":{"recording":"original","start_us":0,"end_us":500000},"reason":"Compare a measured frame"}]}"#,
+        ]);
+        workspace.ok(&[
+            "edit-episode-choice",
+            project,
+            "--if-revision",
+            "3",
+            "--spec",
+            r#"{"action":"decide","id":"sample","decision":"accepted"}"#,
+        ]);
+        workspace.ok(&["apply-episode", project, "--if-revision", "4"]);
+        let photo = |args: &[&str]| -> Value {
+            let output = Command::new(env!("CARGO_BIN_EXE_liris"))
+                .current_dir(&workspace.0)
+                .env("LIRIS_MEDIA_ROOT", &workspace.0)
+                .env(
+                    "LIRIS_PREFERENCES_FILE",
+                    workspace.0.join("photo-prefs.json"),
+                )
+                .arg("photo")
+                .args(args)
+                .output()
+                .unwrap();
+            serde_json::from_slice(&successful(output)).unwrap()
+        };
+        let captured = photo(&[
+            "preview-thumbnail",
+            project,
+            "--frame",
+            "4",
+            "--if-revision",
+            "5",
+            "--output",
+            "frame.png",
+        ]);
+        let source = &captured["source"];
+        assert_eq!(source["requested_source_time"], "1/6");
+        assert_eq!(source["presentation_timestamp"], 2048);
+        assert_eq!(
+            source["time_base"],
+            json!({"numerator":1,"denominator":12288})
+        );
+        assert_eq!(source["width"], 400);
+        assert_eq!(source["height"], 225);
+        let digest = format!(
+            "{:x}",
+            Sha256::digest(fs::read(workspace.0.join(name)).unwrap())
+        );
+        assert_eq!(source["source_sha256"], digest);
+        let png = fs::read(workspace.0.join("frame.png")).unwrap();
+        let reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        assert!(reader.info().coding_independent_code_points.is_none());
+        if name == "tagged.mov" {
+            assert!(reader.info().srgb.is_some());
+        }
+        let created = photo(&[
+            "create-thumbnail",
+            project,
+            "cover.json",
+            "--frame",
+            "4",
+            "--if-revision",
+            "5",
+            "--spec",
+            r#"{"variant":"cover","width":400,"height":225}"#,
+        ]);
+        assert_eq!(created["thumbnail"]["frame"], *source);
+        let checked = photo(&[
+            "check-thumbnail",
+            "cover.json",
+            project,
+            "--if-revision",
+            "0",
+        ]);
+        assert_eq!(checked["thumbnail"]["frame_asset_current"], true);
+        assert_eq!(checked["thumbnail"]["episode_revision_current"], true);
+        assert_eq!(checked["thumbnail"]["original"], "available");
+        assert_eq!(
+            checked["thumbnail"]["provenance"]["frame_asset"],
+            created["thumbnail"]["frame_asset"]
+        );
+    }
+}

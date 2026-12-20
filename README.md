@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 152b944bae51989444d22d969dee7281f7c100f4efb5880ba8a59e8b0fa9ecfe -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7cb1b25e84846239ff251a7392de7ce6936ed39104a69d6e207bd4e9bbc2de26 -->
 
 # Liris
 
@@ -3541,6 +3541,16 @@ liris photo render cover.json cover.png
 ```
 
 The default canvas is 1280 × 720. Focal positions run from 0 to 10000. A zoom of 10000 fits the crop and 20000 doubles it. The new project retains its own native frame, separate title and logo layers when supplied, and the source timestamp, digest and episode revision. The original recording is required for a fresh capture. You can keep working with a saved capture after moving the recording. Use `check-thumbnail` to see whether the source and episode revision still match.
+
+### Capture a tagged SDR original
+
+When you use **Episode thumbnail**, supported tagged SDR originals are decoded to Photo-compatible sRGB at the native display size. The saved thumbnail retains the original recording digest and presentation timestamp. Changing the focal crop changes the composition while keeping the same captured raster.
+
+```text
+liris photo preview-thumbnail cut.json --frame 7 --if-revision 5 --output original.png
+liris photo create-thumbnail cut.json cover.json --frame 7 --if-revision 5
+liris photo check-thumbnail cover.json cut.json --if-revision 0
+```
 
 ### Review a proposed cut in Studio
 
