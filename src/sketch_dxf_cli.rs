@@ -48,7 +48,7 @@ pub(super) fn help() -> Value {
     json!({
         "format":"UTF-8 or ASCII text DXF",
         "workspace":"Sculpt drafting",
-        "scope":"Planar model-space LINE, CIRCLE, closed axis-aligned rectangular LWPOLYLINE, named primitive blocks and uniform INSERT, single-family patterned section HATCH, and horizontal, vertical or aligned DIMENSION.",
+        "scope":"Planar model-space LINE, CIRCLE, ARC, closed axis-aligned rectangular LWPOLYLINE, named primitive blocks and uniform INSERT, single-family patterned section HATCH, and horizontal, vertical or aligned DIMENSION.",
         "units":"$INSUNITS controls physical scale. Millimetres, centimetres and inches retain their display units. Some other units convert to millimetres. Unitless drawings require explicit acceptance of millimetres.",
         "losses":"Read-only preflight lists normalization and losses. Recognized fidelity losses require --allow-loss true. Unsupported model geometry stops exchange. Native driving constraints, plot setup and unsupported styling do not exchange.",
         "max_input_bytes":MAX_DXF_BYTES,

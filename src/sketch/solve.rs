@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::*;
+use super::{arc::CircularArc, *};
 
 type Point = [f64; 2];
 
@@ -22,6 +22,9 @@ pub(super) enum ResolvedGeometry {
     Circle {
         center: Point,
         radius: f64,
+    },
+    Arc {
+        arc: CircularArc,
     },
 }
 
@@ -69,6 +72,13 @@ impl ResolvedGeometry {
                     _ => None,
                 }
             }
+            Self::Arc { arc } => match feature {
+                Start => Some(arc.point(arc.start_angle)),
+                End => Some(arc.point(arc.end_angle())),
+                Midpoint => Some(arc.point(arc.start_angle + arc.sweep_angle / 2.0)),
+                Center => Some(arc.center),
+                _ => None,
+            },
             Self::Circle {
                 center: [x, y],
                 radius,
@@ -98,6 +108,7 @@ impl ResolvedGeometry {
                 center: [x, y],
                 radius,
             } => [[x - radius, y - radius], [x + radius, y + radius]],
+            Self::Arc { arc } => arc.bounds(),
         }
     }
 
@@ -245,6 +256,19 @@ impl Solver<'_> {
             Geometry::Circle { center, radius } => ResolvedGeometry::Circle {
                 center: self.position(center, depth, &mut dependencies)?,
                 radius: positive(self.measure(radius)?)?,
+            },
+            Geometry::Arc {
+                center,
+                radius,
+                start_angle,
+                sweep_angle,
+            } => ResolvedGeometry::Arc {
+                arc: CircularArc::new(
+                    self.position(center, depth, &mut dependencies)?,
+                    self.measure(radius)?,
+                    *start_angle,
+                    *sweep_angle,
+                )?,
             },
         };
         for value in geometry.bounds().into_iter().flatten() {

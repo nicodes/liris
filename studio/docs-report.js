@@ -38,6 +38,24 @@ const DocsReport = (() => {
             </form>
           </details>
           <div id="report-config" hidden>
+            <details id="report-contents-panel">
+              <summary>Table of contents</summary>
+              <form id="report-contents-form">
+                <label>Title <input id="report-contents-title" maxlength="1024"></label>
+                <label>Place before <select id="report-contents-before"></select></label>
+                <div class="report-fields">
+                  <label>Heading levels <select id="report-contents-levels">${formatOptions(['1', '2', '3'])}</select></label>
+                  <label>Leader <select id="report-contents-leader">${formatOptions(['dot', 'hyphen', 'underscore', 'none'])}</select></label>
+                </div>
+                <label class="report-check"><input id="report-contents-page-numbers" type="checkbox"> Show page numbers</label>
+                <div class="report-actions">
+                  <button type="submit" class="cta" id="report-contents-save">Add table of contents</button>
+                  <button type="button" id="report-contents-remove">Remove</button>
+                </div>
+              </form>
+              <p id="report-contents-empty" hidden>No headings at the selected levels.</p>
+              <ol id="report-contents-entries" aria-label="Table of contents entries" hidden></ol>
+            </details>
             <details>
               <summary>Text styles</summary>
               <form id="report-style-form">
@@ -345,6 +363,44 @@ const DocsReport = (() => {
       el('note-resolution').textContent = physical ? `Note on physical page ${physical}` : ''
     }
 
+    function renderContents() {
+      const contents = session.report.contents
+      set('contents-title', contents?.title ?? 'Contents')
+      options('contents-before', paragraphs(), contents?.before || '', 'Beginning of report')
+      set('contents-levels', contents?.levels ?? 3)
+      set('contents-leader', contents?.leader ?? 'dot')
+      el('contents-page-numbers').checked = contents?.page_numbers ?? true
+      el('contents-leader').disabled = !el('contents-page-numbers').checked
+      el('contents-save').textContent = contents ? 'Save table of contents' : 'Add table of contents'
+      el('contents-remove').disabled = !contents
+      renderContentsEntries()
+    }
+
+    function renderContentsEntries() {
+      const entries = session.read?.contents?.entries
+      el('contents-empty').hidden = !entries || entries.length > 0
+      el('contents-entries').hidden = !entries?.length
+      el('contents-entries').replaceChildren(...(entries || []).map(entry => {
+        const row = document.createElement('li')
+        row.dataset.level = entry.level
+        const button = document.createElement('button')
+        button.type = 'button'
+        const title = document.createElement('span')
+        title.textContent = entry.title
+        const label = document.createElement('span')
+        label.textContent = session.report.contents.page_numbers ? entry.label : ''
+        button.append(title, label)
+        button.setAttribute('aria-label', `Level ${entry.level}, ${entry.title}, preview page ${entry.label}`)
+        button.addEventListener('click', async () => {
+          const active = session
+          await loadPage(active, entry.physical)
+          if (current(active)) el('paper-preview').scrollIntoView({block:'nearest'})
+        })
+        row.append(button)
+        return row
+      }))
+    }
+
     function renderSettings(selections = {}) {
       renderHeader()
       if (!session.report) return
@@ -358,6 +414,7 @@ const DocsReport = (() => {
       options('note-picker', Object.entries(notes).map(([id, note]) =>
         [id, `${note.kind === 'footnote' ? 'Footnote' : 'Endnote'} · ${short(note.text) || id}`]), selections.note, 'New note')
       renderNote()
+      renderContents()
       renderStyle()
       renderAssignment()
       renderSection()
@@ -424,6 +481,7 @@ const DocsReport = (() => {
         problem('')
         renderResolution()
         renderNoteResolution()
+        renderContentsEntries()
       } catch (error) {
         if (!pending()) return
         if (active.page) set('page', String(active.page))
@@ -631,6 +689,15 @@ const DocsReport = (() => {
       const physical = own(session.read?.locations.notes || {}, value('note-picker'))
       if (physical) loadPage(session, physical)
     })
+    onChange('contents-page-numbers', () => {
+      el('contents-leader').disabled = !el('contents-page-numbers').checked
+    })
+    submit('contents', () => commit({kind: 'set-contents', contents: {
+      before: value('contents-before') || null, title: value('contents-title'),
+      levels: Number(value('contents-levels')), leader: value('contents-leader'),
+      page_numbers: el('contents-page-numbers').checked,
+    }}))
+    click('contents-remove', () => commit({kind: 'remove-contents'}))
     submit('note', () => {
       const id = value('note-id')
       commit({kind: 'set-note', id, note: {

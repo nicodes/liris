@@ -63,6 +63,8 @@ pub(super) const VERBS: &[&str] = &[
     "remove-report-reference",
     "set-report-note",
     "remove-report-note",
+    "set-report-contents",
+    "remove-report-contents",
     "inspect",
     "add-paragraph",
     "set-paragraph",
@@ -173,7 +175,7 @@ pub(super) fn exchange_help() -> Value {
         "rtf":"RTF 1 plain stories with Windows-1252 escape bytes, Unicode, supported paragraph styles and direct marks. RTF import rejects complex layouts, fields and objects. RTF export requires ordinary Docs paragraphs. RTF page geometry and typography outside supported inline marks and paragraph styles normalize to native defaults.",
         "doc":"Import only. Supported Word 97–2003 version-3 compound binary DOC main stories use a bounded piece table. Keeps editable Unicode text, paragraphs, tabs, soft breaks and page breaks. For editable typography and review, use DOCX.",
         "limits":"Report exchange requires equal body margins, uniform table row minimums, and rectangular plain text cells. Column widths normalize to equal shares. External typefaces and named-style weight map to the bundled sans or bold serif family. Import remaps IDs and may place literal reference prefix text in the paragraph.",
-        "unsupported":"Report table ordinal references, review overlays, fields other than supported page and bookmark references, merged cells, complex notes, unsupported layouts, macros, encryption, embedded content and external references have no editable conversion. Keep the native report or export its print PDF.",
+        "unsupported":"Report table ordinal references, review overlays, fields other than supported page and bookmark references, merged cells, live tables of contents, complex notes, unsupported layouts, macros, encryption, embedded content and external references have no editable conversion. Keep the native report or export its print PDF.",
         "pdf":"The report PDF is searchable vector print output. Import PDF to organize its pages as PDF pages.",
         "examples":["liris docs import opened.json field.odt","liris docs import archive.json notes.doc","liris docs export field.json field.docx --if-revision 4","liris docs export field.json - --format odt","liris docs export notes.json notes.rtf","liris docs export field.json print.pdf"]
     })

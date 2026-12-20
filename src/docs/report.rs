@@ -10,7 +10,8 @@ mod layout;
 mod paint;
 
 pub use layout::{
-    ReportBlock, ReportLocations, ReportPage, ReportPageInfo, ReportRead, ReportResolution,
+    ContentsEntry, ContentsRead, ReportBlock, ReportLocations, ReportPage, ReportPageInfo,
+    ReportRead, ReportResolution,
 };
 
 const MAX_ITEMS: usize = 128;
@@ -245,6 +246,38 @@ pub struct ReportNote {
     pub text: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ContentsLeader {
+    #[default]
+    Dot,
+    Hyphen,
+    Underscore,
+    None,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ReportContents {
+    pub before: Option<String>,
+    pub title: String,
+    pub levels: u8,
+    pub page_numbers: bool,
+    pub leader: ContentsLeader,
+}
+
+impl Default for ReportContents {
+    fn default() -> Self {
+        Self {
+            before: None,
+            title: "Contents".into(),
+            levels: 3,
+            page_numbers: true,
+            leader: ContentsLeader::Dot,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
@@ -258,6 +291,8 @@ pub struct Report {
     pub table_order: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub notes: BTreeMap<String, ReportNote>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contents: Option<ReportContents>,
 }
 
 impl Report {
@@ -272,6 +307,7 @@ impl Report {
             reference_order: Vec::new(),
             table_order: Vec::new(),
             notes: BTreeMap::new(),
+            contents: None,
         }
     }
 
@@ -389,6 +425,15 @@ impl Report {
             }
             check_text(&reference.prefix, 256)?;
             check_text(&reference.suffix, 256)?;
+        }
+        if let Some(contents) = &self.contents {
+            if let Some(before) = &contents.before {
+                require_paragraph(ids, before)?;
+            }
+            check_text(&contents.title, 1024)?;
+            if !(1..=3).contains(&contents.levels) {
+                return Err("table of contents must show 1 to 3 heading levels".into());
+            }
         }
         if self.notes.len() > MAX_ITEMS {
             return Err(format!("reports support at most {MAX_ITEMS} notes"));
@@ -538,6 +583,10 @@ pub(crate) enum ReportEdit {
     RemoveNote {
         id: String,
     },
+    SetContents {
+        contents: ReportContents,
+    },
+    RemoveContents,
 }
 
 impl Docs {
@@ -576,6 +625,21 @@ impl Docs {
     ) -> Result<(), String> {
         if let Some(report) = &mut self.report {
             report.rebase_note_span(paragraph, start, old_end, new_end)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn require_no_contents_anchor(&self, paragraph: &str) -> Result<(), String> {
+        if self
+            .report
+            .as_ref()
+            .and_then(|report| report.contents.as_ref())
+            .and_then(|contents| contents.before.as_deref())
+            == Some(paragraph)
+        {
+            return Err(
+                "move or remove the table of contents before deleting its anchor paragraph".into(),
+            );
         }
         Ok(())
     }
@@ -667,6 +731,15 @@ impl Document {
                         docs.review.require_editable(&previous.paragraph)?;
                     }
                     remove(&mut report.notes, &id)?;
+                }
+                ReportEdit::SetContents { contents } => {
+                    report.contents = Some(contents);
+                }
+                ReportEdit::RemoveContents => {
+                    report
+                        .contents
+                        .take()
+                        .ok_or("report has no table of contents")?;
                 }
             }
         }

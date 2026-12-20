@@ -13,6 +13,19 @@ pub(super) fn geometry(
                 to: point(data, 11, units)?,
             })
         }
+        "ARC" => {
+            planar(data, &[30, 39])?;
+            let start = number(data, 50)?.rem_euclid(360.0);
+            let end = number(data, 51)?.rem_euclid(360.0);
+            Ok(ResolvedGeometry::Arc {
+                arc: crate::sketch::arc::CircularArc::new(
+                    point(data, 10, units)?,
+                    number(data, 40)? * units,
+                    start,
+                    (end - start).rem_euclid(360.0),
+                )?,
+            })
+        }
         "CIRCLE" => {
             planar(data, &[30, 39])?;
             Ok(ResolvedGeometry::Circle {

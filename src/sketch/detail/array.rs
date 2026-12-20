@@ -35,6 +35,11 @@ fn rotate_items() -> bool {
 }
 
 impl Array {
+    pub(super) fn references_corner_lines(&self, ids: [&str; 2]) -> bool {
+        self.at.references_either(ids)
+            || matches!(&self.pattern, Pattern::Polar { center, .. } if center.references_either(ids))
+    }
+
     pub(super) fn convert_to_mm(&mut self, unit: SketchUnit) -> Result<(), String> {
         self.at.convert_to_mm(unit)?;
         match &mut self.pattern {

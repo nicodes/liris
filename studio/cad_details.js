@@ -505,6 +505,9 @@ const DraftDetails = (() => {
         const paint = shape.filled ? `fill="${color}" stroke="none"` : `${attr} fill="none"`
         return `<${tag} ${paint} points="${shape.points.map(point => point.join(',')).join(' ')}"/>`
       }
+      if (shape.kind === 'arc') {
+        return `<path ${attr} fill="none" d="${Drafting.arcPath(shape.arc)}"/>`
+      }
       if (shape.kind === 'circle') {
         return `<circle ${attr} cx="${shape.center[0]}" cy="${shape.center[1]}" r="${shape.radius}" fill="none"/>`
       }

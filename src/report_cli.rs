@@ -21,6 +21,8 @@ pub(super) const VERBS: &[&str] = &[
     "remove-report-reference",
     "set-report-note",
     "remove-report-note",
+    "set-report-contents",
+    "remove-report-contents",
 ];
 
 const NUMBERING: &str = "decimal|lower-roman|upper-roman|lower-letter|upper-letter|none";
@@ -33,6 +35,7 @@ pub(super) fn help() -> Value {
         "tables":"Tables appear after stable paragraph anchors in insertion order at the same anchor. Cells accept UTF-8 text with optional U+2028 soft breaks. Row height is a minimum in points. Rows stay intact across page boundaries. Header rows repeat when requested. A row or group too tall for the page is reported.",
         "references":"References append text to a paragraph in insertion order. Set a stable paragraph or table target. Choose text for target prose or the table caption. Choose page for the live logical label or number for the table ordinal. The target paragraph’s own references stay out of its text label. Prefix and suffix are literal and include any desired spaces. Read-report gives the resolved value and its physical destination. Studio can jump to the destination. References print as text.",
         "notes":"Notes use stable IDs and zero-based Unicode scalar offsets in the paragraph. Footnotes use continuous decimal numbering and endnotes use continuous lower-Roman numbering. Use DOCX for editable note interchange. Moving or removing a note is required before deleting its anchor.",
+        "contents":"A generated table of contents uses built-in heading styles up to the chosen level. Place it at the start or before a stable paragraph ID. It recomputes after every edit. Preview and PDF use final page labels, and PDF entries link to their headings. Use the print PDF to preserve the live table.",
         "scope":"Preview and PDF share one paginator. The report uses left-to-right flow with the bundled fonts. Pagination reports unsupported glyphs. Use docs inspect to read saved settings independently of pagination. The PDF has vector typography and a selectable text layer. Review overlays remain in the native project.",
         "limits":{"pages":256,"styles_sections_tables_references_each":128,"table_cells":8192,"table_utf8_bytes":524288,"table_columns":16,"paper_points":[144,2000]},
         "batch_example":[{"op":"edit_report","edit":{"kind":"set-paper","paper":{"width":360,"height":300,"margin":30}}},{"op":"edit_report","edit":{"kind":"set-section","id":"main","section":{"header":"Winter field notes","footer":"Page {page}"}}}]
@@ -161,6 +164,19 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             "FILE ID",
             "field.json method-note",
         ),
+        "set-report-contents" => (
+            vec![file],
+            opts(&[
+                ("before", "stable-paragraph-id", false),
+                ("title", "text", false),
+                ("levels", "integer-1-to-3", false),
+                ("page-numbers", "true|false", false),
+                ("leader", "dot|hyphen|underscore|none", false),
+            ]),
+            "FILE [--before PARAGRAPH] [--title TEXT] [--levels N] [--page-numbers BOOL] [--leader LEADER]",
+            "field.json --title 'Field contents' --levels 2",
+        ),
+        "remove-report-contents" => (vec![file], vec![], "FILE", "field.json"),
         _ => return None,
     };
     options.push(option("if-revision", "nonnegative-integer", false));
@@ -174,7 +190,10 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
 type Flags<'a> = BTreeMap<&'a str, &'a str>;
 
 pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
-    let positional = if matches!(verb, "start-report" | "read-report") {
+    let positional = if matches!(
+        verb,
+        "start-report" | "read-report" | "set-report-contents" | "remove-report-contents"
+    ) {
         1
     } else {
         2
@@ -308,6 +327,13 @@ fn edit(verb: &str, id: &str, flags: &mut Flags<'_>) -> Result<Value> {
             "text":required(flags,"--text")?
         }}),
         "remove-report-note" => json!({"kind":"remove-note","id":id}),
+        "set-report-contents" => json!({"kind":"set-contents","contents":{
+            "before":flags.remove("--before"),"title":flags.remove("--title").unwrap_or("Contents"),
+            "levels":parse::<u8>(flags,"--levels")?.unwrap_or(3),
+            "page_numbers":parse::<bool>(flags,"--page-numbers")?.unwrap_or(true),
+            "leader":flags.remove("--leader").unwrap_or("dot")
+        }}),
+        "remove-report-contents" => json!({"kind":"remove-contents"}),
         _ => return Err(format!("Unknown report verb {verb}")),
     };
     Ok(value)

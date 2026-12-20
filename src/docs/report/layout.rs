@@ -9,6 +9,10 @@ use super::{
 };
 use crate::docs::{Marks, SOFT_LINE_BREAK, slides::render::Typeface};
 
+mod contents;
+pub use contents::{ContentsEntry, ContentsRead};
+use contents::{ContentsLink, Heading};
+
 const GEOMETRY_POINTS: usize = 2_000_000;
 const MAX_PASSES: usize = 6;
 const RUNNING_GAP: f32 = 8.0;
@@ -21,6 +25,8 @@ pub struct ReportRead {
     pub pages: Vec<ReportPageInfo>,
     pub locations: ReportLocations,
     pub references: BTreeMap<String, ReportResolution>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contents: Option<ContentsRead>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<ReportPage>,
 }
@@ -112,6 +118,7 @@ pub(super) struct Page {
     footnotes: Vec<PreparedNote>,
     pub(super) lines: Vec<Line>,
     pub(super) cells: Vec<Cell>,
+    pub(super) contents_links: Vec<ContentsLink>,
 }
 
 struct PreparedNote {
@@ -124,6 +131,9 @@ pub(super) struct Pagination {
     pub(super) pages: Vec<Page>,
     locations: ReportLocations,
     references: BTreeMap<String, ReportResolution>,
+    contents: Option<ContentsRead>,
+    contents_start: Option<usize>,
+    pub(super) heading_tops: BTreeMap<String, (usize, f32)>,
 }
 
 impl Pagination {
@@ -148,6 +158,7 @@ impl Pagination {
             pages: self.pages.into_iter().map(|page| page.info).collect(),
             locations: self.locations,
             references: self.references,
+            contents: self.contents,
             page,
         })
     }
@@ -180,8 +191,12 @@ pub(super) fn paginate(report: &Report, paragraphs: &[Paragraph]) -> Result<Pagi
         };
         values.insert(id.as_str(), value);
     }
+    let mut headings = report.contents.as_ref().map_or_else(
+        || Ok(Vec::new()),
+        |settings| contents::headings(paragraphs, settings),
+    )?;
     for _ in 0..MAX_PASSES {
-        let mut result = Layouter::new(report)?.run(paragraphs, &values)?;
+        let mut result = Layouter::new(report)?.run(paragraphs, &values, &headings)?;
         let mut changed = false;
         for (id, reference) in &report.references {
             let locations = if reference.table {
@@ -191,11 +206,7 @@ pub(super) fn paginate(report: &Report, paragraphs: &[Paragraph]) -> Result<Pagi
             };
             let physical = locations[&reference.target];
             let info = &result.pages[physical - 1].info;
-            let label = if info.label.is_empty() {
-                info.number.to_string()
-            } else {
-                info.label.clone()
-            };
+            let label = page_label(info);
             let value = values.get_mut(id.as_str()).expect("reference value");
             if matches!(reference.format, ReportReferenceFormat::Page) && *value != label {
                 value.clone_from(&label);
@@ -210,11 +221,41 @@ pub(super) fn paginate(report: &Report, paragraphs: &[Paragraph]) -> Result<Pagi
                 },
             );
         }
+        if let Some(settings) = &report.contents {
+            let mut entries = Vec::with_capacity(headings.len());
+            for heading in &mut headings {
+                let physical = result.locations.paragraphs[heading.paragraph];
+                let info = &result.pages[physical - 1].info;
+                let label = page_label(info);
+                if settings.page_numbers && heading.label != label {
+                    heading.label.clone_from(&label);
+                    changed = true;
+                }
+                entries.push(heading.resolved(physical, label));
+            }
+            result.contents = Some(ContentsRead {
+                physical: result.contents_start.expect("table of contents placed"),
+                entries,
+            });
+        }
         if !changed {
             return Ok(result);
         }
     }
-    Err("report page references do not converge. Adjust the reference wording or keep its target away from a page break.".into())
+    let error = if report.contents.is_some() {
+        "report page references or table of contents do not converge. Keep the target away from a page break."
+    } else {
+        "report page references do not converge. Adjust the reference wording or keep its target away from a page break."
+    };
+    Err(error.into())
+}
+
+fn page_label(info: &ReportPageInfo) -> String {
+    if info.label.is_empty() {
+        info.number.to_string()
+    } else {
+        info.label.clone()
+    }
 }
 
 fn table_number(report: &Report, target: &str, paragraphs: &[Paragraph]) -> usize {
@@ -245,6 +286,8 @@ struct Layouter<'a> {
     fonts: Fonts,
     note_numbers: BTreeMap<&'a str, String>,
     endnotes: Vec<String>,
+    contents_start: Option<usize>,
+    heading_tops: BTreeMap<String, (usize, f32)>,
 }
 
 impl<'a> Layouter<'a> {
@@ -262,6 +305,8 @@ impl<'a> Layouter<'a> {
             fonts: Fonts::new()?,
             note_numbers: BTreeMap::new(),
             endnotes: Vec::new(),
+            contents_start: None,
+            heading_tops: BTreeMap::new(),
         })
     }
 
@@ -269,6 +314,7 @@ impl<'a> Layouter<'a> {
         mut self,
         paragraphs: &[Paragraph],
         values: &BTreeMap<&str, String>,
+        headings: &[Heading<'_>],
     ) -> Result<Pagination, String> {
         let sections = self
             .report
@@ -276,6 +322,14 @@ impl<'a> Layouter<'a> {
             .iter()
             .filter_map(|(id, section)| Some((section.start.as_deref()?, (id.as_str(), section))))
             .collect::<BTreeMap<_, _>>();
+        if let Some(settings) = self
+            .report
+            .contents
+            .as_ref()
+            .filter(|settings| settings.before.is_none())
+        {
+            self.render_contents(settings, headings)?;
+        }
         let mut counts = [0, 0];
         for paragraph in paragraphs {
             for (id, note) in self.report.notes_at(&paragraph.id) {
@@ -299,6 +353,14 @@ impl<'a> Layouter<'a> {
                 self.next_page = true;
             }
             self.ensure_page()?;
+            if let Some(settings) = self
+                .report
+                .contents
+                .as_ref()
+                .filter(|settings| settings.before.as_deref() == Some(&paragraph.id))
+            {
+                self.render_contents(settings, headings)?;
+            }
             self.paragraph(paragraph, values)?;
             for id in &self.report.table_order {
                 let table = &self.report.tables[id];
@@ -343,6 +405,9 @@ impl<'a> Layouter<'a> {
             pages: self.pages,
             locations: self.locations,
             references: BTreeMap::new(),
+            contents: None,
+            contents_start: self.contents_start,
+            heading_tops: self.heading_tops,
         })
     }
 
@@ -420,6 +485,7 @@ impl<'a> Layouter<'a> {
             footnotes: Vec::new(),
             lines,
             cells: Vec::new(),
+            contents_links: Vec::new(),
         });
         Ok(())
     }
@@ -576,6 +642,11 @@ impl<'a> Layouter<'a> {
                 .paragraphs
                 .entry(paragraph.id.clone())
                 .or_insert(page);
+            if self.report.contents.is_some() && paragraph.style.heading_level().is_some() {
+                self.heading_tops
+                    .entry(paragraph.id.clone())
+                    .or_insert((page, self.y));
+            }
             let (_, block) = block.get_or_insert_with(|| {
                 (
                     page,

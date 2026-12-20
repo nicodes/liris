@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use liris::{Document, EditBatch, ProjectEdit, ProjectError, ProjectFile, SketchUnit};
+use liris::{
+    Document, EditBatch, ProjectEdit, ProjectError, ProjectFile, SketchCornerRequest, SketchUnit,
+};
 use serde_json::{Value, json};
 
 use crate::{Result, argument, finite_number, option, write_binary_stdout};
@@ -20,6 +22,17 @@ struct Command {
 
 fn command(verb: &str) -> Option<Command> {
     let (positions, options, action, behavior, example): (_, _, _, _, _) = match verb {
+        "preview-sketch-corner" | "apply-sketch-corner" => (
+            &[][..],
+            &[("spec", GEOMETRY, true)][..],
+            None,
+            if verb == "preview-sketch-corner" {
+                "Preview a fillet or chamfer between two literal lines with a shared endpoint. Reports exact geometry in millimetres."
+            } else {
+                "Trim two literal lines and insert an editable arc or chamfer line in one guarded edit."
+            },
+            r#"--spec '{"first":"lower","second":"side","id":"corner","treatment":{"kind":"fillet","radius":8}}' --if-revision 3"#,
+        ),
         "set-measurement" => (
             &["id"][..],
             &[("spec", GEOMETRY, true)][..],
@@ -155,7 +168,7 @@ fn command(verb: &str) -> Option<Command> {
             &["id"][..],
             &[("layer", "layer-id", true), ("geometry", GEOMETRY, true)][..],
             Some("add_entity"),
-            "Add a line, rectangle or circle, optionally driven by dimensions or associated with object snaps.",
+            "Add a line, rectangle, circle or arc, optionally driven by dimensions or associated with object snaps.",
             r#"body --layer drawing --geometry '{"kind":"rectangle","origin":[0,0],"width":{"dimension":"width"},"height":45}'"#,
         ),
         "set-sketch-entity" => (
@@ -203,7 +216,7 @@ fn command(verb: &str) -> Option<Command> {
 
 pub(super) fn help() -> Value {
     json!({
-        "workflow":["new-sketch","add-sketch-layer","add-dimension","add-sketch-entity","snap-sketch","set-dimension","read-sketch","export-sketch","set-measurement","set-sketch-plot","read-sketch-plot","plot-sketch"],
+        "workflow":["new-sketch","add-sketch-layer","add-dimension","add-sketch-entity","snap-sketch","set-dimension","read-sketch","preview-sketch-corner","apply-sketch-corner","export-sketch","set-measurement","set-sketch-plot","read-sketch-plot","plot-sketch"],
         "units":["mm","cm","in"],
         "geometry_coordinates":"Positive x runs right and positive y runs up. Enter numeric literals in the current sketch unit. Stored dimensions, resolved geometry and the SVG viewBox use millimetres.",
         "constraints":"Dimensions and object snaps direct changes from a named value or source entity to its dependents. This solver supports explicit dependencies. Freeform, simultaneous and nonlinear constraints are outside its scope.",
@@ -212,13 +225,15 @@ pub(super) fn help() -> Value {
         "geometry_examples":[
             {"kind":"line","from":[0,0],"to":[12,3]},
             {"kind":"rectangle","origin":[0,0],"width":{"dimension":"width"},"height":45},
-            {"kind":"circle","center":{"entity":"body","feature":"top-right","offset":[-8,-8]},"radius":3}
+            {"kind":"circle","center":{"entity":"body","feature":"top-right","offset":[-8,-8]},"radius":3},
+            {"kind":"arc","center":[8,8],"radius":8,"start_angle":180,"sweep_angle":90}
         ],
-        "features":{"line":["start","end","midpoint"],"rectangle":["bottom-left","bottom-right","top-left","top-right","center","north","south","east","west"],"circle":["center","north","south","east","west"]},
+        "features":{"line":["start","end","midpoint"],"rectangle":["bottom-left","bottom-right","top-left","top-right","center","north","south","east","west"],"circle":["center","north","south","east","west"],"arc":["center","start","midpoint","end"]},
+        "corners":{"inputs":"Two literal lines sharing one endpoint on visible unlocked layers. Radius and distances use the current sketch unit.","chamfer":{"kind":"chamfer","first_distance":6,"second_distance":4},"arc":"Counterclockwise angles in degrees."},
         "limits":{"layers":64,"driving_dimensions":256,"entities":512,"maximum_absolute_coordinate_mm":100000000,"minimum_length_mm":0.000001},
         "details":{
             "measurement":["horizontal","vertical","aligned"],
-            "blocks":"Definitions reference existing lines, rectangles or circles. Use a hidden layer for source templates to keep drawings clean. Instances follow source geometry and apply translation, uniform scaling and rotation.",
+            "blocks":"Definitions reference existing lines, rectangles, circles or arcs. Use a hidden layer for source templates to keep drawings clean. Instances follow source geometry and apply translation, uniform scaling and rotation.",
             "arrays":"Rectangular arrays use positive row and column counts, signed spacing and up to 64 items. Polar arrays use 1–64 items and a signed nonzero sweep of at most 360 degrees. A single item stays at the first placement. Partial sweeps include the endpoint. Full sweeps omit the duplicate endpoint. Arrays follow their block definition.",
             "hatches":"Parallel lines clip to a rectangle or circle, with optional circular cutouts. Outline references are entity IDs or {instance,member}. Spacing uses the current sketch unit.",
             "plot":"A4, A3 and Letter. SVG uses physical millimetres and PDF uses physical points. PNG stores 300 DPI print density. Scale is a saved denominator (2 for 1:2). If the drawing exceeds the sheet margins, fitting fails rather than changing scale.",
@@ -257,7 +272,10 @@ fn syntax(command: &Command, verb: &str) -> String {
         let flag = format!("--{name} {value}");
         parts.push(if required { flag } else { format!("[{flag}]") });
     }
-    if verb == "set-sketch-array" {
+    if matches!(
+        verb,
+        "set-sketch-array" | "preview-sketch-corner" | "apply-sketch-corner"
+    ) {
         parts.push("--if-revision N".into());
     } else if verb != "new-sketch" {
         parts.push("[--if-revision N]".into());
@@ -300,7 +318,10 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         options.push(option(
             "if-revision",
             "nonnegative-integer",
-            verb == "set-sketch-array",
+            matches!(
+                verb,
+                "set-sketch-array" | "preview-sketch-corner" | "apply-sketch-corner"
+            ),
         ));
     }
     Some(json!({
@@ -387,6 +408,21 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
             })?;
         let saved = project
             .create(Document::new_sketch(unit)?)
+            .map_err(|error| error.to_string())?;
+        return Ok(Some(json!({"action":verb,"revision":saved.revision})));
+    }
+    if matches!(verb, "preview-sketch-corner" | "apply-sketch-corner") {
+        let revision = revision.ok_or("Sketch corner treatments require --if-revision")?;
+        let request: SketchCornerRequest = serde_json::from_value(values["spec"].clone())
+            .map_err(|error| format!("Invalid sketch corner specification: {error}"))?;
+        if verb == "preview-sketch-corner" {
+            return project
+                .preview_sketch_corner(revision, &request)
+                .map(Some)
+                .map_err(|error| error.to_string());
+        }
+        let saved = project
+            .update(Some(revision), ProjectEdit::SketchCorner(request))
             .map_err(|error| error.to_string())?;
         return Ok(Some(json!({"action":verb,"revision":saved.revision})));
     }

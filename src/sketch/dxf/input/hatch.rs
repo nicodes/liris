@@ -37,7 +37,7 @@ impl Loop {
 
     pub(in crate::sketch::dxf) fn from_geometry(geometry: ResolvedGeometry) -> Option<Self> {
         match geometry {
-            ResolvedGeometry::Line { .. } => None,
+            ResolvedGeometry::Line { .. } | ResolvedGeometry::Arc { .. } => None,
             ResolvedGeometry::Circle { center, radius } => Some(Self::Circle { center, radius }),
             ResolvedGeometry::Rectangle {
                 origin: [x, y],

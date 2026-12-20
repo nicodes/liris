@@ -1593,6 +1593,7 @@ pub enum ProjectEdit {
     LevelControls(crate::LevelControlEdit),
     DrawPerspective(crate::DrawPerspectiveEdit),
     ArtworkGuides(crate::ArtworkGuideEdit),
+    SketchCorner(crate::SketchCornerRequest),
     Preferences(crate::preferences::ProjectPreferences),
     PlacePng(Placement),
     AssetLink(Box<crate::AssetLinkEdit>),
@@ -2482,6 +2483,18 @@ impl ProjectFile {
                 let edited = project
                     .document
                     .edited_changes(changes.into_iter().map(Ok))
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::SketchCorner(request) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Sketch corner treatments require an expected revision".into(),
+                    ));
+                }
+                let (_, edited) = project
+                    .document
+                    .plan_sketch_corner(&request)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }

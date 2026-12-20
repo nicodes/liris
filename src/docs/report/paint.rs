@@ -108,10 +108,21 @@ pub(super) fn pdf(report: &Report, pagination: &Pagination) -> Result<Vec<u8>, S
         let pages = file.reserve();
         let root = file.reserve();
         let (width, height) = (report.paper.width, report.paper.height);
+        let linked_pages = pagination
+            .pages
+            .iter()
+            .any(|page| !page.contents_links.is_empty())
+            .then(|| {
+                (0..pagination.pages.len())
+                    .map(|_| file.reserve())
+                    .collect::<Vec<_>>()
+            });
         let mut page_ids = Vec::new();
         let mut search = Search::default();
-        for page in &pagination.pages {
-            let id = file.reserve();
+        for (index, page) in pagination.pages.iter().enumerate() {
+            let id = linked_pages
+                .as_ref()
+                .map_or_else(|| file.reserve(), |pages| pages[index]);
             let content = file.reserve();
             let mut fonts = BTreeSet::new();
             let mut out = LimitedOutput::new(MAX_OUTPUT_BYTES as u64, "report PDF page");
@@ -185,7 +196,27 @@ pub(super) fn pdf(report: &Report, pagination: &Pagination) -> Result<Vec<u8>, S
                 .map(|font| format!("/F{font} {font} 0 R"))
                 .collect::<Vec<_>>()
                 .join(" ");
-            file.object(id, format_args!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 {width:.4} {height:.4}] /Contents {content} 0 R /Resources << /Font << {font_resources} >> >> >>"))?;
+            let mut links = Vec::new();
+            for link in &page.contents_links {
+                let &(physical, top) = &pagination.heading_tops[&link.paragraph];
+                let target = linked_pages.as_ref().expect("linked pages reserved")[physical - 1];
+                let annotation = file.reserve();
+                let y0 = height - link.y - link.height;
+                let y1 = height - link.y;
+                let x1 = link.x + link.width;
+                let target_y = height - top;
+                file.object(annotation, format_args!(
+                    "<< /Type /Annot /Subtype /Link /Rect [{:.3} {y0:.3} {x1:.3} {y1:.3}] /Border [0 0 0] /Dest [{target} 0 R /XYZ null {target_y:.3} null] >>",
+                    link.x
+                ))?;
+                links.push(format!("{annotation} 0 R"));
+            }
+            let annotations = if links.is_empty() {
+                String::new()
+            } else {
+                format!(" /Annots [{}]", links.join(" "))
+            };
+            file.object(id, format_args!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 {width:.4} {height:.4}] /Contents {content} 0 R /Resources << /Font << {font_resources} >> >>{annotations} >>"))?;
             page_ids.push(format!("{id} 0 R"));
         }
         search.finish(&mut file)?;

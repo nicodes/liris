@@ -128,6 +128,15 @@ pub(super) enum ParagraphStyle {
 }
 
 impl ParagraphStyle {
+    fn heading_level(self) -> Option<u8> {
+        match self {
+            Self::Heading1 => Some(1),
+            Self::Heading2 => Some(2),
+            Self::Heading3 => Some(3),
+            Self::Normal | Self::Quote => None,
+        }
+    }
+
     fn markdown_prefix(self) -> &'static str {
         match self {
             Self::Normal => "",
@@ -454,6 +463,7 @@ impl Document {
         let index = docs.index(id)?;
         docs.review.require_editable(id)?;
         docs.require_no_report_notes(id)?;
+        docs.require_no_contents_anchor(id)?;
         docs.review.detach_comments(id);
         docs.paragraphs.remove(index);
         Ok(())

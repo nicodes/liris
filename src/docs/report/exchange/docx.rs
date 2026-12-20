@@ -23,6 +23,9 @@ const TYPES: &str = "application/vnd.openxmlformats-officedocument.wordprocessin
 const CAPTION: &str = "LirisTableCaption";
 
 pub(in crate::docs) fn write_docx(docs: &Docs) -> Result<Vec<u8>, String> {
+    if docs.report()?.contents.is_some() {
+        return Err("DOCX export cannot preserve a live report table of contents. Export the report PDF or remove the table of contents first.".into());
+    }
     let source = ReportSource::new(docs)?;
     let mut xml =
         format!("{XML_HEADER}<w:document xmlns:w=\"{WORD}\" xmlns:r=\"{OFFICE}\"><w:body>");

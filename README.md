@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 36b962bf05ba4bf808b6d0ad61f478efdd6ec87f05a1ee2884b91cb0c65e5b51 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c9d60e90eaa30bc8911020d105e3fa509804af7b1ca1cada2c6f80013b086146 -->
 
 # Liris
 
@@ -3088,6 +3088,24 @@ liris sculpt export-sketch bracket.json bracket.svg --if-revision 5
 
 The hole moves from (72, 8) to (88, 8) when the width changes. Positive Y points up. The input unit controls numeric literals. Solved geometry is in millimetres. The SVG retains hidden layer groups and converts Y for display. Keep the project for editable dimensions and snaps. Use `init-sketch` on an existing project. The sketch solver follows explicit dependencies and rejects cycles. It does not solve arbitrary simultaneous constraints.
 
+### Round or bevel a sketch corner
+
+Choose **Treat corner** in Sculpt. Pick two straight lines sharing an endpoint, then choose **Fillet** for a circular arc or **Chamfer** for a straight cut. Select **Preview corner** to see the trimmed legs. **Apply corner** commits both trims and the new connector together.
+
+```sh
+liris sculpt new-sketch elbow.json --unit mm
+liris sculpt add-sketch-entity elbow.json base --layer drawing --geometry '{"kind":"line","from":[40,0],"to":[0,0]}'
+liris sculpt add-sketch-entity elbow.json rise --layer drawing --geometry '{"kind":"line","from":[0,0],"to":[0,30]}'
+liris sculpt preview-sketch-corner elbow.json --spec '{"first":"base","second":"rise","id":"curve","treatment":{"kind":"fillet","radius":8}}' --if-revision 2
+liris sculpt apply-sketch-corner elbow.json --spec '{"first":"base","second":"rise","id":"curve","treatment":{"kind":"fillet","radius":8}}' --if-revision 2
+liris sculpt export-dxf elbow.json rounded.dxf --if-revision 3
+liris sculpt undo elbow.json --if-revision 3
+liris sculpt apply-sketch-corner elbow.json --spec '{"first":"base","second":"rise","id":"bevel","treatment":{"kind":"chamfer","first_distance":6,"second_distance":4}}' --if-revision 4
+liris sculpt export-sketch elbow.json bevel.svg --if-revision 5
+```
+
+The 8 mm arc touches the lines at (8, 0) and (0, 8). The bevel joins (6, 0) to (0, 4). Enter dimensions in the sketch unit. Preview coordinates are in millimetres. The lines must be visible, unlocked and defined by literal endpoints. A cut must leave part of each line. Resolve dependent snaps, dimensions or block references first.
+
 ### Repeat an editable block
 
 In **Sculpt → Arrays**, select a block and the layer to draw on. Set an origin and a rectangular or polar pattern. Editing the source block updates all placements. The example hides the source circle and plots its copies on the drawing layer.
@@ -3952,6 +3970,27 @@ liris docs undo survey.json --if-revision 5
 `--offset` counts Unicode scalar values before the marker. Here the first marker follows the period after “marsh”. Moving the text moves the marker. If you replace text across a marker, move or remove the note first. To revise a note, reuse its ID. Omit the number in the note body. Liris numbers footnotes with decimal digits at the foot of the page and endnotes with lowercase Roman numerals after the report body.
 
 DOCX supports plain note paragraphs with standard markers. Custom marks, styled note bodies, alternate numbering and ODT export with notes are unsupported. A footnote and its reference line must fit on the same page for print. If the preview reports that they are too tall, shorten the note, enlarge the page or make it an endnote.
+
+### Build a table of contents
+
+Use **Heading 1**, **Heading 2** or **Heading 3** for the paragraphs you want to list. In Docs, open **Report** and expand **Table of contents**. Pick the deepest heading level to include, then choose **Add table of contents**. Use an entry to preview its destination.
+
+```sh
+liris docs new soundings.json
+liris docs add-paragraph soundings.json intro --text 'Harbour survey'
+liris docs add-paragraph soundings.json bank --text 'North bank' --style heading-1 --after intro
+liris docs add-paragraph soundings.json depth --text 'Low water' --style heading-2 --after bank
+liris docs add-paragraph soundings.json reach --text 'South reach' --style heading-1 --after depth
+liris docs start-report soundings.json --width 440 --height 520 --margin 44
+liris docs set-report-section soundings.json main --numbering lower-roman --start-number 4
+liris docs set-report-section soundings.json south --start reach --numbering lower-roman
+liris docs set-report-contents soundings.json --before bank --title 'Stations' --levels 2 --leader dot --if-revision 7
+liris docs read-report soundings.json --page 1 --if-revision 8
+liris docs export-report soundings.json stations.pdf --if-revision 8
+liris docs remove-report-contents soundings.json --if-revision 8
+```
+
+The table updates after edits. The first two entries use page iv and the last uses v. Click an entry in the PDF to jump to its heading. Omit `--before` to place the table first. Use `--page-numbers false` to keep the links and hide the labels. To export this version to DOCX or ODT, remove the generated table first.
 
 ### Exchange text and reports
 

@@ -26623,6 +26623,89 @@ fn aaf_cli_selects_one_track_and_reopens_with_exact_clip_ranges() {
 }
 
 #[test]
+fn docs_report_contents_preserves_destinations_and_guarded_history() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&["add-paragraph", PROJECT, "report", "--text", "Field report"]);
+    docs(&[
+        "add-paragraph",
+        PROJECT,
+        "intro",
+        "--text",
+        "Café walk",
+        "--style",
+        "heading-1",
+    ]);
+    docs(&[
+        "add-paragraph",
+        PROJECT,
+        "details",
+        "--text",
+        "Crossing",
+        "--style",
+        "heading-2",
+    ]);
+    docs(&["start-report", PROJECT]);
+    docs(&[
+        "set-report-section",
+        PROJECT,
+        "later",
+        "--start",
+        "details",
+        "--start-number",
+        "4",
+        "--numbering",
+        "lower-roman",
+    ]);
+    let help = docs(&["help"]);
+    for verb in ["set-report-contents", "remove-report-contents"] {
+        let description = docs(&["describe", verb]);
+        assert_eq!(description, docs(&[verb, "--help"]));
+        assert_eq!(description["syntax"], help["commands"][verb]);
+    }
+    docs(&[
+        "set-report-contents",
+        PROJECT,
+        "--before",
+        "report",
+        "--levels",
+        "2",
+        "--title",
+        "Report contents",
+    ]);
+    let report = docs(&["read-report", PROJECT, "--page", "1"]);
+    let entries = &report["contents"]["entries"];
+    assert_eq!(entries[0]["title"], "Café walk");
+    assert_eq!(entries[1]["physical"], 2);
+    assert_eq!(entries[1]["label"], "iv");
+    assert_eq!(
+        report["page"]["blocks"][0]["lines"],
+        json!(["Report contents"])
+    );
+    let original = fs::read(workspace.0.join(PROJECT)).unwrap();
+    reject(&["set-report-contents", PROJECT, "--levels", "4"]);
+    reject(&["remove-report-contents", PROJECT, "--if-revision", "0"]);
+    reject(&["export", PROJECT, "unsupported.docx"]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), original);
+    assert!(!workspace.0.join("unsupported.docx").exists());
+
+    docs(&["remove-report-contents", PROJECT]);
+    assert!(docs(&["read-report", PROJECT]).get("contents").is_none());
+    docs(&["undo", PROJECT]);
+    assert_eq!(
+        docs(&["read-report", PROJECT])["contents"]["entries"],
+        *entries
+    );
+    docs(&["set-paragraph", PROJECT, "intro", "--text", "New café walk"]);
+    assert_eq!(
+        docs(&["read-report", PROJECT])["contents"]["entries"][0]["title"],
+        "New café walk"
+    );
+}
+
+#[test]
 fn docs_report_notes_are_guarded_editable_and_round_trip_docx() {
     let workspace = Workspace::new();
     let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
@@ -35623,4 +35706,191 @@ fn artwork_layout_guides_share_guarded_canvas_and_draw_coordinates() {
     assert!(workspace.inspect().get("artwork_guides").is_none());
     canvas(&["undo", PROJECT]);
     assert_eq!(list("west")["guides"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn sculpt_sketch_corners_keep_exact_native_geometry_and_guard_edits() {
+    let workspace = Workspace::new();
+    let cad = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("sculpt", args);
+    let read = || cad(&["read-sketch", PROJECT]);
+    let rev = || read()["revision"].to_string();
+    let spec = |first, second, id, treatment: Value| {
+        json!({
+            "first":first,"second":second,"id":id,"treatment":treatment
+        })
+    };
+    let run = |verb, spec: &Value, revision: &str| {
+        cad(&[
+            verb,
+            PROJECT,
+            "--spec",
+            &spec.to_string(),
+            "--if-revision",
+            revision,
+        ])
+    };
+    let near = |actual: &Value, expected: f64| {
+        let actual = actual.as_f64().unwrap();
+        assert!(
+            (actual - expected).abs() < 1e-8,
+            "{actual} differs from {expected}"
+        );
+    };
+    let point = |actual: &Value, expected: [f64; 2]| {
+        near(&actual[0], expected[0]);
+        near(&actual[1], expected[1]);
+    };
+    cad(&["new-sketch", PROJECT, "--unit", "mm"]);
+    for (id, geometry) in [
+        ("lower", r#"{"kind":"line","from":[28,7],"to":[-12,7]}"#),
+        ("side", r#"{"kind":"line","from":[6,31],"to":[-12,7]}"#),
+    ] {
+        cad(&[
+            "add-sketch-entity",
+            PROJECT,
+            id,
+            "--layer",
+            "drawing",
+            "--geometry",
+            geometry,
+        ]);
+    }
+    let project = workspace.0.join(PROJECT);
+    let original = fs::read(&project).unwrap();
+    let fillet = json!({"kind":"fillet","radius":5});
+    let forward = spec("lower", "side", "corner", fillet.clone());
+    let reversed = spec("side", "lower", "corner", fillet);
+    let saved_revision = rev();
+    let test_plan =
+        |order: &Value| run("preview-sketch-corner", order, &saved_revision)["plan"].clone();
+    let plan = test_plan(&forward);
+    let reverse_plan = test_plan(&reversed);
+    assert_eq!(
+        (
+            plan["connector"]["kind"].as_str(),
+            reverse_plan["connector"]["kind"].as_str()
+        ),
+        (Some("arc"), Some("arc"))
+    );
+    let arc = &plan["connector"]["arc"];
+    let reverse_arc = &reverse_plan["connector"]["arc"];
+    for result in [arc, reverse_arc] {
+        point(&result["center"], [-2.0, 12.0]);
+        near(&result["radius"], 5.0);
+        near(&result["start_angle"], 143.13010235415598);
+        near(&result["sweep_angle"], 126.86989764584402);
+    }
+    point(&plan["contacts_mm"][0], [-2.0, 7.0]);
+    point(&plan["contacts_mm"][1], [-6.0, 15.0]);
+    point(&plan["first"]["from"], [28.0, 7.0]);
+    point(&plan["first"]["to"], [-2.0, 7.0]);
+    point(&reverse_plan["first"]["to"], [-6.0, 15.0]);
+    fails(&[
+        "apply-sketch-corner",
+        PROJECT,
+        "--spec",
+        &forward.to_string(),
+    ]);
+    fails(&[
+        "apply-sketch-corner",
+        PROJECT,
+        "--spec",
+        &forward.to_string(),
+        "--if-revision",
+        "0",
+    ]);
+    let oversized = spec(
+        "lower",
+        "side",
+        "corner",
+        json!({"kind":"fillet","radius":100}),
+    );
+    fails(&[
+        "preview-sketch-corner",
+        PROJECT,
+        "--spec",
+        &oversized.to_string(),
+        "--if-revision",
+        &saved_revision,
+    ]);
+    assert_eq!(fs::read(&project).unwrap(), original);
+    run("apply-sketch-corner", &reversed, &saved_revision);
+    let saved = read();
+    assert_eq!(saved["entities"][2]["geometry"]["kind"], "arc");
+    let original_geometry = saved["resolved"][2]["geometry"].clone();
+    near(&original_geometry["arc"]["sweep_angle"], 126.86989764584402);
+    cad(&["export-sketch", PROJECT, "treated.svg"]);
+    let svg = fs::read_to_string(workspace.0.join("treated.svg")).unwrap();
+    assert!(svg.contains("id=\"entity-corner\""));
+    assert!(svg.contains(" A 5 5 0 0 0 "));
+    cad(&["export-dxf", PROJECT, "treated.dxf"]);
+    assert!(
+        fs::read_to_string(workspace.0.join("treated.dxf"))
+            .unwrap()
+            .lines()
+            .any(|line| line == "ARC")
+    );
+    cad(&["import-dxf", "roundtrip.json", "treated.dxf"]);
+    let reopened = cad(&["read-sketch", "roundtrip.json"]);
+    let imported = reopened["resolved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["geometry"]["kind"] == "arc")
+        .unwrap();
+    point(&imported["geometry"]["arc"]["center"], [-2.0, 12.0]);
+    near(
+        &imported["geometry"]["arc"]["sweep_angle"],
+        126.86989764584402,
+    );
+    cad(&["undo", PROJECT, "--if-revision", &rev()]);
+    assert_eq!(read()["entities"].as_array().unwrap().len(), 2);
+    cad(&["redo", PROJECT, "--if-revision", &rev()]);
+    assert_eq!(read()["resolved"][2]["geometry"], original_geometry);
+    cad(&["undo", PROJECT, "--if-revision", &rev()]);
+
+    cad(&["set-sketch-layer", PROJECT, "drawing", "--locked", "true"]);
+    let locked = fs::read(&project).unwrap();
+    fails(&[
+        "apply-sketch-corner",
+        PROJECT,
+        "--spec",
+        &forward.to_string(),
+        "--if-revision",
+        &rev(),
+    ]);
+    assert_eq!(fs::read(&project).unwrap(), locked);
+    cad(&["set-sketch-layer", PROJECT, "drawing", "--locked", "false"]);
+    cad(&[
+        "add-sketch-entity",
+        PROJECT,
+        "dependent",
+        "--layer",
+        "drawing",
+        "--geometry",
+        r#"{"kind":"circle","center":{"entity":"lower","feature":"end"},"radius":1}"#,
+    ]);
+    let dependent = fs::read(&project).unwrap();
+    fails(&[
+        "preview-sketch-corner",
+        PROJECT,
+        "--spec",
+        &forward.to_string(),
+        "--if-revision",
+        &rev(),
+    ]);
+    assert_eq!(fs::read(&project).unwrap(), dependent);
+    cad(&["remove-sketch-item", PROJECT, "entity", "dependent"]);
+    let chamfer = spec(
+        "lower",
+        "side",
+        "bevel",
+        json!({"kind":"chamfer","first_distance":6,"second_distance":4}),
+    );
+    let plan = run("preview-sketch-corner", &chamfer, &rev());
+    point(&plan["plan"]["connector"]["from"], [-6.0, 7.0]);
+    point(&plan["plan"]["connector"]["to"], [-9.6, 10.2]);
+    run("apply-sketch-corner", &chamfer, &rev());
+    assert_eq!(read()["resolved"][2]["geometry"]["kind"], "line");
 }

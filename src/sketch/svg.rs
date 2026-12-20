@@ -2,6 +2,7 @@ use std::fmt::Write;
 
 use super::{
     Sketch,
+    arc::CircularArc,
     detail::{Graphic, Mark, MarkKind},
     solve::{ResolvedEntity, ResolvedGeometry},
 };
@@ -78,6 +79,8 @@ pub(super) fn export(sketch: &Sketch, entities: &[ResolvedEntity], marks: &[Mark
                     writeln!(out, "    <line id=\"entity-{id}\" x1=\"{x1}\" y1=\"{}\" x2=\"{x2}\" y2=\"{}\"/>", -y1, -y2).unwrap(),
                 ResolvedGeometry::Rectangle { origin: [x, y], width, height } =>
                     writeln!(out, "    <rect id=\"entity-{id}\" x=\"{x}\" y=\"{}\" width=\"{width}\" height=\"{height}\"/>", -(y + height)).unwrap(),
+                ResolvedGeometry::Arc { arc } =>
+                    write_arc(&mut out, arc, 0.0, &format!(" id=\"entity-{id}\"")),
                 ResolvedGeometry::Circle { center: [x, y], radius } =>
                     writeln!(out, "    <circle id=\"entity-{id}\" cx=\"{x}\" cy=\"{}\" r=\"{radius}\"/>", -y).unwrap(),
             }
@@ -124,6 +127,19 @@ fn write_mark(out: &mut String, mark: &Mark, color: &str) {
     out.push_str("    </g>\n");
 }
 
+fn write_arc(out: &mut String, arc: CircularArc, bottom: f64, attributes: &str) {
+    let [[x, y], [u, v]] = arc.endpoints();
+    let r = arc.radius;
+    let large = u8::from(arc.sweep_angle > 180.0);
+    writeln!(
+        out,
+        "      <path{attributes} d=\"M {x} {} A {r} {r} 0 {large} 0 {u} {}\"/>",
+        bottom - y,
+        bottom - v
+    )
+    .unwrap();
+}
+
 pub(super) fn write_graphic(out: &mut String, graphic: &Graphic, bottom: f64) {
     match graphic {
         Graphic::Line {
@@ -155,6 +171,7 @@ pub(super) fn write_graphic(out: &mut String, graphic: &Graphic, bottom: f64) {
             }
             out.push_str("/>\n");
         }
+        Graphic::Arc { arc } => write_arc(out, *arc, bottom, ""),
         Graphic::Circle {
             center: [x, y],
             radius,

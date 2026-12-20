@@ -102,7 +102,7 @@ fn geometry_has_snaps(geometry: &Geometry) -> bool {
     match geometry {
         Geometry::Line { from, to } => is_snap(from) || is_snap(to),
         Geometry::Rectangle { origin, .. } => is_snap(origin),
-        Geometry::Circle { center, .. } => is_snap(center),
+        Geometry::Circle { center, .. } | Geometry::Arc { center, .. } => is_snap(center),
     }
 }
 
@@ -500,6 +500,14 @@ impl<'a> Plan<'a> {
                 w.entity("LINE", handle, owner, layer, "AcDbLine");
                 w.position(10, from);
                 w.position(11, to);
+            }
+            ResolvedGeometry::Arc { arc } => {
+                w.entity("ARC", handle, owner, layer, "AcDbCircle");
+                w.position(10, arc.center);
+                w.group(40, arc.radius / w.units);
+                w.group(100, "AcDbArc");
+                w.group(50, arc.start_angle);
+                w.group(51, arc.end_angle());
             }
             ResolvedGeometry::Circle { center, radius } => {
                 w.entity("CIRCLE", handle, owner, layer, "AcDbCircle");

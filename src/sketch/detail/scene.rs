@@ -1,7 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
 use super::*;
-use crate::sketch::solve::{ResolvedEntity, ResolvedGeometry};
+use crate::sketch::{
+    arc::CircularArc,
+    solve::{ResolvedEntity, ResolvedGeometry},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,6 +38,9 @@ pub(in crate::sketch) enum Graphic {
     Circle {
         center: Point,
         radius: f64,
+    },
+    Arc {
+        arc: CircularArc,
     },
     Text {
         at: Point,
@@ -370,6 +376,14 @@ impl Graphic {
                 closed: true,
                 filled: false,
             },
+            ResolvedGeometry::Arc { arc } => Self::Arc {
+                arc: CircularArc::new(
+                    transform.point(arc.center)?,
+                    arc.radius * transform.scale,
+                    arc.start_angle + transform.sin.atan2(transform.cos).to_degrees(),
+                    arc.sweep_angle,
+                )?,
+            },
             ResolvedGeometry::Circle { center, radius } => {
                 let center = transform.point(center)?;
                 let radius = positive(radius * transform.scale)?;
@@ -386,6 +400,7 @@ impl Graphic {
         match self {
             Self::Line { from, to } => vec![*from, *to],
             Self::Path { points, .. } => points.clone(),
+            Self::Arc { arc } => arc.bounds().to_vec(),
             Self::Circle {
                 center: [x, y],
                 radius,

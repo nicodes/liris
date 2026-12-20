@@ -30,6 +30,11 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
         _ => return Err("unsupported DOCX document namespace".into()),
     };
     let body = child(doc.root_element(), ns, "body").ok_or("missing DOCX main body")?;
+    if has_contents_field(body, ns) {
+        return Err(
+            "live DOCX table-of-contents fields are unsupported for editable import".into(),
+        );
+    }
     if !body.descendants().any(|node| {
         node.is_element()
             && node.tag_name().namespace() == Some(ns)
@@ -203,6 +208,20 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
         return Err("DOCX note body has no supported main-text anchor".into());
     }
     Ok(Some(report.finish(true)?))
+}
+
+fn has_contents_field(body: Node<'_, '_>, ns: &str) -> bool {
+    let is_contents = |instruction: &str| {
+        instruction
+            .split_whitespace()
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case("TOC"))
+    };
+    body.descendants().any(|node| {
+        (node.has_tag_name((ns, "fldSimple"))
+            && node.attribute((ns, "instr")).is_some_and(is_contents))
+            || (node.has_tag_name((ns, "instrText")) && node.text().is_some_and(is_contents))
+    })
 }
 
 fn allowed(name: &str) -> bool {

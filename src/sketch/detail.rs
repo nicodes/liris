@@ -43,6 +43,31 @@ pub(super) struct Details {
 }
 
 impl Details {
+    pub(super) fn references_corner_lines(&self, ids: [&str; 2]) -> bool {
+        let position = |value: &Position| value.references_either(ids);
+        let outline = |value: &OutlineRef| matches!(value, OutlineRef::Entity(id) if ids.contains(&id.as_str()));
+        self.measurements
+            .iter()
+            .any(|item| position(&item.spec.from) || position(&item.spec.to))
+            || self.blocks.iter().any(|item| {
+                position(&item.spec.base)
+                    || item
+                        .spec
+                        .members
+                        .iter()
+                        .any(|id| ids.contains(&id.as_str()))
+            })
+            || self.instances.iter().any(|item| position(&item.spec.at))
+            || self
+                .arrays
+                .iter()
+                .any(|item| item.spec.references_corner_lines(ids))
+            || self
+                .hatches
+                .iter()
+                .any(|item| outline(&item.spec.boundary) || item.spec.cutouts.iter().any(outline))
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.measurements.is_empty()
             && self.blocks.is_empty()

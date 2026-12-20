@@ -23,7 +23,7 @@ const Drafting = (() => {
   const unit = () => sketch()?.unit || 'mm'
   const unitScale = () => sketch()?.millimetres_per_unit || 1
   const displayNumber = value => String(Number(value.toPrecision(12)))
-  const geometryName = kind => tools.find(([id]) => id === kind)?.[1] ?? kind
+  const geometryName = kind => kind === 'arc' ? 'Arc' : tools.find(([id]) => id === kind)?.[1] ?? kind
 
   const unitOptions = current => Object.entries(unitNames).map(([id, name]) =>
     `<option value="${id}" ${id === current ? 'selected' : ''}>${name} (${id})</option>`).join('')
@@ -44,6 +44,7 @@ const Drafting = (() => {
           <label class="cad-snap-toggle"><input id="cad-object-snaps" type="checkbox" checked>Object snaps</label>
           <button type="button" data-cad-action="zoom-out" aria-label="Zoom out">−</button>
           <button type="button" data-cad-action="zoom-in" aria-label="Zoom in">+</button>
+          <button type="button" data-cad-action="corner" aria-haspopup="dialog">Treat corner…</button>
           <button type="button" id="cad-fit" data-cad-action="fit">Fit drawing</button>
         </div>
       </header>
@@ -71,7 +72,7 @@ const Drafting = (() => {
       <footer class="cad-status" id="cad-status" hidden>
         <span id="cad-instruction"></span><output id="cad-coordinates"></output>
       </footer>
-      ${DraftDxf.markup()}
+      ${DraftDxf.markup()}${cornerDialog()}
     </section>`
   }
 
@@ -185,7 +186,12 @@ const Drafting = (() => {
     if (kind === 'line') return pointFields('from', 'Start', geometry?.from) + pointFields('to', 'End', geometry?.to ?? [10 * unitScale(), 0])
     if (kind === 'rectangle') return pointFields('origin', 'Lower-left corner', geometry?.origin) +
       `<div class="cad-pair">${measure('width', 'Width', geometry?.width, 25)}${measure('height', 'Height', geometry?.height, 15)}</div>`
-    return pointFields('center', 'Centre', geometry?.center) + measure('radius', 'Radius', geometry?.radius, 5)
+    const radius=pointFields('center', 'Centre', geometry?.center) + measure('radius', 'Radius', geometry?.radius, 5)
+    if (kind !== 'arc') return radius
+    return radius+`<div class="cad-pair">
+      <label>Start angle<input type="number" step="any" name="startAngle" value="${geometry.start_angle}" required></label>
+      <label>Sweep angle<input type="number" step="any" name="sweepAngle" value="${geometry.sweep_angle}" required></label>
+    </div>`
   }
 
   function entities() {
@@ -219,6 +225,10 @@ const Drafting = (() => {
   function summary(geometry) {
     const m = value => displayNumber(value / unitScale())
     const at = point => point.map(m).join(', ')
+    if (geometry.kind === 'arc') {
+      const arc=geometry.arc
+      return `Centre (${at(arc.center)}) · radius ${m(arc.radius)} ${unit()} · sweep ${displayNumber(arc.sweep_angle)}°`
+    }
     if (geometry.kind === 'circle') return `Centre (${at(geometry.center)}) · radius ${m(geometry.radius)} ${unit()}`
     if (geometry.kind === 'line') return `(${at(geometry.from)}) → (${at(geometry.to)}) ${unit()}`
     return `${m(geometry.width)} × ${m(geometry.height)} ${unit()} · origin (${at(geometry.origin)})`
@@ -364,10 +374,148 @@ const Drafting = (() => {
     } catch (error) { host.notify(error.message) }
   }
 
+  function cornerDialog() {
+    return `<dialog id="cad-corner-dialog" aria-labelledby="cad-corner-heading">
+      <header class="cad-panel-title"><h2 id="cad-corner-heading">Treat corner</h2><button type="button" data-corner-close>Close</button></header>
+      <p data-corner-unit></p>
+      <form data-corner-form>
+        <label>First line<select name="first" required></select></label>
+        <label>Second line<select name="second" required></select></label>
+        <label>Treatment<select name="kind"><option value="fillet">Fillet</option><option value="chamfer">Chamfer</option></select></label>
+        <label>New entity ID<input name="id" maxlength="48" required></label>
+        <label data-corner-radius>Radius<input type="number" name="radius" step="any" min="0" value="5" required></label>
+        <label data-corner-first hidden>First distance<input type="number" name="firstDistance" step="any" min="0" value="5" disabled required></label>
+        <label data-corner-second hidden>Second distance<input type="number" name="secondDistance" step="any" min="0" value="5" disabled required></label>
+        <div class="cad-form-actions">
+          <button type="submit">Preview corner</button>
+          <button type="button" data-corner-apply disabled>Apply corner</button>
+        </div>
+      </form>
+      <svg role="img" aria-label="Corner preview" data-corner-preview hidden></svg>
+      <p role="status" data-corner-status></p>
+      <button type="button" data-corner-reload>Reload sketch</button>
+    </dialog>`
+  }
+
+  function cornerLines() {
+    const current=sketch()
+    if (!current) return []
+    const available = new Set(current.layers.filter(layer=>layer.visible && !layer.locked).map(layer=>layer.id))
+    return current.entities.filter(entity=>{
+      const {kind,from,to}=entity.geometry
+      const literal = value => Array.isArray(value) && value.every(number=>typeof number==='number')
+      return kind==='line' && available.has(entity.layer) && literal(from) && literal(to)
+    })
+  }
+
+  function openCorner(trigger) {
+    const dialog = $('#cad-corner-dialog')
+    const form = dialog.querySelector('[data-corner-form]'), fields = form.elements
+    const button = selector => dialog.querySelector('[data-corner-'+selector+']')
+    const svg = button('preview'), status = button('status')
+    const apply = button('apply')
+    let revision, review, ticket=0, inFlight=false
+    function refreshLines(a, b) {
+      const lines = cornerLines()
+      for (const select of [fields.first,fields.second]) {
+        select.replaceChildren(new Option('Choose a line',''),...lines.map(line=>new Option(line.id,line.id)))
+      }
+      fields.first.value=lines.some(line=>line.id===a) ? a : ''
+      fields.second.value=lines.some(line=>line.id===b) ? b : ''
+      button('unit').textContent=`Dimensions in ${unit()}.`
+      revision=state().revision
+    }
+    function invalidate() {
+      ticket++
+      review=null
+      apply.disabled=true
+      svg.setAttribute('hidden','')
+    }
+    function syncTreatment() {
+      const chamfer=fields.kind.value==='chamfer'
+      button('radius').hidden=chamfer
+      button('first').hidden=button('second').hidden=!chamfer
+      fields.radius.disabled=chamfer
+      fields.firstDistance.disabled=fields.secondDistance.disabled=!chamfer
+      invalidate()
+    }
+    const post = async (route, request) => {
+      const response=await fetch(host.prefix()+'/'+route,{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({revision,request})})
+      const receipt=await response.json()
+      if(!response.ok) throw Error(receipt.error ?? 'Could not treat this corner.')
+      return receipt
+    }
+    async function run(work) {
+      if(inFlight) return
+      inFlight=true
+      status.textContent=''
+      try { await work() } catch(error) { status.textContent=error.message }
+      finally { inFlight=false }
+    }
+    button('close').onclick=()=>dialog.close()
+    dialog.onclose=()=>{invalidate();trigger.focus()}
+    button('reload').onclick=()=>run(async()=>{
+      await host.reload()
+      refreshLines(fields.first.value,fields.second.value)
+      invalidate()
+      status.textContent='Sketch reloaded.'
+    })
+    form.oninput=invalidate
+    fields.kind.onchange=syncTreatment
+    form.onsubmit=event=>{
+      event.preventDefault()
+      invalidate()
+      const request={first:fields.first.value,second:fields.second.value,id:fields.id.value,
+        treatment:fields.kind.value==='fillet' ? {kind:'fillet',radius:fields.radius.valueAsNumber}
+          : {kind:'chamfer',first_distance:fields.firstDistance.valueAsNumber,second_distance:fields.secondDistance.valueAsNumber}}
+      const previewTicket=ticket
+      run(async()=>{
+        const {plan}=await post('preview-sketch-corner',request)
+        if(!dialog.open || previewTicket!==ticket) return
+        const points=[plan.first.from,plan.first.to,plan.second.from,plan.second.to,plan.corner_mm]
+        const xs=points.map(point=>point[0]), ys=points.map(point=>-point[1])
+        const x=Math.min(...xs), y=Math.min(...ys), w=Math.max(...xs)-x, h=Math.max(...ys)-y
+        const pad=Math.max(w,h)*.08
+        svg.setAttribute('viewBox',`${x-pad} ${y-pad} ${w+2*pad} ${h+2*pad}`)
+        const base='fill="none" vector-effect="non-scaling-stroke" stroke-width="2"'
+        const lines=[plan.first,plan.second].map(line=>svgShape({kind:'line',from:line.from,to:line.to},base+' stroke="currentColor"'))
+        svg.innerHTML=`<g transform="scale(1 -1)">${lines.join('')}${svgShape(plan.connector,base+' stroke="#399be7"')}</g>`
+        svg.removeAttribute('hidden')
+        review=request
+        apply.disabled=false
+        status.textContent='Preview ready.'
+      })
+    }
+    apply.onclick=()=>run(async()=>{
+      if(!review) return
+      const added=review.id
+      await post('apply-sketch-corner',review)
+      await host.reload()
+      entityId=added
+      refreshPanels()
+      draw()
+      dialog.close()
+      host.notify('Corner saved.')
+    })
+    const available=cornerLines()
+    const other=available.filter(line=>line.id!==entityId)
+    refreshLines(entityId,other.length===1 ? other[0].id : '')
+    fields.id.value=idFor('corner',sketch().entities)
+    fields.kind.value='fillet'
+    syncTreatment()
+    status.textContent=''
+    dialog.showModal()
+    fields.first.focus()
+  }
+
   function readGeometry(kind, fields) {
     if (kind === 'line') return {kind, from: point(fields, 'from'), to: point(fields, 'to')}
     if (kind === 'rectangle') return {kind, origin: point(fields, 'origin'), width: measure(fields.get('width')), height: measure(fields.get('height'))}
-    if (kind === 'circle') return {kind, center: point(fields, 'center'), radius: measure(fields.get('radius'))}
+    if (kind === 'circle' || kind === 'arc') return {
+      kind, center: point(fields, 'center'), radius: measure(fields.get('radius')),
+      ...(kind === 'arc' ? {start_angle:Number(fields.get('startAngle')),sweep_angle:Number(fields.get('sweepAngle'))} : {}),
+    }
     throw Error('Choose a sketch entity type.')
   }
 
@@ -377,6 +525,7 @@ const Drafting = (() => {
     const action = control.dataset.cadAction, id = control.dataset.id
     if (action === 'tool') return chooseTool(control.dataset.tool)
     if (action === 'fit') return fit()
+    if (action === 'corner') return openCorner(control)
     if (action === 'zoom-in' || action === 'zoom-out') return zoom(action === 'zoom-in' ? 0.8 : 1.25)
     if (action === 'export') return exportSvg()
     if (action === 'layer') { layerId = id; selectedLayer = null; first = null }
@@ -428,7 +577,17 @@ const Drafting = (() => {
     paintCursor()
   }
 
+  function arcPath(arc) {
+    const point=degrees=>{
+      const angle=degrees*Math.PI/180
+      return [arc.center[0]+arc.radius*Math.cos(angle),arc.center[1]+arc.radius*Math.sin(angle)].join(' ')
+    }
+    const end=arc.start_angle+arc.sweep_angle
+    return `M ${point(arc.start_angle)} A ${arc.radius} ${arc.radius} 0 ${Number(arc.sweep_angle>180)} 1 ${point(end)}`
+  }
+
   function svgShape(geometry, attrs) {
+    if (geometry.kind === 'arc') return `<path ${attrs} fill="none" d="${arcPath(geometry.arc)}"/>`
     if (geometry.kind === 'line') return `<line ${attrs} x1="${geometry.from[0]}" y1="${geometry.from[1]}" x2="${geometry.to[0]}" y2="${geometry.to[1]}"/>`
     if (geometry.kind === 'rectangle') return `<rect ${attrs} x="${geometry.origin[0]}" y="${geometry.origin[1]}" width="${geometry.width}" height="${geometry.height}"/>`
     return `<circle ${attrs} cx="${geometry.center[0]}" cy="${geometry.center[1]}" r="${geometry.radius}"/>`
@@ -442,6 +601,7 @@ const Drafting = (() => {
       camera = undefined
       return
     }
+    $('[data-cad-action=corner]').disabled=cornerLines().length<2
     if (!camera) camera = [...current.view_box_mm]
     const layers = new Map(current.layers.map(layer => [layer.id, layer]))
     const chunks = new Map(current.layers.map(layer => [layer.id, []]))
@@ -656,5 +816,5 @@ const Drafting = (() => {
     finally { exportWorking = false; refreshPanels() }
   }
 
-  return {markup, mount, active, selectView, panels, draw}
+  return {arcPath,markup, mount, active, selectView, panels, draw}
 })()

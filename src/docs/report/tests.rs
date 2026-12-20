@@ -259,3 +259,100 @@ fn report_notes_keep_scalar_anchors_and_paginate_their_own_text() {
     );
     assert!(doc.export_docx().unwrap().starts_with(b"PK"));
 }
+
+#[test]
+fn report_contents_uses_final_logical_pages_and_tracks_heading_edits() {
+    let mut doc = report(&[
+        json!({"op":"add_paragraph","id":"intro","text":"Alpine survey","style":"heading-1"}),
+        json!({"op":"add_paragraph","id":"lower","text":"Water gauges","style":"heading-2"}),
+        json!({"op":"add_paragraph","id":"later","text":"Gorge walk","style":"heading-1"}),
+        json!({"op":"add_paragraph","id":"extra","text":"Gorge notes","style":"heading-3"}),
+        edit(
+            "set-paper",
+            json!({"paper":{"width":260,"height":240,"margin":30}}),
+        ),
+        edit(
+            "set-section",
+            json!({"id":"main","section":{"numbering":"lower-roman","start_number":4}}),
+        ),
+        edit(
+            "set-section",
+            json!({"id":"appendix","section":{"start":"later","numbering":"upper-roman","start_number":9}}),
+        ),
+        edit(
+            "set-contents",
+            json!({"contents":{"title":"Survey contents","levels":2}}),
+        ),
+    ]);
+    let read = doc.read_report(Some(1)).unwrap();
+    let contents = read.contents.unwrap();
+    assert_eq!(contents.physical, 1);
+    assert_eq!(
+        contents
+            .entries
+            .iter()
+            .map(|entry| (
+                entry.paragraph.as_str(),
+                entry.level,
+                entry.physical,
+                entry.label.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("intro", 1, 1, "iv"),
+            ("lower", 2, 1, "iv"),
+            ("later", 1, 2, "IX")
+        ]
+    );
+    let page = read.page.unwrap();
+    assert_eq!(page.blocks[0].kind, "contents-title");
+    assert_eq!(page.blocks[1].lines, ["Alpine survey iv"]);
+    let pdf = doc.export_report_pdf().unwrap();
+    assert_eq!(
+        pdf.windows(b"/Subtype /Link".len())
+            .filter(|item| *item == b"/Subtype /Link")
+            .count(),
+        3
+    );
+    assert!(
+        doc.export_docx()
+            .unwrap_err()
+            .contains("live report table of contents")
+    );
+    assert!(
+        doc.export_odt()
+            .unwrap_err()
+            .contains("live report table of contents")
+    );
+
+    doc.edit(&[
+        json!({"op":"set_paragraph","id":"lower","style":"normal"}),
+        edit(
+            "set-contents",
+            json!({"contents":{"before":"later","page_numbers":false}}),
+        ),
+    ])
+    .unwrap();
+    let read = doc.read_report(Some(2)).unwrap();
+    let contents = read.contents.unwrap();
+    assert_eq!(contents.physical, 2);
+    assert_eq!(
+        contents
+            .entries
+            .iter()
+            .map(|entry| entry.paragraph.as_str())
+            .collect::<Vec<_>>(),
+        ["intro", "later", "extra"]
+    );
+    let page = read.page.unwrap();
+    assert_eq!(page.blocks[0].kind, "contents-title");
+    assert_eq!(page.blocks[1].lines, ["Alpine survey"]);
+    assert!(
+        doc.edit(&[json!({"op":"remove_paragraph","id":"later"})])
+            .unwrap_err()
+            .contains("table of contents before deleting")
+    );
+    doc.edit(&[edit("remove-contents", json!({}))]).unwrap();
+    assert!(doc.read_report(None).unwrap().contents.is_none());
+    assert!(doc.export_docx().unwrap().starts_with(b"PK"));
+}

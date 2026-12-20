@@ -7,6 +7,9 @@ use serde_json::{Value, json};
 
 use crate::{Document, present, presentation::validate_name, valid_layer_id};
 
+mod arc;
+mod corner;
+pub use corner::{SketchCornerRequest, SketchCornerTreatment};
 mod detail;
 pub(crate) mod dxf;
 mod edit;
@@ -108,6 +111,12 @@ pub(super) enum Geometry {
         center: Position,
         radius: Measure,
     },
+    Arc {
+        center: Position,
+        radius: Measure,
+        start_angle: f64,
+        sweep_angle: f64,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -192,7 +201,7 @@ impl Geometry {
                 width.convert_to_mm(unit)?;
                 height.convert_to_mm(unit)
             }
-            Self::Circle { center, radius } => {
+            Self::Circle { center, radius } | Self::Arc { center, radius, .. } => {
                 center.convert_to_mm(unit)?;
                 radius.convert_to_mm(unit)
             }

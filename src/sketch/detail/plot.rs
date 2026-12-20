@@ -173,6 +173,13 @@ fn project(shape: &Graphic, at: Point, scale: f64) -> Graphic {
             closed: *closed,
             filled: *filled,
         },
+        Graphic::Arc { arc } => Graphic::Arc {
+            arc: crate::sketch::arc::CircularArc {
+                center: point(arc.center),
+                radius: arc.radius * scale,
+                ..*arc
+            },
+        },
         Graphic::Circle { center, radius } => Graphic::Circle {
             center: point(*center),
             radius: radius * scale,
@@ -347,6 +354,14 @@ fn pdf_graphic(out: &mut String, graphic: &Graphic) {
                 out.push_str("h ");
             }
             out.push_str(if *filled { "f\n" } else { "S\n" });
+        }
+        Graphic::Arc { arc } => {
+            let [[x, y], _] = arc.endpoints();
+            write!(out, "{x:.6} {y:.6} m ").unwrap();
+            for [[a, b], [c, d], [x, y]] in arc.pdf_curves() {
+                write!(out, "{a:.6} {b:.6} {c:.6} {d:.6} {x:.6} {y:.6} c ").unwrap();
+            }
+            out.push_str("S\n");
         }
         Graphic::Circle {
             center: [x, y],

@@ -55,6 +55,13 @@ impl Document {
         if docs
             .report
             .as_ref()
+            .is_some_and(|report| report.contents.is_some())
+        {
+            return Err("ODT export cannot preserve a live report table of contents. Export the report PDF or remove the table of contents first.".into());
+        }
+        if docs
+            .report
+            .as_ref()
             .is_some_and(|report| !report.notes.is_empty())
         {
             return Err("ODT export cannot preserve report notes. Use DOCX for editable notes or export the report PDF.".into());

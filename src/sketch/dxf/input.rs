@@ -72,7 +72,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<SketchDxfImport, String> {
         seen_layer = Some(layer);
         drawing.appearance(record.data)?;
         let result = match record.kind {
-            "LINE" | "CIRCLE" | "LWPOLYLINE" => drawing
+            "LINE" | "CIRCLE" | "ARC" | "LWPOLYLINE" => drawing
                 .add_primitive(record.kind, record.data, None)
                 .map(|_| ()),
             "INSERT" => drawing.insert(record.data),
@@ -371,6 +371,12 @@ impl Drawing {
             ResolvedGeometry::Line { from, to } => Geometry::Line {
                 from: literal(from),
                 to: literal(to),
+            },
+            ResolvedGeometry::Arc { arc } => Geometry::Arc {
+                center: literal(arc.center),
+                radius: Measure::Literal(arc.radius),
+                start_angle: arc.start_angle,
+                sweep_angle: arc.sweep_angle,
             },
             ResolvedGeometry::Circle { center, radius } => Geometry::Circle {
                 center: literal(center),
