@@ -601,7 +601,11 @@ pub(super) fn prototype_help() -> Value {
         "state":"interactions",
         "trigger":"click",
         "triggers":["click","hover","press","delay"],
-        "actions":["navigate","back"],
+        "actions":["navigate","back","open_overlay","swap_overlay","close_overlay"],
+        "maximum_overlays":liris::PROTOTYPE_MAX_OVERLAYS,
+        "overlay_state":["board","foreground","overlays","hotspots"],
+        "overlay_anchor":["screen","trigger_inside","trigger_outside"],
+        "overlay_position":["center","top_left","top_right","bottom_left","bottom_right"],
         "scope":"Each board and layer pair may have one interaction per trigger. Hover uses pointer entry and press uses primary pointer down. Preview starts on the first board by default. Back with empty history stays on the current board. The event limit applies to the combined sequence.",
         "hotspots":"Visible hotspots are clipped to the board and returned in bottom-to-top paint order using board-local coordinates.",
         "maximum_clicks":liris::PROTOTYPE_MAX_CLICKS,
@@ -625,9 +629,9 @@ pub(super) fn interaction(verb: &str, args: &[String]) -> Result<Value> {
     };
     let mut board = None;
     let mut trigger = None;
-    let mut target = None;
+    let mut action: Option<(&str, Option<&str>)> = None;
     let mut delay = None;
-    let mut back = false;
+    let mut overlay = serde_json::Map::new();
     let mut flags = flags.iter();
     let setting = verb == "set-interaction";
     while let Some(flag) = flags.next() {
@@ -642,15 +646,56 @@ pub(super) fn interaction(verb: &str, args: &[String]) -> Result<Value> {
                 }
                 trigger = Some(value);
             }
-            "--target" if setting && target.is_none() => {
-                target = Some(flags.next().ok_or("Missing --target value")?)
+            flag @ ("--target" | "--open-overlay" | "--swap-overlay")
+                if setting && action.is_none() =>
+            {
+                let kind = match flag {
+                    "--open-overlay" => "open_overlay",
+                    "--swap-overlay" => "swap_overlay",
+                    _ => "navigate",
+                };
+                action = Some((
+                    kind,
+                    Some(
+                        flags
+                            .next()
+                            .ok_or_else(|| format!("Missing {flag} artboard"))?,
+                    ),
+                ));
+            }
+            flag @ ("--back" | "--close-overlay") if setting && action.is_none() => {
+                action = Some((
+                    if flag == "--back" {
+                        "back"
+                    } else {
+                        "close_overlay"
+                    },
+                    None,
+                ));
+            }
+            flag @ ("--anchor" | "--position" | "--dismiss-outside") if setting => {
+                let key = flag[2..].replace('-', "_");
+                let value = flags
+                    .next()
+                    .ok_or_else(|| format!("Missing {flag} value"))?;
+                let value = if flag == "--dismiss-outside" {
+                    json!(
+                        value
+                            .parse::<bool>()
+                            .map_err(|_| "Dismiss outside must be true or false")?
+                    )
+                } else {
+                    json!(value.replace('-', "_"))
+                };
+                if overlay.insert(key, value).is_some() {
+                    return Err(format!("Repeated interaction flag {flag}"));
+                }
             }
             "--delay-ms" if setting && delay.is_none() => {
                 delay = Some(prototype_duration(
                     flags.next().ok_or("Missing --delay-ms value")?,
                 )?);
             }
-            "--back" if setting && !back => back = true,
             _ => return Err(format!("Unknown or repeated interaction flag {flag}")),
         }
     }
@@ -659,13 +704,15 @@ pub(super) fn interaction(verb: &str, args: &[String]) -> Result<Value> {
     if !setting {
         return Ok(json!({"id":id,"board":board,"trigger":trigger}));
     }
-    let mut interaction = match (target, back) {
-        (Some(target), false) => {
-            json!({"id":id,"board":board,"trigger":trigger,"action":"navigate","target":target})
-        }
-        (None, true) => json!({"id":id,"board":board,"trigger":trigger,"action":"back"}),
-        _ => return Err("Provide exactly one of --target BOARD and --back".into()),
-    };
+    let (action, target) =
+        action.ok_or("Provide one navigation, Back, Open, Swap or Close action")?;
+    let mut interaction = json!({"id":id,"board":board,"trigger":trigger,"action":action});
+    if let Some(target) = target {
+        interaction["target"] = json!(target);
+    }
+    if !overlay.is_empty() {
+        interaction["overlay"] = Value::Object(overlay);
+    }
     if let Some(delay) = delay {
         interaction["delay_ms"] = json!(delay);
     }
@@ -728,6 +775,19 @@ pub(super) fn prototype_args(snapshot: &Snapshot, flags: &[String]) -> Result<Va
         let trigger = match flag.as_str() {
             "--start" if start.is_none() => {
                 start = Some(value.as_str());
+                continue;
+            }
+            "--dismiss-overlay" => {
+                let dismiss = match value.as_str() {
+                    "outside" => liris::OverlayDismiss::Outside,
+                    "escape" => liris::OverlayDismiss::Escape,
+                    _ => return Err("Dismiss overlay expects outside or escape".into()),
+                };
+                timed = true;
+                steps.push(PrototypeStep::Dismiss {
+                    dismiss,
+                    elapsed_ms: 0,
+                });
                 continue;
             }
             "--wait" => {

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 952af54001434721d28f3c416205ed4e33ad7dc095beb54810ed8fca47bc7ffb -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b65a4452a0c187f817a97d49516f8d7bc7fd4c069f89aa561de2836a0cd3925a -->
 
 # Liris
 
@@ -1172,6 +1172,26 @@ liris canvas clear-interaction tour.json open --board main --trigger delay
 
 `--wait` advances the preview clock immediately. The first preview reports one millisecond remaining. The second reaches the detail screen. The third returns home and leaves 1,100 milliseconds on the new timer. Use delays from 1 to 600,000 milliseconds. **Hover** and **Press** also accept a delay after the gesture. The preview limits automatic loops to 128 events.
 
+### Open a card over an artboard
+
+Use **Artboard → Prototype** to open another artboard as an overlay. Choose an anchor and position, then decide whether an outside click closes it. In a preview, only the top card responds to input. Escape dismisses that card. **Swap overlay** replaces it in place.
+
+```sh
+liris canvas new counter.json --width 280 --height 180
+liris canvas add-board counter.json slip --name Receipt --x 320 --y 0 --width 108 --height 80
+liris draw create counter.json rectangle total --x 50 --y 35 --width 58 --height 22 --fill '#176458'
+liris draw create counter.json rectangle paper --x 320 --y 0 --width 108 --height 80 --fill '#f5e8bd'
+liris draw create counter.json rectangle done --x 338 --y 47 --width 70 --height 18 --fill '#d65a37'
+liris canvas set-interaction counter.json total --board main --open-overlay slip --anchor trigger-outside --position bottom-left --dismiss-outside true
+liris canvas set-interaction counter.json done --board slip --close-overlay
+liris canvas preview counter.json --click total
+liris canvas preview counter.json --click total --dismiss-overlay outside
+liris canvas preview counter.json --click total --click done
+liris canvas export-prototype counter.json counter.html
+```
+
+The first result keeps `main` as the base board. The foreground is `slip`. Its top left is at (50, 57), just below the button. Both other previews end with no overlay open. You can open up to eight layers of cards. The downloaded player includes overlays and their contents.
+
 ### Download an offline prototype
 
 In **Artboard → Prototype**, choose **Download player** to start on the active artboard. Open the HTML file in a browser. Use Tab and Enter or click a hotspot to navigate. **Back** returns to the previous screen, **Restart** clears history, and **Hotspots** toggles the hints.
@@ -2335,6 +2355,29 @@ liris audio export-midi phrase.json phrase.mid --pattern bar --timing written --
 ```
 
 Each operation covers a single voice in one pattern. Quantizing starts alone preserves lengths. Quantizing ends also snaps their absolute positions, targeting at least one grid interval at full strength. A transpose keeps the intervals between notes. Legato extends to the next selected onset, staccato multiplies durations by a factor and `set-length` uses ticks. Review `clamped` for notes affected by pitch or pattern boundaries.
+
+### Audition and place a sample
+
+In **Audio → Samples**, pick individual files or a folder, then filter and play a sample. Select **Place at playhead** to add the recording to the timeline, or **Load into instrument** to play it with notes. Export favorites to keep a list of relative file names. The list does not contain the recordings.
+
+```sh
+liris audio inspect-sample source.wav
+liris audio preview-sample source.wav audition.wav
+liris audio import session-samples.json source.wav --id original
+liris audio place-sample session-samples.json source.wav --id echo --start 9600 --if-revision 0
+liris audio place-sample session-samples.json source.wav --voice keys --root-key 60 --name Pulse --if-revision 1
+liris audio read-beat-instruments session-samples.json
+```
+
+The start is a sample frame. At 48 kHz, 9,600 frames is 200 ms. To index a local WAV or BWF folder, supply it explicitly.
+
+```text
+liris audio browse-samples ./Kit --query hat
+liris audio favorite-sample ./Kit Hats/closed.wav --on true --output picks.json
+liris audio browse-samples ./Kit --favorites picks.json --favorites-only true
+```
+
+The CLI skips symbolic links in the folder. It limits traversal to eight levels and 2,048 entries, with up to 512 results. Use a narrower folder to work with a larger collection.
 
 ### Make a beat with a piano line
 

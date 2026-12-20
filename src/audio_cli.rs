@@ -9,6 +9,7 @@ pub(crate) use offline_clap::linux::{
     VST3_WORKER_ARGUMENT, WORKER_ARGUMENT as CLAP_WORKER_ARGUMENT, worker as run_plugin_worker,
 };
 pub(crate) mod recording;
+pub(crate) mod sample_browser;
 pub(crate) mod strip_silence;
 pub(crate) mod vst3;
 
@@ -45,6 +46,11 @@ pub(super) const VERBS: &[&str] = &[
     "add-mix-bus",
     "remove-mix-bus",
     "read-mix-effects",
+    "browse-samples",
+    "favorite-sample",
+    "inspect-sample",
+    "preview-sample",
+    "place-sample",
     "save-tracks",
     "add-track",
     "set-track",

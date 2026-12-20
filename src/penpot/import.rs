@@ -1192,6 +1192,7 @@ impl Build {
                     id: id.clone(),
                     trigger: Trigger::Click,
                     delay_ms: None,
+                    overlay: None,
                     action,
                     target,
                 });

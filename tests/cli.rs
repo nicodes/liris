@@ -31625,6 +31625,143 @@ fn audio_vst3_worker_processes_only_the_pinned_effect_and_keeps_failed_outputs_a
 }
 
 #[test]
+fn audio_sample_browser_auditions_and_places_only_selected_local_audio() {
+    let mut ws = Workspace::new();
+    #[cfg(target_os = "macos")]
+    let original_temporary = ws.0.clone();
+    ws.0 = fs::canonicalize(&ws.0).unwrap();
+    fs::create_dir_all(ws.0.join("Kit/drums")).unwrap();
+    let original = support::constant_stereo_wav();
+    fs::write(ws.0.join("Kit/drums/Kick.WAV"), &original).unwrap();
+    fs::write(ws.0.join("Kit/Chime.bwf"), &original).unwrap();
+    fs::write(ws.0.join("Kit/readme.txt"), b"not audio").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("Chime.bwf", ws.0.join("Kit/link.wav")).unwrap();
+        std::os::unix::fs::symlink("drums", ws.0.join("Kit/link-folder")).unwrap();
+    }
+    let audio = |args: &[&str]| ws.workspace_ok("audio", args);
+    let listing = audio(&["browse-samples", "Kit"]);
+    #[cfg(target_os = "macos")]
+    {
+        let through_system_alias = original_temporary.join("Kit");
+        assert_eq!(
+            audio(&["browse-samples", through_system_alias.to_str().unwrap()]),
+            listing
+        );
+    }
+    let names: Vec<_> = listing["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["drums", "Chime.bwf", "drums/Kick.WAV"]);
+    assert_eq!(
+        audio(&["browse-samples", "Kit", "--query", "kICk"])["entries"][0]["path"],
+        "drums/Kick.WAV"
+    );
+    audio(&[
+        "favorite-sample",
+        "Kit",
+        "drums/Kick.WAV",
+        "--on",
+        "true",
+        "--output",
+        "favorites.json",
+    ]);
+    let saved: Value =
+        serde_json::from_slice(&fs::read(ws.0.join("favorites.json")).unwrap()).unwrap();
+    assert_eq!(saved, json!({"favorites":["drums/Kick.WAV"]}));
+    let favorites = audio(&[
+        "browse-samples",
+        "Kit",
+        "--favorites",
+        "favorites.json",
+        "--favorites-only",
+        "true",
+    ]);
+    assert_eq!(favorites["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(favorites["entries"][0]["favorite"], true);
+    ws.workspace_fails(
+        "audio",
+        &["favorite-sample", "Kit", "../outside.wav", "--on", "true"],
+    );
+    #[cfg(unix)]
+    {
+        ws.workspace_fails("audio", &["inspect-sample", "Kit/link.wav"]);
+        ws.workspace_fails("audio", &["inspect-sample", "Kit/link-folder/Kick.WAV"]);
+        ws.workspace_fails("audio", &["browse-samples", "Kit/link-folder"]);
+        ws.workspace_fails(
+            "audio",
+            &["favorite-sample", "Kit", "link.wav", "--on", "true"],
+        );
+    }
+    let details = audio(&["inspect-sample", "Kit/drums/Kick.WAV"]);
+    assert_eq!(details["sample_rate"], 48000);
+    assert_eq!(details["channels"], 2);
+    assert_eq!(
+        details,
+        audio(&["preview-sample", "Kit/drums/Kick.WAV", "preview.wav"])
+    );
+    let output = fs::read(ws.0.join("preview.wav")).unwrap();
+    assert!(output.starts_with(b"RIFF"));
+    let stdout = ws
+        .workspace_command("audio", &["preview-sample", "Kit/drums/Kick.WAV", "-"])
+        .output()
+        .unwrap();
+    assert!(stdout.status.success());
+    assert_eq!(stdout.stdout, output);
+    assert!(!ws.0.join(PROJECT).exists());
+    ws.create_project();
+    let placed = audio(&[
+        "place-sample",
+        PROJECT,
+        "Kit/drums/Kick.WAV",
+        "--id",
+        "kick",
+        "--start",
+        "72",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(placed, json!({"revision":1,"clip":"kick","start":72}));
+    ws.workspace_fails(
+        "audio",
+        &[
+            "place-sample",
+            PROJECT,
+            "Kit/Chime.bwf",
+            "--id",
+            "stale",
+            "--start",
+            "0",
+            "--if-revision",
+            "0",
+        ],
+    );
+    let sampler = audio(&[
+        "place-sample",
+        PROJECT,
+        "Kit/Chime.bwf",
+        "--voice",
+        "keys",
+        "--root-key",
+        "62",
+        "--name",
+        "Chime",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(sampler, json!({"revision":2,"voice":"keys"}));
+    let instruments = audio(&["read-beat-instruments", PROJECT]);
+    assert_eq!(
+        instruments["slots"][4]["instrument"]["source"]["root_key"],
+        62
+    );
+}
+
+#[test]
 fn cli_descriptions_cover_advertised_commands_in_every_workspace_without_project_io() {
     let workspace = Workspace::new();
     for (namespace, detailed_aliases) in [
@@ -34672,5 +34809,85 @@ fn canvas_prototype_timed_wait_mixes_triggers_cancels_departed_actions_and_caps_
             "jetty",
         ],
     );
+    assert_eq!(fs::read(file).unwrap(), original);
+}
+
+#[test]
+fn canvas_prototype_overlays_track_foreground_stack_and_preserve_navigation() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    canvas(&["new", PROJECT, "--width", "220", "--height", "140"]);
+    canvas(&[
+        "apply",
+        PROJECT,
+        r#"[
+      {"op":"add_board","id":"card","name":"Card","x":245,"y":0,"width":95,"height":62},
+      {"op":"add_board","id":"service","name":"Service","x":370,"y":0,"width":72,"height":55},
+      {"op":"create","id":"open","kind":"rectangle","x":24,"y":20,"width":44,"height":26},
+      {"op":"create","id":"swap","kind":"rectangle","x":253,"y":7,"width":32,"height":15},
+      {"op":"create","id":"close","kind":"rectangle","x":292,"y":7,"width":32,"height":15},
+      {"op":"create","id":"back","kind":"rectangle","x":378,"y":7,"width":45,"height":22},
+      {"op":"set_interaction","id":"open","board":"main","trigger":"click","action":"open_overlay","target":"card",
+        "overlay":{"anchor":"trigger_outside","position":"bottom_left","dismiss_outside":false}},
+      {"op":"set_interaction","id":"swap","board":"card","trigger":"click","action":"swap_overlay","target":"service"},
+      {"op":"set_interaction","id":"swap","board":"card","trigger":"press","action":"open_overlay","target":"card"},
+      {"op":"set_interaction","id":"close","board":"card","trigger":"click","action":"close_overlay"},
+      {"op":"set_interaction","id":"back","board":"service","trigger":"click","action":"back"}
+    ]"#,
+    ]);
+    let file = workspace.0.join(PROJECT);
+    let original = fs::read(&file).unwrap();
+    let opened = canvas(&["preview", PROJECT, "--click", "open"]);
+    assert_eq!(opened["board"], "main");
+    assert_eq!(opened["foreground"], "card");
+    assert_eq!(opened["history"], json!([]));
+    assert_eq!(opened["overlays"][0]["x"], json!(24.0));
+    assert_eq!(opened["overlays"][0]["y"], json!(46.0));
+    assert_eq!(opened["hotspots"][0]["id"], "swap");
+    workspace.workspace_fails(
+        "canvas",
+        &["preview", PROJECT, "--click", "open", "--click", "open"],
+    );
+    workspace.workspace_fails(
+        "canvas",
+        &[
+            "preview",
+            PROJECT,
+            "--click",
+            "open",
+            "--dismiss-overlay",
+            "outside",
+        ],
+    );
+    let swapped = canvas(&["preview", PROJECT, "--click", "open", "--click", "swap"]);
+    assert_eq!(swapped["foreground"], "service");
+    assert_eq!(swapped["overlays"][0]["x"], json!(24.0));
+    assert_eq!(swapped["overlays"][0]["y"], json!(46.0));
+    let back = canvas(&[
+        "preview", PROJECT, "--click", "open", "--click", "swap", "--click", "back",
+    ]);
+    assert_eq!(back["foreground"], "main");
+    assert_eq!(back["overlays"], json!([]));
+    let dismissed = canvas(&[
+        "preview",
+        PROJECT,
+        "--click",
+        "open",
+        "--dismiss-overlay",
+        "escape",
+    ]);
+    assert_eq!(dismissed["overlays"], json!([]));
+    let closed = canvas(&["preview", PROJECT, "--click", "open", "--click", "close"]);
+    assert_eq!(closed["overlays"], json!([]));
+    let mut nested = vec!["preview", PROJECT, "--click", "open"];
+    for _ in 1..liris::PROTOTYPE_MAX_OVERLAYS {
+        nested.extend(["--press", "swap"]);
+    }
+    assert_eq!(
+        canvas(&nested)["overlays"].as_array().unwrap().len(),
+        liris::PROTOTYPE_MAX_OVERLAYS
+    );
+    nested.extend(["--press", "swap"]);
+    workspace.workspace_fails("canvas", &nested);
     assert_eq!(fs::read(file).unwrap(), original);
 }

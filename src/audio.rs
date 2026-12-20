@@ -7,6 +7,19 @@ use serde::{Deserialize, Serialize};
 
 use super::{Document, valid_layer_id};
 
+/// Decode a local sample for audition without creating a project.
+pub fn audition_sample(bytes: &[u8]) -> Result<(serde_json::Value, Vec<u8>), String> {
+    let placement = WavPlacement::new(bytes, "audition", 0)?;
+    let format = placement.wave.format;
+    Ok((
+        serde_json::json!({
+            "channels":format.channels,"sample_rate":format.sample_rate,"frames":format.frames,
+            "seconds":f64::from(format.frames)/f64::from(format.sample_rate),"depth":format.depth,
+        }),
+        std::sync::Arc::unwrap_or_clone(placement.wave.bytes),
+    ))
+}
+
 use bwf::Bwf;
 mod fade;
 mod flac;

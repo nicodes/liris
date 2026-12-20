@@ -23,7 +23,9 @@ button:focus-visible,input:focus-visible{outline:2px solid #c3b1ff;outline-offse
 main{min-width:0;min-height:0;display:grid;place-items:center;overflow:hidden;padding:8px}
 #sheet{position:relative;background:#fff;border-radius:3px;overflow:hidden;box-shadow:0 0 0 1px #3e4055,0 9px 32px #080913a0}
 #sheet[hidden]{display:none}
-#art,#hotspots{position:absolute;inset:0;width:100%;height:100%}
+#art,#hotspots,#overlay-surfaces{position:absolute;inset:0;width:100%;height:100%}
+.prototype-overlay-backdrop{position:absolute;inset:0;background:#15152788}
+.prototype-overlay-image{position:absolute;object-fit:fill}
 .hotspot{position:absolute;border:1px solid #6744c9;background:#9271ff34;padding:0;border-radius:0;cursor:pointer}
 .hotspot:disabled{opacity:.35}
 #hotspots:not(.show) .hotspot{border-color:transparent;background:transparent}
@@ -39,11 +41,13 @@ footer{border-top:1px solid #34364c;color:#c7c4d9;font-size:13px}
     <label><input id="show" type="checkbox" checked> Hotspots</label>
     <button id="back" type="button" disabled>Back</button>
     <button id="restart" type="button">Restart</button>
+    <button id="close-overlay" type="button" hidden>Close overlay</button>
   </div>
 </header>
 <main id="stage">
   <div id="sheet" hidden>
     <img id="art" alt="">
+    <div id="overlay-surfaces" aria-hidden="true"></div>
     <div id="hotspots" class="show" role="group" aria-label="Artboard hotspots"></div>
   </div>
 </main>
@@ -69,6 +73,7 @@ __LIRIS_INPUT__
   if (!boards.has(data.start)) { status.textContent = 'The starting artboard is missing.'; return }
 
   const history = []
+  const overlays = []
   let current, events = 0, inputs = 0, pending = [], timer
   const limit = 128
   const capped = () => events >= limit || inputs >= limit
@@ -92,13 +97,33 @@ __LIRIS_INPUT__
       arm()
     },Math.max(0,pending[next].due-performance.now()))
   }
+  const overlayView = prototypeOverlayView(sheet,get('overlay-surfaces'),hotspots,dismiss)
+  const foreground = () => boards.get(overlays.at(-1)?.board) ?? current
+  function dismiss(kind) {
+    if (!overlays.length || kind==='outside' && !overlays.at(-1).dismiss_outside) return
+    overlays.pop()
+    if (!capped()) events++
+    showBoard(current.id,true,true)
+  }
   function fire(hit) {
     if (events >= limit) return
     events++
     if (hit.action === 'back') goBack()
-    else {
+    else if (hit.action === 'navigate') {
       history.push(current.id)
-      showBoard(hit.target)
+      const hadOverlays = overlays.length>0
+      overlays.length=0
+      showBoard(hit.target,true,hadOverlays)
+    } else if (hit.action === 'open_overlay' && overlays.length<prototypeOverlayLimit && boards.has(hit.target)) {
+      overlays.push(prototypeOverlayPlacement(current,boards.get(hit.target),hit,overlays.at(-1)))
+      showBoard(current.id,true,true)
+    } else if (hit.action === 'swap_overlay' && overlays.length && boards.has(hit.target)) {
+      const old=overlays.at(-1), changed=old.board!==hit.target
+      overlays[overlays.length-1]=prototypeOverlayPlacement(current,boards.get(hit.target),hit,old,true)
+      showBoard(current.id,true,changed)
+    } else if (hit.action === 'close_overlay' && overlays.length) {
+      overlays.pop()
+      showBoard(current.id,true,true)
     }
   }
   const input = prototypeInput(hotspots, hit => {
@@ -120,49 +145,63 @@ __LIRIS_INPUT__
     sheet.style.height = current.height * scale + 'px'
   }
 
-  function showBoard(id, focus = true) {
+  function showBoard(id, focus = true, surfaceChanged = false) {
     const board = boards.get(id)
     if (!board) return
-    if (board !== current) {
-      art.src = board.image
+    const changed = board !== current || surfaceChanged
+    if (board !== current) art.src = board.image
+    current = board
+    const front = foreground()
+    if (changed) {
       clearPending()
       const entered = performance.now()
-      for (const hit of board.hotspots) {
+      for (const hit of front.hotspots) {
         const delay = delayFor(hit)
-        if (hit.trigger === 'delay' && delay && (hit.action === 'back' || hit.action === 'navigate' && boards.has(hit.target))) {
-          pending.push({hit,due:entered+delay})
-        }
+        if (hit.trigger==='delay' && delay) pending.push({hit,due:entered+delay})
       }
     }
-    current = board
-    screen.textContent = board.name
-    document.title = board.name + ' · Prototype'
+    screen.textContent = front.name
+    document.title = front.name + ' · Prototype'
     art.alt = 'Artwork for ' + board.name
-    back.disabled = history.length === 0
-    const {active, hint} = input.render(board, board.hotspots, hit => {
-      const isBack = hit.action === 'back', target = hit.action === 'navigate' && boards.get(hit.target)
-      if (!isBack && !target) return
-      const action = isBack ? 'Go back' : 'Go to ' + target.name
-      return {label:action + ' (' + hit.id + ')', available:!isBack || history.length !== 0}
+    back.disabled = history.length === 0 && overlays.length === 0
+    get('close-overlay').hidden = overlays.length === 0
+    const surface = overlayView.render(board,overlays,id=>boards.get(id).image)
+    const {active, hint} = input.render(front, front.hotspots, hit => {
+      const target = boards.get(hit.target)
+      const descriptions = {back:'Go back',navigate:'Go to',open_overlay:'Open overlay',swap_overlay:'Swap overlay',close_overlay:'Close overlay'}
+      if (!Object.hasOwn(descriptions,hit.action)) return
+      const available = hit.action==='back' ? history.length>0 || overlays.length>0
+        : hit.action==='close_overlay' ? overlays.length>0
+        : hit.action==='swap_overlay' ? overlays.length>0 && Boolean(target)
+        : hit.action==='open_overlay' ? overlays.length<prototypeOverlayLimit && Boolean(target)
+        : Boolean(target)
+      return {label:[descriptions[hit.action],target?.name,'('+hit.id+')'].filter(Boolean).join(' '),available}
     }, 'hotspot')
     input.disabled(capped())
     status.textContent = capped() ? '128 events reached. Restart to continue.'
       : active ? active + ' interactive ' + (active === 1 ? 'area.' : 'areas.') + hint
-      : pending.length ? 'A delayed action is pending.'
-      : hotspots.childElementCount ? 'Back is available after visiting another artboard.' : 'No interactive areas on this artboard.'
+      : pending.length ? 'A delayed action is pending.' : 'No interactive areas on this artboard.'
     sheet.hidden = false
     fit()
     input.settlePointer()
-    if (focus) screen.focus({preventScroll: true})
+    if (focus) overlayView.focus(surface,screen)
     arm()
   }
 
   function goBack() {
-    if (history.length) showBoard(history.pop())
+    if (overlays.length) {
+      overlays.pop()
+      showBoard(current.id,true,true)
+    } else if (history.length) showBoard(history.pop())
   }
   back.addEventListener('click', goBack)
+  get('close-overlay').addEventListener('click',()=>dismiss('escape'))
+  document.addEventListener('keydown',event=>{
+    if (event.key==='Escape' && overlays.length) { event.preventDefault(); dismiss('escape') }
+  })
   get('restart').addEventListener('click', () => {
     history.length = 0
+    overlays.length = 0
     events = 0
     inputs = 0
     current = null

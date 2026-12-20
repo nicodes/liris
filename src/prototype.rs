@@ -1,4 +1,7 @@
+mod overlay;
 mod player;
+use overlay::{Overlay, OverlayOptions};
+pub use overlay::{OverlayDismiss, PROTOTYPE_MAX_OVERLAYS};
 
 pub use player::{PROTOTYPE_HTML_MAX_BOARDS, PROTOTYPE_HTML_MAX_BYTES, PROTOTYPE_HTML_MAX_PIXELS};
 
@@ -67,6 +70,11 @@ fn deserialize_input_trigger<'de, D: serde::Deserializer<'de>>(
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum PrototypeStep {
+    Dismiss {
+        dismiss: OverlayDismiss,
+        #[serde(default)]
+        elapsed_ms: u32,
+    },
     Wait {
         wait_ms: u32,
     },
@@ -79,10 +87,13 @@ pub enum PrototypeStep {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub(super) enum Action {
     Navigate,
     Back,
+    OpenOverlay,
+    SwapOverlay,
+    CloseOverlay,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -94,6 +105,8 @@ pub(super) struct Interaction {
     pub(super) action: Action,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) delay_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) overlay: Option<OverlayOptions>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -121,14 +134,25 @@ impl Interaction {
                 ));
             }
         }
+        if self.overlay.is_some() && !matches!(self.action, Action::OpenOverlay) {
+            return Err("Placement options apply only when opening an overlay".into());
+        }
         match (self.action, self.target.as_deref()) {
-            (Action::Navigate, Some(target)) if boards.contains(target) => Ok(()),
-            (Action::Navigate, Some(target)) => {
-                Err(format!("unknown navigation target artboard {target:?}"))
+            (Action::Navigate | Action::OpenOverlay | Action::SwapOverlay, Some(target))
+                if boards.contains(target) =>
+            {
+                Ok(())
             }
-            (Action::Navigate, None) => Err("navigate requires a target artboard".into()),
-            (Action::Back, None) => Ok(()),
-            (Action::Back, Some(_)) => Err("back cannot specify a target artboard".into()),
+            (Action::Navigate | Action::OpenOverlay | Action::SwapOverlay, Some(target)) => {
+                Err(format!("Unknown target artboard {target:?}"))
+            }
+            (Action::Navigate | Action::OpenOverlay | Action::SwapOverlay, None) => {
+                Err("This action requires a target artboard".into())
+            }
+            (Action::Back | Action::CloseOverlay, None) => Ok(()),
+            (Action::Back | Action::CloseOverlay, Some(_)) => {
+                Err("This action cannot specify a target artboard".into())
+            }
         }
     }
 }
@@ -146,6 +170,8 @@ struct Hotspot<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     delay_ms: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    overlay: Option<OverlayOptions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<&'a str>,
 }
 
@@ -153,16 +179,26 @@ type Routes<'a> = HashMap<&'a str, Vec<Hotspot<'a>>>;
 
 struct Replay<'a, 'r> {
     routes: &'r Routes<'a>,
+    boards: &'r HashMap<&'a str, &'a Artboard>,
     board: &'a str,
     history: Vec<&'a str>,
+    overlays: Vec<Overlay<'a>>,
     pending: Vec<(u32, &'r Hotspot<'a>)>,
     elapsed: u32,
     events: usize,
 }
 
 impl<'a, 'r> Replay<'a, 'r> {
+    fn foreground(&self) -> &'a str {
+        self.overlays
+            .last()
+            .map_or(self.board, |overlay| overlay.board)
+    }
+
     fn hits(&self) -> &'r [Hotspot<'a>] {
-        self.routes.get(self.board).map_or(&[][..], Vec::as_slice)
+        self.routes
+            .get(self.foreground())
+            .map_or(&[][..], Vec::as_slice)
     }
 
     fn arm_board(&mut self) {
@@ -176,19 +212,65 @@ impl<'a, 'r> Replay<'a, 'r> {
 
     fn fire(&mut self, hit: &Hotspot<'a>) {
         self.events += 1;
-        let previous = self.board;
-        if let Some(target) = hit.target {
-            self.history.push(self.board);
-            self.board = target;
-        } else if let Some(prior) = self.history.pop() {
-            self.board = prior;
+        let previous = (self.board, self.foreground(), self.overlays.len());
+        match hit.action {
+            Action::Navigate => {
+                if let Some(target) = hit.target {
+                    self.history.push(self.board);
+                    self.board = target;
+                    self.overlays.clear();
+                }
+            }
+            Action::Back => {
+                if self.overlays.pop().is_none()
+                    && let Some(prior) = self.history.pop()
+                {
+                    self.board = prior;
+                }
+            }
+            Action::OpenOverlay => {
+                if self.overlays.len() < PROTOTYPE_MAX_OVERLAYS
+                    && let Some(target) = hit.target
+                {
+                    let overlay = Overlay::open(
+                        self.boards[self.board],
+                        self.boards[target],
+                        hit.overlay.unwrap_or_default(),
+                        hit,
+                        self.overlays.last(),
+                    );
+                    self.overlays.push(overlay);
+                }
+            }
+            Action::SwapOverlay => {
+                if let (Some(current), Some(target)) = (self.overlays.last_mut(), hit.target) {
+                    *current = current.swap(self.boards[self.board], self.boards[target]);
+                }
+            }
+            Action::CloseOverlay => {
+                self.overlays.pop();
+            }
         }
-        if self.board != previous {
+        if (self.board, self.foreground(), self.overlays.len()) != previous {
             self.arm_board();
         }
         if self.events >= PROTOTYPE_MAX_EVENTS {
             self.pending.clear();
         }
+    }
+
+    fn dismiss(&mut self, dismissal: OverlayDismiss) -> Result<(), String> {
+        let overlay = self.overlays.last().ok_or("No overlay is open")?;
+        if matches!(dismissal, OverlayDismiss::Outside) && !overlay.dismiss_outside {
+            return Err("This overlay does not dismiss from outside".into());
+        }
+        self.overlays.pop();
+        self.events += 1;
+        self.arm_board();
+        if self.events >= PROTOTYPE_MAX_EVENTS {
+            self.pending.clear();
+        }
+        Ok(())
     }
 
     fn advance(&mut self, wait_ms: u32) -> Result<(), String> {
@@ -232,6 +314,18 @@ impl<'a, 'r> Replay<'a, 'r> {
                     self.board
                 )
             })?;
+        if matches!(hit.action, Action::OpenOverlay)
+            && self.overlays.len() >= PROTOTYPE_MAX_OVERLAYS
+        {
+            return Err(format!(
+                "Prototype supports at most {PROTOTYPE_MAX_OVERLAYS} open overlays"
+            ));
+        }
+        if matches!(hit.action, Action::SwapOverlay | Action::CloseOverlay)
+            && self.overlays.is_empty()
+        {
+            return Err("This action requires an open overlay".into());
+        }
         if let Some(delay) = hit.delay_ms.filter(|delay| *delay > 0) {
             self.pending.push((self.elapsed + delay, hit));
         } else {
@@ -391,8 +485,10 @@ impl Document {
         let routes = self.prototype_routes(&boards)?;
         let mut replay = Replay {
             routes: &routes,
+            boards: &boards,
             board: &initial.id,
             history: Vec::new(),
+            overlays: Vec::new(),
             pending: Vec::new(),
             elapsed: 0,
             events: 0,
@@ -401,6 +497,16 @@ impl Document {
         for (index, step) in steps.iter().enumerate() {
             match step {
                 PrototypeStep::Wait { wait_ms } => replay.advance(*wait_ms)?,
+                PrototypeStep::Dismiss {
+                    dismiss,
+                    elapsed_ms,
+                } => {
+                    replay.advance(*elapsed_ms)?;
+                    if replay.events == PROTOTYPE_MAX_EVENTS {
+                        break;
+                    }
+                    replay.dismiss(*dismiss)?;
+                }
                 PrototypeStep::Input {
                     trigger,
                     id,
@@ -416,6 +522,17 @@ impl Document {
         }
         let mut result =
             json!({"board":replay.board,"history":replay.history,"hotspots":replay.hits()});
+        if timed
+            || self.interactions.iter().any(|entry| {
+                matches!(
+                    entry.action,
+                    Action::OpenOverlay | Action::SwapOverlay | Action::CloseOverlay
+                )
+            })
+        {
+            result["foreground"] = json!(replay.foreground());
+            result["overlays"] = json!(replay.overlays);
+        }
         if timed {
             result["elapsed_ms"] = json!(replay.elapsed);
             result["event_count"] = json!(replay.events);
@@ -464,6 +581,7 @@ impl Document {
                         trigger: interaction.trigger,
                         action: interaction.action,
                         delay_ms: interaction.delay_ms,
+                        overlay: interaction.overlay,
                         target: interaction.target.as_deref(),
                     },
                 ));

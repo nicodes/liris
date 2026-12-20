@@ -7575,6 +7575,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/audio-recording.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/sample-browser.js" => (
+            include_bytes!("../studio/sample-browser.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/audio-mixer.js" => (
             include_bytes!("../studio/audio-mixer.js"),
             "text/javascript; charset=utf-8",

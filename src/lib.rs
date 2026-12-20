@@ -21,7 +21,7 @@ pub use draw_animation_import::{
 mod arrange;
 mod artboards;
 mod audio;
-pub use audio::{plugin_bounce, strip_silence};
+pub use audio::{audition_sample, plugin_bounce, strip_silence};
 mod boolean;
 mod bounded_output;
 mod bounds;
@@ -126,9 +126,9 @@ use penpot::LibraryOrigins;
 pub use penpot::{LibraryRefreshReport, PENPOT_MAX_BYTES, PenpotReport, PreparedPenpot};
 use prototype::Interaction;
 pub use prototype::{
-    PROTOTYPE_HTML_MAX_BOARDS, PROTOTYPE_HTML_MAX_BYTES, PROTOTYPE_HTML_MAX_PIXELS,
+    OverlayDismiss, PROTOTYPE_HTML_MAX_BOARDS, PROTOTYPE_HTML_MAX_BYTES, PROTOTYPE_HTML_MAX_PIXELS,
     PROTOTYPE_MAX_CLICKS, PROTOTYPE_MAX_DELAY_MS, PROTOTYPE_MAX_EVENTS, PROTOTYPE_MAX_INTERACTIONS,
-    PrototypeEvent, PrototypeStep, Trigger as PrototypeTrigger,
+    PROTOTYPE_MAX_OVERLAYS, PrototypeEvent, PrototypeStep, Trigger as PrototypeTrigger,
 };
 use raster::depth::{DepthEdit, DepthPhoto};
 pub use raster::depth::{DepthExport, DepthFormat, PHOTO_DEPTH_MAX_BYTES};

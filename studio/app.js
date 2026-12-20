@@ -28,7 +28,7 @@ function title(layer) {
 const projectPrefix = location.pathname.match(/^\/projects\/[0-9a-f]{32}\/?$/)?.[0].replace(/\/$/, '') || ''
 let project, importing = false
 let openInspection
-let openPluginBounce
+let openPluginBounce, openSampleBrowser
 let openStripSilence
 let openGradientPresets
 let canvasComponentsPanel, canvasPenpotPanel, drawCompoundPanel, drawAppearancePanel, vectorPdfPanel, drawAnimationImportPanel
@@ -786,7 +786,7 @@ function mount() {
       <button type="button" data-action="view-fit:artboard"><span>Fit artboard</span><kbd>0</kbd></button>
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
     </div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -888,6 +888,13 @@ function mount() {
   openPluginBounce=setupPluginBounce({
     prefix:projectPrefix,revision:()=>doc?.revision,reply:jsonReply,current:downloadIsCurrent,
     reload:reloadState,download:saveDownload,focus:()=>focusControl($('.project-name')),
+  })
+  openSampleBrowser=setupSampleBrowser({
+    revision:()=>doc?.revision, ready:()=>mode==='audio'&&!busy&&!drag&&!importing,
+    place:(file,revision,report)=>saveAudioFile(file,true,{id:nextAudioId(),start:Math.floor(audioPosition()),revision},report),
+    instrument:applyBrowserBeatSample,
+    voices:beatVoices, download:saveDownload,
+    focus:()=>focusControl($('[data-action="audio-sample-browser"]')),
   })
   setupArrange()
   setupPublication()
@@ -7147,7 +7154,7 @@ function boardFitTools(board, dirty) {
 const prototypePicks = new Map(), prototypeTriggers = new Map(), prototypeDrafts = new Map(), prototypeSections = new Map()
 const prototypeKey = (board,id,trigger) => JSON.stringify([board,id,trigger])
 const prototypeSaved = (board,id,trigger) => (doc.interactions ?? []).find(link=>link.board===board && link.id===id && link.trigger===trigger)
-let prototypeError = '', prototypeSession, prototypeDownload, prototypeDownloadMessage, prototypePreviewInput
+let prototypeError = '', prototypeSession, prototypeDownload, prototypeDownloadMessage, prototypePreviewInput, prototypePreviewOverlay
 window.addEventListener('beforeunload',event=>{
   if (!prototypeDrafts.size) return
   event.preventDefault()
@@ -7170,6 +7177,8 @@ function prototypeEditor(board) {
   const draft = prototypeDrafts.get(key), stale = draft && draft.revision !== doc.revision
   const values = {...(saved ?? {action:'navigate',target:''}),...draft?.fields}
   const targets = artboards()
+  const hasTarget = ['navigate','open_overlay','swap_overlay'].includes(values.action)
+  const overlay = values.overlay ?? {}
   const status = prototypeError || (stale ? 'The project changed. Review the latest saved link before applying.' : '')
   return `<details class="block canvas-prototype" data-prototype-board="${escape(board.id)}" ${prototypeSections.get(board.id)?'open':''}>
     <summary id="prototype-summary">Prototype ${(doc.interactions ?? []).filter(link=>link.board===board.id).length || ''}</summary>
@@ -7192,12 +7201,24 @@ function prototypeEditor(board) {
         <label class="prototype-field">Action<select id="prototype-action" name="action">
           <option value="navigate" ${values.action==='navigate'?'selected':''}>Go to artboard</option>
           <option value="back" ${values.action==='back'?'selected':''}>Go back</option>
+          <option value="open_overlay" ${values.action==='open_overlay'?'selected':''}>Open overlay</option>
+          <option value="swap_overlay" ${values.action==='swap_overlay'?'selected':''}>Swap overlay</option>
+          <option value="close_overlay" ${values.action==='close_overlay'?'selected':''}>Close overlay</option>
         </select></label>
-        <label class="prototype-field" id="prototype-target-field" ${values.action === 'navigate'?'':'hidden'}>Destination<select id="prototype-target" name="target"
-          ${values.action === 'navigate'?'required':'disabled'}>
+        <label class="prototype-field" id="prototype-target-field" ${hasTarget?'':'hidden'}>Destination<select id="prototype-target" name="target"
+          ${hasTarget?'required':'disabled'}>
           <option value="">Choose an artboard</option>
           ${targets.map(item=>`<option value="${escape(item.id)}" ${item.id===values.target?'selected':''}>${escape(item.name)}${item.id===board.id?' (current)':''}</option>`).join('')}
         </select></label>
+        <div id="prototype-overlay-options" ${values.action==='open_overlay'?'':'hidden'}>
+          <label class="prototype-field">Overlay anchor<select name="anchor">
+            ${[['screen','Artboard'],['trigger_inside','Inside hotspot'],['trigger_outside','Outside hotspot']].map(([key,label])=>`<option value="${key}" ${overlay.anchor===key?'selected':''}>${label}</option>`).join('')}
+          </select></label>
+          <label class="prototype-field">Overlay position<select name="position">
+            ${[['center','Center'],['top_left','Top left'],['top_right','Top right'],['bottom_left','Bottom left'],['bottom_right','Bottom right']].map(([key,label])=>`<option value="${key}" ${overlay.position===key?'selected':''}>${label}</option>`).join('')}
+          </select></label>
+          <label><input name="dismiss_outside" type="checkbox" ${overlay.dismiss_outside===false?'':'checked'}> Dismiss by pressing outside</label>
+        </div>
         ${trigger!=='click' ? `<label class="prototype-field">Delay (ms)<input id="prototype-delay" name="delay" type="number"
           min="${trigger==='delay'?1:0}" max="600000" step="1" value="${escape(values.delay_ms ?? (trigger==='delay'?300:0))}" required></label>` : ''}
         <div class="prototype-actions">
@@ -7220,12 +7241,14 @@ function prototypeDialog() {
       <div class="prototype-dialog-controls">
         <label><input type="checkbox" id="prototype-show-hotspots" checked> Hotspots</label>
         <button type="button" id="prototype-restart">Restart</button>
+        <button type="button" id="prototype-close-overlay" hidden>Close overlay</button>
         <button type="button" id="prototype-close" class="cta">Close</button>
       </div>
     </header>
     <div id="prototype-preview-viewport">
       <div id="prototype-preview-sheet" hidden>
         <img id="prototype-board-image" alt="">
+        <div id="prototype-overlay-surfaces" aria-hidden="true"></div>
         <div id="prototype-hotspots" role="group" aria-label="Artboard hotspots"></div>
       </div>
     </div>
@@ -7248,11 +7271,13 @@ function editPrototypeField(input) {
   if (!form || !input.name || busy) return Boolean(form)
   const {board,id,trigger,revision} = form.dataset, key = prototypeKey(board,id,trigger)
   const draft = prototypeDrafts.get(key) ?? {revision:Number(revision),fields:{}}
-  draft.fields = {action:form.elements.action.value,target:form.elements.target.value,delay_ms:form.elements.delay?.valueAsNumber}
+  draft.fields = {action:form.elements.action.value,target:form.elements.target.value,delay_ms:form.elements.delay?.valueAsNumber,
+    overlay:{anchor:form.elements.anchor.value,position:form.elements.position.value,dismiss_outside:form.elements.dismiss_outside.checked}}
   prototypeDrafts.set(key,draft)
   prototypeError = ''
   if (input.name === 'action') {
-    const navigate = draft.fields.action === 'navigate'
+    const navigate = ['navigate','open_overlay','swap_overlay'].includes(draft.fields.action)
+    $('#prototype-overlay-options').hidden = draft.fields.action !== 'open_overlay'
     $('#prototype-target-field').hidden = !navigate
     form.elements.target.disabled = !navigate
     form.elements.target.required = navigate
@@ -7274,9 +7299,11 @@ async function applyPrototypeLink(form,clear = false) {
   if (clear ? !saved || draft : !draft) return
   const change = {op:clear?'clear_interaction':'set_interaction',board,id,trigger}
   if (!clear) {
-    const {action,target,delay_ms} = {action:'navigate',...saved,...draft.fields}
-    if (action === 'navigate' && !artboards().some(item=>item.id===target)) return
-    Object.assign(change,{action},action==='navigate'?{target}:{})
+    const {action,target,delay_ms,overlay} = {action:'navigate',...saved,...draft.fields}
+    const hasTarget = ['navigate','open_overlay','swap_overlay'].includes(action)
+    if (hasTarget && !artboards().some(item=>item.id===target)) return
+    Object.assign(change,{action},hasTarget?{target}:{})
+    if (action==='open_overlay') change.overlay=overlay
     if (trigger==='delay' || delay_ms>0) change.delay_ms = delay_ms
   }
   prototypeError = ''
@@ -7378,19 +7405,35 @@ function syncPrototypePreview() {
 }
 
 function paintPrototypeHotspots(session, result) {
-  const board = session.boards.get(result.board), parent = $('#prototype-hotspots')
-  const {active, hint} = prototypePreviewInput.render(board, result.hotspots, hit => {
+  const board = session.boards.get(result.board), front = session.boards.get(result.foreground) ?? board
+  const parent = $('#prototype-hotspots')
+  const overlays = result.overlays ?? []
+  const surface = prototypePreviewOverlay.render(board,overlays,id=>session.overlayUrls.get(id),session.overlayOpener)
+  session.overlayOpener = null
+  const {active,hint} = prototypePreviewInput.render(front,result.hotspots,hit=>{
     const target = session.boards.get(hit.target)?.name ?? hit.target
-    const label = hit.action === 'back' ? 'Go back' : `Go to ${target}`
-    return {label:`${session.names.get(hit.id) ?? hit.id}. ${label}`,
-      available:hit.action !== 'back' || result.history.length!==0}
+    const labels = {navigate:'Go to',back:'Go back',open_overlay:'Open overlay',swap_overlay:'Swap overlay',close_overlay:'Close overlay'}
+    let available = true
+    if (hit.action==='back') available = overlays.length>0 || result.history.length>0
+    else if (hit.action==='close_overlay' || hit.action==='swap_overlay') available = overlays.length>0
+    else if (hit.action==='open_overlay') available = overlays.length<prototypeOverlayLimit
+    return {label:[session.names.get(hit.id) ?? hit.id,labels[hit.action],target].filter(Boolean).join(' '),available}
   })
-  $('#prototype-preview-board').textContent = board.name
+  $('#prototype-preview-board').textContent = front.name
+  $('#prototype-close-overlay').hidden = !overlays.length
   prototypePreviewStatus(active ? `${active} interactive ${active===1?'layer':'layers'}.${hint}`
     : result.next_delay_ms !== null ? 'A delayed action is pending.'
     : parent.childElementCount ? 'Back is available after visiting another artboard.' : 'No interactive layers on this artboard.')
   fitPrototypePreview()
   prototypePreviewInput.settlePointer()
+  return surface
+}
+
+function releasePrototypeImages(session) {
+  if (!session) return
+  if (session.imageUrl) URL.revokeObjectURL(session.imageUrl)
+  for (const url of session.overlayUrls.values()) URL.revokeObjectURL(url)
+  session.overlayUrls.clear()
 }
 
 async function runPrototypePreview(session, events) {
@@ -7400,7 +7443,7 @@ async function runPrototypePreview(session, events) {
   session.read = controller
   const current = () => prototypeSession===session && !controller.signal.aborted
   const sheet = $('#prototype-preview-sheet')
-  let accepted = false
+  let accepted = false, focusState
   prototypePreviewStatus('Loading preview…')
   syncPrototypePreview()
   try {
@@ -7426,14 +7469,27 @@ async function runPrototypePreview(session, events) {
       if (session.imageUrl) URL.revokeObjectURL(session.imageUrl)
       session.imageUrl = url
     }
+    const used = new Set((result.overlays ?? []).map(overlay=>overlay.board))
+    for (const id of used) {
+      if (session.overlayUrls.has(id)) continue
+      const query = new URLSearchParams({revision:session.revision,board:id})
+      const image = await prototypeResponse('/export.png?'+query,{signal:controller.signal})
+      const blob = await image.blob()
+      if (blob.type.split(';')[0] !== 'image/png' || !blob.size) throw Error('Studio did not return an overlay image.')
+      if (!current()) return
+      session.overlayUrls.set(id,URL.createObjectURL(blob))
+    }
+    for (const [id,url] of session.overlayUrls) {
+      if (!used.has(id)) { URL.revokeObjectURL(url); session.overlayUrls.delete(id) }
+    }
+    session.overlays = result.overlays ?? []
     session.board = result.board
     session.events = events
     session.eventCount = result.event_count
     session.nextDelay = result.next_delay_ms
     session.shownAt = performance.now()
     sheet.hidden = false
-    paintPrototypeHotspots(session,result)
-    $('#prototype-preview-heading').focus({preventScroll:true})
+    focusState = paintPrototypeHotspots(session,result)
     accepted = true
   } catch (error) {
     if (current()) {
@@ -7454,6 +7510,7 @@ async function runPrototypePreview(session, events) {
         },session.nextDelay)
       }
       syncPrototypePreview()
+      if (accepted) prototypePreviewOverlay.focus(focusState,$('#prototype-preview-heading'))
     }
   }
 }
@@ -7464,9 +7521,9 @@ function startPrototypePreview(opener, start = activeBoard().id) {
   const prior = prototypeSession
   prior?.read?.abort()
   clearTimeout(prior?.timer)
-  if (prior?.imageUrl) URL.revokeObjectURL(prior.imageUrl)
+  releasePrototypeImages(prior)
   if (!artboards().some(board=>board.id===start)) start = activeBoard().id
-  const session = {start,revision:doc.revision,events:[],opener:opener ?? prior?.opener,
+  const session = {start,revision:doc.revision,events:[],overlays:[],overlayUrls:new Map(),opener:opener ?? prior?.opener,
     boards:new Map(artboards().map(board=>[board.id,board])),
     names:new Map(doc.layers.map(layer=>[layer.id,title(layer)]))}
   prototypeSession = session
@@ -7474,12 +7531,25 @@ function startPrototypePreview(opener, start = activeBoard().id) {
   $('#prototype-preview-board').textContent = ''
   $('#prototype-board-image').removeAttribute('src')
   $('#prototype-hotspots').replaceChildren()
+  $('#prototype-overlay-surfaces').replaceChildren()
   if (!dialog.open) dialog.showModal()
   runPrototypePreview(session,[])
 }
 
+function dismissPrototypeOverlay(kind) {
+  const session = prototypeSession
+  if (!session?.overlays.length || session.read || session.stale || session.revision!==doc.revision
+    || session.events.length>=128 || session.eventCount>=128) return
+  const elapsed = Number.isInteger(session.nextDelay) ? Math.trunc(performance.now()-session.shownAt) : 0
+  const step = Number.isInteger(session.nextDelay) && elapsed>=session.nextDelay
+    ? {wait_ms:session.nextDelay} : {dismiss:kind,elapsed_ms:elapsed}
+  runPrototypePreview(session,[...session.events,step])
+}
+
 function setupPrototypePreview() {
   const dialog = $('#prototype-dialog'), hotspots = $('#prototype-hotspots')
+  prototypePreviewOverlay = prototypeOverlayView($('#prototype-preview-sheet'),$('#prototype-overlay-surfaces'),hotspots,dismissPrototypeOverlay)
+  $('#prototype-close-overlay').addEventListener('click',()=>dismissPrototypeOverlay('escape'))
   $('#prototype-close').addEventListener('click',()=>dialog.close())
   $('#prototype-restart').addEventListener('click',()=>startPrototypePreview(null,prototypeSession?.start))
   $('#prototype-show-hotspots').addEventListener('input',event=>{
@@ -7492,6 +7562,7 @@ function setupPrototypePreview() {
     if (Number.isInteger(session.nextDelay) && elapsed_ms >= session.nextDelay) {
       runPrototypePreview(session,[...session.events,{wait_ms:session.nextDelay}])
     } else {
+      if (hit.action==='open_overlay') session.overlayOpener = hit.id
       runPrototypePreview(session,[...session.events,{id:hit.id,trigger,elapsed_ms}])
     }
   })
@@ -7500,13 +7571,25 @@ function setupPrototypePreview() {
     prototypeSession = null
     session?.read?.abort()
     clearTimeout(session?.timer)
-    if (session?.imageUrl) URL.revokeObjectURL(session.imageUrl)
+    releasePrototypeImages(session)
     $('#prototype-board-image').removeAttribute('src')
     const opener = session?.opener?.getClientRects().length ? session.opener : $('#prototype-preview')
     const focus = opener?.getClientRects().length ? opener : $('[data-action=panel]')
     focus?.focus({preventScroll:true})
   })
-  dialog.addEventListener('keydown',event=>event.stopPropagation())
+  dialog.addEventListener('keydown',event=>{
+    event.stopPropagation()
+    if (event.key==='Escape' && prototypeSession?.overlays.length) {
+      event.preventDefault()
+      dismissPrototypeOverlay('escape')
+    }
+  })
+  dialog.addEventListener('cancel',event=>{
+    if (prototypeSession?.overlays.length) {
+      event.preventDefault()
+      dismissPrototypeOverlay('escape')
+    }
+  })
   new ResizeObserver(fitPrototypePreview).observe($('#prototype-preview-viewport'))
 }
 
@@ -15007,6 +15090,7 @@ function audioStage() {
       <button type="button" id="audio-view-clips" aria-pressed="true">Clips</button>
       <button type="button" id="audio-view-beats" aria-pressed="false">Beats</button>
       <button type="button" data-action="audio-mixer" aria-haspopup="dialog">Mixer</button>
+      <button type="button" data-action="audio-sample-browser" aria-haspopup="dialog">Samples…</button>
     </div>
     <div id="beats-stage" hidden></div>
     <div id="audio-empty" class="audio-empty" hidden>
@@ -15776,14 +15860,36 @@ async function loadAudioFile(event, place) {
   input.value = ''
   const placement = audioPlacement
   if (place) audioPlacement = null
+  return saveAudioFile(file, place, placement)
+}
+
+async function applyBrowserBeatSample(file, revision, voice, root) {
+  if (busy || drag || importing || mode!=='audio') return false
+  if (revision!==doc.revision) throw new Error('The project changed. Reopen Samples before placing.')
+  if (file.size>4*1024*1024) throw new Error('Sampler instruments accept files up to 4 MiB.')
+  busy=true
+  try {
+    const name=file.name.replace(/\.[^.]+$/,'').slice(0,40) || voice
+    const query=new URLSearchParams({revision,voice,name,root_key:root,playback:'gate'})
+    await request(projectPrefix+'/beat-sample?'+query,{
+      method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file,
+    })
+    await reloadState()
+    return true
+  } finally {
+    busy=false
+  }
+}
+
+async function saveAudioFile(file, place, placement, reportError=say) {
   if (!file || importing || busy || place && !placement) return
-  if (!file.size || file.size > 2 * AUDIO_FILE_MAX_BYTES) { say('Choose a nonempty recording of at most 32 MiB.'); return }
+  if (!file.size || file.size > 2 * AUDIO_FILE_MAX_BYTES) { reportError('Choose a nonempty recording of at most 32 MiB.'); return }
   importing = true
   let placing = false
   try {
     const signature = await audioSignature(file)
-    if (!signature) { say('Could not read the audio header. Choose WAV, BWF, AIFF, FLAC or M4A.'); return }
-    if (signature !== 'm4a' && file.size > AUDIO_FILE_MAX_BYTES) { say('Choose a recording of at most 16 MiB.'); return }
+    if (!signature) { reportError('Could not read the audio header. Choose WAV, BWF, AIFF, FLAC or M4A.'); return }
+    if (signature !== 'm4a' && file.size > AUDIO_FILE_MAX_BYTES) { reportError('Choose a recording of at most 16 MiB.'); return }
     if (busy || drag) return
     const format = signature==='aifc'?'aiff':signature
     const options = {method: 'POST', headers: {'Content-Type': format === 'm4a' ? 'audio/mp4' : 'audio/' + format}, body: file}
@@ -15801,7 +15907,7 @@ async function loadAudioFile(event, place) {
         audioClipId = placement.id
         placed = true
       } catch (error) {
-        say(error.message)
+        reportError(error.message)
       }
       await reloadState()
       if (placed && audioClips().some(clip => clip.id === placement.id)) {
@@ -15812,9 +15918,10 @@ async function loadAudioFile(event, place) {
         }
       }
       connection('Saved locally')
+      return placed
     }
   } catch (error) {
-    say(error.message)
+    reportError(error.message)
     if (place) connection('Disconnected', true)
   } finally {
     importing = false
@@ -15847,6 +15954,7 @@ async function audioAction(action, value, control) {
   if (action === 'audio-open-midi' || action === 'audio-add-midi') { openMidiImport(control, action === 'audio-add-midi'); return }
   if (action === 'audio-open' || action === 'audio-place') { chooseAudioFile(action); return }
   if (mode !== 'audio') return
+  if (action === 'audio-sample-browser') { openSampleBrowser(); return }
   const clip = currentAudioClip()
   if (action === 'audio-start') seekAudio(0)
   else if (action === 'audio-play') toggleAudio()

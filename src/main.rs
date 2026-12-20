@@ -279,6 +279,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         && let Some(description) = audio::strip_silence::describe(verb)
             .or_else(|| audio::plugin_bounce::describe(verb))
             .or_else(|| audio::vst3::describe(verb))
+            .or_else(|| audio::sample_browser::describe(verb))
     {
         return Ok(description);
     }
@@ -1675,8 +1676,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "set-interaction" => (
             vec![layer()],
-            vec![option("board","board-id",true),option("trigger","click|hover|press|delay",false),option("target","board-id",false),option("delay-ms","milliseconds",false),json!({"name":"--back","type":"switch","required":false})],
-            "ID --board BOARD [--trigger click|hover|press|delay] [--delay-ms MS] (--target BOARD | --back)",
+            vec![option("board","board-id",true),option("trigger","click|hover|press|delay",false),option("target","board-id",false),option("delay-ms","milliseconds",false),option("open-overlay","board-id",false),option("swap-overlay","board-id",false),option("close-overlay","switch",false),option("anchor","screen|trigger-inside|trigger-outside",false),option("position","center|top-left|top-right|bottom-left|bottom-right",false),option("dismiss-outside","boolean",false),json!({"name":"--back","type":"switch","required":false})],
+            "ID --board BOARD [--trigger click|hover|press|delay] [--delay-ms MS] (--target BOARD | --back | --open-overlay BOARD | --swap-overlay BOARD | --close-overlay) [--anchor ANCHOR] [--position POSITION] [--dismiss-outside BOOL]",
             "drawing.json open --board main --target detail".into(),
         ),
         "clear-interaction" => (
@@ -1685,8 +1686,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "preview" => (
             vec![],
-            std::iter::once(option("start","board-id",false)).chain(["--click","--hover","--press"].map(|name| json!({"name":name,"type":"layer-id","required":false,"repeatable":true,"maximum_count":liris::PROTOTYPE_MAX_EVENTS}))).chain(std::iter::once(json!({"name":"--wait","type":"milliseconds","required":false,"repeatable":true,"maximum":liris::PROTOTYPE_MAX_DELAY_MS}))).collect(),
-            "[--start BOARD] [--click ID | --hover ID | --press ID | --wait MS]...",
+            std::iter::once(option("start","board-id",false)).chain(["--click","--hover","--press"].map(|name| json!({"name":name,"type":"layer-id","required":false,"repeatable":true,"maximum_count":liris::PROTOTYPE_MAX_EVENTS}))).chain(std::iter::once(json!({"name":"--wait","type":"milliseconds","required":false,"repeatable":true,"maximum":liris::PROTOTYPE_MAX_DELAY_MS}))).chain(std::iter::once(option("dismiss-overlay","outside|escape",false))).collect(),
+            "[--start BOARD] [--click ID | --hover ID | --press ID | --wait MS | --dismiss-overlay outside|escape]...",
             "drawing.json --start main --click open --click home".into(),
         ),
         "export-prototype" => (
@@ -5271,6 +5272,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Audio && input[0] == audio::vst3::VERB {
         return audio::vst3::inspect(&input[1..]).map(Some);
+    }
+    if workspace == Workspace::Audio && audio::sample_browser::VERBS.contains(&input[0].as_str()) {
+        return audio::sample_browser::run(&input);
     }
     if workspace == Workspace::Audio && input[0] == "read-mix-effects" {
         return if input.len() == 1 {

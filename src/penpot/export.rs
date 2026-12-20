@@ -849,6 +849,11 @@ impl<'a> Export<'a> {
                     interaction["preserveScroll"] = json!(false);
                 }
                 Action::Back => interaction["actionType"] = json!("prev-screen"),
+                Action::OpenOverlay | Action::SwapOverlay | Action::CloseOverlay => {
+                    self.report
+                        .warn("Penpot export omitted Canvas overlay interactions");
+                    continue;
+                }
             }
             self.records.get_mut(&id).expect("known hotspot")["interactions"] =
                 json!([interaction]);
