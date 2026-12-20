@@ -16431,6 +16431,9 @@ function setupAudioRecorder() {
     },
     available(id, kind) { return /^[a-z_][a-z0-9_.-]{0,63}$/i.test(id) && !occupied(id, kind) },
     pause() { stopAudio(false) },
+    monitorPlan: (clock, rate, cutoff, signal) => request(clock.prefix + '/monitor-filter-plan?' + new URLSearchParams({
+      revision: clock.revision, 'sample-rate': rate, 'cutoff-hz': cutoff,
+    }), {signal, cache: 'no-store'}),
     refresh: reloadState,
     async saved(report, kind) {
       try {
@@ -32960,6 +32963,7 @@ function acceptState(snapshot) {
   if (doc && snapshot.next.revision < doc.revision) return
   update(snapshot.next)
   stateTag = snapshot.tag
+  audioRecorder?.syncMonitor()
   openPluginBounce?.checkSource()
 }
 
@@ -35545,8 +35549,10 @@ async function refresh() {
     connection('Saved locally')
   } catch (error) {
     if (!stillCurrent()) return
-    if (doc) connection('Disconnected', true)
-    else {
+    if (doc) {
+      audioRecorder?.syncMonitor('The project connection was lost. Monitoring is off.')
+      connection('Disconnected', true)
+    } else {
       const loading = $('.loading')
       if (loading) loading.textContent = error.message
       else say(error.message)

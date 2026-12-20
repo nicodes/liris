@@ -1,7 +1,4 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    f64::consts::PI,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     Address, Channel, Key, MIXER_MAX_RENDER_WORK, Mixer,
@@ -11,12 +8,13 @@ use super::{
 use crate::{
     Document,
     audio::{
-        Audio, Clip, Wave, add_faded_samples, add_samples, sequence::PatternMixer,
+        Audio, Clip, Wave, add_faded_samples, add_samples,
+        fir::{FILTER_TAPS, Filter},
+        sequence::PatternMixer,
         stems::StemSource,
     },
 };
 
-const FILTER_TAPS: usize = 33;
 const MAX_EFFECT_STATE_FRAMES: usize = 2_000_000;
 
 type Stereo = [f64; 2];
@@ -700,56 +698,6 @@ impl<'a> Processor<'a> {
             );
         }
         (pre, result)
-    }
-}
-
-struct Filter {
-    kernel: [f64; FILTER_TAPS],
-    ring: [Stereo; FILTER_TAPS],
-    head: usize,
-}
-
-impl Filter {
-    fn new(cutoff: u32, rate: u32) -> Self {
-        // Symmetric, causal FIR with finite history. A range render can
-        // reconstruct exactly the same preceding samples as a full render.
-        let cutoff = 2.0 * f64::from(cutoff) / f64::from(rate);
-        let half = FILTER_TAPS / 2;
-        let mut kernel = std::array::from_fn(|index| {
-            let at = index as f64 - half as f64;
-            let phase = PI * at * cutoff;
-            let sinc = if phase == 0.0 {
-                1.0
-            } else {
-                phase.sin() / phase
-            };
-            let window = PI * at / half as f64;
-            sinc * (0.42 + 0.5 * window.cos() + 0.08 * (2.0 * window).cos())
-        });
-        let sum = kernel.iter().sum::<f64>();
-        for value in &mut kernel {
-            *value /= sum;
-        }
-        Self {
-            kernel,
-            ring: [[0.0; 2]; FILTER_TAPS],
-            head: 0,
-        }
-    }
-
-    fn frame(&mut self, input: Stereo) -> Stereo {
-        self.ring[self.head] = input;
-        let mut out = [0.0; 2];
-        let samples = self.ring[..=self.head]
-            .iter()
-            .rev()
-            .chain(self.ring[self.head + 1..].iter().rev());
-        for (weight, sample) in self.kernel.iter().zip(samples) {
-            out[0] += sample[0] * weight;
-            out[1] += sample[1] * weight;
-        }
-        self.head = (self.head + 1) % FILTER_TAPS;
-        out
     }
 }
 

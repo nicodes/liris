@@ -2,7 +2,7 @@
 use std::f64::consts::PI;
 
 mod monitor;
-pub use monitor::{MonitorMeter, MonitorOptions};
+pub use monitor::{MonitorFilterPlan, MonitorMeter, MonitorOptions};
 
 use super::{
     Document, WavPlacement,

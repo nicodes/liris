@@ -1469,6 +1469,7 @@ impl Studio {
                 | "setup"
                 | "mixer"
                 | "mix-strip-preset"
+                | "monitor-filter-plan"
                 | "video-lanes"
                 | "video-seek"
                 | "symbols"
@@ -1858,6 +1859,31 @@ impl Studio {
                     snapshot.document.stencil_svg().map_err(render_error)?,
                     &export_filename(&info.filename, None, "-stencil.svg"),
                 )
+            }
+            "monitor-filter-plan" => {
+                let (revision, mut fields) = revision_query_fields(query, "Monitor filter plan")?;
+                let mut number = |key| {
+                    fields
+                        .remove(key)
+                        .and_then(|value| value.parse::<u32>().ok())
+                        .ok_or_else(|| ApiError::invalid(format!("Expected monitor filter {key}")))
+                };
+                let rate = number("sample-rate")?;
+                let cutoff = number("cutoff-hz")?;
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected monitor filter options"));
+                }
+                let plan =
+                    liris::MonitorFilterPlan::low_pass(rate, cutoff).map_err(ApiError::invalid)?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                Ok(json_reply(StatusCode::OK, plan))
             }
             "mixer" | "mix-strip-preset" => {
                 let (revision, mut fields) = revision_query_fields(query, "Audio mixer")?;
@@ -6979,6 +7005,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/audio-mixer.js" => (
             include_bytes!("../studio/audio-mixer.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/audio-monitor-worklet.js" => (
+            include_bytes!("../studio/audio-monitor-worklet.js"),
             "text/javascript; charset=utf-8",
         ),
         "/audio-capture-worklet.js" => (

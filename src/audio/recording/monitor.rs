@@ -1,6 +1,8 @@
 use std::io::{self, Read, Write};
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
+
+use crate::audio::fir::{FILTER_TAPS, Filter, low_pass_kernel};
 
 use super::PcmCapture;
 
@@ -11,6 +13,42 @@ pub struct MonitorOptions {
     pub gain_db: f64,
     pub meter_ms: u32,
     pub max_frames: u32,
+}
+
+/// Fixed, project-independent coefficients for the first-party wet monitor.
+#[derive(Serialize)]
+pub struct MonitorFilterPlan {
+    version: u8,
+    kind: &'static str,
+    sample_rate: u32,
+    cutoff_hz: u32,
+    #[serde(serialize_with = "serialize_taps")]
+    taps: [f64; FILTER_TAPS],
+}
+
+fn serialize_taps<S: Serializer>(
+    taps: &[f64; FILTER_TAPS],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    taps.as_slice().serialize(serializer)
+}
+
+impl MonitorFilterPlan {
+    pub fn low_pass(sample_rate: u32, cutoff_hz: u32) -> Result<Self, String> {
+        if !matches!(sample_rate, 44_100 | 48_000) {
+            return Err("Wet monitoring requires a 44100 or 48000 Hz stream".into());
+        }
+        if !(500..=12_000).contains(&cutoff_hz) {
+            return Err("Monitor low-pass cutoff must be 500–12000 Hz".into());
+        }
+        Ok(Self {
+            version: 1,
+            kind: "low_pass_fir",
+            sample_rate,
+            cutoff_hz,
+            taps: low_pass_kernel(cutoff_hz, sample_rate),
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -26,10 +64,29 @@ impl PcmCapture {
     pub fn monitor(
         self,
         options: MonitorOptions,
+        input: impl Read,
+        output: impl Write,
+        report: impl FnMut(MonitorMeter) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.monitor_with_filter(options, None, input, output, report)
+    }
+
+    /// The optional filter affects the monitor output only.
+    pub fn monitor_with_filter(
+        self,
+        options: MonitorOptions,
+        plan: Option<MonitorFilterPlan>,
         mut input: impl Read,
         mut output: impl Write,
         mut report: impl FnMut(MonitorMeter) -> Result<(), String>,
     ) -> Result<(), String> {
+        if plan
+            .as_ref()
+            .is_some_and(|plan| plan.sample_rate != self.rate)
+        {
+            return Err("Monitor filter sample rate must match the PCM stream".into());
+        }
+        let mut filter = plan.map(|plan| Filter::with_kernel(plan.taps));
         if !(-96.0..=0.0).contains(&options.gain_db) {
             return Err("Monitor gain must be between -96 and 0 dB".into());
         }
@@ -65,13 +122,18 @@ impl PcmCapture {
             let mut meter = None;
             samples.clear();
             for frame in buffer[..complete].chunks_exact(stride) {
+                let mut raw = [0.0; 2];
                 for (channel, sample) in frame.chunks_exact(self.depth.sample_bytes()).enumerate() {
-                    let raw = decode(sample);
-                    if !(-1.0..=1.0).contains(&raw) {
+                    let value = decode(sample);
+                    if !(-1.0..=1.0).contains(&value) {
                         return Err("Monitor float PCM must be finite and between -1 and 1".into());
                     }
-                    let heard = raw * gain;
-                    peaks.input[channel] = peaks.input[channel].max(raw.abs());
+                    raw[channel] = value;
+                    peaks.input[channel] = peaks.input[channel].max(value.abs());
+                }
+                let filtered = filter.as_mut().map_or(raw, |filter| filter.frame(raw));
+                for (channel, value) in filtered.into_iter().take(channels).enumerate() {
+                    let heard = value.clamp(-1.0, 1.0) * gain;
                     peaks.monitor[channel] = peaks.monitor[channel].max(heard.abs());
                     self.depth.encode(heard, &mut samples, "monitor PCM")?;
                 }
@@ -216,6 +278,84 @@ mod tests {
         assert_eq!(meters[0].input_peak, [16000.0 / 32768.0, 8000.0 / 32768.0]);
         assert_eq!(meters[0].monitor_peak, [1600.0 / 32768.0, 800.0 / 32768.0]);
         assert_eq!(meters[1].input_peak, [8000.0 / 32768.0, 24000.0 / 32768.0]);
+    }
+
+    #[test]
+    fn wet_monitor_preserves_frame_count_and_channel_identity_across_blocks() {
+        for (rate, channels) in [(44_100, 1), (48_000, 2)] {
+            let input = PcmCapture::new(rate, channels, "f32le").unwrap();
+            let options = MonitorOptions {
+                gain_db: -20.0,
+                meter_ms: 20,
+                max_frames: 1300,
+            };
+            let mut samples = vec![0.0_f32; 1300 * usize::from(channels)];
+            samples[127 * usize::from(channels)] = 0.75;
+            let bytes: Vec<u8> = samples
+                .iter()
+                .flat_map(|sample| sample.to_le_bytes())
+                .collect();
+            let mut heard = Vec::new();
+            let mut meters = Vec::new();
+            let plan = MonitorFilterPlan::low_pass(rate, 2300).unwrap();
+            let impulse = plan.taps;
+            input
+                .monitor_with_filter(
+                    options,
+                    Some(plan),
+                    bytes.as_slice(),
+                    &mut heard,
+                    |window| {
+                        meters.push(window);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            assert_eq!(heard.len(), bytes.len());
+            for (index, sample) in heard.chunks_exact(4).enumerate() {
+                let expected = if index % usize::from(channels) == 0 {
+                    let frame = index / usize::from(channels);
+                    frame
+                        .checked_sub(127)
+                        .and_then(|at| impulse.get(at))
+                        .map_or(0.0, |tap| (tap * 0.75 * 0.1) as f32)
+                } else {
+                    0.0
+                };
+                assert_eq!(f32::from_le_bytes(sample.try_into().unwrap()), expected);
+            }
+            assert_eq!(meters[0].frames, rate / 50);
+            assert_eq!(meters[0].input_peak[0], 0.75);
+            assert!(meters[0].monitor_peak[0] > 0.0 && meters[0].monitor_peak[0] < 0.075);
+            assert_eq!(meters.last().unwrap().through, 1300);
+            if channels == 2 {
+                assert_eq!(meters[0].monitor_peak[1], 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn wet_monitor_refuses_unsupported_plan_before_streaming() {
+        assert!(MonitorFilterPlan::low_pass(96_000, 2300).is_err());
+        assert!(MonitorFilterPlan::low_pass(48_000, 499).is_err());
+        assert!(MonitorFilterPlan::low_pass(48_000, 12_001).is_err());
+        let input = PcmCapture::new(48_000, 1, "f32le").unwrap();
+        let options = MonitorOptions {
+            gain_db: -24.0,
+            meter_ms: 50,
+            max_frames: 1,
+        };
+        let mut heard = Vec::new();
+        let plan = MonitorFilterPlan::low_pass(44_100, 2300).unwrap();
+        let result = input.monitor_with_filter(
+            options,
+            Some(plan),
+            [0_u8; 4].as_slice(),
+            &mut heard,
+            |_| Ok(()),
+        );
+        assert!(result.unwrap_err().contains("sample rate"));
+        assert!(heard.is_empty());
     }
 
     #[test]

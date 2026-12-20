@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4a2a038b7d2d18a4e6c096d6e97d182a8588877ce4f4878d9acfef8c0bfbd21c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: eb8b53bcaa2668b8c3253dd226bcb14a4aa55b3decf8d2f90f7d26b64cbc4444 -->
 
 # Liris
 
@@ -2722,6 +2722,16 @@ liris audio monitor-pcm --sample-rate 48000 --channels 2 --format f32le --gain-d
 ```
 
 The meter reports input peaks and post-gain peaks separately. The stream stops at EOF or the configured frame limit, up to 30 seconds. This monitor path applies gain directly and does not load effects.
+
+### Listen through a built-in low-pass while recording
+
+Start a microphone take with monitoring off. In **Microphone monitor**, choose **Low-pass**, set a cutoff from 500 to 12,000 Hz and select **Monitor input**. Use headphones to reduce feedback through the microphone. The low-pass option works at 44.1 or 48 kHz and affects only what you hear. Saving or downloading the take keeps the dry samples. **Mute monitor** silences the listen path while the take continues.
+
+```sh
+liris audio monitor-pcm --sample-rate 48000 --channels 2 --format f32le --gain-db -24 --low-pass-hz 2300 < input.pcm > monitor.pcm 2> peaks.ndjson
+```
+
+The CLI reads interleaved PCM, writes the monitored samples in the same format and reports input and monitor peaks separately. No device access is required. Omitting the cutoff keeps the dry monitor. The filter adds 16 samples of group delay, with device and browser latency separate from this delay.
 
 ### Work with Broadcast Wave recordings
 

@@ -13,7 +13,7 @@ function audioRecordingDialog() {
       <output id="audio-recording-time" role="timer" aria-live="off" aria-label="Recorded duration">0:00.000</output>
       <p id="audio-recording-status" role="status">Start requests access to your selected input.</p>
     </div>
-    <fieldset id="audio-recording-monitor-field">
+    <fieldset id="audio-recording-monitor-field" aria-describedby="audio-recording-monitor-help">
       <legend>Microphone monitor</legend>
       <div class="audio-input-peaks">
         <div><span>Input peak</span><output id="audio-recording-peak-left-text">−∞ dBFS</output>
@@ -22,11 +22,21 @@ function audioRecordingDialog() {
           <output id="audio-recording-peak-right-text">−∞ dBFS</output>
           <meter id="audio-recording-peak-right" min="0" max="1" value="0" aria-label="Right input peak"></meter></div>
       </div>
-      <p class="muted">Use headphones before turning on input monitoring.</p>
+      <p id="audio-recording-monitor-help" class="muted">Monitoring starts off. It changes only what you hear. Use headphones to reduce feedback through the microphone.</p>
+      <p id="audio-recording-filter-help" class="muted">The built-in low-pass monitor uses a cutoff of 500–12,000 Hz at 44.1 or 48 kHz. The take stays dry.</p>
       <div class="audio-monitor-controls">
+        <label>Monitor signal<select id="audio-recording-monitor-mode" aria-describedby="audio-recording-filter-help">
+          <option value="dry">Dry</option><option value="low-pass">Low-pass</option>
+        </select></label>
+        <label id="audio-recording-monitor-cutoff-field" hidden>Cutoff (Hz)
+          <input id="audio-recording-monitor-cutoff" type="number" min="500" max="12000" step="1" value="2300">
+        </label>
         <button type="button" id="audio-recording-monitor" aria-pressed="false" disabled>Monitor input</button>
         <label>Monitor gain (dB) <input id="audio-recording-monitor-gain" type="range" min="-36" max="-12" step="1" value="-24" disabled></label>
         <output for="audio-recording-monitor-gain" id="audio-recording-monitor-gain-text">−24 dB</output>
+        <label id="audio-recording-monitor-peak-field" hidden>Monitor peak
+          <meter id="audio-recording-monitor-peak" min="0" max="1" value="0"></meter>
+        </label>
       </div>
     </fieldset>
     <div class="audio-record-actions">
@@ -45,6 +55,7 @@ function createAudioRecorder(hooks) {
   const fields = Object.fromEntries(['dialog', 'position', 'input', 'id', 'channels', 'channels-field',
     'track', 'track-field', 'port', 'port-field', 'time', 'status', 'start', 'stop', 'preview',
     'download', 'review', 'keep', 'discard', 'monitor-field', 'monitor', 'monitor-gain', 'monitor-gain-text',
+    'monitor-mode', 'monitor-cutoff-field', 'monitor-cutoff', 'monitor-peak-field', 'monitor-peak',
     'peak-left', 'peak-left-text', 'peak-right-field', 'peak-right', 'peak-right-text'].map(key => [key, document.getElementById('audio-recording-' + key)]))
   const maxSeconds = 30, maxMidiEvents = 8192
   let take, midiAccess, audition
@@ -69,41 +80,119 @@ function createAudioRecorder(hooks) {
     const monitor = capture?.monitor
     if (!monitor) return
     capture.monitor = null
-    monitor.gain.value = 0
-    monitor.disconnect()
-    try { capture.source?.disconnect(monitor) } catch {}
+    monitor.abort?.abort()
+    fields['monitor-peak'].value = 0
+    if (monitor.output) {
+      monitor.output.gain.value = 0
+      monitor.output.disconnect()
+    }
+    if (monitor.filter) {
+      monitor.filter.onprocessorerror = null
+      monitor.filter.port.onmessage = null
+      monitor.filter.port.close()
+      monitor.filter.disconnect()
+    }
+    try { capture.source?.disconnect(monitor.filter || monitor.output) } catch {}
   }
 
   function updateMonitorGain() {
     const db = fields['monitor-gain'].valueAsNumber
     const bounded = Number.isFinite(db) ? Math.min(-12, Math.max(-36, db)) : -24
     fields['monitor-gain-text'].value = `${bounded} dB`
-    if (take?.monitor) take.monitor.gain.value = 10 ** (bounded / 20)
+    const monitor = take?.monitor
+    if (monitor?.output) {
+      const gain = monitor.filter?.parameters.get('gain') ?? monitor.output.gain
+      gain.value = 10 ** (bounded / 20)
+    }
+  }
+
+  function clockMatches(capture) {
+    const latest = hooks.clock()
+    return latest.prefix === capture.clock.prefix && latest.revision === capture.clock.revision
+      && latest.rate === capture.clock.rate
   }
 
   function canMonitor(capture) {
     return fields.dialog.open && !document.hidden && capture?.kind === 'microphone'
       && capture.phase === 'recording' && capture.context?.state === 'running'
       && capture.stream?.getAudioTracks().some(track => !track.muted && track.readyState === 'live')
+      && !capture.monitorBlocked && clockMatches(capture)
   }
 
-  function toggleMonitor() {
+  async function toggleMonitor() {
     const capture = take
-    if (!canMonitor(capture)) return
-    if (capture.monitor) {
+    if (capture?.monitor) {
       muteMonitor(capture)
-    } else {
-      try {
-        const monitor = capture.monitor = capture.context.createGain()
-        monitor.gain.value = 0
-        capture.source.connect(monitor)
-        monitor.connect(capture.context.destination)
-        updateMonitorGain()
-      } catch {
-        muteMonitor(capture)
-        status('Input monitoring is unavailable.')
-      }
+      render()
+      return
     }
+    if (!canMonitor(capture)) return
+    const wet = fields['monitor-mode'].value === 'low-pass'
+    const cutoff = fields['monitor-cutoff'].valueAsNumber
+    if (wet && (!Number.isInteger(cutoff) || cutoff < 500 || cutoff > 12000)) {
+      fields['monitor-cutoff'].reportValidity()
+      return
+    }
+    const monitor = capture.monitor = {abort: wet ? new AbortController() : null}
+    render()
+    try {
+      let plan
+      if (wet) {
+        plan = await hooks.monitorPlan(capture.clock, capture.rate, cutoff, monitor.abort.signal)
+        if (plan.version !== 1 || plan.kind !== 'low_pass_fir' || plan.sample_rate !== capture.rate
+          || plan.cutoff_hz !== cutoff) throw new Error('Unexpected monitor filter plan.')
+        if (capture.monitor !== monitor) return
+        capture.monitorModule ??= capture.context.audioWorklet.addModule('/audio-monitor-worklet.js')
+          .catch(error => { capture.monitorModule = null; throw error })
+        await capture.monitorModule
+        if (capture.monitor !== monitor) return
+      }
+      if (!canMonitor(capture)) {
+        muteMonitor(capture)
+        render()
+        return
+      }
+      const output = monitor.output = capture.context.createGain()
+      output.gain.value = 0
+      if (wet) {
+        const filter = monitor.filter = new AudioWorkletNode(capture.context, 'liris-monitor-filter', {
+          numberOfInputs: 1, numberOfOutputs: 1, channelCount: capture.channels,
+          channelCountMode: 'explicit', outputChannelCount: [capture.channels],
+          processorOptions: {channels: capture.channels, taps: plan.taps},
+        })
+        filter.onprocessorerror = () => {
+          if (capture.monitor !== monitor) return
+          muteMonitor(capture)
+          status('The monitor stopped. Recording continues.')
+          render()
+        }
+        filter.port.onmessage = ({data}) => {
+          if (capture.monitor === monitor && Array.isArray(data)) {
+            fields['monitor-peak'].value = Math.max(0, ...data)
+          }
+        }
+        capture.source.connect(filter)
+        filter.connect(output)
+        output.gain.value = 1
+      } else {
+        capture.source.connect(output)
+      }
+      output.connect(capture.context.destination)
+      updateMonitorGain()
+    } catch (error) {
+      if (capture.monitor !== monitor) return
+      muteMonitor(capture)
+      status(error.message || 'Input monitoring is unavailable.')
+    }
+    render()
+  }
+
+  function syncMonitor(message) {
+    if (take?.kind !== 'microphone' || take.phase !== 'recording') return
+    if (message) take.monitorBlocked = true
+    if (canMonitor(take) || (!take.monitor && !message && clockMatches(take))) return
+    muteMonitor(take)
+    status(message || 'The project changed. Monitoring is off. The take remains dry.')
     render()
   }
 
@@ -113,11 +202,19 @@ function createAudioRecorder(hooks) {
     const midi = (take?.kind || fields.input.value) === 'midi'
     fields.dialog.dataset.phase = phase
     fields['monitor-field'].hidden = midi || phase !== 'recording'
-    const monitoring = Boolean(take?.monitor)
-    fields.monitor.disabled = !canMonitor(take)
+    const monitoring = Boolean(take?.monitor?.output)
+    const pending = Boolean(take?.monitor && !monitoring)
+    const wetAvailable = [44100, 48000].includes(take?.rate)
+    if (!wetAvailable) fields['monitor-mode'].value = 'dry'
+    const wet = fields['monitor-mode'].value === 'low-pass'
+    fields['monitor-mode'].disabled = !wetAvailable || monitoring || pending
+    fields['monitor-cutoff-field'].hidden = !wet
+    fields['monitor-cutoff'].disabled = monitoring || pending
+    fields.monitor.disabled = (!canMonitor(take) && !pending) || (wet && !wetAvailable)
     fields.monitor.setAttribute('aria-pressed', String(monitoring))
-    fields.monitor.textContent = monitoring ? 'Mute monitor' : 'Monitor input'
+    fields.monitor.textContent = pending ? 'Cancel monitor' : monitoring ? 'Mute monitor' : 'Monitor input'
     fields['monitor-gain'].disabled = !monitoring
+    fields['monitor-peak-field'].hidden = !monitoring || !wet
     fields['peak-right-field'].hidden = take?.channels !== 2
     fields.input.disabled = phase !== 'idle'
     fields.id.disabled = phase !== 'idle' && phase !== 'review'
@@ -550,6 +647,7 @@ function createAudioRecorder(hooks) {
   }
 
   fields.monitor.addEventListener('click', toggleMonitor)
+  fields['monitor-mode'].addEventListener('change', render)
   fields['monitor-gain'].addEventListener('input', updateMonitorGain)
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) muteMonitor(take)
@@ -580,11 +678,14 @@ function createAudioRecorder(hooks) {
 
   return {
     leave,
+    syncMonitor,
     show() {
       hooks.pause()
       if (!take) {
         fields.id.value = hooks.nextId()
         fields.time.value = '0:00.000'
+        fields['monitor-mode'].value = 'dry'
+        fields['monitor-cutoff'].value = 2300
         fields['monitor-gain'].value = -24
         updateMonitorGain()
         meter()

@@ -24,6 +24,7 @@ use bwf::Bwf;
 pub(crate) mod consolidate;
 pub(crate) mod episode_bed;
 pub(crate) mod fade;
+mod fir;
 mod flac;
 pub use flac::FLAC_IMPORT_MAX_BYTES;
 mod lanes;
@@ -63,8 +64,8 @@ pub use range_audition::{MIX_AUDITION_MAX_SECONDS, MixAuditionRange};
 pub(crate) mod repeat;
 mod wav;
 pub use recording::{
-    MonitorMeter, MonitorOptions, PCM_CAPTURE_FORMATS, PCM_CAPTURE_MAX_BYTES, PCM_CAPTURE_MAX_RATE,
-    PCM_CAPTURE_MIN_RATE, PcmCapture, RECORDING_MAX_SECONDS,
+    MonitorFilterPlan, MonitorMeter, MonitorOptions, PCM_CAPTURE_FORMATS, PCM_CAPTURE_MAX_BYTES,
+    PCM_CAPTURE_MAX_RATE, PCM_CAPTURE_MIN_RATE, PcmCapture, RECORDING_MAX_SECONDS,
 };
 
 use fade::Fade;
