@@ -1086,6 +1086,11 @@ pub(super) fn help() -> Value {
         "write":"Provide revision and either a changes object or reset:true."
     });
 
+    help["audio_waveform_sync"] = json!({
+        "preview":"GET [PROJECT_PREFIX]/preview-waveform-sync?revision=N&target=ID&reference=ID&from=SAMPLE&to=SAMPLE&length=SAMPLES[&anchor=SAMPLE]",
+        "apply":"POST the guarded edit batch with op apply_waveform_sync, request object and reviewed start as at",
+        "cli_describe":"liris audio describe preview-waveform-sync"
+    });
     help["audio_consolidation"] = json!({
         "preview":"GET [PROJECT_PREFIX]/preview-consolidate-clips?revision=N&track=ID&id=NEW_ID&start=FIRST&end=EXCLUSIVE_END[&allow_float32_rounding=true]",
         "apply":"POST the guarded edit batch with op consolidate_clips",
@@ -1547,6 +1552,63 @@ impl Studio {
         }
         if endpoint == "extensions" {
             return extensions::list(self, query);
+        }
+        if endpoint == "preview-waveform-sync" {
+            let (revision, mut fields) =
+                revision_query_fields(query, "Waveform synchronization preview")?;
+            let target = fields
+                .remove("target")
+                .ok_or_else(|| ApiError::invalid("Provide a target Audio clip ID"))?;
+            let reference = fields
+                .remove("reference")
+                .ok_or_else(|| ApiError::invalid("Provide a reference Audio clip ID"))?;
+            let anchor = fields
+                .remove("anchor")
+                .map(|value| value.parse::<u32>())
+                .transpose()
+                .map_err(|_| ApiError::invalid("Anchor requires a nonnegative sample offset"))?
+                .unwrap_or(0);
+            let mut sample = |key: &str| {
+                fields
+                    .remove(key)
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .ok_or_else(|| {
+                        ApiError::invalid(format!(
+                            "Waveform synchronization requires an integer {key} sample value"
+                        ))
+                    })
+            };
+            let options = liris::waveform_sync::SyncRequest {
+                target,
+                reference,
+                from: sample("from")?,
+                to: sample("to")?,
+                length: sample("length")?,
+                anchor,
+            };
+            if !fields.is_empty() {
+                return Err(ApiError::invalid(
+                    "Unexpected waveform synchronization options",
+                ));
+            }
+            let (_, path) = self.map_project(id)?;
+            let _slot = self.wav_bounces.try_acquire().map_err(|_| {
+                ApiError::unavailable("Studio is processing another audio request. Try again.")
+            })?;
+            let snapshot = ProjectFile::new(path).read().map_err(ApiError::edit)?;
+            if snapshot.revision != revision {
+                return Err(ApiError::edit(ProjectError::Conflict {
+                    current_revision: snapshot.revision,
+                }));
+            }
+            let report = snapshot
+                .document
+                .preview_waveform_sync(&options)
+                .map_err(ApiError::invalid)?;
+            return Ok(json_reply(
+                StatusCode::OK,
+                json!({"revision":revision,"match":report}),
+            ));
         }
         if endpoint == "preview-consolidate-clips" {
             let (revision, mut fields) = revision_query_fields(query, "Consolidation preview")?;

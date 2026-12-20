@@ -3465,6 +3465,15 @@ impl ProjectFile {
                 if expected_revision.is_none()
                     && changes
                         .iter()
+                        .any(|change| matches!(change, Change::ApplyWaveformSync(_)))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Waveform synchronization requires an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
                         .any(|change| matches!(change, Change::ConsolidateClips(_)))
                 {
                     return Err(ProjectError::InvalidEdit(

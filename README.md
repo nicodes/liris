@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e267382dc1aeae3b38a2c719927f020067d720605318e6ba88c2979403fe89a9 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 897aad0e7ff9b2520a15d38221323c0ab6d1de49bd7b1396ef03fa95161258d9 -->
 
 # Liris
 
@@ -3414,6 +3414,17 @@ liris audio consolidate-clips session.json take --track audio-1 --from 256 --to 
 Cuts through retained fades require exact mixer input by default. For an audible nonlinear fade or clip gain that needs more precision, preview with **Allow bounded float32 rounding** or add `--allow-float32-rounding true`. The preview reports the measured maximum absolute difference at mixer input, before track or master processing. In that mode the limit is 0.000001 digital full scale. The surviving clips keep their exact source samples and fade phase in both modes.
 
 Replace or clear a retained fade before trimming, splitting, repeating, stripping silence or linking that fragment to picture. Native WAV range bounces play the retained fade, and editable AAF export refuses retained phase.
+
+### Synchronize a recorder clip to scratch audio
+
+Select the recorder clip in **Audio** and choose **Synchronize waveform**. Pick the scratch reference and enter a candidate start range. The comparison offset is measured from the recorder clip’s trimmed start. Preview the integer-sample move and compare its correlation with the distinct runner-up, then choose **Apply reviewed move**.
+
+```text
+liris audio preview-waveform-sync session.json recorder --reference scratch --from 10000 --to 28000 --length 12000 --if-revision 3
+liris audio apply-waveform-sync session.json recorder --reference scratch --from 10000 --to 28000 --length 12000 --if-revision 3 --at 20037
+```
+
+The search interval uses absolute project sample frames and an exclusive end. It may span up to four seconds. The comparison measures dry saved PCM from one eighth to two seconds at the project's 44.1 or 48 kHz rate. Stereo channels are averaged. Choose a unique, audible section with the same sound on both clips. Use another window or narrower search when several places match, leaving enough range for a competing match. The recorder clip must be unlocked and unlinked. The scratch sound can stay linked to picture and stays in place. Apply keeps the recorder’s source, trim, fades and gain and creates one Undo step.
 
 ### Edit a group of notes
 

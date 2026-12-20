@@ -1361,6 +1361,7 @@ function mount() {
   setupAudioConsolidate()
   setupAudioRepeat()
   setupAudioClipGain()
+  setupAudioWaveformSync()
   setupBeats()
   setupMidiImport()
   $('#video-scrub').addEventListener('input', event => seekVideo(Number(event.target.value)))
@@ -5314,6 +5315,7 @@ const finderButtons = {
   'named-versions': ['#project-versions-open','#project-version-dialog'],
   'audio-samples': ['[data-action="audio-sample-browser"]','#sample-browser'],
   'audio-consolidate': ['[data-action="audio-consolidate"]','#audio-consolidate-dialog'],
+  'audio-waveform-sync': ['[data-action="audio-waveform-sync"]','#audio-waveform-sync-dialog'],
   'audio-repeat': ['[data-action="audio-repeat"]','#audio-repeat-dialog'],
   'strip-silence': ['[data-action="strip-silence-open"]','#strip-silence-dialog'],
   'plugin-bounce': ['[data-action="plugin-bounce-open"]','#plugin-bounce-dialog'],
@@ -18153,7 +18155,7 @@ function audioStage() {
         <div id="audio-playhead" aria-hidden="true"></div>
       </div>
     </div>
-  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${audioConsolidateDialog()}${audioRepeatDialog()}${audioClipGainDialog()}${beatNoteToolDialog()}`
+  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${audioConsolidateDialog()}${audioRepeatDialog()}${audioClipGainDialog()}${audioWaveformSyncDialog()}${beatNoteToolDialog()}`
 }
 
 function audioConsolidateDialog() {
@@ -18591,6 +18593,146 @@ function audioBwfDetails(clip) {
   </details>`
 }
 
+let openAudioWaveformSync
+
+function audioWaveformSyncDialog() {
+  return `<dialog id="audio-waveform-sync-dialog" aria-labelledby="audio-waveform-sync-title">
+    <form>
+      <h2 id="audio-waveform-sync-title">Synchronize waveform</h2>
+      <p>Choose scratch audio with the same sound. Search using absolute candidate starts for the recorder clip. The comparison offset counts from its trimmed start.</p>
+      <fieldset>
+        <legend>Comparison</legend>
+        <label>Reference clip<select name="reference" required></select></label>
+        <div class="waveform-sync-pair">
+          <label>Search from (sample)<input name="from" type="number" min="0" max="${AUDIO_MAX_FRAME}" step="1" required></label>
+          <label>Search end (exclusive)<input name="to" type="number" min="1" max="${AUDIO_MAX_FRAME}" step="1" required></label>
+          <label>Comparison offset (samples)<input name="anchor" type="number" min="0" max="${AUDIO_MAX_FRAME}" step="1" required></label>
+          <label>Comparison length (samples)<input name="length" type="number" min="1" max="${AUDIO_MAX_FRAME}" step="1" required></label>
+        </div>
+      </fieldset>
+      <p role="status"></p>
+      <div class="strip-silence-actions">
+        <button type="submit">Preview match</button>
+        <button type="button" data-sync-apply disabled>Apply reviewed move</button>
+        <button type="button" data-sync-close>Close</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function setupAudioWaveformSync() {
+  const dialog = $('#audio-waveform-sync-dialog')
+  const form = dialog.querySelector('form'), inputs = form.querySelector('fieldset')
+  const field = name => form.elements.namedItem(name)
+  const reference = field('reference'), start = field('from'), end = field('to')
+  const anchor = field('anchor'), length = field('length')
+  const status = form.querySelector('[role="status"]')
+  const submit = form.querySelector('[type=submit]'), move = form.querySelector('[data-sync-apply]')
+  const close = form.querySelector('[data-sync-close]')
+  let target, revision, project, preview, generation = 0, saving = false
+  const invalidate = () => {
+    generation++
+    preview = null
+    submit.disabled = false
+    move.disabled = true
+    status.textContent = ''
+  }
+
+  function defaults() {
+    const chosen = audioClips().find(clip => clip.id === reference.value)
+    if (!chosen || !target) return
+    const rate = audioRate()
+    anchor.value = 0
+    length.value = Math.min(rate, target.length, Math.max(1, chosen.length - Math.ceil(rate / 100)))
+    const last = chosen.start + chosen.length - length.valueAsNumber
+    const first = Math.max(chosen.start, Math.min(last - Math.ceil(rate / 100), target.start - 2 * rate))
+    start.value = first
+    end.value = Math.min(last + 1, first + 4 * rate)
+  }
+
+  openAudioWaveformSync = () => {
+    if (dialog.open || busy) return
+    target = currentAudioClip()
+    if (!target || itemLocked(target) || target.linked_layer) return
+    const references = audioClips().filter(clip => clip.id !== target.id)
+    if (!references.length) return
+    references.sort((a,b) => Number(Boolean(b.linked_layer)) - Number(Boolean(a.linked_layer)))
+    reference.replaceChildren(...references.map(clip => new Option(
+      `${audioName(clip)} · ${clip.id}${clip.linked_layer ? ' · linked to picture' : ''}`, clip.id)))
+    project = projectPrefix
+    revision = doc.revision
+    invalidate()
+    defaults()
+    dialog.showModal()
+  }
+
+  const current = () => project === projectPrefix && revision === doc.revision
+  reference.addEventListener('change', defaults)
+  form.addEventListener('input', invalidate)
+  close.addEventListener('click', () => dialog.close())
+  dialog.addEventListener('cancel', event => { if (saving) event.preventDefault() })
+  dialog.addEventListener('close', () => {
+    generation++
+    $('[data-action="audio-waveform-sync"]')?.focus()
+  })
+  form.addEventListener('submit', async event => {
+    event.preventDefault()
+    if (saving || busy) return
+    if (!current()) {
+      status.textContent = 'The project changed. Reopen Synchronize waveform to start a new review.'
+      move.disabled = true
+      return
+    }
+    const options = {target:target.id, reference:reference.value, from:start.valueAsNumber,
+      to:end.valueAsNumber, anchor:anchor.valueAsNumber, length:length.valueAsNumber}
+    const id = ++generation
+    submit.disabled = move.disabled = true
+    preview = null
+    status.textContent = 'Comparing waveforms…'
+    try {
+      const query = new URLSearchParams({revision, ...options})
+      const result = (await request(`${project}/preview-waveform-sync?${query}`)).match
+      if (!dialog.open || id !== generation) return
+      const delta = result.delta_samples
+      const change = delta === 0 ? 'no move' : `${Math.abs(delta)} samples ${delta < 0 ? 'earlier' : 'later'}`
+      const runner = result.second ? `Runner-up ${result.second.correlation.toFixed(3)} at sample ${result.second.start}.` : 'No distinct runner-up.'
+      status.textContent = `Sample ${result.best.start} (${change}). Correlation ${result.best.correlation.toFixed(3)}. ${runner}${result.reason ? ' '+result.reason : ''}`
+      if (current() && result.can_apply) {
+        preview = {options, start:result.best.start}
+        move.disabled = false
+      }
+    } catch (error) {
+      if (dialog.open && id === generation) status.textContent = error.message
+    } finally {
+      if (dialog.open && id === generation) submit.disabled = false
+    }
+  })
+
+  move.addEventListener('click', async () => {
+    if (saving || busy || !preview) return
+    if (!current()) {
+      invalidate()
+      status.textContent = 'The project changed. Reopen Synchronize waveform to start a new review.'
+      return
+    }
+    const reviewed = preview
+    saving = inputs.disabled = submit.disabled = move.disabled = close.disabled = true
+    try {
+      stopAudio(false)
+      if (await apply([{op:'apply_waveform_sync', request:reviewed.options, at:reviewed.start}],
+        revision, error => { status.textContent = error })) {
+        audioClipId = reviewed.options.target
+        dialog.close()
+        panels()
+        say(`Recorder moved to sample ${reviewed.start}.`)
+      }
+    } finally {
+      saving = inputs.disabled = submit.disabled = close.disabled = false
+      preview = null
+    }
+  })
+}
+
 function audioInspector() {
   const clip = currentAudioClip()
   if (!clip) return '<div class="block muted">Open or place audio to edit its clip.</div>'
@@ -18621,6 +18763,8 @@ function audioInspector() {
         .replace('<button ',clip.track_locked?'<button disabled ':'<button ')}</div>
     <p class="muted">${audioRate().toLocaleString()} Hz · ${clip.channels === 1 ? 'Mono' : 'Stereo'} · ${wavDepthLabels[clip.bit_depth ?? '16']}</p>
     <div class="audio-clip-actions">
+      <button type="button" data-action="audio-waveform-sync" aria-haspopup="dialog"
+        ${itemLocked(clip) || clip.linked_layer || audioClips().length < 2 ? 'disabled' : ''}>Synchronize waveform…</button>
       <button type="button" data-action="audio-mute" ${itemLocked(clip) ? 'disabled' : ''}>${clip.muted ? 'Unmute' : 'Mute'}</button>
       <button type="button" data-action="audio-delete" ${itemLocked(clip) || clip.linked_layer ? 'disabled' : ''}>${icon('trash-2')}Delete clip</button>
     </div>
@@ -19404,6 +19548,7 @@ async function audioAction(action, value, control) {
   else if (action === 'audio-play') toggleAudio()
   else if (action === 'audio-record') { if (!busy) audioRecorder.show() }
   else if (action === 'audio-consolidate') { if (!busy) openAudioConsolidate() }
+  else if (action === 'audio-waveform-sync') { if (!busy) openAudioWaveformSync() }
   else if (action === 'audio-repeat') { if (!busy) openAudioRepeat() }
   else if (action === 'audio-print-gain') openAudioClipGain(clip)
   else if (['audio-gain-nudge','audio-gain-bypass'].includes(action) && clip && !busy && !itemLocked(clip) && !clipHasDraft(clip)) {

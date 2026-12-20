@@ -7,6 +7,7 @@ pub(crate) mod mix_range;
 pub(crate) mod mixer;
 pub(crate) mod monitor;
 pub(crate) mod offline_clap;
+pub(crate) mod waveform_sync;
 pub(crate) use offline_clap::stream as approved_stream;
 pub(crate) mod plugin_bounce;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
@@ -116,6 +117,8 @@ pub(super) const VERBS: &[&str] = &[
     "strip-silence-tracks",
     "preview-strip-silence",
     "strip-silence",
+    "preview-waveform-sync",
+    "apply-waveform-sync",
     "preview-consolidate-clips",
     "consolidate-clips",
     "plugin-bounce-tracks",

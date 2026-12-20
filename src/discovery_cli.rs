@@ -91,6 +91,12 @@ const STUDIO_LINKS: &[StudioLink] = &[
     ),
     StudioLink::new(
         &[Audio],
+        &["preview-waveform-sync", "apply-waveform-sync"],
+        "audio-waveform-sync",
+        "Synchronize waveform",
+    ),
+    StudioLink::new(
+        &[Audio],
         &["preview-consolidate-clips", "consolidate-clips"],
         "audio-consolidate",
         "Consolidate clips",

@@ -36,7 +36,7 @@ pub use artwork_guides::{
 };
 mod audio;
 pub use audio::{MIX_AUDITION_MAX_SECONDS, MixAuditionRange};
-pub use audio::{audition_sample, consolidate, plugin_bounce, strip_silence};
+pub use audio::{audition_sample, consolidate, plugin_bounce, strip_silence, waveform_sync};
 mod boolean;
 mod bounded_output;
 mod bounds;
@@ -1392,6 +1392,7 @@ enum Change {
         at: u32,
     },
     ConsolidateClips(audio::consolidate::ConsolidateClips),
+    ApplyWaveformSync(audio::waveform_sync::SyncEdit),
     RepeatAudioClip(audio::repeat::RepeatAudioClip),
     PrintAudioTrack(audio::mixer::print::PrintAudioTrack),
     WriteMixRange(audio::mixer::write::WriteMixRange),
@@ -2155,6 +2156,7 @@ impl Change {
             | Self::FadeClip { .. }
             | Self::SplitClip { .. }
             | Self::ConsolidateClips(_)
+            | Self::ApplyWaveformSync(_)
             | Self::RepeatAudioClip(_)
             | Self::PrintAudioTrack(_)
             | Self::WriteMixRange(_)
@@ -2430,6 +2432,7 @@ impl Document {
         let mut blend_guard = candidate.object_blend_guard()?;
         let mut compound_work = 0;
         let mut consolidated = false;
+        let mut waveform_sync = false;
         let mut printed_audio = false;
         for (index, change) in changes.into_iter().enumerate() {
             let result = change.and_then(|mut change| {
@@ -2437,6 +2440,11 @@ impl Document {
                     && std::mem::replace(&mut consolidated, true)
                 {
                     return Err("a batch can consolidate one audio range".into());
+                }
+                if matches!(&change, Change::ApplyWaveformSync(_))
+                    && std::mem::replace(&mut waveform_sync, true)
+                {
+                    return Err("A batch can synchronize one recorder clip".into());
                 }
                 if matches!(&change, Change::PrintAudioTrack(_))
                     && std::mem::replace(&mut printed_audio, true)
@@ -2562,6 +2570,7 @@ impl Document {
                         | Change::TrimClip { .. }
                         | Change::SplitClip { .. }
                         | Change::ConsolidateClips(_)
+                        | Change::ApplyWaveformSync(_)
                         | Change::RepeatAudioClip(_)
                         | Change::RemoveClip { .. }
                         | Change::SetTimeline { .. }
@@ -3412,6 +3421,7 @@ impl Document {
             } => self.fade_clip(&id, side, length, shape)?,
             Change::SplitClip { id, new_id, at } => self.split_clip(&id, new_id, at)?,
             Change::ConsolidateClips(edit) => self.consolidate_clips(edit)?,
+            Change::ApplyWaveformSync(edit) => self.apply_waveform_sync(&edit)?,
             Change::RepeatAudioClip(edit) => self.repeat_audio_clip(edit)?,
             Change::PrintAudioTrack(edit) => self.print_audio_track(edit)?,
             Change::WriteMixRange(edit) => self.write_mix_range(edit)?,

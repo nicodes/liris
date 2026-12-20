@@ -5147,3 +5147,9 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   .recording-slate-search {grid-template-columns:minmax(0,1fr)}
   .recording-slate-fields label:has(textarea) {grid-column:1/-1}
 }
+
+#audio-waveform-sync-dialog{width:min(34rem,calc(100vw - 1.25rem));max-height:calc(100dvh - 1.25rem);overflow:auto}
+#audio-waveform-sync-dialog :is(form,fieldset,label){display:grid;min-width:0;gap:.45rem}
+#audio-waveform-sync-dialog :is(input,select){width:100%;min-width:0}
+#audio-waveform-sync-dialog :is(p,h2){margin:0;overflow-wrap:anywhere}
+.waveform-sync-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.45rem}
