@@ -203,6 +203,7 @@ impl Document {
             sheet.highlight_rules = imported.highlight_rules;
             sheet.freeze_panes = imported.freeze_panes;
             sheet.range_filter = imported.range_filter;
+            sheet.xlsx_source_merges = imported.source_merges;
             stored_hidden_rows.push(imported.hidden_rows);
             sheet.freeze_import_warning = imported.freeze_import_warning;
             if !imported.tables.is_empty() {

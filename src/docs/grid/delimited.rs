@@ -288,6 +288,7 @@ impl SheetImport {
             freeze_panes: Default::default(),
             freeze_import_warning: None,
             range_filter: None,
+            xlsx_source_merges: false,
             manually_hidden_rows: Default::default(),
             id: id.to_owned(),
             name: name.to_owned(),

@@ -80,6 +80,7 @@ pub(super) struct ImportedSheet {
     pub(super) tables: Vec<String>,
     pub(super) list_validation: Vec<super::super::super::validation::ListRule>,
     pub(super) highlight_rules: Vec<super::super::super::highlight::Rule>,
+    pub(super) source_merges: bool,
     pub(super) range_filter: Option<super::super::super::filter::RangeFilter>,
     pub(super) hidden_rows: std::collections::BTreeSet<u32>,
     pub(super) freeze_panes: super::super::super::freeze::FreezePanes,
@@ -103,6 +104,8 @@ pub(super) fn parse_sheet(
     let list_validation = super::super::validation::read(root, ns, validation)?;
     let highlight_rules = super::super::conditional::read_rules(root, ns, &styles.differential)?;
     let data = child(root, ns, "sheetData")?.ok_or("worksheet lacks sheetData")?;
+    let source_merges = child(root, ns, "mergeCells")?
+        .is_some_and(|merges| merges.children().any(|child| child.is_element()));
     let range_filter = super::super::filters::read(root, ns)?;
     if range_filter.is_some() && !with_tables && child(root, ns, "tableParts")?.is_some() {
         return Err("Cannot import a worksheet filter while omitting its table definitions".into());
@@ -213,6 +216,7 @@ pub(super) fn parse_sheet(
     let (freeze_panes, freeze_import_warning) = super::super::panes::read(root, ns);
     let mut result = ImportedSheet {
         range_filter,
+        source_merges,
         hidden_rows,
         freeze_panes,
         freeze_import_warning,

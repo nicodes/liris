@@ -1441,6 +1441,7 @@ enum Change {
     },
     SplitColumn(docs::SplitColumn),
     FillDown(docs::FillDown),
+    SortRange(docs::SortRange),
     AddPivot(docs::PivotEdit),
     SetPivot(docs::PivotEdit),
     RefreshPivot {
@@ -2182,6 +2183,7 @@ impl Change {
             | Self::SetRange { .. }
             | Self::SplitColumn(_)
             | Self::FillDown(_)
+            | Self::SortRange(_)
             | Self::ClearRange { .. }
             | Self::AddPivot(_)
             | Self::SetPivot(_)
@@ -3468,6 +3470,7 @@ impl Document {
             Change::RemovePivot { sheet, id } => self.remove_pivot(&sheet, &id)?,
             Change::SplitColumn(spec) => self.split_column(spec, grid_recalculations)?,
             Change::FillDown(spec) => self.fill_down(spec, grid_recalculations)?,
+            Change::SortRange(spec) => self.sort_range(spec, grid_recalculations)?,
             Change::FormatRange(edit) => self.format_range(edit, format_work)?,
             Change::AddHighlightRule(edit) => self.add_highlight_rule(edit)?,
             Change::ClearHighlightRules { sheet, range } => {

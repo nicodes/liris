@@ -217,6 +217,7 @@ fn spreadsheet_edits_help() -> Value {
         "add_example":{"op":"add_sheet","id":"budget","name":"Trip budget"},
         "set_example":{"op":"set_cell","sheet":"budget","cell":"D2","input":"=B2*C2"},
         "formatting":crate::docs_cli::sheet_format_help(),
+        "sort_range_preview":"GET [PROJECT_PREFIX]/preview-sort-range?revision=N&sheet=ID&range=A1:B3&header=true&keys=JSON",
         "fill_down_preview":"GET [PROJECT_PREFIX]/preview-fill-down?revision=N&sheet=ID&range=A1:A2&overwrite=false",
         "split_preview":"GET [PROJECT_PREFIX]/preview-split-column?revision=N&sheet=ID&range=A1:A2&separator=%2C",
         "split_example":{"op":"split_column","sheet":"budget","range":"A1:A2","separator":","},
@@ -8992,6 +8993,52 @@ where
                     })?;
                 return blocking(move || studio.mesh(project.as_deref(), revision, output, slot))
                     .await;
+            }
+            if endpoint == "preview-sort-range" {
+                let (revision, mut fields) =
+                    revision_query_fields(parts.uri.query(), "Worksheet sort preview")?;
+                let invalid = || {
+                    ApiError::invalid(
+                        "Sort preview requires revision=N, sheet=ID, range=A1:B3, header=true or false and keys=JSON",
+                    )
+                };
+                let sheet = fields.remove("sheet").ok_or_else(invalid)?;
+                let range = fields.remove("range").ok_or_else(invalid)?;
+                let header = fields
+                    .remove("header")
+                    .map(|value| value.parse::<bool>())
+                    .transpose()
+                    .map_err(|_| invalid())?
+                    .unwrap_or(false);
+                let keys = fields
+                    .remove("keys")
+                    .filter(|value| value.len() <= 512)
+                    .ok_or_else(invalid)?;
+                let keys: Value = serde_json::from_str(&keys).map_err(|_| invalid())?;
+                if !fields.is_empty() {
+                    return Err(invalid());
+                }
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    let (_, path) = studio.map_project(project.as_deref())?;
+                    let snapshot = ProjectFile::new(path)
+                        .read()
+                        .map_err(ApiError::unavailable)?;
+                    if snapshot.revision != revision {
+                        return Err(ApiError::edit(ProjectError::Conflict {
+                            current_revision: snapshot.revision,
+                        }));
+                    }
+                    let mut preview = snapshot
+                        .document
+                        .preview_sort_range(
+                            json!({"sheet":sheet,"range":range,"header":header,"keys":keys}),
+                        )
+                        .map_err(render_error)?;
+                    preview["revision"] = json!(revision);
+                    Ok(json_reply(StatusCode::OK, preview))
+                })
+                .await;
             }
             if endpoint == "preview-fill-down" {
                 let (revision, mut fields) =

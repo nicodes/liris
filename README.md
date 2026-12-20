@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4b1829a60ce58283798a947073e57d631542a3936ddf3d08f18cae5635e86625 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c0bcedf2be9d50908046ecb64bf041975982a3996bf09f1b9d7f681cc48a6eef -->
 
 # Liris
 
@@ -455,6 +455,17 @@ liris draw jump-revision trail.json 3 --if-revision 4
 ```
 
 Replace the numbers with the retained saved IDs and the current write revision from list-revisions. A jump updates the write revision once. It preserves saved IDs, named versions, notes and retained content on both sides of the cursor. Unidentified legacy entries can remain in the path but cannot be selected by ID. Use the same verbs in any workspace. If another editor saves, refresh and preview again.
+
+### Sort a worksheet range
+
+Select a rectangle in Docs Sheets and open **Sort range**. Choose whether the first row is a header, then add up to four column keys in priority order. Preview shows which original rows will move and their new locations. Ties stay in the same order.
+
+```text
+liris docs preview-sort-range stock.json sheet-1 A1:E6 --header --key B:asc --key C:desc --if-revision 7
+liris docs sort-range stock.json sheet-1 A1:E6 --header --key B:asc --key C:desc --if-revision 7
+```
+
+Ascending groups numbers, case-insensitive text, and booleans. Descending reverses the comparison. Blanks stay last in either direction. Row inputs and direct styles move only within the selected rectangle. Relative formula rows shift and anchored rows keep their addresses. Outside formulas can recalculate. Hidden rows, table intersections, merged-sheet imports, pivot output, array spills and calculated keys that change when moved block the sort. Undo restores the earlier order.
 
 ### Fill a range down a worksheet
 

@@ -26903,6 +26903,215 @@ function setupSheetHighlight() {
   })
 }
 
+let syncSheetSort = () => {}
+
+function sheetSortDialog() {
+  return `<dialog id="sheet-sort-dialog" aria-labelledby="sheet-sort-title">
+    <form id="sheet-sort-form">
+      <h2 id="sheet-sort-title">Sort worksheet range</h2>
+      <label>Worksheet range<input name="range" required maxlength="20" spellcheck="false" placeholder="A1:E8"></label>
+      <label class="sheet-sort-header"><input type="checkbox" name="header" checked> First row is a header</label>
+      <p>Rows move within this range. Keys are applied in the listed order.</p>
+      <div id="sheet-sort-keys"></div>
+      <button type="button" id="sheet-sort-add">Add sort key</button>
+      <p id="sheet-sort-message" role="status"></p>
+      <section id="sheet-sort-results" aria-label="Sort preview" hidden>
+        <table>
+          <thead><tr><th scope="col">Original</th><th scope="col">Destination</th><th scope="col">Key values</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <nav class="sheet-sort-paging" aria-label="Sort preview pages" hidden>
+          <button type="button" id="sheet-sort-back">Previous</button>
+          <span id="sheet-sort-page" role="status"></span>
+          <button type="button" id="sheet-sort-next">Next</button>
+        </nav>
+      </section>
+      <div class="sheet-dialog-actions">
+        <button type="submit" id="sheet-sort-preview">Preview sort</button>
+        <button type="button" class="cta" id="sheet-sort-apply" disabled>Apply sort</button>
+        <button type="button" id="sheet-sort-close">Close</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function setupSheetSort() {
+  const open = $('#sheet-sort-open'), dialog = $('#sheet-sort-dialog'), form = $('#sheet-sort-form')
+  const range = form.elements.range, keys = $('#sheet-sort-keys'), add = $('#sheet-sort-add')
+  const review = $('#sheet-sort-results'), body = review.querySelector('tbody')
+  const preview = $('#sheet-sort-preview'), applySort = $('#sheet-sort-apply'), close = $('#sheet-sort-close')
+  const back = $('#sheet-sort-back'), next = $('#sheet-sort-next'), message = $('#sheet-sort-message')
+  let session
+
+  const sameSheet = current => current && current.prefix === projectPrefix &&
+    current.sheet === currentSheet()?.id && mode === 'docs' && docsView === 'sheets'
+  const hasDraft = current => [...sheetDrafts.values()].some(draft => draft.sheet === current.sheet)
+
+  function sync() {
+    const stale = session && session.revision !== doc.revision
+    const pending = session?.request || session?.saving
+    preview.disabled = !session || Boolean(pending) || stale
+    applySort.disabled = !session?.plan?.can_apply || Boolean(pending) || stale
+    add.disabled = keys.children.length >= 4 || Boolean(session?.saving)
+    close.disabled = Boolean(session?.saving)
+    for (const field of form.querySelectorAll('input,select,[data-remove-sort-key]')) {
+      field.disabled = Boolean(session?.saving)
+    }
+  }
+
+  function resetPreview() {
+    session?.request?.abort()
+    if (session) {
+      session.request = null
+      session.plan = null
+      session.page = 0
+    }
+    review.hidden = true
+    body.replaceChildren()
+    sync()
+  }
+
+  function putKey(column = '', focus = false) {
+    const item = document.createElement('fieldset')
+    item.innerHTML = `<legend>Sort key</legend><div class="sheet-sort-key">
+      <label>Column<input data-sort-column maxlength="2" required spellcheck="false"></label>
+      <label>Direction<select data-sort-order><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
+      <button type="button" data-remove-sort-key>Remove</button></div>`
+    const input = item.querySelector('input')
+    input.value = column
+    keys.append(item)
+    syncKeys()
+    if (focus) input.focus()
+  }
+
+  function syncKeys() {
+    for (const [i, item] of Array.from(keys.children).entries()) {
+      item.querySelector('legend').textContent = `Key ${i + 1}`
+      const remove = item.querySelector('[data-remove-sort-key]')
+      remove.hidden = keys.children.length === 1
+      remove.setAttribute('aria-label',`Remove key ${i + 1}`)
+    }
+    resetPreview()
+  }
+
+  syncSheetSort = () => {
+    open.disabled = !currentSheet() || sheetWorking
+    if (!session || session.saving) return
+    if (!sameSheet(session)) {
+      dialog.close()
+    } else if (session.revision !== doc.revision) {
+      resetPreview()
+      message.textContent = 'The workbook changed. Close and reopen Sort to review the current worksheet.'
+    }
+  }
+
+  open.addEventListener('click', () => {
+    const sheet = currentSheet()
+    if (!sheet || busy || sheetWorking) return
+    session = {prefix:projectPrefix,sheet:sheet.id,revision:doc.revision,page:0}
+    form.reset()
+    range.value = selectedSheetRange()
+    keys.replaceChildren()
+    message.textContent = ''
+    putKey(sheetColumnName(sheetBounds().left))
+    dialog.showModal()
+    range.focus()
+  })
+  add.addEventListener('click', () => putKey('',true))
+  keys.addEventListener('click', event => {
+    const button = event.target.closest('[data-remove-sort-key]')
+    if (!button || keys.children.length < 2) return
+    button.closest('fieldset').remove()
+    syncKeys()
+    add.focus()
+  })
+  form.addEventListener('input', () => {
+    resetPreview()
+    if (session?.revision === doc.revision) message.textContent = ''
+  })
+  close.addEventListener('click', () => dialog.close())
+  dialog.addEventListener('cancel', event => { if (session?.saving) event.preventDefault() })
+  dialog.addEventListener('close', () => {
+    resetPreview()
+    session = undefined
+    focusControl(open) || focusControl($('#sheet-grid'))
+  })
+
+  function displayPage() {
+    const size = 12, offset = session.page * size
+    const pages = Math.ceil(session.plan.rows.length / size)
+    body.replaceChildren()
+    for (const row of session.plan.rows.slice(offset, offset + size)) {
+      const cells = body.insertRow()
+      cells.insertCell().textContent = row.original_row
+      cells.insertCell().textContent = row.destination_row
+      cells.insertCell().textContent = row.values.map(value=>value === null ? 'Blank'
+        : typeof value === 'string' ? JSON.stringify(value) : String(value)).join(' · ')
+    }
+    back.parentElement.hidden = pages < 2
+    back.disabled = session.page === 0
+    next.disabled = session.page + 1 >= pages
+    $('#sheet-sort-page').textContent = `Page ${session.page + 1} of ${pages}`
+    review.hidden = false
+  }
+
+  back.addEventListener('click', () => { session.page--; displayPage() })
+  next.addEventListener('click', () => { session.page++; displayPage() })
+  form.addEventListener('submit', async event => {
+    event.preventDefault()
+    const current = session
+    if (!sameSheet(current) || preview.disabled) return
+    resetPreview()
+    if (hasDraft(current)) {
+      message.textContent = 'Save or discard pending cell edits before previewing.'
+      return
+    }
+    const spec = {sheet:current.sheet,range:range.value.trim(),header:form.elements.header.checked,
+      keys:Array.from(keys.children,item=>({column:item.querySelector('input').value.trim(),order:item.querySelector('select').value}))}
+    const query = new URLSearchParams({...spec,keys:JSON.stringify(spec.keys),revision:current.revision})
+    const request = new AbortController()
+    current.request = request
+    sync()
+    message.textContent = 'Preparing sort preview…'
+    try {
+      const response = await fetch(current.prefix + '/preview-sort-range?' + query,{signal:request.signal,cache:'no-store'})
+      if (response.status === 409) await reloadState()
+      const plan = await jsonReply(response)
+      if (session !== current || request.signal.aborted || plan.revision !== doc.revision) return
+      current.plan = plan
+      current.spec = spec
+      message.textContent = plan.can_apply ? `${plan.moved_rows} of ${plan.rows.length} data rows will move.`
+        : 'The worksheet rows are already in the requested order.'
+      displayPage()
+    } catch (error) {
+      if (session === current && !request.signal.aborted) message.textContent = error.message
+    } finally {
+      if (current.request === request) current.request = null
+      if (session === current) sync()
+    }
+  })
+  applySort.addEventListener('click', async () => {
+    const current = session
+    if (!sameSheet(current) || applySort.disabled || !current.plan) return
+    if (current.revision !== doc.revision || hasDraft(current)) {
+      resetPreview()
+      message.textContent = 'Review the current worksheet before applying the sort.'
+      return
+    }
+    current.saving = true
+    message.textContent = 'Sorting worksheet…'
+    sync()
+    const ok = await sheetEdit([{op:'sort_range',...current.spec}],current.revision)
+    if (session !== current) return
+    current.saving = false
+    if (ok) dialog.close()
+    else {
+      resetPreview()
+      message.textContent = sheetMessage || 'Preview the worksheet again before applying.'
+    }
+  })
+}
+
 let syncSheetFill = () => {}
 
 function sheetFillDialog() {
@@ -27253,6 +27462,7 @@ function sheetStage() {
       <button type="button" id="sheet-pivots-open" aria-label="Pivot reports" aria-haspopup="dialog"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 9h16m-11 0v11m4-7h4m-2-2v4"/></svg><span>Pivot</span></button>
       <button type="button" id="sheet-highlight-open" aria-label="Conditional colors" aria-haspopup="dialog"><span>Highlight</span></button>
       <button type="button" id="sheet-validation-open" aria-label="List validation" aria-haspopup="dialog"><span>Validation</span></button>
+      <button type="button" id="sheet-sort-open" aria-haspopup="dialog">Sort range…</button>
       <button type="button" id="sheet-fill-open" aria-haspopup="dialog">Fill Down…</button>
       <button type="button" id="sheet-split-open" aria-haspopup="dialog">Split column…</button>
       <button type="button" id="sheet-filter-open" aria-haspopup="dialog">Filter rows…</button>
@@ -27309,6 +27519,7 @@ function sheetStage() {
   ${sheetFilterDialog()}
   ${sheetSplitDialog()}
   ${sheetFillDialog()}
+  ${sheetSortDialog()}
   ${sheetValidationDialog()}
   ${sheetHighlightDialog()}
   <dialog id="sheet-dialog" aria-labelledby="sheet-dialog-heading">
@@ -27906,6 +28117,7 @@ function renderSheets() {
   syncSheetFreezeDialog(sheet)
   syncSheetFilter(sheet)
   syncSheetFill()
+  syncSheetSort()
   paintSheetFormatDialog()
 }
 
@@ -28297,6 +28509,7 @@ function setupSheets() {
   setupSheetFormat()
   setupSheetSplit()
   setupSheetFill()
+  setupSheetSort()
   setupSheetCharts()
   setupSheetTables()
   setupSheetPivots()

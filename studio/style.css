@@ -5216,3 +5216,21 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #sheet-fill-form button{min-height:34px}
 #sheet-fill-form .sheet-dialog-actions{flex-wrap:wrap;margin-top:0}
 #sheet-fill-message:empty{display:none}
+
+#sheet-sort-dialog{width:min(510px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:15px}
+#sheet-sort-form,#sheet-sort-keys{display:grid;gap:8px;min-width:0}
+#sheet-sort-form :is(h2,p){margin:0}
+#sheet-sort-form :is(p,label){font-size:12px}
+#sheet-sort-form label{display:grid;gap:3px;min-width:0}
+#sheet-sort-form .sheet-sort-header,.sheet-sort-paging{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.sheet-sort-paging[hidden]{display:none}
+#sheet-sort-form :is(input:not([type=checkbox]),select){width:100%;min-width:0;padding:6px;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:5px;font:inherit}
+#sheet-sort-keys fieldset{min-width:0;margin:0;border:1px solid var(--line);border-radius:6px}
+.sheet-sort-key{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr) auto;gap:6px;align-items:end}
+#sheet-sort-results table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:12px}
+#sheet-sort-results :is(th,td){padding:5px 3px;text-align:left;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#sheet-sort-results :is(th,td):first-child{width:20%}
+#sheet-sort-results :is(th,td):nth-child(2){width:27%}
+#sheet-sort-form button{min-height:34px}
+#sheet-sort-form .sheet-dialog-actions{flex-wrap:wrap;margin-top:0}
+#sheet-sort-message:empty{display:none}

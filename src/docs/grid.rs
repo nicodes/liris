@@ -22,10 +22,12 @@ pub use table::{
     GRID_MAX_TABLE_HEADER_BYTES, GRID_MAX_TABLE_NAME_BYTES, GRID_MAX_TABLES, GRID_TABLE_STYLES,
 };
 mod delimited;
+mod sort;
 mod split;
 use delimited::CsvSeparator;
 pub(crate) use delimited::SheetImport;
 pub use delimited::{DELIMITED_IMPORT_MAX_BYTES, Delimiter};
+pub(crate) use sort::SortRange;
 pub(crate) use split::SplitColumn;
 mod evaluate;
 mod fill;
@@ -306,6 +308,8 @@ pub(super) struct Sheet {
     freeze_import_warning: Option<freeze::FreezeImportWarning>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     range_filter: Option<filter::RangeFilter>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    xlsx_source_merges: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     manually_hidden_rows: std::collections::BTreeSet<u32>,
 }
@@ -668,6 +672,7 @@ impl Document {
                 freeze_panes: Default::default(),
                 freeze_import_warning: None,
                 range_filter: None,
+                xlsx_source_merges: false,
                 manually_hidden_rows: Default::default(),
             })
     }

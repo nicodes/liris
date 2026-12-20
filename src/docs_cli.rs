@@ -17,6 +17,7 @@ pub(crate) mod filter;
 pub(crate) mod find;
 pub(crate) mod freeze;
 pub(crate) mod pivot;
+pub(crate) mod sort;
 pub(crate) mod table;
 
 pub(super) const VERBS: &[&str] = &[
@@ -68,6 +69,8 @@ pub(super) const VERBS: &[&str] = &[
     "start-report",
     "read-report",
     "read-workbook-macros",
+    "preview-sort-range",
+    "sort-range",
     "preview-fill-down",
     "fill-down",
     "read-range-filter",
