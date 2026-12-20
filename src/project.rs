@@ -1604,6 +1604,7 @@ pub enum ProjectEdit {
     Batch(EditBatch),
     SimplifyPath(String, crate::SimplifyPathOptions),
     AudioKeys(crate::AudioKeyOptions, bool),
+    PointTrack(crate::PointTrackRequest),
     LevelControls(crate::LevelControlEdit),
     DrawPerspective(crate::DrawPerspectiveEdit),
     ArtworkGuides(crate::ArtworkGuideEdit),
@@ -2546,6 +2547,19 @@ impl ProjectFile {
                 edited
                     .edit_level_controls(edit)
                     .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::PointTrack(request) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Point tracking requires an expected revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .apply_point_track(&request)
+                    .map_err(ProjectError::InvalidEdit)?;
+                edited.validate().map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }
             ProjectEdit::AudioKeys(options, replace) => {

@@ -957,6 +957,12 @@ pub(super) fn help() -> Value {
         "cli_describe":"liris photo describe heal"
     });
     help["audio_recording"] = audio_recording::help();
+    help["point_track"] = json!({
+        "frame":"GET [PROJECT_PREFIX]/point-track.png?revision=N&source=ID&board=ID&frame=N",
+        "preview":"POST [PROJECT_PREFIX]/preview-point-track",
+        "apply":"POST [PROJECT_PREFIX]/apply-point-track",
+        "payload":"{revision,request:{options,application?,replace?}}"
+    });
     help["audio_keys"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-audio-keys",
         "accept":"POST [PROJECT_PREFIX]/bake-audio-keys",
@@ -1183,6 +1189,29 @@ impl Studio {
             ));
         }
         let (id, endpoint) = project_route(path);
+        if endpoint == "point-track.png" {
+            let (revision, mut fields) =
+                revision_query_fields(query, "Point tracking source frame")?;
+            let source = fields
+                .remove("source")
+                .ok_or_else(|| ApiError::invalid("Expected a tracking source layer"))?;
+            let board = fields
+                .remove("board")
+                .ok_or_else(|| ApiError::invalid("Expected an artboard"))?;
+            let frame = fields
+                .remove("frame")
+                .and_then(|frame| frame.parse::<u32>().ok())
+                .ok_or_else(|| ApiError::invalid("Expected a zero-based frame number"))?;
+            if !fields.is_empty() {
+                return Err(ApiError::invalid("Unexpected point tracking frame options"));
+            }
+            let (_, path) = self.map_project(id)?;
+            let _worker = point_track_worker()?;
+            let data = ProjectFile::new(path)
+                .point_track_frame(revision, &source, &board, frame)
+                .map_err(ApiError::edit)?;
+            return Ok(response(StatusCode::OK, PNG, data));
+        }
         if endpoint == "markers.csv" {
             let revision = required_revision(query, "Marker CSV export")?;
             let (info, path) = self.map_project(id)?;
@@ -3656,6 +3685,7 @@ enum Post {
     SelectionTransfer(Option<String>, SelectionTransfer),
     SimplifyPath(Option<String>, bool),
     AudioKeys(Option<String>, bool),
+    PointTrack(Option<String>, bool),
     LevelControls(Option<String>, bool),
     DrawPerspective(Option<String>, bool),
     ArtworkGuides(Option<String>, bool),
@@ -3908,6 +3938,17 @@ impl Post {
             return Ok(Self::LevelControls(
                 project.map(str::to_owned),
                 endpoint == "preview-level-control",
+            ));
+        }
+        if matches!(endpoint, "preview-point-track" | "apply-point-track") {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Point tracking uses a revision-guarded JSON body",
+                ));
+            }
+            return Ok(Self::PointTrack(
+                project.map(str::to_owned),
+                endpoint == "preview-point-track",
             ));
         }
         if matches!(endpoint, "preview-audio-keys" | "bake-audio-keys") {
@@ -5371,6 +5412,13 @@ fn dxf_query(query: Option<&str>, accepts_loss: bool, label: &str) -> ApiResult<
         }
     }
     Ok((revision.ok_or_else(invalid)?, allow_loss.unwrap_or(false)))
+}
+
+fn point_track_worker() -> ApiResult<std::sync::MutexGuard<'static, ()>> {
+    static WORKER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    WORKER
+        .try_lock()
+        .map_err(|_| ApiError::invalid("Studio is already rendering a point track. Try again."))
 }
 
 fn required_revision(query: Option<&str>, operation: &str) -> ApiResult<u64> {
@@ -6885,6 +6933,7 @@ where
         Post::SketchCorner(..) => (JSON, 4096, "Expected bounded sketch corner specification"),
         Post::LevelControls(..) => (JSON, 4096, "Expected bounded audio level control options"),
         Post::AudioKeys(..) => (JSON, 4096, "Expected bounded audio key options"),
+        Post::PointTrack(..) => (JSON, 4096, "Expected bounded point tracking options"),
         Post::SimplifyPath(..) => (JSON, 4096, "Expected bounded path simplification options"),
         Post::RevisionReview(..) | Post::NamedVersion(..) => (
             JSON,

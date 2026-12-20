@@ -8,6 +8,11 @@ use serde_json::Value;
 use super::{AUDIO_MAX_END, Document, Layer, Matrix, Shape, present};
 
 mod audio_keys;
+mod point_track;
+pub use point_track::{
+    POINT_TRACK_MAX_FRAMES, PointTrackApplication, PointTrackOptions, PointTrackPlan,
+    PointTrackRequest,
+};
 pub(crate) mod captions;
 mod cuts;
 pub use audio_keys::{

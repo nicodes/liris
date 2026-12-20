@@ -28,6 +28,7 @@ mod org_cli;
 mod path_cli;
 mod pdf_cli;
 mod photo;
+mod point_track_cli;
 mod preferences_cli;
 mod report_cli;
 mod revision_cli;
@@ -304,8 +305,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         return Ok(description);
     }
     if workspace == Workspace::Video
-        && let Some(description) =
-            audio_keys_cli::describe(verb).or_else(|| level_controls_cli::describe(verb))
+        && let Some(description) = audio_keys_cli::describe(verb)
+            .or_else(|| level_controls_cli::describe(verb))
+            .or_else(|| point_track_cli::describe(verb))
     {
         return Ok(description);
     }
@@ -5280,6 +5282,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Video && level_controls_cli::VERBS.contains(&input[0].as_str()) {
         return level_controls_cli::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Video && point_track_cli::VERBS.contains(&input[0].as_str()) {
+        return point_track_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Video && audio_keys_cli::VERBS.contains(&input[0].as_str()) {
         return audio_keys_cli::run(&input[0], &input[1..]);

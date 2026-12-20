@@ -15,6 +15,7 @@ impl Studio {
             | Post::StripSilence(..)
             | Post::LevelControls(..)
             | Post::AudioKeys(..)
+            | Post::PointTrack(..)
             | Post::RecordAudio(..)
             | Post::ImportMidi(..)
             | Post::MidiInfo(..)
@@ -154,6 +155,30 @@ impl Studio {
                             Some(request.revision),
                             ProjectEdit::LevelControls(request.edit),
                         )
+                        .map_err(ApiError::edit)?;
+                    json!({"revision":saved.revision})
+                };
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::PointTrack(project, preview) => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Input {
+                    revision: u64,
+                    request: liris::PointTrackRequest,
+                }
+                let (_, path) = self.map_project(project.as_deref())?;
+                let file = ProjectFile::new(path);
+                let input: Input = decode(&body, "Invalid point track options")?;
+                let _worker = point_track_worker()?;
+                let result = if preview {
+                    let plan = file
+                        .preview_point_track(input.revision, &input.request)
+                        .map_err(ApiError::edit)?;
+                    json!({"revision":input.revision,"plan":plan})
+                } else {
+                    let saved = file
+                        .update(Some(input.revision), ProjectEdit::PointTrack(input.request))
                         .map_err(ApiError::edit)?;
                     json!({"revision":saved.revision})
                 };

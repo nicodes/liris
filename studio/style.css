@@ -4087,3 +4087,13 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #command-finder pre{white-space:pre-wrap;background:var(--surface);padding:6px}
 .command-finder-actions{display:flex;flex-wrap:wrap;gap:5px}
 @container (max-width:1020px){#command-finder-open span{display:none}#command-finder-open{padding:6px}}
+
+#point-track-dialog{width:min(620px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto}
+.point-track-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+#point-track-dialog label{display:grid;gap:4px;min-width:0}
+#point-track-dialog :is(input,select):not([type=checkbox]){width:100%;min-width:0}
+#point-track-dialog .point-track-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+#point-track-dialog svg{display:block;width:100%;max-height:265px;background:var(--canvas);cursor:crosshair}
+#point-track-dialog [hidden]{display:none}
+#point-track-dialog .point-track-replace:not([hidden]){display:flex;align-items:center}
+#point-track-dialog [data-track-status]{overflow-wrap:anywhere}

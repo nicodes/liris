@@ -16953,6 +16953,125 @@ fn docs_slide_gif_exports_ranges_and_guards_destinations() {
 }
 
 #[test]
+fn docs_slide_table_edits_keep_track_geometry_and_guard_history() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&["add-slide", PROJECT, "brief", "--layout", "blank"]);
+    let spec = json!({
+        "name":"Survey table","bounds":[80,110,600,180],"rows":2,"columns":3,
+        "changes":[{"op":"set-cells","cells":[{"row":0,"column":0,"text":"Café trail"},
+            {"row":1,"column":2,"text":"High\nridge","fill":"#F6C55B","align":"right","vertical":"bottom"}]},
+            {"op":"set-style","header_row":true,"banded_rows":true}]
+    });
+    fs::write(workspace.0.join("create-table.json"), spec.to_string()).unwrap();
+    let added = docs(&[
+        "add-slide-table",
+        PROJECT,
+        "brief",
+        "survey",
+        "create-table.json",
+    ]);
+    let revision = added["revision"].as_u64().unwrap().to_string();
+    assert_eq!(added["object"]["content"]["table"]["rows"], json!([90.0, 90.0]));
+    assert_eq!(
+        added["object"]["content"]["table"]["columns"],
+        json!([200.0, 200.0, 200.0])
+    );
+    assert_eq!(
+        added["object"]["content"]["table"]["cells"][1][2]["text"],
+        "High\nridge"
+    );
+
+    let edit = json!([{"op":"insert-track","axis":"row","index":0,"after":true},
+        {"op":"resize-track","axis":"column","index":0,"size":250,"keep_total":true},
+        {"op":"remove-track","axis":"column","index":1}]);
+    fs::write(workspace.0.join("edit-table.json"), edit.to_string()).unwrap();
+    let edited = docs(&[
+        "set-slide-table",
+        PROJECT,
+        "brief",
+        "survey",
+        "edit-table.json",
+        "--if-revision",
+        &revision,
+    ]);
+    assert_eq!(edited["object"]["bounds"], json!([80.0, 110.0, 450.0, 270.0]));
+    let table = &edited["object"]["content"]["table"];
+    assert_eq!(table["columns"], json!([250.0, 200.0]));
+    assert_eq!(table["cells"][2][1]["text"], "High\nridge");
+    assert_eq!(table["cells"][2][1]["vertical"], "bottom");
+    assert_eq!(
+        docs(&["read-slide-table", PROJECT, "brief", "survey"]),
+        edited
+    );
+    let persisted = fs::read(workspace.0.join(PROJECT)).unwrap();
+    fs::write(
+        workspace.0.join("invalid-table.json"),
+        json!([
+            {"op":"set-cells","cells":[{"row":0,"column":0,"text":"Changed"}]},
+            {"op":"resize-track","axis":"row","index":0,"size":8}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    fail(&[
+        "set-slide-table",
+        PROJECT,
+        "brief",
+        "survey",
+        "invalid-table.json",
+    ]);
+    fs::write(
+        workspace.0.join("overflow-table.json"),
+        json!([
+            {"op":"set-cells","cells":[{"row":0,"column":0,"text":"long title. ".repeat(75)}]}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    fail(&[
+        "set-slide-table",
+        PROJECT,
+        "brief",
+        "survey",
+        "overflow-table.json",
+    ]);
+    fail(&[
+        "set-slide-table",
+        PROJECT,
+        "brief",
+        "survey",
+        "edit-table.json",
+        "--if-revision",
+        &revision,
+    ]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), persisted);
+    docs(&["render-slide", PROJECT, "brief", "table.png"]);
+    docs(&["export-slides", PROJECT, "table.pdf"]);
+    assert!(
+        fs::read(workspace.0.join("table.png"))
+            .unwrap()
+            .starts_with(b"\x89PNG")
+    );
+    assert!(
+        fs::read(workspace.0.join("table.pdf"))
+            .unwrap()
+            .starts_with(b"%PDF-")
+    );
+    fail(&["export-slides", PROJECT, "table.pptx"]);
+    assert!(!workspace.0.join("table.pptx").exists());
+    docs(&["undo", PROJECT]);
+    assert_eq!(
+        docs(&["read-slide-table", PROJECT, "brief", "survey"])["object"],
+        added["object"]
+    );
+    docs(&["remove-slide-object", PROJECT, "brief", "survey"]);
+    docs(&["export-slides", PROJECT, "clean.pptx"]);
+}
+
+#[test]
 fn docs_slide_pdf_reports_page_geometry_and_protects_destinations() {
     let workspace = Workspace::new();
     let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
@@ -36023,4 +36142,207 @@ fn photo_layer_comps_preview_restore_fields_and_skip_reused_ids() {
     let reapplied = state();
     assert_eq!(reapplied["x"], retained["x"]);
     assert_eq!(reapplied["visible"], retained["visible"]);
+}
+
+#[test]
+fn video_point_tracking_follows_and_stabilizes_imported_motion_and_stops_on_loss() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("video", args);
+    for (case, project) in [
+        ("moving", PROJECT),
+        ("lost", "lost.json"),
+        ("repeating", "repeat.json"),
+    ] {
+        let directory = workspace.0.join(case);
+        fs::create_dir(&directory).unwrap();
+        for frame in 0..9 {
+            let mut pixels = [19, 31, 44].repeat(96 * 72);
+            let center_x = 26 + 2 * frame;
+            let center_y = 25 + frame;
+            let draw = case != "lost" || frame < 5;
+            let count = if !draw {
+                0
+            } else if case == "repeating" && frame > 0 {
+                2
+            } else {
+                1
+            };
+            for marker in 0..count {
+                for j in 0..11 {
+                    for i in 0..11 {
+                        let x = center_x + marker * 13 + i - 5;
+                        let y = center_y + j - 5;
+                        let at = (y * 96 + x) * 3;
+                        for (channel, (a, b)) in
+                            [(37, 53), (67, 17), (11, 73)].into_iter().enumerate()
+                        {
+                            pixels[at + channel] =
+                                (((i * a + j * b + (i ^ j) * 19 + 40) % 226) + 30) as u8;
+                        }
+                    }
+                }
+            }
+            let mut encoder = png::Encoder::new(
+                fs::File::create(directory.join(format!("frame-{frame:03}.png"))).unwrap(),
+                96,
+                72,
+            );
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&pixels)
+                .unwrap();
+        }
+        video(&["new", project, "--width", "96", "--height", "72"]);
+        video(&["set-timeline", project, "--fps", "10", "--frames", "9"]);
+        video(&[
+            "place-sequence",
+            project,
+            "footage",
+            case,
+            "--if-revision",
+            "1",
+        ]);
+    }
+    workspace.workspace_ok(
+        "draw",
+        &[
+            "create",
+            PROJECT,
+            "rectangle",
+            "follower",
+            "--x",
+            "12",
+            "--y",
+            "16",
+            "--width",
+            "8",
+            "--height",
+            "8",
+        ],
+    );
+    let rev = || workspace.inspect()["revision"].to_string();
+    let run = |verb, project, request: &Value, revision: &str| {
+        video(&[
+            verb,
+            project,
+            &request.to_string(),
+            "--if-revision",
+            revision,
+        ])
+    };
+    let options = json!({"source":"footage","board":"main","anchor":4,"point":[34,29],"from":0,"through":8,"search_radius":18});
+    let follow =
+        json!({"options":options,"application":{"mode":"follow","target":"follower","align":true}});
+    let file = workspace.0.join(PROJECT);
+    let unchanged = fs::read(&file).unwrap();
+    let base = rev();
+    let plan = run("preview-point-track", PROJECT, &follow, &base);
+    assert_eq!(fs::read(&file).unwrap(), unchanged);
+    assert_eq!(plan["plan"]["complete"], true);
+    for frame in 0..9 {
+        assert_eq!(
+            plan["plan"]["samples"][frame]["pixel"],
+            json!([26 + frame * 2, 25 + frame])
+        );
+        assert_eq!(
+            plan["plan"]["keys"]["frames"][frame]["x"],
+            26.0 + frame as f64 * 2.0
+        );
+    }
+    fail(&[
+        "apply-point-track",
+        PROJECT,
+        &follow.to_string(),
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(fs::read(&file).unwrap(), unchanged);
+    run("apply-point-track", PROJECT, &follow, &base);
+    let saved = video(&["sample", PROJECT, "--frame", "8"]);
+    assert_eq!(saved["layers"][1]["x"], 42.0);
+    assert_eq!(saved["layers"][1]["y"], 33.0);
+
+    let mut guarded = follow.clone();
+    guarded["options"]["from"] = json!(2);
+    guarded["options"]["through"] = json!(6);
+    let guard = run("preview-point-track", PROJECT, &guarded, &rev());
+    assert_eq!(
+        guard["plan"]["keys"]["replace_frames"],
+        json!([2, 3, 4, 5, 6])
+    );
+    let unchanged = fs::read(&file).unwrap();
+    fail(&[
+        "apply-point-track",
+        PROJECT,
+        &guarded.to_string(),
+        "--if-revision",
+        &rev(),
+    ]);
+    assert_eq!(fs::read(&file).unwrap(), unchanged);
+    guarded["replace"] = json!(true);
+    guarded["application"]["align"] = json!(false);
+    run("apply-point-track", PROJECT, &guarded, &rev());
+    assert_eq!(
+        video(&["sample", PROJECT, "--frame", "8"])["layers"][1]["x"],
+        42.0
+    );
+
+    let stabilize = json!({"options":{"source":"footage","board":"main","anchor":0,"point":[26,25],"from":0,"through":8},
+        "application":{"mode":"stabilize"}});
+    run("apply-point-track", PROJECT, &stabilize, &rev());
+    let proof = run(
+        "preview-point-track",
+        PROJECT,
+        &json!({"options":stabilize["options"]}),
+        &rev(),
+    );
+    assert_eq!(proof["plan"]["complete"], true);
+    assert!(
+        proof["plan"]["samples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|sample| sample["pixel"] == json!([26, 25]))
+    );
+    assert_eq!(
+        video(&["sample", PROJECT, "--frame", "8"])["layers"][0]["x"],
+        -16.0
+    );
+    video(&["undo", PROJECT, "--if-revision", &rev()]);
+    assert_eq!(
+        video(&["sample", PROJECT, "--frame", "8"])["layers"][0]["x"],
+        0.0
+    );
+    video(&["redo", PROJECT, "--if-revision", &rev()]);
+    assert_eq!(
+        video(&["sample", PROJECT, "--frame", "8"])["layers"][0]["y"],
+        -8.0
+    );
+
+    for (project, frame, status) in [
+        ("lost.json", 5, "low_score"),
+        ("repeat.json", 1, "ambiguous"),
+    ] {
+        let request = json!({"options":{"source":"footage","board":"main","anchor":0,"point":[26,25],"from":0,
+            "through":8,"search_radius":18},"application":{"mode":"stabilize"}});
+        let path = workspace.0.join(project);
+        let unchanged = fs::read(&path).unwrap();
+        let plan = run("preview-point-track", project, &request, "2");
+        assert_eq!(plan["plan"]["complete"], false);
+        assert_eq!(plan["plan"]["samples"][frame]["status"], status);
+        assert_eq!(plan["plan"]["samples"][8]["status"], "unreached");
+        assert!(plan["plan"]["keys"].is_null());
+        fail(&[
+            "apply-point-track",
+            project,
+            &request.to_string(),
+            "--if-revision",
+            "2",
+        ]);
+        assert_eq!(fs::read(&path).unwrap(), unchanged);
+    }
 }

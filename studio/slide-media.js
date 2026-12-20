@@ -3,7 +3,7 @@ const SlideMedia=(()=>{
   const form=(id,body,label)=>`<form id="slide-media-${id}">${body}<button type="submit">${label}</button></form>`
   const coords=(id,names,step)=>names.map((name,i)=>`<label>${name}<input id="slide-media-${id}-${i}" type="number" step="${step}"></label>`).join('')
   const markup=()=>`<dialog id="slide-media-dialog" aria-labelledby="slide-media-heading">
-    <header class="master-editor-toolbar"><h2 id="slide-media-heading">Slide pictures and charts</h2><button id="slide-media-close">Close</button></header>
+    <header class="master-editor-toolbar"><h2 id="slide-media-heading">Slide objects</h2><button id="slide-media-close">Close</button></header>
     <div class="master-editor-toolbar"><button id="slide-media-reload">Reload saved slide</button><button id="slide-media-undo">Undo</button><button id="slide-media-redo">Redo</button></div>
     <p id="slide-media-status" role="status"></p><p id="slide-media-error" role="alert" hidden></p>
     <div class="master-editor-grid"><section aria-label="Slide artwork">
@@ -17,6 +17,48 @@ const SlideMedia=(()=>{
       ${form('position',`<label>Name and alternative text<input id="slide-media-name" maxlength="256"></label>
         <div class="master-editor-fields">${coords('box',['Left (pt)','Top (pt)','Width (pt)','Height (pt)'],'any')}</div>
         <fieldset id="slide-media-crop"><legend>Picture crop fractions</legend><div class="master-editor-fields">${coords('crop',['Left','Top','Right','Bottom'],'any')}</div></fieldset>`,'Save object')}
+      </details><details id="slide-media-table-panel"><summary>Slide tables</summary>
+      <form id="slide-media-add-table">
+        <div class="master-editor-fields">
+          <label>Rows<input id="slide-media-table-rows" type="number" min="1" max="24" value="2" required></label>
+          <label>Columns<input id="slide-media-table-columns" type="number" min="1" max="16" value="3" required></label>
+        </div>
+        <button type="submit" class="cta">Add table</button>
+      </form>
+      <div id="slide-media-table-settings" hidden>
+        <form id="slide-media-table-style">
+          <label><input id="slide-media-table-header" type="checkbox"> Header row</label>
+          <label><input id="slide-media-table-bands" type="checkbox"> Band rows</label>
+          <button type="submit">Save table style</button>
+        </form>
+        <form id="slide-media-table-cell">
+          <div class="master-editor-fields">
+            <label>Cell row<select id="slide-media-table-row"></select></label>
+            <label>Cell column<select id="slide-media-table-column"></select></label>
+          </div>
+          <label>Cell text<textarea id="slide-media-cell-text" rows="3" maxlength="1024"></textarea></label>
+          <div class="master-editor-fields">
+            <label>Horizontal alignment<select id="slide-media-cell-align"><option>left</option><option>center</option><option>right</option></select></label>
+            <label>Vertical alignment<select id="slide-media-cell-vertical"><option>top</option><option>middle</option><option>bottom</option></select></label>
+          </div>
+          <label><input id="slide-media-cell-custom-fill" type="checkbox"> Custom fill</label>
+          <label>Cell fill<input id="slide-media-cell-fill" type="color"></label>
+          <button type="submit" class="cta">Save cell</button>
+        </form>
+        <details><summary>Rows and columns</summary>
+          <form id="slide-media-table-tracks">
+            <label>Axis<select id="slide-media-track-axis"><option>row</option><option>column</option></select></label>
+            <label>Track<select id="slide-media-track-index"></select></label>
+            <label>Size (pt)<input type="number" id="slide-media-track-size" min="12" step="any" required></label>
+            <label><input id="slide-media-track-total" type="checkbox"> Keep table width</label>
+            <div class="master-editor-toolbar">
+              <button type="submit">Resize track</button>
+              <button type="button" id="slide-media-track-insert">Insert after</button>
+              <button type="button" id="slide-media-track-remove">Delete track</button>
+            </div>
+          </form>
+        </details>
+      </div>
       </details><details><summary>Chart data</summary>
       ${form('chart',`<label>Chart type<select id="slide-media-kind"><option>column</option><option>bar</option><option>line</option><option>area</option></select></label>
       <label>Title <input id="slide-media-title" maxlength="256"></label><label>Legend<select id="slide-media-legend"><option>bottom</option><option>top</option><option>left</option><option>right</option><option>none</option></select></label>
@@ -54,6 +96,7 @@ const SlideMedia=(()=>{
   function mount(api) {
     const dialog=q('dialog')
     let state, controller
+    let tableCell=[0,0], trackIndex=0
     const el=(id,event,fn)=>q(id).addEventListener(event,fn)
     const value=id=>q(id).value
     const put=(id,value)=>{q(id).value=value??''}
@@ -68,6 +111,50 @@ const SlideMedia=(()=>{
       let i=1;while(state.objects.some(x=>x.id===kind+'-'+i)) i++
       return kind+'-'+i
     }
+    const tableObject=()=>selected()?.content.table
+    const tableEdit=changes=>{
+      const object=selected()
+      if(object?.content.kind==='table') update(()=>({kind:'set-table',id:object.id,changes}))
+    }
+    function trackFields() {
+      const table=tableObject()
+      if(!table) return
+      const axis=value('track-axis')
+      const tracks=axis==='row' ? table.rows : table.columns
+      trackIndex=Math.min(trackIndex,tracks.length-1)
+      q('track-index').replaceChildren(...tracks.map((_,i)=>new Option(String(i+1),String(i))))
+      put('track-index',trackIndex)
+      put('track-size',tracks[trackIndex])
+      q('track-total').disabled=axis!=='column'||trackIndex===tracks.length-1
+      if(q('track-total').disabled) q('track-total').checked=false
+      q('track-remove').disabled=tracks.length<=1
+    }
+    function cellFields() {
+      const table=tableObject()
+      if(!table) return
+      const [row,column]=tableCell
+      const cell=table.cells[row][column]
+      put('cell-text',cell.text)
+      put('cell-align',cell.align)
+      put('cell-vertical',cell.vertical)
+      q('cell-custom-fill').checked=Boolean(cell.fill)
+      put('cell-fill',cell.fill||'#ffffff')
+      q('cell-fill').disabled=!cell.fill
+    }
+    function tableFields() {
+      const table=tableObject()
+      q('table-settings').hidden=!table
+      if(!table) return
+      for(const [axis,items,i] of [['row',table.rows,0],['column',table.columns,1]]) {
+        tableCell[i]=Math.min(tableCell[i],items.length-1)
+        q('table-'+axis).replaceChildren(...items.map((_,index)=>new Option(String(index+1),String(index))))
+        put('table-'+axis,tableCell[i])
+      }
+      q('table-header').checked=table.style.header_row
+      q('table-bands').checked=table.style.banded_rows
+      cellFields()
+      trackFields()
+    }
     function fields() {
       const object=selected(), content=object?.content, chart=content?.chart
       put('name',object?.name);fill('box',object?.bounds);fill('crop',content?.crop)
@@ -81,6 +168,7 @@ const SlideMedia=(()=>{
       const index=state.objects.indexOf(object)
       button('back',index>0);button('front',index>=0&&index+1<state.objects.length);button('remove',index>=0)
       q('chart').querySelector('button').textContent=chart?'Save chart data':'Add new chart'
+      tableFields()
     }
     async function load(id) {
       controller?.abort();controller=new AbortController()
@@ -125,7 +213,7 @@ const SlideMedia=(()=>{
     el('close','click',()=>dialog.close())
     dialog.addEventListener('close',()=>{controller?.abort();q('preview').removeAttribute('src');document.getElementById('open-slide-media').focus({preventScroll:true})})
     el('reload','click',async()=>{try{await api.reload();if(dialog.open) await load(value('object'))}catch(error){stop(error.message)}})
-    el('object','change',fields)
+    el('object','change',()=>{tableCell=[0,0];trackIndex=0;fields()})
     el('preview','error',()=>{if(dialog.open&&!q('preview').hidden)stop('Saved preview is unavailable for this revision.')})
     for(const action of ['undo','redo']) el(action,'click',()=>update(()=>action))
     el('remove','click',()=>{if(selected()) update(()=>({kind:'remove-object',id:value('object')}),'')})
@@ -150,6 +238,28 @@ const SlideMedia=(()=>{
         return replacing?{kind:'replace-image',id,data}:{kind:'place-image',id,data,name:file.name}
       },id)
     })
+    submit('add-table',()=>{
+      const id=newId('table')
+      tableCell=[0,0];trackIndex=0
+      update(()=>({kind:'add-table',id,name:'Table',bounds:[160,110,640,300],
+        rows:Number(value('table-rows')),columns:Number(value('table-columns'))}),id)
+    })
+    submit('table-style',()=>tableEdit([{op:'set-style',header_row:q('table-header').checked,banded_rows:q('table-bands').checked}]))
+    for(const [axis,i] of [['row',0],['column',1]]) {
+      el('table-'+axis,'change',()=>{tableCell[i]=Number(value('table-'+axis));cellFields()})
+    }
+    el('cell-custom-fill','change',()=>{q('cell-fill').disabled=!q('cell-custom-fill').checked})
+    submit('table-cell',()=>tableEdit([{op:'set-cells',cells:[{
+      row:tableCell[0],column:tableCell[1],text:value('cell-text'),
+      align:value('cell-align'),vertical:value('cell-vertical'),
+      ...(q('cell-custom-fill').checked?{fill:value('cell-fill')}:{clear_fill:true})
+    }]}]))
+    el('track-axis','change',()=>{trackIndex=0;trackFields()})
+    el('track-index','change',()=>{trackIndex=Number(value('track-index'));trackFields()})
+    submit('table-tracks',()=>tableEdit([{op:'resize-track',axis:value('track-axis'),index:trackIndex,
+      size:Number(value('track-size')),keep_total:!q('track-total').disabled&&q('track-total').checked}]))
+    el('track-insert','click',()=>tableEdit([{op:'insert-track',axis:value('track-axis'),index:trackIndex,after:true}]))
+    el('track-remove','click',()=>tableEdit([{op:'remove-track',axis:value('track-axis'),index:trackIndex}]))
     submit('chart',()=>{
       const existing=selected()?.content.kind==='chart'?selected():null
       const id=existing?.id||newId('chart')

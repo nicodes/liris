@@ -7,7 +7,7 @@ use flate2::{Compression, write::ZlibEncoder};
 use sha2::{Digest, Sha256};
 
 use super::{File, Search, draw_path, draw_text, rgb, searchable_text};
-use crate::docs::slides::media::{Content, Object, Picture, chart_art, image_frame};
+use crate::docs::slides::media::{Content, Object, Picture, image_frame, object_art};
 
 #[derive(Default)]
 pub(super) struct Media {
@@ -42,8 +42,8 @@ impl Media {
                 let [x, y, w, h] = object.bounds;
                 writeln!(output, "{x:.5} {y:.5} {w:.5} {h:.5} re f")
             }
-            Content::Chart { chart } => {
-                let art = chart_art(chart, object.bounds).map_err(io::Error::other)?;
+            Content::Chart { .. } | Content::Table { .. } => {
+                let art = object_art(object).map_err(io::Error::other)?;
                 for (path, color) in art.shapes {
                     rgb(output, color)?;
                     draw_path(output, &path)?;

@@ -416,6 +416,7 @@ function mount() {
         <button type="button" id="font-collections-open" aria-haspopup="dialog" hidden>${icon('art-text')}Project fonts…</button>
         <button type="button" data-action="draw-appearance-open" aria-haspopup="dialog" hidden>${icon('paintbrush')}Patterns and live effects…</button>
         <button type="button" data-action="artwork-guides-open" aria-haspopup="dialog" hidden>Layout guides…</button>
+        <button type="button" data-action="point-track-open" aria-haspopup="dialog" hidden>Track point…</button>
         <button type="button" data-action="draw-perspective-open" aria-haspopup="dialog" hidden>Perspective grid…</button>
         <button type="button" data-action="draw-compounds-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Compounds and Pathfinder…</button>
         <button type="button" data-action="canvas-components-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Components…</button>
@@ -793,7 +794,7 @@ function mount() {
       <button type="button" data-action="view-fit:artboard"><span>Fit artboard</span><kbd>0</kbd></button>
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -5387,6 +5388,7 @@ function syncWorkspace() {
   for (const action of ['place-smart', 'place-smart-stack', 'photo-layer-comps']) $('#project-menu [data-action="' + action + '"]').hidden = !photo
   $('#project-menu [data-action="draw-compounds-open"]').hidden = mode !== 'draw'
   $('#project-menu [data-action="artwork-guides-open"]').hidden = !['draw','canvas'].includes(mode)
+  $('#project-menu [data-action="point-track-open"]').hidden = mode !== 'video'
   $('#project-menu [data-action="draw-perspective-open"]').hidden = mode !== 'draw'
   $('#project-menu [data-action="draw-appearance-open"]').hidden = mode !== 'draw'
   for (const control of document.querySelectorAll('[data-vector-pdf], [data-draw-animation]')) control.hidden=mode!=='draw'
@@ -9853,6 +9855,260 @@ function audioKeysDialog() {
       <button type="button" class="cta" data-audio-keys-bake disabled>Bake keys</button>
     </div>
   </dialog>`
+}
+
+function pointTrackDialog() {
+  return `<dialog id="point-track-dialog" aria-labelledby="point-track-title">
+    <header class="line between"><h2 id="point-track-title">Track point</h2><button type="button" data-track-close>Close</button></header>
+    <form data-track-form>
+      <div class="point-track-fields">
+        <label>Source footage<select name="source" required></select></label>
+        <label>Application<select name="action"><option value="">Preview only</option><option value="follow">Follow with offset</option><option value="align">Attach target origin</option><option value="stabilize">Stabilize source</option></select></label>
+        <label data-track-target hidden>Target layer<select name="target"></select></label>
+        <label>Anchor frame<input name="anchor" type="number" min="0" step="1" required></label>
+        <label>First frame<input name="from" type="number" min="0" step="1" required></label>
+        <label>Last frame<input name="through" type="number" min="1" step="1" required></label>
+        <label>Point X<input name="x" type="number" min="0" step="1" required></label>
+        <label>Point Y<input name="y" type="number" min="0" step="1" required></label>
+        <label>Search radius<input name="radius" type="number" min="1" max="18" step="1" value="12" required></label>
+        <label>Minimum score<input name="score" type="number" min=".5" max=".98" step=".01" value=".82" required></label>
+      </div>
+      <p data-track-board></p>
+      <svg data-track-image hidden role="img" aria-label="Source footage and point trajectory">
+        <image data-track-underlay></image><g data-track-overlay></g>
+      </svg>
+      <label data-track-review hidden>Review frame<input type="range" data-track-slider></label>
+      <button type="button" data-track-reanchor hidden>Set reviewed frame as anchor</button>
+      <p data-track-sample></p>
+      <label class="point-track-replace" data-track-replace hidden><input name="replace" type="checkbox"> Replace these position keys</label>
+      <div class="point-track-actions">
+        <button type="submit" data-track-preview disabled>Preview track</button>
+        <button type="button" data-track-apply disabled>Apply track</button>
+        <button type="button" data-track-reload>Reload project</button>
+      </div>
+    </form>
+    <p data-track-status role="status"></p>
+  </dialog>`
+}
+
+function openPointTrack() {
+  if (mode!=='video' || !doc.timeline || busy) return
+  stopVideo()
+  const dialog=$('#point-track-dialog'), field=name=>dialog.querySelector('[data-track-'+name+']')
+  const form=field('form'), f=form.elements, image=field('image'), overlay=field('overlay')
+  const status=field('status'), sampleStatus=field('sample'), apply=field('apply')
+  const board=activeBoard()
+  let revision=doc.revision, frame=0, dimensions, ready=false, plan, reviewed
+  let previewSerial=0, loadSerial=0, frameRequest, blob, pending=false
+  function updateApply() {
+    field('preview').disabled=!ready || pending
+    apply.disabled=!ready || pending || !plan?.keys || !reviewed ||
+      (Boolean(plan.keys.replace_frames.length) && !f.replace.checked)
+  }
+  function invalidate() {
+    previewSerial++
+    plan=null
+    reviewed=null
+    field('review').hidden=true
+    field('reanchor').hidden=true
+    field('replace').hidden=true
+    f.replace.checked=false
+    sampleStatus.textContent=''
+    updateApply()
+    paint()
+  }
+  function paint() {
+    overlay.replaceChildren()
+    if (!dimensions) return
+    const points=plan?.samples?.filter(sample=>sample.pixel).map(sample=>sample.pixel) ?? []
+    if (points.length>1) overlay.append(svgEl('polyline',{
+      points:points.map(point=>point.map(value=>value+.5).join(',')).join(' '),
+      fill:'none',stroke:'#57e4aa','stroke-width':2,'vector-effect':'non-scaling-stroke',
+    }))
+    const sample=plan?.samples?.find(sample=>sample.frame===frame)
+    const point=sample?.pixel ?? (frame===f.anchor.valueAsNumber && f.x.value && f.y.value ? [f.x.valueAsNumber,f.y.valueAsNumber] : null)
+    if (point) overlay.append(svgEl('circle',{
+      cx:point[0]+.5,cy:point[1]+.5,r:5,fill:'none',stroke:'#ffdb69','stroke-width':2,'vector-effect':'non-scaling-stroke',
+    }))
+    if (sample) sampleStatus.textContent=`Frame ${frame} · ${sample.status.replaceAll('_',' ')}${sample.score===null?'':` · score ${sample.score.toFixed(3)}`}`
+    field('reanchor').hidden=!plan || frame===f.anchor.valueAsNumber
+  }
+  async function showFrame(number) {
+    const ticket=++loadSerial
+    frameRequest?.abort()
+    ready=false
+    dimensions=null
+    image.setAttribute('hidden','')
+    updateApply()
+    if (!f.source.value || !Number.isInteger(number) || number<0 || number>=doc.timeline.frames) return
+    frame=number
+    const query = new URLSearchParams({revision,source:f.source.value,board:board.id,frame})
+    const request=new AbortController()
+    frameRequest=request
+    try {
+      const response=await fetch(projectPrefix+'/point-track.png?'+query,{signal:request.signal})
+      if (!response.ok) throw Error((await response.json()).error)
+      const data=await response.blob()
+      const pixels=await createImageBitmap(data)
+      if (!dialog.open || ticket!==loadSerial) { pixels.close(); return }
+      if (blob) URL.revokeObjectURL(blob)
+      blob=URL.createObjectURL(data)
+      const {width,height}=pixels
+      pixels.close()
+      dimensions=[width,height]
+      image.setAttribute('viewBox',`0 0 ${width} ${height}`)
+      field('underlay').setAttribute('width',width)
+      field('underlay').setAttribute('height',height)
+      field('underlay').setAttribute('href',blob)
+      image.removeAttribute('hidden')
+      ready=true
+      paint()
+      updateApply()
+    } catch(error) {
+      if (error.name!=='AbortError' && dialog.open && ticket===loadSerial) status.textContent=error.message
+    }
+  }
+  function selectLayers(source=doc.selection,target='') {
+    const candidates=[...layers.values()].filter(layer=>layer.visible && !parents.has(layer.id))
+    const footage=candidates.filter(layer=>layer.kind==='raster')
+    f.source.replaceChildren(...footage.map(layer=>new Option(title(layer),layer.id)))
+    if (footage.some(layer=>layer.id===source)) f.source.value=source
+    const targets=candidates.filter(layer=>layer.id!==f.source.value && !itemLocked(layer) && !layer.guide)
+    f.target.replaceChildren(...targets.map(layer=>new Option(title(layer),layer.id)))
+    if (targets.some(layer=>layer.id===target)) f.target.value=target
+  }
+  function resetRange() {
+    const layer=layers.get(f.source.value)
+    if (!layer) {
+      status.textContent='Add a visible root footage layer to track.'
+      return
+    }
+    const span=videoLayerSpan(layer) ?? {start:0,end:doc.timeline.frames}
+    const maxFrames=Math.max(2,Math.min(120,Math.floor(72000000/(Math.ceil(board.width)*Math.ceil(board.height)))))
+    const anchor=Math.max(span.start,Math.min(videoFrame,span.end-1))
+    f.anchor.value=anchor
+    f.from.value=Math.min(anchor,Math.max(span.start,span.end-2))
+    f.through.value=Math.min(span.end-1,f.from.valueAsNumber+maxFrames-1)
+    f.x.value=f.y.value=''
+    invalidate()
+    showFrame(anchor)
+  }
+  function syncAction() {
+    const follow=f.action.value==='follow' || f.action.value==='align'
+    field('target').hidden=!follow
+    f.target.required=follow
+    f.target.disabled=!follow
+  }
+  function body() {
+    const request={options:{source:f.source.value,board:board.id,anchor:f.anchor.valueAsNumber,
+      point:[f.x.valueAsNumber,f.y.valueAsNumber],from:f.from.valueAsNumber,through:f.through.valueAsNumber,
+      search_radius:f.radius.valueAsNumber,minimum_score:f.score.valueAsNumber}}
+    if (f.action.value==='stabilize') request.application={mode:'stabilize'}
+    else if (f.action.value) request.application={mode:'follow',target:f.target.value,align:f.action.value==='align'}
+    return request
+  }
+  async function post(route,request) {
+    return jsonReply(await fetch(projectPrefix+'/'+route,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({revision,request})}))
+  }
+  async function run(action) {
+    if (pending) return
+    pending=true
+    updateApply()
+    status.textContent=''
+    try { await action() } catch(error) { if(dialog.open) status.textContent=error.message }
+    finally {pending=false;updateApply()}
+  }
+  form.onsubmit=event=>{
+    event.preventDefault()
+    invalidate()
+    if (!ready || !f.source.value) return
+    const request=body(), ticket=previewSerial
+    run(async()=>{
+      status.textContent='Analyzing footage…'
+      const result=await post('preview-point-track',request)
+      if (!dialog.open || ticket!==previewSerial) return
+      plan=result.plan
+      reviewed=request
+      const slider=field('slider')
+      slider.min=request.options.from
+      slider.max=request.options.through
+      slider.value=frame
+      field('review').hidden=false
+      const count=plan.samples.filter(sample=>sample.pixel).length
+      if (plan.keys?.replace_frames.length) {
+        field('replace').hidden=false
+        field('replace').lastChild.textContent=' Replace '+plan.keys.replace_frames.length+' existing position key frames'
+      }
+      status.textContent=plan.application_error ?? (plan.complete
+        ? `Tracked ${count} frames.`
+        : `Tracked ${count} of ${plan.samples.length} frames. Choose another anchor or shorten the range.`)
+      paint()
+    })
+  }
+  form.oninput=event=>{
+    if (event.target===field('slider') || event.target===f.replace) return
+    invalidate()
+  }
+  f.source.onchange=()=>{selectLayers(f.source.value,f.target.value);resetRange()}
+  f.action.onchange=syncAction
+  f.anchor.onchange=()=>showFrame(f.anchor.valueAsNumber)
+  f.replace.onchange=updateApply
+  field('slider').oninput=event=>showFrame(event.target.valueAsNumber)
+  field('reanchor').onclick=()=>{
+    const point=plan?.samples.find(sample=>sample.frame===frame)?.pixel
+    f.anchor.value=frame
+    f.x.value=point?.[0] ?? ''
+    f.y.value=point?.[1] ?? ''
+    invalidate()
+  }
+  image.onclick=event=>{
+    if (frame!==f.anchor.valueAsNumber || !dimensions || pending) return
+    const matrix=image.getScreenCTM()
+    if (!matrix) return
+    const point=new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse())
+    if (point.x<0 || point.y<0 || point.x>=dimensions[0] || point.y>=dimensions[1]) return
+    f.x.value=Math.floor(point.x)
+    f.y.value=Math.floor(point.y)
+    invalidate()
+  }
+  apply.onclick=()=>run(async()=>{
+    if (!reviewed) return
+    await post('apply-point-track',{...reviewed,replace:f.replace.checked})
+    await reloadState()
+    revision=doc.revision
+    invalidate()
+    status.textContent='Position keys saved.'
+    showFrame(f.anchor.valueAsNumber)
+  })
+  field('reload').onclick=()=>run(async()=>{
+    const source=f.source.value,target=f.target.value
+    await reloadState()
+    revision=doc.revision
+    selectLayers(source,target)
+    if (f.source.value!==source) resetRange()
+    else {
+      invalidate()
+      status.textContent='Project reloaded. Review the point again before applying.'
+      showFrame(f.anchor.valueAsNumber)
+    }
+  })
+  field('close').onclick=()=>dialog.close()
+  dialog.onclose=()=>{
+    invalidate()
+    loadSerial++
+    frameRequest?.abort()
+    field('underlay').removeAttribute('href')
+    if (blob) URL.revokeObjectURL(blob)
+    blob=null
+  }
+  field('board').textContent=board.name+' · Click the source image to mark a feature at the anchor frame.'
+  f.action.value=''
+  syncAction()
+  selectLayers()
+  status.textContent=''
+  dialog.showModal()
+  resetRange()
 }
 
 function openAudioKeys() {
@@ -25131,7 +25387,7 @@ function slidesStage() {
       <button id="open-slide-masters" type="button" aria-haspopup="dialog">Masters</button>
       <button id="open-slide-links" type="button" aria-haspopup="dialog">Links</button>
       <button id="open-slide-playback" type="button" aria-haspopup="dialog">Playback</button>
-      <button id="open-slide-media" type="button" aria-haspopup="dialog">Pictures and charts</button>
+      <button id="open-slide-media" type="button" aria-haspopup="dialog">Slide objects</button>
       <button id="slides-outline-open" type="button" aria-haspopup="dialog">From outline…</button>
       <label for="slides-theme">Theme</label><select id="slides-theme">${Object.entries(slideThemes).map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select>
       <span class="spacer"></span>
@@ -32344,6 +32600,7 @@ document.addEventListener('click', async event => {
   else if (['canvas-frame-clear','canvas-frame-discard','canvas-frame-review'].includes(action)) canvasFrameAction(action)
   else if (action === 'group-create') createGroup()
   else if (action === 'artwork-guides-open') { $('#project-menu').hidePopover(); openArtworkGuides() }
+  else if (action === 'point-track-open') { $('#project-menu').hidePopover(); openPointTrack() }
   else if (action === 'draw-perspective-open') { $('#project-menu').hidePopover(); openDrawPerspective() }
   else if (action === 'draw-compounds-open') drawCompoundPanel?.open(control,value)
   else if (action === 'vector-pdf') vectorPdfPanel?.open(value,control)

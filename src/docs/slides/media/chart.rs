@@ -1,6 +1,6 @@
-use resvg::tiny_skia::{Color, ColorU8, Path, PathBuilder, Rect};
+use resvg::tiny_skia::{Color, ColorU8, PathBuilder, Rect};
 
-use super::{Chart, ChartKind, Legend};
+use super::{Chart, ChartKind, Legend, ObjectArt};
 use crate::docs::slides::render::{Ink, Typeface};
 
 const SERIES: [ColorU8; 8] = [
@@ -13,11 +13,6 @@ const SERIES: [ColorU8; 8] = [
     ColorU8::from_rgba(105, 118, 174, 255),
     ColorU8::from_rgba(171, 71, 100, 255),
 ];
-
-pub(in crate::docs::slides) struct ChartArt {
-    pub(in crate::docs::slides) shapes: Vec<(Path, Color)>,
-    pub(in crate::docs::slides) text: Vec<Ink>,
-}
 
 #[derive(Clone, Copy)]
 struct Frame {
@@ -95,7 +90,7 @@ impl Frame {
 }
 
 struct Draw {
-    art: ChartArt,
+    art: ObjectArt,
     face: Typeface,
     tint: Color,
     clip: [f32; 4],
@@ -181,12 +176,12 @@ impl Draw {
     }
 }
 
-pub(super) fn render(chart: &Chart, bounds: [f32; 4]) -> Result<ChartArt, String> {
+pub(super) fn render(chart: &Chart, bounds: [f32; 4]) -> Result<ObjectArt, String> {
     let [x, y, w, h] = bounds;
     let tinted = Color::from_rgba8(46, 53, 65, 255);
     let rule = Color::from_rgba8(222, 226, 231, 255);
     let mut draw = Draw {
-        art: ChartArt {
+        art: ObjectArt {
             shapes: Vec::new(),
             text: Vec::new(),
         },

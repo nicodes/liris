@@ -11,7 +11,15 @@ use super::{
 };
 
 mod chart;
-pub(super) use chart::ChartArt;
+mod table;
+use super::render::Ink;
+use resvg::tiny_skia::{Color, Path};
+use table::Table;
+
+pub(in crate::docs::slides) struct ObjectArt {
+    pub(in crate::docs::slides) shapes: Vec<(Path, Color)>,
+    pub(in crate::docs::slides) text: Vec<Ink>,
+}
 
 pub const IMAGE_MAX_BYTES: usize = 4 * 1024 * 1024;
 const DECK_IMAGE_MAX_BYTES: usize = 12 * 1024 * 1024;
@@ -45,6 +53,9 @@ pub(super) enum Content {
     },
     Rectangle {
         fill: String,
+    },
+    Table {
+        table: Table,
     },
 }
 
@@ -149,6 +160,21 @@ pub(crate) enum MediaEdit {
         name: Option<String>,
         bounds: Option<[f32; 4]>,
         chart: Chart,
+    },
+    AddTable {
+        slide: String,
+        id: String,
+        name: String,
+        bounds: [f32; 4],
+        rows: usize,
+        columns: usize,
+        #[serde(default)]
+        changes: Vec<table::TableChange>,
+    },
+    SetTable {
+        slide: String,
+        id: String,
+        changes: Vec<table::TableChange>,
     },
     SetObject {
         slide: String,
@@ -292,6 +318,7 @@ impl Object {
             }
             Content::Chart { chart } => chart.validate(),
             Content::Rectangle { fill } => rectangle_color(fill).map(|_| ()),
+            Content::Table { table } => table.validate(self.bounds),
         }
     }
 
@@ -302,6 +329,7 @@ impl Object {
             }),
             Content::Chart { chart } => json!({ "kind":"chart", "chart":chart }),
             Content::Rectangle { fill } => json!({"kind":"rectangle","fill":fill}),
+            Content::Table { table } => json!({"kind":"table","table":table}),
         };
         json!({"id":self.id,"name":self.name,"bounds":self.bounds,"content":content})
     }
@@ -426,6 +454,8 @@ impl Document {
             MediaEdit::PlaceImage { slide, .. }
             | MediaEdit::ReplaceImage { slide, .. }
             | MediaEdit::SetChart { slide, .. }
+            | MediaEdit::AddTable { slide, .. }
+            | MediaEdit::SetTable { slide, .. }
             | MediaEdit::SetObject { slide, .. }
             | MediaEdit::MoveObject { slide, .. }
             | MediaEdit::RemoveObject { slide, .. } => slide,
@@ -489,6 +519,37 @@ impl Document {
                     });
                 }
             }
+            MediaEdit::AddTable {
+                id,
+                name,
+                mut bounds,
+                rows,
+                columns,
+                changes,
+                ..
+            } => {
+                if slide.objects.iter().any(|item| item.id == id) {
+                    return Err("slide object ID already exists".into());
+                }
+                let mut table = Table::new(rows, columns, bounds)?;
+                if !changes.is_empty() {
+                    table.edit(&mut bounds, changes)?;
+                }
+                slide.objects.push(Object {
+                    id,
+                    name,
+                    bounds,
+                    content: Content::Table { table },
+                });
+            }
+            MediaEdit::SetTable { id, changes, .. } => {
+                let index = object_index(slide, &id)?;
+                let object = &mut slide.objects[index];
+                let Content::Table { table } = &mut object.content else {
+                    return Err("selected slide object is not a table".into());
+                };
+                table.edit(&mut object.bounds, changes)?;
+            }
             MediaEdit::SetObject {
                 id,
                 name,
@@ -502,6 +563,9 @@ impl Document {
                     object.name = name;
                 }
                 if let Some(bounds) = bounds {
+                    if let Content::Table { table } = &mut object.content {
+                        table.resize_frame(object.bounds, bounds)?;
+                    }
                     object.bounds = bounds;
                 }
                 if let Some(crop) = crop {
@@ -544,6 +608,23 @@ impl Document {
     }
 }
 
+impl Document {
+    /// Reads one slide table with its point tracks and editable cells.
+    pub fn read_slide_table(&self, slide: &str, id: &str) -> Result<Value, String> {
+        let deck = self
+            .docs
+            .as_ref()
+            .and_then(|docs| docs.deck.as_ref())
+            .ok_or("document has no slide deck")?;
+        let slide = &deck.slides[deck.index(slide)?];
+        let object = &slide.objects[object_index(slide, id)?];
+        if !matches!(&object.content, Content::Table { .. }) {
+            return Err("selected slide object is not a table".into());
+        }
+        Ok(json!({"slide":slide.id,"size":[WIDTH,HEIGHT],"object":object.view()}))
+    }
+}
+
 fn object_index(slide: &Slide, id: &str) -> Result<usize, String> {
     validate_id(id)?;
     slide
@@ -563,8 +644,12 @@ fn decode_input(data: &str) -> Result<Picture, String> {
     Picture::from_bytes(&decoded)
 }
 
-pub(super) fn chart_art(chart: &Chart, bounds: [f32; 4]) -> Result<ChartArt, String> {
-    chart::render(chart, bounds)
+pub(super) fn object_art(object: &Object) -> Result<ObjectArt, String> {
+    match &object.content {
+        Content::Chart { chart } => chart::render(chart, object.bounds),
+        Content::Table { table } => table.art(object.bounds),
+        _ => unreachable!("only vector objects have shape and text artwork"),
+    }
 }
 
 pub(super) fn paint(
@@ -616,8 +701,8 @@ pub(super) fn paint(
             paint.set_color(rectangle_color(fill)?);
             dst.fill_rect(rect, &paint, transform, None);
         }
-        Content::Chart { chart } => {
-            let art = chart_art(chart, object.bounds)?;
+        Content::Chart { .. } | Content::Table { .. } => {
+            let art = object_art(object)?;
             for (path, color) in art.shapes {
                 let mut paint = Paint::default();
                 paint.set_color(color);

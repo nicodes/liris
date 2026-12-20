@@ -268,7 +268,7 @@ impl<'a> SlideRenderPlan<'a> {
     }
 }
 
-fn align_text(
+pub(super) fn align_text(
     face: &mut Typeface,
     mut text: Text,
     align: Align,

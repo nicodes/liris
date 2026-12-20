@@ -17,6 +17,9 @@ pub(super) const VERBS: &[&str] = &[
     "place-slide-picture",
     "replace-slide-picture",
     "set-slide-chart",
+    "add-slide-table",
+    "read-slide-table",
+    "set-slide-table",
     "set-slide-object",
     "move-slide-object",
     "remove-slide-object",
@@ -26,6 +29,8 @@ pub(super) fn help() -> Value {
     json!({
         "model":"Pictures and charts are placed in a slide-local back-to-front stack above the slide text. The original 8-bit RGB/RGBA PNG or JPEG and crop remain separate. Bounds are left, top, width and height in points on a 960 × 540 slide. Crop gives left, top, right and bottom as fractions of the original picture.",
         "charts":"Chart JSON accepts kind column, bar, line or area, title, categories, series of name and values, legend bottom|top|left|right|none, gridlines and data_labels. Use null for a gap. Each series has the same category count. New charts default to [144,81,672,378] points. Editing chart data keeps saved bounds unless new bounds are supplied.",
+        "tables":"Slide tables have a stable object ID and hold 1–24 rows, 1–16 columns and up to 256 cells. Track and cell indices are zero-based. The creation spec takes name, bounds, rows, columns and optional changes. Set-slide-table accepts an array of up to 32 set-cells, insert-track, remove-track, resize-track or set-style operations. Insert copies the chosen track's extent; keep_total transfers width from the next column. Cells support plain multiline text, direct fill, left/center/right align and top/middle/bottom vertical. Changes that would clip text or move the frame beyond the slide are refused. Use PDF or slide images for exchange.",
+        "table_example":[{"op":"set-cells","cells":[{"row":0,"column":0,"text":"Site","align":"left"}]},{"op":"set-style","header_row":true,"banded_rows":true},{"op":"resize-track","axis":"column","index":0,"size":156,"keep_total":true}],
         "exchange":"PPTX, POTX and PPSX use native picture, chart and manually played PCM WAV or VP8/VP9 WebM parts. Export embeds the original clip data and poster, or creates a play symbol. Chart import reads saved caches and normalizes chart styling. External media references, trims, fades, automatic playback and unsupported formats are refused.",
         "playback":"Set a transition (none, fade, wipe-left or wipe-right) and ordered effects (appear, fade-in, fade-out or pulse). Timing uses integer milliseconds. Effects start on-click, with-previous or after-previous. The initial automatic group begins on entry. Each click releases the next group. Explicit timed advance requires enabling timings during presentation.",
         "clips":"Local 16-bit PCM WAV and VP8/VP9 WebM clips are limited to 4 MiB each. Start each clip explicitly during presentation. The project embeds the normalized data. PDF, PNG and GIF render slide artwork silently.",
@@ -100,6 +105,20 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
                 "field.json ridge visits readings.json --bounds 398,85,490,330",
             )
         }
+        "add-slide-table" | "set-slide-table" => {
+            args.extend([
+                argument("id", "stable-object-id", true),
+                argument("source", "table-json-file-or-stdin", true),
+            ]);
+            (
+                "FILE SLIDE ID SPEC.json|-",
+                "field.json ridge observations table.json",
+            )
+        }
+        "read-slide-table" => {
+            args.push(argument("id", "stable-object-id", true));
+            ("FILE SLIDE ID", "field.json ridge observations")
+        }
         "set-slide-object" => {
             args.push(argument("id", "object-id", true));
             opts.extend([
@@ -138,6 +157,8 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         | "place-slide-picture"
         | "replace-slide-picture"
         | "set-slide-chart"
+        | "add-slide-table"
+        | "set-slide-table"
         | "move-slide-object" => 4,
         _ => 3,
     };
@@ -175,6 +196,12 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         };
         result["revision"] = json!(snapshot.revision);
         return Ok(Some(result));
+    }
+    if verb == "read-slide-table" {
+        finish(&flags)?;
+        let mut value = snapshot.document.read_slide_table(slide, &args[2])?;
+        value["revision"] = json!(snapshot.revision);
+        return Ok(Some(value));
     }
     if verb == "set-slide-playback" {
         finish(&flags)?;
@@ -250,6 +277,20 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                 .map_err(|error| format!("Invalid slide chart JSON: {error}"))?;
             json!({"kind":"set-chart","slide":slide,"id":id,"name":name,"bounds":bounds,"chart":chart})
         }
+        "add-slide-table" => {
+            let input = read_source(&args[3], 128 * 1024, "slide table JSON")?;
+            let spec: NewTable = serde_json::from_slice(&input)
+                .map_err(|error| format!("Invalid slide table JSON: {error}"))?;
+            json!({"kind":"add-table","slide":slide,"id":id,
+                "name":spec.name,"bounds":spec.bounds,"rows":spec.rows,
+                "columns":spec.columns,"changes":spec.changes})
+        }
+        "set-slide-table" => {
+            let input = read_source(&args[3], 128 * 1024, "slide table changes JSON")?;
+            let changes: Vec<Value> = serde_json::from_slice(&input)
+                .map_err(|error| format!("Invalid slide table changes JSON: {error}"))?;
+            json!({"kind":"set-table","slide":slide,"id":id,"changes":changes})
+        }
         "set-slide-object" => {
             let name = flags.remove("--name");
             let bounds = coordinates(flags.remove("--bounds"))?;
@@ -270,9 +311,24 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let saved = project
         .update(Some(snapshot.revision), ProjectEdit::Batch(batch))
         .map_err(|error| error.to_string())?;
-    let mut result = saved.document.read_slide_media(slide)?;
+    let mut result = if matches!(verb, "add-slide-table" | "set-slide-table") {
+        saved.document.read_slide_table(slide, id)?
+    } else {
+        saved.document.read_slide_media(slide)?
+    };
     result["revision"] = json!(saved.revision);
     Ok(Some(result))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewTable {
+    name: String,
+    bounds: [f32; 4],
+    rows: usize,
+    columns: usize,
+    #[serde(default)]
+    changes: Vec<Value>,
 }
 
 fn coordinates(raw: Option<&str>) -> Result<Option<[f32; 4]>> {

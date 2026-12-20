@@ -298,6 +298,10 @@ pub use timeline::{
     MAX_LEVEL_CONTROLS,
 };
 pub use timeline::{
+    POINT_TRACK_MAX_FRAMES, PointTrackApplication, PointTrackOptions, PointTrackPlan,
+    PointTrackRequest,
+};
+pub use timeline::{
     TimelineClock, VIDEO_MAX_TRACKS_PER_KIND, VIDEO_TRACK_MAX_NAME_CHARS, VideoAudioRange,
     VideoSeekMatch, VideoSeekOptions, VideoSeekResult, VideoSeekTarget,
 };

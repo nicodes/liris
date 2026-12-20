@@ -210,6 +210,11 @@ pub(super) fn read_object(
             .children()
             .find(|n| is_a(*n, "graphicData"))
             .ok_or("PowerPoint chart lacks graphic data")?;
+        if graphic.attribute("uri")
+            == Some("http://schemas.openxmlformats.org/drawingml/2006/table")
+        {
+            return Err("editable PowerPoint slide table import is unsupported. Use the original presentation or export its PDF for visual interchange.".into());
+        }
         if graphic.attribute("uri") != Some(CHART_NS) {
             return Err("PowerPoint slide graphic frame is not a supported chart".into());
         }

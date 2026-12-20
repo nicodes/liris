@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 152adad7e17956c33e864d20590f6219b6fab23d2fab2547638bdbd6245a78e6 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3e008de0f87fdd3c7e3d565a118d175e824fb7240e9059efd99120b3caac532e -->
 
 # Liris
 
@@ -2301,6 +2301,25 @@ The project embeds its frames, so moving the source directory is safe after plac
 
 Trimming keeps the hidden source frames. Clearing a range restores the available footage within the timeline. A split shares the source and keeps two independent ranges. To edit a single image in Photo, render the frame and import that PNG. Painting directly on a sequence, adjusting its pixels and exporting it as OpenRaster are unsupported.
 
+### Follow a moving point or steady a shot
+
+In Video, choose **Track point**, pick a footage layer and mark a distinct corner on the isolated image. Choose a short frame range. Check the trajectory and scrub the frames before applying it. **Follow** writes horizontal and vertical keys on another layer. **Stabilize** moves the source in the opposite direction.
+
+Use the four PNGs from the animation export above. Track the orange rectangle from its top left.
+
+```sh
+liris video new steady-shot.json --width 144 --height 96
+liris video set-timeline steady-shot.json --frames 4 --fps 12
+liris video place-sequence steady-shot.json shot sequence --if-revision 1
+liris video point-track-frame steady-shot.json '{"source":"shot","board":"main","frame":0}' --if-revision 2 > steady-anchor.png
+liris video preview-point-track steady-shot.json '{"options":{"source":"shot","board":"main","anchor":0,"point":[9,13],"from":0,"through":3}}' --if-revision 2
+liris video apply-point-track steady-shot.json '{"options":{"source":"shot","board":"main","anchor":0,"point":[9,13],"from":0,"through":3},"application":{"mode":"stabilize"}}' --if-revision 2
+liris video render steady-shot.json steady.png --frame 3
+liris video undo steady-shot.json --if-revision 3
+```
+
+The corner moves from (9, 13) to (34, 21). The final key offsets that movement by (−25, −8). The tracker handles translation over up to 120 frames with an 11 × 11 pixel patch. Pick a different point or shorten the range if it disappears or two matches look alike. Incomplete tracks cannot be applied. To protect existing animation, review any key replacements and add boundary keys if the editor requests them.
+
 ### Check a longer shot
 
 At 30 frames per second, a 900-frame image sequence lasts 30 seconds. For numbered PNGs in a folder called `beacon`, first make a timeline of that length, then use `liris video place-sequence project.json shot beacon`. Scrub to frame 899 in Studio or render it with `liris video render project.json last.png --frame 899`.
@@ -4276,6 +4295,24 @@ liris docs read-slide-media harbor-return.json slide-1
 ```
 
 Bounds are left, top, width and height in points. Crop values are the left, top, right and bottom fractions to remove. The original image stays in the document. Pictures and charts stack above the text. Move them with `move-slide-object`, starting at index zero for the back object. Each chart holds up to 48 categories and eight series. The supported kinds are `column`, `bar`, `line` and `area`. PowerPoint export writes an embedded data sheet for each chart. Import uses saved chart values and can adjust styling.
+
+### Edit a slide table
+
+In **Slide objects → Slide tables**, create a grid, select a cell and change its text, fill or alignment. You can also insert, delete or resize rows and columns. The CLI uses points for geometry and zero-based indexes for cells and tracks.
+
+```sh
+liris docs new stops.json
+liris docs add-slide stops.json route --layout blank
+printf '%s\n' '{"name":"First departures","bounds":[100,130,760,240],"rows":2,"columns":2,"changes":[{"op":"set-style","header_row":true,"banded_rows":true},{"op":"set-cells","cells":[{"row":0,"column":0,"text":"Station"},{"row":0,"column":1,"text":"First departure"},{"row":1,"column":0,"text":"North quay"},{"row":1,"column":1,"text":"07:10","fill":"#F6C55B","align":"center"}]}]}' > stops-grid.json
+liris docs add-slide-table stops.json route schedule stops-grid.json --if-revision 1
+printf '%s\n' '[{"op":"resize-track","axis":"column","index":0,"size":450,"keep_total":true},{"op":"insert-track","axis":"row","index":1,"after":true},{"op":"set-cells","cells":[{"row":2,"column":0,"text":"Lighthouse"},{"row":2,"column":1,"text":"07:35","align":"center"}]}]' > morning.json
+liris docs set-slide-table stops.json route schedule morning.json --if-revision 2
+liris docs read-slide-table stops.json route schedule --if-revision 3
+liris docs render-slide stops.json route departures.png
+liris docs export-slides stops.json departures.pdf
+```
+
+The first column grows to 450 points and the next shrinks to 310. Each batch saves as one edit. If text would be clipped or the table would extend past the slide, resize it first. Keep the native project for edits and use PDF or slide images for sharing. Editable PowerPoint table exchange is unavailable.
 
 ### Add a web link to a slide
 
