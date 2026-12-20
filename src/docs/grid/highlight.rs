@@ -1,4 +1,4 @@
-//! Numeric conditional formatting projected over calculated cells.
+//! Conditional formatting projected over calculated cells.
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
@@ -7,10 +7,16 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Address, Cell, Document, Range, Scalar, Sheet, format::is_rgb};
+use super::{
+    Address, Cell, Document, Range, Scalar, Sheet, evaluate,
+    format::is_rgb,
+    formula::{self, Expr, Operator},
+};
 
 pub(super) const MAX_RULES: usize = 64;
 const MAX_COVERAGE: usize = 65_536;
+const MAX_FORMULA_COVERAGE: usize = 2_000_000;
+pub(super) const MAX_FORMULA_BYTES: usize = 256;
 const DEFAULT_FILL: &str = "#FFC7CE";
 const DEFAULT_COLOR: &str = "#9C0006";
 
@@ -83,8 +89,12 @@ impl Colors {
 #[serde(deny_unknown_fields)]
 pub(super) struct Rule {
     pub(super) range: String,
-    pub(super) comparison: Comparison,
-    pub(super) threshold: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) comparison: Option<Comparison>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) threshold: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) formula: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) upper: Option<f64>,
     #[serde(default)]
@@ -99,16 +109,65 @@ impl Rule {
         if range.canonical() != self.range {
             return Err("stored highlight ranges must use canonical A1 form".into());
         }
-        if self.comparison.needs_upper() != self.upper.is_some()
-            || !self.threshold.is_finite()
-            || self
-                .upper
-                .is_some_and(|end| !end.is_finite() || end < self.threshold)
-        {
-            return Err("highlight comparison requires a finite threshold and an ordered upper bound only for Between comparisons".into());
+        match (&self.formula, self.comparison, self.threshold, self.upper) {
+            (Some(source), None, None, None) => validate_formula(source, range)?,
+            (None, Some(comparison), Some(threshold), upper) => {
+                if comparison.needs_upper() != upper.is_some()
+                    || !threshold.is_finite()
+                    || upper.is_some_and(|end| !end.is_finite() || end < threshold)
+                {
+                    return Err("highlight comparison requires a finite threshold and an ordered upper bound only for Between comparisons".into());
+                }
+            }
+            _ => return Err("Supply a highlight formula or a comparison and threshold".into()),
         }
         self.colors.validate()
     }
+}
+
+fn validate_formula(input: &str, range: Range) -> Result<(), String> {
+    let source = input
+        .strip_prefix('=')
+        .ok_or("highlight formulas must begin with =")?;
+    if input.trim() != input
+        || input.len() > MAX_FORMULA_BYTES
+        || input
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '\u{fffe}' | '\u{ffff}'))
+    {
+        return Err(format!(
+            "highlight formulas must be one line of at most {MAX_FORMULA_BYTES} bytes"
+        ));
+    }
+    fn supported(expr: &Expr) -> bool {
+        match expr {
+            Expr::Scalar(_) | Expr::Cell(_) => true,
+            Expr::Unary(_, arg) => supported(arg),
+            Expr::Binary(op, left, right) => {
+                *op != Operator::Concat && supported(left) && supported(right)
+            }
+            Expr::Call(name, args)
+                if name == "IF" && (2..=3).contains(&args.len())
+                    || name == "IFERROR" && args.len() == 2 =>
+            {
+                args.iter().all(supported)
+            }
+            _ => false,
+        }
+    }
+    if !supported(&formula::parse(source)?) {
+        return Err("highlight formulas support same-sheet cell references, literals, scalar arithmetic and comparisons, IF and IFERROR".into());
+    }
+    shifted_formula(input, range.start, range.end)?;
+    Ok(())
+}
+
+fn shifted_formula(input: &str, anchor: Address, target: Address) -> Result<String, String> {
+    formula::translate_references(
+        input,
+        (target.row() - anchor.row()) as i32,
+        (target.col() - anchor.col()) as i32,
+    )
 }
 
 #[derive(Deserialize)]
@@ -116,6 +175,8 @@ impl Rule {
 pub(crate) struct AddHighlightRule {
     sheet: String,
     rule: Rule,
+    #[serde(default)]
+    replace_priority: Option<usize>,
 }
 
 pub(super) fn validate_sheets(sheets: &[Sheet]) -> Result<(), String> {
@@ -129,23 +190,39 @@ pub(super) fn validate_sheets(sheets: &[Sheet]) -> Result<(), String> {
             rule.validate()?;
         }
     }
-    require_capacity(sheets, 0)
+    require_capacity(sheets, None, None)
 }
 
-fn require_capacity(sheets: &[Sheet], added: usize) -> Result<(), String> {
-    sheets
-        .iter()
-        .flat_map(|sheet| &sheet.highlight_rules)
-        .try_fold(added, |total, rule| {
-            let total = total + Range::parse(&rule.range)?.area();
-            if total > MAX_COVERAGE {
-                return Err(format!(
-                    "highlight rule coverage exceeds {MAX_COVERAGE} cells across the workbook"
-                ));
+fn require_capacity(
+    sheets: &[Sheet],
+    added: Option<&Rule>,
+    replaced: Option<(usize, usize)>,
+) -> Result<(), String> {
+    let mut coverage = 0;
+    let mut formula_coverage = 0;
+    let rules = sheets.iter().enumerate().flat_map(|(sheet, entry)| {
+        entry
+            .highlight_rules
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, rule)| (replaced != Some((sheet, index))).then_some(rule))
+    });
+    for rule in rules.chain(added) {
+        let area = Range::parse(&rule.range)?.area();
+        coverage += area;
+        if coverage > MAX_COVERAGE {
+            return Err(format!(
+                "highlight rule coverage exceeds {MAX_COVERAGE} cells across the workbook"
+            ));
+        }
+        if let Some(formula) = &rule.formula {
+            formula_coverage += area * formula.len();
+            if formula_coverage > MAX_FORMULA_COVERAGE {
+                return Err("highlight formula coverage exceeds the workbook work limit".into());
             }
-            Ok(total)
-        })
-        .map(|_| ())
+        }
+    }
+    Ok(())
 }
 
 fn intersection(a: Range, b: Range) -> Option<Range> {
@@ -161,7 +238,8 @@ pub(super) fn project(
     rules: &[Rule],
     cells: &BTreeMap<Address, Cell>,
     selection: Option<Range>,
-) -> BTreeMap<Address, Colors> {
+) -> Result<BTreeMap<Address, Colors>, String> {
+    let mut work = evaluate::Work::default();
     let mut result = BTreeMap::<Address, Colors>::new();
     let mut stopped = BTreeSet::new();
     for rule in rules {
@@ -176,12 +254,17 @@ pub(super) fn project(
             if stopped.contains(&address) {
                 continue;
             }
-            let cell = cells.get(&address);
-            if cell.is_some_and(|cell| cell.error.is_some())
-                || !rule
-                    .comparison
-                    .test(cell.map(|cell| &cell.value), rule.threshold, rule.upper)
-            {
+            let matches = if let Some(formula) = &rule.formula {
+                let shifted = shifted_formula(formula, area.start, address)?;
+                evaluate::highlight_matches(&shifted[1..], cells, &mut work)?
+            } else if let (Some(comparison), Some(threshold)) = (rule.comparison, rule.threshold) {
+                let cell = cells.get(&address);
+                cell.is_none_or(|cell| cell.error.is_none())
+                    && comparison.test(cell.map(|cell| &cell.value), threshold, rule.upper)
+            } else {
+                false
+            };
+            if !matches {
                 continue;
             }
             let colors = result.entry(address).or_default();
@@ -196,12 +279,16 @@ pub(super) fn project(
             }
         }
     }
-    result
+    Ok(result)
 }
 
 impl Document {
     pub(crate) fn add_highlight_rule(&mut self, edit: AddHighlightRule) -> Result<(), String> {
-        let AddHighlightRule { sheet, mut rule } = edit;
+        let AddHighlightRule {
+            sheet,
+            mut rule,
+            replace_priority,
+        } = edit;
         let area = Range::parse(&rule.range)?;
         rule.range = area.canonical();
         if rule.colors.fill.is_none() && rule.colors.color.is_none() {
@@ -218,9 +305,27 @@ impl Document {
         }
         rule.validate()?;
         let docs = self.docs_mut()?;
-        require_capacity(&docs.sheets, area.area())?;
         let index = docs.sheet_index(&sheet)?;
+        let replace = replace_priority
+            .map(|priority| {
+                priority
+                    .checked_sub(1)
+                    .filter(|&index_in_sheet| {
+                        index_in_sheet < docs.sheets[index].highlight_rules.len()
+                    })
+                    .ok_or("highlight rule priority is invalid")
+            })
+            .transpose()?;
+        require_capacity(
+            &docs.sheets,
+            Some(&rule),
+            replace.map(|priority| (index, priority)),
+        )?;
         let rules = &mut docs.sheets[index].highlight_rules;
+        if let Some(priority) = replace {
+            rules[priority] = rule;
+            return Ok(());
+        }
         if rules.len() == MAX_RULES {
             return Err(format!(
                 "a sheet supports at most {MAX_RULES} highlight rules"
@@ -240,7 +345,7 @@ impl Document {
         Ok(())
     }
 
-    /// Reads configured numeric highlight rules in priority order.
+    /// Reads configured highlight rules in priority order.
     pub fn sheet_highlight_rules(&self, sheet: &str, range: Option<&str>) -> Result<Value, String> {
         let docs = self.docs.as_ref().ok_or("document has no Docs sheets")?;
         let index = docs.sheet_index(sheet)?;
@@ -307,6 +412,55 @@ mod tests {
         assert_eq!(
             doc.sheet_range("table", "A3").unwrap()["styles"]["A3"]["fill"],
             "#0000FF"
+        );
+    }
+
+    #[test]
+    fn expression_highlights_shift_anchors_and_refresh_from_calculated_cells() {
+        let mut document = Document::new_docs().unwrap();
+        document.edit(&[
+            json!({"op":"add_sheet","id":"budget","name":"Budget"}),
+            json!({"op":"set_range","sheet":"budget","start":"A1","values":[[12,12,0],["due",null,null]]}),
+            json!({"op":"add_highlight_rule","sheet":"budget","rule":{
+                "range":"B2:C3","formula":"=IF($A2=\"due\",B$1=$A$1,FALSE)",
+                "colors":{"fill":"#FF0000"},"stop_if_true":true
+            }}),
+        ]).unwrap();
+        assert_eq!(
+            document.sheet_range("budget", "B2:C3").unwrap()["highlights"],
+            json!({"B2":{"fill":"#FF0000"}})
+        );
+        assert!(document.sheet_range("budget", "B2").unwrap()["rows"][0][0].is_null());
+        assert!(document.sheet_range("budget", "C2:C3").unwrap()["highlights"].is_null());
+        document
+            .edit(&[
+                json!({"op":"set_cell","sheet":"budget","cell":"A2","input":"paid"}),
+                json!({"op":"set_cell","sheet":"budget","cell":"A3","input":"due"}),
+                json!({"op":"set_cell","sheet":"budget","cell":"B1","input":"=1/0"}),
+                json!({"op":"set_cell","sheet":"budget","cell":"C1","input":"=$A$1"}),
+            ])
+            .unwrap();
+        assert_eq!(
+            document.sheet_range("budget", "B2:C3").unwrap()["highlights"],
+            json!({"C3":{"fill":"#FF0000"}})
+        );
+        document
+            .edit(&[
+                json!({"op":"add_highlight_rule","sheet":"budget","replace_priority":1,
+                    "rule":{"range":"B2:C3","formula":"=$A2=\"paid\"","colors":{"fill":"#00FF00"}}
+                }),
+            ])
+            .unwrap();
+        assert_eq!(
+            document.sheet_highlight_rules("budget", None).unwrap()["rules"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            document.sheet_range("budget", "B2:C3").unwrap()["highlights"],
+            json!({"B2":{"fill":"#00FF00"},"C2":{"fill":"#00FF00"}})
         );
     }
 }

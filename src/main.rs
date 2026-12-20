@@ -836,11 +836,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "add-highlight-rule" => (
             vec![argument("sheet", "sheet-id", true), argument("range", "cell-range", true)],
-            vec![option("comparison", "comparison", true), option("threshold", "finite-number", true),
+            vec![option("comparison", "comparison", false), option("threshold", "finite-number", false),
+                option("formula", "same-sheet-scalar-formula", false), option("replace-priority", "one-based-priority", false),
                 option("upper", "finite-number", false), option("fill", "rgb-color", false),
                 option("color", "rgb-color", false), option("stop-if-true", "boolean", false)],
-            "SHEET RANGE --comparison OP --threshold N [--upper N] [--fill COLOR] [--color COLOR] [--stop-if-true BOOL]",
-            "story.json budget B2:B8 --comparison greater_than --threshold 12 --if-revision 2".into(),
+            "SHEET RANGE (--comparison OP --threshold N [--upper N] | --formula '=EXPRESSION') [--fill COLOR] [--color COLOR] [--stop-if-true BOOL] [--replace-priority N]",
+            r#"story.json budget B2:B8 --formula '=$A2="due"' --fill '#FF0000' --if-revision 2"#.into(),
         ),
         "clear-range" | "read-range" | "clear-list-validation" | "clear-highlight-rules" => (
             vec![argument("sheet", "sheet-id", true), argument("range", "cell-range", true)],
@@ -3075,14 +3076,20 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "not_between"
             ]);
             description["behavior"] = json!(
-                "Highlight rules compare calculated cells with numeric thresholds. Blanks compare as zero, text and booleans sort above numbers, and cell errors are skipped. Each rule covers one rectangular range. New rules have first priority. Clear removes every intersecting rule. Literal cell styles remain independently editable."
+                "Numeric rules compare calculated cells with numeric thresholds. Blanks compare as zero, text and booleans sort above numbers, and errors are skipped. Rules cover one rectangular range. New rules have first priority. Replacement keeps the chosen one-based priority. Clear removes every intersecting rule."
             );
             description["defaults"] = json!({"fill":"#FFC7CE","color":"#9C0006"});
             description["upper"] = json!(
                 "Required and inclusive for between. Required for not_between, where both boundaries are excluded."
             );
+            description["formula"] = json!(
+                "One line up to 256 bytes beginning with =. Same-sheet individual cell references, literals, scalar arithmetic and comparisons, IF and IFERROR. References use the range's top-left as the anchor, with $ locking a row or column. TRUE or a nonzero number applies the rule. Blank, text, or errors in the final expression do not apply it. Range, sheet-qualified, external, named and spill references, and other functions are refused."
+            );
             if verb == "add-highlight-rule" {
-                description["batch_example"] = json!([{"op":"add_highlight_rule","sheet":"budget","rule":{"range":"B2:B8","comparison":"greater_than","threshold":12}}]);
+                description["batch_example"] = json!([{"op":"add_highlight_rule","sheet":"budget","rule":{"range":"B2:B8","formula":"=$A2=\"due\"","colors":{"fill":"#FFC7CE"}}}]);
+                description["examples"].as_array_mut().expect("description examples").push(json!(
+                    "liris docs add-highlight-rule story.json budget B2:B8 --comparison greater_than --threshold 12 --if-revision 2"
+                ));
             } else if verb == "clear-highlight-rules" {
                 description["batch_example"] =
                     json!([{"op":"clear_highlight_rules","sheet":"budget","range":"B2:B8"}]);

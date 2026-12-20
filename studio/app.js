@@ -23835,10 +23835,17 @@ function sheetHighlightDialog() {
     <form id="sheet-highlight-form">
       <label id="sheet-highlight-saved-label">Saved rules in priority order<select id="sheet-highlight-saved"></select></label>
       <label>Range<input id="sheet-highlight-range" required spellcheck="false" autocapitalize="characters"></label>
-      <label>Comparison<select id="sheet-highlight-comparison">${Object.entries(sheetHighlightComparisons)
+      <label>Rule type<select id="sheet-highlight-kind">
+        <option value="number">Cell comparison</option><option value="formula">Formula</option>
+      </select></label>
+      <label id="sheet-highlight-comparison-label">Comparison<select id="sheet-highlight-comparison">${Object.entries(sheetHighlightComparisons)
         .map(([key, label]) => `<option value="${key}">${label}</option>`).join('')}</select></label>
-      <label>Threshold<input type="number" id="sheet-highlight-threshold" step="any" required></label>
+      <label id="sheet-highlight-threshold-label">Threshold<input type="number" id="sheet-highlight-threshold" step="any" required></label>
       <label id="sheet-highlight-upper-label" hidden>Upper bound<input type="number" id="sheet-highlight-upper" step="any"></label>
+      <label id="sheet-highlight-formula-label" hidden>Formula
+        <input id="sheet-highlight-formula" type="text" maxlength="256" spellcheck="false" autocapitalize="off" aria-describedby="sheet-highlight-formula-help">
+        <span id="sheet-highlight-formula-help">Start with =. References are relative to the first cell in the range. Use $ to lock a row or column.</span>
+      </label>
       <div class="sheet-highlight-colors">
         <label><input type="checkbox" id="sheet-highlight-use-fill" checked>Fill</label>
         <input type="color" id="sheet-highlight-fill" value="#ffc7ce" aria-label="Fill color">
@@ -23858,6 +23865,8 @@ function sheetHighlightDialog() {
 
 function setSheetHighlightFields(rule) {
   $('#sheet-highlight-range').value = rule?.range ?? selectedSheetRange()
+  $('#sheet-highlight-kind').value = rule?.formula ? 'formula' : 'number'
+  $('#sheet-highlight-formula').value = rule?.formula ?? ''
   $('#sheet-highlight-comparison').value = rule?.comparison ?? 'greater_than'
   $('#sheet-highlight-threshold').value = rule?.threshold ?? ''
   $('#sheet-highlight-upper').value = rule?.upper ?? ''
@@ -23875,7 +23884,8 @@ function loadSheetHighlights() {
   const rules = sheet.highlight_rules ?? []
   sheetHighlightTarget = {prefix: projectPrefix, sheet: sheet.id, revision: doc.revision, rules}
   const choices = rules.map((rule, index) => new Option(
-    `${rule.range} · ${sheetHighlightComparisons[rule.comparison]} ${rule.threshold}${rule.upper === undefined ? '' : ' to ' + rule.upper}`,
+    rule.formula ? `${rule.range} · ${rule.formula}`
+      : `${rule.range} · ${sheetHighlightComparisons[rule.comparison]} ${rule.threshold}${rule.upper === undefined ? '' : ' to ' + rule.upper}`,
     String(index),
   ))
   $('#sheet-highlight-saved').replaceChildren(new Option('New rule', ''), ...choices)
@@ -23888,9 +23898,16 @@ function syncSheetHighlight() {
   if (!target || !$('#sheet-highlight-dialog').open) return
   const available = target.prefix === projectPrefix && target.sheet === currentSheet()?.id
   const stale = !available || target.revision !== doc.revision
-  const between = ['between', 'not_between'].includes($('#sheet-highlight-comparison').value)
-  $('#sheet-highlight-upper-label').hidden = !between
-  $('#sheet-highlight-upper').required = between
+  const formula = $('#sheet-highlight-kind').value === 'formula'
+  const between = !formula && ['between', 'not_between'].includes($('#sheet-highlight-comparison').value)
+  for (const id of ['comparison','threshold','formula','upper']) {
+    const field = $('#sheet-highlight-'+id)
+    const active = id === 'formula' ? formula : id === 'upper' ? between : !formula
+    $('#sheet-highlight-'+id+'-label').hidden = !active
+    field.disabled = !active
+    field.required = active
+  }
+  $('#sheet-highlight-add').textContent = $('#sheet-highlight-saved').value === '' ? 'Add rule' : 'Update rule'
   const fill = $('#sheet-highlight-use-fill').checked, color = $('#sheet-highlight-use-color').checked
   $('#sheet-highlight-fill').disabled = !fill
   $('#sheet-highlight-color').disabled = !color
@@ -23908,10 +23925,14 @@ async function changeSheetHighlight(clear) {
   if (!target || target.saving || busy || target.prefix !== projectPrefix ||
       target.sheet !== currentSheet()?.id || target.revision !== doc.revision) return
   const range = $('#sheet-highlight-range').value.trim()
-  const rule = {range, comparison: $('#sheet-highlight-comparison').value,
-    threshold: $('#sheet-highlight-threshold').valueAsNumber, colors: {},
-    stop_if_true: $('#sheet-highlight-stop').checked}
-  if ($('#sheet-highlight-upper').required) rule.upper = $('#sheet-highlight-upper').valueAsNumber
+  const rule = {range, colors: {}, stop_if_true: $('#sheet-highlight-stop').checked}
+  if ($('#sheet-highlight-kind').value === 'formula') {
+    rule.formula = $('#sheet-highlight-formula').value.trim()
+  } else {
+    rule.comparison = $('#sheet-highlight-comparison').value
+    rule.threshold = $('#sheet-highlight-threshold').valueAsNumber
+    if ($('#sheet-highlight-upper').required) rule.upper = $('#sheet-highlight-upper').valueAsNumber
+  }
   if ($('#sheet-highlight-use-fill').checked) rule.colors.fill = $('#sheet-highlight-fill').value
   if ($('#sheet-highlight-use-color').checked) rule.colors.color = $('#sheet-highlight-color').value
   target.saving = true
@@ -23919,6 +23940,8 @@ async function changeSheetHighlight(clear) {
   syncSheetHighlight()
   const change = clear ? {op: 'clear_highlight_rules', sheet: target.sheet, range}
     : {op: 'add_highlight_rule', sheet: target.sheet, rule}
+  const selected = $('#sheet-highlight-saved').value
+  if (!clear && selected !== '') change.replace_priority = Number(selected) + 1
   const saved = await apply([change], target.revision, error => { target.error = error })
   if (target !== sheetHighlightTarget) return
   target.saving = false
@@ -24196,7 +24219,7 @@ function syncSheetEditor() {
   const info = stale ? `Project changed. Saved input: ${cell?.input ?? '(blank)'}`
     : draft ? 'Unsaved cell edit' : pivot ? 'Pivot snapshot. Use Pivot to refresh or edit the report.' : cell?.spill_from ? `Spill from ${cell.spill_from}. Entering a value here can block it.`
       : cell?.spill_range ? `Formula spills into ${cell.spill_range}.` : ''
-  const message = sheetMessage || info
+  const message = sheetMessage || sheet?.highlight_error || info
   syncSheetListPicker(sheet, cell, Boolean(pivot) || Boolean(cell?.spill_from))
   $('#sheet-notice').hidden = !message && !draft
   $('#sheet-message').textContent = message

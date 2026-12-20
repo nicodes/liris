@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 86d6c505f0c9b0540b61a0e5b64093f34836a0398ad45c37d2099e0052892412 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b3cd3679a2795571f1a28da51f1e2b85ec61312028447d8aede776d039b5d0fb -->
 
 # Liris
 
@@ -4602,6 +4602,17 @@ Choose `column`, `bar`, `line` or `area`. Use `--by rows` to plot each row as a 
 An atomic batch can trigger up to 16 intermediate recalculations for chart header detection and table spill checks after cell edits. Put all cell updates first or set both header flags to avoid repeated recalculation.
 
 A workbook supports 16 charts. Each uses a rectangular range on the same sheet with up to 8 series, 128 categories and a single-line title up to 256 UTF-8 bytes. Labels use up to 128 characters and can appear shorter in the image. Export writes an 800 × 480 SVG. Keep the project to edit the chart again. XLSX includes supported charts as editable workbook objects. CSV and TSV contain only cell values.
+
+### Format a range using a conditional formula
+
+In **Docs → Sheets**, open **Highlight rules**. Enter a target range, choose a formula rule and set the fill or text color. Formula references start from the top-left cell of the selected range. Use dollar signs to anchor a row or column. When a dependent cell changes, Studio re-evaluates the colors, including on empty target cells.
+
+```text
+liris docs add-highlight-rule ledger.json table B2:C4 --formula '=$A2="due"' --fill '#FFC777' --if-revision 2
+liris docs read-highlight-rules ledger.json table
+```
+
+Choose a saved rule to replace it and use its current priority with `--replace-priority` for CLI edits. Supported bounded scalar expressions and single-cell references travel as native XLSX expression rules. References that use ranges, external workbooks or sheet-qualified references are outside this workflow. Use **Reload saved rules** after a stale update to review the current version.
 
 ### Open CSV or TSV and export a sheet
 

@@ -3799,6 +3799,8 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #sheet-highlight-dialog{width:min(470px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:14px;overflow:auto}
 #sheet-highlight-form{display:grid;gap:8px;margin-top:10px}
 #sheet-highlight-form label{display:grid;gap:4px}
+#sheet-highlight-form label[hidden]{display:none}
+#sheet-highlight-formula-help{font-size:.8rem;line-height:1.4}
 #sheet-highlight-form :is(input:not([type=checkbox],[type=color]),select){width:100%;min-width:0;padding:5px 7px;color:inherit;background:#191b22;border:1px solid #4a4e57;border-radius:4px;font:inherit}
 #sheet-highlight-form :is(.sheet-highlight-colors label,.sheet-highlight-stop){display:flex;align-items:center;gap:6px}
 .sheet-highlight-colors{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}

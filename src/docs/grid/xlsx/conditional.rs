@@ -1,4 +1,4 @@
-//! OOXML numeric cell comparisons and their differential colors.
+//! OOXML conditional formulas and cell comparisons with differential colors.
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use roxmltree::Node;
@@ -8,7 +8,7 @@ use super::super::{
     highlight::{Colors, Comparison, MAX_RULES, Rule},
 };
 
-const UNSUPPORTED_RULE: &str = "unsupported XLSX conditional formatting; expected a single range and a numeric cell comparison";
+const UNSUPPORTED_RULE: &str = "unsupported XLSX conditional formatting; expected a single range and a supported expression or numeric cell comparison";
 const UNSUPPORTED_STYLE: &str =
     "unsupported XLSX conditional format style; expected RGB text or a solid RGB fill";
 type Differential = Result<Colors, String>;
@@ -163,7 +163,6 @@ pub(super) fn read_rules(
                 return Err(format!("XLSX sheet exceeds {MAX_RULES} highlight rules"));
             }
             if !node.has_tag_name((ns, "cfRule"))
-                || node.attribute("type") != Some("cellIs")
                 || node.attributes().any(|attr| {
                     attr.namespace().is_some()
                         || !matches!(
@@ -174,11 +173,6 @@ pub(super) fn read_rules(
             {
                 return Err(UNSUPPORTED_RULE.into());
             }
-            let comparison = COMPARISONS
-                .iter()
-                .find(|(_, name)| node.attribute("operator") == Some(*name))
-                .map(|(comparison, _)| *comparison)
-                .ok_or(UNSUPPORTED_RULE)?;
             let priority = node
                 .attribute("priority")
                 .and_then(|value| value.parse::<u32>().ok())
@@ -195,28 +189,45 @@ pub(super) fn read_rules(
                 _ => return Err(UNSUPPORTED_RULE.into()),
             };
             let mut children = node.children().filter(Node::is_element);
-            let formula = |node: Node<'_, '_>| {
-                if !node.has_tag_name((ns, "formula"))
-                    || node.attributes().len() != 0
-                    || node.children().count() != 1
-                {
-                    return Err(UNSUPPORTED_RULE);
-                }
-                node.text()
-                    .and_then(|value| value.trim().parse::<f64>().ok())
-                    .filter(|value| value.is_finite())
-                    .ok_or("XLSX highlight thresholds must be finite numeric constants")
-            };
-            let threshold = formula(children.next().ok_or(UNSUPPORTED_RULE)?)?;
-            let upper = children.next().map(formula).transpose()?;
+            let first = formula_text(children.next().ok_or(UNSUPPORTED_RULE)?, ns)?;
+            let second = children
+                .next()
+                .map(|child| formula_text(child, ns))
+                .transpose()?;
             if children.next().is_some() {
                 return Err(UNSUPPORTED_RULE.into());
             }
+            let (comparison, threshold, upper, formula) = match node.attribute("type") {
+                Some("cellIs") => {
+                    let operator = COMPARISONS
+                        .iter()
+                        .find(|(_, name)| node.attribute("operator") == Some(*name))
+                        .map(|(comparison, _)| *comparison)
+                        .ok_or(UNSUPPORTED_RULE)?;
+                    (
+                        Some(operator),
+                        Some(numeric_threshold(first)?),
+                        second.map(numeric_threshold).transpose()?,
+                        None,
+                    )
+                }
+                Some("expression") if second.is_none() && node.attribute("operator").is_none() => {
+                    let source = first.trim();
+                    (
+                        None,
+                        None,
+                        None,
+                        Some(format!("={}", source.strip_prefix('=').unwrap_or(source))),
+                    )
+                }
+                _ => return Err(UNSUPPORTED_RULE.into()),
+            };
             let rule = Rule {
                 range: range.clone(),
                 comparison,
                 threshold,
                 upper,
+                formula,
                 colors,
                 stop_if_true,
             };
@@ -229,22 +240,52 @@ pub(super) fn read_rules(
     Ok(rules.into_values().collect())
 }
 
+fn formula_text<'a>(node: Node<'a, '_>, ns: &str) -> Result<&'a str, String> {
+    if !node.has_tag_name((ns, "formula"))
+        || node.attributes().len() != 0
+        || node.children().count() != 1
+    {
+        return Err(UNSUPPORTED_RULE.into());
+    }
+    node.text().ok_or_else(|| UNSUPPORTED_RULE.into())
+}
+
+fn numeric_threshold(text: &str) -> Result<f64, String> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| "XLSX highlight thresholds must be finite numeric constants".into())
+}
+
 pub(super) fn write_rule(xml: &mut String, rule: &Rule, priority: usize, style: usize) {
-    let operator = COMPARISONS
-        .iter()
-        .find(|(comparison, _)| *comparison == rule.comparison)
-        .expect("each supported comparison has an OOXML operator")
-        .1;
     let stop = if rule.stop_if_true {
         r#" stopIfTrue="1""#
     } else {
         ""
     };
-    write!(xml,
-        r#"<conditionalFormatting sqref="{}"><cfRule type="cellIs" dxfId="{style}" priority="{priority}" operator="{operator}"{stop}><formula>{}</formula>"#,
-        rule.range, rule.threshold).unwrap();
-    if let Some(upper) = rule.upper {
-        write!(xml, "<formula>{upper}</formula>").unwrap();
+    write!(xml, r#"<conditionalFormatting sqref="{}">"#, rule.range).unwrap();
+    if let Some(formula) = &rule.formula {
+        write!(
+            xml,
+            r#"<cfRule type="expression" dxfId="{style}" priority="{priority}"{stop}><formula>"#
+        )
+        .unwrap();
+        super::export::plain_xml(xml, &formula[1..]);
+        xml.push_str("</formula>");
+    } else {
+        let operator = COMPARISONS
+            .iter()
+            .find(|(comparison, _)| Some(*comparison) == rule.comparison)
+            .expect("each supported comparison has an OOXML operator")
+            .1;
+        let threshold = rule
+            .threshold
+            .expect("validated numeric highlight threshold");
+        write!(xml, r#"<cfRule type="cellIs" dxfId="{style}" priority="{priority}" operator="{operator}"{stop}><formula>{threshold}</formula>"#).unwrap();
+        if let Some(upper) = rule.upper {
+            write!(xml, "<formula>{upper}</formula>").unwrap();
+        }
     }
     xml.push_str("</cfRule></conditionalFormatting>");
 }

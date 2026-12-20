@@ -379,12 +379,20 @@ fn highlight_change(sheet: &str, range: &str, flags: &[String]) -> Result<Value>
         return Err("Provide a value for each highlight rule option".into());
     }
     let mut rule = json!({"range":range,"colors":{}});
+    let mut replace_priority = None;
     for pair in flags.chunks_exact(2) {
         let flag = pair[0].as_str();
         let text = pair[1].as_str();
         let key = flag.strip_prefix("--").unwrap_or(flag).replace('-', "_");
         let (target, value) = match flag {
-            "--comparison" => (&mut rule, json!(text)),
+            "--comparison" | "--formula" => (&mut rule, json!(text)),
+            "--replace-priority" if replace_priority.is_none() => {
+                replace_priority = Some(
+                    text.parse::<usize>()
+                        .map_err(|_| "--replace-priority requires a positive integer")?,
+                );
+                continue;
+            }
             "--threshold" | "--upper" => (&mut rule, json!(crate::finite_number(text, flag)?)),
             "--stop-if-true" => (
                 &mut rule,
@@ -401,10 +409,18 @@ fn highlight_change(sheet: &str, range: &str, flags: &[String]) -> Result<Value>
         }
         target[key] = value;
     }
-    if rule.get("comparison").is_none() || rule.get("threshold").is_none() {
-        return Err("Provide --comparison and --threshold for the highlight rule".into());
+    if rule.get("formula").is_none()
+        && (rule.get("comparison").is_none() || rule.get("threshold").is_none())
+    {
+        return Err(
+            "Provide --formula or --comparison and --threshold for the highlight rule".into(),
+        );
     }
-    Ok(json!({"sheet":sheet,"rule":rule}))
+    let mut edit = json!({"sheet":sheet,"rule":rule});
+    if let Some(priority) = replace_priority {
+        edit["replace_priority"] = json!(priority);
+    }
+    Ok(edit)
 }
 
 pub(super) fn read_highlight_rules(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
@@ -545,7 +561,7 @@ pub(super) const IMPORT_FORMATS: &[&str] = &[
 pub(super) const EXPORT_FORMATS: &[&str] = &[
     "txt", "md", "docx", "odt", "rtf", "pdf", "csv", "tsv", "xlsx", "xlsm",
 ];
-pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Export preserves direct bold, italic, single underline, strikethrough, RGB text and fill colors, horizontal alignment, and number, percent and dollar currency formatting. Supported live column, bar, line and area charts exchange as editable definitions. Chart styling and position are omitted. Pivot reports export as saved cells. Supported named tables retain ranges, styles, banding and emphasis. Import with --without-charts or --without-tables to skip either feature. Both options may be combined. Literal and absolute range list validation with a dropdown and Stop or Warning behavior round-trips. Workbook names used by list rules resolve to their source ranges. Numeric conditional colors exchange as one rectangular range per rule, with explicit refusal of unsupported conditional formatting. Import refuses unsupported validation rules. Macros and external workbook resources are outside XLSX interchange.";
+pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Export preserves direct bold, italic, single underline, strikethrough, RGB text and fill colors, horizontal alignment, and number, percent and dollar currency formatting. Supported live column, bar, line and area charts exchange as editable definitions. Chart styling and position are omitted. Pivot reports export as saved cells. Supported named tables retain ranges, styles, banding and emphasis. Import with --without-charts or --without-tables to skip either feature. Both options may be combined. Literal and absolute range list validation with a dropdown and Stop or Warning behavior round-trips. Workbook names used by list rules resolve to their source ranges. Numeric comparisons and supported same-sheet conditional expressions exchange as one rectangular range per rule. Other conditional formats are refused. Import refuses unsupported validation rules. Macros and external workbook resources are outside XLSX interchange.";
 pub(super) const IMPORT_SHEET_SCOPE: &str = "Adds a new sheet to an existing project as one undoable edit. The name defaults to its ID. Use a .csv or .tsv extension or specify --format, required for stdin. --as-text preserves fields such as 0012, 5.00, TRUE and leading apostrophes as literal text.";
 pub(super) const FIRST_SHEET_NAME: &str = "Sheet 1";
 pub(super) const DELIMITED_SCOPE: &str = "CSV and TSV import creates one editable sheet named Sheet 1 (sheet-1) and treats fields beginning with = or an apostrophe as literal text. CSV auto-detects comma, semicolon or tab and accepts a first-line sep= directive. CSV export retains the sheet’s separator. TSV always uses tab. Export writes only calculated values and errors as CRLF-terminated UTF-8 from A1 through the last used row and column. The rectangle is limited to 16,384 cells, including blanks. Export defaults to the first sheet. Use --sheet ID to select another sheet.";

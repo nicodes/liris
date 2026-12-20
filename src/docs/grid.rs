@@ -557,8 +557,10 @@ impl Docs {
                     }
                     if !sheet.highlight_rules.is_empty() {
                         info["highlight_rules"] = json!(sheet.highlight_rules);
-                        info["highlights"] =
-                            json!(highlight::project(&sheet.highlight_rules, cells, None));
+                        match highlight::project(&sheet.highlight_rules, cells, None) {
+                            Ok(colors) => info["highlights"] = json!(colors),
+                            Err(error) => info["highlight_error"] = json!(error),
+                        }
                     }
                     if !sheet.list_validation.is_empty() {
                         info["list_validation"] = json!(sheet.list_validation);
@@ -764,7 +766,7 @@ impl Document {
             output["styles"] = json!(styles);
         }
         let highlights =
-            highlight::project(&sheet.highlight_rules, &calculated[index], Some(range));
+            highlight::project(&sheet.highlight_rules, &calculated[index], Some(range))?;
         if !highlights.is_empty() {
             output["highlights"] = json!(highlights);
         }

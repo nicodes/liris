@@ -86,6 +86,7 @@ struct Evaluation<'a> {
     stack: Vec<Site>,
     via_spill: usize,
     work: &'a mut Work,
+    calculated_cells: Option<&'a BTreeMap<Address, Cell>>,
 }
 
 impl Evaluation<'_> {
@@ -161,6 +162,12 @@ impl Evaluation<'_> {
     }
 
     fn read_cell(&mut self, addr: Site, depth: usize) -> Result<Scalar, Error> {
+        if let Some(cells) = self.calculated_cells {
+            return match cells.get(&addr.1) {
+                Some(cell) => cell.error.map_or_else(|| Ok(cell.value.clone()), Err),
+                None => Ok(Scalar::Empty),
+            };
+        }
         if self.entries.contains_key(&addr) {
             return match self.raw(addr, depth + 1)? {
                 Operand::Scalar(scalar) => Ok(scalar),
@@ -558,6 +565,38 @@ fn collect_spills(evaluation: &mut Evaluation<'_>) -> Result<Spills, String> {
     Ok(next)
 }
 
+/// Reads current calculated cells without adding a formula cell or recalculating its dependencies.
+pub(super) fn highlight_matches(
+    source: &str,
+    cells: &BTreeMap<Address, Cell>,
+    work: &mut Work,
+) -> Result<bool, String> {
+    let expr = formula::parse(source)?;
+    let mut frozen_cycles = HashSet::new();
+    let mut evaluation = Evaluation {
+        entries: &BTreeMap::new(),
+        spills: &Spills::default(),
+        reserved: &[],
+        names: &HashMap::new(),
+        frozen_cycles: &mut frozen_cycles,
+        memo: HashMap::new(),
+        footprints: HashMap::new(),
+        stack: Vec::new(),
+        via_spill: 0,
+        work,
+        calculated_cells: Some(cells),
+    };
+    let result = evaluation.expr(&expr, 0, 0).and_then(Operand::into_scalar);
+    if evaluation.work.exhausted {
+        return Err("conditional formulas exceed the display work limit".into());
+    }
+    Ok(match result {
+        Ok(Scalar::Bool(value)) => value,
+        Ok(Scalar::Number(value)) => value != 0.0,
+        _ => false,
+    })
+}
+
 pub(super) fn calculate(sheets: &[Sheet]) -> Result<Vec<BTreeMap<Address, Cell>>, String> {
     let mut work = Work::default();
     let mut entries = BTreeMap::new();
@@ -599,6 +638,7 @@ pub(super) fn calculate(sheets: &[Sheet]) -> Result<Vec<BTreeMap<Address, Cell>>
             stack: Vec::new(),
             via_spill: 0,
             work: &mut work,
+            calculated_cells: None,
         };
         let next = collect_spills(&mut evaluation)?;
         if evaluation.work.exhausted {
