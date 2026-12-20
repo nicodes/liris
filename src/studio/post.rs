@@ -82,6 +82,7 @@ impl Studio {
             | Post::Prototype(..)
             | Post::PreviewEdit(..)
             | Post::PreviewDrawKeyShift(..)
+            | Post::PositionVelocity(..)
             | Post::PreviewDrawObjectBlend(..)
             | Post::PreviewUnpackComposition(..) => self.post_artwork(action, body),
             Post::AssetLink(..)
@@ -936,6 +937,17 @@ impl Studio {
                     .map_err(render_error)?;
                 report["revision"] = json!(snapshot.revision);
                 Ok(json_reply(StatusCode::OK, report))
+            }
+            Post::PositionVelocity(project, apply) => {
+                let request = decode(&body, "Invalid position velocity request")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let (revision, plan) =
+                    crate::position_velocity_cli::review(&ProjectFile::new(path), request, apply)
+                        .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":revision,"plan":plan}),
+                ))
             }
             Post::PreviewDrawKeyShift(project) => {
                 let (_, path) = self.map_project(project.as_deref())?;

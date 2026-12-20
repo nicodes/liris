@@ -39,6 +39,7 @@ pub(crate) mod expression;
 mod motion_path;
 pub(crate) mod motion_scene;
 mod shift_keys;
+pub(crate) mod velocity;
 pub(crate) use motion_path::MotionPathEdit;
 pub use shift_keys::{DrawKeyShift, DrawKeyShiftReport, MAX_SHIFT_DRAW_KEYS};
 mod shape;

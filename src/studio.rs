@@ -752,6 +752,11 @@ pub(super) fn help() -> Value {
         "download":"GET [PROJECT_PREFIX]/render-output/JOB",
         "expression_edit":{"op":"edit_expression","edit":{"kind":"set","layer":"lamp","property":"opacity","source":"value + 0.15*sin(time*pi)"}},
     });
+    help["position_velocity"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-position-velocity",
+        "apply":"POST [PROJECT_PREFIX]/apply-position-velocity",
+        "body":{"revision":3,"edit":{"id":"marker","property":"x","from":2,"to":10,"outgoing":{"speed":115,"influence":61},"incoming":{"speed":-112,"influence":42}}}
+    });
     help["motion"] = json!({
         "read":"GET [PROJECT_PREFIX]/motion?revision=N[&frame=N]",
         "preview":"GET [PROJECT_PREFIX]/motion.png?revision=N&frame=N",
@@ -4612,6 +4617,7 @@ enum Post {
     PreviewEdit(Option<String>),
     PreviewUnpackComposition(Option<String>),
     PreviewDrawKeyShift(Option<String>),
+    PositionVelocity(Option<String>, bool),
     PreviewDrawObjectBlend(Option<String>),
     PreviewRepair(Option<String>),
     PhotoPerspectivePreview(Option<String>),
@@ -5128,6 +5134,20 @@ impl Post {
             return Ok(Self::SceneDetection(
                 project.map(str::to_owned),
                 endpoint == "preview-scene-detection",
+            ));
+        }
+        if matches!(
+            endpoint,
+            "preview-position-velocity" | "apply-position-velocity"
+        ) {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Position velocity takes a revision-guarded JSON body",
+                ));
+            }
+            return Ok(Self::PositionVelocity(
+                project.map(str::to_owned),
+                endpoint == "apply-position-velocity",
             ));
         }
         if matches!(endpoint, "preview-point-track" | "apply-point-track") {
@@ -8678,6 +8698,11 @@ where
             JSON,
             4096,
             "Expected bounded Draw object blend preview options",
+        ),
+        Post::PositionVelocity(..) => (
+            JSON,
+            crate::position_velocity_cli::MAX_REQUEST,
+            "Expected bounded position velocity JSON",
         ),
         Post::PreviewDrawKeyShift(..) => (
             JSON,

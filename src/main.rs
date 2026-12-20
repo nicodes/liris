@@ -35,6 +35,7 @@ mod path_cli;
 mod pdf_cli;
 mod photo;
 mod point_track_cli;
+mod position_velocity_cli;
 mod preferences_cli;
 mod report_cli;
 mod revision_cli;
@@ -287,6 +288,11 @@ fn stroke_style_help() -> Value {
 }
 
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
+    if matches!(workspace, Workspace::Draw | Workspace::Video)
+        && let Some(description) = position_velocity_cli::describe(workspace.name(), verb)
+    {
+        return Ok(description);
+    }
     if matches!(workspace, Workspace::Draw | Workspace::Canvas)
         && let Some(description) = artwork_views_cli::describe(workspace.name(), verb)
     {
@@ -4382,6 +4388,12 @@ fn command_verbs(workspace: Workspace) -> impl Iterator<Item = &'static str> {
         .chain(versions_cli::VERBS.iter().copied())
         .chain(sync_cli::VERBS.iter().copied())
         .chain(
+            position_velocity_cli::VERBS
+                .iter()
+                .copied()
+                .filter(move |_| matches!(workspace, Workspace::Draw | Workspace::Video)),
+        )
+        .chain(
             artwork_views_cli::VERBS
                 .iter()
                 .copied()
@@ -5815,6 +5827,8 @@ fn run() -> Result<Option<Value>> {
                 || matches!(workspace, Workspace::Draw | Workspace::Canvas)
                     && (gradient_presets_cli::verbs().any(|value| value == verb)
                         || artwork_find_cli::VERBS.contains(&verb.as_str()))
+                || matches!(workspace, Workspace::Draw | Workspace::Video)
+                    && position_velocity_cli::VERBS.contains(&verb.as_str())
                 || workspace == Workspace::Draw
                     && compound_cli::verbs()
                         .chain(object_blend_cli::VERBS.iter().copied())
@@ -5883,6 +5897,11 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Draw && draw_similar_cli::VERBS.contains(&input[0].as_str()) {
         return draw_similar_cli::run(&input[1..]);
+    }
+    if matches!(workspace, Workspace::Draw | Workspace::Video)
+        && position_velocity_cli::VERBS.contains(&input[0].as_str())
+    {
+        return position_velocity_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Draw && draw_shift_keys_cli::VERBS.contains(&input[0].as_str()) {
         return draw_shift_keys_cli::run(&input[0], &input[1..]);

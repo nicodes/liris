@@ -16451,13 +16451,14 @@ function videoEasingInspector(layer) {
         <button type="button" data-action="video-ease-review" ${itemLocked(layer) || playback ? 'disabled' : ''}>Review latest</button>
       </div>` : ''}
     </form>
+    ${videoVelocityInspector(layer,segment)}
   </details>`
 }
 
 function videoEaseFormTarget(form) {
   if (mode !== 'video' || playback || busy || drag) return null
   const layer = videoLayer()
-  if (!layer || itemLocked(layer) || layer.id !== form?.dataset.videoEasing) return null
+  if (!layer || itemLocked(layer) || layer.id !== (form?.dataset.videoEasing ?? form?.dataset.velocityLayer)) return null
   const segment = videoEaseSegment(layer, form.dataset.property)
   if (!segment || segment.from !== Number(form.dataset.from) || segment.to !== Number(form.dataset.to)) return null
   return segment
@@ -16591,6 +16592,119 @@ async function applyVideoEase(form) {
   if (await apply([{op: 'set_key', id: segment.id, frame: segment.from, easing: {[segment.property]: curve}}],
     draft.revision) && videoEaseDrafts.get(key) === draft) videoEaseDrafts.delete(key)
   if (mode === 'video') { renderVideoKeys(); draw() }
+}
+
+let videoVelocityDraft
+
+function videoVelocityId(segment) {
+  return JSON.stringify([projectPrefix,segment.id,segment.property,segment.from,segment.to])
+}
+
+function velocityDraftFor(segment) {
+  const id=videoVelocityId(segment)
+  if (videoVelocityDraft?.id!==id) {
+    videoVelocityDraft={id,fields:{outSpeed:'0',outInfluence:'33.333333',inSpeed:'0',inInfluence:'33.333333'}}
+  }
+  return videoVelocityDraft
+}
+
+function videoVelocityInspector(layer,segment) {
+  if (!videoEasePointChannel(segment.property)) return ''
+  const draft=videoVelocityDraft?.id===videoVelocityId(segment) ? videoVelocityDraft : null
+  const valid=draft?.preview?.revision===doc.revision
+  const value=(name,fallback)=>escape(draft?.fields[name] ?? fallback)
+  const fields=(side,prefix)=>`<label>${side} speed (px/s)
+      <input name="${prefix}Speed" type="number" step="any" min="-1000000" max="1000000" value="${value(prefix+'Speed',0)}" required>
+    </label><label>${side} influence (%)
+      <input name="${prefix}Influence" type="number" step="any" min=".1" max="100" value="${value(prefix+'Influence',33.333333)}" required>
+    </label>`
+  const message=draft?.preview && !valid ? 'The project changed. Preview the current segment again.' : draft?.message || ''
+  return `<details class="video-ease-segment" ${draft?'open':''}>
+    <summary>Position velocity</summary>
+    <form data-position-velocity data-velocity-layer="${escape(layer.id)}" data-property="${segment.property}" data-from="${segment.from}" data-to="${segment.to}">
+      <fieldset ${playback || itemLocked(layer) || draft?.working ? 'disabled' : ''}>
+        <p class="muted">Signed speed follows the position axis. Preview before replacing the saved easing.</p>
+        <div class="video-ease-handles">${fields('Outgoing','out')}${fields('Incoming','in')}</div>
+        <div class="video-key-actions">
+          <button type="submit" value="preview">Preview velocity</button>
+          <button type="submit" value="apply" class="cta" ${valid?'':'disabled'}>Apply velocity</button>
+        </div>
+      </fieldset>
+      <p class="muted" data-velocity-status role="status">${escape(message)}</p>
+      <div data-velocity-graph ${valid?'':'hidden'}>${valid?videoCurveGraphic(draft.preview.plan.curve,(videoFrame-segment.from)/(segment.to-segment.from)):''}</div>
+    </form>
+  </details>`
+}
+
+function rememberVideoVelocity(input) {
+  const form=input.closest('[data-position-velocity]')
+  if (!form) return false
+  const segment=videoEaseFormTarget(form)
+  if (!segment) return true
+  const draft=velocityDraftFor(segment)
+  draft.fields[input.name]=input.value
+  draft.preview=null
+  draft.message=''
+  form.querySelector('[value="apply"]').disabled=true
+  form.querySelector('[data-velocity-status]').textContent=''
+  form.querySelector('[data-velocity-graph]').hidden=true
+  return true
+}
+
+async function submitVideoVelocity(form,save) {
+  const segment=videoEaseFormTarget(form)
+  if (!segment || !form.reportValidity()) return
+  const draft=velocityDraftFor(segment)
+  if (draft.working || save && draft.preview?.revision!==doc.revision) return
+  const fields=form.elements
+  for (const name of Object.keys(draft.fields)) draft.fields[name]=fields[name].value
+  const edit={id:segment.id,property:segment.property,from:segment.from,to:segment.to,
+    outgoing:{speed:fields.outSpeed.valueAsNumber,influence:fields.outInfluence.valueAsNumber},
+    incoming:{speed:fields.inSpeed.valueAsNumber,influence:fields.inInfluence.valueAsNumber}}
+  const revision=doc.revision, prefix=projectPrefix
+  const intended=JSON.stringify(edit)
+  if (save && draft.preview.edit!==intended) {
+    draft.preview=null
+    draft.message='Velocity inputs changed. Preview again before applying.'
+    renderVideoKeys()
+    return
+  }
+  draft.working=true
+  form.querySelector('fieldset').disabled=true
+  let status
+  try {
+    const reply=await fetch(prefix+(save?'/apply-position-velocity':'/preview-position-velocity'),{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,edit}),
+    })
+    status=reply.status
+    const response=await jsonReply(reply)
+    if (prefix!==projectPrefix || draft!==videoVelocityDraft) return
+    if (save) {
+      draft.preview=null
+      draft.message='Position velocity saved.'
+      await reloadState()
+    } else {
+      if (doc.revision!==revision) {
+        draft.preview=null
+        draft.message='The project changed. Preview the current segment again.'
+      } else {
+        draft.preview={...response,edit:intended}
+        const positions=response.plan.samples.map(sample=>Number(sample.proposed.toFixed(3))).join(', ')
+        draft.message=`Preview ready. Sampled positions ${positions} px.`
+      }
+    }
+  } catch (error) {
+    if (prefix!==projectPrefix || draft!==videoVelocityDraft) return
+    draft.preview=null
+    draft.message=error.message
+    if (status===409) await reloadState().catch(()=>{})
+  } finally {
+    draft.working=false
+    if (mode==='video' && prefix===projectPrefix && draft===videoVelocityDraft) {
+      renderVideoKeys()
+      $('[data-position-velocity] [value="'+(!save && draft.preview?.revision===doc.revision?'apply':'preview')+'"]')?.focus({preventScroll:true})
+    }
+  }
 }
 
 const videoPathDrafts = new Map(), videoPathSelection = new Map()
@@ -37022,6 +37136,7 @@ document.addEventListener('input', event => {
   if (rememberAudioEdit(input)) return
   if (rememberVideoLink(input) || rememberVideoSpan(input)) return
   if (rememberVideoPath(input) || rememberVideoHints(input) || rememberVideoShape(input)) return
+  if (rememberVideoVelocity(input)) return
   if (rememberVideoEase(input) || rememberVideoEdit(input)) {
     if (mode === 'video') updateVideoTransport()
     return
@@ -37123,6 +37238,11 @@ document.addEventListener('submit', async event => {
   if (form.matches('[data-video-shape]')) {
     event.preventDefault()
     await applyVideoShape(form)
+    return
+  }
+  if (form.matches('[data-position-velocity]')) {
+    event.preventDefault()
+    await submitVideoVelocity(form,event.submitter?.value==='apply')
     return
   }
   if (form.matches('[data-video-easing]')) {

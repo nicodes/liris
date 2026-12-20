@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0fcf2252050a8c1b59bb203bff6a374af42a26df712e652a4be529e316023c8c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7b0f3bbe2445e6da2c73b2abf519003ebbb1272f3e38a38af62d7c66be3b693d -->
 
 # Liris
 
@@ -2950,6 +2950,19 @@ liris video render scene.json timed.png --format apng
 Use `--ease` for all values supplied by the same command. Use `--easing` instead for a map of specific channels. A map can also update an existing key without resending its value. Use the same `easing` object in a `set_key` batch edit. Omitting a curve preserves its current setting. Setting `linear` clears it. Removing a key removes its outgoing curve.
 
 Choose `linear` for constant speed, `hold` to keep the first value until the next key, `ease-in` for a slow start, `ease-out` for a slow finish or `ease-in-out` for both. A custom cubic Bézier curve takes four numbers `[x1,y1,x2,y2]` between 0 and 1. The horizontal axis represents elapsed time and the vertical axis represents progress toward the next value.
+
+### Set position velocity
+
+In **Video → Easing → Position velocity**, choose Horizontal or Vertical position and place the playhead inside the segment you want to edit. In Draw, **Edit position easing** opens the same inspector. Enter signed speed in pixels per second and influence as a percentage of the interval. Preview the motion, then apply the change. Undo restores the previous outgoing curve.
+
+```text
+liris video preview-position-velocity cut.json '{"id":"badge","property":"x","from":2,"to":10,"outgoing":{"speed":115,"influence":61},"incoming":{"speed":-112,"influence":42}}' --if-revision 3
+liris video apply-position-velocity cut.json '{"id":"badge","property":"x","from":2,"to":10,"outgoing":{"speed":115,"influence":61},"incoming":{"speed":-112,"influence":42}}' --if-revision 3
+```
+
+The same commands are available in Draw. The frame numbers select existing adjacent keys on one axis. Omit the destination frame field to choose the next key on that axis. Positive speed increases the coordinate. Negative speed decreases it. The saved frame clock determines elapsed seconds. Applying replaces the outgoing easing for this channel, including a Hold. Key positions, adjacent intervals and the other axis keep their existing values.
+
+Use influence from 0.1% to 100% and a speed magnitude of at most 1,000,000 px/s. The proposed curve must fit the existing bounded progression and layer coordinate limits. An interval with equal positions, an overlapping motion path, depth, a controller link, or expressions requires a different segment or control.
 
 ### Find and replace artwork text
 

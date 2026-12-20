@@ -348,6 +348,9 @@ use timeline::symbols::{Instance, SymbolLibrary, scenes::DrawScenes};
 pub use timeline::symbols::{
     MAX_COMPOSITION_PIXELS, MAX_SYMBOL_DEPTH, MAX_SYMBOL_FRAMES, MAX_SYMBOL_NODES, MAX_SYMBOLS,
 };
+pub use timeline::velocity::{
+    MAX_POSITION_SPEED, MIN_VELOCITY_INFLUENCE, PositionVelocity, PositionVelocityPlan,
+};
 pub use timeline::{
     AUDIO_KEY_MAX_FRAMES, AudioKeyChannel, AudioKeyFrame, AudioKeyOptions, AudioKeyPlan,
     AudioKeyProperty, AudioKeyRequest,
