@@ -18,7 +18,7 @@ pub(super) struct Hold {
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Lane {
+pub(super) enum Lane {
     Gain,
     Pan,
 }

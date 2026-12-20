@@ -90,6 +90,26 @@ function audioMixerDialog() {
         </details>
       </div>
     </details>
+    <details id="audio-mixer-thin">
+      <summary>Thin automation keys</summary>
+      <div class="mix-section">
+        <p class="muted">Remove interior keys while keeping the selected endpoints, outside samples and saved holds. Zero tolerance requires exact values.</p>
+        <div class="mix-fields">
+          <label>Lane to thin<select id="audio-mixer-thin-lane">
+            <option value="gain">Gain (dB)</option><option value="pan">Pan balance</option>
+          </select></label>
+          <label><span id="audio-mixer-thin-units">Tolerance (dB)</span><input id="audio-mixer-thin-tolerance" type="number" value="0" min="0" max="180" step="any" required></label>
+          <label>First sample to thin<input id="audio-mixer-thin-start" type="number" min="0" max="8388596" step="1" required></label>
+          <label>End sample to thin (exclusive)<input id="audio-mixer-thin-end" type="number" min="1" max="8388597" step="1" required></label>
+        </div>
+        <div class="mix-actions">
+          <button type="button" id="audio-mixer-thin-bounds">Use key bounds</button>
+          <button type="button" id="audio-mixer-thin-preview">Preview thinning</button>
+          <button type="button" id="audio-mixer-thin-apply" class="cta">Apply thinning</button>
+        </div>
+        <p id="audio-mixer-thin-status" role="status"></p>
+      </div>
+    </details>
     <details id="audio-mixer-strip">
       <summary>Mixer strip preset</summary>
       <div class="mix-section">
@@ -166,7 +186,7 @@ function createAudioMixer(hooks) {
   const node = key => document.getElementById('audio-mixer-' + key)
   const dialog = node('dialog'), form = node('form'), drafts = new Map()
   let state, busy = false, epoch = 0, editedFrame, stripPreview, printPreview, printInput = 0
-  let writePreview, writeInput = 0
+  let writePreview, writeInput = 0, thinPreview, thinInput = 0
   const select = node('track'), lane = node('automation')
   const chosen = () => state?.tracks.find(track => track.id === select.value)
   const pending = () => drafts.get(select.value)
@@ -230,6 +250,12 @@ function createAudioMixer(hooks) {
     if (writePreview && (stale || writePreview.change.track !== channel?.id || draft)) {
       clearWrite('Preview again after reviewing the saved mixer.')
     }
+    if (thinPreview && (stale || thinPreview.change.track !== channel?.id || draft)) {
+      clearThin('Preview again after reviewing the saved mixer.')
+    }
+    node('thin-bounds').disabled = !canWrite
+    node('thin-preview').disabled = !canWrite
+    node('thin-apply').disabled = !canWrite || !thinPreview?.report.changed
     const auditionActive = hooks.rangeActive()
     const auditionStart = node('audition-start'), auditionEnd = node('audition-end')
     auditionStart.max = String(Math.max(0,hooks.extent()-1))
@@ -248,6 +274,21 @@ function createAudioMixer(hooks) {
     node('write-plan').hidden = true
     node('write-plan').replaceChildren()
     node('write-apply').disabled = true
+  }
+
+  function clearThin(message = '') {
+    thinInput++
+    thinPreview = undefined
+    node('thin-status').textContent = message
+    node('thin-apply').disabled = true
+  }
+
+  function fillThinBounds() {
+    const keys = saved()?.[node('thin-lane').value + '_keys'] ?? []
+    node('thin-start').value = keys[0]?.frame ?? 0
+    node('thin-end').value = keys.length ? keys[keys.length - 1].frame + 1 : Math.max(1,hooks.extent())
+    clearThin()
+    sync()
   }
 
   function paintWrite() {
@@ -754,7 +795,54 @@ function createAudioMixer(hooks) {
     clearWrite()
     await commit([next.change])
   })
+  node('thin').addEventListener('toggle',()=>{
+    if (node('thin').open && !node('thin-end').value) fillThinBounds()
+    if (!node('thin').open) clearThin()
+  })
+  node('thin').addEventListener('input',event=>{
+    if (event.target === node('thin-lane')) {
+      const gain = event.target.value === 'gain'
+      node('thin-units').textContent = gain ? 'Tolerance (dB)' : 'Tolerance (balance units)'
+      node('thin-tolerance').max = gain ? 180 : 2
+      node('thin-tolerance').value = 0
+      fillThinBounds()
+    } else {
+      clearThin()
+      sync()
+    }
+  })
+  node('thin-bounds').addEventListener('click',fillThinBounds)
+  node('thin-preview').addEventListener('click',async()=>{
+    clearThin()
+    const token = thinInput
+    const fields = ['thin-start','thin-end','thin-tolerance'].map(node)
+    if (!fields.every(field=>field.reportValidity())) return
+    const [start,end,tolerance] = fields.map(field=>field.valueAsNumber)
+    if (start >= end) {clearThin('The end sample must be after the first sample.');return}
+    const lane = node('thin-lane').value
+    const result = await readSavedChannel(async(track,revision)=>{
+      const change = {op:'thin_mix_automation',track,lane,start,end,tolerance}
+      return {change,report:await hooks.previewEdit(change,revision),revision}
+    },clearThin)
+    if (!result || token !== thinInput) return
+    thinPreview = result
+    const p = result.report
+    const error = p.peak_error.deviation.toPrecision(6)
+    const underlying = p.underlying_peak_error.deviation.toPrecision(6)
+    node('thin-status').textContent = p.changed
+      ? `Selected keys: ${p.before_selected_points} to ${p.after_selected_points}. Peak lane error: ${error} ${p.unit}. Underlying key error: ${underlying} ${p.unit}.`
+      : `No keys can be removed at this tolerance. ${p.before_selected_points} selected.`
+    sync()
+  })
+  node('thin-apply').addEventListener('click',async()=>{
+    const next = thinPreview
+    if (!next?.report.changed || next.revision !== hooks.revision() || pending()) return
+    clearThin()
+    await commit([next.change])
+  })
   select.addEventListener('change',()=>{
+    if (node('thin').open) fillThinBounds()
+    else {node('thin-end').value='';clearThin()}
     clearStrip()
     clearPrint()
     clearWrite()
@@ -837,7 +925,7 @@ function createAudioMixer(hooks) {
   dialog.addEventListener('close',()=>{
     hooks.stopRange()
     node('audition-status').textContent=''
-    epoch++;busy=false;clearStrip();clearPrint();clearWrite();node('strip-file').value=''
+    epoch++;busy=false;clearStrip();clearPrint();clearWrite();clearThin();node('strip-file').value=''
   })
   return {
     open(){dialog.showModal();load()},

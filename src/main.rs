@@ -4093,6 +4093,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "save_audio_tracks",
                 "set_mix_track",
                 "write_mix_range",
+                "thin_mix_automation",
                 "split_placement",
                 "remove_placement",
                 "add_paragraph",

@@ -3236,12 +3236,15 @@ impl ProjectFile {
                     ));
                 }
                 if expected_revision.is_none()
-                    && changes
-                        .iter()
-                        .any(|change| matches!(change, Change::WriteMixRange(_)))
+                    && changes.iter().any(|change| {
+                        matches!(
+                            change,
+                            Change::WriteMixRange(_) | Change::ThinMixAutomation(_)
+                        )
+                    })
                 {
                     return Err(ProjectError::InvalidEdit(
-                        "Writing mixer automation requires an expected revision".into(),
+                        "Writing or thinning mixer automation requires an expected revision".into(),
                     ));
                 }
                 if expected_revision.is_none()

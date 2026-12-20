@@ -14,6 +14,7 @@ mod render;
 mod routing;
 pub(crate) mod sidechain;
 pub(crate) mod strip;
+pub(crate) mod thin;
 pub(crate) mod write;
 use inserts::Insert;
 pub use inserts::mixer_effect_catalog;

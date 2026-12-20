@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fb3fa99c4986a6977c01d074fd1748e636b8fc9dfd6e0a51dd829b99e1ebed3e -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 521ee4d038e0fb79b97ba7ac05e509c16e334be71cca5660b6e4e85f38a023ca -->
 
 # Liris
 
@@ -3155,6 +3155,17 @@ liris audio undo session.json --if-revision 5
 ```
 
 Gain accepts −144 to 36 dB and pan accepts −1 to +1. The endpoints are absolute sample numbers, with a single-sample hold specified as `--from N --to N+1`. Mixer effects with memory can carry an audible effect beyond the written interval. A pan edit that would regroup mixed mono and stereo clips outside the range is refused.
+
+### Thin mixer automation
+
+In **Audio → Mixer**, select a track and open **Thin automation keys**. Choose gain or pan, enter a first sample and exclusive end, and set a maximum error. Preview the point counts and measured error before applying. One Undo restores the original keys.
+
+```text
+liris audio preview-mix-thinning session.json --track audio:audio-1 --lane gain --start 200 --end 900 --tolerance 0.02 --if-revision 4
+liris audio thin-mix-automation session.json --track audio:audio-1 --lane gain --start 200 --end 900 --tolerance 0.02 --if-revision 4
+```
+
+Gain error is measured in dB, and pan error in balance units. Zero requires exact computed lane values. Thinning retains the first and last existing selected keys and every key and lane value outside the interval. Saved automation holds stay in place. The preview also measures the underlying keys before holds mask any difference. Mixer effects with memory can carry an audible effect beyond the selection.
 
 ### Edit a group of notes
 

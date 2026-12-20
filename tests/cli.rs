@@ -43525,3 +43525,78 @@ fn photo_catalog_optics_cli_matches_review_and_preserves_other_edits() {
     photo(&["undo", PROJECT, "--if-revision", "4"]);
     assert_eq!(photo(&["photos", PROJECT])["photos"][0], saved);
 }
+
+#[test]
+fn audio_mixer_thinning_is_guarded_and_undoes_and_redoes_as_one_edit() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    fs::write(workspace.0.join("pulse.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    audio(&["import", PROJECT, "pulse.wav", "--id", "pulse"]);
+    audio(&[
+        "set-mix-track",
+        PROJECT,
+        "audio:audio-1",
+        "--gain-keys",
+        r#"[{"frame":0,"value":0},{"frame":8,"value":-2},{"frame":16,"value":-4}]"#,
+    ]);
+    let revision = audio(&["inspect", PROJECT])["revision"].as_u64().unwrap();
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    let request = |verb, revision: String| {
+        [
+            verb,
+            PROJECT.to_owned(),
+            "--track".into(),
+            "audio:audio-1".into(),
+            "--lane".into(),
+            "gain".into(),
+            "--start".into(),
+            "0".into(),
+            "--end".into(),
+            "17".into(),
+            "--tolerance".into(),
+            "0".into(),
+            "--if-revision".into(),
+            revision,
+        ]
+    };
+    let preview = request("preview-mix-thinning".into(), revision.to_string());
+    let view = audio(&preview.each_ref().map(String::as_str));
+    assert_eq!(view["before_points"], 3);
+    assert_eq!(view["after_points"], 2);
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    let apply = request("thin-mix-automation".into(), revision.to_string());
+    assert_eq!(
+        audio(&apply.each_ref().map(String::as_str))["revision"],
+        revision + 1
+    );
+    let thinned = fs::read(&path).unwrap();
+    workspace.workspace_fails("audio", &apply.each_ref().map(String::as_str));
+    let noop = request("thin-mix-automation".into(), (revision + 1).to_string());
+    workspace.workspace_fails("audio", &noop.each_ref().map(String::as_str));
+    assert_eq!(fs::read(&path).unwrap(), thinned);
+
+    let read = |verb| audio(&[verb, PROJECT]);
+    let thinned_mix = read("read-mixer");
+    audio(&[
+        "undo",
+        PROJECT,
+        "--if-revision",
+        &(revision + 1).to_string(),
+    ]);
+    assert_eq!(
+        read("read-mixer")["tracks"][0]["mix"]["gain_keys"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    audio(&[
+        "redo",
+        PROJECT,
+        "--if-revision",
+        &(revision + 2).to_string(),
+    ]);
+    assert_eq!(read("read-mixer")["tracks"], thinned_mix["tracks"]);
+}

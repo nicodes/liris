@@ -59,6 +59,8 @@ pub(super) const VERBS: &[&str] = &[
     "apply-mix-strip",
     "preview-mix-range",
     "write-mix-range",
+    "preview-mix-thinning",
+    "thin-mix-automation",
     "preview-track-print",
     "print-track",
     "set-mix-track",

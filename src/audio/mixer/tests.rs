@@ -622,3 +622,87 @@ fn mixer_range_checks_invalid_bounds_limits_and_mixed_pan_routes() {
         MIXER_MAX_KEYS
     );
 }
+
+#[test]
+fn thinning_preserves_endpoints_sharp_change_and_exact_outside_pcm() {
+    let input = wave(48_000, 2, &[[0.25, -0.125]; 64]);
+    let mut doc = Document::from_wav(&input, "cue").unwrap();
+    let gain_keys = [
+        (0, 0.),
+        (8, 1.),
+        (16, 2.),
+        (24, 3.),
+        (25, -5.),
+        (33, -4.),
+        (41, -3.),
+        (42, 0.),
+    ]
+    .map(|(frame, value)| json!({"frame":frame,"value":value}));
+    doc.edit(
+        &[json!({"op":"set_mix_track","track":"audio:audio-1","mix":{
+            "gain_keys":gain_keys, "pan_keys":[{"frame":8,"value":0.25}]
+        }})],
+    )
+    .unwrap();
+    let before = doc.read_mixer().unwrap();
+    let original = take(&doc, None, None);
+    let change = json!({"op":"thin_mix_automation","track":"audio:audio-1","lane":"gain",
+        "start":8,"end":42,"tolerance":0});
+    let report = doc.preview_edit(change.clone()).unwrap();
+    assert_eq!(report["before_points"], 8);
+    assert_eq!(report["after_points"], 6);
+    assert_eq!(report["anchors"], json!([8, 41]));
+    assert_eq!(report["peak_error"]["deviation"], 0.0);
+    assert_eq!(
+        report["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|key| key["frame"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [0, 8, 24, 25, 41, 42]
+    );
+    assert_eq!(doc.read_mixer().unwrap(), before);
+    doc.edit(std::slice::from_ref(&change)).unwrap();
+    assert_eq!(take(&doc, None, None), original);
+    assert_eq!(
+        doc.read_mixer().unwrap()["tracks"][0]["mix"]["pan_keys"],
+        before["tracks"][0]["mix"]["pan_keys"]
+    );
+    assert_eq!(doc.preview_edit(change.clone()).unwrap()["changed"], false);
+    assert!(doc.edit(&[change]).is_err());
+}
+
+#[test]
+fn thinning_measures_actual_pan_errors_and_keeps_holds() {
+    let input = wave(48_000, 2, &[[0.25, -0.125]; 32]);
+    let mut doc = Document::from_wav(&input, "cue").unwrap();
+    doc.edit(&[
+        json!({"op":"set_mix_track","track":"audio:audio-1","mix":{"pan_keys":[
+            {"frame":0,"value":0},{"frame":8,"value":0.26},{"frame":16,"value":0.5} ]}}),
+        json!({"op":"write_mix_range","track":"audio:audio-1","lane":"pan","start":8,"end":9,"value":-0.5}),
+    ]).unwrap();
+    let original = take(&doc, None, None);
+    let change = |limit| {
+        json!({"op":"thin_mix_automation","track":"audio:audio-1","lane":"pan",
+        "start":0,"end":17,"tolerance":limit})
+    };
+    assert!(doc.preview_edit(change(-1.0)).is_err());
+    assert_eq!(doc.preview_edit(change(0.005)).unwrap()["changed"], false);
+    let report = doc.preview_edit(change(0.011)).unwrap();
+    assert_eq!(report["holds"], 1);
+    assert_eq!(report["underlying_peak_error"]["frame"], 8);
+    assert_eq!(
+        report["underlying_peak_error"]["deviation"]
+            .as_f64()
+            .unwrap(),
+        0.26 - 0.25
+    );
+    let effective = report["peak_error"]["deviation"].as_f64().unwrap();
+    assert!(effective > 0.008 && effective < 0.009);
+    doc.edit(&[change(0.011)]).unwrap();
+    let actual = take(&doc, None, None);
+    assert_eq!(original[8], actual[8]);
+    assert_eq!(original[16..], actual[16..]);
+    assert_ne!(original[7], actual[7]);
+}
