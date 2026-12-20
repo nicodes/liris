@@ -91,7 +91,7 @@ const STUDIO_LINKS: &[StudioLink] = &[
     ),
     StudioLink::new(
         &[Audio],
-        &["consolidate-clips"],
+        &["preview-consolidate-clips", "consolidate-clips"],
         "audio-consolidate",
         "Consolidate clips",
     ),

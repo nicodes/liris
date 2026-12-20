@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f4eec2c7550fb2525db09bd43afcf2041ad12c87511e6a396652385c2d72f8ac -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 18d772aa1591a36d78b5b41a1e985ddd6ca8ee22fe6ef8f980cb40a35ad694b2 -->
 
 # Liris
 
@@ -3365,6 +3365,19 @@ liris audio render-clip-gain session.json cue --if-revision 8
 ```
 
 Enable nonzero gain before rendering it. The result is a full-length float32 source, leaving the trim offset and unused handles available. The clip gain resets to 0 dB and the original source remains embedded and downloadable in Studio. A render requires an unlocked, unlinked native source. Retimed and approved bounce sources are refused, and the float32 source must fit the native 16 MiB WAV limit and project capacity.
+
+### Consolidate through fades
+
+In **Audio → Consolidate clips**, enter an inclusive first sample and exclusive end sample, then choose **Preview range**. Surviving clips keep their source offsets, editable gain and original fade phase. The new clip renders the selected samples to float32 and keeps mixer routing live. Undo restores the original clips.
+
+```text
+liris audio preview-consolidate-clips session.json take --track audio-1 --from 256 --to 4544 --if-revision 2
+liris audio consolidate-clips session.json take --track audio-1 --from 256 --to 4544 --if-revision 2
+```
+
+Cuts through retained fades require exact mixer input by default. For an audible nonlinear fade or clip gain that needs more precision, preview with **Allow bounded float32 rounding** or add `--allow-float32-rounding true`. The preview reports the measured maximum absolute difference at mixer input, before track or master processing. In that mode the limit is 0.000001 digital full scale. The surviving clips keep their exact source samples and fade phase in both modes.
+
+Replace or clear a retained fade before trimming, splitting, repeating, stripping silence or linking that fragment to picture. Native WAV range bounces play the retained fade, and editable AAF export refuses retained phase.
 
 ### Edit a group of notes
 

@@ -36,6 +36,8 @@ pub(crate) struct AudioLane<'a> {
     pub(crate) bit_depth: WavDepth,
     #[serde(skip)]
     pub(crate) has_mix_effects: bool,
+    #[serde(skip)]
+    pub(crate) has_fade_fragments: bool,
 }
 
 impl Audio {
@@ -80,6 +82,7 @@ impl Audio {
                 source_frames: clip.source_frames,
                 channels: clip.channels,
                 bit_depth: clip.bit_depth,
+                has_fade_fragments: clip.has_fade_fragments(),
                 has_mix_effects: clip.effective_gain_db() != 0.0
                     || clip.fade_in.is_some()
                     || clip.fade_out.is_some(),

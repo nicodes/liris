@@ -33,6 +33,7 @@ impl Document {
         let source = &audio.clips[audio.clip_index(&edit.id)?];
         source.require_unlocked()?;
         source.require_unlinked()?;
+        source.require_whole_fades("Repeat")?;
         if source.retime_source.is_some()
             || source.bwf.is_some()
             || source.external_bounce.is_some()

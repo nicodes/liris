@@ -28,8 +28,10 @@ impl Timing {
     fn apply(self, clip: &mut Clip) {
         clip.start = self.start;
         clip.offset = self.offset;
-        clip.length = self.length;
-        clip.clamp_fades();
+        if clip.length != self.length {
+            clip.length = self.length;
+            clip.clamp_fades();
+        }
     }
 }
 
@@ -114,6 +116,7 @@ impl Document {
         let index = audio.clip_index(clip_id)?;
         let clip = &audio.clips[index];
         clip.require_unlocked()?;
+        clip.require_whole_fades("Link to picture")?;
         if layer
             .raster
             .as_ref()
@@ -1266,6 +1269,7 @@ mod tests {
         clip.fade_out = Some(super::super::Fade {
             length: clip.length,
             shape: super::super::FadeShape::Linear,
+            phase: None,
         });
         let stored = serde_json::to_value(&doc).unwrap();
         assert_eq!(stored["audio"]["clips"][0]["start"], 2001);

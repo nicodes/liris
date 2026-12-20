@@ -35448,7 +35448,7 @@ fn audio_consolidate_replaces_one_range_keeps_the_mix_and_undoes_as_one_edit() {
         "--side",
         "out",
         "--length",
-        "2",
+        "4",
     ]);
     audio(&[
         "fade-clip",
@@ -35476,22 +35476,39 @@ fn audio_consolidate_replaces_one_range_keeps_the_mix_and_undoes_as_one_edit() {
     audio(&["bounce", PROJECT, "before.wav", "--bit-depth", "32f"]);
     let path = workspace.0.join(PROJECT);
     let before = fs::read(&path).unwrap();
-    workspace.workspace_fails(
-        "audio",
-        &[
-            "consolidate-clips",
-            PROJECT,
-            "joined",
-            "--track",
-            "audio-1",
-            "--from",
-            "239",
-            "--to",
-            "410",
-            "--if-revision",
-            &revision,
-        ],
+    let phase_plan = audio(&[
+        "preview-consolidate-clips",
+        PROJECT,
+        "joined",
+        "--track",
+        "audio-1",
+        "--from",
+        "239",
+        "--to",
+        "410",
+        "--if-revision",
+        &revision,
+    ]);
+    assert_eq!(
+        phase_plan["plan"]["retained_clips"][0]["fade_out"]["phase"],
+        1
     );
+    // At distance four the source is already at unity. No phase
+    // metadata is needed for a remnant ending immediately before it.
+    let complete_plan = audio(&[
+        "preview-consolidate-clips",
+        PROJECT,
+        "joined",
+        "--track",
+        "audio-1",
+        "--from",
+        "237",
+        "--to",
+        "410",
+        "--if-revision",
+        &revision,
+    ]);
+    assert!(complete_plan["plan"]["retained_clips"][0]["fade_out"].is_null());
     assert_eq!(fs::read(&path).unwrap(), before);
     let saved = audio(&[
         "consolidate-clips",
@@ -36942,6 +36959,7 @@ fn cli_descriptions_cover_advertised_commands_in_every_workspace_without_project
                 "strip-silence-tracks",
                 "preview-strip-silence",
                 "strip-silence",
+                "preview-consolidate-clips",
                 "consolidate-clips",
                 "plugin-bounce-tracks",
                 "export-plugin-bounce",

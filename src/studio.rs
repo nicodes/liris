@@ -1084,6 +1084,11 @@ pub(super) fn help() -> Value {
         "write":"Provide revision and either a changes object or reset:true."
     });
 
+    help["audio_consolidation"] = json!({
+        "preview":"GET [PROJECT_PREFIX]/preview-consolidate-clips?revision=N&track=ID&id=NEW_ID&start=FIRST&end=EXCLUSIVE_END[&allow_float32_rounding=true]",
+        "apply":"POST the guarded edit batch with op consolidate_clips",
+        "cli_describe":"liris audio describe preview-consolidate-clips"
+    });
     help["strip_silence"] = json!({
         "tracks":"GET [PROJECT_PREFIX]/strip-silence-tracks?revision=N",
         "preview":"POST [PROJECT_PREFIX]/preview-strip-silence with revision and options",
@@ -1534,6 +1539,63 @@ impl Studio {
         }
         if endpoint == "extensions" {
             return extensions::list(self, query);
+        }
+        if endpoint == "preview-consolidate-clips" {
+            let (revision, mut fields) = revision_query_fields(query, "Consolidation preview")?;
+            let track = fields
+                .remove("track")
+                .ok_or_else(|| ApiError::invalid("Provide an Audio track ID"))?;
+            let new_id = fields
+                .remove("id")
+                .ok_or_else(|| ApiError::invalid("Provide a new clip ID"))?;
+            let mut sample = |key: &str| {
+                fields
+                    .remove(key)
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .ok_or_else(|| {
+                        ApiError::invalid(format!(
+                            "Consolidation preview requires an integer {key} sample"
+                        ))
+                    })
+            };
+            let start = sample("start")?;
+            let end = sample("end")?;
+            let allow_float32_rounding = fields
+                .remove("allow_float32_rounding")
+                .map(|value| value.parse::<bool>())
+                .transpose()
+                .map_err(|_| ApiError::invalid("Float32 rounding must be true or false"))?
+                .unwrap_or(false);
+            if !fields.is_empty() {
+                return Err(ApiError::invalid(
+                    "Unexpected consolidation preview options",
+                ));
+            }
+            let (_, path) = self.map_project(id)?;
+            let _slot = self.wav_bounces.try_acquire().map_err(|_| {
+                ApiError::unavailable("Studio is processing another audio request. Try again.")
+            })?;
+            let snapshot = ProjectFile::new(path).read().map_err(ApiError::edit)?;
+            if snapshot.revision != revision {
+                return Err(ApiError::edit(ProjectError::Conflict {
+                    current_revision: snapshot.revision,
+                }));
+            }
+            let options = liris::consolidate::ConsolidateClips::new(
+                track,
+                new_id,
+                start,
+                end,
+                allow_float32_rounding,
+            );
+            let plan = snapshot
+                .document
+                .preview_consolidate_clips(&options)
+                .map_err(ApiError::invalid)?;
+            return Ok(json_reply(
+                StatusCode::OK,
+                json!({"revision":revision,"plan":plan}),
+            ));
         }
         if endpoint == "strip-silence-tracks" {
             return strip_silence::tracks(self, id, query);

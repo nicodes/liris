@@ -429,6 +429,7 @@ fn clip_change(
 }
 
 fn validate_fades(clip: &Clip, range: Range) -> Result<(), String> {
+    clip.require_whole_fades("Strip silence")?;
     let cuts_in = clip.fade_in.is_some_and(|fade| {
         let fade_end = clip.start + fade.length;
         range.start < fade_end && (range.start != clip.start || range.end < fade_end)

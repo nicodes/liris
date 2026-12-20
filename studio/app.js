@@ -18061,14 +18061,16 @@ function audioConsolidateDialog() {
   return `<dialog id="audio-consolidate-dialog" aria-labelledby="audio-consolidate-title">
     <form>
       <h2 id="audio-consolidate-title">Consolidate clips</h2>
-      <p>Replace the selected sample range with one clip. Undo restores the original clips.</p>
+      <p>Replace the selected range with one clip. Preview checks whether cuts through fades preserve the mix. Undo restores the original clips.</p>
       <fieldset disabled>
         <label>Audio track<select name="track" required></select></label>
         <label>First sample<input name="start" type="number" step="1" min="0" max="${AUDIO_MAX_FRAME}" required></label>
         <label>End sample (exclusive)<input name="end" type="number" step="1" min="1" max="${AUDIO_MAX_FRAME}" required></label>
+        <label><span><input name="rounding" type="checkbox"> Allow bounded float32 rounding</span></label>
       </fieldset>
       <p role="status"></p>
       <div class="strip-silence-actions">
+        <button type="button" data-consolidate-preview disabled>Preview range</button>
         <button type="submit" disabled>Consolidate range</button>
         <button type="button">Close</button>
       </div>
@@ -18078,21 +18080,23 @@ function audioConsolidateDialog() {
 
 function setupAudioConsolidate() {
   const dialog = $('#audio-consolidate-dialog')
-  const form = dialog.querySelector('form'), {track, start, end} = form.elements
+  const form = dialog.querySelector('form'), {track, start, end, rounding} = form.elements
   const inputs = form.querySelector('fieldset'), status = form.querySelector('[role="status"]')
-  const submit = form.querySelector('[type="submit"]'), close = form.querySelector('[type="button"]')
-  let tracks = [], revision, saving = false
+  const submit = form.querySelector('[type="submit"]')
+  const close = form.querySelector('button:last-child'), preview = form.querySelector('[data-consolidate-preview]')
+  let tracks = [], revision, saving = false, generation = 0
 
   function setRange() {
     const selected = tracks.find(item => item.id === track.value)
     start.value = selected?.start ?? ''
     end.value = selected?.end ?? ''
-    submit.disabled = inputs.disabled = !selected
+    preview.disabled = submit.disabled = inputs.disabled = !selected
   }
 
   openAudioConsolidate = async () => {
     if (dialog.open || busy) return
     const project = projectPrefix
+    rounding.checked = false
     revision = doc.revision
     const openingRevision = revision
     const previous = track.value
@@ -18114,7 +18118,45 @@ function setupAudioConsolidate() {
     }
   }
 
-  track.addEventListener('change', setRange)
+  function invalidatePreview() {
+    generation++
+    preview.disabled = inputs.disabled
+    status.textContent = ''
+  }
+
+  track.addEventListener('change', () => {
+    setRange()
+    invalidatePreview()
+  })
+  start.addEventListener('input', invalidatePreview)
+  end.addEventListener('input', invalidatePreview)
+  rounding.addEventListener('change', invalidatePreview)
+  preview.addEventListener('click', async () => {
+    if (saving || busy || inputs.disabled || !form.reportValidity()) return
+    if (revision !== doc.revision) {
+      status.textContent = 'The project changed. Reopen Consolidate clips to choose a new range.'
+      return
+    }
+    const requestGeneration = ++generation
+    const query = new URLSearchParams({
+      revision, track: track.value, id: nextAudioId(), start: start.value, end: end.value,
+      allow_float32_rounding: rounding.checked
+    })
+    preview.disabled = true
+    status.textContent = 'Checking range…'
+    try {
+      const {plan} = await request(`${projectPrefix}/preview-consolidate-clips?${query}`)
+      if (!dialog.open || generation !== requestGeneration) return
+      const phases = plan.retained_clips.filter(clip => clip.fade_in?.phase != null || clip.fade_out?.phase != null)
+      const kept = phases.map(clip => clip.id).join(', ')
+      const peak = plan.peak_mixer_input_error_full_scale
+      status.textContent = `${plan.new_frames} samples. ${kept ? `Preserved fade phase on ${kept}.` : 'Ready to consolidate.'} Peak mixer input difference ${peak ? peak.toExponential(2) : '0'} full scale.`
+    } catch (error) {
+      if (dialog.open && generation === requestGeneration) status.textContent = error.message
+    } finally {
+      if (dialog.open && generation === requestGeneration) preview.disabled = false
+    }
+  })
   close.addEventListener('click', () => dialog.close())
   dialog.addEventListener('cancel', event => { if (saving) event.preventDefault() })
   form.addEventListener('submit', async event => {
@@ -18130,11 +18172,12 @@ function setupAudioConsolidate() {
       return
     }
     const id = nextAudioId(), audioTrack = track.value
-    saving = inputs.disabled = submit.disabled = close.disabled = true
+    generation++
+    saving = inputs.disabled = submit.disabled = close.disabled = preview.disabled = true
     status.textContent = 'Consolidating clips…'
     try {
       stopAudio(false)
-      if (await apply([{op:'consolidate_clips', id, track:audioTrack, start:first, end:until}],
+      if (await apply([{op:'consolidate_clips', id, track:audioTrack, start:first, end:until, allow_float32_rounding:rounding.checked}],
         revision, error => { status.textContent = error })) {
         audioClipId = id
         dialog.close()
@@ -18142,10 +18185,13 @@ function setupAudioConsolidate() {
         say('Consolidated clip saved.')
       }
     } finally {
-      saving = inputs.disabled = submit.disabled = close.disabled = false
+      saving = inputs.disabled = submit.disabled = close.disabled = preview.disabled = false
     }
   })
-  dialog.addEventListener('close', () => $('[data-action="audio-consolidate"]')?.focus())
+  dialog.addEventListener('close', () => {
+    generation++
+    $('[data-action="audio-consolidate"]')?.focus()
+  })
 }
 
 function audioRepeatDialog() {
@@ -18576,13 +18622,8 @@ function fadeCurve(shape, t) {
 
 function clipEnvelope(clip, sample) {
   const {fade_in: start, fade_out: end, length} = clip
-  const gain = at => (start?.length ? fadeCurve(start.shape, Math.min(1, at / start.length)) : 1)
-    * (end?.length ? fadeCurve(end.shape, Math.min(1, (length - at) / end.length)) : 1)
-  const windowStart = Math.floor((clip.start + sample) / 32) * 32 - clip.start
-  const first = Math.max(0, windowStart), last = Math.min(length - 1, windowStart + 31)
-  const firstGain = gain(first)
-  if (first === last) return firstGain
-  return firstGain + (gain(last) - firstGain) * (sample - first) / (last - first)
+  return (start?.length ? fadeCurve(start.shape, Math.min(1, (sample + (start.phase ?? 0)) / start.length)) : 1)
+    * (end?.length ? fadeCurve(end.shape, Math.min(1, (length - sample + (end.phase ?? 0)) / end.length)) : 1)
 }
 
 async function paintWaveform(canvas, clip) {

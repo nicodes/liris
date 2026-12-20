@@ -25,10 +25,33 @@ pub(crate) enum FadeShape {
 pub(super) struct Fade {
     pub(super) length: u32,
     pub(super) shape: FadeShape,
+    // Distance already elapsed in the original curve, measured from this clip edge.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::present"
+    )]
+    pub(super) phase: Option<u32>,
 }
 
 impl Fade {
-    pub(super) fn gain(self, remaining: u32) -> f64 {
+    pub(super) fn retain(self, shift: u32, length: u32, first: u32) -> Option<Self> {
+        let phase = self.phase.unwrap_or(0) + shift;
+        if shift == 0 && self.phase.is_none() && self.length <= length {
+            return Some(self);
+        }
+        (phase + first < self.length).then_some(Self {
+            phase: (phase != 0 || self.length > length).then_some(phase),
+            ..self
+        })
+    }
+
+    pub(super) fn active_span(self) -> u32 {
+        self.length - self.phase.unwrap_or(0)
+    }
+
+    pub(super) fn gain(self, distance: u32) -> f64 {
+        let remaining = distance + self.phase.unwrap_or(0);
         if remaining >= self.length {
             return 1.0;
         }

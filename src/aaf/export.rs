@@ -232,6 +232,12 @@ impl<'a> Layout<'a> {
         }
         audio.sort_by_key(|item| item.sample_start);
         for item in audio {
+            if item.has_fade_fragments {
+                return Err(format!(
+                    "AAF cannot preserve retained fade phase on {:?}. Export mixed WAV audio for the rendered sound.",
+                    item.id
+                ));
+            }
             if item.muted || item.has_mix_effects || doc.has_aaf_mixer_edits() {
                 return Err(format!(
                     "AAF cannot preserve audio mixer routing, gain, mute or fades on {:?}",

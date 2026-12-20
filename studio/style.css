@@ -3818,6 +3818,7 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #strip-silence-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.55rem}
 :is(#strip-silence-dialog,#audio-consolidate-dialog,#audio-repeat-dialog) p{margin:0;overflow-wrap:anywhere}
 #audio-consolidate-dialog fieldset{display:grid;gap:.55rem;min-width:0}
+#audio-consolidate-dialog input[type=checkbox]{width:auto;margin-inline-end:.35rem}
 #strip-silence-list{max-height:8rem;overflow:auto;margin:.3rem 0;padding-left:1.6rem;overflow-wrap:anywhere}
 #strip-silence-ranges{position:relative;height:.65rem;margin:.4rem 0;border-radius:3px;background:var(--line);overflow:hidden}
 #strip-silence-ranges span{position:absolute;height:100%;background:var(--accent)}

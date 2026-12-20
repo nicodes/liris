@@ -22,7 +22,7 @@ pub fn audition_sample(bytes: &[u8]) -> Result<(serde_json::Value, Vec<u8>), Str
 
 use bwf::Bwf;
 pub(crate) mod clip_gain;
-pub(crate) mod consolidate;
+pub mod consolidate;
 pub(crate) mod episode_bed;
 pub(crate) mod fade;
 mod fir;
@@ -250,15 +250,47 @@ impl Clip {
                 .validate()
                 .map_err(|error| format!("clip {:?}: {error}", self.id))?;
         }
+        if self.linked_layer.is_some() {
+            self.require_whole_fades("Link to picture")?;
+        }
         for fade in [self.fade_in, self.fade_out].into_iter().flatten() {
-            if fade.length == 0 || fade.length > self.length {
+            let invalid_phase = fade.phase.is_some_and(|phase| {
+                phase >= fade.length
+                    || fade.length > self.source_frames
+                    || phase
+                        .checked_add(self.length)
+                        .is_none_or(|span| span > self.source_frames)
+                    || (phase == 0 && fade.length <= self.length)
+            });
+            if fade.length == 0
+                || (fade.phase.is_none() && fade.length > self.length)
+                || invalid_phase
+            {
                 return Err(format!("invalid fade length on audio clip {:?}", self.id));
             }
         }
         Ok(())
     }
 
+    fn has_fade_fragments(&self) -> bool {
+        [self.fade_in, self.fade_out]
+            .into_iter()
+            .flatten()
+            .any(|fade| fade.phase.is_some())
+    }
+
+    fn require_whole_fades(&self, action: &str) -> Result<(), String> {
+        if self.has_fade_fragments() {
+            return Err(format!(
+                "{action} cannot change the bounds of clip {:?} with a retained fade fragment. Replace or clear its retained fades first.",
+                self.id
+            ));
+        }
+        Ok(())
+    }
+
     fn clamp_fades(&mut self) {
+        debug_assert!(!self.has_fade_fragments());
         for fade in [&mut self.fade_in, &mut self.fade_out]
             .into_iter()
             .flatten()
@@ -709,6 +741,7 @@ impl Document {
         let clip = self.clip_mut(id)?;
         clip.require_unlocked()?;
         clip.require_unlinked()?;
+        clip.require_whole_fades("Trim")?;
         let length = end
             .checked_sub(start)
             .filter(|length| *length != 0)
@@ -735,6 +768,7 @@ impl Document {
         let fade = (length > 0).then_some(Fade {
             length: length.min(clip.length),
             shape,
+            phase: None,
         });
         match side {
             FadeSide::In => clip.fade_in = fade,
@@ -749,6 +783,7 @@ impl Document {
         let left = &audio.clips[index];
         left.require_unlocked()?;
         left.require_unlinked()?;
+        left.require_whole_fades("Split")?;
         validate_id(&new_id)?;
         if audio.clips.iter().any(|clip| clip.id == new_id) {
             return Err(format!("duplicate audio clip ID {new_id:?}"));
@@ -1138,9 +1173,11 @@ fn add_faded_samples(
     let sample_bytes = clip.bit_depth.sample_bytes();
     let stride = usize::from(clip.channels) * sample_bytes;
     let decode = clip.bit_depth.decoder();
-    let steady_start = (clip.start + clip.fade_in.map_or(0, |fade| fade.length)).clamp(first, end);
-    let steady_end =
-        (clip.end() - clip.fade_out.map_or(0, |fade| fade.length)).clamp(steady_start, end);
+    let steady_start = (clip.start + clip.fade_in.map_or(0, Fade::active_span)).clamp(first, end);
+    let steady_end = clip
+        .end()
+        .saturating_sub(clip.fade_out.map_or(0, Fade::active_span))
+        .clamp(steady_start, end);
     // The clip-local envelope must be independent of bounce and block boundaries.
     for (range, steady) in [
         (first..steady_start, false),
