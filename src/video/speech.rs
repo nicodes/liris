@@ -9,10 +9,15 @@ use liris::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod segment;
+
 pub(crate) const VERBS: &[&str] = &[
     "search-speech",
     "preview-speech-range",
     "correct-transcript-word",
+    "read-transcript-segment",
+    "preview-transcript-segment-correction",
+    "correct-transcript-segment",
 ];
 pub(crate) const MAX_BODY: usize = 16 * 1024;
 
@@ -22,6 +27,9 @@ pub(crate) enum Request {
     Search { search: SpeechSearch },
     Preview { preview: Preview },
     Correct { correction: Correction },
+    ReadSegment { segment: segment::Read },
+    PreviewSegment { correction: segment::Request },
+    CorrectSegment { apply: segment::Apply },
 }
 
 #[derive(Deserialize)]
@@ -63,6 +71,19 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             "Correct text while preserving word IDs, source time and the saved episode.",
             r#"{"recording":"take","word":2,"text":"microphone"}"#,
         ),
+        "read-transcript-segment" => (
+            "Read one saved segment and up to 128 of its words.",
+            r#"{"recording":"take","segment":1}"#,
+        ),
+        "preview-transcript-segment-correction" => (
+            "Review explicit source microsecond and text changes with regenerated caption and graphic differences. Omitted fields are preserved.",
+            r#"{"recording":"take","patch":{"segment":1,"end_us":1800000,"words":[{"id":2,"end_us":1750000}]}}"#,
+        ),
+        "correct-transcript-segment" => (
+            "Apply the reviewed segment change with its review digest and revision. Existing cuts remain fixed.",
+            "",
+        ),
+
         _ => return None,
     };
     let mut options = vec![
@@ -79,10 +100,18 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     } else {
         ""
     };
+    let example = if verb == "correct-transcript-segment" {
+        r#"spec='{"recording":"take","patch":{"segment":1,"end_us":1800000,"words":[{"id":2,"end_us":1750000}]}}'
+preview=$(liris video preview-transcript-segment-correction episode.json --spec "$spec" --if-revision 4) &&
+apply=$(printf '%s' "$preview" | python3 -c 'import json,sys; print(json.dumps(dict(correction=json.loads(sys.argv[1]),review=json.load(sys.stdin)["review"])))' "$spec") &&
+liris video correct-transcript-segment episode.json --spec "$apply" --if-revision 4"#.to_owned()
+    } else {
+        format!("liris video {verb} episode.json --spec '{spec}' --if-revision 4")
+    };
     Some(
         json!({"verb":verb,"syntax":format!("liris video {verb} PROJECT --spec JSON --if-revision N{root}"),
             "behavior":behavior,"arguments":[argument("project","project-file",true)],"options":options,
-            "examples":[format!("liris video {verb} episode.json --spec '{spec}' --if-revision 4")],
+            "examples":[example],
             "episode":"Use edit-episode-choice stage_speech or trim_speech with the same selection. Existing choices can be reordered or rejected before applying the draft.",
         }),
     )
@@ -119,6 +148,11 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         "search-speech" => json!({"action":"search","search":data}),
         "preview-speech-range" => json!({"action":"preview","preview":data}),
         "correct-transcript-word" => json!({"action":"correct","correction":data}),
+        "read-transcript-segment" => json!({"action":"read_segment","segment":data}),
+        "preview-transcript-segment-correction" => {
+            json!({"action":"preview_segment","correction":data})
+        }
+        "correct-transcript-segment" => json!({"action":"correct_segment","apply":data}),
         _ => return Err(invalid()),
     };
     let request = serde_json::from_value(payload).map_err(|error| error.to_string())?;
@@ -148,6 +182,15 @@ pub(crate) fn execute(
         });
     }
     match request {
+        Request::ReadSegment { segment: request } => {
+            segment::read(&snapshot.document, revision, request)
+        }
+        Request::PreviewSegment { correction } => {
+            segment::preview(&snapshot.document, revision, &correction)
+        }
+        Request::CorrectSegment { apply } => {
+            segment::apply(project, &snapshot.document, revision, apply)
+        }
         Request::Search { search } => {
             let result = snapshot.document.search_speech(&search).map_err(invalid)?;
             Ok(json!({"revision":revision,"results":result}))

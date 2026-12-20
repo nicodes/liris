@@ -113,6 +113,32 @@ const EpisodeStudio = (() => {
           <label>Corrected segment text (optional)<input name="segment" maxlength="8192"></label>
           <button type="submit">Save text correction</button>
         </form>
+        <details id="video-episode-segment-correction">
+          <summary>Correct segment timing and text</summary>
+          <p>Find segment IDs in Recordings under the saved transcript.</p>
+          <form id="video-episode-segment-load" class="episode-actions">
+            <label>Segment ID<input name="segment" type="number" min="1" max="4294967295" step="1" required></label>
+            <button type="submit">Load segment</button>
+          </form>
+          <form id="video-episode-segment-edit" hidden>
+            <div class="episode-actions">
+              <label>Start (µs)<input name="start" type="number" min="0" max="9007199254740991" step="1" required></label>
+              <label>End (µs)<input name="end" type="number" min="1" max="9007199254740991" step="1" required></label>
+            </div>
+            <label>Segment text<textarea name="text" maxlength="8192" rows="3" required></textarea></label>
+            <details id="video-episode-segment-words">
+              <summary>Edit existing words</summary>
+              <p id="video-episode-segment-word-count"></p>
+              <div id="video-episode-segment-word-fields"></div>
+            </details>
+            <div class="episode-actions">
+              <button type="submit">Preview segment correction</button>
+              <button type="button" id="video-episode-segment-apply" disabled>Apply reviewed correction</button>
+            </div>
+          </form>
+          <p id="video-episode-segment-status" role="status" aria-live="polite"></p>
+          <section id="video-episode-segment-review" aria-label="Segment correction review" hidden></section>
+        </details>
       </details>
       <section id="video-episode-program-panel" aria-labelledby="video-episode-program-title">
         <h3 id="video-episode-program-title" tabindex="-1">Approved program</h3>
@@ -520,6 +546,7 @@ const EpisodeStudio = (() => {
     choice.replaceChildren(...choices.filter(item=>!item.locked).map(item=>new Option(item.clip.id,item.clip.id)))
     if ([...choice.options].some(option=>option.value===prior)) choice.value = prior
     if (speechRevision !== undefined && speechRevision !== doc.revision) clearSpeech()
+    syncSegmentCorrection()
   }
 
   function filterChoices(choices = state?.draft?.choices ?? []) {
@@ -674,6 +701,7 @@ const EpisodeStudio = (() => {
         if (proof.segment) {
           chooseWords('','')
           selectedSegment = proof.segment
+          el('segment-load').elements.segment.value = proof.segment
         } else chooseWords(proof.first_word,proof.last_word)
         el('speech-proof').textContent = `${range(proof.source)} · ${proof.text}`
       }
@@ -690,6 +718,153 @@ const EpisodeStudio = (() => {
     }
     el('speech-results').replaceChildren(...rows)
     el('speech-proof').textContent = `${results.matches.length} matching passages · ${results.pauses.length} gaps${results.more_matches || results.more_pauses ? ' · Results limited' : ''}`
+  }
+
+  let loadedSegment, segmentReview
+
+  function invalidateSegmentReview() {
+    segmentReview = undefined
+    el('segment-review').hidden = true
+    el('segment-apply').disabled = true
+  }
+
+  function syncSegmentCorrection() {
+    if (!loadedSegment) return
+    const stale = loadedSegment.revision !== doc.revision ||
+      loadedSegment.recording !== el('speech-search').elements.recording.value
+    if (stale) {
+      invalidateSegmentReview()
+      el('segment-status').textContent = 'Project or recording changed. Load the segment again before review.'
+    }
+    el('segment-edit').querySelector('[type="submit"]').disabled = stale || Boolean(pending)
+    el('segment-apply').disabled = stale || Boolean(pending) || !segmentReview
+  }
+
+  function fillSegment(data) {
+    loadedSegment = data
+    invalidateSegmentReview()
+    const form = el('segment-edit')
+    form.hidden = false
+    form.elements.start.value = data.segment.start_us
+    form.elements.end.value = data.segment.end_us
+    form.elements.text.value = data.segment.text
+    el('segment-words').hidden = data.words.length===0
+    el('segment-word-count').textContent = data.words.length===data.segment.word_count
+      ? `${data.words.length} existing words.`
+      : `Showing ${data.words.length} of ${data.segment.word_count} words. Other word IDs can be corrected with the CLI.`
+    el('segment-word-fields').replaceChildren(...data.words.map(word => {
+      const fieldset = node('fieldset')
+      fieldset.className = 'episode-actions'
+      fieldset.append(node('legend', `Word ${word.id}`))
+      for (const [field, title, type] of [['text','Text','text'],['start_us','Start (µs)','number'],['end_us','End (µs)','number']]) {
+        const label = node('label',title), input = node('input')
+        input.type = type
+        input.dataset.field = field
+        if (type === 'number') { input.min = '0'; input.max = String(Number.MAX_SAFE_INTEGER); input.step = '1' }
+        else input.maxLength = 512
+        input.required = true
+        input.value = word[field]
+        label.append(input)
+        fieldset.append(label)
+      }
+      return fieldset
+    }))
+  }
+
+  function segmentPatch() {
+    const fields = el('segment-edit').elements
+    const current = loadedSegment.segment
+    const patch = {segment:current.id,words:[]}
+    for (const [key,value] of [['start_us',fields.start.valueAsNumber],['end_us',fields.end.valueAsNumber],['text',fields.text.value]]) {
+      if (value!==current[key]) patch[key] = value
+    }
+    Array.from(el('segment-word-fields').children).forEach((row,index) => {
+      const original = loadedSegment.words[index], word = {id:original.id}
+      row.querySelectorAll('input').forEach(input => {
+        const key = input.dataset.field, value = input.type==='number' ? input.valueAsNumber : input.value
+        if (value!==original[key]) word[key] = value
+      })
+      if (Object.keys(word).length>1) patch.words.push(word)
+    })
+    return {recording:loadedSegment.recording,patch}
+  }
+
+  function segmentImpact(review) {
+    const target = el('segment-review')
+    const segment = item => `${item.start_us}–${item.end_us} µs · ${item.text}`
+    const caption = item => {
+      if (!item) return 'Absent'
+      if (item.removed_correction) return `Removed cue, manual correction retained: ${item.removed_correction}`
+      const correction = item.correction
+      return segment(item)+(correction?.edited ? ` · Manual correction${correction.stale?' needs review':''}: ${correction.text}` : '')
+    }
+    const graphic = item => item ? [item.range ? `Frames ${item.range.start_frame}–${item.range.end_frame}` : 'Unresolved', ...item.diagnostics].join(' · ') : 'Absent'
+    const outputs = [node('p', 'Saved cut timing and linked media stay fixed.'),node('p',`Before: ${segment(review.before)}`),
+      node('p',`After: ${segment(review.after)}`),node('p',`${review.words.length} changed word rows.`)]
+    for (const [label,result,describe] of [['Caption changes',review.captions,caption],['Graphic changes',review.graphics,graphic]]) {
+      const details = node('details')
+      details.open = result.count>0
+      details.append(node('summary',`${label} (${result.count})`))
+      if (result.count>result.shown.length) details.append(node('p',`Showing ${result.shown.length} of ${result.count} changes.`))
+      const rows = node('ul')
+      result.shown.forEach(row => rows.append(node('li',`${row.id} · ${describe(row.before)} → ${describe(row.after)}`)))
+      details.append(rows)
+      outputs.push(details)
+    }
+    target.replaceChildren(...outputs)
+    target.hidden = false
+  }
+
+  async function requestSegmentCorrection(payload) {
+    if (!context || pending) return
+    const origin = context, revision = doc.revision
+    if (payload.action!=='read_segment' && loadedSegment?.revision!==revision) return
+    pending = origin
+    const status = el('segment-status')
+    status.textContent = 'Working…'
+    syncSegmentCorrection()
+    try {
+      const response = await fetch(`${origin.prefix}/speech?revision=${revision}`, {
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),
+      })
+      if (response.status===409) await reloadState()
+      const data = await jsonReply(response)
+      if (origin!==context) return
+      if (payload.action==='correct_segment') {
+        await reloadState()
+        if (origin!==context) return
+        loadedSegment = undefined
+        invalidateSegmentReview()
+        el('segment-edit').hidden = true
+        status.textContent = 'Segment correction saved.'
+      } else {
+        if (doc.revision!==revision || data.revision!==revision) throw Error('Project changed. Load the segment again.')
+        if (payload.action==='read_segment') {
+          if (data.recording!==el('speech-search').elements.recording.value) {
+            status.textContent = 'Recording changed. Load a segment from the current recording.'
+            return
+          }
+          fillSegment(data)
+          status.textContent = `Segment ${data.segment.id} loaded.`
+        } else {
+          if (JSON.stringify(segmentPatch())!==JSON.stringify(payload.correction)) {
+            status.textContent = 'The correction changed. Preview the latest values.'
+            return
+          }
+          segmentReview = {correction:payload.correction,review:data.review}
+          segmentImpact(data)
+          status.textContent = 'Review the correction before applying.'
+        }
+      }
+    } catch (error) {
+      if (origin===context) status.textContent = error.message
+    } finally {
+      if (pending===origin) {
+        pending = null
+        syncSegmentCorrection()
+        sync()
+      }
+    }
   }
 
   async function requestSpeech(input) {
@@ -841,6 +1016,10 @@ const EpisodeStudio = (() => {
     el('dialog').addEventListener('close', () => {
       context = null
       pending = null
+      loadedSegment = undefined
+      invalidateSegmentReview()
+      el('segment-edit').hidden = true
+      el('segment-status').textContent = ''
       el('dialog').setAttribute('aria-busy','false')
       clearReviewMedia()
       reviewMedia = null
@@ -876,6 +1055,23 @@ const EpisodeStudio = (() => {
     el('apply').addEventListener('click', () => request({action:'edit',edit:{action:'apply'}}))
     el('discard-all').addEventListener('click', () => request({action:'edit',edit:{action:'discard_all_replacements'}}))
     el('speech-search').elements.recording.addEventListener('change', clearSpeech)
+    el('speech-search').elements.recording.addEventListener('change', syncSegmentCorrection)
+    el('segment-load').addEventListener('submit', event => {
+      event.preventDefault()
+      const ready = event.currentTarget.elements.segment.valueAsNumber
+      requestSegmentCorrection({action:'read_segment',segment:{
+        recording:el('speech-search').elements.recording.value,segment:ready}})
+    })
+    el('segment-edit').addEventListener('input',invalidateSegmentReview)
+    el('segment-edit').addEventListener('submit',event => {
+      event.preventDefault()
+      if (loadedSegment?.revision!==doc.revision) return
+      invalidateSegmentReview()
+      requestSegmentCorrection({action:'preview_segment',correction:segmentPatch()})
+    })
+    el('segment-apply').addEventListener('click',() => {
+      if (segmentReview) requestSegmentCorrection({action:'correct_segment',apply:segmentReview})
+    })
     el('speech-range').addEventListener('input', () => { selectedSegment = undefined; clearSpeechMedia() })
     el('speech-search').addEventListener('submit', event => {
       event.preventDefault()

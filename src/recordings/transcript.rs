@@ -94,6 +94,9 @@ impl<'de> Deserialize<'de> for Transcript {
     }
 }
 
+mod correction;
+pub use correction::{SegmentCorrection, WordCorrection};
+
 impl Transcript {
     fn new(data: Data) -> Result<Self, String> {
         let raw = Self::validated_json(&data)?;

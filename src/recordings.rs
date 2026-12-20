@@ -99,6 +99,10 @@ pub enum RecordingEdit {
         replace: bool,
     },
     RemoveTranscript(String),
+    CorrectTranscriptSegment {
+        id: String,
+        correction: transcript::SegmentCorrection,
+    },
     CorrectTranscriptWord {
         id: String,
         word: transcript::WordId,
@@ -376,6 +380,20 @@ impl crate::Document {
             .ok_or_else(|| format!("Unknown recording {id}"))
     }
 
+    /// Validates the same recording edit used at commit on a private snapshot.
+    pub fn preview_transcript_segment_correction(
+        &self,
+        id: &str,
+        correction: transcript::SegmentCorrection,
+    ) -> Result<Self, String> {
+        let mut candidate = self.clone();
+        candidate.edit_recording(RecordingEdit::CorrectTranscriptSegment {
+            id: id.into(),
+            correction,
+        })?;
+        Ok(candidate)
+    }
+
     pub(crate) fn edit_recording(&mut self, edit: RecordingEdit) -> Result<(), String> {
         let mut sources = self.recordings.to_vec();
         match edit {
@@ -433,6 +451,17 @@ impl crate::Document {
                     .transcript
                     .take()
                     .ok_or("This recording has no transcript")?;
+            }
+            RecordingEdit::CorrectTranscriptSegment { id, correction } => {
+                let source = sources
+                    .iter_mut()
+                    .find(|current| current.id == id)
+                    .ok_or_else(|| format!("Unknown recording {id}"))?;
+                let original = source
+                    .transcript
+                    .as_ref()
+                    .ok_or("This recording has no transcript")?;
+                source.transcript = Some(original.correct_segment(correction)?);
             }
             RecordingEdit::CorrectTranscriptWord {
                 id,

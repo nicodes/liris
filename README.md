@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ded9f1c877a3f7eb24bd0ed7665d5f8314b7fa7e70d565b32e85777dc7c13db8 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b3f7f70ce4f031d898aef23406c43c792a50ce3e86a68a4fa6324688e45511c9 -->
 
 # Liris
 
@@ -3231,6 +3231,17 @@ You can pass `--proxy-cache DIR` to individual commands. To explicitly allow a v
 For progress and cancellation, run `recording-proxy-progress` or `cancel-recording-proxy` in another terminal with the same project and recording ID. Use `rebuild-recording-proxy` to replace an existing copy and `remove-recording-proxy` to clear one. A cancelled rebuild leaves the previous generation available. None of these cache operations edits the project.
 
 Proxies use local FFmpeg with an H.264 encoder and seekable descriptor support. Pictures fit inside 960 × 540 pixels. When present, sound is stereo AAC at 48 kHz. The cache supports up to 64 entries and 12 GiB of derived media, with a maximum of 4 GiB per proxy.
+
+### Correct a transcript segment without moving the cut
+
+Find the segment ID under **Recordings** after reading the saved transcript. In **Episode cut**, open **Speech** and choose **Correct segment timing and text**. Load the segment, edit its source times in microseconds or change the wording, then preview the correction. Review affected generated captions, existing caption corrections that need review and changes to speech-linked graphics. The saved cut intervals and linked media stay fixed. Use **Apply reviewed correction** and Undo as needed.
+
+```text
+liris video read-transcript-segment episode.json --spec '{"recording":"take","segment":1}' --if-revision 4
+liris video preview-transcript-segment-correction episode.json --spec '{"recording":"take","patch":{"segment":1,"end_us":1800000,"words":[{"id":2,"end_us":1750000}]}}' --if-revision 4
+```
+
+Omit any timing or text field you want to keep. Word edits use existing IDs within that segment. Pass the exact request and returned review digest to `correct-transcript-segment` at the reviewed revision. The command help includes a copyable apply example.
 
 ### Read and save a transcript
 

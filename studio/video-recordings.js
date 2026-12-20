@@ -178,7 +178,7 @@ const VideoRecordings = (() => {
     el('transcript-lines').replaceChildren(...matching.slice(0, transcript.limit).map(segment => {
       const line = document.createElement('li')
       const timing = document.createElement('small')
-      timing.textContent = [ `${transcriptClock(segment.start_us)} – ${transcriptClock(segment.end_us)}`,
+      timing.textContent = [ `Segment ${segment.id}`, `${transcriptClock(segment.start_us)} – ${transcriptClock(segment.end_us)}`,
         segment.speaker, segment.language, segment.confidence == null ? null : `${Math.round(segment.confidence * 100)}%`,
       ].filter(Boolean).join(' · ')
       const text = document.createElement('span')
