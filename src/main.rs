@@ -731,6 +731,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "inspect" | "mesh" | "remove-mesh" | "read-cameras" if workspace == Workspace::Sculpt => {
             (vec![], vec![], "", "scene.json".into())
         }
+        "fit-camera" if workspace == Workspace::Sculpt => (
+            vec![],
+            sculpt_cli::fit_option_help(),
+            sculpt_cli::FIT_SYNTAX,
+            "scene.json --if-revision 2 --width 1080 --height 1920 --margin 54 --camera 'Wing profile'".into(),
+        ),
         "add-camera" | "set-camera" if workspace == Workspace::Sculpt => (
             vec![argument("name", "exact-camera-name", true)],
             sculpt_cli::camera_pose_options(),
@@ -3794,6 +3800,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             }
             description["mesh_maps"] = help;
         }
+        "fit-camera" => {
+            description["behavior"] = json!(
+                "Suggests a fitted native mesh PNG camera without editing the project. Bounds are continuous pixels in left, top, right, bottom order. The fit preserves yaw, pitch and projection. With --object only that visible object is fitted, using the full scene's camera coordinates. Save the returned pose with add-camera or set-camera and the returned revision."
+            );
+            description["requires_revision"] = json!(true);
+        }
         "bake" => description["bake"] = sculpt_cli::bake_help(),
         "render" if workspace == Workspace::Sculpt => {
             description["material_preview"] = sculpt_cli::material_preview_help();
@@ -6193,6 +6205,7 @@ fn run() -> Result<Option<Value>> {
             | "copy-texture-mask"
             | "paint-texture-mask"
             | "invert-texture-mask"
+            | "fit-camera"
             | "clear-texture-mask"
             | "remove-texture-mask"
             | "fill-texture-channel"
@@ -6293,6 +6306,7 @@ fn run() -> Result<Option<Value>> {
             | "read-table"
             | "read-review"
             | "read-cameras"
+            | "fit-camera"
             | "read-mixer"
             | "read-compositions"
             | "read-composition-unpack"
@@ -6421,6 +6435,12 @@ fn run() -> Result<Option<Value>> {
         return match op.as_str() {
             "bake" => sculpt_cli::bake(&snapshot, args),
             "export-scene-glb" => sculpt_cli::export_scene_glb(&snapshot, args),
+            "fit-camera" => {
+                if expected.is_none() {
+                    return Err("liris sculpt fit-camera requires --if-revision".into());
+                }
+                sculpt_cli::fit_camera(&snapshot, args)
+            }
             "read-cameras" if args.is_empty() => {
                 let mut cameras = snapshot.document.sculpt_cameras();
                 cameras["revision"] = json!(snapshot.revision);

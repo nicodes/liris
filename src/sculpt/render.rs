@@ -5,6 +5,8 @@ use crate::png_render::encode_png;
 use super::camera::{self, Pose, Projection};
 use super::{Bounds, Document, EvaluatedMesh, Point, dot};
 
+mod fit;
+pub use fit::SculptCameraFit;
 mod material;
 mod path;
 pub use path::{SculptOfflineWork, SculptPathOptions, SculptPathReport, ToneMapping};
@@ -216,6 +218,20 @@ impl Document {
         self.with_sculpt_evaluation(|document| document.render_evaluated_mesh_png(options))
     }
 
+    fn sculpt_raster_bounds(
+        &self,
+        objects: &[(&super::Sculpt, EvaluatedMesh<'_>)],
+    ) -> Result<Bounds, String> {
+        match self.sculpt_frame_bounds {
+            Some(bounds) => Ok(bounds),
+            None => Bounds::of(
+                objects
+                    .iter()
+                    .flat_map(|(_, mesh)| [mesh.bounds.min, mesh.bounds.max]),
+            ),
+        }
+    }
+
     fn render_evaluated_mesh_png(
         &self,
         options: &SculptRenderOptions,
@@ -230,14 +246,7 @@ impl Document {
             rasterize(&uv_segments(&self.evaluated_mesh()?, &config), &config)?
         } else {
             let objects = self.evaluated_sculpt_scene()?;
-            let bounds = match self.sculpt_frame_bounds {
-                Some(bounds) => bounds,
-                None => Bounds::of(
-                    objects
-                        .iter()
-                        .flat_map(|(_, mesh)| [mesh.bounds.min, mesh.bounds.max]),
-                )?,
-            };
+            let bounds = self.sculpt_raster_bounds(&objects)?;
             if config.view == View::Material {
                 config.textures.lighting = Some(Box::new(material::Lighting::new(&config)));
             }
@@ -267,45 +276,109 @@ pub(super) fn sculpt_fitted_bounds(bounds: Bounds) -> (Point, f64) {
     (center, radius)
 }
 
+fn camera_axes(yaw: f64, pitch: f64) -> [Point; 3] {
+    let (sy, cy) = yaw.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    [
+        [cy, 0.0, -sy],
+        [-sy * sp, cp, -cy * sp],
+        [sy * cp, sp, cy * cp],
+    ]
+}
+
+fn camera_scale(projection: Projection, width: f64, height: f64) -> f64 {
+    match projection {
+        Projection::Ortho => width.min(height) * 0.40,
+        Projection::Perspective => height * 0.5 / 20.0_f64.to_radians().tan(),
+    }
+}
+
+struct RasterCamera {
+    center: Point,
+    radius: f64,
+    axes: [Point; 3],
+    image_center: ScreenPoint,
+    scale: f64,
+    projection: Projection,
+    distance: f64,
+}
+
+impl RasterCamera {
+    fn new(bounds: Bounds, config: &Config) -> Self {
+        let (center, radius) = sculpt_fitted_bounds(bounds);
+        let width = f64::from(config.width);
+        let height = f64::from(config.height);
+        Self {
+            center,
+            radius,
+            axes: camera_axes(config.yaw, config.pitch),
+            image_center: [width * 0.5, height * 0.5],
+            scale: camera_scale(config.projection, width, height),
+            projection: config.projection,
+            distance: config.distance,
+        }
+    }
+
+    fn view(&self, position: Point) -> Point {
+        self.relative_view(position, [0.0; 3])
+    }
+
+    fn relative_view(&self, position: Point, target: Point) -> Point {
+        self.view_target(std::array::from_fn(|axis| {
+            (position[axis] - self.center[axis]) / self.radius - target[axis]
+        }))
+    }
+
+    fn view_target(&self, offset: Point) -> Point {
+        self.axes.map(|axis| dot(offset, axis))
+    }
+
+    fn world_target(&self, view: Point) -> Point {
+        std::array::from_fn(|axis| dot(view, self.axes.map(|basis| basis[axis])))
+    }
+
+    fn denominator(&self, toward: f64) -> f64 {
+        match self.projection {
+            Projection::Ortho => 1.0,
+            Projection::Perspective => self.distance - toward,
+        }
+    }
+
+    fn project(&self, [right, up, toward]: Point, zoom: f64) -> (ScreenPoint, f64, f64) {
+        let inverse_distance = self.denominator(toward).recip();
+        let depth = match self.projection {
+            Projection::Ortho => toward,
+            Projection::Perspective => inverse_distance,
+        };
+        let scale = self.scale * zoom * inverse_distance;
+        (
+            [
+                self.image_center[0] + right * scale,
+                self.image_center[1] - up * scale,
+            ],
+            depth,
+            inverse_distance,
+        )
+    }
+}
+
 fn surface_triangles(
     mesh: &EvaluatedMesh<'_>,
     bounds: Bounds,
     material_offset: usize,
     config: &Config,
 ) -> Vec<Triangle> {
-    let (center, radius) = sculpt_fitted_bounds(bounds);
-    let (sy, cy) = config.yaw.sin_cos();
-    let (sp, cp) = config.pitch.sin_cos();
-    let right = [cy, 0.0, -sy];
-    let up = [-sy * sp, cp, -cy * sp];
-    let toward_camera = [sy * cp, sp, cy * cp];
-    let width = f64::from(config.width);
-    let height = f64::from(config.height);
-    let ortho = width.min(height) * 0.40 * config.zoom;
-    let half_angle = 20.0_f64.to_radians();
-    let focal = height * 0.5 / half_angle.tan() * config.zoom;
+    let camera = RasterCamera::new(bounds, config);
     let vertices: Vec<_> = mesh
         .positions
         .iter()
         .zip(&mesh.normals)
         .zip(mesh.uvs)
         .map(|((position, &normal), uv)| {
-            let normalized = std::array::from_fn(|axis| {
-                (position[axis] - center[axis]) / radius - config.target[axis]
-            });
-            let toward = dot(normalized, toward_camera);
-            let (scale, depth, inverse_distance) = if config.projection == Projection::Perspective {
-                // The fitted bounding sphere is wholly in front of the eye at every orbit angle.
-                let inverse_distance = (config.distance - toward).recip();
-                (focal * inverse_distance, inverse_distance, inverse_distance)
-            } else {
-                (ortho, toward, 1.0)
-            };
+            let (point, depth, inverse_distance) =
+                camera.project(camera.relative_view(*position, config.target), config.zoom);
             ScreenVertex {
-                point: [
-                    width * 0.5 + dot(normalized, right) * scale,
-                    height * 0.5 - dot(normalized, up) * scale,
-                ],
+                point,
                 depth,
                 weighted_normal: normal.map(|component| component * inverse_distance),
                 weighted_uv: uv.map(|component| component * inverse_distance),

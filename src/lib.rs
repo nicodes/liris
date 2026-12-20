@@ -303,8 +303,8 @@ pub use sculpt::{
     SCULPT_PNG_MAX_PIXELS, SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION,
     SCULPT_TEXTURE_MAX_LAYERS, SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, SceneGlbExport,
     SceneGlbSummary, SculptBakeCoverage, SculptBakeMap, SculptBakeOptions, SculptBakeProjection,
-    SculptDetailSource, SculptMeshMap, SculptRenderOptions, TexturePlacement, USD_MAX_BYTES,
-    USDZ_MAX_BYTES, is_valid_sculpt_material_name,
+    SculptCameraFit, SculptDetailSource, SculptMeshMap, SculptRenderOptions, TexturePlacement,
+    USD_MAX_BYTES, USDZ_MAX_BYTES, is_valid_sculpt_material_name,
 };
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 use timeline::captions::CaptionTracks;

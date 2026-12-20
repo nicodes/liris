@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fa3240f909d2434edf7afcc8694d7d9c13e98709fb6490b01a2f34de5d795484 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 71cf13b5be6c6ac5b001aa373af29fd8a87471b1c075e4e0dd8737b50c4164dc -->
 
 # Liris
 
@@ -175,6 +175,17 @@ liris preferences reset shortcuts --id draw.pen --if-revision 5
 ```
 
 The CLI and Studio use the same host profile and revision. Open Preferences or open a new Studio view to see changes made externally. Shortcuts do not run while composing text, typing in an editable control, or using an open modal dialog.
+
+### Fit a Sculpt shot to output pixels
+
+In **Sculpt → Cameras**, enter the width, height, and pixel margin for the intended PNG. Select **Fit camera** to use the current view angle and projection. Then **Save current camera** to keep the fitted pose with the project. Use the same dimensions and saved camera when exporting. Undo removes a camera save in one edit.
+
+```text
+liris sculpt fit-camera scene.json --width 1080 --height 1920 --margin 60 --projection perspective --yaw 32 --pitch 20 --if-revision 4
+liris sculpt fit-camera scene.json --width 1600 --height 900 --margin 48 --camera "Wing profile" --frame 12 --if-revision 4
+```
+
+The CLI reports the suggested pose and pixel bounds in left, top, right, bottom order. Pass that pose to `add-camera` or `set-camera` with the reported revision. Use `--object ID` to fit one visible object in the scene. Fit each needed frame when motion changes the composition.
 
 ### Leave a project note
 

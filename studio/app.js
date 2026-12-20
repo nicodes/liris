@@ -28203,6 +28203,15 @@ function sculptStage() {
       <label for="sculpt-camera-selection">Saved camera</label>
       <select id="sculpt-camera-selection"></select>
       <output id="sculpt-camera-pose" aria-live="polite"></output>
+      <form id="sculpt-camera-fit">
+        <div class="sculpt-png-dimensions">
+          <label>Width (px)<input name="width" type="number" min="1" max="4096" value="960" required></label>
+          <label>Height (px)<input name="height" type="number" min="1" max="4096" value="720" required></label>
+        </div>
+        <label>Margin (px)<input name="margin" type="number" min="0" max="2046" value="12" required></label>
+        <div class="sculpt-camera-actions"><button type="submit">Fit camera</button></div>
+        <output id="sculpt-camera-fit-status" aria-live="polite"></output>
+      </form>
       <label for="sculpt-camera-name">Camera name</label>
       <input id="sculpt-camera-name" maxlength="80" autocomplete="off">
       <div class="sculpt-camera-actions">
@@ -28344,13 +28353,15 @@ function syncSculptCameraControls() {
   for(const button of panel.querySelectorAll('[data-camera-edit]')) {
     button.disabled=Boolean(unavailable || button.dataset.cameraEdit!=='add' && !sculptCameraName)
   }
-  for(const button of panel.querySelectorAll('[data-camera-direction]')) button.disabled=!ready
+  for(const button of panel.querySelectorAll('[data-camera-direction]')) button.disabled=!ready || Boolean(session?.working)
+  for(const field of $('#sculpt-camera-fit').elements) field.disabled=Boolean(unavailable || sculptDraft)
+  $('#sculpt-camera-fit-status').textContent=sculptDraft ? 'Apply or discard transform edits to fit the saved scene.' : session?.fitStatus ?? ''
   const current=sculptCameraPose()
   const description= [current.projection==='ortho'?'Orthographic':'Perspective',
     `${meshNumber.format(current.zoom)}× zoom`,`${Math.round(current.yaw)}° yaw, ${Math.round(current.pitch)}° pitch`]
   if(sculptCameraName && !sculptMatchesCamera(sculptCameraName)) description.push('Viewport adjusted')
   $('#sculpt-camera-pose').textContent=description.join(' · ')
-  const message=stale?'This project changed. Review the latest revision before saving a camera.':sculptCameraError
+  const message=stale?'This project changed. Review the latest revision before fitting or saving a camera.':sculptCameraError
   $('#sculpt-camera-error').hidden=!message
   $('#sculpt-camera-error').textContent=message
   $('#sculpt-camera-review').hidden=!stale || !ready
@@ -28358,7 +28369,9 @@ function syncSculptCameraControls() {
 
 function setupSculptCameraControls() {
   const panel=$('#sculpt-cameras'), input=$('#sculpt-camera-name'), choice=$('#sculpt-camera-selection')
+  const fit=$('#sculpt-camera-fit')
   const review=()=>{
+    sculptCameraSession?.fitRequest?.abort()
     sculptCameraSession={project:projectPrefix,revision:doc.revision,working:false}
     sculptCameraError=''
     syncSculptCameraControls()
@@ -28367,20 +28380,74 @@ function setupSculptCameraControls() {
     if(event.newState==='open') {
       input.value=sculptCameraName
       review()
-    } else sculptCameraSession=null
+    } else {
+      sculptCameraSession?.fitRequest?.abort()
+      sculptCameraSession=null
+    }
   })
   $('#sculpt-camera-review').addEventListener('click',review)
   choice.addEventListener('change',()=>{
     sculptCameraName=choice.value
     input.value=sculptCameraName
     const saved=sculptSavedCamera(sculptCameraName)
+    if(sculptCameraSession) sculptCameraSession.fitStatus=''
     if(saved) aimSculptCamera(saved.pose)
     else syncSculptCameraControls()
+  })
+  fit.addEventListener('submit',async event=>{
+    event.preventDefault()
+    const session=sculptCameraSession
+    if(!session || session.working || busy || sculptDraft || session.project!==projectPrefix || session.revision!==doc.revision) return
+    const pose=sculptCameraPose(), frame=SculptAnimationStudio.frameOptions(), named=SculptAnimationStudio.cameraOptions()
+    const {projection,yaw,pitch,distance,target}=pose
+    const camera=named.camera ? named : {projection,yaw,pitch,distance,target:target.join(',')}
+    const query=new URLSearchParams(new FormData(fit))
+    for(const [key,value] of Object.entries({...camera,...frame,revision:session.revision})) query.set(key,value)
+    const controller=new AbortController()
+    const current=()=>session===sculptCameraSession && session.project===projectPrefix && session.revision===doc.revision &&
+      mode==='sculpt' && !sculptDraft && panel.matches(':popover-open') &&
+      JSON.stringify([pose,frame,named])===JSON.stringify([sculptCameraPose(),SculptAnimationStudio.frameOptions(),SculptAnimationStudio.cameraOptions()])
+    session.fitRequest=controller
+    session.working=true
+    session.fitStatus='Fitting saved geometry…'
+    sculptCameraError=''
+    syncSculptCameraControls()
+    try {
+      const response=await fetch(`${session.project}/sculpt-fit-camera?${query}`,{signal:controller.signal})
+      const result=await response.json()
+      if(!current()) {
+        session.fitStatus='Camera or project changed. Fit the current view again.'
+        return
+      }
+      if(response.status===409) {
+        session.fitStatus=''
+        sculptCameraError=result.error || 'Project changed. Review the latest revision.'
+        await reloadState()
+        return
+      }
+      if(!response.ok) throw Error(result.error || 'Could not fit the Sculpt camera.')
+      if(result.revision!==session.revision) throw Error('Project changed. Review the latest revision.')
+      const {width,height,margin}=result.fit
+      session.fitStatus=`Fitted for ${width} × ${height} px with a ${margin} px margin.`
+      SculptAnimationStudio.useViewportCamera()
+      aimSculptCamera(result.fit.pose)
+    } catch(error) {
+      if(controller.signal.aborted) return
+      session.fitStatus=''
+      sculptCameraError=error.message
+    } finally {
+      if(session===sculptCameraSession) {
+        session.working=false
+        session.fitRequest=null
+        syncSculptCameraControls()
+      }
+    }
   })
   panel.addEventListener('click',async event=>{
     const direction=event.target.closest('[data-camera-direction]')?.dataset.cameraDirection
     if(direction && sculptGeometry) {
       const [yaw,pitch]=sculptDirections[direction]
+      if(sculptCameraSession) sculptCameraSession.fitStatus=''
       sculptCameraName=''
       input.value=''
       aimSculptCamera({projection:sculptProjection,yaw,pitch,zoom:1,target:[0,0,0],distance:sculptPerspectiveDistance})
@@ -30392,6 +30459,7 @@ function syncSculptStage() {
   if(sculptCameraProject!==projectPrefix) {
     sculptCameraProject=projectPrefix
     sculptCameraName=''
+    sculptCameraSession?.fitRequest?.abort()
     sculptCameraSession=null
     sculptFrameAsset=null
     sculptProjection='ortho'
@@ -34259,6 +34327,7 @@ function cliCommands(cli, filePath, shell) {
       command('mesh'),
       command('set-mesh', '--rotate-y', '30', '--if-revision', String(doc.revision)),
       command('export', 'mesh.obj'),
+      command('fit-camera', '--width', '960', '--height', '720', '--margin', '24', '--if-revision', String(doc.revision)),
       command('export', 'mesh.glb', '--if-revision', String(doc.revision)),
       command('export', 'mesh.usdz', '--if-revision', String(doc.revision)),
       command('export', 'mesh.usd', '--if-revision', String(doc.revision)),

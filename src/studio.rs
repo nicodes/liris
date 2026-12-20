@@ -273,6 +273,7 @@ fn sculpt_routes_help() -> Value {
         "rigging":{"route":"POST [PROJECT_PREFIX]/sculpt-rig?revision=N","actions":["read","preview","apply"],
                    "cli_describe":"liris sculpt describe edit-rig"},
         "export":"GET [PROJECT_PREFIX]/export.obj?revision=N",
+        "fit_camera":"GET [PROJECT_PREFIX]/sculpt-fit-camera?revision=N[&width=N&height=N&margin=PX&object=ID&frame=N&camera=NAME or projection=ortho|perspective&yaw=DEGREES&pitch=DEGREES&target=X,Y,Z&distance=RADII]",
         "png":"GET [PROJECT_PREFIX]/sculpt.png?revision=N[&width=N&height=N&view=shaded|color|wire|uv|material|roughness|metallic&camera=NAME or projection=ortho|perspective&yaw=DEGREES&pitch=DEGREES&zoom=FACTOR&target=X,Y,Z&distance=RADII&background=transparent|%23RRGGBB]",
         "png_media_type":PNG,
         "set_texture":"POST [PROJECT_PREFIX]/set-texture?revision=N&material=NAME&tile=UDIM",
@@ -3224,6 +3225,33 @@ impl Studio {
             );
         }
         Ok(reply)
+    }
+
+    fn sculpt_fit_camera(
+        &self,
+        project: Option<&str>,
+        revision: u64,
+        options: &SculptRenderOptions,
+        margin: u32,
+        object: Option<&str>,
+    ) -> ApiResult<Reply> {
+        let (_, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let fit = snapshot
+            .document
+            .fit_sculpt_camera(options, margin, object)
+            .map_err(render_error)?;
+        Ok(json_reply(
+            StatusCode::OK,
+            json!({"revision":revision,"fit":fit}),
+        ))
     }
 
     fn sculpt_png(
@@ -6658,25 +6686,30 @@ fn parse_texture_query(query: Option<&str>, kind: TextureQueryKind) -> ApiResult
     })
 }
 
-fn parse_sculpt_png_query(query: Option<&str>) -> ApiResult<(u64, SculptRenderOptions)> {
+type SculptCameraQuery<'a> = (u64, Vec<(std::borrow::Cow<'a, str>, String)>);
+
+fn sculpt_camera_query<'a>(
+    query: Option<&'a str>,
+    action: &str,
+) -> ApiResult<SculptCameraQuery<'a>> {
     let mut revision = None;
     let mut options = Vec::new();
-    let query = query.ok_or_else(|| ApiError::invalid("Sculpt PNG requires revision=N"))?;
+    let query = query.ok_or_else(|| ApiError::invalid(format!("{action} requires revision=N")))?;
     for pair in query.split('&') {
         let (key, value) = pair
             .split_once('=')
-            .ok_or_else(|| ApiError::invalid("Expected Sculpt PNG query keys and values"))?;
+            .ok_or_else(|| ApiError::invalid(format!("Expected {action} query keys and values")))?;
         let key = percent_decode_str(key)
             .decode_utf8()
-            .map_err(|_| ApiError::invalid("Invalid Sculpt PNG query key"))?;
+            .map_err(|_| ApiError::invalid(format!("Invalid {action} query key")))?;
         let value = value.replace('+', " ");
         let value = percent_decode_str(&value)
             .decode_utf8()
-            .map_err(|_| ApiError::invalid("Invalid Sculpt PNG query value"))?
+            .map_err(|_| ApiError::invalid(format!("Invalid {action} query value")))?
             .into_owned();
         if key == "revision" {
             if revision.is_some() {
-                return Err(ApiError::invalid("Repeated Sculpt PNG revision"));
+                return Err(ApiError::invalid(format!("Repeated {action} revision")));
             }
             revision = Some(
                 value
@@ -6689,7 +6722,13 @@ fn parse_sculpt_png_query(query: Option<&str>) -> ApiResult<(u64, SculptRenderOp
             options.push((key, value));
         }
     }
-    let revision = revision.ok_or_else(|| ApiError::invalid("Sculpt PNG requires revision=N"))?;
+    let revision =
+        revision.ok_or_else(|| ApiError::invalid(format!("{action} requires revision=N")))?;
+    Ok((revision, options))
+}
+
+fn parse_sculpt_png_query(query: Option<&str>) -> ApiResult<(u64, SculptRenderOptions)> {
+    let (revision, options) = sculpt_camera_query(query, "Sculpt PNG")?;
     let options = crate::sculpt_cli::render_options(
         options
             .iter()
@@ -8742,6 +8781,34 @@ where
                 let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
                 return blocking(move || {
                     studio.sculpt_bake(project.as_deref(), revision, &options, slot, &cancelled)
+                })
+                .await;
+            }
+            if endpoint == "sculpt-fit-camera" {
+                let (revision, pairs) =
+                    sculpt_camera_query(parts.uri.query(), "Sculpt camera fit")?;
+                let (options, margin, object) = crate::sculpt_cli::fit_camera_options(
+                    pairs
+                        .iter()
+                        .map(|(key, value)| (key.as_ref(), value.as_str())),
+                )
+                .map_err(ApiError::invalid)?;
+                let object = object.map(str::to_owned);
+                let project = project.map(str::to_owned);
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another PNG. Try again.")
+                    })?;
+                return blocking(move || {
+                    let _slot = slot;
+                    studio.sculpt_fit_camera(
+                        project.as_deref(),
+                        revision,
+                        &options,
+                        margin,
+                        object.as_deref(),
+                    )
                 })
                 .await;
             }

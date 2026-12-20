@@ -4,6 +4,9 @@ use serde_json::{Value, json};
 use super::{Document, Point};
 
 const MAX_CAMERAS: usize = 32;
+pub(super) const MIN_ZOOM: f64 = 0.25;
+pub(super) const MAX_ZOOM: f64 = 12.0;
+pub(super) const MAX_DISTANCE: f64 = 32.0;
 
 pub(super) fn fitted_distance() -> f64 {
     1.1 / 20.0_f64.to_radians().sin()
@@ -66,13 +69,13 @@ impl Pose {
         if !(-90.0..=90.0).contains(&self.pitch) {
             return Err("Sculpt camera pitch must be between -90 and 90 degrees".into());
         }
-        if !(0.25..=12.0).contains(&self.zoom) {
+        if !(MIN_ZOOM..=MAX_ZOOM).contains(&self.zoom) {
             return Err("Sculpt camera zoom must be between 0.25 and 12".into());
         }
         if !(0.0..=1.0).contains(&self.target[0].hypot(self.target[1]).hypot(self.target[2])) {
             return Err("Sculpt camera target must be within one mesh radius of its center".into());
         }
-        if !(2.1..=32.0).contains(&self.distance) {
+        if !(2.1..=MAX_DISTANCE).contains(&self.distance) {
             return Err("Sculpt camera distance must be between 2.1 and 32 mesh radii".into());
         }
         Ok(())

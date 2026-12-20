@@ -211,12 +211,11 @@ struct Camera {
 
 impl Camera {
     fn new(config: Config) -> Self {
-        let (sy, cy) = config.yaw.sin_cos();
-        let (sp, cp) = config.pitch.sin_cos();
+        let [right, up, toward] = super::camera_axes(config.yaw, config.pitch);
         Self {
-            right: [cy, 0.0, -sy],
-            up: [-sy * sp, cp, -cy * sp],
-            toward: [sy * cp, sp, cy * cp],
+            right,
+            up,
+            toward,
             config,
         }
     }
@@ -228,12 +227,10 @@ impl Camera {
         let vertical = height * 0.5 - y;
         let target = self.config.target;
         let toward = self.toward;
-        let (scale, distance) = match self.config.projection {
-            Projection::Perspective => (
-                height * 0.5 / 20.0_f64.to_radians().tan() * self.config.zoom,
-                self.config.distance,
-            ),
-            Projection::Ortho => (width.min(height) * 0.4 * self.config.zoom, 3.0),
+        let scale = super::camera_scale(self.config.projection, width, height) * self.config.zoom;
+        let distance = match self.config.projection {
+            Projection::Perspective => self.config.distance,
+            Projection::Ortho => 3.0,
         };
         let shift: Point =
             std::array::from_fn(|i| (self.right[i] * horizontal + self.up[i] * vertical) / scale);

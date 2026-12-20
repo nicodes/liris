@@ -6758,6 +6758,186 @@ fn sculpt_named_cameras_render_exact_poses_and_survive_mesh_replacement() {
 }
 
 #[test]
+fn sculpt_fit_camera_matches_raster_pixels_and_guarded_camera_history() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("sculpt", args);
+    assert_eq!(
+        sculpt(&["describe", "fit-camera"])["requires_revision"],
+        true
+    );
+    sculpt(&["new", PROJECT]);
+    let edit = json!({"operations":[
+        {"action":"create_primitive","id":"base","name":"Base","primitive":{"kind":"box","width":5,"height":0.8,"depth":2},"local":[[1,0,0,-1],[0,1,0,-2],[0,0,1,0]]},
+        {"action":"create_primitive","id":"tower","name":"Tower","primitive":{"kind":"box","width":1,"height":5.5,"depth":1.5},"local":[[0.8,-0.2,0,2],[0.2,1,0,3],[0,0,0.7,0.5]]},
+        {"action":"reparent","id":"tower","parent":"base"}
+    ]});
+    sculpt(&[
+        "edit-scene",
+        PROJECT,
+        &edit.to_string(),
+        "--if-revision",
+        "0",
+    ]);
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    fail(&["fit-camera", PROJECT]);
+    fail(&["fit-camera", PROJECT, "--if-revision", "0"]);
+    fail(&[
+        "fit-camera",
+        PROJECT,
+        "--if-revision",
+        "1",
+        "--object",
+        "other",
+    ]);
+    fail(&[
+        "fit-camera",
+        PROJECT,
+        "--if-revision",
+        "1",
+        "--width",
+        "24",
+        "--margin",
+        "12",
+    ]);
+    fail(&[
+        "fit-camera",
+        PROJECT,
+        "--if-revision",
+        "1",
+        "--camera",
+        "Missing",
+    ]);
+    let selected = sculpt(&[
+        "fit-camera",
+        PROJECT,
+        "--if-revision",
+        "1",
+        "--object",
+        "tower",
+    ]);
+    assert_eq!(selected["fit"]["object"], "tower");
+    let mut revision = 1;
+    for (width, height, projection) in [(160, 260, "perspective"), (294, 148, "ortho")] {
+        let width_arg = width.to_string();
+        let height_arg = height.to_string();
+        let revision_arg = revision.to_string();
+        let dimensions = ["--width", &width_arg, "--height", &height_arg];
+        let orientation = ["--projection", projection, "--yaw", "27", "--pitch", "19"];
+        let fit_args = [
+            &[
+                "fit-camera",
+                PROJECT,
+                "--if-revision",
+                &revision_arg,
+                "--margin",
+                "14",
+            ][..],
+            &dimensions,
+            &orientation,
+        ]
+        .concat();
+        let report = sculpt(&fit_args);
+        assert_eq!(sculpt(&fit_args), report);
+        let fit = &report["fit"];
+        let pose = &fit["pose"];
+        assert_eq!(pose["projection"], projection);
+        assert_eq!(pose["yaw"], 27.0);
+        assert_eq!(pose["pitch"], 19.0);
+        if revision == 1 {
+            assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+        }
+        let zoom = pose["zoom"].to_string();
+        let distance = pose["distance"].to_string();
+        let target = pose["target"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let explicit = [
+            &orientation[..],
+            &[
+                "--zoom",
+                &zoom,
+                "--target",
+                &target,
+                "--distance",
+                &distance,
+            ],
+        ]
+        .concat();
+        let render = |camera: &[&str]| {
+            let args = [&["render", PROJECT, "-"][..], &dimensions, camera].concat();
+            let output = workspace
+                .workspace_command("sculpt", &args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            output.stdout
+        };
+        let png = render(&explicit);
+        let (w, h, pixels) = decode_rgba_png(&png);
+        assert_eq!((w, h), (width, height));
+        let mut extent = [w, h, 0, 0];
+        for (index, pixel) in pixels.chunks_exact(4).enumerate() {
+            if pixel[3] > 0 {
+                let (x, y) = (index as u32 % w, index as u32 / w);
+                extent = [
+                    extent[0].min(x),
+                    extent[1].min(y),
+                    extent[2].max(x + 1),
+                    extent[3].max(y + 1),
+                ];
+            }
+        }
+        assert!(
+            extent[0] >= 14 && extent[1] >= 14 && extent[2] <= w - 14 && extent[3] <= h - 14,
+            "{extent:?}"
+        );
+        let reported: Vec<_> = fit["bounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect();
+        for (pixel, projected) in extent.into_iter().zip(reported) {
+            assert!(
+                (f64::from(pixel) - projected).abs() <= 3.0,
+                "{extent:?} {fit}"
+            );
+        }
+        assert!(
+            (extent[2] - extent[0] >= w - 34) || (extent[3] - extent[1] >= h - 34),
+            "{extent:?}"
+        );
+        let save = [
+            &[
+                "add-camera",
+                PROJECT,
+                "Fitted view",
+                "--if-revision",
+                &revision_arg,
+            ][..],
+            &explicit,
+        ]
+        .concat();
+        sculpt(&save);
+        fail(&fit_args);
+        assert_eq!(render(&["--camera", "Fitted view"]), png);
+        revision += 1;
+        sculpt(&["undo", PROJECT, "--if-revision", &revision.to_string()]);
+        assert_eq!(sculpt(&["read-cameras", PROJECT])["cameras"], json!([]));
+        revision += 1;
+    }
+}
+
+#[test]
 fn sculpt_texture_slots_render_and_round_trip_with_history() {
     let workspace = Workspace::new();
     let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);

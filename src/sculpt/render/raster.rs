@@ -87,12 +87,20 @@ pub(super) struct Triangle {
     pub(super) tangents: Option<TangentFrame>,
 }
 
+pub(super) fn has_triangle_area([a, b, c]: [ScreenPoint; 3]) -> bool {
+    valid_area(Edge::new(a, b).value(c))
+}
+
+fn valid_area(area: f64) -> bool {
+    area.abs() > 1e-12 && area.is_finite()
+}
+
 impl Triangle {
     pub(super) fn new(vertices: [ScreenVertex; 3], color: Point, material: usize) -> Option<Self> {
         let [a, b, c] = vertices.map(|vertex| vertex.point);
         let edges = [Edge::new(b, c), Edge::new(c, a), Edge::new(a, b)];
         let area = edges[2].value(c);
-        if area.abs() <= 1e-12 || !area.is_finite() {
+        if !valid_area(area) {
             return None;
         }
         let inverse_area = area.recip();

@@ -154,6 +154,7 @@ pub(super) const VERBS: &[&str] = &[
     "edit-animation",
     "sample-animation",
     "read-cameras",
+    "fit-camera",
     "add-camera",
     "set-camera",
     "rename-camera",
@@ -521,7 +522,7 @@ pub(super) fn camera_pose_options() -> Vec<Value> {
 
 pub(super) fn camera_help() -> Value {
     json!({
-        "commands":["read-cameras","add-camera","set-camera","rename-camera","remove-camera"],
+        "commands":["read-cameras","fit-camera","add-camera","set-camera","rename-camera","remove-camera"],
         "render":"Choose a saved pose with render --camera NAME. Use one 3D view and leave individual camera options unset.",
         "coordinates":"Target is an offset from the mesh bounds center. Target and distance use the radius of the mesh bounds. Zoom controls framing in either projection.",
         "batch":{"op":"sculpt_camera","edit":{"action":"add","name":"Side","fields":{"projection":"ortho","yaw":90,"pitch":0}}}
@@ -657,6 +658,71 @@ pub(super) fn render_options<'a>(
     }
     options.validate()?;
     Ok(options)
+}
+
+pub(super) const FIT_SYNTAX: &str = "--if-revision N [--width N] [--height N] [--margin PX] [--object ID] [--frame N] [--camera NAME | --projection ortho|perspective --yaw DEGREES --pitch DEGREES --target X,Y,Z --distance RADII]";
+
+pub(super) fn fit_option_help() -> Vec<Value> {
+    let mut options = render_option_help();
+    options.retain(|option| {
+        !matches!(
+            option["name"].as_str(),
+            Some("--view" | "--lighting" | "--background" | "--zoom")
+        )
+    });
+    options.extend([
+        json!({"name":"--margin","type":"nonnegative-integer","unit":"pixels","required":false,"default":12}),
+        json!({"name":"--object","type":"sculpt-object-id","required":false}),
+    ]);
+    options
+}
+
+pub(super) fn fit_camera_options<'a>(
+    pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<(SculptRenderOptions, u32, Option<&'a str>)> {
+    let mut render = Vec::new();
+    let mut margin = None;
+    let mut object = None;
+    for (key, value) in pairs {
+        match key {
+            "margin" if margin.is_none() => {
+                margin = Some(
+                    value
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
+                        .ok_or(
+                            "Sculpt camera fit margin must be a nonnegative integer in pixels",
+                        )?,
+                );
+            }
+            "object" if object.is_none() && !value.is_empty() => object = Some(value),
+            "width" | "height" | "projection" | "yaw" | "pitch" | "target" | "distance"
+            | "frame" | "camera" => render.push((key, value)),
+            _ => {
+                return Err(format!(
+                    "Invalid or repeated Sculpt camera fit option {key}"
+                ));
+            }
+        }
+    }
+    Ok((render_options(render)?, margin.unwrap_or(12), object))
+}
+
+pub(super) fn fit_camera(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    if !args.len().is_multiple_of(2) {
+        return Err("Expected a value for each Sculpt camera fit option".into());
+    }
+    let (options, margin, object) = fit_camera_options(args.chunks_exact(2).map(|pair| {
+        (
+            pair[0].strip_prefix("--").unwrap_or_default(),
+            pair[1].as_str(),
+        )
+    }))?;
+    let report = snapshot
+        .document
+        .fit_sculpt_camera(&options, margin, object)?;
+    Ok(Some(json!({"revision":snapshot.revision,"fit":report})))
 }
 
 pub(super) fn render(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
