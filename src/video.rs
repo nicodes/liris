@@ -9,6 +9,7 @@ pub(crate) mod multicam;
 pub(crate) mod navigation;
 pub(crate) mod onion;
 pub(crate) mod quicktime;
+pub(crate) mod recording_preview;
 pub(crate) mod recordings;
 pub(crate) mod sequence;
 pub(crate) mod sprite_sheet;
@@ -42,6 +43,7 @@ pub(super) const VERBS: &[&str] = &[
     "probe-recording",
     "attach-recording",
     "list-recordings",
+    "preview-recording",
     "recording-status",
     "preview-relink-recording",
     "relink-recording",

@@ -1,7 +1,12 @@
 //! Local recording links. Loading a project only validates its saved metadata.
 mod container;
+mod preview;
 mod root;
 
+pub use preview::{
+    RECORDING_PREVIEW_MAX_MS, RECORDING_PREVIEW_RATE, RecordingPicture, RecordingReader,
+    RecordingSound, RecordingTime,
+};
 pub use root::{RecordingFolderEntry, RecordingRoot};
 
 use std::{
@@ -268,7 +273,13 @@ impl RecordingRoot {
     /// Verifies the file and returns the same seekable handle, rewound and ready to read.
     pub fn open_verified(&self, source: &RecordingSource) -> Result<File, String> {
         source.validate()?;
-        let mut file = self.open_movie(&source.path).map_err(local_error)?;
+        let mut file = self.open_movie(&source.path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                "Linked recording file is missing".into()
+            } else {
+                local_error(error)
+            }
+        })?;
         let before = file.metadata().map_err(local_error)?;
         if before.len() != source.byte_length {
             return Err("Linked recording has changed".into());

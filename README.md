@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bcd069e02b82bef1487ee4a76b79d179cd4128400d857732c7b214670d251ecc -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a4c507501eeb60a85a96d1dfc14dcab4de6663d872fe0e250af9b0ad0cb60dc0 -->
 
 # Liris
 
@@ -2845,6 +2845,18 @@ liris video undo interview.json --if-revision 3
 ```
 
 Removing a link leaves the recording on disk. Leave out `--id` to generate a new identifier. A project can hold up to 256 links. Each path must stay under the media root. Symbolic links and movies with external data references are refused. The supported inputs are local MOV and MP4 files. Probing requires local FFmpeg and FFprobe, including support for seekable `fd:` input. Listing saved metadata works offline without the original. Checking the file reads the full contents in blocks and can take time on long recordings.
+
+### Check a picture and its sound at the same source time
+
+In **Recordings**, select a linked source and enter a time. For the linked interview above, these commands use the original recording directly. Use an available time inside the take and the revision reported by `list-recordings`.
+
+```text
+liris video preview-recording interview.json main-camera --time 3003/1000 --duration-ms 250 --if-revision 4
+liris video preview-recording interview.json main-camera --time 3.003 --output png --if-revision 4 > picture.png
+liris video preview-recording interview.json main-camera --time 3.003 --duration-ms 250 --output wav --if-revision 4 > phrase.wav
+```
+
+The JSON response carries a PNG and, when the source has audio, a stereo WAV. Binary output writes one of the two to standard output. The picture fits within 640 × 360 pixels. Audio uses 48,000 samples per second with up to two seconds per request. For a project with a saved timeline, `--frame N` converts a zero-based frame using that timeline’s exact rate. This frame number refers to elapsed source time. Use the picture timestamp to check which source frame covers the requested instant, including between keyframes and on variable-rate media.
 
 ### Open a short QuickTime movie
 

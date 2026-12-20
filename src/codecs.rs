@@ -4,6 +4,7 @@ mod encode;
 pub(crate) mod process;
 mod prores;
 mod recording;
+mod recording_preview;
 pub use prores::{ProResOptions, ProResProfile};
 
 use std::{path::PathBuf, process::Command};

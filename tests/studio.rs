@@ -520,7 +520,9 @@ fn boots_on_loopback_and_serves_assets_and_compatible_project_metadata() {
     ] {
         assert!(headers.contains(&format!("{name}: {value}")), "{headers}");
     }
-    assert!(headers.contains("; img-src 'self' data: blob:; object-src 'none';"));
+    assert!(headers.contains("; img-src 'self' data: blob:;"));
+    assert!(headers.contains("; media-src 'self' blob:;"));
+    assert!(headers.contains("; object-src 'none';"));
     for path in [
         "/app.js",
         "/style.css",

@@ -82,6 +82,7 @@ impl Studio {
             | Post::Aaf(..)
             | Post::RenderQueue(..)
             | Post::Recordings(..)
+            | Post::RecordingPreview(..)
             | Post::PlaceMov(..)
             | Post::PlaceSequence(..)
             | Post::InspectTimeline
@@ -1143,6 +1144,22 @@ impl Studio {
                     Some(&ProjectFile::new(path)),
                     Some(revision),
                     None,
+                )
+                .map_err(ApiError::edit)?;
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::RecordingPreview(project, revision) => {
+                static WORKER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                let options = decode(&body, "Invalid recording preview request")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let _worker = WORKER.try_lock().map_err(|_| {
+                    ApiError::invalid("Studio is already decoding a recording preview. Try again.")
+                })?;
+                let result = crate::video::recording_preview::studio(
+                    &ProjectFile::new(path),
+                    revision,
+                    options,
+                    &mut || cancelled.load(Ordering::Relaxed),
                 )
                 .map_err(ApiError::edit)?;
                 Ok(json_reply(StatusCode::OK, result))

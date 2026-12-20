@@ -604,6 +604,7 @@ pub(super) fn help() -> Value {
     });
     help["recordings"] = json!({
         "endpoint":"POST [PROJECT_PREFIX]/recordings?revision=N",
+        "preview":{"endpoint":"POST [PROJECT_PREFIX]/recording-preview?revision=N","example":{"id":"recording-id","time":"12.125","duration_ms":500},"time":"Supply decimal or rational seconds as time or a zero-based project frame as frame. The response includes a timestamped base64 PNG and a bounded base64 stereo WAV when available."},
         "media_root":"The local Studio process reads LIRIS_MEDIA_ROOT. Paths in requests are root-relative.",
         "actions":{
             "list":{},"browse":{"path":""},"probe":{"path":"take.mp4"},
@@ -3725,6 +3726,7 @@ enum Post {
     GradientPresets(Option<String>),
     AssetLink(asset_links::Request),
     Recordings(Option<String>, u64),
+    RecordingPreview(Option<String>, u64),
     Preferences(preferences::Request),
     Extension(extensions::Request),
     PluginBounce(plugin_bounce::Import),
@@ -3934,6 +3936,12 @@ impl Post {
             return Ok(Self::Recordings(
                 project.map(str::to_owned),
                 required_revision(query, "Linked recordings")?,
+            ));
+        }
+        if endpoint == "recording-preview" {
+            return Ok(Self::RecordingPreview(
+                project.map(str::to_owned),
+                required_revision(query, "Recording preview")?,
             ));
         }
         if let Some(request) = asset_links::Request::parse(project, endpoint, query) {
@@ -6491,6 +6499,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/video-recordings.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/video-recording-preview.js" => (
+            include_bytes!("../studio/video-recording-preview.js"),
+            "application/javascript; charset=utf-8",
+        ),
         "/video-captions.js" => (
             include_bytes!("../studio/video-captions.js"),
             "text/javascript; charset=utf-8",
@@ -6620,7 +6632,7 @@ fn response(status: StatusCode, media: &'static str, bytes: impl Into<Bytes>) ->
         HeaderValue::from_static("same-origin"),
     );
     headers.insert("content-security-policy", HeaderValue::from_static(
-        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
     ));
     reply
 }
@@ -6758,6 +6770,7 @@ where
         Post::New => (JSON, NEW_LIMIT, "Expected new project details"),
         Post::RenderQueue(_) => (JSON, 4096, "Expected a render queue action"),
         Post::Recordings(..) => (JSON, 8192, "Expected a recording browser operation"),
+        Post::RecordingPreview(..) => (JSON, 4096, "Expected bounded recording preview options"),
         Post::PdfRecognize(_) => (JSON, 4096, "Expected PDF recognition details"),
         Post::PdfProtect(_) => (JSON, 4096, "Expected PDF protection details"),
         Post::PdfSign(_) => (

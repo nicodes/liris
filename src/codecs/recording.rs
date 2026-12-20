@@ -13,6 +13,7 @@ use crate::recordings::{RecordingAudio, RecordingRational};
 
 pub(crate) struct Metadata {
     pub duration_us: u64,
+    pub start_time_us: i64,
     pub width: u32,
     pub height: u32,
     pub rotation: i16,
@@ -31,6 +32,7 @@ struct Probe {
 #[derive(Deserialize)]
 struct Format {
     duration: String,
+    start_time: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -74,7 +76,7 @@ impl CodecTools {
             "-analyzeduration", "5000000",
             "-show_format", "-show_streams",
             "-show_entries",
-            "format=duration:stream=index,codec_type,width,height,time_base,avg_frame_rate,sample_rate,channels:stream_disposition=attached_pic:stream_side_data=rotation",
+            "format=duration,start_time:stream=index,codec_type,width,height,time_base,avg_frame_rate,sample_rate,channels:stream_disposition=attached_pic:stream_side_data=rotation",
             "-of", "json",
             "-i", "fd:",
         ]);
@@ -122,6 +124,12 @@ impl CodecTools {
         Ok(Metadata {
             duration_us: duration_us(&parsed.format.duration)
                 .ok_or("Invalid recording duration")?,
+            start_time_us: parsed
+                .format
+                .start_time
+                .as_deref()
+                .map_or(Some(0), signed_us)
+                .ok_or("Invalid recording start time")?,
             width: video.width.ok_or("Missing recording width")?,
             height: video.height.ok_or("Missing recording height")?,
             rotation: video
@@ -135,6 +143,16 @@ impl CodecTools {
             audio,
         })
     }
+}
+
+fn signed_us(decimal: &str) -> Option<i64> {
+    let magnitude =
+        i64::try_from(duration_us(decimal.strip_prefix('-').unwrap_or(decimal))?).ok()?;
+    Some(if decimal.starts_with('-') {
+        -magnitude
+    } else {
+        magnitude
+    })
 }
 
 fn duration_us(decimal: &str) -> Option<u64> {

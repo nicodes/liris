@@ -4175,6 +4175,18 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   text-align: start;
   overflow-wrap: anywhere;
 }
+.recording-preview {
+  margin-top: 1rem;
+  border-top: 1px solid var(--line, #35363c);
+  padding-top: .7rem;
+}
+.recording-preview h3 { margin: 0 0 .5rem; }
+#recording-preview-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; }
+#recording-preview-form label { display: grid; flex: 1 1 8rem; gap: .25rem; min-width: 0; }
+#recording-preview-form label[hidden], .recording-preview [hidden] { display: none; }
+#recording-preview-form :is(input, select) { width: 100%; min-width: 0; }
+#recording-preview-picture { display: block; width: auto; max-width: 100%; max-height: 16rem; object-fit: contain; }
+#recording-preview-sound { display: block; max-width: 100%; margin-top: .5rem; }
 @media (max-width: 600px) {
   .video-recordings-grid { grid-template-columns: 1fr; }
 }

@@ -50,6 +50,7 @@ const VideoRecordings = (() => {
           <p id="video-recordings-probe" role="status"></p>
         </section>
       </div>
+      ${VideoRecordingPreview.markup()}
       <p id="video-recordings-message" role="status"></p>
       <p id="video-recordings-error" role="alert" hidden></p>
     </dialog>`
@@ -107,6 +108,7 @@ const VideoRecordings = (() => {
       control('relink').disabled = true
     }
     el('dialog').setAttribute('aria-busy', String(pending))
+    VideoRecordingPreview.sync(item ? {prefix:session.prefix,id:item.id,revision:doc.revision} : null)
   }
 
   function showFolder(data) {
@@ -188,6 +190,7 @@ const VideoRecordings = (() => {
   }
 
   function mount() {
+    VideoRecordingPreview.mount()
     const open = event => {
       session = {prefix:projectPrefix, opener:event.currentTarget}
       folder = ''
@@ -210,6 +213,7 @@ const VideoRecordings = (() => {
     el('dialog').addEventListener('close', () => {
       session?.opener.focus()
       session = null
+      VideoRecordingPreview.sync(null)
     })
     el('dialog').addEventListener('click', event => {
       const action = event.target.closest('[data-recording-action]')?.dataset.recordingAction
