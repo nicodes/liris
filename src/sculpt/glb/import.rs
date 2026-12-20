@@ -130,7 +130,7 @@ fn validate_scene(root: &Root) -> Result<(), String> {
         return Err("GLB requires one scene with one static mesh node".into());
     }
     let node = &root.nodes[0];
-    if node.mesh != 0
+    if node.mesh != Some(0)
         || !node.children.is_empty()
         || node.translation.is_some_and(|v| v != [0.0; 3])
         || node.rotation.is_some_and(|v| v != [0.0, 0.0, 0.0, 1.0])
@@ -507,18 +507,26 @@ impl GlbPlacement {
                 return Err("unsupported GLB alpha mode".into());
             }
         }
+        Self::from_mesh(&root, bin, 0)
+    }
+
+    pub(super) fn from_mesh(root: &Root, bin: &[u8], index: usize) -> Result<Self, String> {
+        let mesh = &root.meshes[index];
+        if mesh.primitives.is_empty() || mesh.primitives.len() > MAX_MATERIALS {
+            return Err("GLB mesh has too few or too many primitives".into());
+        }
         let mut geometry = Geometry::new();
         let mut mappings = HashMap::new();
         let mut names = HashSet::new();
-        for primitive in &root.meshes[0].primitives {
+        for primitive in &mesh.primitives {
             let (material, textured) = if let Some(&material) = mappings.get(&primitive.material) {
                 material
             } else {
-                let material = geometry.material(&root, bin, primitive.material, &mut names)?;
+                let material = geometry.material(root, bin, primitive.material, &mut names)?;
                 mappings.insert(primitive.material, material);
                 material
             };
-            geometry.primitive(&root, bin, primitive, material, textured)?;
+            geometry.primitive(root, bin, primitive, material, textured)?;
         }
         let (digest, asset) = MeshAsset::new(geometry.mesh)?;
         let output = Self {

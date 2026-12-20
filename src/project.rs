@@ -649,6 +649,23 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes an evaluated Sculpt scene as portable glTF without replacing an existing file.
+    pub fn write_scene_glb(
+        &self,
+        path: &Path,
+        frame: Option<u32>,
+    ) -> Result<(usize, crate::SceneGlbSummary), ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let export = self
+            .document
+            .export_scene_glb(frame)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &export.bytes, false)?;
+        Ok((export.bytes.len(), export.summary))
+    }
+
     /// Writes an embedded USDZ export without replacing an existing file.
     pub fn write_usdz(&self, path: &Path) -> Result<usize, ProjectError> {
         if optional_metadata(path)?.is_some() {

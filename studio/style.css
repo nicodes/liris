@@ -2096,7 +2096,7 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 .sculpt-model-option #sculpt-export{border:1px solid var(--line);background:var(--input)}
 @media(max-width:480px){#sculpt-model-settings{padding-inline:6px}#sculpt-model-settings .i{display:none}#sculpt-model-export{top:49px;right:8px;width:min(294px,calc(100vw - 16px))}}
 
-#sculpt-model-export :is(#sculpt-export-glb,#sculpt-export-usdz){font-size:12px;gap:6px}
+#sculpt-model-export :is(#sculpt-export-scene-glb,#sculpt-export-glb,#sculpt-export-usdz){font-size:12px;gap:6px}
 #sculpt-model-settings span{font-size:12px}
 @media(max-width:600px){
   #editor[data-workspace="sculpt"] .bar{height:auto;min-height:76px;flex-wrap:wrap;padding:5px 8px;row-gap:3px}

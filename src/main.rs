@@ -733,6 +733,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "[--x X] [--y Y] [--z Z] [--scale S] [--rotate-x RX] [--rotate-y RY] [--rotate-z RZ]",
             "scene.json --x 3 --scale 2 --rotate-z 90".into(),
         ),
+        "import-scene-glb" if workspace == Workspace::Sculpt => (
+            vec![argument("source","glb-file-or-stdin",true)],
+            vec![],
+            "SOURCE.glb|-",
+            "scene.json scene.glb".into(),
+        ),
+        "export-scene-glb" if workspace == Workspace::Sculpt => (
+            vec![argument("output","glb-file-or-stdout",true)],
+            vec![option("frame","integer",false)],
+            "OUTPUT.glb|- [--frame N] [--if-revision N]",
+            "scene.json scene.glb --frame 12 --if-revision 3".into(),
+        ),
         "export" if workspace == Workspace::Sculpt => (
             vec![argument("output", "obj-glb-usd-usda-usdz-file-or-stdout", true)],
             vec![option("format","obj|glb|usd|usda|usdz",false)],
@@ -2843,6 +2855,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "read-lighting" | "edit-lighting" | "set-environment" if workspace == Workspace::Sculpt => {
             description["lighting"] = sculpt_cli::lighting::help();
         }
+        "export-scene-glb" | "import-scene-glb" if workspace == Workspace::Sculpt => {
+            description["scene_glb"] = sculpt_cli::scene_glb_help();
+        }
         "read-scene" | "edit-scene" | "object-mesh" if workspace == Workspace::Sculpt => {
             description["scene"] = json!({
                 "units": "m",
@@ -4180,6 +4195,7 @@ fn help(workspace: Workspace) -> Value {
         help["mesh_maps"] = sculpt_cli::mesh_map_help();
         help["mesh_import"] = sculpt_cli::mesh_import_help();
         help["glb"] = sculpt_cli::glb_help();
+        help["scene_glb"] = sculpt_cli::scene_glb_help();
         help["usdz"] = sculpt_cli::usdz_help();
         help["usd"] = sculpt_cli::usd_help();
         help["texture_layers"] = sculpt_cli::texture_layer_help();
@@ -6003,6 +6019,7 @@ fn run() -> Result<Option<Value>> {
             | "export-texture"
             | "mesh"
             | "read-scene"
+            | "export-scene-glb"
             | "object-mesh"
             | "render"
             | "sample"
@@ -6014,7 +6031,7 @@ fn run() -> Result<Option<Value>> {
             | "read-highlight-rules"
             | "check-list-validation"
     );
-    let creates_project = matches!(op.as_str(), "new" | "import");
+    let creates_project = matches!(op.as_str(), "new" | "import" | "import-scene-glb");
     if expected.is_some() && creates_project {
         return Err("Revision checks require an existing project".into());
     }
@@ -6044,7 +6061,11 @@ fn run() -> Result<Option<Value>> {
         } else if workspace == Workspace::Audio {
             audio::import(&project, args)?
         } else if workspace == Workspace::Sculpt {
-            sculpt_cli::import(&project, args)?
+            if op == "import-scene-glb" {
+                sculpt_cli::import_scene_glb(&project, args)?
+            } else {
+                sculpt_cli::import(&project, args)?
+            }
         } else if workspace == Workspace::Docs {
             docs_cli::import(&project, args)?
         } else if workspace == Workspace::Video {
@@ -6082,6 +6103,7 @@ fn run() -> Result<Option<Value>> {
         }
         return match op.as_str() {
             "bake" => sculpt_cli::bake(&snapshot, args),
+            "export-scene-glb" => sculpt_cli::export_scene_glb(&snapshot, args),
             "read-cameras" if args.is_empty() => {
                 let mut cameras = snapshot.document.sculpt_cameras();
                 cameras["revision"] = json!(snapshot.revision);

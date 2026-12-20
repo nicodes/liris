@@ -15,7 +15,7 @@ mod primitive;
 pub use super::Mesh as EditableMesh;
 pub use primitive::{Primitive, SceneUnit};
 
-const MAX_OBJECTS: usize = 128;
+pub(super) const MAX_OBJECTS: usize = 128;
 const LEGACY_ID: &str = "object";
 
 /// A row-major 3×4 affine matrix acting on column vectors in Sculpt units.
@@ -597,7 +597,35 @@ impl<'a> ObjectGeometry<'a> {
     }
 }
 
+pub(super) struct ImportedSceneMesh {
+    pub(super) index: usize,
+    pub(super) name: String,
+    pub(super) parent: Option<usize>,
+    pub(super) local: SceneTransform,
+    pub(super) sculpt: Sculpt,
+}
+
 impl Document {
+    pub(super) fn install_imported_sculpt_scene(
+        &mut self,
+        objects: Vec<ImportedSceneMesh>,
+    ) -> Result<(), String> {
+        let id = |index| format!("object-{}", index + 1);
+        let mut scene = Scene::empty();
+        for object in objects {
+            scene.push_mesh(
+                id(object.index),
+                object.name,
+                object.local,
+                object.sculpt,
+                &mut self.sculpt,
+            );
+            scene.objects.last_mut().expect("just pushed").parent = object.parent.map(id);
+        }
+        self.sculpt_scene = Some(Arc::new(scene));
+        self.validate_sculpt_scene()
+    }
+
     pub(crate) fn sculpt_states(&self) -> impl Iterator<Item = &Sculpt> {
         self.sculpt
             .iter()
@@ -706,6 +734,14 @@ impl Document {
                 Ok((sculpt, geometry.evaluate()?))
             })
             .collect()
+    }
+
+    pub(super) fn evaluate_sculpt_object<'a>(
+        &'a self,
+        sculpt: &'a Sculpt,
+        transform: SceneTransform,
+    ) -> Result<EvaluatedMesh<'a>, String> {
+        self.object_geometry(sculpt, transform)?.evaluate()
     }
 
     fn object_geometry<'a>(

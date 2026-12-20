@@ -479,6 +479,7 @@ pub(super) fn help() -> Value {
     help["slide_masters"]["formats"] = json!({"import":"POST /import-pptx, /import-potx or /import-ppsx","export":"GET [PROJECT_PREFIX]/slides.pptx, slides.potx or slides.ppsx with revision=N&visible=true|false"});
 
     help["glb_export"] = crate::sculpt_cli::glb_help();
+    help["scene_glb_export"] = crate::sculpt_cli::scene_glb_help();
     help["usd_export"] = crate::sculpt_cli::usd_help();
     help["mesh_import"] = crate::sculpt_cli::mesh_import_help();
     help["slide_export"] = crate::docs_cli::slide_export_help();
@@ -3166,6 +3167,39 @@ impl Studio {
                 current_revision: snapshot.revision,
             }));
         }
+        if let MeshOutput::SceneGlb(frame) = output {
+            let export = snapshot
+                .document
+                .export_scene_glb(frame)
+                .map_err(render_error)?;
+            let body = Bytes::from_owner(SlottedBody {
+                bytes: export.bytes,
+                _slot: slot,
+            });
+            let mut reply = attachment(
+                crate::sculpt_cli::GLB_MEDIA_TYPE,
+                body,
+                &export_filename(&info.filename, None, "-scene.glb"),
+            )?;
+            let summary = export.summary;
+            for (header, value) in [
+                ("x-liris-scene-objects", summary.objects),
+                ("x-liris-scene-hidden", summary.hidden_objects),
+                ("x-liris-scene-omitted-maps", summary.omitted_mesh_maps),
+            ] {
+                reply.headers_mut().insert(
+                    header,
+                    HeaderValue::from_str(&value.to_string()).map_err(ApiError::unavailable)?,
+                );
+            }
+            if summary.affine_transforms_baked {
+                reply.headers_mut().insert(
+                    "x-liris-scene-baked-affine",
+                    HeaderValue::from_static("true"),
+                );
+            }
+            return Ok(reply);
+        }
         let bytes = match output {
             MeshOutput::Obj => snapshot
                 .document
@@ -3173,6 +3207,7 @@ impl Studio {
                 .map_err(render_error)?
                 .into_bytes(),
             MeshOutput::Glb => snapshot.document.export_glb().map_err(render_error)?,
+            MeshOutput::SceneGlb(_) => unreachable!(),
             MeshOutput::Usdz => snapshot.document.export_usdz().map_err(render_error)?,
             MeshOutput::UsdZip => snapshot.document.export_usd_zip().map_err(render_error)?,
             MeshOutput::Json => {
@@ -3189,6 +3224,7 @@ impl Studio {
         let (media, extension) = match output {
             MeshOutput::Obj => (OBJ, ".obj"),
             MeshOutput::Glb => (crate::sculpt_cli::GLB_MEDIA_TYPE, ".glb"),
+            MeshOutput::SceneGlb(_) => unreachable!(),
             MeshOutput::Usdz => (crate::sculpt_cli::USDZ_MEDIA_TYPE, ".usdz"),
             MeshOutput::UsdZip => (crate::sculpt_cli::USD_ZIP_MEDIA_TYPE, "-usd.zip"),
             MeshOutput::Json => return Ok(response(StatusCode::OK, JSON, body)),
@@ -4508,6 +4544,10 @@ impl Post {
             "/import-docx" | "/import-odt" | "/import-rtf" | "/import-doc" => Err(
                 ApiError::invalid("Document import does not take query options"),
             ),
+            "/import-scene-glb" if query.is_none() => Ok(Self::ImportMesh(MeshInput::SceneGlb)),
+            "/import-scene-glb" => Err(ApiError::invalid(
+                "Scene GLB import does not take query options",
+            )),
             "/import-glb" if query.is_none() => Ok(Self::ImportMesh(MeshInput::Glb)),
             "/import-glb" => Err(ApiError::invalid("GLB import does not take query options")),
             "/import-obj" if query.is_none() => Ok(Self::ImportMesh(MeshInput::Obj)),
@@ -5971,6 +6011,7 @@ enum MeshOutput {
     Json,
     Obj,
     Glb,
+    SceneGlb(Option<u32>),
     Usdz,
     UsdZip,
 }
@@ -7271,7 +7312,8 @@ where
             OBJ_IMPORT_MAX_BYTES,
             "Choose an OBJ file of at most 8 MiB",
         ),
-        Post::ImportMesh(MeshInput::Glb) | Post::PlaceMesh(MeshInput::Glb, ..) => (
+        Post::ImportMesh(MeshInput::Glb | MeshInput::SceneGlb)
+        | Post::PlaceMesh(MeshInput::Glb | MeshInput::SceneGlb, ..) => (
             crate::sculpt_cli::GLB_MEDIA_TYPE,
             MeshInput::Glb.maximum(),
             "Choose a GLB file of at most 32 MiB",
@@ -7757,15 +7799,38 @@ where
                 })
                 .await;
             }
-            if let Some(output) = match endpoint {
+            let mesh_read = match endpoint {
                 "mesh.json" => Some(MeshOutput::Json),
                 "export.obj" => Some(MeshOutput::Obj),
                 "export.glb" => Some(MeshOutput::Glb),
                 "export.usdz" => Some(MeshOutput::Usdz),
                 "export.usd.zip" => Some(MeshOutput::UsdZip),
                 _ => None,
-            } {
-                let revision = required_revision(parts.uri.query(), "Mesh read")?;
+            };
+            let mesh_read = if endpoint == "export-scene.glb" {
+                let (revision, mut fields) =
+                    revision_query_fields(parts.uri.query(), "Sculpt scene GLB export")?;
+                let frame = fields
+                    .remove("frame")
+                    .map(|frame| {
+                        frame
+                            .parse::<u32>()
+                            .map_err(|_| ApiError::invalid("Invalid Sculpt scene frame"))
+                    })
+                    .transpose()?;
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unknown Sculpt scene GLB option"));
+                }
+                Some((revision, MeshOutput::SceneGlb(frame)))
+            } else {
+                mesh_read
+                    .map(|output| {
+                        required_revision(parts.uri.query(), "Mesh read")
+                            .map(|revision| (revision, output))
+                    })
+                    .transpose()?
+            };
+            if let Some((revision, output)) = mesh_read {
                 let project = project.map(str::to_owned);
                 let slot = Arc::clone(&studio.mesh_reads)
                     .try_acquire_owned()

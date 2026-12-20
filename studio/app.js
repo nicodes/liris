@@ -467,6 +467,7 @@ function mount() {
         <button type="button" id="project-open-pptx" data-action="slides-open-pptx">${icon('monitor')}Open PowerPoint as project…</button>
         <button type="button" data-action="sheet-open-delimited">${icon('grid-2x2')}Open CSV, TSV, XLSX, XLSM or ODS…</button>
         <small class="muted docs-file-scope">${docxScope}</small>
+        <button type="button" data-action="sculpt-open-scene">${icon('boxes')}Open GLB scene as project…</button>
         <button type="button" data-action="sculpt-open">${icon('boxes')}Open OBJ or GLB as project…</button>
         <button type="button" data-action="sculpt-place">${icon('plus')}Place OBJ or GLB…</button>
         <a data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Download SVG</a>
@@ -482,6 +483,7 @@ function mount() {
     <input id="place-wav-file" type="file" accept=".wav,.bwf,.aif,.aiff,.aifc,.flac,.m4a,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff,audio/flac,audio/x-flac,audio/mp4" hidden>
     <input id="sculpt-texture-file" type="file" accept=".png,image/png" hidden>
     <input id="sculpt-mesh-map-file" type="file" accept=".png,image/png" hidden>
+    <input id="open-scene-glb-file" type="file" accept=".glb,model/gltf-binary" hidden>
     <input id="open-obj-file" type="file" accept=".obj,.glb,model/obj,model/gltf-binary" hidden>
     <input id="place-obj-file" type="file" accept=".obj,.glb,model/obj,model/gltf-binary" hidden>
     <input id="open-pptx-file" type="file" accept=".pptx,.potx,.ppsx,${slidesPptxType}" hidden>
@@ -504,6 +506,10 @@ function mount() {
       <section id="sculpt-model-export" popover role="dialog" aria-labelledby="sculpt-model-export-title">
         <h2 id="sculpt-model-export-title">Export 3D model</h2>
         <p class="muted">Exports saved geometry. Apply any transform edits you want to include.</p>
+        <div class="sculpt-model-option">
+          <button type="button" class="cta" id="sculpt-export-scene-glb" data-action="sculpt-export:scene-glb">${icon('download')}Download scene GLB</button>
+          <p>Exports all visible objects and their placements. An active animation preview is baked as a still pose.</p>
+        </div>
         <div class="sculpt-model-option">
           <button type="button" class="cta" id="sculpt-export-glb" data-action="sculpt-export:glb">${icon('download')}Download GLB</button>
           <button type="button" class="cta" id="sculpt-export-usdz" data-action="sculpt-export:usdz">${icon('download')}Download USDZ</button>
@@ -1149,6 +1155,7 @@ function mount() {
   setupSheetExport()
   $('#sculpt-texture-file').addEventListener('change', uploadSculptTexture)
   setupSculptTextureEditor()
+  $('#open-scene-glb-file').addEventListener('change', event => importSculptMesh(event, false, true))
   $('#open-obj-file').addEventListener('change', event => importSculptMesh(event, false))
   $('#place-obj-file').addEventListener('change', event => importSculptMesh(event, true))
   setupSculptViewport()
@@ -28622,11 +28629,11 @@ function syncSculptStage() {
   activeLabel.hidden = !activeObject
   $('#sculpt-model-settings').disabled = !mesh
   for (const [selector, label] of [
-    ['#sculpt-export', 'Wavefront OBJ'], ['#sculpt-export-glb', 'binary glTF'], ['#sculpt-export-usdz', 'USDZ'], ['#sculpt-export-usd', 'standalone USD'],
+    ['#sculpt-export', 'Wavefront OBJ'], ['#sculpt-export-scene-glb', 'scene GLB'], ['#sculpt-export-glb', 'binary glTF'], ['#sculpt-export-usdz', 'USDZ'], ['#sculpt-export-usd', 'standalone USD'],
   ]) {
     const button = $(selector)
     button.disabled = !mesh || Boolean(sculptDownload)
-    button.title = sculptDraft ? 'Export saved mesh. Unapplied transforms are excluded.' : 'Download ' + label
+    button.title = sculptDraft ? 'Export saved geometry. Unapplied transforms are excluded.' : 'Download ' + label
   }
   const modelStatus=$('#sculpt-model-status')
   modelStatus.textContent=sculptModelMessage
@@ -28774,10 +28781,10 @@ function chooseSculptMesh(action) {
   if (place) sculptPlace = {revision: doc.revision}
   const menu = $('#project-menu')
   if (menu.matches(':popover-open')) menu.hidePopover()
-  $(place ? '#place-obj-file' : '#open-obj-file').click()
+  $(place ? '#place-obj-file' : action === 'sculpt-open-scene' ? '#open-scene-glb-file' : '#open-obj-file').click()
 }
 
-async function importSculptMesh(event, place) {
+async function importSculptMesh(event, place, scene = false) {
   const input = event.currentTarget, file = input.files[0], placement = sculptPlace
   input.value = ''
   if (place) sculptPlace = null
@@ -28792,8 +28799,8 @@ async function importSculptMesh(event, place) {
   }
   const format=file.name.match(/\.(obj|glb)$/i)?.[1].toLowerCase()
   const binary=format==='glb'
-  if (!format || !file.size || file.size>(binary?32*1024*1024:meshMaxBytes)) {
-    setSculptError(binary?'Choose a nonempty GLB file of at most 32 MiB.':
+  if ((scene && !binary) || !format || !file.size || file.size>(binary?32*1024*1024:meshMaxBytes)) {
+    setSculptError(scene || binary?'Choose a nonempty GLB file of at most 32 MiB.':
       format==='obj'?'Choose a nonempty OBJ file of at most 8 MiB.':'Choose a .obj or .glb mesh file.')
     return
   }
@@ -28802,7 +28809,7 @@ async function importSculptMesh(event, place) {
   const options = {method: 'POST', headers: {'Content-Type': binary?'model/gltf-binary':'text/plain', 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file}
   try {
     if (!place) {
-      const created = await request('/import-'+format, options)
+      const created = await request(scene ? '/import-scene-glb' : '/import-'+format, options)
       if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
       if (hasMediaImportDrafts()) {
         setSculptError('The new mesh is in Projects. Save or discard your drafts before switching.')
@@ -28837,15 +28844,20 @@ async function importSculptMesh(event, place) {
 }
 
 async function exportSculptModel(format) {
-  if (!doc.sculpt || sculptDownload || mode!=='sculpt' || !['obj','glb','usdz','usd'].includes(format)) return
+  if (!doc.sculpt || sculptDownload || mode!=='sculpt' || !['obj','glb','scene-glb','usdz','usd'].includes(format)) return
   const controller=new AbortController(), revision=doc.revision
-  sculptModelMessage='Preparing ' + format.toUpperCase() + '…'
+  const scene = format === 'scene-glb'
+  const frame = scene ? SculptAnimationStudio.frameOptions().frame : undefined
+  sculptModelMessage='Preparing ' + (scene ? 'scene GLB' : format.toUpperCase()) + '…'
   sculptDownload = controller
   sculptError = ''
   syncSculptStage()
   try {
-    const extension = format === 'usd' ? 'usd.zip' : format
-    const response=await fetch(`${projectPrefix}/export.${extension}?revision=${revision}`,{signal:controller.signal})
+    const extension = format === 'usd' ? 'usd.zip' : scene ? 'glb' : format
+    const endpoint = scene ? 'export-scene.glb' : 'export.' + extension
+    const query = new URLSearchParams({revision})
+    if (frame !== undefined) query.set('frame', frame)
+    const response=await fetch(`${projectPrefix}/${endpoint}?${query}`,{signal:controller.signal})
     if (response.status===409) throw Error('The project changed. Download again from the latest revision.')
     if (!response.ok) await jsonReply(response)
     const blob=await response.blob()
@@ -28856,12 +28868,22 @@ async function exportSculptModel(format) {
     if (doc.revision!==revision || current && current.next.revision!==revision)
       throw Error('The project changed. Download again from the latest revision.')
     const disposition=response.headers.get('Content-Disposition') ?? ''
-    const mediaType = {glb:'model/gltf-binary', usdz:'model/vnd.usdz+zip', usd:'application/zip'}[format]
+    const mediaType = {glb:'model/gltf-binary', 'scene-glb':'model/gltf-binary', usdz:'model/vnd.usdz+zip', usd:'application/zip'}[format]
     if (mediaType && (!blob.size || blob.type.split(';')[0]!==mediaType || !/^attachment\b/i.test(disposition)))
       throw Error('Studio did not return the requested 3D export.')
     const name=/filename="([a-z0-9][a-z0-9._-]*)"/i.exec(disposition)?.[1]
     saveDownload(blob,name || project.filename.replace(/\.svg$/i,'')+'.'+extension)
     sculptModelMessage='Download started.'
+    if (scene) {
+      const count = Number(response.headers.get('X-Liris-Scene-Objects'))
+      const hidden = Number(response.headers.get('X-Liris-Scene-Hidden'))
+      const maps = Number(response.headers.get('X-Liris-Scene-Omitted-Maps'))
+      const omitted = [hidden ? `${hidden} hidden ${hidden === 1 ? 'object' : 'objects'}` : '', maps ? `${maps} normal or occlusion ${maps === 1 ? 'map' : 'maps'}` : ''].filter(Boolean)
+      const pose = frame === undefined ? 'Base pose' : `Frame ${frame} baked`
+      const affine = response.headers.get('X-Liris-Scene-Baked-Affine') === 'true' ? ' Affine transforms baked into geometry.' : ''
+      sculptModelMessage = `${pose}. ${count} ${count === 1 ? 'object' : 'objects'} exported.` +
+        (omitted.length ? ` Excluded ${omitted.join(' and ')}.` : '') + affine
+    }
   } catch (error) {
     if (!controller.signal.aborted) sculptModelMessage=error.message || 'Could not export the 3D model.'
   } finally {
@@ -28871,7 +28893,7 @@ async function exportSculptModel(format) {
 }
 
 async function sculptAction(action, value) {
-  if (action === 'sculpt-open' || action === 'sculpt-place') { chooseSculptMesh(action); return }
+  if (['sculpt-open', 'sculpt-open-scene', 'sculpt-place'].includes(action)) { chooseSculptMesh(action); return }
   if (mode !== 'sculpt') return
   if (action === 'sculpt-tab' && ['transform', 'textures', 'geometry'].includes(value)) {
     sculptInspectorTab = value

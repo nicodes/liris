@@ -123,6 +123,8 @@ pub(super) const VERBS: &[&str] = &[
     "path-sequence",
     "inspect-path",
     "read-scene",
+    "export-scene-glb",
+    "import-scene-glb",
     "edit-scene",
     "object-mesh",
     "import",
@@ -194,20 +196,21 @@ pub(super) const SCOPE: &str = "One mesh per project. OBJ interchange preserves 
 pub(crate) enum MeshInput {
     Obj,
     Glb,
+    SceneGlb,
 }
 
 impl MeshInput {
     pub(crate) fn extension(self) -> &'static str {
         match self {
             Self::Obj => ".obj",
-            Self::Glb => ".glb",
+            Self::Glb | Self::SceneGlb => ".glb",
         }
     }
 
     pub(crate) fn maximum(self) -> usize {
         match self {
             Self::Obj => OBJ_IMPORT_MAX_BYTES,
-            Self::Glb => liris::GLB_MAX_BYTES,
+            Self::Glb | Self::SceneGlb => liris::GLB_MAX_BYTES,
         }
     }
 
@@ -215,6 +218,7 @@ impl MeshInput {
         match self {
             Self::Obj => Document::from_obj(bytes),
             Self::Glb => Document::from_glb(bytes),
+            Self::SceneGlb => Document::from_scene_glb(bytes),
         }
     }
 
@@ -225,6 +229,9 @@ impl MeshInput {
         match self {
             Self::Obj => ProjectEdit::place_obj(bytes),
             Self::Glb => ProjectEdit::place_glb(bytes),
+            Self::SceneGlb => Err(liris::ProjectError::InvalidEdit(
+                "A scene GLB opens as a new Sculpt project".into(),
+            )),
         }
     }
 }
@@ -251,6 +258,20 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
         .map_err(|error| error.to_string())?;
     let (format, bytes) = read_mesh(source)?;
     format.open(&bytes)
+}
+
+pub(super) fn import_scene_glb(project: &ProjectFile, args: &[String]) -> Result<Document> {
+    let [source] = args else {
+        return Err("Expected liris sculpt import-scene-glb PROJECT SOURCE.glb|-".into());
+    };
+    project
+        .check_new_destination()
+        .map_err(|error| error.to_string())?;
+    let (format, bytes) = read_mesh(source)?;
+    if !matches!(format, MeshInput::Glb) {
+        return Err("Expected a binary glTF 2.0 scene file".into());
+    }
+    Document::from_scene_glb(&bytes)
 }
 
 pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
@@ -284,7 +305,9 @@ fn read_mesh(source: &str) -> Result<(MeshInput, Vec<u8>)> {
         if bytes.len() > maximum {
             return Err(match format {
                 MeshInput::Obj => "OBJ input exceeds 8 MiB".into(),
-                MeshInput::Glb => format!("GLB input exceeds {maximum} bytes"),
+                MeshInput::Glb | MeshInput::SceneGlb => {
+                    format!("GLB input exceeds {maximum} bytes")
+                }
             });
         }
         Ok((format, bytes))
@@ -340,6 +363,46 @@ pub(super) fn glb_help() -> Value {
         "scope":"Exports transformed mesh geometry with material groups and embedded PNG atlases. Base-color alpha is baked over the fallback material color for opaque output. Roughness and metallic are exported as linear data in the green and blue channels of a packed PNG when a scalar channel is present.",
         "formats":"A .glb filename selects binary glTF. Raw stdout defaults to OBJ. Use --format glb with - for binary glTF on stdout. Existing destinations are protected."
     })
+}
+
+pub(super) fn scene_glb_help() -> Value {
+    json!({
+        "route":"GET [PROJECT_PREFIX]/export-scene.glb?revision=N[&frame=N]",
+        "import_route":"POST /import-scene-glb",
+        "import_scope":"Opens one embedded static scene of up to 128 named or generated triangle mesh nodes as editable objects. Hierarchy and node transforms are retained. Transform-only nodes, external files, cameras, skinning, morphs, animation, unsupported material maps, and nondefault scalar factors without a packed map are refused.",
+        "media_type":GLB_MEDIA_TYPE,
+        "maximum_output_bytes":liris::GLB_MAX_BYTES,
+        "maximum_metadata_bytes":2 * 1024 * 1024,
+        "atlas_limits":{"maximum_side_pixels":8192,"maximum_total_pixels":16_777_216},
+        "file_response":["revision","output","bytes","format","scene"],
+        "scope":"Exports visible objects and their hierarchy as static Y-up geometry in meters. Object modifiers and rig deformation are baked. Use --frame to bake one exact animation frame. Hidden evaluator operands are excluded from geometry. Embedded textures include composited base color and packed roughness and metallic. The scene summary counts omitted tangent normal and ambient occlusion maps. Cameras, lighting, animation tracks and editable texture layers stay in the native project."
+    })
+}
+
+pub(super) fn export_scene_glb(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    let (target, frame) = match args {
+        [target] => (target, None),
+        [target, flag, frame] if flag == "--frame" => {
+            (target, Some(frame.parse::<u32>().map_err(|_| "Invalid Sculpt scene frame")?))
+        }
+        _ => return Err("Expected liris sculpt export-scene-glb PROJECT OUTPUT.glb|- [--frame N] [--if-revision N]".into()),
+    };
+    if target == "-" {
+        return crate::write_binary_stdout(&snapshot.document.export_scene_glb(frame)?.bytes);
+    }
+    let path = Path::new(target);
+    if !path
+        .extension()
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case("glb"))
+    {
+        return Err("Sculpt scene GLB export requires a .glb filename".into());
+    }
+    let (bytes, summary) = snapshot
+        .write_scene_glb(path, frame)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(json!({
+        "revision":snapshot.revision,"output":target,"bytes":bytes,"format":"glb","scene":summary
+    })))
 }
 
 pub(super) fn usd_help() -> Value {

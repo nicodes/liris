@@ -19113,6 +19113,68 @@ fn sculpt_glb_export_pins_binary_geometry_and_keeps_obj_default() {
 }
 
 #[test]
+fn sculpt_scene_glb_cli_uses_guarded_export_and_opens_named_objects() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("sculpt", args);
+    sculpt(&["new", PROJECT]);
+    let edit = json!({"operations":[
+        {"action":"create_primitive","id":"body","name":"Body","primitive":{"kind":"box","width":1,"height":2,"depth":3}},
+        {"action":"duplicate","source":"body","id":"cap","name":"Cap"},
+        {"action":"transform","id":"cap","local":[[1,0,0,0],[0,1,0,3],[0,0,1,0]]},
+        {"action":"reparent","id":"cap","parent":"body"}
+    ]}).to_string();
+    sculpt(&["edit-scene", PROJECT, &edit, "--if-revision", "0"]);
+    let summary = sculpt(&[
+        "export-scene-glb",
+        PROJECT,
+        "scene.glb",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(summary["scene"]["objects"], 2);
+    assert_eq!(summary["scene"]["hidden_objects"], 0);
+    let path = workspace.0.join("scene.glb");
+    let expected = fs::read(&path).unwrap();
+    let stdout = workspace
+        .workspace_command("sculpt", &["export-scene-glb", PROJECT, "-"])
+        .output()
+        .unwrap();
+    assert!(
+        stdout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stdout.stderr)
+    );
+    assert_eq!(stdout.stdout, expected);
+    reject(&["export-scene-glb", PROJECT, "scene.glb"]);
+    reject(&[
+        "export-scene-glb",
+        PROJECT,
+        "stale.glb",
+        "--if-revision",
+        "0",
+    ]);
+    reject(&[
+        "export-scene-glb",
+        PROJECT,
+        "unavailable.glb",
+        "--frame",
+        "2",
+    ]);
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    assert!(!workspace.0.join("stale.glb").exists());
+    assert!(!workspace.0.join("unavailable.glb").exists());
+    sculpt(&["import-scene-glb", "opened.json", "scene.glb"]);
+    let scene = sculpt(&["read-scene", "opened.json"]);
+    assert_eq!(scene["objects"][0]["name"], "Body");
+    assert_eq!(scene["objects"][1]["name"], "Cap");
+    assert_eq!(scene["objects"][1]["parent"], scene["objects"][0]["id"]);
+    assert_eq!(scene["objects"][1]["world"][1][3], 3.0);
+    reject(&["import-scene-glb", "opened.json", "scene.glb"]);
+    assert_eq!(sculpt(&["read-scene", "opened.json"]), scene);
+}
+
+#[test]
 fn sculpt_glb_import_reopens_mesh_and_places_stdin_atomically() {
     let workspace = Workspace::new();
     let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);

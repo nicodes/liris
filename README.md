@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f9a1d3e09256f2362669d73bfdbcc525fe5f91cd02378ed2938d68bb410f0303 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ebb62398ecdf7c5e4da7ecd9c34128eb53924a6267a5c4d2d65629d93f3d24d3 -->
 
 # Liris
 
@@ -3933,6 +3933,22 @@ liris sculpt read-scene workshop.json --if-revision 3
 ```
 
 The last three commands render the new position, undo the agent’s edit and inspect the restored scene. Undo itself advances the revision.
+
+### Exchange an assembly as a binary glTF scene
+
+Choose **Export 3D model → Download scene GLB** for the visible assembly. The separate **Download GLB** action exports the active mesh. To bring a supported assembly back as a new project, choose **Open GLB scene as project…** in the project menu.
+
+```sh
+liris sculpt new parcel.json
+liris sculpt edit-scene parcel.json '{"operations":[{"action":"create_primitive","id":"case","name":"Case","primitive":{"kind":"box","width":0.84,"height":0.42,"depth":0.56}},{"action":"create_primitive","id":"lid","name":"Lid","primitive":{"kind":"box","width":0.88,"height":0.09,"depth":0.6},"local":[[1,0,0,0],[0,1,0,0.255],[0,0,1,0]]},{"action":"reparent","id":"lid","parent":"case","keep_world":true}]}' --if-revision 0
+liris sculpt export-scene-glb parcel.json parcel.glb --if-revision 1
+liris sculpt import-scene-glb reopened-parcel.json parcel.glb
+liris sculpt read-scene reopened-parcel.json
+```
+
+To export a single pose from an animated scene, pass `--frame N` or preview a frame before downloading. The file contains evaluated geometry, placements, composited color and supported packed roughness and metallic maps. Review the export summary for skipped hidden objects and omitted normal or occlusion maps.
+
+Keep the native project for cameras, lighting, editable texture layers, rigs and animation. Import accepts a single embedded static scene with up to 128 triangle mesh nodes. Files with external assets, transform-only nodes, skins, morphs or animation need preparation in the source application.
 
 ### Render a mesh preview
 

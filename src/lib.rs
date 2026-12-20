@@ -284,9 +284,9 @@ pub use sculpt::{
     SCULPT_BAKE_RAY_BUDGET, SCULPT_MESH_MAP_MAX_BYTES, SCULPT_MESH_MAP_MAX_COUNT,
     SCULPT_MESH_MAP_MAX_DIMENSION, SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS,
     SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION, SCULPT_TEXTURE_MAX_LAYERS,
-    SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, SculptBakeCoverage, SculptBakeMap,
-    SculptBakeOptions, SculptBakeProjection, SculptDetailSource, SculptMeshMap,
-    SculptRenderOptions, TexturePlacement, USD_MAX_BYTES, USDZ_MAX_BYTES,
+    SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, SceneGlbExport, SceneGlbSummary,
+    SculptBakeCoverage, SculptBakeMap, SculptBakeOptions, SculptBakeProjection, SculptDetailSource,
+    SculptMeshMap, SculptRenderOptions, TexturePlacement, USD_MAX_BYTES, USDZ_MAX_BYTES,
     is_valid_sculpt_material_name,
 };
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};

@@ -30,7 +30,7 @@ pub use mesh_map::{
     SCULPT_MESH_MAP_MAX_DIMENSION, SculptMeshMap,
 };
 mod obj;
-pub use glb::{GLB_MAX_BYTES, GlbPlacement};
+pub use glb::{GLB_MAX_BYTES, GlbPlacement, SceneGlbExport, SceneGlbSummary};
 pub(crate) mod procedural;
 mod render;
 pub mod rigging;

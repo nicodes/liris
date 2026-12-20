@@ -7,9 +7,11 @@ use crate::bounded_output::LimitedOutput;
 
 mod import;
 mod read;
+mod scene;
 use super::atlas::{self, Atlas};
 pub use import::GlbPlacement;
 pub(super) use import::linear_to_srgb;
+pub use scene::{SceneGlbExport, SceneGlbSummary};
 
 pub const GLB_MAX_BYTES: usize = 32 * 1024 * 1024;
 
@@ -151,12 +153,28 @@ impl Buffer {
         Ok(texture)
     }
 
-    fn finish(self) -> Result<Vec<u8>, String> {
+    fn finish(mut self) -> Result<Vec<u8>, String> {
+        let primitives = std::mem::take(&mut self.meta.primitives);
+        self.finish_scene(
+            json!({"nodes":[0]}),
+            vec![json!({"mesh":0})],
+            vec![json!({"primitives":primitives})],
+            GLB_MAX_BYTES,
+        )
+    }
+
+    fn finish_scene(
+        self,
+        scene: Value,
+        nodes: Vec<Value>,
+        meshes: Vec<Value>,
+        metadata_limit: usize,
+    ) -> Result<Vec<u8>, String> {
         let meta = self.meta;
         let mut root = json!({
             "asset":{"version":"2.0","generator":"Liris"},
-            "scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
-            "meshes":[{"primitives":meta.primitives}],
+            "scene":0,"scenes":[scene],"nodes":nodes,
+            "meshes":meshes,
             "accessors":meta.accessors,"bufferViews":meta.views,
             "buffers":[{"byteLength":self.output.bytes.len()}],
             "materials":meta.materials
@@ -167,7 +185,7 @@ impl Buffer {
             root["samplers"] =
                 json!([{"magFilter":9729,"minFilter":9729,"wrapS":33071,"wrapT":33071}]);
         }
-        let mut json = LimitedOutput::new(GLB_MAX_BYTES as u64, "GLB metadata");
+        let mut json = LimitedOutput::new(metadata_limit as u64, "GLB metadata");
         serde_json::to_writer(&mut json, &root).map_err(|error| error.to_string())?;
         let mut body = self.output.bytes;
         let mut json = json.bytes;
@@ -304,12 +322,22 @@ impl Document {
     fn export_evaluated_glb(&self) -> Result<Vec<u8>, String> {
         let mesh = self.evaluated_mesh()?;
         let sculpt = self.sculpt.as_ref().ok_or("document has no Sculpt mesh")?;
+        let mut buffer = Buffer::new();
+        self.encode_glb_mesh(sculpt, &mesh, &mut buffer, &mut atlas::pixel_budget())?;
+        buffer.finish()
+    }
+
+    fn encode_glb_mesh(
+        &self,
+        sculpt: &super::Sculpt,
+        mesh: &EvaluatedMesh<'_>,
+        buffer: &mut Buffer,
+        pixels_left: &mut u64,
+    ) -> Result<(), String> {
         let mut materials = vec![Vec::new(); mesh.materials.len()];
         for (&triangle, &material) in mesh.triangles.iter().zip(mesh.material_indices) {
             materials[material as usize].push(triangle);
         }
-        let mut buffer = Buffer::new();
-        let mut pixels_left = atlas::pixel_budget();
         for (index, triangles) in materials.into_iter().enumerate() {
             if triangles.is_empty() {
                 continue;
@@ -322,15 +350,15 @@ impl Document {
                 name,
                 mesh.material_srgb(index),
                 primitive.vertices.iter().map(|&i| mesh.uvs[i as usize]),
-                &mut pixels_left,
+                pixels_left,
                 atlas::Options {
                     bytes_left: buffer.remaining(),
                     include_mesh_maps: false,
                 },
             )?;
-            primitive.encode(&mut buffer, &mesh, index, atlas.as_ref())?;
+            primitive.encode(buffer, mesh, index, atlas.as_ref())?;
         }
-        buffer.finish()
+        Ok(())
     }
 }
 
@@ -427,6 +455,151 @@ mod tests {
             view(&root, indices["bufferView"].as_u64().unwrap() as usize, bin),
             &[0, 0, 1, 0, 2, 0, 1, 0, 3, 0, 2, 0]
         );
+    }
+
+    fn scene_fixture() -> Document {
+        let mut doc = Document::from_obj(
+            b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl Surface\nf 1/1 2/2 3/3\n",
+        )
+        .unwrap();
+        let red = encode_png(1, 1, vec![255, 0, 0, 255]).unwrap();
+        doc.apply_texture(TexturePlacement::new(&red, "Surface", 1001).unwrap())
+            .unwrap();
+        doc.edit(&[json!({"op":"sculpt_scene","edit":{"operations":[
+            {"action":"rename","id":"object","name":"Parent"},
+            {"action":"duplicate","source":"object","id":"child","name":"Child"},
+            {"action":"transform","id":"object","local":[[0,-2,0,10],[3,0,0,20],[0,0,4,30]]},
+            {"action":"transform","id":"child","local":[[1,0,0,1],[0,1,0,2],[0,0,1,3]]},
+            {"action":"reparent","id":"child","parent":"object"},
+            {"action":"select","id":"child"}
+        ]}})])
+        .unwrap();
+        let green = encode_png(1, 1, vec![0, 255, 0, 255]).unwrap();
+        doc.apply_texture(TexturePlacement::new(&green, "Surface", 1001).unwrap())
+            .unwrap();
+        doc
+    }
+
+    fn transform_point(node: &Value, point: Point) -> Point {
+        let matrix = node["matrix"].as_array().unwrap();
+        std::array::from_fn(|row| {
+            (0..3)
+                .map(|column| matrix[column * 4 + row].as_f64().unwrap() * point[column])
+                .sum::<f64>()
+                + matrix[12 + row].as_f64().unwrap()
+        })
+    }
+
+    fn scene_vertex(root: &Value, bin: &[u8], node: usize, vertex: usize) -> Point {
+        let mesh = root["nodes"][node]["mesh"].as_u64().unwrap() as usize;
+        let accessor = root["meshes"][mesh]["primitives"][0]["attributes"]["POSITION"]
+            .as_u64()
+            .unwrap() as usize;
+        let bytes = view(
+            root,
+            root["accessors"][accessor]["bufferView"].as_u64().unwrap() as usize,
+            bin,
+        );
+        std::array::from_fn(|i| {
+            f64::from(f32::from_le_bytes(
+                bytes[vertex * 12 + i * 4..][..4].try_into().unwrap(),
+            ))
+        })
+    }
+
+    #[test]
+    fn scene_glb_preserves_parent_placement_and_same_named_materials_per_object() {
+        let doc = scene_fixture();
+        let export = doc.export_scene_glb(None).unwrap();
+        let (root, bin) = decode(&export.bytes);
+        assert_eq!(export.summary.objects, 2);
+        assert!(!export.summary.affine_transforms_baked);
+        assert_eq!(root["scenes"][0]["nodes"], json!([0]));
+        assert_eq!(root["nodes"][0]["name"], "Parent");
+        assert_eq!(root["nodes"][0]["children"], json!([1]));
+        assert_eq!(root["nodes"][1]["name"], "Child");
+        let expected = [[6.0, 23.0, 42.0], [6.0, 26.0, 42.0], [4.0, 23.0, 42.0]];
+        for (vertex, position) in expected.into_iter().enumerate() {
+            let child = transform_point(&root["nodes"][1], scene_vertex(&root, bin, 1, vertex));
+            assert_eq!(transform_point(&root["nodes"][0], child), position);
+        }
+        for (i, rgb) in [[255, 0, 0], [0, 255, 0]].into_iter().enumerate() {
+            let material = &root["materials"][i];
+            assert_eq!(material["name"], "Surface");
+            assert_eq!(root["meshes"][i]["primitives"][0]["material"], i);
+            let texture = material["pbrMetallicRoughness"]["baseColorTexture"]["index"]
+                .as_u64()
+                .unwrap() as usize;
+            let image = root["textures"][texture]["source"].as_u64().unwrap() as usize;
+            let image = &root["images"][image];
+            assert!(image.get("uri").is_none());
+            let mut reader = png::Decoder::new(Cursor::new(view(
+                &root,
+                image["bufferView"].as_u64().unwrap() as usize,
+                bin,
+            )))
+            .read_info()
+            .unwrap();
+            let mut data = vec![0; reader.output_buffer_size().unwrap()];
+            reader.next_frame(&mut data).unwrap();
+            assert_eq!(&data[..3], &rgb);
+        }
+        let imported = Document::from_scene_glb(&export.bytes).unwrap();
+        let prior = doc.inspect_sculpt_scene().unwrap();
+        let reopened = imported.inspect_sculpt_scene().unwrap();
+        assert_eq!(reopened.objects[1].parent, Some(reopened.objects[0].id));
+        for (expected, actual) in prior.objects.iter().zip(&reopened.objects) {
+            assert_eq!(expected.name, actual.name);
+            assert_eq!(expected.world, actual.world);
+            assert!(actual.has_textures);
+        }
+        assert_eq!(imported.export_scene_glb(None).unwrap().bytes, export.bytes);
+        assert!(Document::from_glb(&export.bytes).is_err());
+    }
+
+    #[test]
+    fn scene_glb_keeps_hidden_parent_anchors_and_bakes_shear() {
+        let mut doc = scene_fixture();
+        doc.edit(&[json!({"op":"sculpt_scene","edit":{"operations":[
+            {"action":"transform","id":"child","local":[[1,0.5,0,1],[0,1,0,2],[0,0,1,3]]}
+        ]}})])
+        .unwrap();
+        doc.sculpt_object_state_mut("object")
+            .unwrap()
+            .hidden_in_evaluation = true;
+        let export = doc.export_scene_glb(None).unwrap();
+        let (root, bin) = decode(&export.bytes);
+        assert_eq!(export.summary.objects, 1);
+        assert_eq!(export.summary.hidden_objects, 1);
+        assert!(export.summary.affine_transforms_baked);
+        assert!(root["nodes"][0].get("mesh").is_none());
+        assert_eq!(root["nodes"][0]["children"], json!([1]));
+        let local = transform_point(&root["nodes"][1], scene_vertex(&root, bin, 1, 2));
+        assert_eq!(transform_point(&root["nodes"][0], local), [4.0, 24.5, 42.0]);
+        assert!(Document::from_scene_glb(&export.bytes).is_err());
+    }
+
+    #[test]
+    fn scene_glb_can_bake_a_selected_object_animation_frame() {
+        let mut doc = scene_fixture();
+        doc.edit(&[
+            json!({"op":"set_timeline","fps":24,"frames":4}),
+            json!({"op":"sculpt_animation","edit":{"operations":[
+                {"action":"set_object_key","object":"child","key":{"frame":2,"pose":{
+                    "translation":[2,4,8],"rotation_xyzw":[0,0,0,1],"scale":[1,1,1]
+                }}}
+            ]}}),
+        ])
+        .unwrap();
+        let base = doc.export_scene_glb(None).unwrap().bytes;
+        let export = doc.export_scene_glb(Some(2)).unwrap();
+        let (root, bin) = decode(&export.bytes);
+        assert_eq!(export.summary.frame, Some(2));
+        let child = transform_point(&root["nodes"][1], scene_vertex(&root, bin, 1, 0));
+        assert_eq!(transform_point(&root["nodes"][0], child), [2.0, 26.0, 62.0]);
+        assert!(root.get("animations").is_none());
+        assert!(doc.export_scene_glb(Some(4)).is_err());
+        assert_eq!(doc.export_scene_glb(None).unwrap().bytes, base);
     }
 
     #[test]

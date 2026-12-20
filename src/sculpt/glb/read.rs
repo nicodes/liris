@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-const MAX_JSON: usize = 2 * 1024 * 1024;
+pub(super) const MAX_JSON: usize = 2 * 1024 * 1024;
 
 pub(super) fn read(bytes: &[u8]) -> Result<(Root, &[u8]), String> {
     if bytes.len() > super::GLB_MAX_BYTES {
@@ -144,15 +144,14 @@ pub(super) struct Scene {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Node {
-    pub(super) mesh: usize,
+    pub(super) mesh: Option<usize>,
     #[serde(default)]
     pub(super) children: Vec<usize>,
     pub(super) translation: Option<[f64; 3]>,
     pub(super) rotation: Option<[f64; 4]>,
     pub(super) scale: Option<[f64; 3]>,
     pub(super) matrix: Option<[f64; 16]>,
-    #[serde(rename = "name")]
-    _name: Option<String>,
+    pub(super) name: Option<String>,
     #[serde(flatten)]
     _extras: Extras,
 }
@@ -268,8 +267,7 @@ pub(super) struct Material {
     _alpha_cutoff: Option<f64>,
     #[serde(rename = "doubleSided")]
     _double_sided: Option<bool>,
-    #[serde(rename = "emissiveFactor")]
-    _emissive_factor: Option<[f64; 3]>,
+    emissive_factor: Option<[f64; 3]>,
     #[serde(rename = "normalTexture")]
     normal: Option<IgnoredTexture>,
     #[serde(rename = "occlusionTexture")]
@@ -278,6 +276,30 @@ pub(super) struct Material {
     emissive: Option<IgnoredTexture>,
     #[serde(flatten)]
     _extras: Option<Extras>,
+}
+
+impl Material {
+    pub(super) fn validate_scene_maps(&self) -> Result<(), String> {
+        if self.normal.is_some()
+            || self.occlusion.is_some()
+            || self.emissive.is_some()
+            || self
+                .emissive_factor
+                .is_some_and(|factor| factor != [0.0; 3])
+        {
+            return Err(
+                "Sculpt scene GLB import cannot preserve normal, occlusion or emissive maps".into(),
+            );
+        }
+        let pbr = &self.pbr_metallic_roughness;
+        if pbr.metallic_roughness_texture.is_none() && pbr.factors()? != [1.0, 0.0] {
+            return Err(
+                "Sculpt scene GLB import requires default Sculpt scalar factors or a packed map"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize, Default)]
