@@ -2,6 +2,7 @@ mod aaf_cli;
 mod action_cli;
 mod appearance_cli;
 mod arrange_cli;
+mod artwork_find_cli;
 mod artwork_guides_cli;
 mod artwork_views_cli;
 mod asset_links_cli;
@@ -401,7 +402,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         return Ok(value);
     }
     if matches!(workspace, Workspace::Draw | Workspace::Canvas)
-        && let Some(description) = gradient_presets_cli::describe(workspace.name(), verb)
+        && let Some(description) = artwork_find_cli::describe(workspace.name(), verb)
+            .or_else(|| gradient_presets_cli::describe(workspace.name(), verb))
     {
         return Ok(description);
     }
@@ -4360,6 +4362,12 @@ fn command_verbs(workspace: Workspace) -> impl Iterator<Item = &'static str> {
             gradient_presets_cli::verbs()
                 .filter(move |_| matches!(workspace, Workspace::Draw | Workspace::Canvas)),
         )
+        .chain(
+            artwork_find_cli::VERBS
+                .iter()
+                .copied()
+                .filter(move |_| matches!(workspace, Workspace::Draw | Workspace::Canvas)),
+        )
         .chain(canvas::publication::verbs().filter(move |_| workspace == Workspace::Canvas))
         .chain(
             compound_cli::verbs()
@@ -5747,7 +5755,8 @@ fn run() -> Result<Option<Value>> {
                     Workspace::Draw | Workspace::Canvas | Workspace::Photo
                 ) && asset_links_cli::VERBS.contains(&verb.as_str())
                 || matches!(workspace, Workspace::Draw | Workspace::Canvas)
-                    && gradient_presets_cli::verbs().any(|value| value == verb)
+                    && (gradient_presets_cli::verbs().any(|value| value == verb)
+                        || artwork_find_cli::VERBS.contains(&verb.as_str()))
                 || workspace == Workspace::Draw
                     && compound_cli::verbs()
                         .chain(object_blend_cli::VERBS.iter().copied())
@@ -5835,6 +5844,11 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Canvas && fonts_cli::VERBS.contains(&input[0].as_str()) {
         return fonts_cli::run(&input[0], &input[1..]);
+    }
+    if matches!(workspace, Workspace::Draw | Workspace::Canvas)
+        && artwork_find_cli::VERBS.contains(&input[0].as_str())
+    {
+        return artwork_find_cli::run(&input[0], &input[1..]).map(Some);
     }
     if workspace == Workspace::Docs && docs_cli::find::VERBS.contains(&input[0].as_str()) {
         return docs_cli::find::run(&input[0], &input[1..]).map(Some);

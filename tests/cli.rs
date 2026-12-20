@@ -44540,3 +44540,219 @@ fn video_clip_labels_are_atomic_inherited_metadata_without_render_changes() {
     video(&["undo", PROJECT, "--if-revision", "8"]);
     assert_eq!(read("rose", "9")["ids"], json!(["audio:cut", "video:cut"]));
 }
+
+#[test]
+fn artwork_text_find_replace_reviews_exact_unicode_and_protects_other_layers() {
+    let fixture = Workspace::new();
+    let draw = |args: &[&str]| fixture.workspace_ok("draw", args);
+    let canvas = |args: &[&str]| fixture.workspace_ok("canvas", args);
+    let reject = |args: &[&str]| {
+        let output = fixture.workspace_command("canvas", args).output().unwrap();
+        assert!(!output.status.success(), "{args:?} unexpectedly succeeded");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let path = fixture.0.join(PROJECT);
+    fs::write(
+        fixture.0.join("original.ttf"),
+        include_bytes!("../src/docs/slides/fonts/DejaVuSans.ttf"),
+    )
+    .unwrap();
+    draw(&["new", PROJECT, "--width", "240", "--height", "160"]);
+    for (revision, id, text) in [
+        (0, "card", "Café CAFÉS\nCaf\u{301}e"),
+        (1, "headline", "Cafe\u{301}\nCAFÉ"),
+        (2, "hidden-card", "Café"),
+        (3, "locked-card", "Café"),
+    ] {
+        draw(&[
+            "add-text",
+            PROJECT,
+            id,
+            "--text",
+            text,
+            "--font-file",
+            "original.ttf",
+            "--x",
+            "12",
+            "--y",
+            "14",
+            "--size",
+            "18",
+            "--fill",
+            "#224466",
+            "--tracking",
+            "50",
+            "--align",
+            "center",
+            "--if-revision",
+            &revision.to_string(),
+        ]);
+    }
+    draw(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"create","id":"plain","kind":"rectangle","x":0,"y":0,"width":6,"height":6},{"op":"group","id":"cabinet","members":["hidden-card","plain"]},{"op":"set","id":"cabinet","visible":false},{"op":"set","id":"locked-card","locked":true}]"#,
+        "--if-revision",
+        "4",
+    ]);
+    for workspace in ["draw", "canvas"] {
+        let help = fixture.workspace_ok(workspace, &["help"]);
+        for verb in [
+            "find-artwork-text",
+            "preview-artwork-replace",
+            "replace-artwork-text",
+        ] {
+            let description = fixture.workspace_ok(workspace, &["describe", verb]);
+            assert_eq!(help["commands"][verb], description["syntax"]);
+            assert!(
+                description["examples"]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty())
+            );
+        }
+    }
+
+    let original = fs::read(&path).unwrap();
+    let headline = draw(&["inspect", PROJECT, "headline"]);
+    let card = draw(&["inspect", PROJECT, "card"]);
+    let results = canvas(&[
+        "find-artwork-text",
+        PROJECT,
+        "Café",
+        "--whole-word",
+        "--if-revision",
+        "5",
+    ]);
+    assert_eq!(results["total"], 3);
+    assert_eq!(results["matches"][0]["layer"], "headline");
+    assert_eq!(results["matches"][0]["matched"], "Cafe\u{301}");
+    assert_eq!(results["matches"][0]["start"], 0);
+    assert_eq!(results["matches"][0]["end"], 6);
+    assert_eq!(results["previous"], 3);
+    assert_eq!(results["skipped"]["hidden"], 1);
+    assert_eq!(results["skipped"]["locked"], 1);
+    assert_eq!(results["skipped"]["non_text"], 1);
+    let crossed = canvas(&[
+        "find-artwork-text",
+        PROJECT,
+        "é\nCAFÉ",
+        "--if-revision",
+        "5",
+    ]);
+    assert_eq!(crossed["total"], 1);
+    assert_eq!(crossed["matches"][0]["start"], 3);
+    assert_eq!(crossed["matches"][0]["end"], 12);
+    assert_eq!(
+        draw(&[
+            "find-artwork-text",
+            PROJECT,
+            "Café",
+            "--whole-word",
+            "--case-sensitive"
+        ])["total"],
+        2,
+    );
+
+    let preview = canvas(&[
+        "preview-artwork-replace",
+        PROJECT,
+        "Café",
+        "AB",
+        "--whole-word",
+        "--occurrence",
+        "2",
+        "--if-revision",
+        "5",
+    ]);
+    assert_eq!(preview["replaced"], 1);
+    assert_eq!(preview["layers"][0]["before"], "Cafe\u{301}\nCAFÉ");
+    assert_eq!(preview["layers"][0]["after"], "Cafe\u{301}\nAB");
+    let plan = preview["plan"].as_str().unwrap();
+    assert!(
+        reject(&[
+            "replace-artwork-text",
+            PROJECT,
+            "Café",
+            "BA",
+            "--whole-word",
+            "--occurrence",
+            "2",
+            "--if-revision",
+            "5",
+            "--plan",
+            plan,
+        ])
+        .contains("review no longer matches")
+    );
+    assert!(
+        reject(&[
+            "preview-artwork-replace",
+            PROJECT,
+            "Café",
+            &"A".repeat(1025),
+            "--whole-word",
+            "--if-revision",
+            "5",
+        ])
+        .contains("Unicode scalars")
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+
+    let apply = [
+        "replace-artwork-text",
+        PROJECT,
+        "Café",
+        "AB",
+        "--whole-word",
+        "--occurrence",
+        "2",
+        "--if-revision",
+        "5",
+        "--plan",
+        plan,
+    ];
+    assert_eq!(draw(&apply)["revision"], 6);
+    assert!(reject(&apply).to_lowercase().contains("revision"));
+    let modified = draw(&["inspect", PROJECT, "headline"]);
+    assert_eq!(modified["typography"]["text"], "Cafe\u{301}\nAB");
+    for field in ["font", "size", "align", "tracking"] {
+        assert_eq!(modified["typography"][field], headline["typography"][field]);
+    }
+    for field in ["x", "y", "fill"] {
+        assert_eq!(modified[field], headline[field]);
+    }
+    assert_eq!(draw(&["inspect", PROJECT, "card"]), card);
+
+    let clear = [PROJECT, "Café", "", "--whole-word", "--if-revision", "6"];
+    let preview = canvas(&[&["preview-artwork-replace"], clear.as_slice()].concat());
+    assert_eq!(preview["replaced"], 2);
+    let all_plan = preview["plan"].as_str().unwrap();
+    canvas(
+        &[
+            &["replace-artwork-text"],
+            clear.as_slice(),
+            &["--plan", all_plan],
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        draw(&["inspect", PROJECT, "locked-card"])["typography"]["text"],
+        "Café"
+    );
+    assert_eq!(
+        draw(&["inspect", PROJECT, "hidden-card"])["typography"]["text"],
+        "Café"
+    );
+    assert_eq!(
+        draw(&["find-artwork-text", PROJECT, "Café", "--whole-word"])["total"],
+        0
+    );
+
+    draw(&["undo", PROJECT, "--if-revision", "7"]);
+    assert_eq!(draw(&["inspect", PROJECT, "headline"]), modified);
+    draw(&["undo", PROJECT, "--if-revision", "8"]);
+    assert_eq!(draw(&["inspect", PROJECT, "headline"]), headline);
+    assert_eq!(draw(&["inspect", PROJECT, "card"]), card);
+    draw(&["redo", PROJECT, "--if-revision", "9"]);
+    assert_eq!(draw(&["inspect", PROJECT, "headline"]), modified);
+}

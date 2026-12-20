@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4f5a55dd82953d1e298a02e65e209c6a95fabe76a7ead0c04a8c3f8da512e607 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d6c32336109526b12046db85d7ab634770ec38a3791f7b824c8494d3fa9f9bfc -->
 
 # Liris
 
@@ -2686,6 +2686,18 @@ liris video render scene.json timed.png --format apng
 Use `--ease` for all values supplied by the same command. Use `--easing` instead for a map of specific channels. A map can also update an existing key without resending its value. Use the same `easing` object in a `set_key` batch edit. Omitting a curve preserves its current setting. Setting `linear` clears it. Removing a key removes its outgoing curve.
 
 Choose `linear` for constant speed, `hold` to keep the first value until the next key, `ease-in` for a slow start, `ease-out` for a slow finish or `ease-in-out` for both. A custom cubic Bézier curve takes four numbers `[x1,y1,x2,y2]` between 0 and 1. The horizontal axis represents elapsed time and the vertical axis represents progress toward the next value.
+
+### Find and replace artwork text
+
+In Draw or Canvas, open **Projects → Find artwork text**. Enter a literal query, with line breaks if needed. **Match case** and **Whole words** narrow the results. Use **Previous** or **Next** to inspect the matched text in its layer. **Review this match** or **Review all matches** shows the full text of each changed layer. Apply the review to save the replacements as one Undo step.
+
+```text
+liris draw find-artwork-text card.json orchard --whole-word
+liris draw preview-artwork-replace card.json orchard grove --whole-word --occurrence 2 --if-revision 4
+liris draw replace-artwork-text card.json orchard grove --whole-word --occurrence 2 --plan PLAN --if-revision 4
+```
+
+Use the saved revision and plan from your own preview. Omit the occurrence to review all matches. An empty replacement deletes the matched characters. Find searches ordinary editable text layers and reports skipped protected type. It leaves layer names, publication stories, linked component type, text on paths, outlines and image text outside the search.
 
 ### Blend two editable shapes
 

@@ -207,6 +207,23 @@ pub(super) struct SetText {
     baseline: Option<BaselinePatch>,
 }
 
+impl SetText {
+    pub(super) fn content(id: String, text: String) -> Self {
+        Self {
+            id,
+            text: Some(text),
+            font_data: None,
+            font: None,
+            axes: None,
+            size: None,
+            tracking: None,
+            leading: None,
+            align: None,
+            baseline: None,
+        }
+    }
+}
+
 fn default_size() -> f64 {
     32.0
 }

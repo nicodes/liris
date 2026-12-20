@@ -75,6 +75,7 @@ pub use docs::compare::{
     DOCS_COMPARE_MAX_INPUT_BYTES, DOCS_COMPARE_MAX_WORK, DocsCompareFormat,
 };
 pub use docs::find as report_find;
+pub mod artwork_find;
 pub use docs::pdf::bates as pdf_bates;
 pub use docs::pdf::{
     PDF_IDENTITY_MAX_BYTES, PDF_IMPORT_MAX_BYTES, PDF_INSERT_MAX_POINTS, PDF_INSERT_MIN_POINTS,

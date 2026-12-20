@@ -1830,6 +1830,7 @@ pub enum ProjectEdit {
     Batch(EditBatch),
     RelinkPublicationBatch(crate::ArtworkSelection, String),
     PhotoAction(crate::photo_action::Edit),
+    ArtworkReplace(crate::artwork_find::Edit),
     SimplifyPath(String, crate::SimplifyPathOptions),
     AudioKeys(crate::AudioKeyOptions, bool),
     PointTrack(crate::PointTrackRequest),
@@ -2551,6 +2552,53 @@ impl ProjectFile {
         self.load().map(StoredProject::into_snapshot)
     }
 
+    /// Finds literal matches within saved artwork text layers.
+    pub fn find_artwork_text(
+        &self,
+        expected: Option<u64>,
+        search: &crate::artwork_find::Search,
+        occurrence: usize,
+    ) -> Result<crate::artwork_find::Results, ProjectError> {
+        let snapshot = self.read()?;
+        if expected.is_some_and(|revision| snapshot.revision != revision) {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        crate::artwork_find::find(&snapshot.document, snapshot.revision, search, occurrence)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Prepares the exact text changes and validates the candidate layout without saving.
+    pub fn preview_artwork_replace(
+        &self,
+        expected: u64,
+        request: &crate::artwork_find::Replacement,
+    ) -> Result<crate::artwork_find::Preview, ProjectError> {
+        let snapshot = self.read()?;
+        if snapshot.revision != expected {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        crate::artwork_find::prepare(&snapshot.document, &self.path, expected, request, None)
+            .map(|(preview, _)| preview)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Commits a reviewed artwork replacement in one revision and Undo step.
+    pub fn replace_artwork_text(
+        &self,
+        expected: u64,
+        request: crate::artwork_find::Replacement,
+        plan: String,
+    ) -> Result<Snapshot, ProjectError> {
+        self.update(
+            Some(expected),
+            ProjectEdit::ArtworkReplace(crate::artwork_find::Edit { request, plan }),
+        )
+    }
+
     /// Searches the saved body story and returns part of its ordered match list.
     pub fn find_report(
         &self,
@@ -3125,6 +3173,22 @@ impl ProjectFile {
                     .apply(&mut edited, allow_loss)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
+            }
+            ProjectEdit::ArtworkReplace(edit) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "artwork replacement requires the reviewed revision".into(),
+                    ));
+                }
+                let (_, candidate) = crate::artwork_find::prepare(
+                    &project.document,
+                    &self.path,
+                    project.revision,
+                    &edit.request,
+                    Some(&edit.plan),
+                )
+                .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(candidate, revision);
             }
             ProjectEdit::PhotoAction(edit) => {
                 if expected_revision.is_none() {

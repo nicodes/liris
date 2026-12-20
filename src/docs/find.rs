@@ -92,7 +92,7 @@ fn folded(text: &str, exact: bool) -> String {
     value.nfc().collect()
 }
 
-struct Needle {
+pub(crate) struct Needle {
     text: String,
     exact: bool,
     whole: bool,
@@ -100,12 +100,23 @@ struct Needle {
 
 impl Needle {
     fn new(search: &Search) -> Result<Self, String> {
+        validate_text(&search.query)?;
+        Self::multiline(search)
+    }
+
+    pub(crate) fn multiline(search: &Search) -> Result<Self, String> {
         if search.query.is_empty() || search.query.len() > MAX_QUERY_BYTES {
             return Err(format!(
                 "find query must contain 1–{MAX_QUERY_BYTES} UTF-8 bytes"
             ));
         }
-        validate_text(&search.query)?;
+        if search
+            .query
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+        {
+            return Err("find query has unsupported control characters".into());
+        }
         if search.whole_word && search.query.unicode_words().next().is_none() {
             return Err("whole-word search requires a word".into());
         }
@@ -118,8 +129,8 @@ impl Needle {
 }
 
 #[derive(Clone, Serialize)]
-struct Span {
-    bytes: Range<usize>,
+pub(crate) struct Span {
+    pub(crate) bytes: Range<usize>,
     scalars: Range<usize>,
 }
 
@@ -129,7 +140,7 @@ struct Boundary {
     scalar: usize,
 }
 
-fn scan(text: &str, needle: &Needle, mut matched: impl FnMut(Span)) {
+pub(crate) fn scan(text: &str, needle: &Needle, mut matched: impl FnMut(Span)) {
     let mut normalized = String::with_capacity(text.len());
     let mut positions = Vec::new();
     let mut scalar = 0;

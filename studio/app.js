@@ -461,6 +461,7 @@ function mount() {
         <button type="button" data-action="scene-detection-open" aria-haspopup="dialog" hidden>Detect scene cuts…</button>
         <button type="button" data-action="point-track-open" aria-haspopup="dialog" hidden>Track point…</button>
         <button type="button" data-action="draw-perspective-open" aria-haspopup="dialog" hidden>Perspective grid…</button>
+        <button type="button" data-action="artwork-find-open" aria-haspopup="dialog" hidden>Find artwork text…</button>
         <button type="button" data-action="draw-object-blend-open" aria-haspopup="dialog" hidden>Object blend…</button>
         <button type="button" data-action="draw-compounds-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Compounds and Pathfinder…</button>
         <button type="button" data-action="canvas-components-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Components…</button>
@@ -988,6 +989,7 @@ function mount() {
   setupPublicationIndex()
   setupPublicationRelink()
   PublicationArtworkBatch.mount()
+  ArtworkFind.install()
   DrawObjectBlend.setup({
     context:()=>({project:projectPrefix,revision:doc?.revision,layers:doc?.layers ?? [],groups:doc?.groups ?? [],
       board:activeBoard()?.id,selected:doc?.selection,picks:[...groupPicks],allowed:mode==='draw',canOpen:!busy&&!drag}),
@@ -6103,6 +6105,7 @@ function syncWorkspace() {
   $('#copy-selection').hidden = $('#paste-selection').hidden = !hasArtworkViewport()
   $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
   for (const action of ['place-smart', 'place-smart-stack', 'photo-layer-comps']) $('#project-menu [data-action="' + action + '"]').hidden = !photo
+  $('#project-menu [data-action="artwork-find-open"]').hidden = !['draw','canvas'].includes(mode)
   $('#project-menu [data-action="draw-object-blend-open"]').hidden = mode !== 'draw'
   $('#project-menu [data-action="draw-compounds-open"]').hidden = mode !== 'draw'
   $('#project-menu [data-action="artwork-views-open"]').hidden = !hasArtworkViewport()
@@ -36631,6 +36634,7 @@ document.addEventListener('click', async event => {
   else if (action === 'scene-detection-open') { $('#project-menu').hidePopover(); openSceneDetection() }
   else if (action === 'point-track-open') { $('#project-menu').hidePopover(); openPointTrack() }
   else if (action === 'draw-perspective-open') { $('#project-menu').hidePopover(); openDrawPerspective() }
+  else if (action === 'artwork-find-open') ArtworkFind.open()
   else if (action === 'draw-object-blend-open') DrawObjectBlend.open(control)
   else if (action === 'draw-compounds-open') drawCompoundPanel?.open(control,value)
   else if (action === 'vector-pdf') vectorPdfPanel?.open(value,control)

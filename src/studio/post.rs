@@ -35,6 +35,7 @@ impl Studio {
             | Post::PublicationPress { .. }
             | Post::VectorPdf(..) => self.post_pdf(action, body, filename, cancelled),
             Post::DocsCompare(..)
+            | Post::ArtworkFind(..)
             | Post::DocsFind(..)
             | Post::Preferences(..)
             | Post::ProjectHandoff(..)
@@ -614,6 +615,9 @@ impl Studio {
 
     fn post_project(&self, action: Post, body: Bytes) -> ApiResult<Reply> {
         match action {
+            Post::ArtworkFind(project, action) => {
+                artwork_find::post(self, project.as_deref(), &body, action)
+            }
             Post::DocsFind(project, action) => {
                 docs_find::post(self, project.as_deref(), &body, action)
             }

@@ -1,4 +1,5 @@
 mod action_recipes;
+mod artwork_find;
 mod asset_links;
 mod desktop;
 mod docs_compare;
@@ -806,6 +807,12 @@ pub(super) fn help() -> Value {
         "axes_header":"X-Liris-Axes (percent-encoded JSON, preview only)",
         "requires_same_origin":true,
         "scope":crate::fonts_cli::help()
+    });
+    help["artwork_find"] = json!({
+        "find":"POST [PROJECT_PREFIX]/find-artwork-text with revision, search and occurrence",
+        "preview":"POST [PROJECT_PREFIX]/preview-artwork-replace with revision and request",
+        "apply":"POST [PROJECT_PREFIX]/replace-artwork-text with revision, request and plan",
+        "max_json_bytes":artwork_find::MAX_BODY
     });
     help["docs_find"] = json!({
         "find":"POST [PROJECT_PREFIX]/find-report",
@@ -4257,6 +4264,7 @@ struct StrokeOutlineRequest {
 enum Post {
     DocsCompare(Option<String>, bool),
     DocsFind(Option<String>, docs_find::Action),
+    ArtworkFind(Option<String>, artwork_find::Action),
     GradientPresets(Option<String>),
     AssetLink(asset_links::Request),
     Recordings(Option<String>, u64),
@@ -4469,6 +4477,19 @@ impl Post {
                 return Err(ApiError::invalid("Bates sets take a global JSON request"));
             }
             return Ok(Self::PdfBates(endpoint == "export-pdf-bates"));
+        }
+        if let Some(action) = match endpoint {
+            "find-artwork-text" => Some(artwork_find::Action::Find),
+            "preview-artwork-replace" => Some(artwork_find::Action::Preview),
+            "replace-artwork-text" => Some(artwork_find::Action::Replace),
+            _ => None,
+        } {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Artwork find and replace takes JSON options",
+                ));
+            }
+            return Ok(Self::ArtworkFind(project.map(str::to_owned), action));
         }
         if let Some(action) = match endpoint {
             "find-report" => Some(docs_find::Action::Find),
@@ -7642,6 +7663,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/slide-masters.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/artwork-find.js" => (
+            include_bytes!("../studio/artwork-find.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/docs-find.js" => (
             include_bytes!("../studio/docs-find.js"),
             "text/javascript; charset=utf-8",
@@ -7836,6 +7861,11 @@ where
             JSON,
             pdf_bates::MAX_BODY,
             "Expected a bounded Bates set request",
+        ),
+        Post::ArtworkFind(..) => (
+            JSON,
+            artwork_find::MAX_BODY,
+            "Expected bounded artwork find and replace options",
         ),
         Post::DocsFind(..) => (
             JSON,

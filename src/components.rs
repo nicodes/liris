@@ -270,14 +270,14 @@ impl ComponentLibrary {
             .any(|node| node == id)
     }
 
-    fn variant_nodes<'a>(&'a self) -> impl Iterator<Item = &'a str> + 'a {
+    pub(super) fn variant_nodes<'a>(&'a self) -> impl Iterator<Item = &'a str> + 'a {
         self.definitions
             .values()
             .flat_map(|definition| definition.variants.values())
             .flat_map(|variant| variant.nodes.values().map(String::as_str))
     }
 
-    fn replica_nodes(&self) -> impl Iterator<Item = &str> {
+    pub(super) fn replica_nodes(&self) -> impl Iterator<Item = &str> {
         self.instances
             .values()
             .flat_map(|instance| instance.nodes.values().map(String::as_str))

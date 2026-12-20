@@ -74,6 +74,7 @@
 <script src="/docs-report.js" defer></script>
 <script src="/docs-compare.js" defer></script>
 <script src="/docs-find.js" defer></script>
+<script src="/artwork-find.js" defer></script>
 <script src="/animation-exchange.js" defer></script>
 <script src="/multicam.js" defer></script>
 <script src="/motion-scene.js" defer></script>
@@ -96,6 +97,47 @@
 </head>
 <body>
 <main id="studio" class="studio"><p class="loading" role="status">Opening project…</p></main>
+<dialog id="artwork-find-dialog" aria-labelledby="artwork-find-heading">
+  <header class="artwork-find-bar">
+    <h2 id="artwork-find-heading">Find artwork text</h2>
+    <button type="button" id="artwork-find-close">Close</button>
+  </header>
+  <form id="artwork-find-form">
+    <label>Find<textarea id="artwork-find-query" rows="2" required maxlength="256" spellcheck="false"></textarea></label>
+    <div class="artwork-find-bar">
+      <label><input type="checkbox" id="artwork-find-case"> Match case</label>
+      <label><input type="checkbox" id="artwork-find-whole"> Whole words</label>
+      <button type="submit" id="artwork-find-submit">Find</button>
+    </div>
+    <section id="artwork-find-match" hidden aria-label="Current match">
+      <p id="artwork-find-location" aria-live="polite"></p>
+      <p id="artwork-find-context" dir="auto"></p>
+      <div class="artwork-find-bar" role="group" aria-label="Match navigation">
+        <button type="button" id="artwork-find-previous">Previous</button>
+        <button type="button" id="artwork-find-next">Next</button>
+      </div>
+    </section>
+    <details id="artwork-find-skipped" hidden>
+      <summary id="artwork-find-skipped-count"></summary>
+      <ul id="artwork-find-skipped-layers"></ul>
+    </details>
+    <label>Replace with<textarea id="artwork-find-replacement" rows="2" maxlength="4096" spellcheck="false"></textarea></label>
+    <div class="artwork-find-bar" role="group" aria-label="Replacement scope">
+      <button type="button" id="artwork-find-one" disabled>Review this match</button>
+      <button type="button" id="artwork-find-all" disabled>Review all matches</button>
+    </div>
+  </form>
+  <p id="artwork-find-status" role="status"></p>
+  <section id="artwork-find-review" aria-labelledby="artwork-find-review-heading" hidden>
+    <h3 id="artwork-find-review-heading" tabindex="-1"></h3>
+    <div id="artwork-find-layers"></div>
+    <div class="artwork-find-bar">
+      <button type="button" id="artwork-find-apply">Apply reviewed replacement</button>
+      <button type="button" id="artwork-find-discard">Discard review</button>
+    </div>
+  </section>
+</dialog>
+
 <dialog id="docs-find-dialog" aria-labelledby="docs-find-heading">
   <header class="docs-compare-heading">
     <h2 id="docs-find-heading">Find and replace</h2>
