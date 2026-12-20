@@ -125,6 +125,7 @@ impl Studio {
             Post::SetMeshMap(..)
             | Post::SetTexture(..)
             | Post::SculptEnvironment(..)
+            | Post::SculptPath(..)
             | Post::SketchCorner(..)
             | Post::SketchOffset(..)
             | Post::SketchDxf { .. }
@@ -134,7 +135,7 @@ impl Studio {
             | Post::SculptModifiers(..)
             | Post::ImportMesh(..)
             | Post::SculptDetailSource { .. }
-            | Post::PlaceMesh(..) => self.post_sculpt(action, body, filename),
+            | Post::PlaceMesh(..) => self.post_sculpt(action, body, filename, cancelled),
             Post::Edit(id, operation) => self.post_edit(id, operation, body),
         }
     }
@@ -1901,7 +1902,13 @@ impl Studio {
         }
     }
 
-    fn post_sculpt(&self, action: Post, body: Bytes, filename: &str) -> ApiResult<Reply> {
+    fn post_sculpt(
+        &self,
+        action: Post,
+        body: Bytes,
+        filename: &str,
+        cancelled: &AtomicBool,
+    ) -> ApiResult<Reply> {
         match action {
             Post::SetMeshMap(project, request) => {
                 let (_, path) = self.map_project(project.as_deref())?;
@@ -1915,6 +1922,103 @@ impl Studio {
                     StatusCode::OK,
                     json!({"revision":saved.revision,"action":"set-mesh-map"}),
                 ))
+            }
+            Post::SculptPath(project, revision) => {
+                use liris::sculpt_lighting::{
+                    SculptFrameRange, SculptPathOptions, inspect_sculpt_path_sequence,
+                };
+
+                #[derive(Deserialize)]
+                #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+                enum Input {
+                    Still {
+                        settings: SculptPathOptions,
+                    },
+                    Sequence {
+                        settings: SculptPathOptions,
+                        range: SculptFrameRange,
+                        directory: String,
+                    },
+                    Inspect {
+                        directory: String,
+                    },
+                }
+                let (info, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(&path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let target = |name: &str| -> ApiResult<std::path::PathBuf> {
+                    if name.is_empty()
+                        || name.len() > 80
+                        || !name.as_bytes()[0].is_ascii_alphanumeric()
+                        || !name
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                    {
+                        return Err(ApiError::invalid(
+                            "Choose a local frame directory name containing letters, digits, hyphens or underscores",
+                        ));
+                    }
+                    Ok(path.with_file_name(name))
+                };
+                let input = decode::<Input>(&body, "Invalid Sculpt path request")?;
+                if let Input::Inspect { directory } = &input {
+                    let job =
+                        inspect_sculpt_path_sequence(&target(directory)?).map_err(render_error)?;
+                    if job.as_ref().is_some_and(|job| job.revision != revision) {
+                        return Err(ApiError::invalid(
+                            "Sculpt path frame range belongs to another revision",
+                        ));
+                    }
+                    return Ok(json_reply(
+                        StatusCode::OK,
+                        json!({"revision":revision,"job":job}),
+                    ));
+                }
+                let slot = Arc::clone(&self.docs_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable(
+                            "Studio is already rendering or exporting. Try again.",
+                        )
+                    })?;
+                let stopped = || cancelled.load(Ordering::Relaxed);
+                match input {
+                    Input::Still { settings } => {
+                        let (bytes, _) = snapshot
+                            .document
+                            .render_sculpt_path(&settings, |_, _| {}, stopped)
+                            .map_err(render_error)?;
+                        let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                        attachment(
+                            PNG,
+                            body,
+                            &export_filename(&info.filename, None, "-final.png"),
+                        )
+                    }
+                    Input::Sequence {
+                        settings,
+                        range,
+                        directory,
+                    } => {
+                        let report = snapshot
+                            .render_sculpt_path_sequence(
+                                &target(&directory)?,
+                                range,
+                                &settings,
+                                |_, _| {},
+                                stopped,
+                            )
+                            .map_err(render_error)?;
+                        Ok(json_reply(StatusCode::OK, json!(report)))
+                    }
+                    Input::Inspect { .. } => unreachable!("handled before acquiring a render slot"),
+                }
             }
             Post::SculptEnvironment(project, revision, setup) => {
                 let (_, path) = self.map_project(project.as_deref())?;

@@ -521,7 +521,8 @@ pub(super) fn help() -> Value {
     help["sculpt_routes"]["lighting"] = json!({
         "state":"GET [PROJECT_PREFIX]/state → sculpt_lighting",
         "environment":"POST [PROJECT_PREFIX]/sculpt-environment?revision=N&setup=ID with PNG bytes",
-        "preview":"GET [PROJECT_PREFIX]/sculpt.png?revision=N&view=material&lighting=ID"
+        "preview":"GET [PROJECT_PREFIX]/sculpt.png?revision=N&view=material&lighting=ID",
+        "path":"POST [PROJECT_PREFIX]/sculpt-path?revision=N with action still, sequence or inspect"
     });
     help["sculpt_routes"]["mesh_maps"] = crate::sculpt_cli::mesh_map_help();
     help["sculpt_routes"]["material_graph"] = material::help();
@@ -3938,6 +3939,7 @@ enum Post {
     },
     SetTexture(Option<String>, TextureUpload),
     SculptEnvironment(Option<String>, u64, String),
+    SculptPath(Option<String>, u64),
     SetMeshMap(Option<String>, MeshMapRequest),
     PlaceAudio(AudioFormat, Option<String>, WavPlacement),
     Edit(Option<String>, Edit),
@@ -4033,6 +4035,12 @@ impl Post {
             return Ok(Self::EpisodeThumbnail(
                 project.map(str::to_owned),
                 required_revision(query, "Episode thumbnail")?,
+            ));
+        }
+        if endpoint == "sculpt-path" {
+            return Ok(Self::SculptPath(
+                project.map(str::to_owned),
+                required_revision(query, "Sculpt path render")?,
             ));
         }
         if endpoint == "sculpt-environment" {
@@ -7022,6 +7030,7 @@ where
         ),
         Post::EpisodeThumbnail(..) => (JSON, 4096, "Expected bounded thumbnail options"),
         Post::SculptModifiers(..) => (JSON, 8192, "Expected a bounded Sculpt modifier request"),
+        Post::SculptPath(..) => (JSON, 8192, "Expected bounded Sculpt path render settings"),
         Post::SculptComponents(..) => (JSON, 8192, "Expected a bounded Sculpt component request"),
         Post::EpisodeBrand(..) => (
             JSON,

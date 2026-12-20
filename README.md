@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a1e3c0ecfb3f5a719e6091d08abef06b3ae027a8fd6496a82f834847e57beae1 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b99bb27d927e18e9f8134cd5030ca00e5e454ccf8ceaf30ca4018e74123233cd -->
 
 # Liris
 
@@ -3786,6 +3786,25 @@ liris sculpt render seat.json seat-smoothed.png --view material --projection per
 ```
 
 To bevel an edge, use `read-modifier-edges` with the insertion position. The edge is tied to the geometry at that point in the stack. A Boolean combines two closed, consistently wound solids by union, difference or intersection. Moving the second object changes the result. Bevel and Boolean operations require unpainted geometry.
+
+### Resume a final render
+
+In **Lighting**, expand **Final render**. Choose a saved camera or keep the viewport, then select image size, sample count, bounce limit, exposure and tone mapping. A seed makes repeated renders comparable. The still option downloads a PNG. For a sequence, enter a new folder name and a frame range. The end is exclusive.
+
+This example renders a still and a four-frame hold. It uses a frame rate of 30000/1001. The second sequence command checks and reuses the saved images.
+
+```sh
+liris sculpt new medal.json
+liris sculpt edit-scene medal.json '{"operations":[{"action":"create_primitive","id":"medal","name":"Medal","primitive":{"kind":"box","width":1,"height":0.18,"depth":0.94}}]}' --if-revision 0
+liris sculpt add-camera medal.json Detail --yaw 19 --pitch 34 --if-revision 1
+liris video set-timeline medal.json --fps 30000/1001 --frames 8 --if-revision 2
+liris sculpt path-render medal.json detail.png '{"camera":{"camera":"Detail","width":240,"height":160},"seed":33,"samples":4,"bounces":1,"tone_mapping":"filmic"}' --if-revision 3
+liris sculpt path-sequence medal.json hold 0 4 '{"camera":{"camera":"Detail","width":144,"height":96},"seed":33,"samples":3,"bounces":1}' --if-revision 3
+liris sculpt inspect-path medal.json hold --if-revision 3
+liris sculpt path-sequence medal.json hold 0 4 '{"camera":{"camera":"Detail","width":144,"height":96},"seed":33,"samples":3,"bounces":1}' --if-revision 3
+```
+
+To resume an interrupted sequence, keep the folder and repeat the request with the same revision, settings and frame range. A changed output fails verification. Choose a fresh folder after an edit. Inspect the effective camera and color profile in the render response.
 
 ### Render a mesh preview
 

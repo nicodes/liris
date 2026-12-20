@@ -1,4 +1,4 @@
-/* global $, apply, doc, jsonReply, projectPrefix, reloadState, sculptView, syncSculptStage */
+/* global $, apply, doc, jsonReply, projectPrefix, reloadState, saveDownload, sculptCameraPose, sculptView, syncSculptStage */
 const SculptLightingStudio = (() => {
   const get = id => $('#sculpt-lighting-' + id)
   const rgb = linear => '#'+linear.map(value => {
@@ -12,7 +12,7 @@ const SculptLightingStudio = (() => {
   const vector = (input, name, value = [0, 0, 0]) => `<div class="sculpt-scene-coordinates">${['x','y','z'].map((axis,i) =>
     `<label>${axis.toUpperCase()}<input name="${input}_${axis}" aria-label="${name} ${axis.toUpperCase()}" type="number" step="any" value="${value[i]}" required></label>`).join('')}</div>`
   const ambientChannels = ['red','green','blue']
-  let preset = '', lamp = '', preview = '', revision, busy = false
+  let preset = '', lamp = '', preview = '', revision, busy = false, finalRequest = null
 
   function markup() {
     return `<section id="sculpt-lighting-dialog" class="sculpt-camera-panel" popover role="dialog" aria-labelledby="sculpt-lighting-title">
@@ -62,6 +62,35 @@ const SculptLightingStudio = (() => {
         </form>
       </section>
       <p id="sculpt-lighting-status" role="status"></p>
+      <details id="sculpt-lighting-final">
+        <summary>Final render</summary>
+        <form id="sculpt-lighting-render">
+          <label>Camera<select name="camera"><option value="">Current viewport</option></select></label>
+          <div class="sculpt-scene-coordinates">
+            <label>Width<input name="width" type="number" min="1" max="4096" step="1" value="480" required></label>
+            <label>Height<input name="height" type="number" min="1" max="4096" step="1" value="320" required></label>
+            <label>Samples<input name="samples" type="number" min="1" max="64" step="1" value="4" required></label>
+            <label>Bounces<input name="bounces" type="number" min="0" max="4" step="1" value="2" required></label>
+            <label>Seed<input name="seed" type="number" min="0" max="4294967295" step="1" value="0" required></label>
+            <label>Exposure<input name="exposure" type="number" min="-8" max="8" step="0.1" value="0" required></label>
+          </div>
+          <label>Tone mapping<select name="tone_mapping"><option value="reinhard">Reinhard</option><option value="filmic">Filmic</option></select></label>
+          <label>Frame output<select name="output"><option value="still">PNG still</option><option value="sequence">PNG frame range</option></select></label>
+          <div id="sculpt-lighting-frame-fields" hidden>
+            <div class="sculpt-scene-coordinates">
+              <label>First frame<input name="start" type="number" min="0" step="1" value="0" required></label>
+              <label>End frame (exclusive)<input name="end" type="number" min="1" step="1" value="1" required></label>
+            </div>
+            <label>Output directory<input name="directory" value="sculpt-frames" maxlength="80" required></label>
+          </div>
+          <div class="sculpt-camera-actions">
+            <button type="submit">Render final</button>
+            <button type="button" id="sculpt-lighting-cancel" disabled>Cancel render</button>
+          </div>
+          <progress id="sculpt-lighting-progress" aria-label="Rendered frames" hidden></progress>
+          <p id="sculpt-lighting-render-status" role="status"></p>
+        </form>
+      </details>
     </section>`
   }
 
@@ -107,6 +136,11 @@ const SculptLightingStudio = (() => {
     get('details').hidden = !entry
     get('preview').disabled = !entry || !doc.sculpt
     get('remove-setup').disabled = !entry
+    get('final').hidden = !doc.sculpt
+    const cameras = get('render').elements.camera
+    const previous = cameras.value
+    cameras.replaceChildren(new Option('Current viewport',''), ...(doc.sculpt_cameras || []).map(item=>new Option(item.name,item.name)))
+    cameras.value = Array.from(cameras.options).some(option=>option.value===previous) ? previous : ''
     if (!entry) return
     get('lamp').elements.lamp.replaceChildren(new Option('Add lamp', ''), ...entry.lamps.map(item => new Option(item.name,item.id)))
     syncLamp()
@@ -139,7 +173,79 @@ const SculptLightingStudio = (() => {
     }
   }
 
+  async function render(event) {
+    event.preventDefault()
+    event.stopPropagation()
+    if(finalRequest || !doc.sculpt) return
+    const controller = new AbortController()
+    const {elements:fields} = event.target
+    const camera = fields.camera.value ? {camera:fields.camera.value} : sculptCameraPose()
+    camera.view = 'material'
+    camera.width = fields.width.valueAsNumber
+    camera.height = fields.height.valueAsNumber
+    if(preset) camera.lighting = preset
+    const settings={camera,samples:fields.samples.valueAsNumber,bounces:fields.bounces.valueAsNumber,
+      seed:fields.seed.valueAsNumber,exposure:fields.exposure.valueAsNumber,tone_mapping:fields.tone_mapping.value}
+    const action=fields.output.value
+    const range={start:fields.start.valueAsNumber,end:fields.end.valueAsNumber}
+    const directory=fields.directory.value
+    const request=action==='still'?{action,settings}:{action,settings,range,directory}
+    const url=projectPrefix+'/sculpt-path?revision='+doc.revision
+    const post=payload=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
+      signal:controller.signal,body:JSON.stringify(payload)})
+    const indicator=get('progress'), status=get('render-status'), cancel=get('cancel')
+    indicator.hidden=false
+    indicator.removeAttribute('value')
+    status.textContent='Rendering…'
+    cancel.disabled=false
+    const submit=event.submitter
+    if(submit) submit.disabled=true
+    finalRequest=controller
+    let timer
+    let polling=false
+    if(action==='sequence') {
+      indicator.max=Math.max(1,range.end-range.start)
+      indicator.value=0
+      timer=setInterval(async()=>{
+        if(polling || controller.signal.aborted) return
+        polling=true
+        try {
+          const {job}=await jsonReply(await post({action:'inspect',directory}))
+          if(job && finalRequest===controller) {
+            indicator.value=job.completed
+            status.textContent=`${job.completed} of ${indicator.max} frames saved.`
+          }
+        } catch {} finally { polling=false }
+      },800)
+    }
+    try {
+      const response=await post(request)
+      if(!response.ok) await jsonReply(response)
+      if(action==='still') {
+        if(response.headers.get('Content-Type')?.split(';')[0]!=='image/png') throw Error('Expected a rendered PNG.')
+        saveDownload(await response.blob(),'sculpt-final.png')
+        status.textContent='Final PNG downloaded.'
+      } else {
+        const report=await jsonReply(response)
+        indicator.value=report.completed
+        status.textContent=`Saved ${report.completed} frames in ${directory}.`
+      }
+    } catch(error) {
+      status.textContent=controller.signal.aborted ? (action==='sequence'?'Cancelled. Saved frames can be resumed.':'Render cancelled.') : error.message
+    } finally {
+      clearInterval(timer)
+      if(action==='still') indicator.hidden=true
+      cancel.disabled=true
+      if(submit) submit.disabled=false
+      finalRequest=null
+    }
+  }
+
   function setupControls() {
+    get('render').addEventListener('submit',render)
+    get('cancel').addEventListener('click',()=>finalRequest?.abort())
+    const frameOutput=get('render').elements.output
+    frameOutput.addEventListener('change',()=>{get('frame-fields').hidden=frameOutput.value!=='sequence'})
     get('dialog').addEventListener('toggle',event=>{ if(event.newState==='open') refresh() })
     get('setups').addEventListener('change',event=>{ preset=event.target.value; lamp=''; refresh() })
     get('create').addEventListener('submit',async event=>{

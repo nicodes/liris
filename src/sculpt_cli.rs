@@ -100,6 +100,9 @@ pub(super) const VERBS: &[&str] = &[
     "read-lighting",
     "edit-lighting",
     "set-environment",
+    "path-render",
+    "path-sequence",
+    "inspect-path",
     "read-scene",
     "edit-scene",
     "object-mesh",
@@ -566,16 +569,19 @@ pub(super) fn render(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
     let (bytes, projection) = snapshot
         .write_mesh_png_with_projection(Path::new(target), &options)
         .map_err(|error| error.to_string())?;
-    Ok(Some(json!({
+    let mut report = json!({
         "revision":snapshot.revision,
         "output":target,
         "bytes":bytes,
         "width":options.width,
         "height":options.height,
         "view":options.view,
-        "projection":projection,
-        "lighting":options.lighting,
-    })))
+        "projection":projection
+    });
+    if let Some(lighting) = options.lighting {
+        report["lighting"] = json!(lighting);
+    }
+    Ok(Some(report))
 }
 
 pub(super) const TEXTURE_SLOT: &str = "--material NAME --tile UDIM";

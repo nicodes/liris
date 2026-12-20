@@ -6,6 +6,9 @@ pub use super::render::{SculptPathOptions, SculptPathReport, ToneMapping};
 use super::{Document, Point, bounded, dot, sub};
 use crate::raster::{Assets, Image, digest, normalize_texture_png_checked, valid_digest};
 
+mod sequence;
+pub use sequence::{SculptFrameRange, SculptSequenceReport, inspect_sculpt_path_sequence};
+
 const MAX_SETUPS: usize = 16;
 const MAX_LAMPS: usize = 8;
 const MAX_ENVIRONMENT_WIDTH: u32 = 2_048;

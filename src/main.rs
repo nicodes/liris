@@ -638,6 +638,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 example.into(),
             )
         }
+        "path-render" if workspace == Workspace::Sculpt => (
+            vec![argument("output","png-or-stdout",true),argument("settings","path-settings-json-or-stdin",true)], vec![],
+            "OUTPUT.png|- SETTINGS_JSON_OR_DASH --if-revision N", "scene.json final.png - --if-revision 3".into(),
+        ),
+        "path-sequence" if workspace == Workspace::Sculpt => (
+            vec![argument("directory","output-directory",true),argument("start","zero-based-frame",true),argument("end","exclusive-end-frame",true),argument("settings","path-settings-json-or-stdin",true)], vec![],
+            "DIRECTORY START END SETTINGS_JSON_OR_DASH --if-revision N", "scene.json frames 0 12 - --if-revision 3".into(),
+        ),
+        "inspect-path" if workspace == Workspace::Sculpt => (
+            vec![argument("directory","output-directory",true)], vec![],
+            "DIRECTORY --if-revision N", "scene.json frames --if-revision 3".into(),
+        ),
         "read-lighting" if workspace == Workspace::Sculpt => (vec![], vec![], "", "scene.json".into()),
         "edit-lighting" if workspace == Workspace::Sculpt => (
             vec![argument("edit","lighting-edit-json-or-stdin",true)], vec![],
@@ -2246,6 +2258,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     | "edit-scene"
                     | "edit-lighting"
                     | "set-environment"
+                    | "path-render"
+                    | "path-sequence"
+                    | "inspect-path"
             ),
         ));
     }
@@ -2780,6 +2795,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             );
             description["file_response"] =
                 json!(["revision", "output", "bytes", "material", "tile"]);
+        }
+        "path-render" | "path-sequence" | "inspect-path" if workspace == Workspace::Sculpt => {
+            description["settings"] = json!(liris::sculpt_lighting::SculptPathOptions::default());
+            description["range"] = json!({"exclusive_end":true,"maximum_frames":240,"color_profile":"sRGB","resume":"Run the same command with the same revision, range and settings to verify and reuse existing frames."});
         }
         "read-lighting" | "edit-lighting" | "set-environment" if workspace == Workspace::Sculpt => {
             description["lighting"] = sculpt_cli::lighting::help();
@@ -5831,6 +5850,14 @@ fn run() -> Result<Option<Value>> {
         input.drain(i..i + 2);
     }
     let args = &input[..];
+    if workspace == Workspace::Sculpt
+        && matches!(
+            op.as_str(),
+            "path-render" | "path-sequence" | "inspect-path"
+        )
+    {
+        return sculpt_cli::lighting::render(&project, &op, args, expected);
+    }
     if workspace == Workspace::Sculpt && sculpt_cli::lighting::VERBS.contains(&op.as_str()) {
         return sculpt_cli::lighting::run(&project, &op, args, expected).map(Some);
     }

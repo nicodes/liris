@@ -59,6 +59,8 @@ impl Default for SculptPathOptions {
 #[derive(Clone, Debug, Serialize)]
 pub struct SculptPathReport {
     pub settings: SculptPathOptions,
+    /// Resolved pose in degrees and mesh-relative units, independent of a saved camera name.
+    pub effective_camera: SculptRenderOptions,
     pub projection: &'static str,
     pub frame_width: u32,
     pub frame_height: u32,
@@ -67,11 +69,18 @@ pub struct SculptPathReport {
 }
 
 impl SculptPathOptions {
-    fn check(&self) -> Result<(), String> {
-        self.camera.validate()?;
-        if self.camera.view != "material" {
+    fn material_camera(&self) -> SculptRenderOptions {
+        SculptRenderOptions {
+            view: "material".into(),
+            ..self.camera.clone()
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !matches!(self.camera.view.as_str(), "shaded" | "material") {
             return Err("Sculpt path renders require the material view".into());
         }
+        self.material_camera().validate()?;
         if !(1..=64).contains(&self.samples)
             || self.bounces > MAX_BOUNCES
             || !(-8.0..=8.0).contains(&self.exposure)
@@ -585,7 +594,7 @@ impl Document {
         mut progress: impl FnMut(u32, u32),
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<(Vec<u8>, SculptPathReport), String> {
-        options.check()?;
+        options.validate()?;
         self.with_sculpt_evaluation(|document| {
             document.render_sculpt_path_frame(options, &mut progress, &mut cancelled)
         })
@@ -600,7 +609,7 @@ impl Document {
         if cancelled() {
             return Err("Sculpt path render cancelled".into());
         }
-        let settings = &options.camera;
+        let settings = options.material_camera();
         let pose = settings
             .camera
             .as_deref()
@@ -665,8 +674,25 @@ impl Document {
             }
             progress(y + 1, height);
         }
+        let effective_camera = pose.map_or_else(
+            || settings.clone(),
+            |saved| SculptRenderOptions {
+                camera: None,
+                projection: saved.projection.as_str().into(),
+                yaw: saved.yaw,
+                pitch: saved.pitch,
+                zoom: saved.zoom,
+                target: saved.target,
+                distance: saved.distance,
+                ..settings.clone()
+            },
+        );
         let report = SculptPathReport {
-            settings: options.clone(),
+            effective_camera,
+            settings: SculptPathOptions {
+                camera: settings,
+                ..options.clone()
+            },
             projection: camera.config.projection.as_str(),
             frame_width: width,
             frame_height: height,

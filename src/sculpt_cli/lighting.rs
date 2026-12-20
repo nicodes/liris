@@ -1,10 +1,24 @@
+use std::path::Path;
+
 use serde_json::{Value, json};
 
-use liris::{EditBatch, ProjectEdit, ProjectError, ProjectFile, sculpt_lighting::LightingEdit};
+use liris::{
+    EditBatch, ProjectEdit, ProjectError, ProjectFile,
+    sculpt_lighting::{
+        LightingEdit, SculptFrameRange, SculptPathOptions, inspect_sculpt_path_sequence,
+    },
+};
 
 use crate::Result;
 
-pub(crate) const VERBS: &[&str] = &["read-lighting", "edit-lighting", "set-environment"];
+pub(crate) const VERBS: &[&str] = &[
+    "read-lighting",
+    "edit-lighting",
+    "set-environment",
+    "path-render",
+    "path-sequence",
+    "inspect-path",
+];
 
 pub(crate) fn run(
     project: &ProjectFile,
@@ -55,6 +69,79 @@ pub(crate) fn run(
         .update(Some(revision), edit)
         .map_err(|error| error.to_string())?;
     Ok(json!({"revision":saved.revision,"action":verb,"setups":saved.document.sculpt_lighting()}))
+}
+
+pub(crate) fn render(
+    project: &ProjectFile,
+    verb: &str,
+    args: &[String],
+    expected: Option<u64>,
+) -> Result<Option<Value>> {
+    let snapshot = project.read().map_err(|error| error.to_string())?;
+    let revision = expected.ok_or("Sculpt path render and inspection require --if-revision")?;
+    if revision != snapshot.revision {
+        return Err(ProjectError::Conflict {
+            current_revision: snapshot.revision,
+        }
+        .to_string());
+    }
+    let settings = |source: &str| -> Result<SculptPathOptions> {
+        let bytes = if source == "-" {
+            crate::data(std::io::stdin().lock())?
+        } else {
+            source.as_bytes().to_vec()
+        };
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+    };
+    match (verb, args) {
+        ("path-render", [output, source]) => {
+            let options = settings(source)?;
+            let progress = |done, total| {
+                if done % 64 == 0 || done == total {
+                    crate::diagnostic(json!({"rows":done,"total_rows":total}));
+                }
+            };
+            if output == "-" {
+                let (png, _) = snapshot
+                    .document
+                    .render_sculpt_path(&options, progress, || false)?;
+                return crate::write_binary_stdout(&png);
+            }
+            let render =
+                snapshot.write_sculpt_path_png(Path::new(output), &options, progress, || false)?;
+            Ok(Some(
+                json!({"revision":revision,"output":output,"render":render}),
+            ))
+        }
+        ("path-sequence", [directory, start, end, source]) => {
+            let options = settings(source)?;
+            let range = SculptFrameRange {
+                start: start.parse().map_err(|_| "Invalid start frame")?,
+                end: end.parse().map_err(|_| "Invalid exclusive end frame")?,
+            };
+            let report = snapshot.render_sculpt_path_sequence(
+                Path::new(directory),
+                range,
+                &options,
+                |done, total| crate::diagnostic(json!({"frames":done,"total_frames":total})),
+                || false,
+            )?;
+            Ok(Some(json!(report)))
+        }
+        ("inspect-path", [directory]) => {
+            let report = inspect_sculpt_path_sequence(Path::new(directory))?;
+            if report
+                .as_ref()
+                .is_some_and(|manifest| manifest.revision != revision)
+            {
+                return Err("Sculpt path frame range belongs to another revision".into());
+            }
+            Ok(Some(json!({"revision":revision,"job":report})))
+        }
+        _ => Err(format!(
+            "Invalid Sculpt {verb} arguments. Run liris sculpt {verb} --help"
+        )),
+    }
 }
 
 pub(crate) fn help() -> Value {
