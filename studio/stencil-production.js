@@ -206,7 +206,7 @@ const StencilProductionEditor = (() => {
       matGeneration++
       matPreview = null
       el('mat-status').textContent = ''
-      el('mat-draft').hidden = true
+      el('mat-draft').setAttribute('hidden', '')
       el('mat-apply').disabled = true
     }
 
@@ -256,7 +256,7 @@ const StencilProductionEditor = (() => {
           const d='M '+cut.points.map(point=>point.join(' ')).join(' L ')+(cut.closed?' Z':'')
           draft.append(svg('path',{d,class:'production-cut','vector-effect':'non-scaling-stroke'}))
         }
-        draft.hidden=false
+        draft.removeAttribute('hidden')
       }
     }
 

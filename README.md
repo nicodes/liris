@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: cd12d4f4c2dfad00c17cfe0487c964b9b4cb1dea55471319dfb67f33f3029bba -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 669a66d74f715e2481dc6101d94b2bff4d528009eeef08c40d2be339de4806e3 -->
 
 # Liris
 
@@ -409,6 +409,17 @@ liris video verify-episode-delivery episode.json JOB_ID
 ```
 
 Set 0.5–6 dB with mastering enabled. The default is 0.5 dB. With a −1 dBTP target and 3 dB of headroom, the PCM peak ceiling is −4 dBTP. A larger margin can lower loudness and the encoded peak still depends on AAC. Verify the new movie to measure the result. If a job needs more than 6 dB of headroom, review a lower saved true-peak target.
+
+### Average and join open path endpoints
+
+In **Draw → Design**, select an open path and choose **Edit endpoints**. Select another path or use both ends of the current path. Averaging X moves each selected end left or right while preserving Y. Averaging Y moves it up or down while preserving X. Automatic endpoints pick the closest pair when using two paths.
+
+```text
+liris draw preview-path-endpoints drawing.json --spec '{"action":"join","first":"left","second":"right","first_end":"last","second_end":"first"}' --if-revision 3
+liris draw edit-path-endpoints drawing.json --spec '{"action":"average_join","first":"left","second":"right","seam":"preserve"}' --if-revision 3
+```
+
+Join bridges separate ends with a straight segment, or closes one contour. Average and join meets at the midpoint. Preserve keeps the adjacent handles’ offsets, Corner retracts the seam handles, and Smooth aligns the handles along the chord between adjacent anchors. Two-path joins keep the first path ID and require adjacent, unfilled, fully opaque, normal-blend paths with matching undashed solid strokes. Work with static top-level single contours at native scale. The operation saves as one edit.
 
 ### Leave a project note
 

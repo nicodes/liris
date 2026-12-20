@@ -489,6 +489,11 @@ pub(super) fn help() -> Value {
         "example":{"revision":1,"id":"outline","options":{"tolerance":0.5,"corner_angle":30}},
         "commands":crate::path_cli::SIMPLIFY_VERBS,
     });
+    help["path_endpoints"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and change",
+        "edit":"POST [PROJECT_PREFIX]/apply with expected revision",
+        "example":{"op":"edit_path_endpoints","edit":{"action":"average_join","first":"left","second":"right","seam":"preserve"}},
+    });
     help["stroke_outline"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-outline-stroke",
         "edit":"POST [PROJECT_PREFIX]/apply using outline_stroke",

@@ -337,6 +337,12 @@ impl Document {
         Ok(())
     }
 
+    pub(crate) fn has_draw_attachment(&self, id: &str) -> bool {
+        self.draw_perspective
+            .as_ref()
+            .is_some_and(|state| state.attachments.contains_key(id))
+    }
+
     pub(crate) fn remove_draw_attachment(&mut self, id: &str) {
         if let Some(state) = self.draw_perspective.as_mut() {
             state.attachments.remove(id);

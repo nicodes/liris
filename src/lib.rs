@@ -260,8 +260,9 @@ use groups::{Group, Matrix};
 pub use jpeg_render::{JPEG_DEFAULT_QUALITY, JPEG_MAX_BYTES};
 use path::PathData;
 pub use path::{
-    MAX_OUTLINE_OUTPUT_COMMANDS, MAX_OUTLINE_SOURCE_COMMANDS, MAX_SIMPLIFY_PATH_COMMANDS,
-    PathSimplification, SimplifyPathOptions, StrokeOutline,
+    MAX_ENDPOINT_COMMANDS, MAX_OUTLINE_OUTPUT_COMMANDS, MAX_OUTLINE_SOURCE_COMMANDS,
+    MAX_SIMPLIFY_PATH_COMMANDS, PathEndpointEdit, PathSimplification, SimplifyPathOptions,
+    StrokeOutline,
 };
 pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES};
 use presentation::Blend;
@@ -1204,6 +1205,9 @@ enum Change {
     TextOnPath(TextOnPath),
     OutlineText {
         id: String,
+    },
+    EditPathEndpoints {
+        edit: PathEndpointEdit,
     },
     OutlineStroke {
         id: String,
@@ -2266,7 +2270,8 @@ impl Change {
             | Self::EditPhotoDimensions { .. }
             | Self::EditMotion { .. }
             | Self::EditExpression { .. }
-            | Self::EditLayerComps { .. } => None,
+            | Self::EditLayerComps { .. }
+            | Self::EditPathEndpoints { .. } => None,
         }
     }
 }
@@ -3089,6 +3094,7 @@ impl Document {
             Change::SetText(args) => self.set_text(args, text_work)?,
             Change::TextOnPath(args) => self.text_on_path(args, text_work)?,
             Change::OutlineText { id } => self.outline_text(&id)?,
+            Change::EditPathEndpoints { edit } => self.edit_path_endpoints(&edit)?,
             Change::OutlineStroke { id } => self.outline_stroke(&id)?,
             Change::SetAdjustment { id, patch } => self.set_video_adjustment(&id, patch)?,
             Change::Create {

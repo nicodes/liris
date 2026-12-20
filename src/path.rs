@@ -3,8 +3,10 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod endpoints;
 mod outline;
 mod simplify;
+pub use endpoints::{MAX_ENDPOINT_COMMANDS, PathEndpointEdit};
 pub use outline::{MAX_OUTLINE_OUTPUT_COMMANDS, MAX_OUTLINE_SOURCE_COMMANDS, StrokeOutline};
 pub use simplify::{MAX_SIMPLIFY_PATH_COMMANDS, PathSimplification, SimplifyPathOptions};
 

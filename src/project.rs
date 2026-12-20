@@ -3156,6 +3156,15 @@ impl ProjectFile {
                     ));
                 }
                 if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::EditPathEndpoints { .. }))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Editing path endpoints requires an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
                     && changes.iter().any(|change| matches!(change, Change::Repair(stroke) if stroke.uses_guided_arc()))
                 {
                     return Err(ProjectError::InvalidEdit(

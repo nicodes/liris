@@ -43919,3 +43919,46 @@ fn draw_find_similar_ids_feed_one_guarded_edit_and_undo() {
     assert_eq!(draw(&["inspect", PROJECT, "front"])["opacity"], 1.0);
     assert_eq!(draw(&["inspect", PROJECT, "back"])["opacity"], 1.0);
 }
+
+#[test]
+fn draw_path_endpoint_join_is_guarded_and_undo_restores_both_layers() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    draw(&["new", PROJECT, "--width", "96", "--height", "64"]);
+    let source = json!([
+        {"op":"create","kind":"path","id":"a","x":5,"y":5,"width":12,"height":8,"fill":"none","stroke":"#123","d":"M 0 0 Q 8 3 12 8"},
+        {"op":"create","kind":"path","id":"b","x":30,"y":12,"width":12,"height":8,"fill":"none","stroke":"#123","d":"M 0 0 C 4 5 8 6 12 8"}
+    ]);
+    draw(&["apply", PROJECT, &source.to_string(), "--if-revision", "0"]);
+    let path = workspace.0.join(PROJECT);
+    let original = fs::read(&path).unwrap();
+    let spec =
+        r#"{"action":"join","first":"a","second":"b","first_end":"last","second_end":"first"}"#;
+    let mut args = [
+        "preview-path-endpoints",
+        PROJECT,
+        "--spec",
+        spec,
+        "--if-revision",
+        "1",
+    ];
+    let report = draw(&args);
+    assert_eq!(report["endpoints"]["removed"], "b");
+    assert_eq!(report["endpoints"]["connector"], true);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    args[0] = "edit-path-endpoints";
+    assert_eq!(draw(&args)["revision"], 2);
+    workspace.workspace_fails("draw", &args);
+    assert!(
+        draw(&["inspect", PROJECT, "a"])["d"]
+            .as_str()
+            .unwrap()
+            .contains(" Q")
+    );
+    workspace.workspace_fails("draw", &["inspect", PROJECT, "b"]);
+    draw(&["undo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(
+        draw(&["inspect", PROJECT, "b"])["d"],
+        "M 0 0 C 4 5 8 6 12 8"
+    );
+}

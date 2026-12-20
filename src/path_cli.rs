@@ -4,9 +4,24 @@ use serde_json::{Value, json};
 use crate::{Result, argument, option};
 
 pub(crate) const SIMPLIFY_VERBS: &[&str] = &["preview-simplify-path", "simplify-path"];
+pub(crate) const ENDPOINT_VERBS: &[&str] = &["preview-path-endpoints", "edit-path-endpoints"];
 pub(crate) const OUTLINE_VERBS: &[&str] = &["preview-outline-stroke", "outline-stroke"];
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
+    if ENDPOINT_VERBS.contains(&verb) {
+        let example = json!({"action":"average_join","first":"left","first_end":"last","second":"right","second_end":"first","seam":"preserve"});
+        return Some(json!({
+            "verb":verb,
+            "syntax":format!("liris draw {verb} PROJECT --spec JSON|- --if-revision N"),
+            "arguments":[argument("project","project-file",true)],
+            "options":[option("spec","endpoint-edit-json-or-stdin",true), option("if-revision","nonnegative-integer",true)],
+            "behavior":"Average X, Y or both coordinates, join with a straight connector between distinct endpoints, or average and join at the midpoint. Omit the second layer to edit the two ends of one contour. Omit ends to use the closest eligible pair.",
+            "seams":["preserve retains translated cubic handles (default)","corner retracts both seam handles","smooth aligns handles along the chord between adjacent anchors, at one-third of each adjacent distance"],
+            "limits":"Single open contours on visible static unit-scale top-level paths. Two-path joins require adjacent layers, matching undashed solid strokes, no fill, normal blend and full opacity.",
+            "batch_example":[{"op":"edit_path_endpoints","edit":example}],
+            "examples":[format!("liris draw {verb} drawing.json --spec '{example}' --if-revision 3")],
+        }));
+    }
     if OUTLINE_VERBS.contains(&verb) {
         return Some(json!({
             "verb":verb,
@@ -41,6 +56,54 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
 }
 
 pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<Value> {
+    if ENDPOINT_VERBS.contains(&verb) {
+        let mut pairs = args.chunks_exact(2);
+        let (mut source, mut revision) = (None, None);
+        for pair in &mut pairs {
+            match pair[0].as_str() {
+                "--spec" if source.is_none() => source = Some(pair[1].as_str()),
+                "--if-revision" if revision.is_none() => {
+                    revision = Some(pair[1].parse::<u64>().map_err(|_| "Invalid revision")?)
+                }
+                _ => return Err(format!("Unknown or repeated option {:?}", pair[0])),
+            }
+        }
+        if !pairs.remainder().is_empty() {
+            return Err("Endpoint options require values".into());
+        }
+        let revision = revision.ok_or("Specify --if-revision")?;
+        let source = source.ok_or("Specify --spec JSON or -")?;
+        let spec = if source == "-" {
+            crate::read_source(source, 4 * 1024, "path endpoint edit")?
+        } else {
+            if source.len() > 4 * 1024 {
+                return Err("Path endpoint JSON exceeds 4 KiB".into());
+            }
+            source.as_bytes().to_vec()
+        };
+        let edit: liris::PathEndpointEdit =
+            serde_json::from_slice(&spec).map_err(|error| error.to_string())?;
+        let before = project.read().map_err(|error| error.to_string())?;
+        if before.revision != revision {
+            return Err(liris::ProjectError::Conflict {
+                current_revision: before.revision,
+            }
+            .to_string());
+        }
+        let plan = before.document.preview_path_endpoints(&edit)?;
+        let revision = if verb == "edit-path-endpoints" {
+            let batch =
+                liris::EditBatch::try_from(vec![json!({"op":"edit_path_endpoints","edit":edit})])
+                    .map_err(|error| error.to_string())?;
+            project
+                .update(Some(revision), ProjectEdit::Batch(batch))
+                .map_err(|error| error.to_string())?
+                .revision
+        } else {
+            revision
+        };
+        return Ok(json!({"revision":revision,"endpoints":plan}));
+    }
     if OUTLINE_VERBS.contains(&verb) {
         let [id, flag, revision] = args else {
             return Err("Provide a path ID and --if-revision N".into());
