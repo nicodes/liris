@@ -288,6 +288,23 @@ fn normalize(
 }
 
 impl Sheet {
+    pub(super) fn require_clear_table_headers(&self, destination: Range) -> Result<(), String> {
+        for table in &self.tables {
+            let range = table_range(&table.range)?;
+            let header = Range::new(
+                range.start,
+                Address::new(range.start.row(), range.end.col()),
+            );
+            if overlaps(destination, header) {
+                return Err(format!(
+                    "Split destination overlaps the header of table {:?}",
+                    table.id
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn sync_table_headers(&mut self, changed: Range) -> Result<(), String> {
         for index in 0..self.tables.len() {
             let range = table_range(&self.tables[index].range)?;

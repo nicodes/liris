@@ -25116,6 +25116,150 @@ function setupSheetHighlight() {
   })
 }
 
+function sheetSplitDialog() {
+  return `<dialog id="sheet-split-dialog" aria-labelledby="sheet-split-heading">
+    <form id="sheet-split-form">
+      <h2 id="sheet-split-heading">Split column</h2>
+      <label>Source range<input name="range" required placeholder="A2:A8" spellcheck="false"></label>
+      <label>Separator<select name="separator">
+        <option value=",">Comma</option><option value=";">Semicolon</option>
+        <option value="tab">Tab</option><option value="|">Pipe</option>
+        <option value=" ">Space</option><option value="custom">Custom</option>
+      </select></label>
+      <label id="sheet-split-custom" hidden>Custom separator<input name="custom" spellcheck="false" disabled></label>
+      <label>Destination cell (optional)<input name="destination" placeholder="Split in place" spellcheck="false"></label>
+      <p id="sheet-split-status" role="status"></p>
+      <div id="sheet-split-result" role="region" aria-label="Split preview" tabindex="0" hidden></div>
+      <div class="sheet-dialog-actions">
+        <button type="submit">Preview split</button>
+        <button type="button" id="sheet-split-apply" class="cta" disabled>Apply split</button>
+        <button type="button" id="sheet-split-cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function setupSheetSplit() {
+  const open = $('#sheet-split-open'), dialog = $('#sheet-split-dialog')
+  const form = $('#sheet-split-form'), fields = form.elements
+  const applyButton = $('#sheet-split-apply'), status = $('#sheet-split-status')
+  const result = $('#sheet-split-result')
+  let target, reviewed, pending = false, generation = 0
+
+  function clearPreview() {
+    generation++
+    reviewed = null
+    applyButton.disabled = true
+    result.hidden = true
+    result.replaceChildren()
+  }
+
+  function current() {
+    return target?.prefix === projectPrefix && target?.sheet === currentSheet()?.id &&
+      mode === 'docs' && docsView === 'sheets'
+  }
+
+  function hasDraft() {
+    return [...sheetDrafts.values()].some(draft => draft.sheet === target.sheet)
+  }
+
+  open.addEventListener('click', () => {
+    if (!currentSheet() || pending) return
+    target = {prefix:projectPrefix,sheet:currentSheet().id}
+    form.reset()
+    fields.range.value = selectedSheetRange()
+    fields.custom.disabled = true
+    $('#sheet-split-custom').hidden = true
+    status.textContent = ''
+    clearPreview()
+    dialog.showModal()
+  })
+  form.addEventListener('input', () => {
+    const custom = fields.separator.value === 'custom'
+    $('#sheet-split-custom').hidden = !custom
+    fields.custom.required = custom
+    fields.custom.disabled = !custom
+    status.textContent = ''
+    clearPreview()
+  })
+  $('#sheet-split-cancel').addEventListener('click', () => dialog.close())
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault()
+    if (pending || !current()) return
+    clearPreview()
+    if (hasDraft()) {
+      status.textContent = 'Save or discard the pending sheet edits before previewing.'
+      return
+    }
+    const revision = doc.revision, requestGeneration = generation
+    const separator = fields.separator.value === 'tab' ? '\t'
+      : fields.separator.value === 'custom' ? fields.custom.value : fields.separator.value
+    const spec = {sheet:target.sheet,range:fields.range.value.trim(),separator}
+    const destination = fields.destination.value.trim()
+    if (destination) spec.destination = destination
+    const query = new URLSearchParams({revision,...spec})
+    pending = true
+    status.textContent = 'Preparing preview…'
+    try {
+      const response = await fetch(projectPrefix + '/preview-split-column?' + query, {cache:'no-store'})
+      if (response.status === 409) await reloadState()
+      const preview = await jsonReply(response)
+      if (!dialog.open || !current()) return
+      if (doc.revision !== revision || generation !== requestGeneration) {
+        status.textContent = 'Preview again with the current values.'
+        return
+      }
+      const columns = preview.rows.reduce((max,row) => Math.max(max,row.length), 1)
+      const table = document.createElement('table')
+      const start = parseSheetAddress(preview.destination.split(':')[0])
+      for (const [offset, row] of preview.rows.slice(0,8).entries()) {
+        const line = table.insertRow()
+        const heading = document.createElement('th')
+        heading.scope = 'row'
+        heading.textContent = sheetAddress([start[0],start[1]+offset])
+        line.append(heading)
+        for (let col = 0; col < Math.min(columns,8); col++) {
+          line.insertCell().textContent = row[col] ?? ''
+        }
+      }
+      result.append(table)
+      result.hidden = false
+      status.textContent = `Destination ${preview.destination}. ${preview.rows.length} rows, ${columns} columns.` +
+        (preview.rows.length > 8 || columns > 8 ? ' Showing up to 8 rows and 8 columns.' : '')
+      reviewed = {revision,spec}
+      applyButton.disabled = false
+    } catch (error) {
+      if (dialog.open && current()) status.textContent = error.message
+    } finally {
+      pending = false
+    }
+  })
+
+  applyButton.addEventListener('click', async () => {
+    if (pending || !current() || !reviewed) return
+    const {spec,revision} = reviewed
+    clearPreview()
+    if (doc.revision !== revision || hasDraft()) {
+      status.textContent = 'The sheet changed. Preview again before applying.'
+      return
+    }
+    pending = true
+    try {
+      if (await sheetEdit([{op:'split_column',...spec}], revision)) dialog.close()
+      else status.textContent = sheetMessage || 'Preview again before applying.'
+    } finally {
+      pending = false
+    }
+  })
+
+  dialog.addEventListener('close', () => {
+    clearPreview()
+    target = null
+    open.focus({preventScroll:true})
+  })
+}
+
 function sheetStage() {
   return `<div id="sheets-stage" aria-label="Workbook" hidden>
     <div id="sheet-toolbar">
@@ -25132,6 +25276,7 @@ function sheetStage() {
       <button type="button" id="sheet-pivots-open" aria-label="Pivot reports" aria-haspopup="dialog"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 9h16m-11 0v11m4-7h4m-2-2v4"/></svg><span>Pivot</span></button>
       <button type="button" id="sheet-highlight-open" aria-label="Conditional colors" aria-haspopup="dialog"><span>Highlight</span></button>
       <button type="button" id="sheet-validation-open" aria-label="List validation" aria-haspopup="dialog"><span>Validation</span></button>
+      <button type="button" id="sheet-split-open" aria-haspopup="dialog">Split column…</button>
       <button type="button" id="sheet-open-paste" data-action="sheet-paste" title="Paste cells" aria-label="Paste cells">${icon('clipboard')}</button>
       </div>
     </div>
@@ -25178,6 +25323,7 @@ function sheetStage() {
     </footer>
   </div>
   ${sheetFormatDialog()}
+  ${sheetSplitDialog()}
   ${sheetValidationDialog()}
   ${sheetHighlightDialog()}
   <dialog id="sheet-dialog" aria-labelledby="sheet-dialog-heading">
@@ -25365,6 +25511,7 @@ function syncSheetEditor() {
   $('#sheet-review').disabled = $('#sheet-discard').disabled = sheetWorking
   $('#sheet-commit').disabled = !draft || Boolean(stale) || sheetWorking || Boolean(pivot)
   $('#sheet-open-paste').disabled = $('#sheet-format-open').disabled = sheetWorking
+  $('#sheet-split-open').disabled = !sheet || sheetWorking
 }
 
 function renderSheets() {
@@ -25803,6 +25950,7 @@ function sheetAction(action, value) {
 
 function setupSheets() {
   setupSheetFormat()
+  setupSheetSplit()
   setupSheetCharts()
   setupSheetTables()
   setupSheetPivots()

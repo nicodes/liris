@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: eea7a5d89c60c8f2199aa7fd49211b5d1e08f26b6f502d5411db09092acce259 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3de076e9b9df3a22c5e69bdea1a5f8a92fcb92e9dd119d4967c5f76c9052d3a4 -->
 
 # Liris
 
@@ -5018,6 +5018,17 @@ liris docs read-highlight-rules ledger.json table
 ```
 
 Choose a saved rule to replace it and use its current priority with `--replace-priority` for CLI edits. Supported bounded scalar expressions and single-cell references travel as native XLSX expression rules. References that use ranges, external workbooks or sheet-qualified references are outside this workflow. Use **Reload saved rules** after a stale update to review the current version.
+
+### Split a column of delimited text
+
+In **Docs → Sheets**, select a single column or enter its range in **Split column…**. Choose the separator, optionally enter an empty destination cell, then select **Preview split** and **Apply split**. The default destination starts at the source cell. A separate destination keeps the original column intact.
+
+```text
+liris docs preview-split-column ledger.json shipments A2:A8 --separator ',' --destination C2 --if-revision 5
+liris docs split-column ledger.json shipments A2:A8 --separator ',' --destination C2 --if-revision 5
+```
+
+Double quotes protect a separator or line break inside a field. Write a doubled quote for a literal quote inside a quoted field. Blank fields occupy their own column. Leading zeros, Boolean-looking labels and formula-looking fields stay literal. Use a new preview after a revision conflict. Undo restores the original cells.
 
 ### Open CSV or TSV and export a sheet
 

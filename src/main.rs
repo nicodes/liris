@@ -830,6 +830,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "SHEET START --values JSON|-",
             "story.json budget A1 --values '[[\"Item\",\"Qty\"],[\"Pass\",3]]'".into(),
         ),
+        "preview-split-column" | "split-column" => (
+            vec![argument("sheet", "sheet-id", true), argument("range", "single-column-range", true)],
+            vec![option("separator", "single-unicode-character", true), option("destination", "cell-address", false)],
+            "SHEET RANGE --separator CHAR [--destination CELL] --if-revision N",
+            "story.json contacts A2:A5 --separator ',' --destination C2 --if-revision 4".into(),
+        ),
         "format-range" => (
             vec![argument("sheet", "sheet-id", true), argument("range", "cell-range", true)],
             docs_cli::SHEET_FORMAT_FLAGS.iter().map(|(name, typ)| option(name, typ, false)).collect(),
@@ -2360,6 +2366,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     | "set-prototype-boolean"
                     | "clear-prototype-boolean"
                     | "show-pivot-details"
+                    | "preview-split-column"
+                    | "split-column"
                     | "edit-scene"
                     | "edit-lighting"
                     | "edit-animation"
@@ -3129,6 +3137,16 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             );
             description["batch_example"] =
                 json!([{"op":"set_paragraph","id":"title","text":"Morning at the lake"}]);
+        }
+        "preview-split-column" | "split-column" => {
+            description["behavior"] = json!(
+                "Split a single column using one separator, with doubled quotes inside quoted fields. Fields remain literal text. Empty fields are blank cells. Omit --destination to split at the source. A separate destination must be empty and outside the source. Formulas, spills, pivot output, and table headers are protected."
+            );
+            if verb == "preview-split-column" {
+                description["response"] = json!({"revision":"integer","source":"cell-range","destination":"cell-range","rows":[["text-field"]]});
+            } else {
+                description["batch_example"] = json!([{"op":"split_column","sheet":"contacts","range":"A2:A5","separator":",","destination":"C2"}]);
+            }
         }
         "add-sheet" | "rename-sheet" | "remove-sheet" | "set-cell" | "set-range"
         | "clear-range" | "format-range" | "read-range" => {
@@ -4013,6 +4031,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "remove_sheet",
                 "set_cell",
                 "set_range",
+                "split_column",
                 "clear_range",
                 "format_range",
                 "add_chart",
@@ -4130,6 +4149,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             }
         }
         description["font_collections"] = collections;
+    }
+    if workspace == Workspace::Docs && matches!(verb, "preview-split-column" | "split-column") {
+        description["requires_revision"] = json!(true);
     }
     if standalone_font {
         description["fonts"] = fonts_cli::help();
@@ -4794,6 +4816,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             | "clear-highlight-rules",
             _,
         ) => docs_cli::sheet_change(op, a)?,
+        ("split-column", _) => docs_cli::split_change(a)?,
         ("add-chart" | "set-chart" | "remove-chart", _) => {
             docs_cli::range_object_change(op, a, docs_cli::chart::FLAGS)?
         }
@@ -6037,6 +6060,8 @@ fn run() -> Result<Option<Value>> {
     } else if matches!(
         op.as_str(),
         "set-cell"
+            | "preview-split-column"
+            | "split-column"
             | "set-range"
             | "format-range"
             | "add-highlight-rule"
@@ -6195,6 +6220,9 @@ fn run() -> Result<Option<Value>> {
     {
         return Err("Composition unpack preview and apply require --if-revision".into());
     }
+    if matches!(op.as_str(), "preview-split-column" | "split-column") && expected.is_none() {
+        return Err("Column split preview and apply require --if-revision".into());
+    }
     let args = &input[..];
     if workspace == Workspace::Sculpt && sculpt_cli::physics::VERBS.contains(&op.as_str()) {
         return sculpt_cli::physics::run(&project, &op, args, expected).map(Some);
@@ -6299,6 +6327,7 @@ fn run() -> Result<Option<Value>> {
             | "bounce"
             | "boards"
             | "read-range"
+            | "preview-split-column"
             | "read-list-validation"
             | "read-list-validation-options"
             | "read-highlight-rules"
@@ -6423,6 +6452,7 @@ fn run() -> Result<Option<Value>> {
             "read-list-validation" | "read-list-validation-options" | "check-list-validation" => {
                 docs_cli::read_list_validation(&snapshot, &op, args).map(Some)
             }
+            "preview-split-column" => docs_cli::preview_split(&snapshot, args).map(Some),
             "read-highlight-rules" => docs_cli::read_highlight_rules(&snapshot, args).map(Some),
             "read-pivot" => docs_cli::pivot::read(&snapshot, args).map(Some),
             "read-pivot-details" => docs_cli::pivot::details(&snapshot, args).map(Some),
@@ -6555,6 +6585,7 @@ fn run() -> Result<Option<Value>> {
             "apply"
                 | "set-cell"
                 | "set-range"
+                | "split-column"
                 | "clear-range"
                 | "set-list-validation"
                 | "clear-list-validation"

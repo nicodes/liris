@@ -4811,3 +4811,15 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #composition-unpack-pane{margin-block:12px}
 #composition-unpack-review{margin:8px 0}
 #composition-unpack-image{max-width:100%;height:clamp(100px,29vh,240px);object-fit:contain;background:var(--input)}
+
+#sheet-split-open{min-height:28px;padding:4px 6px;color:#254e40;background:#e0ece4;font-size:11px}
+#sheet-split-dialog{width:min(410px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:15px}
+#sheet-split-form{display:grid;gap:9px;min-width:0}
+#sheet-split-form h2,#sheet-split-status{margin:0}
+#sheet-split-form label:not([hidden]){display:grid;gap:3px}
+#sheet-split-form input,#sheet-split-form select{min-width:0;width:100%}
+#sheet-split-result{overflow:auto;max-height:180px}
+#sheet-split-result table{border-collapse:collapse;width:100%}
+#sheet-split-result th,#sheet-split-result td{border:1px solid var(--line);padding:4px;overflow-wrap:anywhere;white-space:pre-wrap}
+#sheet-split-result td:empty{min-width:16px}
+#sheet-split-form .sheet-dialog-actions{flex-wrap:wrap}

@@ -40748,3 +40748,63 @@ fn video_caption_merge_duplicate_and_undo_require_current_revision() {
         "two"
     );
 }
+
+#[test]
+fn docs_split_column_previews_literal_rows_and_keeps_guarded_history() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"add_sheet","id":"s"},{"op":"set_cell","sheet":"s","cell":"A1","input":"\"Zürich, CH\",0009,=3+4,"}]"#,
+        "--if-revision",
+        "0",
+    ]);
+    let original = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let preview = docs(&[
+        "preview-split-column",
+        PROJECT,
+        "s",
+        "A1",
+        "--separator",
+        ",",
+        "--destination",
+        "C1",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(preview["rows"], json!([["Zürich, CH", "0009", "=3+4", ""]]));
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), original);
+    let args = [
+        "split-column",
+        PROJECT,
+        "s",
+        "A1",
+        "--separator",
+        ",",
+        "--destination",
+        "C1",
+    ];
+    workspace.workspace_fails("docs", &args);
+    workspace.workspace_fails("docs", &[args.as_slice(), &["--if-revision", "0"]].concat());
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), original);
+    docs(&[args.as_slice(), &["--if-revision", "1"]].concat());
+    let output = docs(&["read-range", PROJECT, "s", "C1:F1"]);
+    assert_eq!(output["rows"][0][1]["value"], "0009");
+    assert_eq!(output["rows"][0][2]["value"], "=3+4");
+    assert!(output["rows"][0][3].is_null());
+    workspace.workspace_fails("docs", &[args.as_slice(), &["--if-revision", "2"]].concat());
+    docs(&["undo", PROJECT, "--if-revision", "2"]);
+    assert!(
+        docs(&["read-range", PROJECT, "s", "C1:F1"])["rows"][0]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(Value::is_null)
+    );
+    assert_eq!(
+        docs(&["read-range", PROJECT, "s", "A1"])["rows"][0][0]["value"],
+        "\"Zürich, CH\",0009,=3+4,"
+    );
+}

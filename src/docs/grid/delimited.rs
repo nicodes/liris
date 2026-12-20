@@ -107,7 +107,7 @@ enum Boundary {
 
 struct Reader<'a> {
     remaining: &'a str,
-    separator: u8,
+    separator: char,
 }
 
 impl<'a> Reader<'a> {
@@ -118,8 +118,10 @@ impl<'a> Reader<'a> {
         } else {
             let end = self
                 .remaining
-                .bytes()
-                .position(|byte| matches!(byte, b'\r' | b'\n' | b'"') || byte == self.separator)
+                .char_indices()
+                .find_map(|(index, ch)| {
+                    (matches!(ch, '\r' | '\n' | '"') || ch == self.separator).then_some(index)
+                })
                 .unwrap_or(self.remaining.len());
             let (field, rest) = self.remaining.split_at(end);
             if rest.starts_with('"') {
@@ -130,7 +132,9 @@ impl<'a> Reader<'a> {
             field.to_owned()
         };
         let (boundary, length) = match self.remaining.as_bytes() {
-            [byte, ..] if *byte == self.separator => (Boundary::NextField, 1),
+            _ if self.remaining.starts_with(self.separator) => {
+                (Boundary::NextField, self.separator.len_utf8())
+            }
             [b'\r', b'\n', ..] => (Boundary::NextRow, 2),
             [b'\r' | b'\n', ..] => (Boundary::NextRow, 1),
             [] => (Boundary::End, 0),
@@ -167,7 +171,31 @@ fn check_field_length(len: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn literal_input(mut value: String, as_text: bool) -> String {
+pub(super) fn split_record(
+    value: &str,
+    separator: char,
+    max_fields: usize,
+) -> Result<Vec<String>, String> {
+    let mut reader = Reader {
+        remaining: value,
+        separator,
+    };
+    let mut fields = Vec::new();
+    loop {
+        let (field, boundary) = reader.field()?;
+        fields.push(field);
+        match boundary {
+            Boundary::End => return Ok(fields),
+            Boundary::NextRow => return Err("line breaks must be inside quoted fields".into()),
+            Boundary::NextField if fields.len() >= max_fields => {
+                return Err("split output exceeds the sheet column bounds".into());
+            }
+            Boundary::NextField => {}
+        }
+    }
+}
+
+pub(super) fn literal_input(mut value: String, as_text: bool) -> String {
     let needs_escape = if as_text {
         inferred_scalar(&value).is_some()
     } else {
@@ -208,7 +236,7 @@ impl SheetImport {
         };
         let mut reader = Reader {
             remaining: &remaining[consumed..],
-            separator: separator.byte(),
+            separator: char::from(separator.byte()),
         };
         let mut cells = BTreeMap::new();
         let mut input_bytes = 0;

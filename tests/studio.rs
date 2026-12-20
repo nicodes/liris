@@ -17976,3 +17976,39 @@ fn studio_scene_detection_preview_checks_revision_and_serves_original_cut_images
     assert_eq!(state["timeline_markers"].as_array().unwrap().len(), 1);
     assert_eq!(state["layers"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn studio_split_preview_is_read_only_and_stale_edits_conflict() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[
+                {"op":"add_sheet","id":"labels"},
+                {"op":"set_cell","sheet":"labels","cell":"A1","input":"京都•009•=2+1"}
+            ]}),
+        )
+        .assert_status(200);
+    let initial = studio.get("/state").json();
+    let query = "/preview-split-column?revision=1&sheet=labels&range=A1&separator=%E2%80%A2";
+    let preview = studio.get(query);
+    preview.assert_status(200);
+    assert_eq!(preview.json()["rows"], json!([["京都", "009", "=2+1"]]));
+    assert_eq!(studio.get("/state").json(), initial);
+    let split = json!({"op":"split_column","sheet":"labels","range":"A1","separator":"•"});
+    studio
+        .post("/apply", json!({"revision":1,"changes":[split]}))
+        .assert_status(200);
+    studio.get(query).assert_status(409);
+    studio
+        .post("/apply", json!({"revision":1,"changes":[split]}))
+        .assert_status(409);
+    let current = studio.get("/state").json();
+    assert_eq!(current["docs"]["sheets"][0]["cells"]["C1"]["value"], "=2+1");
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(studio.get("/state").json()["docs"], initial["docs"]);
+}

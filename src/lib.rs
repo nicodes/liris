@@ -1385,6 +1385,7 @@ enum Change {
         start: String,
         values: Vec<Vec<GridInput>>,
     },
+    SplitColumn(docs::SplitColumn),
     AddPivot(docs::PivotEdit),
     SetPivot(docs::PivotEdit),
     RefreshPivot {
@@ -2105,6 +2106,7 @@ impl Change {
             | Self::RemoveTable { .. }
             | Self::SetCell { .. }
             | Self::SetRange { .. }
+            | Self::SplitColumn(_)
             | Self::ClearRange { .. }
             | Self::AddPivot(_)
             | Self::SetPivot(_)
@@ -3347,6 +3349,7 @@ impl Document {
                 name,
             } => self.show_pivot_details(&sheet, &id, &cell, into, name, grid_recalculations)?,
             Change::RemovePivot { sheet, id } => self.remove_pivot(&sheet, &id)?,
+            Change::SplitColumn(spec) => self.split_column(spec, grid_recalculations)?,
             Change::FormatRange(edit) => self.format_range(edit, format_work)?,
             Change::AddHighlightRule(edit) => self.add_highlight_rule(edit)?,
             Change::ClearHighlightRules { sheet, range } => {

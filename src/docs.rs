@@ -11,7 +11,7 @@ pub use grid::ODS_MEDIA_TYPE;
 pub use grid::XLSM_VBA_MAX_BYTES;
 pub(crate) use grid::{
     AddHighlightRule, ChartEdit, FormatRange, Input as GridInput, PivotEdit, SetListValidation,
-    SheetImport, TableEdit,
+    SheetImport, SplitColumn, TableEdit,
 };
 pub use grid::{
     DELIMITED_IMPORT_MAX_BYTES, Delimiter, GRID_MAX_CELLS, GRID_MAX_CHART_CATEGORIES,

@@ -135,6 +135,8 @@ pub(super) const VERBS: &[&str] = &[
     "remove-sheet",
     "set-cell",
     "set-range",
+    "preview-split-column",
+    "split-column",
     "clear-range",
     "format-range",
     "read-range",
@@ -438,6 +440,52 @@ pub(super) fn read_highlight_rules(snapshot: &Snapshot, args: &[String]) -> Resu
     };
     result["revision"] = json!(snapshot.revision);
     Ok(result)
+}
+
+fn split_options(args: &[String]) -> Result<(&str, &str, char, Option<String>)> {
+    let [sheet, range, flags @ ..] = args else {
+        return Err("Provide SHEET RANGE --separator CHAR [--destination CELL]".into());
+    };
+    let mut separator = None;
+    let mut destination = None;
+    let mut pairs = flags.chunks_exact(2);
+    if !pairs.remainder().is_empty() {
+        return Err("Provide a value for each column-split option".into());
+    }
+    for pair in &mut pairs {
+        match pair[0].as_str() {
+            "--separator" if separator.is_none() => {
+                separator = Some(
+                    pair[1]
+                        .parse::<char>()
+                        .map_err(|_| "Use exactly one Unicode character for --separator")?,
+                )
+            }
+            "--destination" if destination.is_none() => destination = Some(pair[1].clone()),
+            _ => return Err("Unknown or repeated column-split option".into()),
+        }
+    }
+    Ok((
+        sheet,
+        range,
+        separator.ok_or("Specify --separator CHAR")?,
+        destination,
+    ))
+}
+
+pub(super) fn split_change(args: &[String]) -> Result<Value> {
+    let (sheet, range, separator, destination) = split_options(args)?;
+    Ok(json!({"sheet":sheet,"range":range,"separator":separator,"destination":destination}))
+}
+
+pub(super) fn preview_split(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
+    let (sheet, range, separator, destination) = split_options(args)?;
+    let mut preview =
+        snapshot
+            .document
+            .preview_column_split(sheet, range, separator, destination)?;
+    preview["revision"] = json!(snapshot.revision);
+    Ok(preview)
 }
 
 pub(super) fn read_range(snapshot: &Snapshot, args: &[String]) -> Result<Value> {
