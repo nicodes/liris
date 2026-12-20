@@ -368,6 +368,7 @@ pub struct Document {
     color_tokens: Vec<ColorToken>,
     color_modes: Vec<ColorMode>,
     active_color_mode: Option<String>,
+    board_color_modes: std::collections::BTreeMap<String, String>,
     openraster: Option<OpenRasterInfo>,
     timeline: Option<Timeline>,
     timeline_markers: Vec<TimelineMarker>,
@@ -449,6 +450,8 @@ struct DocumentData {
     color_modes: Vec<ColorMode>,
     #[serde(default, deserialize_with = "present")]
     active_color_mode: Option<String>,
+    #[serde(default)]
+    board_color_modes: std::collections::BTreeMap<String, String>,
     #[serde(default, deserialize_with = "present")]
     openraster: Option<OpenRasterInfo>,
     #[serde(default, deserialize_with = "present")]
@@ -697,6 +700,7 @@ impl DocumentData {
             color_tokens: data.color_tokens,
             color_modes: data.color_modes,
             active_color_mode: data.active_color_mode.filter(|id| id != "base"),
+            board_color_modes: data.board_color_modes,
             openraster: data.openraster,
             timeline: data.timeline,
             timeline_markers: data.timeline_markers,
@@ -791,6 +795,8 @@ struct DocumentView<'a> {
     color_modes: &'a [ColorMode],
     #[serde(skip_serializing_if = "Option::is_none")]
     active_color_mode: Option<&'a str>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    board_color_modes: &'a std::collections::BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     openraster: Option<&'a OpenRasterInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1894,6 +1900,11 @@ enum Change {
     UseColorMode {
         id: String,
     },
+    SetBoardColorMode {
+        id: String,
+        #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+        mode: Option<String>,
+    },
     RemoveColor {
         id: String,
     },
@@ -2165,6 +2176,7 @@ impl Change {
             | Self::RemoveColorMode { .. }
             | Self::ImportColors { .. }
             | Self::UseColorMode { .. }
+            | Self::SetBoardColorMode { .. }
             | Self::Publication { .. }
             | Self::Component { .. }
             | Self::Story { .. }
@@ -2242,6 +2254,7 @@ impl Document {
             color_tokens: Vec::new(),
             color_modes: Vec::new(),
             active_color_mode: None,
+            board_color_modes: Default::default(),
             openraster: None,
             timeline: None,
             timeline_markers: Vec::new(),
@@ -2515,6 +2528,7 @@ impl Document {
         }
         candidate.reconcile_layer_comps();
         candidate.retain_publication_references();
+        candidate.retain_board_color_modes();
         if let Some(layout) = &candidate.publication {
             layout.validate(&candidate)?;
         }
@@ -2615,6 +2629,7 @@ impl Document {
             color_tokens: &self.color_tokens,
             color_modes: &self.color_modes,
             active_color_mode: self.active_color_mode.as_deref(),
+            board_color_modes: &self.board_color_modes,
             openraster: self.openraster.as_ref(),
             timeline: self.timeline,
             timeline_markers: &self.timeline_markers,
@@ -2849,7 +2864,6 @@ impl Document {
         if self.has_draw_envelopes() {
             return self.project_envelopes()?.svg_viewport(id, native);
         }
-        self.validate()?;
         let boards = self.artboards();
         let board = match id {
             None => &boards[0],
@@ -2858,6 +2872,10 @@ impl Document {
                 .find(|board| board.id == id)
                 .ok_or_else(|| format!("unknown artboard {id:?}"))?,
         };
+        if let std::borrow::Cow::Owned(view) = self.board_palette(&board.id)? {
+            return view.svg_viewport(id, native);
+        }
+        self.validate()?;
         let Artboard {
             x,
             y,
@@ -3646,6 +3664,9 @@ impl Document {
             Change::RenameColorMode { id, name } => self.rename_color_mode(&id, name)?,
             Change::RemoveColorMode { id } => self.remove_color_mode(&id)?,
             Change::UseColorMode { id } => self.use_color_mode(&id)?,
+            Change::SetBoardColorMode { id, mode } => {
+                self.set_board_color_mode(&id, mode.as_deref())?
+            }
             Change::ImportColors { json, update } => self.import_colors(&json, update)?,
             Change::RemoveColor { id } => self.remove_color(&id)?,
             Change::BindColor { id, field, token } => self.bind_color(&id, field, token)?,
@@ -3751,6 +3772,7 @@ impl Document {
         }
         self.validate_interactions(&ids)?;
         self.validate_color_tokens()?;
+        self.validate_board_color_modes()?;
         if let Some(info) = &self.openraster {
             info.validate()?;
         }

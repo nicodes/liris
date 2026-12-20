@@ -217,6 +217,7 @@ impl Document {
             return Err("cannot remove the last artboard".into());
         }
         boards.remove(index);
+        self.board_color_modes.remove(id);
         self.remove_board_interactions(id);
         self.remove_artwork_guides(id);
         self.artwork_views.retain(|view| view.board != id);

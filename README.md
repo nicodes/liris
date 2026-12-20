@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4b33e36b3beba46dd9902f020bf12c55f83ebd8bc7faeb03cd417b1de488f6b8 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f646e6268875b2cbe0cddb835f72c2326b419ada720fbb54cd5d02a4f2480a19 -->
 
 # Liris
 
@@ -1433,6 +1433,16 @@ liris canvas set-interaction flow.json continue --board main --branch submitted 
 ```
 
 The authoring project stores the initial value. Playing a preview changes only that session, and restarting restores the initial values. Offline HTML uses the same rules.
+
+### Apply a color mode to an artboard
+
+Select an artboard in Canvas and choose **Artboard color mode** in its inspector. Inherit the project mode, choose Base, or assign a named mode. Token-bound layers that cross artboards can render in a different mode on each board. The assignment applies to SVG, PNG, vector PDF pages and offline prototype images. Layered interchange can lose artboard mode assignments.
+
+```text
+liris canvas set-board-color-mode design.json secondary dusk --if-revision 3
+liris canvas render design.json secondary.png --board secondary --if-revision 4
+liris canvas set-board-color-mode design.json secondary - --if-revision 4
+```
 
 ### Download an offline prototype
 

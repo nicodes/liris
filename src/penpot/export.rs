@@ -53,6 +53,11 @@ pub(super) fn prepare(document: &Document) -> Result<(Output, PenpotReport), Str
         pages: 1,
         ..Default::default()
     };
+    if !document.board_color_modes.is_empty() {
+        report.warn(
+            "Artboard color-mode assignments are omitted; the project-wide color mode is used",
+        );
+    }
     if document.has_draw_appearance() {
         report
             .warn("Draw vector patterns and filters were omitted from the editable Penpot design");

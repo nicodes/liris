@@ -543,3 +543,136 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod board_mode_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn rgba(doc: &Document, board: Option<&str>) -> Vec<u8> {
+        let png = doc.render_png(board, 1, None).unwrap();
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; decoder.output_buffer_size().unwrap()];
+        let result = decoder.next_frame(&mut pixels).unwrap();
+        assert_eq!((result.width, result.height), (32, 24));
+        pixels.truncate(result.buffer_size());
+        pixels
+    }
+
+    fn color(pixels: &[u8], x: usize, y: usize) -> [u8; 4] {
+        let i = (y * 32 + x) * 4;
+        pixels[i..i + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn artboard_modes_resolve_a_shared_layer_without_editing_token_literals() {
+        let mut doc = Document::new(32, 24).unwrap();
+        doc.edit(&[
+            json!({"op":"add_board","id":"right","name":"Right","x":32,"y":0,"width":32,"height":24}),
+            json!({"op":"create","kind":"rectangle","id":"shared","x":4,"y":4,"width":56,"height":16,
+                "stroke":"#69a989","stroke_width":2}),
+            json!({"op":"add_color","id":"fill","value":"#335874"}),
+            json!({"op":"add_color","id":"edge","value":"#69a989"}),
+            json!({"op":"add_color_mode","id":"clay","name":"Clay"}),
+            json!({"op":"set_color","id":"fill","mode":"clay","value":"#a64f2b"}),
+            json!({"op":"set_color","id":"edge","mode":"clay","value":"#f3bf82"}),
+            json!({"op":"bind_color","token":"fill","field":"fill","id":"shared"}),
+            json!({"op":"bind_color","token":"edge","field":"stroke","id":"shared"}),
+            json!({"op":"set_board_color_mode","id":"right","mode":"clay"}),
+        ]).unwrap();
+
+        let saved = serde_json::to_vec(&doc).unwrap();
+        let left = rgba(&doc, None);
+        let right = rgba(&doc, Some("right"));
+        assert_eq!(color(&left, 12, 10), [51, 88, 116, 255]);
+        assert_eq!(color(&right, 12, 10), [166, 79, 43, 255]);
+        assert_eq!(color(&right, 12, 4), [243, 191, 130, 255]);
+        assert_eq!(color(&left, 1, 1), [0; 4]);
+        assert_eq!(color(&right, 1, 1), [0; 4]);
+        assert!(doc.svg_for_board("right").unwrap().contains("#a64f2b"));
+        assert!(doc.svg_for_board("main").unwrap().contains("#335874"));
+        assert_eq!(doc.inspect()["layers"][0]["fill"], "#335874");
+        let reopened: Document = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(rgba(&reopened, Some("right")), right);
+        assert_eq!(serde_json::to_vec(&doc).unwrap(), saved);
+
+        doc.edit(&[
+            json!({"op":"set_board_color_mode","id":"main","mode":"base"}),
+            json!({"op":"use_color_mode","id":"clay"}),
+            json!({"op":"set_board","id":"right","name":"Right renamed"}),
+            json!({"op":"reorder_board","id":"right","index":0}),
+        ])
+        .unwrap();
+        assert_eq!(rgba(&doc, Some("main")), left);
+        assert_eq!(rgba(&doc, None), right);
+        doc.edit(&[json!({"op":"remove_color_mode","id":"clay"})])
+            .unwrap();
+        assert_eq!(doc.inspect()["board_color_modes"], json!({"main":"base"}));
+        assert_eq!(
+            color(&rgba(&doc, Some("right")), 12, 10),
+            [51, 88, 116, 255]
+        );
+        doc.edit(&[json!({"op":"remove_board","id":"main"})])
+            .unwrap();
+        assert!(doc.inspect().get("board_color_modes").is_none());
+    }
+
+    #[test]
+    fn artboard_mode_edits_respect_locks_and_effective_mode_fidelity() {
+        let mut doc = Document::new(32, 24).unwrap();
+        doc.edit(&[
+            json!({"op":"add_color_mode","id":"clay"}),
+            json!({"op":"set_board_color_mode","id":"main","mode":"clay"}),
+        ])
+        .unwrap();
+        assert!(
+            doc.penpot_report()
+                .unwrap()
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("Artboard color-mode"))
+        );
+        assert!(doc.export_penpot(false).is_err());
+        assert!(
+            doc.sketch_design_report()
+                .unwrap()
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("Artboard color-mode"))
+        );
+        assert!(doc.export_sketch_design(false).is_err());
+        for format in [crate::PhotoshopFormat::Psd, crate::PhotoshopFormat::Psb] {
+            assert!(
+                doc.export_photoshop(format)
+                    .unwrap_err()
+                    .contains("cannot preserve artboard color modes")
+            );
+        }
+        assert!(
+            doc.edit(&[json!({"op":"set_board_color_mode","id":"main"})])
+                .is_err()
+        );
+        assert!(
+            doc.edit(&[json!({"op":"set_board_color_mode","id":"missing","mode":"clay"})])
+                .is_err()
+        );
+        assert!(
+            doc.edit(&[json!({"op":"set_board_color_mode","id":"main","mode":"missing"})])
+                .is_err()
+        );
+        doc.edit(&[json!({"op":"set_board","id":"main","locked":true})])
+            .unwrap();
+        assert!(
+            doc.edit(&[json!({"op":"set_board_color_mode","id":"main","mode":null})])
+                .is_err()
+        );
+        doc.edit(&[
+            json!({"op":"set_board","id":"main","locked":false}),
+            json!({"op":"set_board_color_mode","id":"main","mode":null}),
+        ])
+        .unwrap();
+        assert!(doc.inspect().get("board_color_modes").is_none());
+    }
+}

@@ -63,6 +63,9 @@ impl Document {
 
     /// Exports the base raster layers, then renders a merged image and thumbnail.
     pub fn export_ora(&self) -> Result<Vec<u8>, String> {
+        if !self.board_color_modes.is_empty() {
+            return Err("Editable OpenRaster cannot preserve artboard color modes. Export a rendered image to keep the current colors.".into());
+        }
         self.require_flattenable_export()?;
         let (stack, images) = stack::export(self)?;
         let images: Vec<_> = images

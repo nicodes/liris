@@ -2939,6 +2939,15 @@ impl ProjectFile {
                     ));
                 }
                 if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::SetBoardColorMode { .. }))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Artboard color mode edits require an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
                     && changes.iter().any(|change| match change {
                         Change::SetPrototypeBoolean(_) | Change::ClearPrototypeBoolean { .. } => {
                             true

@@ -4775,3 +4775,6 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #pdf-bates-order > li { display: flex; flex-wrap: wrap; gap: .35rem; margin: .35rem 0; }
 #pdf-bates-order > li > span { flex-basis: 100%; overflow-wrap: anywhere; }
 #pdf-bates-ranges { overflow-wrap: anywhere; }
+
+.artboard-color-mode{display:grid;min-width:0}
+.artboard-color-mode select{width:100%;min-width:0}

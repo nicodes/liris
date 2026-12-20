@@ -1919,6 +1919,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             vec![argument("id","color-mode-id",true)],vec![option("name","string",true)],
             "ID --name NAME","drawing.json dark --name Night".into(),
         ),
+        "set-board-color-mode" => (
+            vec![argument("board","artboard-id",true),argument("mode","color-mode-id-or-inherit",true)],
+            vec![],"BOARD MODE|- --if-revision N","drawing.json cover dark --if-revision 6".into(),
+        ),
         "remove-color-mode" | "use-color-mode" => (
             vec![argument("id","color-mode-id",true)],vec![],"ID","drawing.json dark".into(),
         ),
@@ -2341,6 +2345,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             matches!(
                 verb,
                 "preview-repair"
+                    | "set-board-color-mode"
                     | "set-prototype-boolean"
                     | "clear-prototype-boolean"
                     | "show-pivot-details"
@@ -2579,9 +2584,24 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             };
             description["frame_item"] = help;
         }
-        "colors" | "add-color" | "set-color" | "remove-color" | "bind-color" | "unbind-color"
-        | "add-color-mode" | "rename-color-mode" | "remove-color-mode" | "use-color-mode" => {
+        "colors"
+        | "add-color"
+        | "set-color"
+        | "remove-color"
+        | "bind-color"
+        | "unbind-color"
+        | "add-color-mode"
+        | "rename-color-mode"
+        | "remove-color-mode"
+        | "use-color-mode"
+        | "set-board-color-mode" => {
             description["color_tokens"] = canvas::color_help();
+            if verb == "set-board-color-mode" {
+                description["requires_revision"] = json!(true);
+                description["behavior"] = json!(
+                    "Set a color mode for one artboard. Use - to inherit the project mode. Read-only previews and exports apply the mode without editing the project palette."
+                );
+            }
         }
         "export-colors" => description["palette_export"] = canvas::palette_help(),
         "preview-colors" | "import-colors" => {
@@ -4860,8 +4880,16 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             canvas::prototype_boolean(op, a)?
         }
         (
-            "add-color" | "set-color" | "remove-color" | "bind-color" | "unbind-color"
-            | "add-color-mode" | "rename-color-mode" | "remove-color-mode" | "use-color-mode",
+            "add-color"
+            | "set-color"
+            | "remove-color"
+            | "bind-color"
+            | "unbind-color"
+            | "add-color-mode"
+            | "rename-color-mode"
+            | "remove-color-mode"
+            | "use-color-mode"
+            | "set-board-color-mode",
             _,
         ) => canvas::color_change(op, a)?,
         ("fit-board", [id]) => json!({"id":id}),

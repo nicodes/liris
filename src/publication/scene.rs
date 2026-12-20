@@ -265,6 +265,7 @@ impl<'a> PublicationScene<'a> {
             y: 0.0,
             ..board.clone()
         }]);
+        result.retain_board_color_modes();
         result
     }
 

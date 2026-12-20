@@ -38,6 +38,11 @@ pub(super) fn prepare(doc: &Document) -> Result<(Output, SketchDesignReport), St
         },
     };
     diagnostics(doc, &mut writer.report);
+    if !doc.board_color_modes.is_empty() {
+        writer.report.warn(
+            "Artboard color-mode assignments are omitted; the project-wide color mode is used",
+        );
+    }
     let boards = doc.artboards();
     if doc.layers.len() + doc.groups.len() + boards.len() > MAX_NODES {
         return Err("Canvas artwork and artboards exceed the Sketch output node limit".into());

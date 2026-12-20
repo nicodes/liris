@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashSet},
     fmt,
 };
@@ -108,8 +109,81 @@ impl Document {
         }
         let index = self.color_mode_index(id)?;
         self.color_modes.remove(index);
+        self.board_color_modes.retain(|_, mode| mode != id);
         if self.active_mode() == id {
             self.use_color_mode(BASE)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_board_color_mode(
+        &mut self,
+        id: &str,
+        mode: Option<&str>,
+    ) -> Result<(), String> {
+        let boards = self.artboards();
+        let board = boards
+            .iter()
+            .find(|board| board.id == id)
+            .ok_or_else(|| format!("unknown artboard {id:?}"))?;
+        if board.locked {
+            return Err(format!("artboard {id:?} is locked"));
+        }
+        if self.managed_publication_board(id) {
+            return Err("Use the publication page controls for managed publication boards".into());
+        }
+        match mode {
+            None => {
+                self.board_color_modes.remove(id);
+            }
+            Some(mode) => {
+                if mode != BASE {
+                    self.color_mode_index(mode)?;
+                }
+                self.board_color_modes
+                    .insert(id.to_owned(), mode.to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn board_palette(&self, id: &str) -> Result<Cow<'_, Self>, String> {
+        let Some(mode) = self
+            .board_color_modes
+            .get(id)
+            .filter(|mode| mode.as_str() != self.active_mode())
+        else {
+            return Ok(Cow::Borrowed(self));
+        };
+        let mut view = self.clone();
+        view.use_color_mode(mode)?;
+        Ok(Cow::Owned(view))
+    }
+
+    pub(crate) fn retain_board_color_modes(&mut self) {
+        if self.board_color_modes.is_empty() {
+            return;
+        }
+        if let Some(boards) = &self.artboards {
+            self.board_color_modes
+                .retain(|id, _| boards.iter().any(|board| board.id == *id));
+        } else {
+            self.board_color_modes.retain(|id, _| id == "main");
+        }
+    }
+
+    pub(crate) fn validate_board_color_modes(&self) -> Result<(), String> {
+        if self.board_color_modes.is_empty() {
+            return Ok(());
+        }
+        let boards = self.artboards();
+        for (id, mode) in &self.board_color_modes {
+            if !boards.iter().any(|board| board.id == *id) {
+                return Err(format!("color mode refers to unknown artboard {id:?}"));
+            }
+            if mode != BASE {
+                self.color_mode_index(mode)?;
+            }
         }
         Ok(())
     }

@@ -72,6 +72,9 @@ impl Document {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<Vec<u8>, String> {
         self.require_flattenable_export()?;
+        if !self.board_color_modes.is_empty() {
+            return Err("Editable PSD and PSB cannot preserve artboard color modes. Export a rendered image to keep the current colors.".into());
+        }
         write::document(self, format, &mut cancelled)
     }
 }

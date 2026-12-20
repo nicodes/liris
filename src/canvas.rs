@@ -63,6 +63,7 @@ pub(super) const VERBS: &[&str] = &[
     "rename-color-mode",
     "remove-color-mode",
     "use-color-mode",
+    "set-board-color-mode",
     "align",
     "distribute",
     "scan-fonts",
@@ -969,18 +970,20 @@ pub(super) fn export_prototype(snapshot: &Snapshot, args: &[String]) -> Result<O
 
 pub(super) fn color_help() -> Value {
     json!({
-        "state":"color_tokens, color_modes, active_color_mode, layers[].fill_token, layers[].stroke_token",
+        "state":"color_tokens, color_modes, active_color_mode, board_color_modes, layers[].fill_token, layers[].stroke_token",
         "list_response":{"revision":"integer","color_tokens":"array of Base tokens","color_modes":"array of extra modes","active_color_mode":"mode id","resolved":"token ID mapped to active literal color","usage":"token ID mapped to [{id,field}]"},
         "fields":["fill","stroke"],
         "value":"#RGB or #RRGGBB",
         "behavior":"Editing a token updates bound paint, including on hidden or locked layers. Binding and unbinding require an unlocked layer. Different direct paint detaches the binding. Removing a token or unbinding retains the displayed paint.",
-        "modes":"Base is an implicit immutable mode. New modes copy Base unless from specifies an existing mode. set-color edits the active mode unless --mode is supplied with --value. Removing the active mode switches to Base. Mode choice applies project-wide.",
+        "modes":"Base is an implicit immutable mode. New modes copy Base unless from specifies an existing mode. set-color edits the active mode unless --mode is supplied with --value. Removing the active mode switches to Base. Unassigned artboards use the active project mode.",
+        "artboard_modes":"Set a specific mode or use - to inherit the active project mode. Assignments affect the selected viewport and its rendered exports. Removing an assigned mode restores inheritance.",
         "maximum_extra_modes":liris::MAX_COLOR_MODES,
         "maximum_mode_values":liris::MAX_COLOR_MODE_VALUES,
         "mode_examples":[
             {"op":"add_color_mode","id":"dark","name":"Dark","from":"base"},
             {"op":"set_color","id":"accent","value":"#abcdef","mode":"dark"},
-            {"op":"use_color_mode","id":"dark"}
+            {"op":"use_color_mode","id":"dark"},
+            {"op":"set_board_color_mode","id":"main","mode":"dark"}
         ],
         "examples":[
             {"op":"add_color","id":"accent","name":"Accent","value":"#3167ab"},
@@ -1026,10 +1029,16 @@ pub(super) fn colors(snapshot: &Snapshot) -> Value {
             }
         }
     }
-    json!({"revision":snapshot.revision,"color_tokens":tokens,"color_modes":modes,"active_color_mode":active,"resolved":resolved,"usage":usage})
+    json!({"revision":snapshot.revision,"color_tokens":tokens,"color_modes":modes,"active_color_mode":active,"board_color_modes":state.get("board_color_modes").cloned().unwrap_or_else(|| json!({})),"resolved":resolved,"usage":usage})
 }
 
 pub(super) fn color_change(verb: &str, args: &[String]) -> Result<Value> {
+    if verb == "set-board-color-mode" {
+        let [id, mode] = args else {
+            return Err("Provide BOARD and MODE or - to inherit".into());
+        };
+        return Ok(json!({"id":id,"mode":(mode != "-").then_some(mode)}));
+    }
     let [id, flags @ ..] = args else {
         return Err("Provide a token or layer ID".into());
     };

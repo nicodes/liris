@@ -9272,6 +9272,16 @@ const projectColorId = /^[a-z_][a-z0-9_.-]*$/i
 const projectColors = () => doc.color_tokens ?? []
 const projectColorModes = () => [{id:'base',name:'Base'}, ...(doc.color_modes ?? [])]
 const activeColorMode = () => doc.active_color_mode ?? 'base'
+const assignedBoardMode = id => Object.hasOwn(doc.board_color_modes ?? {},id) ? doc.board_color_modes[id] : '-'
+
+function boardPaintPalette(board) {
+  const assigned = assignedBoardMode(board.id)
+  if (assigned === '-' || assigned === activeColorMode()) return null
+  if (assigned === 'base') return new Map((doc.color_tokens ?? []).map(token => [token.id,token.value]))
+  const values = (doc.color_modes ?? []).find(mode => mode.id === assigned)?.values
+  return values ? new Map(Object.entries(values)) : null
+}
+
 const colorDraftKey = (id, colorMode) => JSON.stringify([id,id?colorMode:'base'])
 const colorModeDrafts = new Map()
 let colorModeEditor
@@ -9906,6 +9916,16 @@ function boardInspector(board) {
   const stale = draft && draft.revision !== doc.revision
   const field = (key, label, attrs = '') =>
     `<label class="field">${label}<input type="number" name="${key}" value="${value(key)}" ${attrs} required></label>`
+  const selectedMode = draft?.fields.color_mode ?? assignedBoardMode(board.id)
+  const modes = projectColorModes()
+  const activeName = modes.find(mode => mode.id === activeColorMode())?.name ?? 'Base'
+  const boardMode = `<label class="field artboard-color-mode">Artboard color mode
+    <select name="color_mode">
+      <option value="-" ${selectedMode === '-' ? 'selected' : ''}>Use project mode (${escape(activeName)})</option>
+      ${modes.map(mode => `<option value="${escape(mode.id)}" ${selectedMode === mode.id ? 'selected' : ''}>${escape(mode.name)}</option>`).join('')}
+      ${selectedMode !== '-' && !modes.some(mode => mode.id === selectedMode)
+        ? `<option value="${escape(selectedMode)}" selected>Removed mode: ${escape(selectedMode)}</option>` : ''}
+    </select></label>`
   const size = `min="1" max="${maxArtboardSide}" step="any" inputmode="decimal"`
   const ordinal = (key, glyph, label, disabled) =>
     button(key, glyph, label).replace('<button ', disabled ? '<button disabled ' : '<button ')
@@ -9920,6 +9940,7 @@ function boardInspector(board) {
           <label class="field">Name<input name="name" value="${value('name')}" required></label>
           <div class="pair">${field('x', 'X', 'step="any"')}${field('y', 'Y', 'step="any"')}</div>
           <div class="pair">${field('width', 'Width', size)}${field('height', 'Height', size)}</div>
+          ${publicationPage(board.id) || publicationParent(board.id) ? '' : boardMode}
           <button type="submit" class="cta">Apply artboard</button>
         </fieldset>
       </form>
@@ -31475,8 +31496,13 @@ function scene(art, draft) {
     strokeStyleValue({...strokeStyleFields(layers.get(lineId)),...lineDraft.fields}).style
   const dashBudget={remaining:strokeDashPreviewBudget,fixed:[]}
   const poseDraft = mode === 'video' && !playback ? currentVideoKeyDraft() : null
+  const boardPalette = boardPaintPalette(activeBoard())
   const layerAtFrame = id => {
     let layer = draft?.id === id ? draft : layers.get(id)
+    if (boardPalette && layer && (layer.fill_token || layer.stroke_token)) {
+      layer = {...layer,fill:boardPalette.get(layer.fill_token) ?? layer.fill,
+        stroke:boardPalette.get(layer.stroke_token) ?? layer.stroke}
+    }
     if (id === paintId) {
       if (showPaintDraft) layer = paintDraft.kind === 'solid' ? {...layer, fill: paintDraft.solid, gradient: undefined, pattern:undefined}
         : {...layer, gradient: paintDraft.gradient, fill: paintDraft.gradient.stops[0].color, pattern:undefined}
@@ -33467,7 +33493,7 @@ document.addEventListener('input', event => {
     return
   }
   const form = input.closest('[data-board-form]')
-  if (!form || !['name', 'x', 'y', 'width', 'height'].includes(input.name)) return
+  if (!form || !['name', 'x', 'y', 'width', 'height','color_mode'].includes(input.name)) return
   const id = form.dataset.boardForm
   const draft = boardDrafts.get(id)
   boardDrafts.set(id, {
@@ -33595,7 +33621,17 @@ document.addEventListener('submit', async event => {
       }
       if (value !== board[key]) changes[key] = value
     }
-    if (Object.keys(changes).length > 2 && !await apply([changes], Number(form.dataset.revision))) return
+    const edits = Object.keys(changes).length > 2 ? [changes] : []
+    const colorMode = fields.color_mode?.value
+    if (colorMode && colorMode !== assignedBoardMode(board.id)) {
+      if (colorMode !== '-' && !projectColorModes().some(mode => mode.id === colorMode)) {
+        say('Choose a saved color mode or use the project mode')
+        fields.color_mode.focus()
+        return
+      }
+      edits.push({op:'set_board_color_mode',id:board.id,mode:colorMode === '-' ? null : colorMode})
+    }
+    if (edits.length && !await apply(edits, Number(form.dataset.revision))) return
     if (draft === boardDrafts.get(board.id)) {
       boardDrafts.delete(board.id)
       panels()

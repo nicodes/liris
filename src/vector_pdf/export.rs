@@ -34,7 +34,8 @@ pub(super) fn prepare(
     let tree = writer.file.reserve();
     let mut pages = Vec::new();
     for board in boards {
-        pages.push(writer.page(document, board, tree)?);
+        let view = document.board_palette(&board.id)?;
+        pages.push(writer.page(&view, board, tree)?);
     }
     let kids = pages
         .iter()
