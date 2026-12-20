@@ -28,6 +28,7 @@ pub(crate) mod organic;
 pub(crate) mod physics;
 pub(crate) mod rigging;
 pub(crate) mod texture_picks;
+pub(crate) mod texture_stack;
 
 pub(super) const VERBS: &[&str] = &[
     "read-material-comments",
@@ -201,6 +202,8 @@ pub(super) const VERBS: &[&str] = &[
     "add-texture-layer",
     "set-texture-layer",
     "duplicate-texture-layer",
+    "preview-texture-stack",
+    "edit-texture-stack",
     "remove-texture-layer",
     "flatten-texture",
     "add-texture-mask",

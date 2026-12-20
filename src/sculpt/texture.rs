@@ -11,13 +11,13 @@ use crate::raster::{
 mod layers;
 pub use layers::DECAL_SOURCE_MAX_BYTES;
 pub use layers::SCULPT_TEXTURE_MAX_LAYERS;
-pub(crate) use layers::TextureDecalEdit;
 pub use layers::TextureLayerPoint;
 pub(crate) use layers::{
     AddTextureLayer, AddTextureMask, Channel, CopyTextureMask, DuplicateTextureLayer,
     FillTextureChannel, ImportTextureMask, MaskEdit, SetTextureLayer, SetTextureMask,
     validate_composites,
 };
+pub(crate) use layers::{TextureDecalEdit, TextureStackEdit};
 
 /// Maximum width or height of a Sculpt texture.
 pub const SCULPT_TEXTURE_MAX_DIMENSION: u32 = 4096;

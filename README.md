@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f16d348e5099812824c4915595a5ec104d5967f39e13ad05ad1e0fb488cd1249 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5d73b97c16c8b622c83605db695e5bd28c42a9bc7f60054e9bcecbf6af023f6d -->
 
 # Liris
 
@@ -5885,6 +5885,17 @@ Each material and tile starts with a single implicit layer named **Base** with I
 Blend modes are `normal`, `multiply`, `screen` and `add`. Blending uses linear light. The CLI takes opacity from 0 to 1. Studio shows percentages. PNG and GLB export use the saved composite. **Flatten** keeps the composite as a single texture, discarding hidden layers and individual settings. Undo restores them. Flatten before replacing a layered PNG.
 
 A tile can have up to 16 layers including the base. Each explicit layer and the saved composite count separately toward the project’s 16,777,216 texture pixels, including hidden layers and duplicate images. For example, a single 2048 × 2048 tile has room for three layers plus the composite. A full 4096 × 4096 texture can only be painted as a plain texture.
+
+### Edit selected texture layers together
+
+In **Sculpt → Textures → Paint texture**, open **Selected layer actions**. Check layer IDs for the current material and tile, then choose show, hide, move, duplicate or remove. Preview the resulting order and visibility, then apply one undoable edit. The review displays layers from top to bottom. The move field starts at 1 for the bottom position.
+
+```text
+liris sculpt preview-texture-stack mesh.json --spec '{"material":"Card","tile":1001,"layers":["ink","shade"],"action":{"kind":"move","index":2}}' --if-revision 5
+liris sculpt edit-texture-stack mesh.json --spec '{"material":"Card","tile":1001,"layers":["ink","shade"],"action":{"kind":"move","index":2}}' --if-revision 5
+```
+
+Find layer IDs and the saved revision with `sculpt inspect mesh.json`. Move requires a contiguous block. Its CLI index is the final zero-based position from the bottom. For duplication, use `"kind":"duplicate","new_ids":["ink-copy","shade-copy"]` in the action. Pair each new ID with the corresponding input ID. Copies preserve original relative order, channel data, masks and editable decals. The texture keeps at least one layer and allows at most sixteen. Preview and apply require the saved revision.
 
 ### Paint a layer mask
 

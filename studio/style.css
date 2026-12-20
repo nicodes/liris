@@ -5850,3 +5850,18 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   white-space: normal;
   text-align: start;
 }
+#sculpt-stack-dialog {
+  width: min(560px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#sculpt-stack-dialog h2 { margin: 0; }
+#sculpt-stack-form { display: grid; gap: 10px; }
+#sculpt-stack-form fieldset { min-width: 0; }
+#sculpt-stack-layers { display: grid; gap: 6px; }
+#sculpt-stack-layers label { display: flex; align-items: baseline; gap: 6px; }
+#sculpt-stack-layers input { flex: none; }
+#sculpt-stack-dialog .stack-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+#sculpt-stack-result { padding-inline-start: 1.4rem; }
+#sculpt-stack-dialog [hidden] { display: none !important; }

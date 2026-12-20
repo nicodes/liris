@@ -32665,7 +32665,8 @@ function sculptTextureEditorDialog() {
       <p class="muted" id="sculpt-paint-help">Drag to paint. With the canvas focused, use arrows to move and Space to stamp. In Pick layer mode, click or press Space to list contributors.</p>
     </section>
     <p id="sculpt-paint-status" role="status" hidden></p>
-  </dialog>`
+  </dialog>
+  ${SculptTextureStack.markup()}`
 }
 
 function currentEditorSlot(editor = textureEditor) {
@@ -33067,6 +33068,7 @@ function sculptTextureLayersPanel() {
       <button type="button" id="sculpt-layer-remove">Remove</button>
       <button type="button" id="sculpt-layer-flatten">Flatten</button>
     </div>
+    <button type="button" id="sculpt-stack-open" aria-haspopup="dialog">Selected layer actions…</button>
     <form id="sculpt-layer-add-form" class="sculpt-layer-actions">
       <label class="sculpt-layer-field">New layer<select id="sculpt-layer-background"><option value="transparent">Transparent</option><option value="color">Solid color</option></select></label>
       <label id="sculpt-layer-color-label" class="sculpt-layer-field" hidden>Color<input id="sculpt-layer-color" type="color" value="#ffffff"></label>
@@ -33127,6 +33129,7 @@ function syncSculptLayerControls(editor,texture) {
   if (editor.composite || !visible || draft) $('#sculpt-paint-cursor').hidden=true
   syncSculptMask(editor,layer,blocked || Boolean(draft))
   syncSculptChannels(editor,layer,blocked || Boolean(draft))
+  SculptTextureStack.sync(editor, blocked || Boolean(draft))
 }
 
 function nextSculptLayerId(layers) {
@@ -33614,11 +33617,17 @@ async function saveSculptPaint(editor, change, revision, history, onSave) {
     sculptPaintStatus('More changes were saved. The editor is using the latest texture.')
   } else sculptPaintStatus(history === 'undo' ? 'Texture edit undone.' : history === 'redo' ? 'Texture edit redone.' : changed ? 'Texture saved.' : 'No pixels changed.')
   if (change?.op === 'create_texture' && saved) $('#sculpt-paint-brush').focus()
+  return saved
 }
 
 function setupSculptTextureEditor() {
   const dialog = $('#sculpt-texture-editor'), canvas = $('#sculpt-paint-canvas')
   setupSculptLayerControls()
+  SculptTextureStack.mount({
+    current:()=>textureEditor, layers:editor=>sculptTextureLayers(currentEditorSlot(editor)?.texture),
+    revision:()=>doc.revision, prefix:()=>projectPrefix, request,
+    save:saveSculptPaint,
+  })
   setupSculptTextureMasks()
   setupSculptMaskBitmap()
   setupSculptTextureChannels()

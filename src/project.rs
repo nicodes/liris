@@ -3431,6 +3431,15 @@ impl ProjectFile {
                 project.commit_document(candidate, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::EditTextureStack { .. }))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Texture stack edits require an expected revision".into(),
+                    ));
+                }
                 if changes.iter().any(|change| {
                     matches!(
                         change,

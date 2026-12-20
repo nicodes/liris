@@ -1671,6 +1671,9 @@ enum Change {
     EditTextureDecal {
         edit: sculpt::texture::TextureDecalEdit,
     },
+    EditTextureStack {
+        edit: sculpt::texture::TextureStackEdit,
+    },
     SetTextureLayer(sculpt::texture::SetTextureLayer),
     DuplicateTextureLayer(sculpt::texture::DuplicateTextureLayer),
     RemoveTextureLayer {
@@ -2340,6 +2343,7 @@ impl Change {
             | Self::CreateTexture(_)
             | Self::AddTextureLayer(_)
             | Self::EditTextureDecal { .. }
+            | Self::EditTextureStack { .. }
             | Self::SetTextureLayer(_)
             | Self::DuplicateTextureLayer(_)
             | Self::RemoveTextureLayer { .. }
@@ -3712,6 +3716,9 @@ impl Document {
             Change::AddTextureLayer(args) => self.add_texture_layer(args, processed_pixels)?,
             Change::EditTextureDecal { edit } => {
                 self.edit_texture_decal(edit, processed_pixels)?;
+            }
+            Change::EditTextureStack { edit } => {
+                self.edit_texture_stack(&edit, processed_pixels)?
             }
             Change::SetTextureLayer(args) => self.set_texture_layer(args, processed_pixels)?,
             Change::DuplicateTextureLayer(args) => {

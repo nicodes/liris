@@ -23,6 +23,7 @@ pub(crate) use decal::TextureDecalEdit;
 mod mask;
 mod picks;
 mod plane;
+mod stack;
 use channel::Plane;
 pub(crate) use channel::{Channel, FillTextureChannel};
 use mask::Mask;
@@ -30,6 +31,7 @@ pub(crate) use mask::{
     AddTextureMask, CopyTextureMask, ImportTextureMask, MaskEdit, SetTextureMask,
 };
 pub use picks::TextureLayerPoint;
+pub(crate) use stack::TextureStackEdit;
 
 pub const SCULPT_TEXTURE_MAX_LAYERS: usize = 16;
 

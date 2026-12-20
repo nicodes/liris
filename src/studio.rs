@@ -4681,6 +4681,7 @@ enum Post {
     SculptModifiers(Option<String>, u64),
     SculptDecal(Option<String>, u64),
     SculptTextureLayersAt(Option<String>),
+    SculptTextureStackPreview(Option<String>),
     SculptGeometry(Option<String>, u64),
     SculptOrganic(Option<String>, u64),
     EpisodeAudio(Option<String>, u64),
@@ -5890,6 +5891,12 @@ impl Post {
                         return Err(ApiError::invalid("Mask effect review takes JSON options"));
                     }
                     return Ok(Self::PreviewPhotoMaskEffect(id.map(str::to_owned)));
+                }
+                if operation == "preview-texture-stack" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Texture stack review takes JSON options"));
+                    }
+                    return Ok(Self::SculptTextureStackPreview(id.map(str::to_owned)));
                 }
                 if matches!(operation, "stencil-print-proof" | "stencil-print-proof.png") {
                     if query.is_some() {
@@ -8162,6 +8169,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/sculpt-components.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/sculpt-texture-stack.js" => (
+            include_bytes!("../studio/sculpt-texture-stack.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/sculpt-decal.js" => (
             include_bytes!("../studio/sculpt-decal.js"),
             "text/javascript; charset=utf-8",
@@ -8558,6 +8569,11 @@ where
             JSON,
             crate::sculpt_cli::texture_picks::MAX_BODY,
             "Expected a texture layer point query",
+        ),
+        Post::SculptTextureStackPreview(..) => (
+            JSON,
+            crate::sculpt_cli::texture_stack::MAX_BYTES,
+            "Expected texture stack JSON of at most 8 KiB",
         ),
         Post::SculptDecal(..) => (
             JSON,

@@ -182,6 +182,7 @@ impl Studio {
             | Post::SculptRig(..)
             | Post::SculptModifiers(..)
             | Post::SculptTextureLayersAt(..)
+            | Post::SculptTextureStackPreview(..)
             | Post::SculptDecal(..)
             | Post::SculptGeometry(..)
             | Post::SculptOrganic(..)
@@ -2842,6 +2843,35 @@ impl Studio {
                 )
                 .map_err(ApiError::edit)?;
                 Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::SculptTextureStackPreview(project) => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Request {
+                    revision: u64,
+                    spec: Value,
+                }
+                let request: Request = decode(&body, "Invalid texture stack review request")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != request.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let _slot = Arc::clone(&self.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let mut report = snapshot
+                    .document
+                    .preview_texture_stack(&request.spec)
+                    .map_err(render_error)?;
+                report["revision"] = json!(snapshot.revision);
+                Ok(json_reply(StatusCode::OK, report))
             }
             Post::SculptDecal(project, revision) => {
                 let request: crate::sculpt_cli::decal::StudioPreview =

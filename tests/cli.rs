@@ -19980,6 +19980,86 @@ fn sculpt_glb_import_reopens_mesh_and_places_stdin_atomically() {
 }
 
 #[test]
+fn sculpt_texture_stack_cli_preview_retains_order_and_guards_undo() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    for verb in ["preview-texture-stack", "edit-texture-stack"] {
+        let help = sculpt(&["describe", verb]);
+        assert_eq!(help, sculpt(&[verb, "--help"]));
+        assert!(!help["examples"].as_array().unwrap().is_empty());
+    }
+    fs::write(workspace.0.join("mesh.obj"), support::TRIANGLE_OBJ).unwrap();
+    sculpt(&["import", PROJECT, "mesh.obj"]);
+    sculpt(&[
+        "create-texture",
+        PROJECT,
+        "--material",
+        "Stone",
+        "--tile",
+        "1001",
+        "--width",
+        "8",
+        "--height",
+        "8",
+    ]);
+    for layer in ["ink", "shade", "light"] {
+        sculpt(&[
+            "add-texture-layer",
+            PROJECT,
+            "--material",
+            "Stone",
+            "--tile",
+            "1001",
+            "--layer",
+            layer,
+        ]);
+    }
+    let move_spec = r#"{"material":"Stone","tile":1001,"layers":["ink","shade"],"action":{"kind":"move","index":2}}"#;
+    let preview_args = [
+        "preview-texture-stack",
+        PROJECT,
+        "--spec",
+        move_spec,
+        "--if-revision",
+        "4",
+    ];
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let preview = sculpt(&preview_args);
+    assert_eq!(
+        preview["before_ids"],
+        json!(["base", "ink", "shade", "light"])
+    );
+    assert_eq!(
+        preview["after_ids"],
+        json!(["base", "light", "ink", "shade"])
+    );
+    assert_eq!(before, fs::read(workspace.0.join(PROJECT)).unwrap());
+    let args = [
+        "edit-texture-stack",
+        PROJECT,
+        "--spec",
+        move_spec,
+        "--if-revision",
+        "4",
+    ];
+    let saved = sculpt(&args);
+    assert_eq!(saved["after_ids"], preview["after_ids"]);
+    workspace.workspace_fails("sculpt", &args);
+    sculpt(&["undo", PROJECT, "--if-revision", "5"]);
+    let read_ids = || {
+        sculpt(&["inspect", PROJECT])["sculpt"]["textures"][0]["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|layer| layer["id"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(json!(read_ids()), preview["before_ids"]);
+    sculpt(&["redo", PROJECT, "--if-revision", "6"]);
+    assert_eq!(json!(read_ids()), preview["after_ids"]);
+}
+
+#[test]
 fn sculpt_texture_layers_support_guarded_compositing_and_flatten_undo() {
     let workspace = Workspace::new();
     let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
