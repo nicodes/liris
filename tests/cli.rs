@@ -16974,7 +16974,10 @@ fn docs_slide_table_edits_keep_track_geometry_and_guard_history() {
         "create-table.json",
     ]);
     let revision = added["revision"].as_u64().unwrap().to_string();
-    assert_eq!(added["object"]["content"]["table"]["rows"], json!([90.0, 90.0]));
+    assert_eq!(
+        added["object"]["content"]["table"]["rows"],
+        json!([90.0, 90.0])
+    );
     assert_eq!(
         added["object"]["content"]["table"]["columns"],
         json!([200.0, 200.0, 200.0])
@@ -16997,7 +17000,10 @@ fn docs_slide_table_edits_keep_track_geometry_and_guard_history() {
         "--if-revision",
         &revision,
     ]);
-    assert_eq!(edited["object"]["bounds"], json!([80.0, 110.0, 450.0, 270.0]));
+    assert_eq!(
+        edited["object"]["bounds"],
+        json!([80.0, 110.0, 450.0, 270.0])
+    );
     let table = &edited["object"]["content"]["table"];
     assert_eq!(table["columns"], json!([250.0, 200.0]));
     assert_eq!(table["cells"][2][1]["text"], "High\nridge");

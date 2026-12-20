@@ -45,6 +45,8 @@ pub(super) const VERBS: &[&str] = &[
     "layer-comps",
     "edit-layer-comps",
     "preview-layer-comp",
+    "plan-layer-comp-export",
+    "export-layer-comps",
     "place-smart-stack",
     "preview-smart-stack",
     "set-smart-stack-mode",

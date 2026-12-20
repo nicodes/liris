@@ -2752,6 +2752,12 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #photo-comp-proof{display:grid;gap:4px;margin:0}
 #photo-comp-image{width:100%;max-height:220px;object-fit:contain;border:1px solid var(--line);border-radius:6px;background:repeating-conic-gradient(var(--input) 0% 25%,var(--surface) 0% 50%) 0/18px 18px}
 #photo-comp-report{font-size:11px;overflow-wrap:anywhere}
+#photo-comp-export{border-top:1px solid var(--line);padding-top:7px}
+.photo-comp-export-settings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:6px 0}
+.photo-comp-prefix{grid-column:1/-1}
+.photo-comp-export-options{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0}
+.photo-comp-export-options label{display:flex!important;align-items:center;gap:4px}
+#photo-comp-export-names{margin:7px 0 0;padding-left:18px;font-size:11px;color:var(--muted);overflow-wrap:anywhere}
 #photo-comp-manage{border-top:1px solid var(--line);padding-top:7px}
 #photo-comp-manage .photo-comp-actions{margin-top:6px}
 @media (max-width:560px){
@@ -4074,18 +4080,21 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 
 #command-finder-open{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;flex:none}
 #command-finder{width:min(560px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto}
-#command-finder .command-finder-fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(108px,auto);gap:8px}
-#command-finder label{display:grid;gap:4px;min-width:0}
-#command-finder :is(input,select){width:100%;min-width:0}
+#command-finder .command-finder-fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(106px,38%);gap:8px;align-items:end}
+#command-finder label{display:grid;grid-template-rows:auto 34px;gap:4px;min-width:0}
+#command-finder :is(input,select){width:100%;min-width:0;height:34px;box-sizing:border-box}
 #command-finder-results{list-style:none;padding:0;margin:6px 0;max-height:clamp(106px,30dvh,280px);overflow:auto;border:1px solid var(--line);border-radius:6px}
 #command-finder-results:empty{display:none}
 #command-finder-results li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px;padding:7px 9px;cursor:pointer;overflow-wrap:anywhere}
 #command-finder-results li[aria-selected=true]{background:var(--tint);outline:1px solid var(--accent);outline-offset:-1px}
 #command-finder-results small,#command-finder [data-finder-destination]{color:var(--muted)}
 #command-finder section{border-top:1px solid var(--line);margin-top:8px}
-#command-finder :is(h3,p,pre){margin:8px 0;overflow-wrap:anywhere}
-#command-finder pre{white-space:pre-wrap;background:var(--surface);padding:6px}
-.command-finder-actions{display:flex;flex-wrap:wrap;gap:5px}
+#command-finder :is(h3,p,pre){margin:8px 0}
+#command-finder :is(h3,p){overflow-wrap:anywhere}
+#command-finder pre{max-width:100%;overflow-x:auto;white-space:pre;background:var(--surface);padding:6px}
+#command-finder pre:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.command-finder-actions{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+.command-finder-actions button{min-width:0;min-height:32px;white-space:normal;text-align:left}
 @container (max-width:1020px){#command-finder-open span{display:none}#command-finder-open{padding:6px}}
 
 #point-track-dialog{width:min(620px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto}

@@ -96,6 +96,7 @@ impl Studio {
             | Post::ExportPhoto(..)
             | Post::PreviewXmp(..)
             | Post::ExportXmp(..)
+            | Post::ExportLayerComps(..)
             | Post::PhotoPrint { .. }
             | Post::PhotoContactSheet { .. }
             | Post::PhotoSlides { .. }
@@ -1426,6 +1427,9 @@ impl Studio {
                     bytes,
                     &export_filename(&info.filename, None, "-photo.xmp"),
                 )
+            }
+            Post::ExportLayerComps(project) => {
+                layer_comps::export(self, project.as_deref(), &body, cancelled)
             }
             Post::PhotoPrint { project, pdf } => {
                 photo_print::render(self, project.as_deref(), pdf, &body, cancelled)

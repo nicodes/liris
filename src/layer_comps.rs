@@ -1,3 +1,9 @@
+mod export;
+pub use export::{
+    LAYER_COMP_EXPORT_MAX_BYTES, LAYER_COMP_EXPORT_MAX_PIXELS, LayerCompExportEntry,
+    LayerCompExportOptions, LayerCompImageFormat,
+};
+
 use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
@@ -598,6 +604,10 @@ impl Document {
 
     /// Renders an applicable composition without changing the project.
     pub fn preview_layer_comp_png(&self, id: Option<&str>) -> Result<Vec<u8>, String> {
+        self.layer_comp_projection(id)?.render_png(None, 1, None)
+    }
+
+    fn layer_comp_projection(&self, id: Option<&str>) -> Result<Self, String> {
         let comp = id
             .map(|id| self.layer_comps.index(id))
             .transpose()?
@@ -609,7 +619,7 @@ impl Document {
             view.set_comp_values(item.node, item.before, item.after);
         }
         view.validate()?;
-        view.render_png(None, 1, None)
+        Ok(view)
     }
 
     pub(super) fn edit_layer_comps(&mut self, edit: Edit) -> Result<(), String> {

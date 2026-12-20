@@ -809,6 +809,7 @@ pub(super) fn help() -> Value {
         "list":"GET [PROJECT_PREFIX]/layer-comps?revision=N",
         "preview":"GET [PROJECT_PREFIX]/layer-comp-preview.json?id=ID&revision=N",
         "preview_png":"GET [PROJECT_PREFIX]/layer-comp-preview.png?id=ID&revision=N",
+        "export":"POST [PROJECT_PREFIX]/export-layer-comps with revision, options and output plan, image or zip",
         "edit":"POST [PROJECT_PREFIX]/apply with revision and an edit_layer_comps change",
         "cli_describe":"liris photo describe edit-layer-comps"
     });
@@ -3745,6 +3746,7 @@ enum Post {
     PreviewXmp(Option<String>),
     ExportXmp(Option<String>),
     ExportSlideImages(Option<String>),
+    ExportLayerComps(Option<String>),
     PhotoSlides {
         project: Option<String>,
         export: bool,
@@ -4392,6 +4394,12 @@ impl Post {
                         return Err(ApiError::invalid("Slide image export takes JSON options"));
                     }
                     return Ok(Self::ExportSlideImages(id.map(str::to_owned)));
+                }
+                if operation == "export-layer-comps" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Layer Comp export takes JSON options"));
+                    }
+                    return Ok(Self::ExportLayerComps(id.map(str::to_owned)));
                 }
                 if matches!(operation, "photo-print-page.png" | "photo-print.pdf") {
                     if query.is_some() {
@@ -6902,6 +6910,11 @@ where
             JSON,
             PHOTO_LIST_LIMIT,
             "Expected photo request JSON of at most 8 KiB",
+        ),
+        Post::ExportLayerComps(..) => (
+            JSON,
+            4096,
+            "Expected Layer Comp export JSON of at most 4 KiB",
         ),
         Post::PhotoPrint { .. } => (JSON, 4096, "Expected Photo print JSON of at most 4 KiB"),
         Post::PhotoContactSheet { .. } => (

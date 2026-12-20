@@ -1,3 +1,5 @@
+mod export;
+
 use std::path::Path;
 
 use liris::{EditBatch, ProjectEdit, ProjectError, ProjectFile};
@@ -8,9 +10,12 @@ use crate::{Result, argument, option};
 const READ: &str = "layer-comps";
 const EDIT: &str = "edit-layer-comps";
 const PREVIEW: &str = "preview-layer-comp";
-pub(crate) const VERBS: &[&str] = &[READ, EDIT, PREVIEW];
+pub(crate) const VERBS: &[&str] = &[READ, EDIT, PREVIEW, export::PLAN, export::EXPORT];
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
+    if matches!(verb, export::PLAN | export::EXPORT) {
+        return export::describe(verb);
+    }
     let mut arguments = vec![argument("project", "project-file", true)];
     let mut options = vec![option("if-revision", "nonnegative-integer", verb != READ)];
     let (syntax, example, behavior) = match verb {
@@ -59,6 +64,9 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
 }
 
 pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
+    if matches!(verb, export::PLAN | export::EXPORT) {
+        return export::run(verb, args);
+    }
     let [path, tail @ ..] = args else {
         return Err("Specify a native Photo project".into());
     };

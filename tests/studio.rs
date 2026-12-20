@@ -16648,3 +16648,244 @@ fn studio_command_finder_shares_canonical_metadata_and_is_read_only() {
     );
     assert_eq!(fs::read(&studio.project).unwrap(), original);
 }
+
+#[test]
+fn studio_layer_comp_exports_match_guarded_cli_and_reject_unsafe_collisions() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let photo = |args: &[&str]| workspace.liris().arg("photo").args(args).output().unwrap();
+    let ok = |args: &[&str]| {
+        let output = photo(args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let revision = || ok(&["layer-comps", "main.json"])["revision"].to_string();
+    let edit = |value: Value| {
+        ok(&[
+            "edit-layer-comps",
+            "main.json",
+            &value.to_string(),
+            "--if-revision",
+            &revision(),
+        ])
+    };
+    fs::write(
+        workspace.0.join("image.png"),
+        support::clone_png_row(&[[15, 50, 95, 255]; 4]),
+    )
+    .unwrap();
+    ok(&[
+        "place",
+        "main.json",
+        "ink",
+        "image.png",
+        "--x",
+        "2",
+        "--y",
+        "1",
+    ]);
+    ok(&[
+        "place",
+        "main.json",
+        "accent",
+        "image.png",
+        "--x",
+        "8",
+        "--y",
+        "2",
+    ]);
+    edit(json!({"action":"capture","id":"first","name":"../First","comment":"A proof"}));
+    ok(&["set", "main.json", "ink", "--opacity", "0.5"]);
+    edit(json!({"action":"capture","id":"second","name":"Second"}));
+    ok(&["delete", "main.json", "accent"]);
+    ok(&[
+        "place",
+        "main.json",
+        "support",
+        "image.png",
+        "--x",
+        "18",
+        "--y",
+        "5",
+    ]);
+    ok(&["group", "main.json", "parent", "ink", "support"]);
+
+    let options = json!({"ids":["second","first"],"prefix":"../unsafe/path","format":"png"});
+    let params = options.to_string();
+    let current = revision();
+    let project = workspace.0.join("main.json");
+    let before = fs::read(&project).unwrap();
+    let planned = ok(&[
+        "plan-layer-comp-export",
+        "main.json",
+        "--if-revision",
+        &current,
+        "--options",
+        &params,
+    ]);
+    let files = planned["files"].as_array().unwrap();
+    assert_eq!(files[0]["id"], "first");
+    assert_eq!(files[1]["id"], "second");
+    assert_eq!(files[0]["report"]["missing"], json!(["accent"]));
+    assert_eq!(files[0]["report"]["position_skipped"], json!(["ink"]));
+    for entry in files {
+        let name = entry["filename"].as_str().unwrap();
+        assert!(name.ends_with(".png"));
+        assert!(!name.starts_with('.'));
+        assert!(!name.contains(['/', '\\', ':']));
+        assert_eq!(std::path::Path::new(name).components().count(), 1);
+    }
+    let output = ok(&[
+        "export-layer-comps",
+        "main.json",
+        "--if-revision",
+        &current,
+        "--directory",
+        "images",
+        "--options",
+        &params,
+    ]);
+    assert_eq!(output["files"], planned["files"]);
+    let argument = [
+        "export-layer-comps",
+        "main.json",
+        "--if-revision",
+        &current,
+        "--zip",
+        "-",
+        "--options",
+        &params,
+    ];
+    let stdout = photo(&argument);
+    assert!(
+        stdout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stdout.stderr)
+    );
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&stdout.stdout)).unwrap();
+    assert_eq!(zip.len(), 2);
+    for (index, entry) in files.iter().enumerate() {
+        let name = entry["filename"].as_str().unwrap();
+        let mut member = zip.by_index(index).unwrap();
+        assert_eq!(member.name().unwrap(), name);
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut member, &mut bytes).unwrap();
+        assert_eq!(
+            bytes,
+            fs::read(workspace.0.join("images").join(name)).unwrap()
+        );
+    }
+    let studio = workspace.serve(&["main.json"]);
+    let body = |output, options| json!({"revision":current.parse::<u64>().unwrap(),"options":options,"output":output});
+    let plan = studio.post("/export-layer-comps", body("plan", options.clone()));
+    plan.assert_status(200);
+    assert_eq!(plan.json()["files"], planned["files"]);
+    let zipped = studio.post("/export-layer-comps", body("zip", options.clone()));
+    zipped.assert_status(200);
+    assert_eq!(zipped.body, stdout.stdout);
+    let single = studio.post(
+        "/export-layer-comps",
+        body("image", json!({"ids":["first"],"prefix":"../unsafe/path"})),
+    );
+    single.assert_status(200);
+    assert_eq!(
+        single.body,
+        fs::read(
+            workspace
+                .0
+                .join("images")
+                .join(files[0]["filename"].as_str().unwrap())
+        )
+        .unwrap()
+    );
+    let stale = studio.post("/export-layer-comps", json!({"revision":0,"output":"zip"}));
+    stale.assert_status(409);
+    assert_eq!(fs::read(&project).unwrap(), before);
+
+    fs::write(workspace.0.join("held.zip"), b"existing ZIP").unwrap();
+    let refused = photo(&[
+        "export-layer-comps",
+        "main.json",
+        "--if-revision",
+        &current,
+        "--zip",
+        "held.zip",
+    ]);
+    assert!(!refused.status.success());
+    assert_eq!(
+        fs::read(workspace.0.join("held.zip")).unwrap(),
+        b"existing ZIP"
+    );
+    let refused = photo(&[
+        "export-layer-comps",
+        "main.json",
+        "--if-revision",
+        &current,
+        "--directory",
+        "images",
+    ]);
+    assert!(!refused.status.success());
+    assert_eq!(fs::read_dir(workspace.0.join("images")).unwrap().count(), 2);
+
+    for (a, b) in [
+        ("Harbor", "harbor"),
+        ("Écran", "E\u{301}cran"),
+        ("Straße", "STRASSE"),
+    ] {
+        edit(json!({"action":"set_options","id":"first","name":a}));
+        edit(json!({"action":"set_options","id":"second","name":b}));
+        let refused = photo(&[
+            "export-layer-comps",
+            "main.json",
+            "--if-revision",
+            &revision(),
+            "--directory",
+            "collision",
+            "--options",
+            r#"{"index":false,"comments":false}"#,
+        ]);
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("filename collision"));
+        assert!(!workspace.0.join("collision").exists());
+    }
+    let unknown = photo(&[
+        "plan-layer-comp-export",
+        "main.json",
+        "--if-revision",
+        &revision(),
+        "--options",
+        r#"{"ids":["first","unknown"]}"#,
+    ]);
+    assert!(!unknown.status.success());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(workspace.0.join("images"), workspace.0.join("linked-dir"))
+            .unwrap();
+        let refused = photo(&[
+            "export-layer-comps",
+            "main.json",
+            "--if-revision",
+            &revision(),
+            "--directory",
+            "linked-dir",
+        ]);
+        assert!(!refused.status.success());
+        assert_eq!(fs::read_dir(workspace.0.join("images")).unwrap().count(), 2);
+    }
+    ok(&["set", "main.json", "ink", "--locked", "true"]);
+    let refused = photo(&[
+        "export-layer-comps",
+        "main.json",
+        "--if-revision",
+        &revision(),
+        "--directory",
+        "locked",
+    ]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("locked"));
+    assert!(!workspace.0.join("locked").exists());
+}

@@ -1132,7 +1132,7 @@ function mount() {
   $('#open-obj-file').addEventListener('change', event => importSculptMesh(event, false))
   $('#place-obj-file').addEventListener('change', event => importSculptMesh(event, true))
   setupSculptViewport()
-  $('#command-finder-open').addEventListener('click',event=>openCommandFinder(event.currentTarget))
+  attachFinderOpener()
   Drafting.mount({
     snapshot: () => doc,
     visible: () => mode === 'sculpt' && Drafting.active(doc),
@@ -4707,14 +4707,14 @@ function commandFinderMarkup() {
     <section data-finder-detail hidden aria-labelledby="command-finder-selection">
       <h3 id="command-finder-selection"></h3>
       <p data-finder-destination></p>
-      <pre><code data-finder-syntax></code></pre>
-      <div data-finder-example-block hidden><p>Example</p><pre><code data-finder-example tabindex="0"></code></pre></div>
+      <pre tabindex="0" aria-label="Command syntax"><code data-finder-syntax></code></pre>
+      <div data-finder-example-block hidden><p>Example</p><pre tabindex="0" aria-label="Example command"><code data-finder-example></code></pre></div>
       <div class="command-finder-actions">
         <button type="button" data-finder-view hidden></button>
         <button type="button" data-finder-copy-example hidden>Copy example</button>
         <button type="button" data-finder-copy-usage>Copy usage command</button>
       </div>
-      <pre><code data-finder-usage tabindex="0"></code></pre>
+      <pre tabindex="0" aria-label="Usage command"><code data-finder-usage></code></pre>
       <p data-finder-copy-status role="status"></p>
     </section>
   </dialog>`
@@ -4722,7 +4722,7 @@ function commandFinderMarkup() {
 
 function openCommandFinder(opener = $('#command-finder-open')) {
   const dialog = $('#command-finder')
-  if (dialog.open || document.querySelector('dialog[open]')) return
+  if (dialog.open || document.querySelector('dialog[open]') || busy || drag) return
   const find = name => dialog.querySelector('[data-finder-'+name+']')
   const search = find('query'), workspace = find('workspace'), results = $('#command-finder-results')
   const status = find('results-status'), detail = find('detail'), copyStatus = find('copy-status')
@@ -4742,7 +4742,11 @@ function openCommandFinder(opener = $('#command-finder-open')) {
     const item = option(index)
     item.setAttribute('aria-selected','true')
     search.setAttribute('aria-activedescendant',item.id)
-    if (scroll) item.scrollIntoView({block:'nearest'})
+    if (scroll) {
+      const view=results.getBoundingClientRect(), chosen=item.getBoundingClientRect()
+      if (chosen.top<view.top) results.scrollTop+=chosen.top-view.top
+      else if (chosen.bottom>view.bottom) results.scrollTop+=chosen.bottom-view.bottom
+    }
     const {workspace,verb} = row
     const invocation = 'liris '+workspace+' '+verb
     const usage = 'liris '+workspace+' describe '+verb
@@ -4795,7 +4799,8 @@ function openCommandFinder(opener = $('#command-finder-open')) {
       more.hidden = nextOffset === null
       more.disabled = false
       status.textContent = data.total===0 ? 'No matching commands.' : `${commands.length} of ${data.total} commands.`
-      if (selected < 0 && commands.length) choose(0)
+      if (offset && data.commands.length) { search.focus(); choose(start,true) }
+      else if (selected < 0 && commands.length) choose(0)
     } catch (error) {
       if (error.name==='AbortError' || ticket!==serial || !dialog.open) return
       status.textContent=error.message
@@ -4854,7 +4859,7 @@ function openCommandFinder(opener = $('#command-finder-open')) {
       const selection=getSelection()
       selection.removeAllRanges()
       selection.addRange(range)
-      code.focus()
+      code.parentElement.focus()
       copyStatus.textContent='Command selected. Press Ctrl+C or Command+C to copy.'
     }
   }
@@ -4864,9 +4869,19 @@ function openCommandFinder(opener = $('#command-finder-open')) {
   openControl.onclick=()=>{
     const action = finderDestination(commands[selected])
     if (!action) { choose(selected); return }
+    const previous=origin
     origin=null
     dialog.close()
-    action()
+    action.activate(previous)
+    const opened=$(action.modal)
+    if (opened?.open) {
+      opened.addEventListener('close',()=>queueMicrotask(()=>{
+        if (!document.querySelector('dialog[open]')) focusControl(previous)
+      }),{once:true})
+    } else {
+      focusControl(previous)
+      say('This control is unavailable in the current view.')
+    }
   }
   dialog.onclose=()=>{
     serial++
@@ -4881,25 +4896,97 @@ function openCommandFinder(opener = $('#command-finder-open')) {
   schedule(0)
 }
 
-function finderDestination(row) {
-  if (!row?.studio || row.workspace!==mode || busy || drag) return null
-  switch (row.studio.control) {
-    case 'audio-samples': return openSampleBrowser
-    case 'layout-guides': return openArtworkGuides
-    case 'draw-perspective': return openDrawPerspective
-    case 'sheet-tables': return docsView==='sheets' && currentSheet() ? openSheetTables : null
-    case 'photo-library': return openPhotoLibrary
-    case 'video-audio-keys': {
-      const layer=videoLayer()
-      return layer && doc.timeline && doc.audio && !lockedNodes.has(layer.id) && !itemLocked(layer) ? openAudioKeys : null
-    }
-    case 'sketch-corner': {
-      const trigger=$('#cad-stage:not([hidden]) [data-cad-action="corner"]:enabled')
-      return trigger && Drafting.active(doc) ? ()=>trigger.click() : null
-    }
-    default: return null
-  }
+// This registry identifies existing openers, never submit buttons or commands.
+// A selector can only activate a button explicitly named here.
+const finderButtons = {
+  'handoff': ['#project-handoff-open','#project-handoff-dialog'],
+  'revision-history': ['#revision-review-open','#revision-review'],
+  'named-versions': ['#project-versions-open','#project-version-dialog'],
+  'audio-samples': ['[data-action="audio-sample-browser"]','#sample-browser'],
+  'strip-silence': ['[data-action="strip-silence-open"]','#strip-silence-dialog'],
+  'plugin-bounce': ['[data-action="plugin-bounce-open"]','#plugin-bounce-dialog'],
+  'layout-guides': ['[data-action="artwork-guides-open"]','#artwork-guide-dialog'],
+  'gradient-presets': ['[data-action="gradient-presets-open"]','#gradient-presets-dialog'],
+  'canvas-components': ['[data-action="canvas-components-open"]','#canvas-components-dialog'],
+  'publication-proof': ['[data-action="publication-preview"]','#publication-proof-dialog'],
+  'publication-wrap': ['[data-action="publication-wrap-menu"]','#text-wrap-dialog'],
+  'publication-export': ['[data-action="publication-edition-menu"]','#publication-edition-dialog'],
+  'draw-perspective': ['[data-action="draw-perspective-open"]','#draw-perspective-dialog'],
+  'vector-appearance': ['[data-action="draw-appearance-open"]','#draw-appearance-dialog'],
+  'vector-compounds': ['[data-action="draw-compounds-open"]','#draw-compound-dialog'],
+  'simplify-path': ['#path-simplify-open','#path-simplify-dialog'],
+  'sheet-tables': ['#sheet-tables-open','#sheet-table-dialog'],
+  'sheet-pivots': ['#sheet-pivots-open','#sheet-pivot-dialog'],
+  'sheet-charts': ['#sheet-charts-open','#sheet-chart-dialog'],
+  'sheet-format': ['#sheet-format-open','#sheet-format-dialog'],
+  'slide-outline': ['#slides-outline-open','#slides-outline-dialog'],
+  'docs-compare': ['#docs-compare-open','#docs-compare-dialog'],
+  'photo-library': ['#photo-library-open','#photo-library-dialog'],
+  'photo-dimensions': ['#photo-dimensions-open','#photo-dimensions-dialog'],
+  'photo-perspective': ['#photo-perspective-open','#photo-perspective-dialog'],
+  'photo-layer-comps': ['#project-menu [data-action="photo-layer-comps"]','#photo-comp-dialog'],
+  'sketch-corner': ['#cad-stage [data-cad-action="corner"]','#cad-corner-dialog'],
+  'stencil': ['#stencil-open, #cad-stage [data-stencil-open]','#stencil-dialog'],
+  'material-graph': ['[data-open-material-graph]','#material-dialog'],
+  'video-audio-keys': ['[data-action="video-audio-keys-open"]','#audio-keys-dialog'],
+  'level-controls': ['[data-action="video-level-controls-open"]','#level-controls-dialog'],
+  'video-tracks': ['#video-tracks-open','#video-tracks-dialog'],
+  'timeline-markers': ['#timeline-marker-open','#timeline-marker-dialog'],
+  'compositions': ['#composition-open','#composition-dialog'],
+  'multicam': ['#multicam-open','#multicam-dialog'],
+  'motion-effects': ['#motion-scene-open','#motion-scene-dialog'],
+  'expressions': ['#expression-open','#expression-dialog'],
+  'video-speed': ['#video-speed-open','#video-speed-dialog'],
 }
+
+function finderDestination(row) {
+  if (!row?.studio || row.workspace!==mode || !doc || busy || drag || canvasFrameGesture
+    || viewportGesture || envelopeDrag || document.querySelector('dialog[open]:not(#command-finder)')) return null
+  const id=row.studio.control
+  if (id==='prototype-preview') return {activate:startPrototypePreview, modal:'#prototype-dialog'}
+  if (!Object.hasOwn(finderButtons,id)) return null
+  const [selector,modal]=finderButtons[id]
+  const eligible=[...document.querySelectorAll(selector)].find(button=>
+    button.matches('button:enabled') && !button.closest('[hidden],[inert],[aria-hidden="true"],dialog:not([open])')
+    && (!button.closest('[popover]') || button.closest('[popover]').id==='project-menu'))
+  if (!eligible) return null
+  if (id.startsWith('sheet-') && (docsView!=='sheets' || !currentSheet() || sheetWorking)) return null
+  if (id==='slide-outline' && docsView!=='slides') return null
+  return {activate:()=>eligible.click(),modal}
+}
+
+function finderEditingField(element) {
+  return Boolean(element?.isContentEditable ||
+    element?.matches('textarea:not([readonly]),select,input:not([readonly]):not([type=button]):not([type=submit]):not([type=reset])'))
+}
+
+function finderHasUncommittedInput(element) {
+  if (!finderEditingField(element)) return false
+  if (element.isContentEditable || element.tagName==='SELECT') return true
+  if (element.type==='checkbox' || element.type==='radio') return element.checked!==element.defaultChecked
+  if (element.type==='file') return Boolean(element.files?.length)
+  return element.value!==element.defaultValue
+}
+
+function attachFinderOpener() {
+  const button=$('#command-finder-open')
+  let previous
+  // Do not make an input's change/blur handlers run merely by opening search.
+  button.addEventListener('pointerdown',event=>{
+    previous=document.activeElement
+    if (finderEditingField(previous)) event.preventDefault()
+  })
+  button.addEventListener('click',event=>{
+    const opener=finderEditingField(previous) ? previous : event.currentTarget
+    previous=null
+    if (finderHasUncommittedInput(opener)) {
+      say('Leave the current field before opening Find command.')
+      return
+    }
+    openCommandFinder(opener)
+  })
+}
+
 
 function artworkGuideDialog() {
   return `<dialog id="artwork-guide-dialog" aria-labelledby="artwork-guide-title">
@@ -32757,7 +32844,7 @@ document.addEventListener('keydown', event => {
     || document.querySelector('dialog[open], [popover]:popover-open') || event.target.isContentEditable) return
   if (key==='k' && event.shiftKey && !event.altKey && (event.ctrlKey || event.metaKey)) {
     event.preventDefault()
-    if (!event.repeat) openCommandFinder(document.activeElement)
+    if (!event.repeat && !finderEditingField(document.activeElement)) openCommandFinder(document.activeElement)
     return
   }
   if (mode === 'docs' && (event.target.id === 'docs-text' && (event.isComposing || docsComposing || event.keyCode === 229))) return

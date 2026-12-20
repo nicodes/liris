@@ -167,6 +167,76 @@ impl Snapshot {
         Ok(png.len())
     }
 
+    /// Writes individual Layer Comp images to a new directory, rolling back
+    /// owned outputs if a render or write fails.
+    pub fn write_layer_comp_directory(
+        &self,
+        path: &Path,
+        options: &crate::LayerCompExportOptions,
+        project_stem: &str,
+    ) -> Result<Vec<crate::LayerCompExportEntry>, ProjectError> {
+        let plan = self
+            .document
+            .plan_layer_comp_export(options, project_stem)
+            .map_err(ProjectError::InvalidEdit)?;
+        for entry in &plan {
+            if !entry.report.locked.is_empty() {
+                return Err(ProjectError::InvalidEdit(format!(
+                    "Layer Comp {:?} would change locked layers or groups: {}",
+                    entry.id,
+                    entry.report.locked.join(", ")
+                )));
+            }
+        }
+        let mut directory = SequenceDirectory::create(path)?;
+        let mut total = 0;
+        for entry in &plan {
+            let bytes = self
+                .document
+                .render_planned_layer_comp(entry, options)
+                .map_err(ProjectError::InvalidDocument)?;
+            total += bytes.len() as u64;
+            if total > crate::LAYER_COMP_EXPORT_MAX_BYTES {
+                return Err(ProjectError::OutputTooLarge);
+            }
+            directory.write_output_limit(
+                &entry.filename,
+                &bytes,
+                crate::LAYER_COMP_EXPORT_MAX_BYTES,
+            )?;
+        }
+        if !directory.is_current()
+            || directory
+                .files
+                .iter()
+                .any(|(path, identity)| !output_matches(path, identity))
+        {
+            return Err(ProjectError::InvalidPath(
+                "Layer Comp outputs changed during export",
+            ));
+        }
+        directory.completed = true;
+        Ok(plan)
+    }
+
+    /// Writes the flattened Layer Comp ZIP to a new file.
+    pub fn write_layer_comp_zip(
+        &self,
+        path: &Path,
+        options: &crate::LayerCompExportOptions,
+        project_stem: &str,
+    ) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .export_layer_comp_zip(options, project_stem, || false)
+            .map_err(ProjectError::InvalidDocument)?;
+        store_tracked_limit(path, &bytes, false, crate::LAYER_COMP_EXPORT_MAX_BYTES)?;
+        Ok(bytes.len())
+    }
+
     /// Writes a rendered Smart Object stack preview to a new file.
     pub fn write_smart_stack_preview(&self, path: &Path, png: &[u8]) -> Result<(), ProjectError> {
         store(path, png, false)
@@ -3408,13 +3478,22 @@ impl<'a> SequenceDirectory<'a> {
     }
 
     fn write_output(&mut self, name: &str, bytes: &[u8]) -> Result<(), ProjectError> {
+        self.write_output_limit(name, bytes, MAX_FILE_BYTES)
+    }
+
+    fn write_output_limit(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        limit: u64,
+    ) -> Result<(), ProjectError> {
         if !self.is_current() {
             return Err(ProjectError::InvalidPath(
                 "Sequence directory changed during export",
             ));
         }
         let path = self.path.join(name);
-        let identity = store_tracked(&path, bytes, false)?;
+        let identity = store_tracked_limit(&path, bytes, false, limit)?;
         self.files.push((path, identity));
         Ok(())
     }

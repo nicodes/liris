@@ -39,22 +39,242 @@ struct StudioDestination {
     label: &'static str,
 }
 
+// Entries only identify Studio navigation targets. The editor independently
+// checks that its existing opener is available in the current workspace.
+struct StudioLink {
+    workspaces: &'static [Workspace],
+    verbs: &'static [&'static str],
+    destination: StudioDestination,
+}
+
+impl StudioLink {
+    const fn new(
+        workspaces: &'static [Workspace],
+        verbs: &'static [&'static str],
+        control: &'static str,
+        label: &'static str,
+    ) -> Self {
+        Self {
+            workspaces,
+            verbs,
+            destination: StudioDestination { control, label },
+        }
+    }
+
+    fn includes(&self, workspace: Workspace, verb: &str) -> bool {
+        (self.workspaces.is_empty() || self.workspaces.contains(&workspace))
+            && self.verbs.contains(&verb)
+    }
+}
+
+use Workspace::{Audio, Canvas, Docs, Draw, Photo, Sculpt, Video};
+
+const STUDIO_LINKS: &[StudioLink] = &[
+    StudioLink::new(&[], &["read-handoff"], "handoff", "Handoff note"),
+    StudioLink::new(
+        &[],
+        &["list-revisions", "compare-revisions"],
+        "revision-history",
+        "Revision history",
+    ),
+    StudioLink::new(&[], &["list-versions"], "named-versions", "Named versions"),
+    StudioLink::new(
+        &[Audio],
+        &["browse-samples"],
+        "audio-samples",
+        "Sample browser",
+    ),
+    StudioLink::new(
+        &[Audio],
+        &["preview-strip-silence", "strip-silence"],
+        "strip-silence",
+        "Strip silence",
+    ),
+    StudioLink::new(
+        &[Audio],
+        &["inspect-plugin-bounce"],
+        "plugin-bounce",
+        "External plug-in bounce",
+    ),
+    StudioLink::new(
+        &[Canvas, Draw],
+        &["list-layout-guides", "edit-layout-guides"],
+        "layout-guides",
+        "Layout guides",
+    ),
+    StudioLink::new(
+        &[Canvas, Draw],
+        &["gradient-presets"],
+        "gradient-presets",
+        "Gradient presets",
+    ),
+    StudioLink::new(
+        &[Canvas],
+        &["read-components", "set-component-override"],
+        "canvas-components",
+        "Components",
+    ),
+    StudioLink::new(
+        &[Canvas],
+        &["preview"],
+        "prototype-preview",
+        "Preview artboard",
+    ),
+    StudioLink::new(
+        &[Canvas],
+        &["export-proof"],
+        "publication-proof",
+        "Publication proof",
+    ),
+    StudioLink::new(
+        &[Canvas],
+        &["read-text-wrap", "set-text-wrap"],
+        "publication-wrap",
+        "Publication text wrap",
+    ),
+    StudioLink::new(
+        &[Canvas],
+        &["inspect-publication-export"],
+        "publication-export",
+        "Export publication",
+    ),
+    StudioLink::new(
+        &[Draw],
+        &[
+            "read-perspective",
+            "preview-perspective",
+            "edit-perspective",
+        ],
+        "draw-perspective",
+        "Perspective grid",
+    ),
+    StudioLink::new(
+        &[Draw],
+        &["read-appearance", "set-pattern", "set-live-effect"],
+        "vector-appearance",
+        "Patterns and live effects",
+    ),
+    StudioLink::new(
+        &[Draw],
+        &["read-compounds", "set-compound-mode"],
+        "vector-compounds",
+        "Compounds and Pathfinder",
+    ),
+    StudioLink::new(
+        &[Draw],
+        &["preview-simplify-path"],
+        "simplify-path",
+        "Simplify path",
+    ),
+    StudioLink::new(
+        &[Docs],
+        &["read-table", "set-table"],
+        "sheet-tables",
+        "Sheet tables",
+    ),
+    StudioLink::new(
+        &[Docs],
+        &["read-pivot", "set-pivot"],
+        "sheet-pivots",
+        "Pivot tables",
+    ),
+    StudioLink::new(
+        &[Docs],
+        &["read-chart", "set-chart"],
+        "sheet-charts",
+        "Sheet charts",
+    ),
+    StudioLink::new(&[Docs], &["format-range"], "sheet-format", "Format cells"),
+    StudioLink::new(
+        &[Docs],
+        &["preview-outline"],
+        "slide-outline",
+        "Slide outline",
+    ),
+    StudioLink::new(&[Docs], &["compare"], "docs-compare", "Compare documents"),
+    StudioLink::new(&[Photo], &["photos"], "photo-library", "Photo library"),
+    StudioLink::new(
+        &[Photo],
+        &["read-dimensions"],
+        "photo-dimensions",
+        "Image dimensions",
+    ),
+    StudioLink::new(
+        &[Photo],
+        &["preview-perspective-crop"],
+        "photo-perspective",
+        "Perspective crop",
+    ),
+    StudioLink::new(
+        &[Photo],
+        &["layer-comps", "preview-layer-comp"],
+        "photo-layer-comps",
+        "Layer compositions",
+    ),
+    StudioLink::new(
+        &[Sculpt],
+        &["preview-sketch-corner"],
+        "sketch-corner",
+        "Treat corner",
+    ),
+    StudioLink::new(
+        &[Sculpt],
+        &["read-stencil", "read-stencil-production"],
+        "stencil",
+        "Stencil",
+    ),
+    StudioLink::new(
+        &[Sculpt],
+        &["read-material"],
+        "material-graph",
+        "Material graph",
+    ),
+    StudioLink::new(
+        &[Video],
+        &["preview-audio-keys"],
+        "video-audio-keys",
+        "Audio to keyframes",
+    ),
+    StudioLink::new(
+        &[Video],
+        &["read-level-controls", "preview-level-control"],
+        "level-controls",
+        "Audio level controls",
+    ),
+    StudioLink::new(&[Video], &["set-track"], "video-tracks", "Tracks"),
+    StudioLink::new(
+        &[Video],
+        &["list-markers"],
+        "timeline-markers",
+        "Timeline markers",
+    ),
+    StudioLink::new(
+        &[Video],
+        &["read-compositions"],
+        "compositions",
+        "Compositions",
+    ),
+    StudioLink::new(&[Video], &["read-multicam"], "multicam", "Multicam"),
+    StudioLink::new(
+        &[Video],
+        &["read-motion"],
+        "motion-effects",
+        "Motion effects",
+    ),
+    StudioLink::new(
+        &[Video],
+        &["read-expressions"],
+        "expressions",
+        "Expressions and renders",
+    ),
+    StudioLink::new(&[Video], &["retime-clip"], "video-speed", "Clip speed"),
+];
+
 fn studio_destination(workspace: Workspace, verb: &str) -> Option<StudioDestination> {
-    let (control, label) = match (workspace, verb) {
-        (Workspace::Audio, "browse-samples") => ("audio-samples", "Sample browser"),
-        (Workspace::Canvas | Workspace::Draw, "list-layout-guides" | "edit-layout-guides") => {
-            ("layout-guides", "Layout guides")
-        }
-        (Workspace::Draw, "read-perspective" | "preview-perspective" | "edit-perspective") => {
-            ("draw-perspective", "Perspective grid")
-        }
-        (Workspace::Docs, "read-table" | "set-table") => ("sheet-tables", "Sheet tables"),
-        (Workspace::Photo, "photos") => ("photo-library", "Photo library"),
-        (Workspace::Sculpt, "preview-sketch-corner") => ("sketch-corner", "Treat corner"),
-        (Workspace::Video, "preview-audio-keys") => ("video-audio-keys", "Audio to keyframes"),
-        _ => return None,
-    };
-    Some(StudioDestination { control, label })
+    let match_link = STUDIO_LINKS
+        .iter()
+        .find(|link| link.includes(workspace, verb))?;
+    Some(match_link.destination)
 }
 
 fn help() -> Value {
@@ -328,6 +548,37 @@ mod tests {
 
     fn discover(args: &[&str]) -> Value {
         run(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn command_discovery_studio_links_are_distinct_canonical_commands() {
+        let mut controls = BTreeSet::new();
+        for link in STUDIO_LINKS {
+            assert!(controls.insert(link.destination.control));
+            let workspaces = if link.workspaces.is_empty() {
+                &WORKSPACES[..]
+            } else {
+                link.workspaces
+            };
+            for &workspace in workspaces {
+                let verbs: BTreeSet<_> = command_verbs(workspace).collect();
+                for &verb in link.verbs {
+                    assert!(
+                        verbs.contains(verb),
+                        "missing canonical command {} {verb}",
+                        workspace.name()
+                    );
+                    assert_eq!(
+                        STUDIO_LINKS
+                            .iter()
+                            .filter(|link| link.includes(workspace, verb))
+                            .count(),
+                        1
+                    );
+                }
+            }
+        }
+        assert!(controls.len() >= 30);
     }
 
     #[test]

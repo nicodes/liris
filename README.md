@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3e008de0f87fdd3c7e3d565a118d175e824fb7240e9059efd99120b3caac532e -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7c796d863e8bc10de57758688bcebd8d979d8c69e5b2322a616d59241e60bbcb -->
 
 # Liris
 
@@ -19,7 +19,7 @@ liris commands --limit 10 --offset 10
 
 Each command includes its workspace, verb, syntax and an example. The results are ordered by workspace and verb. All query terms must match. Whitespace, hyphens, underscores and dots separate terms. `total` counts all matches before paging and `count` tells you how many are on this page. Pass `next_offset` as `--offset` until it is null. Page size can range from 1 to 100.
 
-In Studio, choose **Find command** or press **Ctrl+Shift+K** (**Command+Shift+K** on Mac). Type a few words such as `stack mode`, then use the arrow keys to inspect a match. Choose **Copy usage command** to get its `describe` command, or **Copy example** when available. Replace the sample paths and revision before running it. Linked results can take you to a control in the current workspace. Searching and copying leave the project unchanged.
+In Studio, choose **Find command** or press **Ctrl+Shift+K** (**Command+Shift+K** on Mac). Type a few words such as `stack mode`, then use the arrow keys to inspect a match. Choose **Copy usage command** to get its `describe` command, or **Copy example** when available. Replace the sample paths and revision before running it. Linked results can open a control in the active workspace. For example, in Draw, search for `set pattern` and choose **Open Patterns and live effects**. Use **More results** for the next page. If a result needs a different workspace or an unavailable control, you can still copy its command. Searching and opening a control leave the project unchanged.
 
 ## Getting started
 
@@ -1476,6 +1476,20 @@ liris photo render window-views.json west-window.png
 ```
 
 A view can recall visibility, position, and opacity and blend settings. Resizing an object keeps its new size. The preview report lists missing objects, blocked edits and positions managed by a layout. A locked change stops the apply. A replacement with a deleted object's ID stays separate. Keep the native project to preserve these views.
+
+### Export a set of compositions
+
+Open **Layer compositions → Export image set**. Choose a set and image format. **Preview filenames** shows the names in composition order. Check for locked or missing layers, then download one image or a ZIP.
+
+This example uses the two views in `window-views.json` above.
+
+```sh
+liris photo plan-layer-comp-export window-views.json --if-revision 7 --options '{"prefix":"Sky","ids":["late","early"]}'
+liris photo export-layer-comps window-views.json --if-revision 7 --options '{"prefix":"Sky","ids":["late","early"]}' --zip sky-views.zip
+liris photo export-layer-comps window-views.json --if-revision 7 --options '{"format":"jpeg","prefix":"Sky","comments":false}' --directory sky-jpeg
+```
+
+The first image is East window, even if you list its ID last. Omit `ids` to include all views. To export the last applied composition, pass `{"active_only":true}`. Use a new directory or ZIP path. Liris checks for collisions after making the filenames safe. The project stays at the same revision. For a pipeline, `--zip -` writes the archive to standard output.
 
 ## Organize photos before placing them
 

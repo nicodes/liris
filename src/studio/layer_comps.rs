@@ -98,3 +98,100 @@ impl Request {
         }
     }
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportRequest {
+    revision: u64,
+    #[serde(default)]
+    options: liris::LayerCompExportOptions,
+    output: ExportOutput,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ExportOutput {
+    Plan,
+    Image,
+    Zip,
+}
+
+pub(super) fn export(
+    studio: &Studio,
+    project: Option<&str>,
+    body: &[u8],
+    cancelled: &AtomicBool,
+) -> ApiResult<Reply> {
+    let request: ExportRequest = decode(body, "Invalid Layer Comp export request")?;
+    let (info, path) = studio.map_project(project)?;
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("Compositions")
+        .to_owned();
+    let snapshot = ProjectFile::new(path)
+        .read()
+        .map_err(ApiError::unavailable)?;
+    if request.revision != snapshot.revision {
+        return Err(ApiError::edit(ProjectError::Conflict {
+            current_revision: snapshot.revision,
+        }));
+    }
+    if matches!(request.output, ExportOutput::Plan) {
+        let files = snapshot
+            .document
+            .plan_layer_comp_export(&request.options, &stem)
+            .map_err(render_error)?;
+        return Ok(json_reply(
+            StatusCode::OK,
+            json!({"revision":snapshot.revision,"files":files}),
+        ));
+    }
+    let slot = Arc::clone(&studio.png_exports)
+        .try_acquire_owned()
+        .map_err(|_| ApiError::unavailable("Studio is preparing another export. Try again."))?;
+    match request.output {
+        ExportOutput::Image => {
+            let (entry, bytes) = snapshot
+                .document
+                .export_layer_comp_image(&request.options, &stem)
+                .map_err(render_error)?;
+            let media = match request.options.format {
+                liris::LayerCompImageFormat::Png => PNG,
+                liris::LayerCompImageFormat::Jpeg => JPEG,
+            };
+            let name = entry.filename;
+            let fallback: String = name
+                .chars()
+                .map(|ch| if ch.is_ascii() { ch } else { '_' })
+                .collect();
+            let mut reply = attachment(
+                media,
+                Bytes::from_owner(SlottedBody { bytes, _slot: slot }),
+                &fallback,
+            )?;
+            let encoded =
+                percent_encoding::utf8_percent_encode(&name, percent_encoding::NON_ALPHANUMERIC);
+            let disposition = HeaderValue::from_str(&format!(
+                "attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
+            ))
+            .map_err(ApiError::unavailable)?;
+            reply.headers_mut().insert(CONTENT_DISPOSITION, disposition);
+            Ok(reply)
+        }
+        ExportOutput::Zip => {
+            let bytes = snapshot
+                .document
+                .export_layer_comp_zip(&request.options, &stem, || {
+                    cancelled.load(Ordering::Relaxed)
+                })
+                .map_err(render_error)?;
+            attachment(
+                "application/zip",
+                Bytes::from_owner(SlottedBody { bytes, _slot: slot }),
+                &export_filename(&info.filename, None, "-layer-comps.zip"),
+            )
+        }
+        ExportOutput::Plan => unreachable!("handled before acquiring render slot"),
+    }
+}

@@ -21,8 +21,11 @@ pub use draw_animation_import::{
 mod arrange;
 mod artboards;
 mod layer_comps;
-pub use layer_comps::LayerCompReport;
 use layer_comps::LayerComps;
+pub use layer_comps::{
+    LAYER_COMP_EXPORT_MAX_BYTES, LAYER_COMP_EXPORT_MAX_PIXELS, LayerCompExportEntry,
+    LayerCompExportOptions, LayerCompImageFormat, LayerCompReport,
+};
 mod artwork_guides;
 use artwork_guides::ArtworkGuides;
 pub use artwork_guides::{

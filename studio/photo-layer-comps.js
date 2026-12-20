@@ -1,4 +1,4 @@
-/* global $, apply, busy, doc, focusControl, jsonReply, mode, projectPrefix, reloadState, request */
+/* global $, apply, busy, doc, focusControl, jsonReply, mode, projectPrefix, reloadState, request, saveDownload, downloadIsCurrent */
 const PhotoLayerComps = (() => {
   const field = id => $('#photo-comp-' + id)
   const options = ['visibility', 'position', 'appearance']
@@ -48,6 +48,24 @@ const PhotoLayerComps = (() => {
               <button type="submit" id="photo-comp-capture">Capture current</button>
               <button type="button" id="photo-comp-save-options">Save options</button>
             </div>
+            <details id="photo-comp-export">
+              <summary>Export image set</summary>
+              <div class="photo-comp-export-settings">
+                <label>Compositions <select id="photo-comp-export-scope"><option value="all">All compositions</option><option value="selected">Selected composition</option><option value="active">Last applied</option></select></label>
+                <label>Format <select id="photo-comp-export-format"><option value="png">PNG</option><option value="jpeg">JPEG</option></select></label>
+                <label class="photo-comp-prefix">Filename prefix <input id="photo-comp-export-prefix" maxlength="120" placeholder="Project name"></label>
+              </div>
+              <div class="photo-comp-export-options">
+                <label><input type="checkbox" id="photo-comp-export-index" checked> Number files</label>
+                <label><input type="checkbox" id="photo-comp-export-comments" checked> Include comments</label>
+              </div>
+              <div class="photo-comp-actions">
+                <button type="button" id="photo-comp-export-plan">Preview filenames</button>
+                <button type="button" id="photo-comp-export-image">Download image</button>
+                <button type="button" id="photo-comp-export-zip">Download ZIP</button>
+              </div>
+              <ol id="photo-comp-export-names" aria-label="Planned export names" hidden></ol>
+            </details>
             <details id="photo-comp-manage">
               <summary>Manage composition</summary>
               <div class="photo-comp-actions">
@@ -107,8 +125,15 @@ const PhotoLayerComps = (() => {
     field('up').disabled = index <= 0
     field('down').disabled = index < 0 || index === list().length - 1
     field('clear-missing').disabled = !comp?.missing_layers.length
+    const scope = field('export-scope').value
+    const count = scope === 'selected' ? Number(Boolean(comp)) :
+      scope === 'active' ? Number(Boolean(session.data?.last_applied)) : list().length
+    field('export').hidden = !list().length
+    field('export-image').disabled = disabled || count !== 1
+    field('export-plan').disabled = field('export-zip').disabled = disabled || !count
     if (!session.working && stale()) {
       discardPreview()
+      clearExportPlan()
       status('', 'The project changed. Reload before previewing or applying a composition.')
     }
   }
@@ -123,6 +148,7 @@ const PhotoLayerComps = (() => {
     field('missing').textContent = comp?.missing_layers.length ? `Missing layers or groups: ${comp.missing_layers.join(', ')}` : ''
     field('missing').hidden = !field('missing').textContent
     discardPreview()
+    clearExportPlan()
     sync()
   }
 
@@ -233,6 +259,72 @@ const PhotoLayerComps = (() => {
     }
   }
 
+  function clearExportPlan() {
+    field('export-names').replaceChildren()
+    field('export-names').hidden = true
+  }
+
+  async function exportCompositions(output) {
+    const current = session
+    if (!current || stale() || current.working || !list().length) return
+    const revision = current.revision
+    const scope = field('export-scope').value
+    const options = {
+      format: field('export-format').value,
+      index: field('export-index').checked,
+      comments: field('export-comments').checked,
+    }
+    const prefix = field('export-prefix').value.trim()
+    if (prefix) options.prefix = prefix
+    if (scope === 'selected') {
+      const comp = selected()
+      if (!comp) return
+      options.ids = [comp.id]
+    }
+    if (scope === 'active') options.active_only = true
+    current.working = true
+    sync()
+    status(output === 'plan' ? 'Preparing filenames…' : 'Preparing download…')
+    const send = kind => fetch(projectPrefix + '/export-layer-comps', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({revision, options, output: kind}),
+    })
+    try {
+      const plan = await jsonReply(await send('plan'))
+      if (stale()) throw new Error('Reload the current project before exporting.')
+      const rows = plan.files.map(file => {
+        const item = document.createElement('li')
+        const notes = []
+        if (file.report.missing.length) notes.push(`missing ${file.report.missing.join(', ')}`)
+        if (file.report.locked.length) notes.push(`locked ${file.report.locked.join(', ')}`)
+        if (file.report.position_skipped.length) notes.push(`position kept for ${file.report.position_skipped.join(', ')}`)
+        item.textContent = notes.length ? `${file.filename} (${notes.join(' · ')})` : file.filename
+        return item
+      })
+      field('export-names').replaceChildren(...rows)
+      field('export-names').hidden = false
+      if (output === 'plan') {
+        status(`${plan.files.length} ${plan.files.length === 1 ? 'image' : 'images'} planned.`)
+        return
+      }
+      if (plan.files.some(file => file.report.locked.length)) throw new Error('Unlock the listed objects before downloading.')
+      const response = await send(output)
+      if (!response.ok) await jsonReply(response)
+      const blob = await response.blob()
+      const filename = output === 'zip' ? 'layer-compositions.zip' : plan.files[0].filename
+      if (await downloadIsCurrent(revision, () => session === current && !stale())) {
+        saveDownload(blob, filename)
+        status('Download ready.')
+      }
+    } catch (error) {
+      status('', error.message)
+    } finally {
+      current.working = false
+      sync()
+    }
+  }
+
   function navigate(step) {
     const comps = list()
     const current = comps.findIndex(comp => comp.id === session?.data?.last_applied)
@@ -277,6 +369,10 @@ const PhotoLayerComps = (() => {
     on('up', () => selectEdit('reorder', 'Composition moved.', comp => ({index: list().indexOf(comp) - 1})))
     on('down', () => selectEdit('reorder', 'Composition moved.', comp => ({index: list().indexOf(comp) + 1})))
     on('clear-missing', () => selectEdit('clear_missing', 'Missing entries cleared.'))
+    for (const output of ['plan', 'image', 'zip']) on('export-' + output, () => exportCompositions(output))
+    for (const input of ['scope', 'format', 'prefix', 'index', 'comments']) {
+      field('export-' + input).addEventListener('input', () => { clearExportPlan(); sync() })
+    }
     on('remove', () => selectEdit('remove', 'Composition removed.'))
     field('dialog').addEventListener('cancel', event => { if (session?.working) event.preventDefault() })
     field('dialog').addEventListener('close', () => {
