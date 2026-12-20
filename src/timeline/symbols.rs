@@ -693,7 +693,8 @@ impl Document {
             ) || (composition
                 && matches!(
                     change,
-                    Change::PlaceComposition(_)
+                    Change::ShiftDrawKeys(_)
+                        | Change::PlaceComposition(_)
                         | Change::SetCompositionInstance(_)
                         | Change::Slip { .. }
                         | Change::MoveSpan { .. }

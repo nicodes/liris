@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7e776572aadc2e3f60dfe461e84401d5af2535be05e30bc842875f87d074933a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b6b5e7938364e824e6576bca935902727a87d64a7477244a640200c29ab19515 -->
 
 # Liris
 
@@ -258,6 +258,17 @@ liris docs export-pdf survey.json marked.pdf --if-revision 1
 ```
 
 Ordinary PDF export and ordered page extraction write placed text as selectable page content. Reopen the original Liris project to edit the placement. Image-only redaction paints placed text before applying the mask. A page with pending redactions is closed to new placement and editing. Remove editable labels before duplicating their page.
+
+### Shift selected Draw keys together
+
+Open **Draw → Shift keys**, or **Shift scene keys** in Scene artwork. Pick a layer, select the key channels to move, and enter a signed frame shift. **Preview shift** shows one common delta, limiting keys or timeline boundary, and the destination frames. **Apply shift** saves one Undo step. Values and their outgoing easing move together.
+
+```text
+liris draw preview-shift-keys motion.json '{"id":"needle","by":5,"keys":[{"frame":3,"property":"x"},{"frame":3,"property":"rotation"}]}' --if-revision 4
+liris draw shift-keys motion.json '{"id":"needle","by":5,"keys":[{"frame":3,"property":"x"},{"frame":3,"property":"rotation"}]}' --if-revision 4
+```
+
+Use `--scene ID` for zero-based local scene frames. A shift stops before an unselected key on the same channel. Shape keys with defined hints and position moves through a motion path require separate editing.
 
 ### Leave a project note
 

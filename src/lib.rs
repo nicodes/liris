@@ -333,6 +333,7 @@ pub use timeline::{
     AUDIO_KEY_MAX_FRAMES, AudioKeyChannel, AudioKeyFrame, AudioKeyOptions, AudioKeyPlan,
     AudioKeyProperty, AudioKeyRequest,
 };
+pub use timeline::{DrawKeyShift, DrawKeyShiftReport, MAX_SHIFT_DRAW_KEYS};
 use timeline::{KeyEasing, KeyProperty, Keyframe, Timeline};
 pub use timeline::{
     LevelCapture, LevelControl, LevelControlEdit, LevelLink, LevelProperty, MAX_LEVEL_CONTROL_ROWS,
@@ -1648,6 +1649,7 @@ enum Change {
         #[serde(default, deserialize_with = "present")]
         easing: Option<Box<KeyEasing>>,
     },
+    ShiftDrawKeys(timeline::DrawKeyShift),
     RemoveKey {
         id: String,
         frame: u32,
@@ -2026,6 +2028,7 @@ impl Change {
             | Self::Adjust { id, .. }
             | Self::SetKey { id, .. }
             | Self::RemoveKey { id, .. }
+            | Self::ShiftDrawKeys(timeline::DrawKeyShift { id, .. })
             | Self::SetMotionPath(timeline::MotionPathEdit { id, .. })
             | Self::SetGuide { id, .. }
             | Self::DetachMotionGuide { id, .. }
@@ -3576,6 +3579,7 @@ impl Document {
                     },
                 )?;
             }
+            Change::ShiftDrawKeys(edit) => self.shift_draw_keys(edit)?,
             Change::RemoveKey {
                 id,
                 frame,

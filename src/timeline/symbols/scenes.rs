@@ -279,6 +279,14 @@ impl Document {
         self.validate_draw_scenes()
     }
 
+    pub(crate) fn draw_scene_scope_for_shift(&self, id: &str) -> Result<Document, String> {
+        self.draw_scenes
+            .as_ref()
+            .ok_or("Document has no Draw scenes")?
+            .find(id)?;
+        self.symbols_library()?.find(id)?.scope(self.symbol_fps())
+    }
+
     pub(crate) fn edit_draw_scene(&mut self, edit: SceneEdit) -> Result<(), String> {
         if let SceneEdit::Edit { id, changes } = edit {
             self.draw_scenes

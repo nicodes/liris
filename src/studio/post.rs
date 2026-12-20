@@ -58,6 +58,7 @@ impl Studio {
             | Post::PreviewColors(..)
             | Post::Prototype(..)
             | Post::PreviewEdit(..)
+            | Post::PreviewDrawKeyShift(..)
             | Post::PreviewUnpackComposition(..) => self.post_artwork(action, body),
             Post::AssetLink(..)
             | Post::SketchDesign(..)
@@ -882,6 +883,26 @@ impl Studio {
                 }
                 .map_err(render_error)?;
                 Ok(json_reply(StatusCode::OK, output))
+            }
+            Post::PreviewDrawKeyShift(project) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let request: PreviewDrawKeyShift = decode(&body, "Invalid Draw key shift preview")?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != request.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let plan = snapshot
+                    .document
+                    .preview_draw_key_shift(request.scene.as_deref(), &request.edit)
+                    .map_err(ApiError::invalid)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":snapshot.revision,"plan":plan}),
+                ))
             }
             Post::PreviewUnpackComposition(project) => {
                 use base64::{Engine, engine::general_purpose::STANDARD};

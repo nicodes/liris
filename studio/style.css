@@ -172,9 +172,18 @@ dialog button{background:#ffffff0d}
   #inspector .mobile{display:inline-flex}
   #stage{--pad:24px}
 }
+#editor[data-workspace="draw"] .bar .brand{flex:none}
+@container (max-width:1120px){
+  #editor[data-workspace="draw"] .bar .progress span{display:none}
+  #editor[data-workspace="draw"] .export-actions > :is(#draw-shift-open,#draw-scenes-open,#symbols-open){font-size:11px;padding-inline:6px}
+}
+@container (max-width:760px){
+  #editor[data-workspace="draw"] .bar .brand-suite{display:none}
+  #editor[data-workspace="draw"] .bar [data-board-export]{font-size:0;gap:0;padding:7px}
+}
 @container (max-width:760px){
   #editor[data-workspace="sculpt"] .bar .brand{flex:none}
-  #editor:is([data-workspace="draw"],[data-workspace="sculpt"]) .bar .progress span{display:none}
+  #editor[data-workspace="sculpt"] .bar .progress span{display:none}
 }
 @container (max-width:640px){
   #inspector{position:absolute;right:10px;top:6px;bottom:12px;z-index:5;border:1px solid var(--line);border-radius:8px;box-shadow:0 4px 12px #0003}
@@ -4899,3 +4908,12 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #pdf-place-text-form label{display:grid;gap:4px;min-width:0}
 .pdf-place-text-position{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,92px),1fr));gap:8px}
 #pdf-place-text-form .pdf-actions{flex-wrap:wrap}
+
+#draw-shift-keys{box-sizing:border-box;width:min(430px,calc(100vw - 20px));max-height:calc(100dvh - 20px);overflow:auto}
+#draw-shift-form{display:grid;gap:8px}
+#draw-shift-form select{width:100%}
+#draw-shift-selection{min-width:0}
+#draw-shift-options,#draw-shift-moves{max-height:160px;overflow:auto}
+#draw-shift-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(107px,1fr));gap:3px 8px}
+#draw-shift-options label{display:flex;align-items:baseline;gap:4px}
+#draw-shift-result{overflow-wrap:anywhere}

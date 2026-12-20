@@ -522,6 +522,11 @@ pub(super) fn help() -> Value {
         "export":"GET [PROJECT_PREFIX]/report.pdf?revision=N",
         "scope":crate::report_cli::help()
     });
+    help["draw_key_shift"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-shift-keys",
+        "request":{"revision":4,"scene":"dial","edit":{"id":"needle","by":5,"keys":[{"frame":3,"property":"x"}]}},
+        "apply":{"op":"shift_draw_keys","id":"needle","by":5,"keys":[{"frame":3,"property":"x"}]}
+    });
     help["pdf_routes"] = json!({
         "edit":"POST [PROJECT_PREFIX]/apply",
         "preview":"GET [PROJECT_PREFIX]/pdf-page.svg?revision=N&page=ID",
@@ -3773,6 +3778,14 @@ struct Revision {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PreviewDrawKeyShift {
+    revision: u64,
+    scene: Option<String>,
+    edit: liris::DrawKeyShift,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PreviewUnpackComposition {
     revision: u64,
     id: String,
@@ -4215,6 +4228,7 @@ enum Post {
     PlaceMov(Option<String>, MovPlacement),
     PreviewEdit(Option<String>),
     PreviewUnpackComposition(Option<String>),
+    PreviewDrawKeyShift(Option<String>),
     PreviewRepair(Option<String>),
     PhotoPerspectivePreview(Option<String>),
     PhotoLensPreview(Option<String>),
@@ -5292,6 +5306,14 @@ impl Post {
                         return Err(ApiError::invalid("Lens preview takes JSON options"));
                     }
                     return Ok(Self::PhotoLensPreview(id.map(str::to_owned)));
+                }
+                if operation == "preview-shift-keys" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid(
+                            "Draw key shift preview takes JSON options",
+                        ));
+                    }
+                    return Ok(Self::PreviewDrawKeyShift(id.map(str::to_owned)));
                 }
                 if operation == "preview-unpack-composition" {
                     if query.is_some() {
@@ -7215,6 +7237,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/publication-artwork-batch.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/draw-shift-keys.js" => (
+            include_bytes!("../studio/draw-shift-keys.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/draw-scenes.js" => (
             include_bytes!("../studio/draw-scenes.js"),
             "text/javascript; charset=utf-8",
@@ -8070,6 +8096,11 @@ where
             JSON,
             liris::ACTION_MAX_BYTES + 16 * 1024,
             "Expected a bounded action recipe JSON request",
+        ),
+        Post::PreviewDrawKeyShift(..) => (
+            JSON,
+            crate::draw_shift_keys_cli::MAX_REQUEST_BYTES,
+            "Expected bounded Draw key shift options",
         ),
         Post::PreviewUnpackComposition(..) => {
             (JSON, 4096, "Expected bounded composition unpack options")

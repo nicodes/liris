@@ -47,6 +47,7 @@ function symbolLibraryMarkup() {
           <div class="symbol-actions">
             <button id="symbols-artwork-save" type="submit" class="cta">Save layer</button>
             <button id="symbols-key" type="button">Set motion key here</button>
+            <button id="symbols-shift" type="button" hidden>Shift scene keys</button>
             <button id="symbols-layer-delete" type="button">Delete layer</button>
           </div>
         </form>
@@ -245,6 +246,8 @@ function createSymbolStudio(hooks) {
     node('artwork-save').disabled ||= Boolean(layer?.locked)
     node('layer-delete').disabled ||= !layer || layer.locked
     node('key').disabled ||= !layer || layer.locked
+    node('shift').hidden=!sceneId
+    node('shift').disabled=disabled || !layer?.keyframes?.length || Boolean(layer?.locked)
     node('place').disabled ||= !target.value
     node('instance-save').disabled ||= !target.value || Boolean(instance?.locked || instance?.track_locked)
     artwork.elements.kind.disabled=Boolean(layer)
@@ -324,6 +327,7 @@ function createSymbolStudio(hooks) {
     apply([scoped(changes)])
   })
   node('layer-delete').addEventListener('click',()=>{if(picked())apply([scoped({op:'delete',id:layerId})])})
+  node('shift').addEventListener('click',()=>hooks.shiftKeys(sceneId,layerId))
   node('key').addEventListener('click',()=>{
     const {x,y,opacity,ease}=read(artwork,['x','y','opacity','ease'])
     if(picked()&&Number.isFinite(x)&&Number.isFinite(y)&&Number.isFinite(opacity))

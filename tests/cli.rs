@@ -41747,6 +41747,137 @@ fn photo_actions_transfer_and_commit_one_guarded_edit_after_exact_preview() {
 }
 
 #[test]
+fn draw_key_shift_clamps_together_and_preserves_unselected_channels_and_curves() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    let deny = |args: &[&str]| workspace.workspace_fails("draw", args);
+    draw(&["new", PROJECT, "--width", "144", "--height", "96"]);
+    let keys = json!([
+        {"op":"set_timeline","fps":12,"frames":9},
+        {"op":"create","kind":"rectangle","id":"needle","x":8,"y":8,"width":12,"height":10,"fill":"#c84c36"},
+        {"op":"set_key","id":"needle","frame":0,"x":8,"rotation":0},
+        {"op":"set_key","id":"needle","frame":3,"x":30,"rotation":12,"y":20,"easing":{"x":[0.25,0.6,0.8,0.9],"y":"hold"}},
+        {"op":"set_key","id":"needle","frame":5,"y":28,"easing":{"y":"ease-in"}},
+        {"op":"set_key","id":"needle","frame":6,"x":64},
+        {"op":"set_key","id":"needle","frame":8,"x":82,"rotation":27},
+    ]);
+    draw(&["apply", PROJECT, &keys.to_string(), "--if-revision", "0"]);
+    let initial = draw(&["inspect", PROJECT])["layers"][0]["keyframes"].clone();
+    let input = |by| {
+        json!({"id":"needle","by":by,"keys":[
+            {"frame":3,"property":"x"},{"frame":3,"property":"rotation"}
+        ]})
+        .to_string()
+    };
+    let project = workspace.0.join(PROJECT);
+    let original = fs::read(&project).unwrap();
+    let preview = draw(&[
+        "preview-shift-keys",
+        PROJECT,
+        &input(5),
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(preview["plan"]["applied"], 2);
+    assert_eq!(preview["plan"]["minimum"], -2);
+    assert_eq!(preview["plan"]["moves"][1]["to"], 5);
+    assert_eq!(
+        draw(&[
+            "preview-shift-keys",
+            PROJECT,
+            &input(-8),
+            "--if-revision",
+            "1"
+        ])["plan"]["applied"],
+        -2
+    );
+    deny(&["shift-keys", PROJECT, &input(5)]);
+    deny(&["shift-keys", PROJECT, &input(5), "--if-revision", "0"]);
+    deny(&["shift-keys", PROJECT, &input(0), "--if-revision", "1"]);
+    assert_eq!(fs::read(&project).unwrap(), original);
+    let saved = draw(&["shift-keys", PROJECT, &input(5), "--if-revision", "1"]);
+    assert_eq!(saved["plan"], preview["plan"]);
+    assert_eq!(saved["revision"], 2);
+    let edited = draw(&["inspect", PROJECT])["layers"][0]["keyframes"].clone();
+    assert_eq!(edited[1], json!({"frame":3,"y":20.0,"easing":{"y":"hold"}}));
+    assert_eq!(
+        edited[2],
+        json!({"frame":5,"x":30.0,"y":28.0,"rotation":12.0,
+        "easing":{"x":[0.25,0.6,0.8,0.9],"y":"ease-in"}})
+    );
+    assert_eq!(edited[3], initial[3]);
+    assert_eq!(
+        draw(&["sample", PROJECT, "--frame", "5"])["layers"][0]["x"],
+        30.0
+    );
+    draw(&["undo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(
+        draw(&["inspect", PROJECT])["layers"][0]["keyframes"],
+        initial
+    );
+}
+
+#[test]
+fn draw_scene_key_shift_uses_local_bounds_and_accepts_scoped_batch_edits() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    draw(&["new", PROJECT, "--width", "144", "--height", "96"]);
+    draw(&[
+        "edit-draw-scene",
+        PROJECT,
+        r#"{"action":"create","id":"lead","name":"Lead","frames":3}"#,
+        "--if-revision",
+        "0",
+    ]);
+    draw(&[
+        "edit-draw-scene",
+        PROJECT,
+        r#"{"action":"create","id":"dial","name":"Dial","frames":5}"#,
+        "--if-revision",
+        "1",
+    ]);
+    let fixture = json!({"action":"edit","id":"dial","changes":[
+        {"op":"create","kind":"rectangle","id":"needle","x":8,"y":8,"width":12,"height":10,"fill":"#c84c36"},
+        {"op":"set_key","id":"needle","frame":1,"x":12},
+        {"op":"set_key","id":"needle","frame":2,"shape":{"kind":"rectangle","width":23,"height":10,"fill":"#c84c36"}},
+    ]});
+    draw(&[
+        "edit-draw-scene",
+        PROJECT,
+        &fixture.to_string(),
+        "--if-revision",
+        "2",
+    ]);
+    let edit = json!({"id":"needle","by":5,"keys":[{"frame":1,"property":"x"},{"frame":2,"property":"shape"}]});
+    let preview = draw(&[
+        "preview-shift-keys",
+        PROJECT,
+        &edit.to_string(),
+        "--scene",
+        "dial",
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(preview["plan"]["applied"], 2);
+    assert_eq!(preview["plan"]["scene"], "dial");
+    assert_eq!(preview["plan"]["moves"][1]["to"], 4);
+    let mut change = edit;
+    change["op"] = json!("shift_draw_keys");
+    let batch =
+        json!([{"op":"edit_draw_scene","edit":{"action":"edit","id":"dial","changes":[change]}}]);
+    draw(&["apply", PROJECT, &batch.to_string(), "--if-revision", "3"]);
+    let after = draw(&["read-symbol", PROJECT, "dial"]);
+    let keys = &after["layers"][0]["keyframes"];
+    assert_eq!(keys[0]["frame"], 3);
+    assert_eq!(keys[0]["x"], 12.0);
+    assert_eq!(keys[1]["frame"], 4);
+    assert_eq!(keys[1]["shape"]["width"], 23.0);
+    draw(&["undo", PROJECT, "--if-revision", "4"]);
+    let before = draw(&["read-symbol", PROJECT, "dial"]);
+    assert_eq!(before["layers"][0]["keyframes"][0]["frame"], 1);
+}
+
+#[test]
 fn draw_scene_sequence_reuses_native_rendering_and_retains_global_audio_and_keys() {
     let workspace = Workspace::new();
     let draw = |args: &[&str]| workspace.workspace_ok("draw", args);

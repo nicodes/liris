@@ -36,7 +36,9 @@ pub use saved_tracks::{VIDEO_MAX_TRACKS_PER_KIND, VIDEO_TRACK_MAX_NAME_CHARS};
 pub(crate) mod expression;
 mod motion_path;
 pub(crate) mod motion_scene;
+mod shift_keys;
 pub(crate) use motion_path::MotionPathEdit;
+pub use shift_keys::{DrawKeyShift, DrawKeyShiftReport, MAX_SHIFT_DRAW_KEYS};
 mod shape;
 pub(crate) use lanes::VideoLane;
 pub(crate) use shape::{HintEdit, HintSide};
@@ -381,7 +383,7 @@ pub(super) struct Keyframe {
     pub(super) easing: Option<Box<KeyEasing>>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum KeyProperty {
     X,
