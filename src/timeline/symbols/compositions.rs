@@ -5,6 +5,9 @@ use serde_json::{Value, json};
 
 use crate::{Document, Layer, present};
 
+mod unpack;
+pub(crate) use unpack::UnpackComposition;
+
 use super::{
     Definition, EditSymbol, Instance, LayerSpan, MAX_LOCAL_LAYERS, MAX_SYMBOL_FRAMES, Playback,
     valid_id,

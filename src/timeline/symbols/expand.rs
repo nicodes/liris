@@ -139,7 +139,7 @@ impl Expander<'_> {
     }
 }
 
-fn group_from_instance(
+pub(super) fn group_from_instance(
     layer: Layer,
     members: Vec<String>,
     transform: Matrix,

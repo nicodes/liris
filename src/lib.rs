@@ -1137,6 +1137,7 @@ enum Change {
     SetSymbolInstance(timeline::symbols::SetSymbolInstance),
     EditSymbol(timeline::symbols::EditSymbol),
     Precompose(timeline::symbols::compositions::Precompose),
+    UnpackComposition(timeline::symbols::compositions::UnpackComposition),
     PlaceComposition(timeline::symbols::compositions::PlaceComposition),
     SetCompositionInstance(timeline::symbols::compositions::SetCompositionInstance),
     EditComposition(timeline::symbols::EditSymbol),
@@ -2015,6 +2016,7 @@ impl Change {
             | Self::BindColor { id, .. }
             | Self::UnbindColor { id, .. }
             | Self::SetSymbolInstance(timeline::symbols::SetSymbolInstance { id, .. })
+            | Self::UnpackComposition(timeline::symbols::compositions::UnpackComposition { id })
             | Self::SetCompositionInstance(
                 timeline::symbols::compositions::SetCompositionInstance { id, .. },
             ) => Some(id),
@@ -2470,6 +2472,7 @@ impl Document {
                         | Change::EditMulticam { .. }
                         | Change::PlaceSymbol(_)
                         | Change::Precompose(_)
+                        | Change::UnpackComposition(_)
                         | Change::PlaceComposition(_)
                         | Change::SetCompositionInstance(_)
                         | Change::MoveToTrack { .. }
@@ -2985,6 +2988,7 @@ impl Document {
             Change::SetSymbolInstance(args) => self.set_symbol_instance(args)?,
             Change::EditSymbol(args) => self.edit_symbol(args)?,
             Change::Precompose(args) => self.precompose(args)?,
+            Change::UnpackComposition(args) => self.unpack_composition(args)?,
             Change::PlaceComposition(args) => self.place_composition(args)?,
             Change::SetCompositionInstance(args) => self.set_composition_instance(args)?,
             Change::EditComposition(args) => self.edit_composition(args)?,

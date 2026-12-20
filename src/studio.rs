@@ -3601,6 +3601,14 @@ struct Revision {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PreviewUnpackComposition {
+    revision: u64,
+    id: String,
+    frame: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PreviewEdit {
     revision: u64,
     change: Value,
@@ -4029,6 +4037,7 @@ enum Post {
     PlaceSequence(Option<String>),
     PlaceMov(Option<String>, MovPlacement),
     PreviewEdit(Option<String>),
+    PreviewUnpackComposition(Option<String>),
     PreviewRepair(Option<String>),
     PhotoPerspectivePreview(Option<String>),
     PhotoLensPreview(Option<String>),
@@ -5076,6 +5085,14 @@ impl Post {
                         return Err(ApiError::invalid("Lens preview takes JSON options"));
                     }
                     return Ok(Self::PhotoLensPreview(id.map(str::to_owned)));
+                }
+                if operation == "preview-unpack-composition" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid(
+                            "Composition unpack preview takes JSON options",
+                        ));
+                    }
+                    return Ok(Self::PreviewUnpackComposition(id.map(str::to_owned)));
                 }
                 if operation == "preview-edit" {
                     if query.is_some() {
@@ -7801,6 +7818,9 @@ where
             liris::ACTION_MAX_BYTES + 16 * 1024,
             "Expected a bounded action recipe JSON request",
         ),
+        Post::PreviewUnpackComposition(..) => {
+            (JSON, 4096, "Expected bounded composition unpack options")
+        }
         Post::PhotoLensPreview(..) => (
             JSON,
             1024,

@@ -14,8 +14,14 @@ pub(crate) fn positions(verb: &str) -> Option<usize> {
         | "add-composition"
         | "set-composition"
         | "remove-composition"
-        | "set-composition-instance" => Some(1),
-        "precompose" | "place-composition" | "edit-composition" | "render-composition" => Some(2),
+        | "set-composition-instance"
+        | "read-composition-unpack"
+        | "unpack-composition" => Some(1),
+        "precompose"
+        | "place-composition"
+        | "edit-composition"
+        | "render-composition"
+        | "preview-unpack-composition" => Some(2),
         _ => None,
     }
 }
@@ -24,7 +30,11 @@ pub(crate) fn is_edit(verb: &str) -> bool {
     positions(verb).is_some()
         && !matches!(
             verb,
-            "read-compositions" | "read-composition" | "render-composition"
+            "read-compositions"
+                | "read-composition"
+                | "render-composition"
+                | "read-composition-unpack"
+                | "preview-unpack-composition"
         )
 }
 
@@ -83,6 +93,21 @@ pub(crate) fn read(verb: &str, snapshot: &Snapshot, args: &[String]) -> Result<O
     let mut result = match (verb, args) {
         ("read-compositions", []) => snapshot.document.read_compositions(),
         ("read-composition", [id]) => snapshot.document.read_composition(id)?,
+        ("read-composition-unpack", [id]) => snapshot.document.inspect_unpack_composition(id)?,
+        ("preview-unpack-composition", [id, output, flag, value]) if flag == "--frame" => {
+            let frame = super::frame_number(value)?;
+            let (png, plan) = snapshot
+                .document
+                .preview_unpack_composition_frame(id, frame)?;
+            if output == "-" {
+                return write_binary_stdout(&png);
+            }
+            crate::jpeg_cli::check_extension(output, false)?;
+            snapshot
+                .write_composition_unpack_preview(Path::new(output), &png)
+                .map_err(|error| error.to_string())?;
+            json!({"id":id,"output":output,"frame":frame,"bytes":png.len(),"plan":plan})
+        }
         ("render-composition", [id, output, flags @ ..]) => {
             let frame = match flags {
                 [] => 0,
@@ -135,6 +160,27 @@ pub(crate) fn describe(verb: &str) -> (Vec<Value>, Vec<Value>, &'static str, Str
         }
         "read-compositions" => (vec![], vec![], "", "cut.json".into()),
         "read-composition" => (vec![id()], vec![], "ID", example("opening")),
+        "read-composition-unpack" => (
+            vec![instance()],
+            vec![],
+            "ID",
+            example("opening-1 --if-revision 2"),
+        ),
+        "preview-unpack-composition" => (
+            vec![
+                instance(),
+                argument("output", "new-png-file-or-stdout", true),
+            ],
+            vec![option("frame", "zero-based-stage-frame", true)],
+            "ID OUTPUT.png|- --frame N --if-revision N",
+            example("opening-1 reviewed.png --frame 12 --if-revision 2"),
+        ),
+        "unpack-composition" => (
+            vec![instance()],
+            vec![],
+            "ID --if-revision N",
+            example("opening-1 --if-revision 2"),
+        ),
         "render-composition" => (
             vec![id(), argument("output", "new-svg-file-or-stdout", true)],
             vec![option("frame", "zero-based-composition-frame", false)],
@@ -179,6 +225,8 @@ pub(crate) fn help() -> Value {
         "edit":"Use edit-composition with ordinary layer, keyframe, position, span, split, slip and nested placement batch changes. Compositions keep independent picture artwork, including plain vectors, stills and PNG or MOV sequences already embedded in the project.",
         "scope":"Nested audio, linked footage, live text, Smart Objects, separate frame rates and grouped root selections are outside this scope. Unlink audio or place video-only to precompose its picture. Caption tracks and existing stage audio and text stay on the stage.",
         "output":"Composition viewports clip their contents. Render the stage as a still or native MOV, APNG or frame sequence. Editable timeline interchange does not port compositions.",
+        "unpack":"Expand a visible root composition into one editable group with its original viewport clip. The definition and other instances stay available. Child ranges are translated from the signed source origin and cropped to the instance's parent span. Read the proposed IDs, then preview a stage frame without saving. The preview requires that frame's PNG to remain byte-identical.",
+        "unpack_scope":"Static normal instances at native size support translation and flat normal vector, still and sequence layers with no child animation, masks, or nested instances. Locked content, saved instance track ownership, referenced layers, and unsupported motion or layer composition state prevent the edit.",
         "limits":{"frames":MAX_SYMBOL_FRAMES,"nesting":MAX_SYMBOL_DEPTH,"nodes":MAX_SYMBOL_NODES,"nested_source_pixels_per_frame":MAX_COMPOSITION_PIXELS},
         "batch_example":[{"op":"precompose","id":"opening","instance":"opening-1","name":"Opening","layers":["shot","mark"]},
             {"op":"place_composition","id":"second","composition":"opening","start":20,"source_in":2}]

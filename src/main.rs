@@ -2351,6 +2351,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 verb,
                 "preview-repair"
                     | "set-board-color-mode"
+                    | "preview-unpack-composition"
+                    | "unpack-composition"
                     | "set-prototype-boolean"
                     | "clear-prototype-boolean"
                     | "show-pivot-details"
@@ -6157,6 +6159,13 @@ fn run() -> Result<Option<Value>> {
         );
         input.drain(i..i + 2);
     }
+    if matches!(
+        op.as_str(),
+        "preview-unpack-composition" | "unpack-composition"
+    ) && expected.is_none()
+    {
+        return Err("Composition unpack preview and apply require --if-revision".into());
+    }
     let args = &input[..];
     if workspace == Workspace::Sculpt && sculpt_cli::physics::VERBS.contains(&op.as_str()) {
         return sculpt_cli::physics::run(&project, &op, args, expected).map(Some);
@@ -6214,6 +6223,8 @@ fn run() -> Result<Option<Value>> {
             | "read-cameras"
             | "read-mixer"
             | "read-compositions"
+            | "read-composition-unpack"
+            | "preview-unpack-composition"
             | "read-composition"
             | "render-composition"
             | "read-symbols"
@@ -6401,9 +6412,11 @@ fn run() -> Result<Option<Value>> {
             "read-review" => {
                 Err("Expected liris docs read-review PROJECT [--if-revision N]".into())
             }
-            "read-compositions" | "read-composition" | "render-composition" => {
-                video::compositions::read(&op, &snapshot, args)
-            }
+            "read-compositions"
+            | "read-composition"
+            | "render-composition"
+            | "read-composition-unpack"
+            | "preview-unpack-composition" => video::compositions::read(&op, &snapshot, args),
             "read-symbols" | "read-symbol" | "render-symbol" => {
                 video::symbols::read(&op, &snapshot, args)
             }

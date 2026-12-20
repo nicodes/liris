@@ -63,6 +63,18 @@ function videoCompositionDialog() {
         </div>
       </form>
     </details>
+    <section id="composition-unpack-pane" aria-labelledby="composition-unpack-heading" hidden>
+      <h3 id="composition-unpack-heading">Unpack selected instance</h3>
+      <div class="symbol-actions">
+        <label>Stage frame<input id="composition-unpack-frame" type="number" min="0" step="1" required></label>
+        <button id="composition-unpack-preview" type="button">Preview unpack</button>
+        <button id="composition-unpack-apply" type="button" disabled>Unpack into editable group</button>
+      </div>
+      <figure id="composition-unpack-review" hidden>
+        <img id="composition-unpack-image" alt="Stage frame after the proposed unpack">
+        <figcaption id="composition-unpack-caption"></figcaption>
+      </figure>
+    </section>
     <div class="symbol-actions symbol-footer">
       <button id="composition-reload" type="button" hidden>Load latest values</button>
       <button id="composition-close" type="button">Close</button>
@@ -75,6 +87,12 @@ function createCompositionEditor(hooks) {
   const dialog=node('dialog'), picker=node('select'), frame=node('frame')
   const definition=node('definition'), precompose=node('precompose-form'), layerForm=node('layer-form'), placement=node('placement')
   let revision, id='', scope, layerId='', creating=false, busy=false, loading=false, readFailed=false, ticket=0
+  let unpackReview=null, unpackRequest=0, unpacking=false
+  function clearUnpack() {
+    unpackReview=null
+    node('unpack-review').hidden=true
+    node('unpack-image').removeAttribute('src')
+  }
   const state=()=>hooks.state()
   const definitions=()=>Object.entries(state()?.symbols?.definitions||{}).filter(([,item])=>item.composition)
   const current=()=>scope?.layers.find(layer=>layer.id===layerId)
@@ -145,6 +163,12 @@ function createCompositionEditor(hooks) {
       start:timed?active.span.start:hooks.frame(),end:timed?active.span.end:'',
       source_in:timed?active.span.start-instance.source_origin:0,x:timed?active.x:0,y:timed?active.y:0})
     node('trim-instance').hidden=!timed
+    node('unpack-pane').hidden=!timed
+    clearUnpack()
+    const field=node('unpack-frame')
+    field.max=state().timeline.frames-1
+    if (timed) field.value=active.span.start<=hooks.frame()&&hooks.frame()<active.span.end?hooks.frame():active.span.start
+
     paintStageLayers()
     paintLayer()
     drawPose()
@@ -188,6 +212,10 @@ function createCompositionEditor(hooks) {
     for(const key of ['layer-move','save-layer','slip'])node(key).disabled ||= !layer||Boolean(layer.locked)
     node('place').disabled ||= !placement.elements.source.value
     node('trim-instance').disabled ||= Boolean(selected()?.locked||selected()?.track_locked)
+    if (unpackReview&&(unpackReview.revision!==state().revision||unpackReview.id!==selected()?.id)) clearUnpack()
+    node('unpack-preview').disabled=locked||unpacking||Boolean(selected()?.locked||selected()?.track_locked)
+    node('unpack-apply').disabled=locked||unpacking||!unpackReview
+
     for (const field of [definition.elements.width,definition.elements.height])field.disabled=!creating
   }
   async function commit(changes,next=id) {
@@ -209,6 +237,38 @@ function createCompositionEditor(hooks) {
     load(selected()?.instance?.symbol||id)
   })
   node('close').addEventListener('click',()=>dialog.close())
+  dialog.addEventListener('close',()=>{unpackRequest++;unpacking=false;clearUnpack()})
+  node('unpack-frame').addEventListener('input',()=>{unpackRequest++;unpacking=false;clearUnpack();sync()})
+  node('unpack-preview').addEventListener('click',async()=>{
+    const active=selected(), field=node('unpack-frame')
+    if (busy||loading||unpacking||!active?.instance||revision!==state().revision||!field.reportValidity()) return
+    clearUnpack()
+    const request=++unpackRequest, expected=revision
+    unpacking=true
+    report('Checking the unpacked stage frame…')
+    sync()
+    try {
+      const reviewed=await hooks.unpack(active.id,expected,field.valueAsNumber)
+      if (unpackRequest!==request||!dialog.open||state().revision!==expected||selected()?.id!==active.id) return
+      if (reviewed.revision!==expected||reviewed.plan?.instance!==active.id||!reviewed.png) throw Error('Studio did not return the requested unpack preview.')
+      unpackReview={id:active.id,revision:expected}
+      node('unpack-image').src='data:image/png;base64,'+reviewed.png
+      const count=reviewed.plan.children.length, omitted=reviewed.plan.omitted_outside_span.length
+      node('unpack-caption').textContent=`Frame ${reviewed.frame} is unchanged. ${count} editable ${count===1?'layer':'layers'} will keep the viewport clip.`+
+        (omitted?` ${omitted} outside the selected time range will stay only in the source composition.`:'')
+      node('unpack-review').hidden=false
+      report('')
+    } catch(error) {
+      if (unpackRequest===request&&dialog.open) report(error.message || 'Could not preview unpacking.')
+    } finally {
+      if (unpackRequest===request) {unpacking=false;sync()}
+    }
+  })
+  node('unpack-apply').addEventListener('click',()=>{
+    if (!unpackReview||unpackReview.revision!==state().revision||unpackReview.id!==selected()?.id) return
+    commit([{op:'unpack_composition',id:unpackReview.id}])
+  })
+
   node('reload').addEventListener('click',()=>{report('');load()})
   picker.addEventListener('change',()=>{frame.value=0;layerId='';load(picker.value)})
   frame.addEventListener('input',drawPose)

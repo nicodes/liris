@@ -573,6 +573,15 @@ impl Snapshot {
         store(path, bytes, false)
     }
 
+    /// Writes a byte-verified composition unpack preview to a new PNG file.
+    pub fn write_composition_unpack_preview(
+        &self,
+        path: &Path,
+        png: &[u8],
+    ) -> Result<(), ProjectError> {
+        store(path, png, false)
+    }
+
     /// Writes a Sculpt PNG without replacing an existing file.
     pub fn write_mesh_png(
         &self,

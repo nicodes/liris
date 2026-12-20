@@ -4794,3 +4794,7 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #sculpt-decal-results figure{margin:0;min-width:0}
 #sculpt-decal-results img{width:100%;height:clamp(112px,30vh,210px);object-fit:contain;background:var(--input)}
 .sculpt-decal-actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:8px}
+
+#composition-unpack-pane{margin-block:12px}
+#composition-unpack-review{margin:8px 0}
+#composition-unpack-image{max-width:100%;height:clamp(100px,29vh,240px);object-fit:contain;background:var(--input)}

@@ -214,3 +214,100 @@ fn page_proofs_keep_footage_in_shared_compositions_and_ignore_other_boards() {
     assert_ne!(at.publication_page_preview_png("page-1").unwrap(), page);
     assert!(at.publication_proof(Default::default(), || false).is_ok());
 }
+
+#[test]
+fn unpack_preserves_negative_origin_sequence_handles_siblings_and_every_stage_png() {
+    let mut doc = cut();
+    doc.apply_sequence(SequencePlacement::new(&frames(), "footage", 1, 0.0, 0.0).unwrap())
+        .unwrap();
+    doc.edit(&[
+        json!({"op":"create","kind":"rectangle","id":"early","x":3,"y":2,"width":6,"height":6,"fill":"#ce8972"}),
+        json!({"op":"set_span","id":"early","start":1,"end":2}),
+        json!({"op":"precompose","id":"insert","name":"Insert","instance":"original",
+            "layers":["footage","early"]}),
+        json!({"op":"place_composition","id":"copy","composition":"insert","start":1,"end":3,
+            "source_in":4,"x":17.5,"y":-2.25}),
+        json!({"op":"create","kind":"rectangle","id":"foreground","x":6,"y":8,"width":23,
+            "height":12,"fill":"#397684","opacity":0.67}),
+        json!({"op":"set_span","id":"foreground","start":2,"end":4}),
+        json!({"op":"select","id":"copy"}),
+    ])
+    .unwrap();
+    let plan = doc.inspect_unpack_composition("copy").unwrap();
+    assert_eq!(plan["source_origin"], -3);
+    assert_eq!(plan["children"][0]["span"], json!({"start":1,"end":3}));
+    assert_eq!(plan["omitted_outside_span"], json!(["early"]));
+    assert_eq!(doc.inspect_unpack_composition("copy").unwrap(), plan);
+    let before = (0..8).map(|index| frame(&doc, index)).collect::<Vec<_>>();
+    assert_eq!(
+        doc.preview_unpack_composition_frame("copy", 1).unwrap().0,
+        before[1]
+    );
+    assert_eq!(
+        doc.read_compositions()["instances"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    doc.edit(&[json!({"op":"unpack_composition","id":"copy"})])
+        .unwrap();
+    assert_eq!(doc.read_compositions()["instances"][0]["id"], "original");
+    assert_eq!(
+        doc.read_compositions()["instances"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let inspected = doc.inspect();
+    let copied_id = plan["children"][0]["id"].as_str().unwrap();
+    assert_eq!(doc.selection.as_deref(), Some(copied_id));
+    let expanded = inspected["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["id"] == copied_id)
+        .unwrap();
+    assert_eq!(expanded["raster"]["sequence"]["start"], -3);
+    let group = inspected["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["id"] == "copy")
+        .unwrap();
+    assert_eq!(group["clip"], plan["viewport_clip"]);
+    let reopened: Document = serde_json::from_slice(&serde_json::to_vec(&doc).unwrap()).unwrap();
+    for (i, png) in before.iter().enumerate() {
+        assert_eq!(&frame(&reopened, i as u32), png, "frame {i}");
+    }
+}
+
+#[test]
+fn unpack_refuses_locked_scaled_and_unsupported_layers_atomically() {
+    let mut doc = cut();
+    doc.edit(&[
+        json!({"op":"add_composition","id":"source","name":"Source","width":24,"height":18,"frames":6}),
+        json!({"op":"edit_composition","id":"source","changes":[
+            {"op":"create","kind":"rectangle","id":"paint","x":-5,"y":2,"width":40,"height":30,"fill":"#ce8972"}
+        ]}),
+        json!({"op":"place_composition","id":"locked","composition":"source","start":0,"end":2}),
+        json!({"op":"set","id":"locked","locked":true}),
+        json!({"op":"place_composition","id":"scaled","composition":"source","start":2,"end":4}),
+        json!({"op":"transform","id":"scaled","matrix":[2,0,0,1,0,0]}),
+        json!({"op":"add_composition","id":"nested","name":"Nested","width":24,"height":18,"frames":6}),
+        json!({"op":"edit_composition","id":"nested","changes":[
+            {"op":"place_composition","id":"child","composition":"source","start":0}
+        ]}),
+        json!({"op":"place_composition","id":"outer","composition":"nested","start":4,"end":6}),
+    ]).unwrap();
+    let prior = serde_json::to_vec(&doc).unwrap();
+    for id in ["locked", "scaled", "outer"] {
+        assert!(doc.inspect_unpack_composition(id).is_err());
+        assert!(
+            doc.edit(&[json!({"op":"unpack_composition","id":id})])
+                .is_err()
+        );
+        assert_eq!(serde_json::to_vec(&doc).unwrap(), prior);
+    }
+}

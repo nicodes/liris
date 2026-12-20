@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a90ba95779af267bf13cd755527f4d389e326e992f87298ced547aae74374723 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: db2b935f43a88be70c8fb133e2fde4f602f183ec302c774f02bab8f75ed299c6 -->
 
 # Liris
 
@@ -1681,6 +1681,18 @@ liris photo render window-views.json west-window.png
 ```
 
 A view can recall visibility, position, and opacity and blend settings. Resizing an object keeps its new size. The preview report lists missing objects, blocked edits and positions managed by a layout. A locked change stops the apply. A replacement with a deleted object's ID stays separate. Keep the native project to preserve these views.
+
+### Unpack one Video composition instance
+
+Select a placed instance and open **Compositions**. Under **Unpack selected instance**, choose a stage frame and preview it. The preview compares the exact picture before and after unpacking. Apply to replace the selected instance with an ordinary editable group and viewport clip. The original definition and other instances stay linked. The first new editable layer becomes selected. Use Undo to restore the instance.
+
+```text
+liris video read-composition-unpack cut.json inset --if-revision 2
+liris video preview-unpack-composition cut.json inset review.png --frame 12 --if-revision 2
+liris video unpack-composition cut.json inset --if-revision 2
+```
+
+The plan shows each new child ID, its stage interval and which layers remain only in the definition because they fall outside the placed time range. Use a visible, fully opaque root instance with translation and flat vector or raster contents. Nested compositions, scale, rotation, keys, masks and live adjustments are outside this workflow.
 
 ### Export a set of compositions
 

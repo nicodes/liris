@@ -13704,6 +13704,8 @@ function setupCompositionEditor() {
     apply,
     read:(id,revision)=>request(projectPrefix+'/composition?'+new URLSearchParams({id,revision})),
     preview:(symbol,revision,frame)=>projectPrefix+'/symbols.svg?'+new URLSearchParams({symbol,revision,frame}),
+    unpack:(id,revision,frame)=>request(projectPrefix+'/preview-unpack-composition',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,revision,frame})}),
   })
 }
 

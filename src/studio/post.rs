@@ -55,7 +55,8 @@ impl Studio {
             | Post::Font { .. }
             | Post::PreviewColors(..)
             | Post::Prototype(..)
-            | Post::PreviewEdit(..) => self.post_artwork(action, body),
+            | Post::PreviewEdit(..)
+            | Post::PreviewUnpackComposition(..) => self.post_artwork(action, body),
             Post::AssetLink(..)
             | Post::SketchDesign(..)
             | Post::InspectPenpot
@@ -855,6 +856,39 @@ impl Studio {
                 }
                 .map_err(render_error)?;
                 Ok(json_reply(StatusCode::OK, output))
+            }
+            Post::PreviewUnpackComposition(project) => {
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                let request: PreviewUnpackComposition =
+                    decode(&body, "Invalid composition unpack preview")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let file = ProjectFile::new(path);
+                let snapshot = file.read().map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let _slot = Arc::clone(&self.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let (png, plan) = snapshot
+                    .document
+                    .preview_unpack_composition_frame(&request.id, request.frame)
+                    .map_err(render_error)?;
+                let current = file.read().map_err(ApiError::unavailable)?.revision;
+                if current != request.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: current,
+                    }));
+                }
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":request.revision,"frame":request.frame,
+                    "plan":plan,"png":STANDARD.encode(png)}),
+                ))
             }
             Post::PreviewEdit(project) => {
                 let request: PreviewEdit = decode(&body, "Invalid edit preview body")?;
