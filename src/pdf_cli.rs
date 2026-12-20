@@ -7,10 +7,10 @@ use std::{
 };
 
 use liris::{
-    Document, EditBatch, PDF_IMPORT_MAX_BYTES, PDF_MAX_ANNOTATIONS, PDF_MAX_LOCATIONS,
-    PDF_MAX_PAGES, PDF_MAX_QUERY_BYTES, PDF_MAX_REDACTIONS, PDF_OCR_DEFAULT_DPI,
-    PDF_REDACTION_DEFAULT_DPI, PdfInput, ProjectEdit, ProjectError, ProjectFile, Snapshot,
-    pdf_ocr_status,
+    Document, EditBatch, PDF_IMPORT_MAX_BYTES, PDF_MAX_ANNOTATIONS, PDF_MAX_BOOKMARK_TITLE_BYTES,
+    PDF_MAX_BOOKMARKS, PDF_MAX_LOCATIONS, PDF_MAX_PAGES, PDF_MAX_QUERY_BYTES, PDF_MAX_REDACTIONS,
+    PDF_OCR_DEFAULT_DPI, PDF_REDACTION_DEFAULT_DPI, PdfInput, ProjectEdit, ProjectError,
+    ProjectFile, Snapshot, pdf_ocr_status,
 };
 use serde_json::{Value, json};
 
@@ -26,6 +26,12 @@ pub(super) const VERBS: &[&str] = &[
     "sign-pdf",
     "verify-pdf-signatures",
     "read-pdf",
+    "read-pdf-bookmarks",
+    "add-pdf-bookmark",
+    "rename-pdf-bookmark",
+    "retarget-pdf-bookmark",
+    "move-pdf-bookmark",
+    "remove-pdf-bookmark",
     "pdf-ocr-status",
     "recognize-pdf",
     "read-pdf-ocr",
@@ -48,10 +54,19 @@ pub(super) const VERBS: &[&str] = &[
     "export-redacted-pdf",
 ];
 
+const BOOKMARK_EDITS: &[&str] = &[
+    "add-pdf-bookmark",
+    "rename-pdf-bookmark",
+    "retarget-pdf-bookmark",
+    "move-pdf-bookmark",
+    "remove-pdf-bookmark",
+];
+
 pub(super) fn help() -> Value {
     json!({
         "import":"Static PDF 1.0–1.7 with a classic cross-reference table, generation-zero objects, and a valid page tree. Imports from a PDF file or stdin. Existing native projects require explicit replacement of their PDF.",
-        "edit":"Stable source page IDs survive moves and quarter-turn rotations. Page positions and search hit numbers start at 1. Removing a page also removes its annotations and saved locations from the active document. Undo restores them.",
+        "edit":"Stable source page IDs survive moves and quarter-turn rotations. Page positions and search hit numbers start at 1. Removing a page also removes its annotations, saved locations and page bookmarks from the active document. Undo restores them.",
+        "bookmarks":"Read and edit an ordered flat outline of local page destinations. New or retargeted bookmarks fit the whole page. Existing checked /Fit and /XYZ destinations persist through edited PDF export. Unsupported outlines block editable export. Image-only redaction export contains no outline titles or destinations.",
         "search":"Case-insensitive, whitespace-normalized matches from supported simple font text. Reports missing or simplified content per page. Search locations save a result's source coordinates and stable page ID.",
         "signatures":"Sign a saved PDF copy with a local PKCS#12 identity. Supply its passphrase on standard input. Inspect signature integrity and byte coverage on a local PDF without assessing certificate trust.",
         "security":"Discover local qpdf, open supported encrypted PDFs with a known password supplied on standard input, and export a new password-required AES-256 copy. Native projects contain the authorized editable source.",
@@ -64,7 +79,7 @@ pub(super) fn help() -> Value {
         "export":"Use export-redacted-pdf when you have marked regions. export-pdf --allow-unredacted true deliberately retains original content under every pending region. Writes a standalone PDF. Preserves retained page content and resource streams byte-for-byte. Emits editable Text notes and rectangular Highlight annotations.",
         "unsupported":["encryption","active actions","external streams","XFA, scripts, nested fields and unsupported field types","incremental and hybrid xrefs","object streams","PDF 2.0"],
         "limits":{"input_bytes":PDF_IMPORT_MAX_BYTES,"pages":PDF_MAX_PAGES,"annotations":PDF_MAX_ANNOTATIONS,
-            "locations":PDF_MAX_LOCATIONS,"query_bytes":PDF_MAX_QUERY_BYTES,"redaction_regions":PDF_MAX_REDACTIONS},
+            "bookmarks":PDF_MAX_BOOKMARKS,"bookmark_title_bytes":PDF_MAX_BOOKMARK_TITLE_BYTES,"locations":PDF_MAX_LOCATIONS,"query_bytes":PDF_MAX_QUERY_BYTES,"redaction_regions":PDF_MAX_REDACTIONS},
         "batch_example":[{"op":"edit_pdf","edit":{"kind":"rotate_page","page":"page-5","degrees":90}}]
     })
 }
@@ -146,6 +161,40 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             vec![page_option()],
             "FILE [--page ID]",
             "field.json --page page-5",
+        ),
+        "read-pdf-bookmarks" => (vec![file], vec![], "FILE", "field.json"),
+        "add-pdf-bookmark" => (
+            vec![file, id()],
+            vec![
+                option("title", "plain-text", true),
+                option("page", "stable-pdf-page-id", true),
+            ],
+            "FILE ID --title TEXT --page PAGE",
+            "field.json field-notes --title 'Field notes' --page page-5 --if-revision 2",
+        ),
+        "rename-pdf-bookmark" => (
+            vec![file, id()],
+            vec![option("title", "plain-text", true)],
+            "FILE ID --title TEXT",
+            "field.json field-notes --title 'Early notes' --if-revision 3",
+        ),
+        "retarget-pdf-bookmark" => (
+            vec![file, id()],
+            vec![option("page", "stable-pdf-page-id", true)],
+            "FILE ID --page PAGE",
+            "field.json field-notes --page page-3 --if-revision 4",
+        ),
+        "move-pdf-bookmark" => (
+            vec![file, id()],
+            vec![option("to", "one-based-bookmark-position", true)],
+            "FILE ID --to N",
+            "field.json field-notes --to 1 --if-revision 5",
+        ),
+        "remove-pdf-bookmark" => (
+            vec![file, id()],
+            vec![],
+            "FILE ID",
+            "field.json field-notes --if-revision 6",
         ),
         "preview-pdf-page" => (
             vec![file, argument("output", "new-svg-file-or-stdout", true)],
@@ -255,9 +304,19 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         ),
         _ => return None,
     };
-    options.push(option("if-revision", "nonnegative-integer", false));
+    let required_revision = BOOKMARK_EDITS.contains(&verb);
+    options.push(option(
+        "if-revision",
+        "nonnegative-integer",
+        required_revision,
+    ));
+    let revision_syntax = if required_revision {
+        "--if-revision N"
+    } else {
+        "[--if-revision N]"
+    };
     Some(
-        json!({"verb":verb,"syntax":format!("liris docs {verb} {syntax} [--if-revision N]"),
+        json!({"verb":verb,"syntax":format!("liris docs {verb} {syntax} {revision_syntax}"),
         "arguments":arguments,"options":options,"examples":[format!("liris docs {verb} {example}")],"pdf":help()}),
     )
 }
@@ -285,7 +344,10 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         }
         return Ok(Some(pdf_ocr_status()));
     }
-    let count = if matches!(verb, "read-pdf" | "read-pdf-form" | "review-pdf-redaction") {
+    let count = if matches!(
+        verb,
+        "read-pdf" | "read-pdf-form" | "read-pdf-bookmarks" | "review-pdf-redaction"
+    ) {
         1
     } else {
         2
@@ -306,6 +368,9 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         .map(str::parse::<u64>)
         .transpose()
         .map_err(|_| "Invalid revision")?;
+    if BOOKMARK_EDITS.contains(&verb) && revision.is_none() {
+        return Err("PDF bookmark edits require --if-revision".into());
+    }
     let project = ProjectFile::new(&args[0]);
     if matches!(verb, "import-pdf" | "import-protected-pdf") {
         let replace = flags
@@ -357,6 +422,11 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let snapshot = project.read().map_err(|error| error.to_string())?;
     guard(&snapshot, revision)?;
     let mut report = match verb {
+        "read-pdf-bookmarks" => {
+            check(&flags)?;
+            snapshot.document.read_pdf_bookmarks()?
+        }
+
         "read-pdf" | "read-pdf-form" | "search-pdf" => {
             let page = flags.remove("--page");
             check(&flags)?;
@@ -548,6 +618,16 @@ fn guard(snapshot: &Snapshot, revision: Option<u64>) -> Result<()> {
 
 fn edit(verb: &str, id: &str, mut flags: BTreeMap<&str, &str>) -> Result<Value> {
     let result = match verb {
+        "add-pdf-bookmark" => json!({"kind":"bookmark","edit":{"action":"add","id":id,
+            "title":required(&mut flags,"--title")?,"page":required(&mut flags,"--page")?}}),
+        "rename-pdf-bookmark" => json!({"kind":"bookmark","edit":{"action":"rename","id":id,
+            "title":required(&mut flags,"--title")?}}),
+        "retarget-pdf-bookmark" => json!({"kind":"bookmark","edit":{"action":"retarget","id":id,
+            "page":required(&mut flags,"--page")?}}),
+        "move-pdf-bookmark" => json!({"kind":"bookmark","edit":{"action":"move","id":id,
+            "to":required(&mut flags,"--to")?.parse::<usize>().map_err(|_|"--to requires a bookmark position")?}}),
+        "remove-pdf-bookmark" => json!({"kind":"bookmark","edit":{"action":"remove","id":id}}),
+
         "correct-pdf-ocr" => {
             let word = required(&mut flags, "--word")?
                 .parse::<usize>()

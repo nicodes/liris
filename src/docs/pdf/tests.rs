@@ -225,3 +225,108 @@ fn bates_overlay_refuses_unbalanced_graphics_and_inline_images() {
         assert!(error.contains(message), "{error}");
     }
 }
+
+fn outlined_source(first: &str) -> Vec<u8> {
+    let mut file = crate::pdf_file::File::new(65536, "PDF outline fixture").unwrap();
+    for _ in 0..8 {
+        file.reserve();
+    }
+    file.object(1, "<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R >>")
+        .unwrap();
+    file.object(
+        2,
+        "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] /MediaBox [0 0 240 180] /Resources << >> >>",
+    )
+    .unwrap();
+    file.object(3, "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>")
+        .unwrap();
+    file.object(4, "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>")
+        .unwrap();
+    file.stream(5, b"q 35 42 110 45 re f Q").unwrap();
+    file.object(6, "<< /Type /Outlines /First 7 0 R /Last 8 0 R /Count 2 >>")
+        .unwrap();
+    file.object(
+        7,
+        format!("<< /Parent 6 0 R /Next 8 0 R /Title <FEFF005000610067006500202713> {first} >>"),
+    )
+    .unwrap();
+    file.object(
+        8,
+        "<< /Parent 6 0 R /Prev 7 0 R /Title (Earlier page) /Dest [3 0 R /Fit] >>",
+    )
+    .unwrap();
+    file.finish(1).unwrap()
+}
+
+#[test]
+fn pdf_bookmarks_preserve_original_local_destinations_and_refuse_uncertain_outlines() {
+    let source = outlined_source("/A << /S /GoTo /D [4 0 R /XYZ 23 null 1.25] >>");
+    let mut document = Document::from_pdf(PdfInput::read(source).unwrap()).unwrap();
+    let outline = document.read_pdf_bookmarks().unwrap();
+    assert_eq!(outline["supported"], true);
+    assert_eq!(outline["bookmarks"][0]["title"], "Page ✓");
+    assert_eq!(outline["bookmarks"][0]["page"], "page-4");
+    assert_eq!(
+        outline["bookmarks"][0]["view"],
+        json!({"type":"xyz","left":23.0,"top":null,"zoom":1.25})
+    );
+    let reopened = |bytes| Document::from_pdf(PdfInput::read(bytes).unwrap()).unwrap();
+    let unchanged = reopened(document.export_pdf_document().unwrap())
+        .read_pdf_bookmarks()
+        .unwrap();
+    assert_eq!(
+        unchanged["bookmarks"][0]["view"],
+        outline["bookmarks"][0]["view"]
+    );
+    document.edit(&[
+        json!({"op":"edit_pdf","edit":{"kind":"move_page","page":"page-4","to":1}}),
+        json!({"op":"edit_pdf","edit":{"kind":"bookmark","edit":{"action":"rename","id":"bookmark-7","title":"Dawn line"}}}),
+    ]).unwrap();
+    let exported = document.export_pdf_document().unwrap();
+    assert_eq!(document.export_pdf_document().unwrap(), exported);
+    assert!(
+        exported
+            .windows(b"/Dest [4 0 R /XYZ 23 null 1.25]".len())
+            .any(|w| w == b"/Dest [4 0 R /XYZ 23 null 1.25]")
+    );
+    let updated = reopened(exported).read_pdf_bookmarks().unwrap();
+    assert_eq!(updated["bookmarks"][0]["title"], "Dawn line");
+    assert_eq!(updated["bookmarks"][0]["page_position"], 1);
+    assert_eq!(updated["bookmarks"][1]["page_position"], 2);
+
+    for clause in [
+        "/Dest [4 0 R /FitH 35]",
+        "/Dest [5 0 R /Fit]",
+        "/A << /S /Named /N /Print >>",
+        "/Dest [4 0 R /Fit] /First 8 0 R /Last 8 0 R /Count 1",
+    ] {
+        let source = outlined_source(clause);
+        let mut unsupported = reopened(source);
+        assert_eq!(
+            unsupported.read_pdf_bookmarks().unwrap()["supported"],
+            false
+        );
+        assert!(
+            unsupported
+                .export_pdf_document()
+                .unwrap_err()
+                .contains("outline")
+        );
+        let edit = json!({"op":"edit_pdf","edit":{"kind":"bookmark","edit":{
+            "action":"add","id":"new","title":"New","page":"page-3"}}});
+        assert!(unsupported.edit(&[edit]).is_err());
+        assert_eq!(
+            unsupported.read_pdf(None).unwrap()["pages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+    assert!(
+        PdfInput::read(outlined_source(
+            "/A << /S /URI /URI (https://example.invalid) >>"
+        ))
+        .is_err()
+    );
+}

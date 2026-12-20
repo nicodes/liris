@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 33c302b57c68e1672638cd2e21f64f484996dcaae28e72695891a60c8e5d362e -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1e71287aa29850d52682f81893a693f2aac0b7b755e40150e5b54df4189f5a69 -->
 
 # Liris
 
@@ -186,6 +186,19 @@ liris sculpt fit-camera scene.json --width 1600 --height 900 --margin 48 --camer
 ```
 
 The CLI reports the suggested pose and pixel bounds in left, top, right, bottom order. Pass that pose to `add-camera` or `set-camera` with the reported revision. Use `--object ID` to fit one visible object in the scene. Fit each needed frame when motion changes the composition.
+
+### Edit an ordered PDF bookmark list
+
+Open **Docs → PDF pages → Page bookmarks**. Add a title and select a target page. Choose an existing bookmark to open that page, save a title, retarget it, move it within the list, or remove it. Page reordering and rotation keep each bookmark attached to its target. Deleting a page removes its bookmarks in the same undoable edit.
+
+```text
+liris docs read-pdf-bookmarks field.json
+liris docs add-pdf-bookmark field.json ridge --title "Ridge measurements" --page page-6 --if-revision 2
+liris docs move-pdf-bookmark field.json ridge --to 1 --if-revision 3
+liris docs export-pdf field.json field-guide.pdf --if-revision 4
+```
+
+Ordinary PDF export writes a flat outline with local page destinations. Clean classic-xref PDFs can reopen with checked flat /Fit and /XYZ destinations. An unsupported original outline is reported and blocks edited PDF export. The image-only redaction export omits bookmarks and their titles.
 
 ### Leave a project note
 

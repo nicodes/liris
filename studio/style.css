@@ -3326,6 +3326,15 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
   max-width: 100%;
 }
 #pdf-annotation-form label, #pdf-search label { width: 100%; }
+#pdf-bookmarks { width: 100%; min-width: 0; }
+#pdf-bookmark-form:not([hidden]) { display: grid; gap: .55rem; margin-block: .55rem; }
+#pdf-bookmark-form label { min-width: 0; }
+#pdf-bookmark-status { overflow-wrap: anywhere; }
+#pdf-dialog aside, #pdf-dialog aside form { grid-template-columns: minmax(0, 1fr); }
+#pdf-dialog aside :is(details,form,label,.pdf-actions) { min-width: 0; width: 100%; }
+#pdf-dialog aside :is(button,summary) { max-width: 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+#pdf-dialog aside :is(select,input) { min-width: 0; }
+
 #pdf-results { width: 100%; max-height: 11rem; overflow-y: auto; padding: 0; margin: 0; list-style: none; }
 #pdf-results button { width: 100%; text-align: start; overflow-wrap: anywhere; margin-bottom: .3rem; }
 #pdf-preview-frame { position: relative; width: 100%; background: #f6f3eb; }

@@ -27,6 +27,7 @@ pub(super) fn write_numbered(
     if !labels.is_empty() && (labels.len() != pdf.pages.len() || !pdf.redactions.is_empty()) {
         return Err("Bates labels must cover exactly the retained, unredacted pages".into());
     }
+    let bookmarks = pdf.outline(source)?.collect::<Vec<_>>();
     let mut output =
         crate::pdf_file::File::new(MAX_EXPORT_BYTES, "editable PDF").map_err(failure)?;
     let last = *source
@@ -129,7 +130,10 @@ pub(super) fn write_numbered(
     let form = forms
         .form
         .map_or_else(String::new, |id| format!(" /AcroForm {id} 0 R"));
-    let catalog_object = format!("<< /Type /Catalog /Pages {page_tree} 0 R{form} >>");
+    let outline = super::bookmarks::write(&bookmarks, &mut output)
+        .map_err(failure)?
+        .map_or_else(String::new, |id| format!(" /Outlines {id} 0 R"));
+    let catalog_object = format!("<< /Type /Catalog /Pages {page_tree} 0 R{form}{outline} >>");
     objects.insert(catalog, catalog_object);
     output
         .object(

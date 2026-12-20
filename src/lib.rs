@@ -77,11 +77,12 @@ pub use docs::compare::{
 pub use docs::find as report_find;
 pub use docs::pdf::bates as pdf_bates;
 pub use docs::pdf::{
-    PDF_IDENTITY_MAX_BYTES, PDF_IMPORT_MAX_BYTES, PDF_MAX_ANNOTATIONS, PDF_MAX_FIELD_BYTES,
-    PDF_MAX_FIELD_WIDGETS, PDF_MAX_FIELDS, PDF_MAX_LOCATIONS, PDF_MAX_NOTE_BYTES, PDF_MAX_PAGES,
-    PDF_MAX_QUERY_BYTES, PDF_MAX_REDACTIONS, PDF_OCR_DEFAULT_DPI, PDF_PASSWORD_MAX_BYTES,
-    PDF_REDACTION_DEFAULT_DPI, PDF_SIGNATURE_INPUT_MAX_BYTES, PdfFieldValue, PdfInput, PdfKind,
-    PdfPassword, PreparedPdfOcr, pdf_ocr_status, pdf_security_status, verify_pdf_signatures,
+    PDF_IDENTITY_MAX_BYTES, PDF_IMPORT_MAX_BYTES, PDF_MAX_ANNOTATIONS,
+    PDF_MAX_BOOKMARK_TITLE_BYTES, PDF_MAX_BOOKMARKS, PDF_MAX_FIELD_BYTES, PDF_MAX_FIELD_WIDGETS,
+    PDF_MAX_FIELDS, PDF_MAX_LOCATIONS, PDF_MAX_NOTE_BYTES, PDF_MAX_PAGES, PDF_MAX_QUERY_BYTES,
+    PDF_MAX_REDACTIONS, PDF_OCR_DEFAULT_DPI, PDF_PASSWORD_MAX_BYTES, PDF_REDACTION_DEFAULT_DPI,
+    PDF_SIGNATURE_INPUT_MAX_BYTES, PdfFieldValue, PdfInput, PdfKind, PdfPassword, PreparedPdfOcr,
+    pdf_ocr_status, pdf_security_status, verify_pdf_signatures,
 };
 use docs::pdf::{Pdf, PdfEdit, PdfPool, PdfRecord};
 pub use docs::report::{

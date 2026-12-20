@@ -28374,6 +28374,198 @@ fn docs_pdf_page_preview_uses_stable_ids_and_guards_source_artwork() {
 }
 
 #[test]
+fn docs_pdf_bookmarks_follow_pages_and_round_trip_through_ordinary_pdf() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("docs", args);
+    let original = pdf_fixture::two_pages();
+    fs::write(workspace.0.join("source.pdf"), &original).unwrap();
+    docs(&["import-pdf", PROJECT, "source.pdf"]);
+    let read = || docs(&["read-pdf-bookmarks", PROJECT]);
+    let add = |id, page, title, rev| {
+        docs(&[
+            "add-pdf-bookmark",
+            PROJECT,
+            id,
+            "--page",
+            page,
+            "--title",
+            title,
+            "--if-revision",
+            rev,
+        ])
+    };
+    let help = docs(&["describe", "add-pdf-bookmark"]);
+    assert!(
+        help["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|option| option["name"] == "--if-revision" && option["required"] == true)
+    );
+    assert_eq!(read()["bookmarks"], json!([]));
+    fail(&[
+        "add-pdf-bookmark",
+        PROJECT,
+        "missing-guard",
+        "--page",
+        "page-6",
+        "--title",
+        "No guard",
+    ]);
+    add("ridge", "page-6", "Ridge ✓", "0");
+    add("arrival", "page-4", "Arrival", "1");
+    let saved = fs::read(workspace.0.join(PROJECT)).unwrap();
+    for args in [
+        &[
+            "add-pdf-bookmark",
+            PROJECT,
+            "ridge",
+            "--page",
+            "page-6",
+            "--title",
+            "Duplicate",
+            "--if-revision",
+            "2",
+        ][..],
+        &[
+            "rename-pdf-bookmark",
+            PROJECT,
+            "ridge",
+            "--title",
+            "Stale",
+            "--if-revision",
+            "1",
+        ][..],
+        &[
+            "retarget-pdf-bookmark",
+            PROJECT,
+            "ridge",
+            "--page",
+            "page-999",
+            "--if-revision",
+            "2",
+        ][..],
+        &[
+            "move-pdf-bookmark",
+            PROJECT,
+            "ridge",
+            "--to",
+            "0",
+            "--if-revision",
+            "2",
+        ][..],
+    ] {
+        fail(args);
+        assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), saved);
+    }
+    docs(&[
+        "rename-pdf-bookmark",
+        PROJECT,
+        "ridge",
+        "--title",
+        "Ridge Δ",
+        "--if-revision",
+        "2",
+    ]);
+    docs(&[
+        "move-pdf-bookmark",
+        PROJECT,
+        "arrival",
+        "--to",
+        "1",
+        "--if-revision",
+        "3",
+    ]);
+    docs(&[
+        "retarget-pdf-bookmark",
+        PROJECT,
+        "arrival",
+        "--page",
+        "page-6",
+        "--if-revision",
+        "4",
+    ]);
+    docs(&[
+        "retarget-pdf-bookmark",
+        PROJECT,
+        "ridge",
+        "--page",
+        "page-4",
+        "--if-revision",
+        "5",
+    ]);
+    docs(&[
+        "move-pdf-page",
+        PROJECT,
+        "page-6",
+        "--to",
+        "1",
+        "--if-revision",
+        "6",
+    ]);
+    let bookmarks = read()["bookmarks"].clone();
+    assert_eq!(bookmarks[0]["id"], "arrival");
+    assert_eq!(bookmarks[0]["page"], "page-6");
+    assert_eq!(bookmarks[0]["page_position"], 1);
+    assert_eq!(bookmarks[1]["title"], "Ridge Δ");
+    assert_eq!(bookmarks[1]["page_position"], 2);
+    docs(&[
+        "remove-pdf-bookmark",
+        PROJECT,
+        "ridge",
+        "--if-revision",
+        "7",
+    ]);
+    assert_eq!(read()["bookmarks"].as_array().unwrap().len(), 1);
+    docs(&["undo", PROJECT, "--if-revision", "8"]);
+    assert_eq!(read()["bookmarks"], bookmarks);
+    docs(&["remove-pdf-page", PROJECT, "page-6", "--if-revision", "9"]);
+    assert_eq!(read()["bookmarks"][0]["id"], "ridge");
+    docs(&["undo", PROJECT, "--if-revision", "10"]);
+    assert_eq!(read()["bookmarks"], bookmarks);
+    docs(&[
+        "export-pdf",
+        PROJECT,
+        "bookmarked.pdf",
+        "--if-revision",
+        "11",
+    ]);
+    let output = fs::read(workspace.0.join("bookmarked.pdf")).unwrap();
+    let contains = |needle: &[u8]| output.windows(needle.len()).any(|part| part == needle);
+    assert!(contains(b"/Outlines"));
+    assert!(contains(b"/Dest [6 0 R /Fit]"));
+    assert!(contains(b"/Dest [4 0 R /Fit]"));
+    assert!(!contains(b"/OpenAction"));
+    docs(&["import-pdf", "reopened.json", "bookmarked.pdf"]);
+    let reread = docs(&["read-pdf-bookmarks", "reopened.json"]);
+    for (seen, wanted) in reread["bookmarks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(bookmarks.as_array().unwrap())
+    {
+        for field in ["title", "page", "position", "page_position", "view"] {
+            assert_eq!(seen[field], wanted[field]);
+        }
+    }
+    assert_eq!(fs::read(workspace.0.join("source.pdf")).unwrap(), original);
+    docs(&[
+        "set-pdf-redaction",
+        PROJECT,
+        "region",
+        "--page",
+        "page-4",
+        "--bounds",
+        "4,4,30,30",
+        "--if-revision",
+        "11",
+    ]);
+    fail(&["export-pdf", PROJECT, "pending.pdf", "--if-revision", "12"]);
+    assert!(!workspace.0.join("pending.pdf").exists());
+}
+
+#[test]
 fn docs_pdf_cli_persists_search_annotations_and_portable_export() {
     let workspace = Workspace::new();
     let pdf = |args: &[&str]| workspace.workspace_ok("docs", args);

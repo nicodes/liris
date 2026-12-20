@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub mod bates;
+mod bookmarks;
+pub use bookmarks::{PDF_MAX_BOOKMARK_TITLE_BYTES, PDF_MAX_BOOKMARKS};
 mod exchange;
 mod form;
 mod ocr;
@@ -186,6 +188,8 @@ pub(crate) struct Pdf {
     annotations: Vec<PdfAnnotation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     locations: Vec<PdfLocation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bookmarks: Option<Vec<bookmarks::Bookmark>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     form_values: BTreeMap<String, PdfFieldValue>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -197,6 +201,9 @@ pub(crate) struct Pdf {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum PdfEdit {
+    Bookmark {
+        edit: bookmarks::BookmarkEdit,
+    },
     CorrectOcr {
         page: String,
         word: usize,
@@ -282,6 +289,7 @@ pub(crate) struct Source {
     file: parse::File,
     pages: Vec<pages::Page>,
     form: form::Form,
+    bookmarks: Result<Vec<bookmarks::Bookmark>, String>,
 }
 
 impl Source {
@@ -290,11 +298,13 @@ impl Source {
         let file = parse::File::read(Arc::from(bytes))?;
         let pages = pages::collect(&file)?;
         let form = form::Form::read(&file, &pages)?;
+        let bookmarks = bookmarks::read(&file, &pages);
         Ok(Self {
             id,
             file,
             pages,
             form,
+            bookmarks,
         })
     }
 
@@ -450,6 +460,9 @@ impl Pdf {
                 return Err("duplicate PDF page or invalid quarter-turn rotation".into());
             }
         }
+        if let Some(items) = &self.bookmarks {
+            bookmarks::validate(items, &pages)?;
+        }
         let mut ids = BTreeSet::new();
         for item in &self.annotations {
             if !pages.contains(&item.page) || !ids.insert(&item.id) {
@@ -496,6 +509,7 @@ impl Pdf {
 
     fn apply(&mut self, source: &Source, edit: PdfEdit) -> Result<(), String> {
         match edit {
+            PdfEdit::Bookmark { edit } => self.apply_bookmark(source, edit)?,
             PdfEdit::CorrectOcr { page, word, text } => {
                 let id = self.pages[self.position(&page)?].id;
                 if let Some(bounds) = ocr::correct(self.ocr.get_mut(&id), word, text)? {
@@ -566,6 +580,9 @@ impl Pdf {
                 let page = self.pages.remove(index).id;
                 self.annotations.retain(|item| item.page != page);
                 self.locations.retain(|item| item.page != page);
+                if let Some(items) = &mut self.bookmarks {
+                    items.retain(|item| item.page != page);
+                }
                 self.redactions.retain(|item| item.page != page);
                 self.ocr.remove(&page);
                 self.form_values.retain(|id, _| {
@@ -785,6 +802,7 @@ impl crate::Document {
                 .flat_map(|page| page.annotations.iter().cloned())
                 .collect(),
             locations: Vec::new(),
+            bookmarks: None,
             form_values: BTreeMap::new(),
             redactions: Vec::new(),
             ocr: BTreeMap::new(),
@@ -831,7 +849,7 @@ impl crate::Document {
         }
         let mut result = json!({"unit":"pt","coordinate_space":"unrotated_crop_top_left_y_down",
             "pages":pages,"locations":locations,"pending_redactions":pdf.redactions.len(),
-            "form_fields":source.form.views(pdf,source,None)?});
+            "form_fields":source.form.views(pdf,source,None)?,"outline":pdf.bookmark_report(source)});
         if let Some(page) = page {
             let position = pdf.position(page)?;
             let mut selected = pdf.page_view(source, position)?;
@@ -848,6 +866,12 @@ impl crate::Document {
             result["selected"] = selected;
         }
         Ok(result)
+    }
+
+    /// Lists the ordered local PDF outline with current target page positions.
+    pub fn read_pdf_bookmarks(&self) -> Result<Value, String> {
+        let (pdf, source) = self.pdf_work()?;
+        Ok(pdf.bookmark_report(source))
     }
 
     pub fn read_pdf_form(&self, page: Option<&str>) -> Result<Value, String> {

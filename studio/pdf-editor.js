@@ -29,6 +29,23 @@ const PdfEditor = (() => {
             <button id="pdf-move-down" type="button">Move later</button>
             <button id="pdf-remove-page" type="button">Remove page</button>
           </div>
+          <details id="pdf-bookmarks">
+            <summary>Page bookmarks</summary>
+            <p id="pdf-bookmark-status" role="status" hidden></p>
+            <form id="pdf-bookmark-form">
+              <label>Bookmark<select id="pdf-bookmark"></select></label>
+              <label>Bookmark title<input id="pdf-bookmark-title" type="text" maxlength="240" required></label>
+              <label>Target page<select id="pdf-bookmark-page"></select></label>
+              <div class="pdf-actions">
+                <button id="pdf-bookmark-save" type="submit">Add bookmark</button>
+                <button id="pdf-bookmark-open" type="button">Open bookmark</button>
+                <button id="pdf-bookmark-retarget" type="button">Retarget</button>
+                <button id="pdf-bookmark-earlier" type="button">Move bookmark earlier</button>
+                <button id="pdf-bookmark-later" type="button">Move bookmark later</button>
+                <button id="pdf-bookmark-remove" type="button">Remove bookmark</button>
+              </div>
+            </form>
+          </details>
           <form id="pdf-search">
             <label>Find text <input id="pdf-query" type="search" maxlength="256" required></label>
             <button type="submit">Find</button>
@@ -116,6 +133,7 @@ const PdfEditor = (() => {
               <input type="checkbox" id="pdf-allow-unredacted"> Include original content under all pending redactions
             </label>
             <button id="pdf-download" type="button">Download edited PDF</button>
+            <p id="pdf-outline-export-status" role="status" hidden></p>
             <button id="pdf-go-redactions" type="button" hidden>Review redactions</button>
           </div>
         </section>
@@ -173,6 +191,7 @@ const PdfEditor = (() => {
     let documentPdf
     let selectedId
     let selectedAnnotation = ''
+    let selectedBookmark = ''
     let selectedHit
     let hits = []
     let query = ''
@@ -382,6 +401,32 @@ const PdfEditor = (() => {
         Math.max(0,Math.min(page.source_height,-b*(x-e)+a*(y-f)))]
     }
 
+    function bookmarkFields() {
+      const outline = documentPdf?.outline
+      const items = outline?.bookmarks ?? []
+      const current = items.find(item => item.id === selectedBookmark)
+      selectedBookmark = current?.id ?? ''
+      el('bookmark-status').hidden = !outline?.reason
+      el('bookmark-status').textContent = outline?.reason ?? ''
+      el('bookmark-form').hidden = !outline?.supported
+      el('bookmark').replaceChildren(new Option('New bookmark',''),
+        ...items.map(item => new Option(`${item.position}. ${item.title} · Page ${item.page_position}`,item.id)))
+      el('bookmark').value = selectedBookmark
+      el('bookmark-title').value = current?.title ?? ''
+      el('bookmark-page').replaceChildren(...documentPdf.pages.map(page => new Option(`Page ${page.position}`,page.id)))
+      el('bookmark-page').value = current?.page ?? selectedId
+      el('bookmark-save').textContent = current ? 'Save title' : 'Add bookmark'
+      for (const name of ['open','retarget','earlier','later','remove']) {
+        el('bookmark-'+name).disabled = !current ||
+          name === 'earlier' && current.position <= 1 ||
+          name === 'later' && current.position >= items.length
+      }
+    }
+
+    function currentBookmark() {
+      return documentPdf?.outline?.bookmarks.find(item => item.id === selectedBookmark)
+    }
+
     async function showPage(id, focus = null) {
       const data = await api.request(endpoint('pdf-pages', {page:id}), {cache:'no-store'})
       if (!dialog.open) return
@@ -397,12 +442,15 @@ const PdfEditor = (() => {
       const marked = data.pending_redactions > 0
       el('source-consent').hidden = el('go-redactions').hidden = !marked
       el('allow-unredacted').checked = false
-      el('download').disabled = marked
+      el('download').disabled = marked || data.outline?.supported === false
+      el('outline-export-status').hidden = !data.outline?.reason
+      el('outline-export-status').textContent = data.outline?.reason ?? ''
       el('download').textContent = marked ? 'Download unredacted PDF' : 'Download edited PDF'
       documentPdf = data
       showProtection()
       showSignatureAvailability()
       selectedId = page.id
+      bookmarkFields()
       renderFields(page)
       picking(false)
       el('redaction-region').replaceChildren(new Option('New region',''), ...(page.redactions ?? []).map((region,index) =>
@@ -466,6 +514,7 @@ const PdfEditor = (() => {
       if (!snapshot.pdf) {
         documentPdf = null
         selectedId = null
+        selectedBookmark = ''
         status('Import a local PDF to organize pages, search text and add annotations.')
         return
       }
@@ -563,8 +612,11 @@ const PdfEditor = (() => {
       reader.readAsDataURL(file)
     })
 
-    const commit = edit => during(async () => {
-      if (await api.commit([{op:'edit_pdf',edit}],snapshot.revision,error) && dialog.open) await load()
+    const commit = (edit, after) => during(async () => {
+      if (await api.commit([{op:'edit_pdf',edit}],snapshot.revision,error) && dialog.open) {
+        after?.()
+        await load()
+      }
     })
     const submit = (id, handler) => el(id).addEventListener('submit', event => {
       event.preventDefault()
@@ -840,6 +892,36 @@ const PdfEditor = (() => {
       showResults()
       drawOverlay()
     }))
+    const bookmarkEdit = (action, fields, after) => commit({kind:'bookmark',edit:{action,...fields}},after)
+    el('bookmark').addEventListener('change', event => {
+      if (pending) return
+      selectedBookmark = event.target.value
+      bookmarkFields()
+    })
+    submit('bookmark-form', () => {
+      const title = el('bookmark-title').value
+      if (selectedBookmark) bookmarkEdit('rename',{id:selectedBookmark,title})
+      else {
+        const id = 'bookmark-' + crypto.randomUUID()
+        bookmarkEdit('add',{id,title,page:el('bookmark-page').value},()=>{selectedBookmark=id})
+      }
+    })
+    click('bookmark-open', () => {
+      const item = currentBookmark()
+      if (item) during(() => showPage(item.page))
+    })
+    click('bookmark-retarget', () => {
+      if (selectedBookmark) bookmarkEdit('retarget',{id:selectedBookmark,page:el('bookmark-page').value})
+    })
+    for (const [name, step] of [['earlier',-1],['later',1]]) {
+      click('bookmark-'+name, () => {
+        const item = currentBookmark()
+        if (item) bookmarkEdit('move',{id:item.id,to:item.position+step})
+      })
+    }
+    click('bookmark-remove', () => {
+      if (selectedBookmark) bookmarkEdit('remove',{id:selectedBookmark},()=>{selectedBookmark=''})
+    })
     click('save-location', () => {
       if (!hits.includes(selectedHit) || selectedHit.page !== selectedId) return
       const local = hits.filter(hit => hit.page === selectedHit.page).indexOf(selectedHit) + 1
@@ -999,7 +1081,7 @@ const PdfEditor = (() => {
       el('redaction-review').focus()
     })
     el('allow-unredacted').addEventListener('change', () => {
-      el('download').disabled = !el('allow-unredacted').checked
+      el('download').disabled = documentPdf?.outline?.supported === false || !el('allow-unredacted').checked
     })
     click('download', () => during(async () => {
       const revision = snapshot.revision
