@@ -1461,6 +1461,9 @@ enum Change {
         id: String,
         playback: docs::Playback,
     },
+    SetSlideFooter {
+        footer: docs::SlideFooter,
+    },
     SetSlideTheme {
         theme: docs::SlideTheme,
     },
@@ -2055,6 +2058,7 @@ impl Change {
             | Self::EditSlideMedia { .. }
             | Self::SetSlidePlayback { .. }
             | Self::EditSlideAv { .. }
+            | Self::SetSlideFooter { .. }
             | Self::SetSlideTheme { .. }
             | Self::SetMesh(..)
             | Self::SculptScene { .. }
@@ -3281,6 +3285,7 @@ impl Document {
             Change::EditSlideMedia { edit } => self.edit_slide_media(edit)?,
             Change::EditSlideAv { edit } => self.edit_slide_av(edit)?,
             Change::SetSlidePlayback { id, playback } => self.set_slide_playback(&id, playback)?,
+            Change::SetSlideFooter { footer } => self.set_slide_footer(footer)?,
             Change::SetSlideTheme { theme } => self.set_slide_theme(theme),
             Change::ImportOutline(import) => self.import_outline(import)?,
 

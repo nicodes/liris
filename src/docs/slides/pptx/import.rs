@@ -11,6 +11,7 @@ use super::{
 };
 
 mod av;
+mod footer;
 mod links;
 mod mastered;
 mod media;
@@ -79,6 +80,7 @@ impl Document {
                 "sldSz",
                 "notesSz",
                 "defaultTextStyle",
+                "extLst",
             ],
         )?;
         let size = required_child(root, "sldSz")?;
@@ -151,6 +153,7 @@ impl Document {
         let mut layout_cache = HashMap::new();
         let mut notes_paths = HashSet::new();
         let mut text_size = 0;
+        let mut footers = Vec::with_capacity(paths.len());
         for (index, path) in paths.iter().enumerate() {
             let story_rels = package.relations(path)?;
             let layout_path = story_rels
@@ -176,7 +179,8 @@ impl Document {
             } else {
                 String::new()
             };
-            let mut slide = read_slide(&mut package, path, layout)?;
+            let (mut slide, footer) = read_slide(&mut package, path, layout)?;
+            footers.push(footer);
             slide.id = format!("slide-{}", index + 1);
             slide.notes = notes;
             slide.validate()?;
@@ -186,6 +190,7 @@ impl Document {
             }
             deck.slides.push(slide);
         }
+        footer::apply(root, &mut deck, &footers)?;
         let mut document = Document::new_docs()?;
         document.docs.as_mut().expect("new Docs document").deck = Some(deck);
         Ok(document)
@@ -201,6 +206,7 @@ fn read_master(package: &mut Package<'_>, path: &str) -> Result<SlideTheme, Stri
         root,
         &["cSld", "clrMap", "sldLayoutIdLst", "hf", "txStyles"],
     )?;
+    footer::check_template(root)?;
     validate_template(root)?;
     let rels = package.relations(path)?;
     let layouts = required_child(root, "sldLayoutIdLst")?;
@@ -271,6 +277,7 @@ fn read_layout(package: &mut Package<'_>, path: &str, master: &str) -> Result<Sl
     let root = xml.root_element();
     require_p(root, "sldLayout")?;
     allow_children(root, &["cSld", "clrMapOvr", "hf"])?;
+    footer::check_template(root)?;
     validate_template(root)?;
     let layout = match attribute(root, "type")? {
         "title" => SlideLayout::Title,
@@ -284,7 +291,11 @@ fn read_layout(package: &mut Package<'_>, path: &str, master: &str) -> Result<Sl
     Ok(layout)
 }
 
-fn read_slide(package: &mut Package<'_>, path: &str, layout: SlideLayout) -> Result<Slide, String> {
+fn read_slide(
+    package: &mut Package<'_>,
+    path: &str,
+    layout: SlideLayout,
+) -> Result<(Slide, footer::Fields), String> {
     let source = package.read(path)?;
     let xml = parse_xml(&source)?;
     let root = xml.root_element();
@@ -301,8 +312,12 @@ fn read_slide(package: &mut Package<'_>, path: &str, layout: SlideLayout) -> Res
         ..Slide::default()
     };
     let mut seen = HashSet::new();
+    let mut fields = footer::Fields::default();
     for shape in shapes(root)? {
         let ph = placeholder(shape)?;
+        if fields.read(shape, ph)? {
+            continue;
+        }
         let kind = ph.attribute("type").unwrap_or("obj");
         let column = ph
             .attribute("idx")
@@ -333,7 +348,7 @@ fn read_slide(package: &mut Package<'_>, path: &str, layout: SlideLayout) -> Res
         }
         *text = read_text(shape, limit)?;
     }
-    Ok(slide)
+    Ok((slide, fields))
 }
 
 fn read_notes(
@@ -527,10 +542,14 @@ mod tests {
     use super::*;
 
     fn exported() -> Vec<u8> {
+        exported_with_title("Hello <&> 🌍")
+    }
+
+    fn exported_with_title(title: &str) -> Vec<u8> {
         let mut deck = Document::new_docs().unwrap();
         deck.edit(&[
             json!({"op":"set_slide_theme","theme":"midnight"}),
-            json!({"op":"add_slide","id":"overview","layout":"title","title":"Hello <&> 🌍","body":"  Snow\n\nWater\n"}),
+            json!({"op":"add_slide","id":"overview","layout":"title","title":title,"body":"  Snow\n\nWater\n"}),
             json!({"op":"add_slide","id":"work","layout":"two-column","title":"Columns","body":"Left","secondary":"Right","hidden":true,"notes":"Talk\n\nPause"}),
             json!({"op":"add_slide","id":"blank","layout":"blank","title":"Unused","body":"Unused","notes":"Visible speaker notes"}),
         ]).unwrap();
@@ -593,6 +612,102 @@ mod tests {
         );
         let deck = Document::from_pptx(&reordered).unwrap();
         assert_eq!(deck.slides(false)["slides"][0]["title"], "Columns");
+    }
+
+    #[test]
+    fn footer_round_trips_with_native_numbers_and_keeps_hidden_positions() {
+        // The bundled slide font cannot render the shared import fixture's emoji.
+        let mut doc = Document::from_pptx(&exported_with_title("Hello <&>")).unwrap();
+        let footer = json!({"text":"  Field & copy  ","numbers":true,"skip_title":true});
+        let png = |doc: &Document, slide| {
+            doc.render_slide(slide, 1, crate::docs::SlideImageFormat::TransparentPng)
+                .unwrap()
+        };
+        let cover = png(&doc, "slide-1");
+        let blank = png(&doc, "slide-3");
+        doc.edit(&[json!({"op":"set_slide_footer","footer":footer})])
+            .unwrap();
+        assert_eq!(png(&doc, "slide-1"), cover);
+        assert_ne!(png(&doc, "slide-3"), blank);
+        let original = png(&doc, "slide-3");
+        let deck = Document::from_pptx(&doc.export_pptx(false).unwrap()).unwrap();
+        assert_eq!(deck.slides(false)["footer"], footer);
+        assert_eq!(png(&deck, "slide-3"), original);
+
+        doc.edit(&[json!({"op":"move_slide","id":"slide-3","index":0})])
+            .unwrap();
+        assert_ne!(png(&doc, "slide-3"), original);
+        assert_eq!(png(&doc, "slide-1"), cover);
+        let bytes = doc.export_pptx(false).unwrap();
+        let mut zip = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let mut first = String::new();
+        zip.by_name("ppt/slides/slide1.xml")
+            .unwrap()
+            .read_to_string(&mut first)
+            .unwrap();
+        let xml = parse_xml(&first).unwrap();
+        let fld = xml.descendants().find(|node| is_a(*node, "fld")).unwrap();
+        assert_eq!(fld.attribute("type"), Some("slidenum"));
+        assert_eq!(
+            fld.children().find(|node| is_a(*node, "t")).unwrap().text(),
+            Some("1")
+        );
+        let foreign = rewrite(
+            &bytes,
+            |path, xml| {
+                if path == "ppt/presentation.xml" {
+                    let start = xml.find("<p:extLst>").unwrap();
+                    let end = xml.find("</p:extLst>").unwrap() + "</p:extLst>".len();
+                    xml.replace_range(start..end, "");
+                }
+            },
+            None,
+        );
+        assert_eq!(
+            Document::from_pptx(&foreign).unwrap().slides(false)["footer"],
+            footer
+        );
+
+        let incompatible = rewrite(
+            &foreign,
+            |path, xml| {
+                if path == "ppt/slides/slide3.xml" {
+                    *xml = xml.replace("Field &amp; copy", "Different");
+                }
+            },
+            None,
+        );
+        assert!(
+            Document::from_pptx(&incompatible)
+                .unwrap_err()
+                .contains("uniform")
+        );
+        let unsupported = rewrite(
+            &bytes,
+            |path, xml| {
+                if path == "ppt/slides/slide1.xml" {
+                    *xml = xml.replace("type=\"ftr\"", "type=\"dt\"");
+                }
+            },
+            None,
+        );
+        assert!(
+            Document::from_pptx(&unsupported)
+                .unwrap_err()
+                .contains("dates")
+        );
+
+        let (filtered, _) = doc
+            .export_powerpoint_selection(
+                false,
+                crate::docs::PowerPointFormat::Presentation,
+                Some("2"),
+            )
+            .unwrap();
+        assert_eq!(
+            Document::from_pptx(&filtered).unwrap().slides(false)["footer"],
+            footer
+        );
     }
 
     #[test]

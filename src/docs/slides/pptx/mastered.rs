@@ -63,7 +63,9 @@ pub(super) fn encode(
             let number = layout.pptx_index();
             let path = format!("ppt/slideLayouts/slideLayout{number}.xml");
             part_type(&mut types, &path, &format!("{CONTENT}.slideLayout+xml"));
-            write(&path, &art::layout(layout, &base)?)?;
+            let mut xml = art::layout(layout, &base)?;
+            super::footer::add_layout(&mut xml, deck)?;
+            write(&path, &xml)?;
             relation(
                 &mut base_rels,
                 number + 1,
@@ -178,7 +180,8 @@ pub(super) fn encode(
             let path = format!("ppt/slideLayouts/slideLayout{layout_number}.xml");
             part_type(&mut types, &path, &format!("{CONTENT}.slideLayout+xml"));
             let (_, slots) = deck.masters.layout_slots(layout)?;
-            let mut layout_xml = open_xml("sldLayout", r#" type="cust" preserve="1""#);
+            let kind = if layout.title_slide { "title" } else { "cust" };
+            let mut layout_xml = open_xml("sldLayout", &format!(r#" type="{kind}" preserve="1""#));
             open_common(&mut layout_xml, &layout.name, layout.background.as_deref())?;
             for (key, slot) in slots {
                 let empty = Patch::default();
@@ -196,6 +199,7 @@ pub(super) fn encode(
             layout_xml.push_str("</p:spTree></p:cSld>");
             layout_xml.push_str(art::COLOR_OVERRIDE);
             layout_xml.push_str("</p:sldLayout>");
+            super::footer::add_layout(&mut layout_xml, deck)?;
             write(&path, &layout_xml)?;
             write(
                 &format!("ppt/slideLayouts/_rels/slideLayout{layout_number}.xml.rels"),
@@ -253,7 +257,7 @@ pub(super) fn encode(
             "slide",
             &format!("slides/slide{slide_number}.xml"),
         );
-        let (layout_number, mut body) = if let Some(local) = &slide.custom {
+        let (layout_number, mut body, background) = if let Some(local) = &slide.custom {
             let (number, indices) = &layout_parts[local.layout.as_str()];
             let mut xml = open_xml("sld", if slide.hidden { r#" show="0""# } else { "" });
             open_common(&mut xml, "", local.background.as_deref())?;
@@ -277,10 +281,16 @@ pub(super) fn encode(
             xml.push_str("</p:spTree></p:cSld>");
             xml.push_str(art::COLOR_OVERRIDE);
             xml.push_str("</p:sld>");
-            (*number, xml)
+            (*number, xml, resolved.background)
         } else {
-            (slide.layout.pptx_index(), art::slide(slide, &base)?)
+            let artwork = crate::docs::slides::artwork::Artwork::new(slide.layout, &base);
+            (
+                slide.layout.pptx_index(),
+                art::slide(slide, &base)?,
+                artwork.background.into(),
+            )
         };
+        super::footer::add_slide(&mut body, deck, slide, slide_number, &background)?;
         let path = format!("ppt/slides/slide{slide_number}.xml");
         part_type(&mut types, &path, &format!("{CONTENT}.slide+xml"));
         let mut rels = relationships();
@@ -336,8 +346,10 @@ pub(super) fn encode(
     }
     let _ = write!(
         presentation,
-        "</p:sldIdLst><p:sldSz cx=\"{WIDTH}\" cy=\"{HEIGHT}\"/><p:notesSz cx=\"{NOTES_WIDTH}\" cy=\"{NOTES_HEIGHT}\"/></p:presentation>"
+        "</p:sldIdLst><p:sldSz cx=\"{WIDTH}\" cy=\"{HEIGHT}\"/><p:notesSz cx=\"{NOTES_WIDTH}\" cy=\"{NOTES_HEIGHT}\"/>"
     );
+    super::footer::metadata(&mut presentation, &deck.footer)?;
+    presentation.push_str("</p:presentation>");
     if media.tables {
         super::table::write_styles(&mut main_rels, &mut types, &mut write)?;
     }

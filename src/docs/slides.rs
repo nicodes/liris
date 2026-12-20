@@ -7,6 +7,7 @@ use super::{Document, valid_layer_id};
 use crate::present;
 
 mod artwork;
+pub(super) mod footer;
 pub(crate) mod links;
 mod masters;
 mod media;
@@ -71,6 +72,8 @@ pub(super) struct Deck {
     slides: Vec<Slide>,
     #[serde(default, skip_serializing_if = "masters::Masters::is_empty")]
     masters: masters::Masters,
+    #[serde(default, skip_serializing_if = "footer::SlideFooter::is_default")]
+    footer: footer::SlideFooter,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -304,6 +307,7 @@ impl Deck {
                 }
             }
         }
+        self.footer.validate()?;
         self.masters.validate(&self.slides)?;
         self.validate_media()?;
         playback::av::validate_deck(&self.slides)?;
@@ -361,7 +365,11 @@ impl Document {
                 .filter(|slide| !slide.hidden)
                 .map(Slide::presentation)
                 .collect();
-            json!({"theme":deck.theme,"slides":slides})
+            let mut result = json!({"theme":deck.theme,"slides":slides});
+            if !deck.footer.is_default() {
+                result["footer"] = json!(deck.footer);
+            }
+            result
         } else {
             let mut result = json!(deck);
             strip_media(&mut result);

@@ -125,6 +125,7 @@ pub(super) const VERBS: &[&str] = &[
     "move-slide",
     "remove-slide",
     "set-slide-theme",
+    "set-slide-footer",
     "add-sheet",
     "rename-sheet",
     "remove-sheet",
@@ -958,6 +959,11 @@ pub(super) fn slide_change(verb: &str, args: &[String]) -> Result<Value> {
             json!({"id":id,"index":decimal_offset(index).ok_or("Expected a zero-based slide index")?}),
         ),
         ("remove-slide", [id]) => Ok(json!({"id":id})),
+        ("set-slide-footer", [text, numbers, skip_title]) => Ok(json!({"footer":{
+            "text":text,
+            "numbers":numbers.parse::<bool>().map_err(|_| "NUMBERS requires true or false")?,
+            "skip_title":skip_title.parse::<bool>().map_err(|_| "SKIP_TITLE requires true or false")?,
+        }})),
         ("set-slide-theme", [theme]) if SLIDE_THEMES.contains(&theme.as_str()) => {
             Ok(json!({"theme":theme}))
         }
@@ -1017,7 +1023,7 @@ pub(super) fn slide_import_help() -> Value {
         "additional_routes":["POST /import-potx","POST /import-ppsx"],
         "media_type":PPTX_MEDIA_TYPE,
         "maximum_input_bytes":liris::PPTX_IMPORT_MAX_BYTES,
-        "scope":"Opens a fresh Docs deck with editable horizontal text placeholders, supported master and layout geometry, theme colors, speaker notes and hidden flags. Supported rectangular PNG/JPEG pictures, column, bar, line or area charts, and basic rectangular tables remain editable. Tables support Accent 1, Grid or No Style, header and row bands, cell alignment, RGB fill and uniform cell text formatting. Typeface, rich text and chart formatting are simplified. Unsupported objects on used layouts, external resources, animations and other media are refused.",
+        "scope":"Opens a fresh Docs deck with editable horizontal text placeholders, supported master and layout geometry, theme colors, speaker notes and hidden flags. Supported rectangular PNG/JPEG pictures, column, bar, line or area charts, and basic rectangular tables remain editable. Tables support Accent 1, Grid or No Style, header and row bands, cell alignment, RGB fill and uniform cell text formatting. Uniform slide footer text and native slide-number fields are editable, including title-layout exclusion. Footer placement and styling normalize to the Liris layout. Per-slide exceptions, custom starting numbers, active inherited footer settings, slide headers and dates are refused. Typeface, rich text and chart formatting are simplified. Unsupported objects on used layouts, external resources, animations and other media are refused.",
         "stdin":"Use docs import PROJECT - --format pptx, potx, or ppsx for stdin."
     })
 }
@@ -1044,7 +1050,7 @@ pub(super) fn slide_export_help() -> Value {
         "additional_routes":["GET [PROJECT_PREFIX]/slides.potx","GET [PROJECT_PREFIX]/slides.ppsx"],
         "media_type":PPTX_MEDIA_TYPE,
         "maximum_output_bytes":liris::PPTX_MAX_BYTES,
-        "scope":"Exports editable text, supported objects, basic tables and slide links. Use --slides for one-based slide numbers or ranges and --visible to omit hidden slides and speaker notes. Jumps to excluded destinations are omitted and counted.",
+        "scope":"Exports editable text, native slide footer text and slide numbers, supported objects, basic tables and slide links. Native fields number the exported slide sequence. Use --slides for one-based slide numbers or ranges and --visible to omit hidden slides and speaker notes. Jumps to excluded destinations are omitted and counted.",
         "output":"Use .pptx, .potx, .ppsx, .gif, .pdf or .zip to infer format. Stdout defaults to PPTX. File export refuses existing destinations.",
         "file_response":["revision","output","bytes","format","visible"],
         "omitted_slide_links":"Reported when a retained slide links to a destination excluded from the exported PowerPoint deck.",

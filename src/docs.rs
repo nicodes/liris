@@ -39,6 +39,7 @@ use inline::{
     MAX_DOCS_RUNS, canonicalize, check_limit, deserialize_runs, format_runs, preserve_runs,
 };
 pub(crate) use inline::{Marks, Run};
+pub use slides::footer::SlideFooter;
 pub(crate) use slides::links::SlideLinkEdit;
 pub(super) use slides::strip_media as strip_slide_media;
 pub use slides::{

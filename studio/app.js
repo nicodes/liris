@@ -25208,6 +25208,7 @@ const slideTextLimits={title:1024,body:65536,secondary:65536,notes:65536}
 let slideId='', slideBusy=false, slideMessage='', slidePlayer, slideRemoval, slideMediaPanel
 const deckSlides=()=>doc?.docs?.deck?.slides ?? []
 const deckTheme=()=>doc?.docs?.deck?.theme ?? 'paper'
+const deckFooter=()=>doc?.docs?.deck?.footer ?? {text:'',numbers:false,skip_title:false}
 const savedSlide=()=>deckSlides().find(slide=>slide.id===slideId)
 const slideLabel=(slide,index)=>slide.title.trim().replace(/\s+/g,' ') || 'Slide '+(index+1)
 const slideExcerpt = text=>Array.from(text.slice(0,160)).slice(0,60).join('')
@@ -25219,17 +25220,21 @@ window.addEventListener('beforeunload',event=>{
   event.returnValue=''
 })
 
-function slideArtwork(slide,theme,thumbnail=false,revision=doc.revision,prefix=projectPrefix) {
+function slideArtwork(slide,theme,thumbnail=false,revision=doc.revision,prefix=projectPrefix,footer=deckFooter(),ordered=deckSlides()) {
   const {title,body,secondary}=slide
+  const titleLayout=slide.custom?doc?.docs?.deck?.masters?.layouts?.[slide.custom.layout]?.title_slide:slide.layout==='title'
+  const shown=!footer.skip_title||!titleLayout
+  const ordinal=ordered.findIndex(item=>item.id===slide.id)+1
+  const line=shown?footer.text:'', number=shown&&footer.numbers&&ordinal?String(ordinal):''
   if (slide.custom || slide.object_count) {
     const query=new URLSearchParams({revision,id:slide.id})
-    return `<img class="mastered-slide-art" width="960" height="540" data-slide-preview="${escape(prefix+'/slide.png?'+query)}" alt="${thumbnail?'':escape(title||'Slide preview')}">`
+    return `<img class="mastered-slide-art" width="960" height="540" data-slide-preview="${escape(prefix+'/slide.png?'+query)}" alt="${thumbnail?'':escape([title||'Slide preview',line,number&&('Slide '+number)].filter(Boolean).join(' · '))}">`
   }
   const renderText=text=>escape(thumbnail?text.slice(0,160):text)
   const heading=slide.layout==='blank'?'':`<h2>${renderText(title)}</h2>`
   const content=['title','content','section','two-column'].includes(slide.layout)?
     `<div class="slide-art-copy"><p>${renderText(body)}</p>${slide.layout==='two-column'?`<p>${renderText(secondary)}</p>`:''}</div>`:''
-  return `<article class="slide-art" data-theme="${theme}" data-layout="${slide.layout}" ${thumbnail?'aria-hidden="true"':''}>${heading}${content}</article>`
+  return `<article class="slide-art" data-theme="${theme}" data-layout="${slide.layout}" ${thumbnail?'aria-hidden="true"':''}>${heading}${content}${line||number?`<footer class="slide-art-footer"><span class="slide-footer-line">${escape(line)}</span><span class="slide-footer-number">${number}</span></footer>`:''}</article>`
 }
 
 const slidesPptxType='application/vnd.openxmlformats-officedocument.presentationml.presentation'
@@ -26351,6 +26356,7 @@ function slidesStage() {
   return `<div id="slides-stage" hidden>
     <header class="slides-tools">
       <button id="slides-new" type="button">${icon('plus')}New slide</button>
+      <button id="slides-footer-open" type="button" aria-haspopup="dialog">Footer</button>
       <button id="open-slide-masters" type="button" aria-haspopup="dialog">Masters</button>
       <button id="open-slide-links" type="button" aria-haspopup="dialog">Links</button>
       <button id="open-slide-playback" type="button" aria-haspopup="dialog">Playback</button>
@@ -26369,6 +26375,22 @@ function slidesStage() {
     </div>
   </div>
   ${slidesExportDialog()}
+  <dialog id="slides-footer-dialog" aria-labelledby="slides-footer-title">
+    <form id="slides-footer-form">
+      <h2 id="slides-footer-title">Slide footer</h2>
+      <label for="slides-footer-text">Footer text</label>
+      <input id="slides-footer-text" type="text" aria-describedby="slides-footer-help">
+      <p id="slides-footer-help">One line, up to 64 characters. Leave empty to remove the footer text.</p>
+      <label><input id="slides-footer-numbers" type="checkbox"> Show automatic slide numbers</label>
+      <label><input id="slides-footer-skip" type="checkbox"> Skip title layouts</label>
+      <p id="slides-footer-status" role="status" hidden></p>
+      <button id="slides-footer-review" type="button" hidden>Keep my draft</button>
+      <div class="slides-actions">
+        <button id="slides-footer-cancel" type="button">Cancel</button>
+        <button id="slides-footer-save" type="submit" class="cta">Save footer</button>
+      </div>
+    </form>
+  </dialog>
   ${SlideMasters.markup()}
   ${SlideMedia.markup()}
   ${SlidePlayback.markup()}
@@ -26482,6 +26504,8 @@ function renderSlides(left,right) {
   $('#slides-inspector').hidden=!current&&!orphanIds.length
   $('#slides-theme').value=deckTheme()
   $('#slides-theme').disabled=slideBusy || busy
+  $('#slides-footer-open').disabled=slideBusy || busy
+  syncSlideFooter()
   $('#slides-new').disabled=slideBusy || busy || slides.length>=512
   $('#slides-present').disabled=!slides.some(slide=>!slide.hidden)
   syncSlidesExport()
@@ -26556,13 +26580,84 @@ function saveSlideDraft() {
   applySlide({op:'set_slide',id:saved.id,...draft.fields},draft.revision,()=>slideDrafts.delete(saved.id))
 }
 
+let slideFooterEdit
+function syncSlideFooter() {
+  if (!slideFooterEdit) return
+  const state=slideFooterEdit, form=$('#slides-footer-form')
+  const changedProject=state.prefix!==projectPrefix
+  const stale=changedProject||state.revision!==doc.revision
+  const latest=deckFooter(), status=$('#slides-footer-status')
+  status.textContent=changedProject?'The project changed. Close this dialog to edit the current deck.':stale?
+    'The deck changed. Saved footer: '+(latest.text||'empty')+
+      '. Numbers '+(latest.numbers?'on':'off')+'. Skip title layouts '+(latest.skip_title?'on':'off')+'.':
+    state.message
+  status.hidden=!status.textContent
+  const review=$('#slides-footer-review')
+  review.hidden=!stale||changedProject
+  review.disabled=state.pending
+  for (const control of form.querySelectorAll('input')) control.disabled=state.pending
+  $('#slides-footer-save').disabled=state.pending||stale
+  $('#slides-footer-cancel').disabled=state.pending
+}
+
+function setupSlideFooter() {
+  const dialog=$('#slides-footer-dialog'), text=$('#slides-footer-text')
+  const numbers=$('#slides-footer-numbers'), skip=$('#slides-footer-skip')
+  const opener=$('#slides-footer-open')
+  opener.addEventListener('click',()=>{
+    const footer=deckFooter()
+    slideFooterEdit={prefix:projectPrefix,revision:doc.revision,message:'',pending:false}
+    text.value=footer.text
+    numbers.checked=footer.numbers
+    skip.checked=footer.skip_title
+    syncSlideFooter()
+    dialog.showModal()
+    text.focus()
+  })
+  dialog.addEventListener('cancel',event=>{if(slideFooterEdit?.pending)event.preventDefault()})
+  dialog.addEventListener('close',()=>{slideFooterEdit=undefined;opener.focus()})
+  $('#slides-footer-cancel').addEventListener('click',()=>dialog.close())
+  $('#slides-footer-review').addEventListener('click',()=>{
+    if (!slideFooterEdit||slideFooterEdit.pending||slideFooterEdit.prefix!==projectPrefix) return
+    slideFooterEdit.revision=doc.revision
+    slideFooterEdit.message='Review your draft, then save to replace the footer.'
+    syncSlideFooter()
+    $('#slides-footer-save').focus()
+  })
+  $('#slides-footer-form').addEventListener('submit',async event=>{
+    event.preventDefault()
+    const state=slideFooterEdit
+    if (!state||state.pending||state.prefix!==projectPrefix||state.revision!==doc.revision||busy||slideBusy) return
+    const value=text.value
+    if ([...value].length>64||/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(value)||(value&&!value.trim())) {
+      state.message='Enter one line of up to 64 characters or leave the footer blank.'
+      syncSlideFooter()
+      text.focus()
+      return
+    }
+    const change={op:'set_slide_footer',footer:{text:value,numbers:numbers.checked,skip_title:skip.checked}}
+    state.message='Saving…'
+    state.pending=true
+    syncSlideFooter()
+    const saved=await apply([change],state.revision,message=>{state.message=message})
+    if (slideFooterEdit!==state) return
+    state.pending=false
+    if (mode==='docs' && docsView==='slides') {
+      panels()
+      updateRoute()
+    }
+    if (saved) dialog.close()
+    else syncSlideFooter()
+  })
+}
+
 function setupSlides() {
   const stage=$('#slides-stage'), dialog=$('#slides-present-dialog'), remove=$('#slide-remove-dialog')
   stage.addEventListener('input',event=>recordSlideInput(event.target))
   stage.addEventListener('submit',event=>{if(event.target.matches('#slide-editor')) {event.preventDefault();saveSlideDraft()}})
   slidePlayer=SlidePlayback.presentation({
     prefix:()=>projectPrefix,revision:()=>doc.revision,request,
-    art:(slide,session)=>slideArtwork(slide,session.theme,false,session.revision,session.prefix),
+    art:(slide,session)=>slideArtwork(slide,session.theme,false,session.revision,session.prefix,session.footer,session.slides),
     count:(index,count,previous,next,back,hidden)=>{
       $('#slides-present-count').textContent=hidden?`Hidden slide ${hidden}`:`${index+1} / ${count}`
       $('#slides-present-prev').disabled=!previous
@@ -26571,6 +26666,7 @@ function setupSlides() {
       $('#slides-present-back').disabled=!back
     }
   })
+  setupSlideFooter()
   setupSlidesExport()
   setupSlidesImport()
   setupSlideOutline()
@@ -26621,7 +26717,7 @@ function setupSlides() {
       const start=slides.findIndex(item=>item.id===slideId&&!item.hidden)
       const first=slides.findIndex(item=>!item.hidden)
       dialog.showModal()
-      slidePlayer.start({slides,theme:deckTheme(),revision:doc.revision,prefix:projectPrefix,index:start<0?first:start})
+      slidePlayer.start({slides,theme:deckTheme(),footer:deckFooter(),revision:doc.revision,prefix:projectPrefix,index:start<0?first:start})
       $('#slides-present-close').focus()
     } else if (saved && button.id==='slide-discard') {
       slideDrafts.delete(saved.id)
@@ -32867,6 +32963,7 @@ function cliCommands(cli, filePath, shell) {
         command('move-slide',slide.id,'0',...revision),
         command('remove-slide',slide.id,...revision)]:[]),
       command('set-slide-theme','midnight',...revision),
+      command('set-slide-footer','Field notes','true','true',...revision),
     ].join('\n')
   }
   if (mode === 'docs') return [

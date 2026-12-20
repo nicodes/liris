@@ -7,6 +7,7 @@ use super::{Document, SlideLayout, artwork::Palette};
 use crate::bounded_output::LimitedOutput;
 
 mod art;
+mod footer;
 mod import;
 pub use import::PPTX_IMPORT_MAX_BYTES;
 mod links;
@@ -185,6 +186,7 @@ impl Document {
                 notes,
                 &[],
                 None,
+                Some(deck),
             )?
         };
         Ok((bytes, omitted))
@@ -203,6 +205,7 @@ impl Document {
             false,
             media,
             Some((size, title, author)),
+            None,
         )
     }
 
@@ -212,6 +215,7 @@ impl Document {
         notes: bool,
         media: &[&[u8]],
         publication: Option<([u32; 2], &str, &str)>,
+        deck: Option<&super::Deck>,
     ) -> Result<Vec<u8>, String> {
         let output = LimitedOutput::new(PPTX_MAX_BYTES as u64, "PPTX");
         let mut zip = ZipWriter::new_stream(output);
@@ -271,7 +275,12 @@ impl Document {
             let mut rels = relationships();
             let (layout, note_text) = match slide {
                 SlidePart::Text(slide) => {
-                    write(&part, &art::slide(slide, palette)?)?;
+                    let mut xml = art::slide(slide, palette)?;
+                    if let Some(deck) = deck {
+                        let artwork = super::artwork::Artwork::new(slide.layout, palette);
+                        footer::add_slide(&mut xml, deck, slide, number, artwork.background)?;
+                    }
+                    write(&part, &xml)?;
                     (
                         slide.layout,
                         notes
@@ -346,8 +355,12 @@ impl Document {
         let [width, height] = publication.map_or([WIDTH, HEIGHT], |item| item.0);
         let _ = write!(
             presentation,
-            "</p:sldIdLst><p:sldSz cx=\"{width}\" cy=\"{height}\"/><p:notesSz cx=\"{NOTES_WIDTH}\" cy=\"{NOTES_HEIGHT}\"/></p:presentation>"
+            "</p:sldIdLst><p:sldSz cx=\"{width}\" cy=\"{height}\"/><p:notesSz cx=\"{NOTES_WIDTH}\" cy=\"{NOTES_HEIGHT}\"/>"
         );
+        if let Some(deck) = deck {
+            footer::metadata(&mut presentation, &deck.footer)?;
+        }
+        presentation.push_str("</p:presentation>");
         presentation_rels.push_str("</Relationships>");
         write("ppt/presentation.xml", &presentation)?;
         write("ppt/_rels/presentation.xml.rels", &presentation_rels)?;
@@ -361,7 +374,11 @@ impl Document {
             let index = layout.pptx_index();
             let part = format!("ppt/slideLayouts/slideLayout{index}.xml");
             part_type(&mut types, &part, &format!("{CONTENT}.slideLayout+xml"));
-            write(&part, &art::layout(layout, palette)?)?;
+            let mut xml = art::layout(layout, palette)?;
+            if let Some(deck) = deck {
+                footer::add_layout(&mut xml, deck)?;
+            }
+            write(&part, &xml)?;
             relation(
                 &mut rels,
                 index + 1,

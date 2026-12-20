@@ -102,6 +102,7 @@ pub(super) fn read(mut package: Package<'_>) -> Result<Document, String> {
         let original = parse_xml(&original)?;
         let root = original.root_element();
         require_p(root, "sldMaster")?;
+        super::footer::check_template(root)?;
         let rels = package.relations(path)?;
         let theme_path = rels
             .one("theme")?
@@ -185,6 +186,7 @@ pub(super) fn read(mut package: Package<'_>) -> Result<Document, String> {
         .collect::<BTreeMap<_, _>>();
     let mut text_size = 0usize;
     let mut notes_paths = HashSet::new();
+    let mut footers = Vec::with_capacity(slides.len());
     let mut media_budget = super::media::ReadBudget::default();
     for (index, path) in slides.iter().enumerate() {
         let rels = package.relations(path)?;
@@ -198,7 +200,7 @@ pub(super) fn read(mut package: Package<'_>) -> Result<Document, String> {
         let layout = &deck.masters.layouts[layout_id];
         let (_, slots) = deck.masters.layout_slots(layout)?;
         media_budget.next_slide();
-        let mut slide = read_slide(
+        let (mut slide, footer) = read_slide(
             &mut package,
             path,
             layout_id,
@@ -207,6 +209,7 @@ pub(super) fn read(mut package: Package<'_>) -> Result<Document, String> {
             &mut media_budget,
             &slide_ids,
         )?;
+        footers.push(footer);
         slide.id = format!("slide-{}", index + 1);
         if let Some(note) = note_path {
             if !notes_paths.insert(note.clone()) {
@@ -227,6 +230,7 @@ pub(super) fn read(mut package: Package<'_>) -> Result<Document, String> {
     if deck.masters.exchange_warnings.len() > 48 {
         deck.masters.exchange_warnings.truncate(48);
     }
+    super::footer::apply(root, &mut deck, &footers)?;
     deck.validate()?;
     let mut document = Document::new_docs()?;
     document.docs.as_mut().expect("new Docs").deck = Some(deck);
@@ -291,11 +295,13 @@ fn read_layout(
     let xml = parse_xml(&source)?;
     let root = xml.root_element();
     require_p(root, "sldLayout")?;
+    super::footer::check_template(root)?;
     let mut layout = Layout {
         name: title(root).unwrap_or("Imported layout").into(),
         master: master_id.into(),
         background: background(root)?,
         slots: BTreeMap::new(),
+        title_slide: root.attribute("type") == Some("title"),
     };
     let mut keys = HashSet::new();
     for shape in shapes(root)? {
@@ -337,7 +343,7 @@ fn read_slide(
     scale: [f64; 2],
     media_budget: &mut super::media::ReadBudget,
     slide_ids: &BTreeMap<&str, String>,
-) -> Result<Slide, String> {
+) -> Result<(Slide, super::footer::Fields), String> {
     let source = package.read(path)?;
     let xml = parse_xml(&source)?;
     let root = xml.root_element();
@@ -365,6 +371,7 @@ fn read_slide(
     let mut keys = HashSet::new();
     let mut shape_ids = BTreeMap::new();
     let mut media_ids = HashSet::new();
+    let mut fields = super::footer::Fields::default();
     for shape in super::media::slide_shapes(root)? {
         let is_placeholder =
             super::is_p(shape, "sp") && shape.descendants().any(|n| super::is_p(n, "ph"));
@@ -404,6 +411,16 @@ fn read_slide(
             )?;
             shape_ids.insert(shape_id.to_owned(), object.id.clone());
             slide.objects.push(object);
+            continue;
+        }
+        let ph = shape.descendants().find(|node| super::is_p(*node, "ph"));
+        if ph.is_some_and(|node| {
+            matches!(
+                node.attribute("type"),
+                Some("dt" | "hdr" | "ftr" | "sldNum")
+            )
+        }) {
+            fields.read(shape, super::placeholder(shape)?)?;
             continue;
         }
         super::media::check_links(shape, "text")?;
@@ -452,7 +469,7 @@ fn read_slide(
     }
     slide.custom = Some(local);
     slide.playback = super::super::playback::read(root, &shape_ids)?;
-    Ok(slide)
+    Ok((slide, fields))
 }
 
 fn frames_overlap([a_x, a_y, a_w, a_h]: [f32; 4], [b_x, b_y, b_w, b_h]: [f32; 4]) -> bool {

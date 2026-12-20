@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ee4000b00a1e78b54a1fd8fe3ff8cb131f8e3d48a9e9d23efa83982136990ebe -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1cbf051bb59c0a4dbc254c8463a7dc1d8529eacf32cc664e037bfd4f7dae5ccb -->
 
 # Liris
 
@@ -5047,6 +5047,17 @@ liris docs export-slides trails.json - --format gif --slides 1,3 > highlights.gi
 GIF export skips hidden slides by default and always leaves out speaker notes. Count slides from 1 in the full deck, including hidden slides. The range `3,1-2` plays slide 3 first, followed by slides 1 and 2. Reversed endpoints expand in ascending order. Repeated numbers keep their first occurrence. Select at least one slide that will be included.
 
 The default is 960 × 540, five seconds per slide, looping forever. Use `--once` for a single play. Set `--width` from 16 to 3840 pixels or choose `small`, `medium`, `large` or `extra-large` for 640, 960, 1280 or 1920 pixels. The height follows the widescreen aspect ratio. Durations from 0.1 to 600 seconds round to the nearest hundredth of a second. The total frame area is limited to 240 million pixels. Use a smaller width or fewer slides for longer decks.
+
+### Add a recurring footer and slide numbers
+
+In **Docs → Slides**, open **Footer**. Enter one line of text, enable slide numbers, or set both. Choose whether to skip title-layout slides, then save. Reordering slides updates the displayed numbers. Raster and print use the full deck position, including hidden slides. A filtered PowerPoint export uses its exported slide sequence.
+
+```text
+liris docs set-slide-footer story.json 'Field notes' true true --if-revision 2
+liris docs export-slides story.json editable.pptx --if-revision 3
+```
+
+The editable PowerPoint deck carries native footer and number fields. For the CLI, the first boolean controls numbering and the second skips title layouts. Pass empty text and disable numbering to clear the footer. Liris supports a single deck-wide policy with up to 64 characters of footer text. Arbitrary foreign placement, dates and individual slide overrides are outside the supported edit.
 
 ### Print a slide deck or share a PDF
 

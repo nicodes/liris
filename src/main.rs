@@ -1067,6 +1067,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "duplicate-slide" => (vec![argument("id","slide-id",true),argument("new_id","new-slide-id",true)],vec![],"ID NEW_ID","story.json intro copy".into()),
         "move-slide" => (vec![argument("id","slide-id",true),argument("index","zero-based-final-index",true)],vec![],"ID INDEX","story.json intro 0".into()),
         "remove-slide" => (vec![argument("id","slide-id",true)],vec![],"ID","story.json intro".into()),
+        "set-slide-footer" => (
+            vec![argument("text","single-line-text",true),argument("numbers","boolean",true),argument("skip_title","boolean",true)],
+            vec![],"TEXT NUMBERS SKIP_TITLE","story.json 'Field notes' true true --if-revision 2".into()
+        ),
         "set-slide-theme" => (vec![json!({"name":"theme","type":"enum","values":docs_cli::SLIDE_THEMES,"required":true})],vec![],"THEME","story.json midnight".into()),
         "remove-paragraph" => (vec![paragraph()], vec![], "ID", "story.json title".into()),
         "export" if workspace == Workspace::Docs => (
@@ -3231,6 +3235,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["photo_slides"] = photo::slides::help();
         }
         "export-slides" => description["slide_export"] = docs_cli::slide_export_help(),
+        "set-slide-footer" => {
+            description["behavior"] = json!(
+                "Sets the entire deck footer. Use empty text to clear the footer line. Automatic numbers follow deck order, including hidden slides, and skip-title applies to title layouts. A filtered PowerPoint export numbers its own slide sequence."
+            );
+            description["batch_example"] = json!([{"op":"set_slide_footer","footer":{"text":"Field notes","numbers":true,"skip_title":true}}]);
+        }
         "slides" | "add-slide" | "set-slide" | "duplicate-slide" | "move-slide"
         | "remove-slide" | "set-slide-theme" => {
             description["slides"] = docs_cli::slide_help();
@@ -4691,7 +4701,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ) => sculpt_cli::edit_texture(op, flags)?,
         (
             "add-slide" | "set-slide" | "duplicate-slide" | "move-slide" | "remove-slide"
-            | "set-slide-theme",
+            | "set-slide-theme" | "set-slide-footer",
             _,
         ) => docs_cli::slide_change(op, a)?,
         ("remove-paragraph", [id]) => json!({"id":id}),

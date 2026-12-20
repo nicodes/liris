@@ -56,6 +56,8 @@ pub(super) struct Layout {
     pub(super) background: Option<String>,
     #[serde(default)]
     pub(super) slots: BTreeMap<String, Patch>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) title_slide: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -608,6 +610,7 @@ impl Document {
                     master: String::new(),
                     background: None,
                     slots: BTreeMap::new(),
+                    title_slide: false,
                 });
                 layout.name = name;
                 layout.master = master;

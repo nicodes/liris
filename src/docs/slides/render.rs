@@ -3,6 +3,7 @@ use resvg::tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
 use super::{
     Deck, Document, Slide, SlideTheme,
     artwork::{Artwork, BOTTOM, COLUMN_GAP, HEIGHT, Palette, SIDES, TEXT_GAP, TOP, WIDE, WIDTH},
+    footer,
     masters::{Align, Font, Vertical},
 };
 use crate::{
@@ -137,7 +138,7 @@ impl<'a> SlideRenderPlan<'a> {
         Err("slide text does not fit at a readable font size".into())
     }
 
-    pub(super) fn for_deck(slide: &'a Slide, deck: &Deck) -> Result<Self, String> {
+    fn for_deck_content(slide: &'a Slide, deck: &Deck) -> Result<Self, String> {
         let Some(resolved) = deck.masters.resolve(deck, slide)? else {
             return Self::new(slide, deck.theme);
         };
@@ -189,6 +190,51 @@ impl<'a> SlideRenderPlan<'a> {
             ink,
             objects: &slide.objects,
         })
+    }
+
+    pub(super) fn for_deck(slide: &'a Slide, deck: &Deck) -> Result<Self, String> {
+        let mut plan = Self::for_deck_content(slide, deck)?;
+        if !deck.footer.visible_on(deck.is_title_slide(slide))
+            || (deck.footer.text.is_empty() && !deck.footer.numbers)
+        {
+            return Ok(plan);
+        }
+        let number = if deck.footer.numbers {
+            (deck.index(&slide.id)? + 1).to_string()
+        } else {
+            String::new()
+        };
+        let paint = color(footer::ink([
+            plan.background.red(),
+            plan.background.green(),
+            plan.background.blue(),
+        ]));
+        let mut font = Typeface::new(false)?;
+        let mut geometry = 100_000;
+        for (source, [x, width], alignment) in [
+            (deck.footer.text.as_str(), footer::TEXT_FRAME, Align::Center),
+            (number.as_str(), footer::NUMBER_FRAME, Align::Right),
+        ] {
+            if source.is_empty() {
+                continue;
+            }
+            let text = (8..=14)
+                .rev()
+                .find_map(|size| {
+                    font.fit(source, f64::from(size), 1.2, width, footer::HEIGHT)
+                        .transpose()
+                })
+                .transpose()?
+                .ok_or("Slide footer text does not fit")?;
+            let text = align_text(&mut font, text, alignment, width as f32, &mut geometry)?;
+            plan.ink.push(Ink {
+                text,
+                x: x as f32,
+                y: footer::TOP as f32,
+                color: paint,
+            });
+        }
+        Ok(plan)
     }
 
     pub(super) fn render(&self, scale: u32, transparent: bool) -> Result<Pixmap, String> {
