@@ -3,21 +3,28 @@ use std::{
     io::Seek,
     ops::Range,
     path::Path,
-    process::Stdio,
+    process::{Command, Stdio},
     time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    episode::{EPISODE_SAMPLE_RATE, EpisodeResolution, EpisodeTransition, ResolvedEpisodeClip},
+    episode::{
+        EPISODE_SAMPLE_RATE, EpisodeResolution, EpisodeTransition, ResolvedEpisodeClip,
+        picture_source_phase,
+    },
     recordings::{RecordingRational, RecordingRoot, RecordingSource, same_recording_file},
 };
 
 use super::{
     CodecTools,
     process::{Scratch, io_error},
+    recording::RecordingColor,
 };
+
+mod dissolve;
+pub(crate) use dissolve::{DissolveChunk, dissolve_chunk_limit, validate_dissolve_pair};
 
 pub(crate) const MAX_CHUNK_BYTES: u64 = 512 * 1024 * 1024;
 pub(crate) const MAX_MASTER_BYTES: u64 = 128 * 1024 * 1024 * 1024;
@@ -32,6 +39,8 @@ pub(crate) struct EpisodeSource {
     saved: RecordingSource,
     identity: Metadata,
     origin_us: i64,
+    color: RecordingColor,
+    video_pts_bounds: Option<(i64, i64)>,
 }
 
 impl EpisodeSource {
@@ -49,6 +58,7 @@ impl EpisodeSource {
             || probed.audio != source.audio
             || probed.width != source.width
             || probed.height != source.height
+            || probed.rotation != source.rotation
         {
             return Err("Recording metadata changed after the episode was saved".into());
         }
@@ -57,6 +67,8 @@ impl EpisodeSource {
             saved: source.clone(),
             identity,
             origin_us: probed.start_time_us,
+            color: probed.color,
+            video_pts_bounds: probed.video_pts_bounds,
         };
         source.check()?;
         Ok(source)
@@ -78,6 +90,37 @@ impl EpisodeSource {
         Ok(Stdio::from(self.file.try_clone().map_err(io_error)?))
     }
 
+    fn verify_dissolve_handle(
+        &self,
+        clip: &ResolvedEpisodeClip,
+        clock: RecordingRational,
+        frames: Range<u32>,
+    ) -> Result<(), String> {
+        let (start_pts, end_pts) = self
+            .video_pts_bounds
+            .ok_or("Dissolve requires verified source video start and duration")?;
+        let (target, base) = picture_source_phase(clip, clock, frames.start, self.origin_us)?;
+        let (stop, _) = picture_source_phase(clip, clock, frames.end, self.origin_us)?;
+        let denominator = i128::from(self.saved.time_base.denominator);
+        let span = base
+            .checked_mul(MICROSECONDS)
+            .and_then(|value| value.checked_mul(i128::from(self.saved.time_base.numerator)))
+            .ok_or("Dissolve handle time exceeds supported bounds")?;
+        let product = |a: i128, b: i128| {
+            a.checked_mul(b)
+                .ok_or("Dissolve handle time exceeds supported bounds")
+        };
+        if product(target, denominator)? < product(i128::from(start_pts), span)?
+            || product(stop, denominator)? > product(i128::from(end_pts), span)?
+        {
+            return Err(format!(
+                "Shot {:?} has insufficient decodable video handles",
+                clip.clip.id
+            ));
+        }
+        Ok(())
+    }
+
     fn seek(&self, desired_us: i128) -> Result<Option<i64>, String> {
         let seek = desired_us - 500_000;
         if seek <= i128::from(self.origin_us) {
@@ -92,7 +135,7 @@ impl EpisodeSource {
 
 pub(crate) struct VideoChunk<'a> {
     pub clip: &'a ResolvedEpisodeClip,
-    pub previous: Option<EpisodeTransition>,
+    pub previous: Option<&'a EpisodeTransition>,
     pub final_clip: bool,
     pub clock: RecordingRational,
     pub frames: Range<u32>,
@@ -133,14 +176,8 @@ impl CodecTools {
         let speed = speed(clip);
         let relative = frames.start - clip.start_frame;
         let length = frames.end - frames.start;
-        let absolute_start = i128::from(source.origin_us) + i128::from(source_range.start_us);
         let absolute_end = i128::from(source.origin_us) + i128::from(source_range.end_us);
-        let base = i128::from(clock.numerator) * i128::from(speed.denominator);
-        let offset = i128::from(relative)
-            * MICROSECONDS
-            * i128::from(clock.denominator)
-            * i128::from(speed.numerator);
-        let target = absolute_start * base + offset;
+        let (target, base) = picture_source_phase(clip, clock, frames.start, source.origin_us)?;
         let seek = source.seek(target.div_euclid(base))?;
         let time_base = source.saved.time_base;
         let stop_pts = ceil(
@@ -159,7 +196,7 @@ impl CodecTools {
             Some(EpisodeTransition::DipToBlack { duration_us }) => duration_us / 2,
             _ => 0,
         };
-        if incoming != 0 || !matches!(clip.clip.transition, EpisodeTransition::Cut) {
+        if incoming != 0 || matches!(clip.clip.transition, EpisodeTransition::DipToBlack { .. }) {
             // Apply both fades on the clip clock, including after a resumed chunk.
             filters.push_str(&format!(",setpts=PTS+{relative}"));
             if incoming != 0 {
@@ -194,29 +231,7 @@ impl CodecTools {
                 .arg("-vf")
                 .arg(filters);
         }
-        command.arg("-frames:v").arg(length.to_string());
-        command
-            .args([
-                "-an",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "18",
-                "-bf",
-                "0",
-                "-g",
-                "120",
-                "-threads:v",
-                "2",
-                "-fps_mode",
-                "passthrough",
-                "-video_track_timescale",
-            ])
-            .arg(clock.numerator.to_string())
-            .args(["-f", "mp4"])
-            .arg(output);
+        episode_video_output(&mut command, length, clock, output);
         let scratch = Scratch::new()?;
         scratch.run_with_input(
             &mut command,
@@ -226,6 +241,15 @@ impl CodecTools {
             cancelled,
         )?;
         source.check()?;
+        self.verify_video_chunk(output, length, [width, height])
+    }
+
+    fn verify_video_chunk(
+        &self,
+        output: &Path,
+        length: u32,
+        [width, height]: [u32; 2],
+    ) -> Result<(), String> {
         let metadata = self.episode_streams(output)?;
         let video = metadata
             .streams
@@ -469,6 +493,36 @@ struct Stream {
     channels: Option<u16>,
 }
 
+fn episode_video_output(
+    command: &mut Command,
+    length: u32,
+    clock: RecordingRational,
+    output: &Path,
+) {
+    command.arg("-frames:v").arg(length.to_string());
+    command
+        .args([
+            "-an",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "18",
+            "-bf",
+            "0",
+            "-g",
+            "120",
+            "-threads:v",
+            "2",
+            "-fps_mode",
+            "passthrough",
+            "-video_track_timescale",
+        ])
+        .arg(clock.numerator.to_string())
+        .args(["-f", "mp4"])
+        .arg(output);
+}
 fn speed(clip: &ResolvedEpisodeClip) -> RecordingRational {
     clip.clip.speed.unwrap_or(RecordingRational {
         numerator: 1,

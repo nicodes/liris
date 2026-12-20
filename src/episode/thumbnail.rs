@@ -162,6 +162,12 @@ pub fn capture_thumbnail_frame(
     let program = source
         .resolve_episode_program()?
         .ok_or("Apply an approved episode before choosing a thumbnail frame")?;
+    if program.dissolve_at(program_frame).is_some() {
+        return Err(
+            "Choose a frame outside the dissolve for a thumbnail backed by one original picture"
+                .into(),
+        );
+    }
     let clip = program
         .clip_at_frame(program_frame)
         .ok_or("Choose a frame inside the approved episode")?;

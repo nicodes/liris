@@ -41,6 +41,7 @@ fn program(samples: u64) -> EpisodeResolution {
             clip("first", 0, samples / 2),
             clip("second", samples / 2, samples),
         ],
+        dissolves: Vec::new(),
         kept: Vec::new(),
         omitted: Vec::new(),
         uncovered_protected: Vec::new(),

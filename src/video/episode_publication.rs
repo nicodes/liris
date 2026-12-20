@@ -222,10 +222,12 @@ pub(crate) fn execute(
             .preview_episode_caption_frame(&root, frame, burn, cancelled)
             .map_err(invalid)?;
         guarded(file, revision)?;
-        return Ok(
-            json!({"revision":revision,"frame":result.frame,"source_recording":result.source_recording,"source_time_us":result.source_time_us,
-            "cue":result.cue,"png":STANDARD.encode(result.png)}),
-        );
+        let mut value = json!({"revision":revision,"frame":result.frame,"source_recording":result.source_recording,"source_time_us":result.source_time_us,
+            "cue":result.cue,"png":STANDARD.encode(result.png)});
+        if let Some(dissolve) = result.dissolve {
+            value["dissolve"] = json!(dissolve);
+        }
+        return Ok(value);
     }
     let request = match request {
         Request::Edit { edit } => {

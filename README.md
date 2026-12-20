@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b3cd3679a2795571f1a28da51f1e2b85ec61312028447d8aede776d039b5d0fb -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 47663596aae0dd5e4981c79053fba181657d51914a7900a8fc42685df663f184 -->
 
 # Liris
 
@@ -3294,6 +3294,17 @@ liris canvas export-brand-kit episode.json copied-kit.json --if-revision 6
 ```
 
 Existing projects with embedded assets reopen as before. The newer pooled project format requires a build that supports it.
+
+### Center a dissolve on an episode cut
+
+In Video, open **Episode cut → Review**. On an outgoing included shot, choose an even duration from 2 to 60 frames and save the dissolve to the next included shot. Both recordings need enough picture before and after the cut. Distinct recordings need matching tagged SDR color and square pixels.
+
+```text
+liris video edit-episode-choice episode.json --if-revision 7 --spec '{"action":"dissolve","id":"arrival","to":"room","frames":12}'
+liris video apply-episode episode.json --if-revision 8
+```
+
+The dissolve changes the picture around the saved cut. Audio, captions and the episode clock retain their existing timing. Set `frames` to `null` in the edit to remove the dissolve, then apply the reviewed choices again.
 
 ### Open a short QuickTime movie
 

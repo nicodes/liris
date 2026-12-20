@@ -271,6 +271,35 @@ const EpisodeStudio = (() => {
     })
     details.append(form)
     item.append(buttons, details)
+    const next = choices.slice(index + 1).find(candidate => candidate.decision !== 'rejected')
+    const dissolve = clip.transition?.kind === 'cross_dissolve' ? clip.transition : null
+    if (decision !== 'rejected' && (next || dissolve)) {
+      const editor = node('form')
+      editor.className = 'episode-actions'
+      const target = dissolve?.to || next?.clip.id
+      const field = node('label', `Dissolve to ${target}, frames`)
+      const frames = node('input')
+      Object.assign(frames, {type:'number',min:'2',max:'60',step:'2',value:String(dissolve?.frames ?? 12),required:true,disabled})
+      frames.dataset.reviewControl = 'dissolve-length'
+      field.append(frames)
+      const save = node('button','Save dissolve')
+      save.type = 'submit'
+      save.disabled = disabled || !next || next.locked
+      save.dataset.reviewControl = 'save-dissolve'
+      editor.append(field, save)
+      if (dissolve) {
+        editor.append(action('Remove dissolve', {action:'dissolve', id, to:dissolve.to, frames:null}, disabled))
+      }
+      editor.addEventListener('submit', event => {
+        event.preventDefault()
+        if (save.disabled || !next || !editor.reportValidity()) return
+        request({action:'edit',edit:{action:'dissolve',id,to:next.clip.id,frames:Number(frames.value)}})
+      })
+      if (next && next.clip.source.recording !== source.recording) {
+        editor.append(node('span','Preview and render verify matching tagged SDR color for these recordings.'))
+      }
+      item.append(editor)
+    }
     return item
   }
 

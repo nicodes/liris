@@ -46,7 +46,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         ),
         "edit-episode-choice" => (
             true,
-            "Accept, reject, trim, reorder, or lock a choice in the current reviewed draft.",
+            "Accept, reject, trim, reorder, add a centered video dissolve, or lock a choice in the current reviewed draft.",
         ),
         "review-episode-draft" => (
             false,
@@ -79,10 +79,30 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     } else {
         "--if-revision N"
     };
+    let examples = if verb == "edit-episode-choice" {
+        vec![
+            r#"liris video edit-episode-choice review.json --if-revision 3 --spec '{"action":"dissolve","id":"arrival","to":"room","frames":12}'"#.to_owned(),
+            r#"liris video edit-episode-choice review.json --if-revision 4 --spec '{"action":"dissolve","id":"arrival","to":"room","frames":null}'"#.to_owned(),
+        ]
+    } else {
+        vec![format!(
+            "liris video {verb} review.json{}{}",
+            if payload.is_empty() {
+                ""
+            } else {
+                " --input choices.json"
+            },
+            if verb == "read-episode" {
+                ""
+            } else {
+                " --if-revision 3"
+            }
+        )]
+    };
     Some(json!({
         "verb":verb,"syntax":format!("liris video {verb} PROJECT{payload} {revision}"),
         "arguments":[argument("project","project-file",true)],"options":options,"behavior":behavior,
-        "examples":[format!("liris video {verb} review.json{}{}", if payload.is_empty() {""} else {" --input choices.json"}, if verb=="read-episode" {""} else {" --if-revision 3"})],
+        "examples":examples,
     }))
 }
 
@@ -148,6 +168,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                     | EpisodeEdit::TrimSpeech { .. }
                     | EpisodeEdit::StageSpeech { .. }
                     | EpisodeEdit::Move { .. }
+                    | EpisodeEdit::Dissolve { .. }
                     | EpisodeEdit::Lock { .. }
             ) {
                 return Err("Expected a decide, trim, speech selection, move, or lock edit".into());

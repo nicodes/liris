@@ -329,3 +329,191 @@ fn episode_render_resumes_verified_originals_without_replacing_output() {
         "Expected 12 dB attenuation, got amplitude ratio {ratio}"
     );
 }
+
+#[test]
+fn centered_episode_dissolve_preserves_the_cut_clock_and_approved_audio() {
+    let Some(ffmpeg) =
+        std::env::var_os("LIRIS_FFMPEG").filter(|_| liris::CodecTools::discover().is_ok())
+    else {
+        return;
+    };
+    let workspace = Project::new();
+    let at = |revision: &str, edit: Value| {
+        workspace.run(&[
+            "edit-episode-choice",
+            "dissolve.json",
+            "--if-revision",
+            revision,
+            "--spec",
+            &edit.to_string(),
+        ])
+    };
+    for (name, luma, tone, origin) in [("left.mov", 50, 330, "2"), ("right.mov", 170, 440, "3")] {
+        let picture = format!(
+            "nullsrc=s=32x24:r=24,geq=lum='{luma}+N/24':cb=128:cr=128,setsar=1,setparams=colorspace=bt709:range=limited:color_primaries=bt709:color_trc=iec61966-2-1"
+        );
+        let audio = format!("sine=frequency={tone}:sample_rate=48000");
+        successful(
+            Command::new(&ffmpeg)
+                .current_dir(&workspace.0)
+                .args([
+                    "-v",
+                    "error",
+                    "-filter_threads",
+                    "1",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &picture,
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &audio,
+                    "-t",
+                    "12",
+                    "-output_ts_offset",
+                    origin,
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-crf",
+                    "0",
+                    "-threads:v",
+                    "1",
+                    "-video_track_timescale",
+                    "24000",
+                    "-c:a",
+                    "pcm_s16le",
+                    name,
+                ])
+                .output()
+                .unwrap(),
+        );
+    }
+    let name = "dissolve.json";
+    workspace.ok(&["new", name, "--width", "32", "--height", "24"]);
+    workspace.ok(&["set-timeline", name, "--fps", "24", "--frames", "239"]);
+    workspace.ok(&[
+        "attach-recording",
+        name,
+        "left.mov",
+        "--id",
+        "left",
+        "--if-revision",
+        "1",
+    ]);
+    workspace.ok(&[
+        "attach-recording",
+        name,
+        "right.mov",
+        "--id",
+        "right",
+        "--if-revision",
+        "2",
+    ]);
+    let proposal = json!({
+        "brief":{"audience":"Dissolve test","target_duration_us":10_000_000},
+        "clips":[
+            {"id":"out","source":{"recording":"left","start_us":1_000_000,"end_us":8_437_500},
+             "reason":"Outgoing","speed":{"numerator":3,"denominator":2}},
+            {"id":"in","source":{"recording":"right","start_us":3_000_000,"end_us":5_500_000},
+             "reason":"Incoming","speed":{"numerator":1,"denominator":2}}
+        ]
+    });
+    workspace.ok(&[
+        "save-episode-draft",
+        name,
+        "--if-revision",
+        "3",
+        "--spec",
+        &proposal.to_string(),
+    ]);
+    successful(at(
+        "4",
+        json!({"action":"decide","id":"out","decision":"accepted"}),
+    ));
+    successful(at(
+        "5",
+        json!({"action":"decide","id":"in","decision":"accepted"}),
+    ));
+    workspace.ok(&["apply-episode", name, "--if-revision", "6"]);
+    let render = |filename, revision| {
+        let queued = workspace.ok(&[
+            "queue-episode-render",
+            name,
+            "--if-revision",
+            revision,
+            "--filename",
+            filename,
+        ]);
+        let id = queued["job"]["id"].as_str().unwrap();
+        let result = workspace.ok(&["run-episode-render", name, id]);
+        assert_eq!(result["job"]["status"], "done", "{result}");
+        result["job"]["inspection"].clone()
+    };
+    let cut_inspection = render("cut.mp4", "7");
+    successful(at(
+        "7",
+        json!({"action":"dissolve","id":"out","to":"in","frames":12}),
+    ));
+    let stale = at(
+        "7",
+        json!({"action":"dissolve","id":"out","to":"in","frames":8}),
+    );
+    assert!(!stale.status.success());
+    let reject = at(
+        "8",
+        json!({"action":"decide","id":"in","decision":"rejected"}),
+    );
+    assert!(!reject.status.success());
+    workspace.ok(&["apply-episode", name, "--if-revision", "8"]);
+    let applied = workspace.ok(&["read-episode", name]);
+    assert_eq!(
+        applied["program"]["dissolves"][0],
+        json!({"from":"out","to":"in","start_frame":113,"cut_frame":119,"end_frame":125})
+    );
+    let dissolved = render("dissolve.mp4", "9");
+    assert_eq!(cut_inspection["frames"], dissolved["frames"]);
+    assert_eq!(cut_inspection["samples"], dissolved["samples"]);
+    let audio = |file| {
+        successful(
+            Command::new(&ffmpeg)
+                .current_dir(&workspace.0)
+                .args([
+                    "-v", "error", "-i", file, "-map", "0:a:0", "-f", "s16le", "-",
+                ])
+                .output()
+                .unwrap(),
+        )
+    };
+    assert_eq!(audio("cut.mp4"), audio("dissolve.mp4"));
+    let bit = |file, frame: u32| {
+        let time = format!("{:.9}", f64::from(frame) / 24.0 - 0.000001);
+        successful(
+            Command::new(&ffmpeg)
+                .current_dir(&workspace.0)
+                .args([
+                    "-v",
+                    "error",
+                    "-ss",
+                    &time,
+                    "-i",
+                    file,
+                    "-frames:v",
+                    "1",
+                    "-pix_fmt",
+                    "gray",
+                    "-f",
+                    "rawvideo",
+                    "-",
+                ])
+                .output()
+                .unwrap(),
+        )[0]
+    };
+    let a = bit("dissolve.mp4", 113);
+    let b = bit("dissolve.mp4", 119);
+    let c = bit("dissolve.mp4", 124);
+    assert!(a + 30 < b && b + 30 < c, "{a} {b} {c}");
+}

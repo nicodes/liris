@@ -20,7 +20,71 @@ pub(crate) struct Metadata {
     pub time_base: RecordingRational,
     pub fps: RecordingRational,
     pub video_stream_index: u32,
+    pub video_pts_bounds: Option<(i64, i64)>,
     pub audio: Option<RecordingAudio>,
+    pub color: RecordingColor,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct RecordingColor {
+    pub aspect_ratio: Option<String>,
+    pub matrix: Option<String>,
+    pub range: Option<String>,
+    pub primaries: Option<String>,
+    pub transfer: Option<String>,
+}
+
+impl RecordingColor {
+    pub(crate) fn compatible_sdr(&self, other: &Self) -> bool {
+        self == other
+            && self.aspect_ratio.as_deref() == Some("1:1")
+            && self.primaries.as_deref() == Some("bt709")
+            && matches!(self.transfer.as_deref(), Some("bt709" | "iec61966-2-1"))
+            && matches!(
+                self.matrix.as_deref(),
+                Some("bt709" | "smpte170m" | "bt470bg")
+            )
+            && matches!(self.range.as_deref(), Some("tv" | "pc"))
+    }
+
+    pub(crate) fn normalized_tags(&self) -> Result<(u16, u16), String> {
+        let primaries = match self.primaries.as_deref() {
+            None | Some("unknown") => 2,
+            Some("bt709") => 1,
+            Some("bt470m") => 4,
+            Some("bt470bg") => 5,
+            Some("smpte170m") => 6,
+            Some("smpte240m") => 7,
+            Some("film") => 8,
+            Some("bt2020") => 9,
+            Some("smpte428") => 10,
+            Some("smpte431") => 11,
+            Some("smpte432") => 12,
+            Some("jedec-p22" | "ebu3213") => 22,
+            _ => return Err("Dissolve cannot preserve the source color primaries".into()),
+        };
+        let transfer = match self.transfer.as_deref() {
+            None | Some("unknown") => 2,
+            Some("bt709") => 1,
+            Some("gamma22" | "bt470m") => 4,
+            Some("gamma28" | "bt470bg") => 5,
+            Some("smpte170m") => 6,
+            Some("smpte240m") => 7,
+            Some("linear") => 8,
+            Some("log100") => 9,
+            Some("log316") => 10,
+            Some("iec61966-2-4") => 11,
+            Some("bt1361e") => 12,
+            Some("iec61966-2-1") => 13,
+            Some("bt2020-10") => 14,
+            Some("bt2020-12") => 15,
+            Some("smpte2084") => 16,
+            Some("smpte428") => 17,
+            Some("arib-std-b67") => 18,
+            _ => return Err("Dissolve cannot preserve the source color transfer".into()),
+        };
+        Ok((primaries, transfer))
+    }
 }
 
 #[derive(Deserialize)]
@@ -39,10 +103,17 @@ struct Format {
 struct Stream {
     index: u32,
     codec_type: String,
+    start_pts: Option<i64>,
+    duration_ts: Option<i64>,
     width: Option<u32>,
     height: Option<u32>,
     time_base: String,
     avg_frame_rate: String,
+    sample_aspect_ratio: Option<String>,
+    color_space: Option<String>,
+    color_range: Option<String>,
+    color_primaries: Option<String>,
+    color_transfer: Option<String>,
     sample_rate: Option<String>,
     channels: Option<u16>,
     disposition: Option<Disposition>,
@@ -146,7 +217,7 @@ impl CodecTools {
             "-analyzeduration", "5000000",
             "-show_format", "-show_streams",
             "-show_entries",
-            "format=duration,start_time:stream=index,codec_type,width,height,time_base,avg_frame_rate,sample_rate,channels:stream_disposition=attached_pic:stream_side_data=rotation",
+            "format=duration,start_time:stream=index,codec_type,width,height,time_base,start_pts,duration_ts,avg_frame_rate,sample_aspect_ratio,color_space,color_range,color_primaries,color_transfer,sample_rate,channels:stream_disposition=attached_pic:stream_side_data=rotation",
             "-of", "json",
             "-i", "fd:",
         ]);
@@ -210,7 +281,22 @@ impl CodecTools {
             time_base: rational(&video.time_base)?,
             fps: rational(&video.avg_frame_rate)?,
             video_stream_index: video.index,
+            video_pts_bounds: video.start_pts.zip(video.duration_ts).and_then(
+                |(start, duration)| {
+                    start
+                        .checked_add(duration)
+                        .filter(|end| *end > start)
+                        .map(|end| (start, end))
+                },
+            ),
             audio,
+            color: RecordingColor {
+                aspect_ratio: video.sample_aspect_ratio.clone(),
+                matrix: video.color_space.clone(),
+                range: video.color_range.clone(),
+                primaries: video.color_primaries.clone(),
+                transfer: video.color_transfer.clone(),
+            },
         })
     }
 }

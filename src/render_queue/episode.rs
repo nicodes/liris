@@ -17,7 +17,8 @@ use super::{JobState, lock, open_lock, private_dir, read, valid_id, write};
 use crate::{
     CodecTools, Document, MAX_FILE_BYTES, ProjectFile,
     codecs::episode::{
-        EPISODE_VIDEO_POLICY, EpisodeSource, MAX_CHUNK_BYTES, MAX_MASTER_BYTES, VideoChunk,
+        DissolveChunk, EPISODE_VIDEO_POLICY, EpisodeSource, MAX_CHUNK_BYTES, MAX_MASTER_BYTES,
+        VideoChunk, dissolve_chunk_limit, validate_dissolve_pair,
     },
     episode::{
         EpisodeResolution,
@@ -601,14 +602,26 @@ fn render(
     let mut sources = BTreeMap::new();
     for clip in &program.clips {
         let id = &clip.clip.source.recording;
-        if !sources.contains_key(id) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = sources.entry(id.clone()) {
             check_cancel(&mut cancelled)?;
-            sources.insert(
-                id,
-                EpisodeSource::open(root, document.recording(id)?, &tools, &mut cancelled)?,
-            );
+            entry.insert(EpisodeSource::open(
+                root,
+                document.recording(id)?,
+                &tools,
+                &mut cancelled,
+            )?);
         }
     }
+    for dissolve in &program.dissolves {
+        check_cancel(&mut cancelled)?;
+        validate_dissolve_pair(&sources, dissolve, &program.clips, program.clock)?;
+    }
+    let dissolve_policy = format!("{EPISODE_VIDEO_POLICY}+centered-dissolve-v1");
+    let video_policy = if program.dissolves.is_empty() {
+        EPISODE_VIDEO_POLICY
+    } else {
+        &dissolve_policy
+    };
     let master_path = folder.join("master.mp4");
     let master_receipt = folder.join("master.json");
     let pcm_pipeline = pipeline.map_or("original-only-v1", |pipeline| pipeline.version);
@@ -619,7 +632,7 @@ fn render(
     {
         // An interrupted publication can already have linked its finished file.
         // Adopt that exact output even if it used an older video policy.
-        let current_video_policy = prior.video_policy == EPISODE_VIDEO_POLICY;
+        let current_video_policy = prior.video_policy == video_policy;
         if prior.pcm_pipeline == pcm_pipeline
             && prior.overlays == overlay_key
             && (current_video_policy
@@ -660,13 +673,22 @@ fn render(
     let mut playlist = String::from("ffconcat version 1.0\n");
     let mut previous = None;
     for (index, clip) in program.clips.iter().enumerate() {
-        let source = sources
-            .get_mut(&clip.clip.source.recording)
-            .expect("pinned episode source");
         let mut start = clip.start_frame;
         while start < clip.end_frame {
             check_cancel(&mut cancelled)?;
+            let dissolve = program.dissolve_at(start);
             let mut end = (start + CHUNK_FRAMES).min(clip.end_frame);
+            if let Some(dissolve) = dissolve {
+                end = end
+                    .min(dissolve.end_frame)
+                    .min(start + dissolve_chunk_limit(size));
+            } else if let Some(next) = program.dissolves.get(
+                program
+                    .dissolves
+                    .partition_point(|d| d.start_frame <= start),
+            ) {
+                end = end.min(next.start_frame);
+            }
             if overlays.has_frames(start..end) {
                 end = end.min(start + overlays.chunk_limit());
             }
@@ -680,7 +702,7 @@ fn render(
                 folder,
                 &filename,
                 MAX_CHUNK_BYTES,
-                Some(EPISODE_VIDEO_POLICY),
+                Some(video_policy),
                 &mut cancelled,
                 |cancel| note_video_refresh(folder, job, cancel),
                 |output, cancel| {
@@ -689,20 +711,40 @@ fn render(
                     } else {
                         None
                     };
-                    tools.render_episode_video(
-                        source,
-                        VideoChunk {
-                            clip,
-                            previous,
-                            final_clip: index + 1 == program.clips.len(),
-                            clock: program.clock,
-                            frames: start..end,
-                            size,
-                        },
-                        overlay.as_ref().map(|artifact| artifact.path.as_path()),
-                        output,
-                        cancel,
-                    )
+                    let overlay = overlay.as_ref().map(|artifact| artifact.path.as_path());
+                    if let Some(dissolve) = dissolve {
+                        tools.render_episode_dissolve(
+                            &mut sources,
+                            DissolveChunk {
+                                dissolve,
+                                clips: &program.clips,
+                                clock: program.clock,
+                                frames: start..end,
+                                size,
+                            },
+                            overlay,
+                            output,
+                            cancel,
+                        )
+                    } else {
+                        let source = sources
+                            .get_mut(&clip.clip.source.recording)
+                            .expect("pinned episode source");
+                        tools.render_episode_video(
+                            source,
+                            VideoChunk {
+                                clip,
+                                previous,
+                                final_clip: index + 1 == program.clips.len(),
+                                clock: program.clock,
+                                frames: start..end,
+                                size,
+                            },
+                            overlay,
+                            output,
+                            cancel,
+                        )
+                    }
                 },
             )?;
             playlist.push_str(&format!("file {filename}\n"));
@@ -710,6 +752,9 @@ fn render(
             progress(folder, job, &mut cancelled)?;
             start = end;
         }
+        let source = sources
+            .get_mut(&clip.clip.source.recording)
+            .expect("pinned episode source");
         let filename = format!("audio-{index:04}.pcm");
         let length = (clip.end_sample - clip.start_sample) * 4;
         checkpoint(
@@ -731,7 +776,7 @@ fn render(
         )?;
         job.samples_done = clip.end_sample;
         progress(folder, job, &mut cancelled)?;
-        previous = Some(clip.clip.transition);
+        previous = Some(&clip.clip.transition);
     }
     pcm.sync_all().map_err(io_error)?;
     drop(pcm);
@@ -756,7 +801,7 @@ fn render(
         inspection,
         pcm_pipeline: pcm_pipeline.to_owned(),
         overlays: overlay_key,
-        video_policy: EPISODE_VIDEO_POLICY.to_owned(),
+        video_policy: video_policy.to_owned(),
     };
     write(
         &master_receipt,

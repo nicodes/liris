@@ -11,10 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::EpisodeResolution;
-use crate::{
-    CaptionFormat, Document, ProjectError, TimelineMarkerKind,
-    recordings::{RecordingRoot, RecordingTime},
-};
+use crate::{CaptionFormat, Document, ProjectError, TimelineMarkerKind, recordings::RecordingRoot};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -119,6 +116,7 @@ pub struct PublicationFrame {
     pub source_recording: String,
     pub source_time_us: u64,
     pub cue: Option<PublicationCue>,
+    pub dissolve: Option<super::ResolvedEpisodeDissolve>,
     pub png: Vec<u8>,
 }
 
@@ -287,9 +285,14 @@ impl Document {
             .cues
             .into_iter()
             .find(|item| item.cue.start_us <= time && time < item.cue.end_us);
-        let mut reader = root.preview_reader(self.recording(&recording)?)?;
-        let picture =
-            reader.picture_at(RecordingTime::new(source_time_us, 1_000_000)?, cancelled)?;
+        let picture = self.episode_preview_picture(
+            root,
+            &output,
+            frame,
+            &recording,
+            source_time_us,
+            cancelled,
+        )?;
         let png = match cue.as_ref().filter(|_| burn) {
             Some(cue) => crate::timeline::captions::burn_caption_on_picture(
                 &picture.png,
@@ -304,6 +307,7 @@ impl Document {
             source_recording: recording,
             source_time_us,
             cue,
+            dissolve: output.dissolve_at(frame).cloned(),
             png,
         })
     }

@@ -85,7 +85,7 @@ pub(super) fn resolve<'a>(
     for (i, &clip) in clips.iter().enumerate() {
         let duration = Time::clip(clip)?;
         let (outgoing, next_incoming) = match clip.transition {
-            EpisodeTransition::Cut => (0, 0),
+            EpisodeTransition::Cut | EpisodeTransition::CrossDissolve { .. } => (0, 0),
             EpisodeTransition::DipToBlack { duration_us } if i + 1 == clips.len() => {
                 (duration_us, 0)
             }
@@ -126,6 +126,7 @@ pub(super) fn resolve<'a>(
         frame_count = end_frame;
         sample_count = end_sample;
     }
+    let dissolves = resolve_dissolves(&resolved, clock, sources)?;
     Ok(EpisodeResolution {
         brief: brief.clone(),
         clock,
@@ -133,10 +134,133 @@ pub(super) fn resolve<'a>(
         frame_count,
         sample_count,
         clips: resolved,
+        dissolves,
         kept,
         omitted,
         uncovered_protected,
     })
+}
+
+pub(crate) fn picture_source_phase(
+    clip: &ResolvedEpisodeClip,
+    clock: RecordingRational,
+    frame: u32,
+    origin_us: i64,
+) -> Result<(i128, i128), String> {
+    let speed = clip.clip.speed.unwrap_or(RecordingRational {
+        numerator: 1,
+        denominator: 1,
+    });
+    let base = i128::from(clock.numerator) * i128::from(speed.denominator);
+    let offset = (i128::from(frame) - i128::from(clip.start_frame))
+        * MICROS as i128
+        * i128::from(clock.denominator)
+        * i128::from(speed.numerator);
+    let target = (i128::from(origin_us) + i128::from(clip.clip.source.start_us))
+        .checked_mul(base)
+        .and_then(|value| value.checked_add(offset))
+        .ok_or(INVALID_TIMING)?;
+    Ok((target, base))
+}
+
+fn resolve_dissolves(
+    clips: &[ResolvedEpisodeClip],
+    clock: RecordingRational,
+    sources: &[RecordingSource],
+) -> Result<Vec<ResolvedEpisodeDissolve>, String> {
+    let mut result: Vec<ResolvedEpisodeDissolve> = Vec::new();
+    for (index, left) in clips.iter().enumerate() {
+        let EpisodeTransition::CrossDissolve { to, frames } = &left.clip.transition else {
+            continue;
+        };
+        let right = clips
+            .get(index + 1)
+            .filter(|clip| clip.clip.id == *to)
+            .ok_or_else(|| {
+                format!(
+                    "Dissolve from {:?} requires {:?} as its next included shot",
+                    left.clip.id, to
+                )
+            })?;
+        let cut = left.end_frame;
+        let start = cut
+            .checked_sub(frames / 2)
+            .filter(|start| *start >= left.start_frame)
+            .ok_or("Dissolve exceeds its outgoing shot")?;
+        let end = cut
+            .checked_add(frames / 2)
+            .filter(|end| *end <= right.end_frame)
+            .ok_or("Dissolve exceeds its incoming shot")?;
+        if result.last().is_some_and(|prior| prior.end_frame > start) {
+            return Err("Centered dissolves cannot overlap".into());
+        }
+        let left_dip = index
+            .checked_sub(1)
+            .and_then(|i| clips.get(i))
+            .map_or(0, |prior| {
+                if let EpisodeTransition::DipToBlack { duration_us } = prior.clip.transition {
+                    duration_us / 2
+                } else {
+                    0
+                }
+            });
+        let right_dip = if let EpisodeTransition::DipToBlack { duration_us } = right.clip.transition
+        {
+            if index + 2 == clips.len() {
+                duration_us
+            } else {
+                duration_us.div_ceil(2)
+            }
+        } else {
+            0
+        };
+        let elapsed = |frames: u32| u128::from(frames) * MICROS * u128::from(clock.denominator);
+        if elapsed(start - left.start_frame) < u128::from(left_dip) * u128::from(clock.numerator)
+            || elapsed(right.end_frame - end) < u128::from(right_dip) * u128::from(clock.numerator)
+        {
+            return Err("A centered dissolve cannot overlap a dip to black".into());
+        }
+        let get_recording = |clip: &ResolvedEpisodeClip| {
+            sources
+                .iter()
+                .find(|source| source.id == clip.clip.source.recording)
+                .ok_or("Dissolve recording is unavailable")
+        };
+        let left_source = get_recording(left)?;
+        let right_source = get_recording(right)?;
+        if (left_source.width, left_source.height, left_source.rotation)
+            != (
+                right_source.width,
+                right_source.height,
+                right_source.rotation,
+            )
+        {
+            return Err("Recordings in a dissolve must have matching picture geometry".into());
+        }
+        for (clip, source) in [(left, left_source), (right, right_source)] {
+            // Check the whole half-open source interval against the pinned recording.
+            let (first, denominator) = picture_source_phase(clip, clock, start, 0)?;
+            let (stop, _) = picture_source_phase(clip, clock, end, 0)?;
+            let last = i128::from(source.duration_us)
+                .checked_mul(denominator)
+                .ok_or(INVALID_TIMING)?;
+            if first < 0 || stop > last {
+                return Err(format!(
+                    "Shot {:?} has insufficient source handles for its centered dissolve",
+                    clip.clip.id
+                ));
+            }
+        }
+        result.push(ResolvedEpisodeDissolve {
+            from: left.clip.id.clone(),
+            to: right.clip.id.clone(),
+            start_frame: start,
+            cut_frame: cut,
+            end_frame: end,
+            outgoing_index: index,
+        });
+    }
+    Ok(result)
 }
 
 pub(super) fn coverage<'a>(

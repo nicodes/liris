@@ -481,9 +481,12 @@ impl Document {
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<Vec<u8>, String> {
         let (program, recording, source_time) = self.publication_source_time(frame)?;
-        let mut reader = root.preview_reader(self.recording(&recording)?)?;
-        let picture = reader.picture_at(
-            crate::recordings::RecordingTime::new(source_time, 1_000_000)?,
+        let picture = self.episode_preview_picture(
+            root,
+            &program,
+            frame,
+            &recording,
+            source_time,
             cancelled,
         )?;
         EpisodeGraphicsCompositor::new(self, &program)?.preview_on_picture(

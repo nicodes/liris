@@ -9,8 +9,10 @@ pub use publication::{
     EpisodeCue, MetadataField, PublicationChapter, PublicationCue, PublicationEdit,
     PublicationFrame, PublicationPreview, PublicationText,
 };
+mod picture;
 mod timing;
 pub use speech::{SpeechEvidence, SpeechPause, SpeechSearch, SpeechSearchResults, SpeechSelection};
+pub(crate) use timing::picture_source_phase;
 
 use std::{collections::HashSet, sync::Arc};
 
@@ -62,13 +64,15 @@ pub struct EpisodeBrief {
     pub protected: Vec<ProtectedMoment>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EpisodeTransition {
     #[default]
     Cut,
     /// Dip at the outgoing boundary without changing the program duration.
     DipToBlack { duration_us: u64 },
+    /// Video-only dissolve centered at the boundary to the named next shot.
+    CrossDissolve { to: String, frames: u32 },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -172,6 +176,11 @@ pub enum EpisodeEdit {
         id: String,
         index: usize,
     },
+    Dissolve {
+        id: String,
+        to: String,
+        frames: Option<u32>,
+    },
     Lock {
         id: String,
         locked: bool,
@@ -190,6 +199,17 @@ pub struct ResolvedEpisodeClip {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct ResolvedEpisodeDissolve {
+    pub from: String,
+    pub to: String,
+    pub start_frame: u32,
+    pub cut_frame: u32,
+    pub end_frame: u32,
+    #[serde(skip)]
+    pub(crate) outgoing_index: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct EpisodeResolution {
     pub brief: EpisodeBrief,
     pub clock: RecordingRational,
@@ -197,12 +217,22 @@ pub struct EpisodeResolution {
     pub frame_count: u32,
     pub sample_count: u64,
     pub clips: Vec<ResolvedEpisodeClip>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dissolves: Vec<ResolvedEpisodeDissolve>,
     pub kept: Vec<SourceRange>,
     pub omitted: Vec<SourceRange>,
     pub uncovered_protected: Vec<String>,
 }
 
 impl EpisodeResolution {
+    pub(crate) fn dissolve_at(&self, frame: u32) -> Option<&ResolvedEpisodeDissolve> {
+        self.dissolves
+            .get(
+                self.dissolves
+                    .partition_point(|item| item.end_frame <= frame),
+            )
+            .filter(|item| item.start_frame <= frame)
+    }
     pub fn clip_at_frame(&self, frame: u32) -> Option<&ResolvedEpisodeClip> {
         self.clips
             .get(self.clips.partition_point(|item| item.end_frame <= frame))
@@ -426,6 +456,14 @@ impl Document {
             ) {
                 return Err("Dip to black requires a positive duration".into());
             }
+            if let EpisodeTransition::CrossDissolve { to, frames } = &clip.transition
+                && (!(2..=60).contains(frames) || !frames.is_multiple_of(2) || to == &clip.id)
+            {
+                return Err(
+                    "A centered dissolve needs another shot and an even duration of 2 to 60 frames"
+                        .into(),
+                );
+            }
         }
         Ok(())
     }
@@ -523,6 +561,20 @@ impl Document {
                 });
             }
             EpisodeEdit::Move { id, index } => draft.move_to(&id, index)?,
+            EpisodeEdit::Dissolve { id, to, frames } => {
+                if frames.is_some() && draft.choices[draft.index(&to)?].locked {
+                    return Err("Unlock the incoming choice before setting its dissolve".into());
+                }
+                let outgoing = draft.unlocked(&id)?;
+                if let Some(frames) = frames {
+                    outgoing.clip.transition = EpisodeTransition::CrossDissolve { to, frames };
+                } else if matches!(&outgoing.clip.transition, EpisodeTransition::CrossDissolve { to: next, .. } if *next == to)
+                {
+                    outgoing.clip.transition = EpisodeTransition::Cut;
+                } else {
+                    return Err("This dissolve does not connect the requested choices".into());
+                }
+            }
             EpisodeEdit::Lock { id, locked } => {
                 let index = draft.index(&id)?;
                 draft.choices[index].locked = locked;
