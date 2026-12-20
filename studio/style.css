@@ -4340,3 +4340,143 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 .thumbnail-comparison img, #thumbnail-original { max-width: 100%; height: auto; }
 #thumbnail-original { display: block; cursor: crosshair; margin-block: .35rem; }
 #thumbnail-native { margin-top: .7rem; }
+/* Episode cut review */
+#video-episode-dialog {
+  width: min(78rem, calc(100vw - 1.5rem));
+  max-height: calc(100dvh - 1.5rem);
+  padding: clamp(.85rem, 2.1vw, 1.75rem);
+  scrollbar-gutter: stable;
+}
+#video-episode-dialog .episode-review-nav {
+  height: auto;
+  padding: .65rem 0;
+  gap: .4rem;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  background: transparent;
+  border-color: #42444d;
+}
+#video-episode-dialog :is(h3, .episode-review-preview h4) {
+  margin: 0;
+  font-size: 1rem;
+}
+.episode-review-summary {
+  display: flex;
+  gap: .85rem 1.25rem;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+}
+#video-episode-duration, #video-episode-dialog .episode-review-timecode {
+  color: #c8c9d3;
+  font-variant-numeric: tabular-nums;
+}
+#video-episode-duration { font-weight: 600; }
+#video-episode-apply:enabled { background: #6847cf; }
+#video-episode-applied { color: #b7efca; font-weight: 600; }
+#video-episode-conflicts {
+  margin-top: .75rem;
+  padding: .7rem .9rem;
+  color: #ffdaa7;
+  background: #352a20;
+  border: 1px solid #795931;
+  border-radius: .5rem;
+}
+#video-episode-conflicts ul {
+  margin: .45rem 0 0;
+  padding-inline-start: 1.2rem;
+  overflow-wrap: anywhere;
+}
+.episode-review-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(.8rem, 2vw, 1.4rem);
+  margin-block: 1rem;
+}
+.episode-review-preview {
+  position: sticky;
+  top: 0;
+  grid-column: 2;
+  grid-row: 1;
+  display: grid;
+  gap: .5rem;
+  padding: .85rem;
+  background: #191b21;
+  border: 1px solid #42444d;
+  border-radius: .55rem;
+}
+.episode-review-preview img, .episode-review-preview audio {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+.episode-review-preview img {
+  max-height: 36dvh;
+  object-fit: contain;
+  background: #14151a;
+  border-radius: .35rem;
+}
+.episode-review-list { grid-column: 1; grid-row: 1; min-width: 0; }
+.episode-review-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(8.5rem, max-content);
+  gap: .55rem;
+  margin-bottom: .5rem;
+}
+.episode-review-filters label { display: grid; gap: .25rem; min-width: 0; }
+.episode-review-filters :is(input, select) {
+  width: 100%;
+  min-height: 2.45rem;
+  padding: .48rem .65rem;
+  font: inherit;
+  color: inherit;
+  background: #191b21;
+  border: 1px solid #616472;
+  border-radius: .35rem;
+}
+.episode-review-filters input::placeholder { color: #a3a6b2; }
+.episode-review-filters select:focus-visible { outline: 2px solid #ad9aff; outline-offset: 1px; }
+#video-episode-counts { color: #c8c9d3; }
+#video-episode-choices { margin-block: .65rem 0; }
+#video-episode-choices > li {
+  min-width: 0;
+  padding: .55rem .7rem .65rem;
+  background: #262831;
+  border: 1px solid #42444d;
+  border-radius: .55rem;
+}
+#video-episode-choices > li::marker { color: #aeb1bf; font-variant-numeric: tabular-nums; }
+#video-episode-choices > li:has([aria-pressed="true"]) { border-color: #aa8dfb; }
+.episode-review-choice-title { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+#video-episode-choices h4 { min-width: 0; margin: 0 auto 0 0; }
+#video-episode-choices h4 button {
+  padding: .25rem .4rem;
+  font-weight: 650;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#video-episode-choices h4 button[aria-pressed="true"] { background: #453668; color: #f2eaff; }
+.episode-review-decision, .episode-review-lock {
+  padding: .17rem .4rem;
+  background: #373a46;
+  color: #e1e3ed;
+  border-radius: .3rem;
+  font-size: .86rem;
+}
+.episode-review-decision[data-decision="accepted"] { background: #244333; color: #b7efca; }
+.episode-review-decision[data-decision="rejected"] { background: #4e303b; color: #ffc2d0; }
+.episode-review-lock { background: #50402b; color: #ffe0ab; }
+#video-episode-choices > li > .episode-actions { margin-block: .5rem .35rem; }
+#video-episode-dialog summary { cursor: pointer; }
+#video-episode-dialog :is(#video-episode-proposal-panel, #video-episode-draft-details) {
+  margin-block: .9rem .3rem;
+}
+
+@media (max-width: 710px) {
+  .episode-review-grid { grid-template-columns: minmax(0, 1fr); }
+  .episode-review-preview, .episode-review-list { grid-area: auto; }
+  .episode-review-preview { position: static; }
+  #video-episode-choices { padding-inline-start: 1.6rem; }
+}

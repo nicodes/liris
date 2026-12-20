@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f78599b7d5dd5344a1e06a43d3c3a7fba6fbbd52aed76e8b71a41b1d82ff86f0 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 88d9f726bf5faf0bdd0fb1ce0b847d307eb6f4bbdae4f1b585edec0af41969a9 -->
 
 # Liris
 
@@ -3103,6 +3103,20 @@ liris photo render cover.json cover.png
 ```
 
 The default canvas is 1280 × 720. Focal positions run from 0 to 10000. A zoom of 10000 fits the crop and 20000 doubles it. The new project retains its own native frame, separate title and logo layers when supplied, and the source timestamp, digest and episode revision. The original recording is required for a fresh capture. You can keep working with a saved capture after moving the recording. Use `check-thumbnail` to see whether the source and episode revision still match.
+
+### Review a proposed cut in Studio
+
+Open **Video → Episode cut → Review**. Search the reasons for a shot, filter by decision or lock, and pick a clip name. Use **Preview start** and **Preview end** to see an original frame and hear up to 700 ms at that edge. Previewing leaves the draft untouched. If you reject a shot covering a protected passage, check the warning and choose another range that covers it before approval.
+
+Use the recording ID and source times from the draft for the same checks at the command line. For example, to see the first frame of a selection beginning 400 ms into `host` and listen to the following half second, set the original media root and run these commands at revision 3.
+
+```text
+liris video read-episode episode.json --if-revision 3
+liris video preview-recording episode.json host --time 2/5 --output png --if-revision 3 > opening.png
+liris video preview-recording episode.json host --time 2/5 --duration-ms 500 --output wav --if-revision 3 > opening.wav
+```
+
+The source time refers to the original recording. A clip can move to a different point in the episode without changing those source bounds. After accepting a choice, lock it to keep it in place during further editing. Use **Apply approved choices** once all the decisions are ready.
 
 ### Open a short QuickTime movie
 

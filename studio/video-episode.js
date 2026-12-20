@@ -7,18 +7,70 @@ const EpisodeStudio = (() => {
   let speechRevision
   let speechAudioUrl
   let selectedSegment
+  let selectedClip
+  let reviewRequest
+  let reviewAudioUrl
+  let reviewMedia
 
   function dialog() {
     return `<dialog id="video-episode-dialog" aria-labelledby="video-episode-title">
       <header class="video-track-heading"><h2 id="video-episode-title">Episode cut</h2>
         <form method="dialog"><button type="submit">Close</button></form>
       </header>
-      <form id="video-episode-proposal">
-        <label>Proposal JSON<textarea name="proposal" rows="5" required spellcheck="false"></textarea></label>
-        <div class="episode-actions"><button type="submit" value="preview">Preview proposal</button>
-        <button type="submit" value="save">Save draft</button></div>
-      </form>
-      <section id="video-episode-preview" aria-label="Proposal preview" hidden></section>
+      <nav class="episode-review-nav" aria-label="Episode editing">
+        <button type="button" data-episode-jump="video-episode-draft">Review</button>
+        <button type="button" data-episode-jump="video-episode-speech">Speech</button>
+        <button type="button" data-episode-jump="video-episode-program-panel">Program</button>
+        <button type="button" data-episode-jump="episode-audio-panel">Sound</button>
+        <button type="button" data-episode-jump="episode-publication-panel">Captions</button>
+        <button type="button" data-episode-jump="episode-graphics-panel">Graphics</button>
+        <button type="button" data-episode-jump="product-insert-panel">Product view</button>
+      </nav>
+      <p id="video-episode-empty" hidden>No saved draft. Choose passages from a recording transcript or import a proposal to create one.</p>
+      <section id="video-episode-draft" aria-labelledby="video-episode-draft-title" hidden>
+        <div class="episode-review-summary">
+          <div><h3 id="video-episode-draft-title" tabindex="-1">Draft choices</h3>
+            <p id="video-episode-draft-status" role="status"></p>
+            <p id="video-episode-duration"></p>
+          </div>
+          <div class="episode-actions">
+            <span id="video-episode-applied" hidden><span aria-hidden="true">✓ </span>Current cut applied</span>
+            <button type="button" id="video-episode-review">Re-review latest revision</button>
+            <button type="button" id="video-episode-apply">Apply approved choices</button>
+          </div>
+        </div>
+        <div id="video-episode-conflicts"></div>
+        <div class="episode-review-grid">
+          <aside class="episode-review-preview" aria-labelledby="video-episode-source-title">
+            <h4 id="video-episode-source-title" tabindex="-1">Selected clip preview</h4>
+            <p id="video-episode-source-range"></p>
+            <div class="episode-actions">
+              <button type="button" id="video-episode-source-start">Preview start</button>
+              <button type="button" id="video-episode-source-end">Preview end</button>
+            </div>
+            <img id="video-episode-source-picture" alt="Preview frame from the selected recording" hidden>
+            <audio id="video-episode-source-sound" controls preload="none" aria-label="Audio from the selected clip boundary" hidden></audio>
+            <p id="video-episode-source-status" role="status"></p>
+          </aside>
+          <div class="episode-review-list">
+            <div class="episode-review-filters">
+              <label>Search choices<input type="search" id="video-episode-search" placeholder="Clip, recording, or reason"></label>
+              <label>Filter choices<select id="video-episode-filter">
+                <option value="all">All choices</option><option value="pending">Needs review</option>
+                <option value="accepted">Accepted</option><option value="rejected">Rejected</option>
+                <option value="locked">Locked</option>
+              </select></label>
+            </div>
+            <p id="video-episode-counts" role="status"></p>
+            <ol id="video-episode-choices" aria-label="Ordered cut choices"></ol>
+            <p id="video-episode-no-matches" hidden>No matching choices.</p>
+          </div>
+        </div>
+        <details id="video-episode-draft-details">
+          <summary>Draft source ranges</summary><div id="video-episode-draft-report"></div>
+        </details>
+      </section>
+      <p id="video-episode-status" role="status"></p>
       <details id="video-episode-speech">
         <summary>Choose passages from speech</summary>
         <form id="video-episode-speech-search" class="episode-actions">
@@ -59,25 +111,23 @@ const EpisodeStudio = (() => {
           <button type="submit">Save text correction</button>
         </form>
       </details>
-      <section aria-labelledby="video-episode-draft-title">
-        <h3 id="video-episode-draft-title">Draft choices</h3>
-        <p id="video-episode-draft-status"></p>
-        <ol id="video-episode-choices"></ol>
-        <div class="episode-actions">
-          <button type="button" id="video-episode-review">Re-review latest revision</button>
-          <button type="button" id="video-episode-apply">Apply approved choices</button>
-        </div>
-        <div id="video-episode-draft-report"></div>
-      </section>
-      <section aria-labelledby="video-episode-program-title">
-        <h3 id="video-episode-program-title">Approved program</h3>
+      <section id="video-episode-program-panel" aria-labelledby="video-episode-program-title">
+        <h3 id="video-episode-program-title" tabindex="-1">Approved program</h3>
         <div id="video-episode-program"></div>
       </section>
       ${EpisodeAudioStudio.markup()}
       ${EpisodePublicationStudio.markup()}
       ${EpisodeGraphicsStudio.markup()}
       ${ProductInsertStudio.markup()}
-      <p id="video-episode-status" role="status"></p>
+      <details id="video-episode-proposal-panel">
+        <summary>Import a proposal</summary>
+        <form id="video-episode-proposal">
+          <label>Proposal JSON<textarea name="proposal" rows="5" required spellcheck="false"></textarea></label>
+          <div class="episode-actions"><button type="submit" value="preview">Preview proposal</button>
+          <button type="submit" value="save">Save draft</button></div>
+        </form>
+        <section id="video-episode-preview" aria-label="Proposal preview" hidden></section>
+      </details>
     </dialog>`
   }
 
@@ -90,13 +140,25 @@ const EpisodeStudio = (() => {
   function action(name, edit, disabled) {
     const button = node('button', name)
     button.type = 'button'
+    button.dataset.reviewControl = edit.action === 'decide' ? edit.decision
+      : edit.action === 'move' ? name : edit.action
     button.disabled = Boolean(disabled)
     button.addEventListener('click', () => request({action:'edit',edit}))
     return button
   }
 
-  function seconds(us) {
-    return `${(us / 1e6).toFixed(3)} s`
+  function timecode(us) {
+    const milliseconds = Math.floor(us / 1000)
+    const digits = (value, width) => String(value).padStart(width, '0')
+    return `${digits(Math.floor(milliseconds / 3600000), 2)}:${digits(Math.floor(milliseconds / 60000) % 60, 2)}:${digits(Math.floor(milliseconds / 1000) % 60, 2)}.${digits(milliseconds % 1000, 3)}`
+  }
+
+  function trimTime(input, original) {
+    if (input === timecode(original)) return original
+    const parts = /^(\d{2,}):([0-5]\d):([0-5]\d)(?:\.(\d{1,6}))?$/.exec(input.trim())
+    if (!parts) return NaN
+    return (Number(parts[1]) * 3600 + Number(parts[2]) * 60 + Number(parts[3])) * 1e6
+      + Number((parts[4] ?? '').padEnd(6, '0'))
   }
 
   function recordingName(id) {
@@ -104,15 +166,15 @@ const EpisodeStudio = (() => {
   }
 
   function range(source) {
-    return `${recordingName(source.recording)} · ${seconds(source.start_us)} – ${seconds(source.end_us)}`
+    return `${recordingName(source.recording)} · ${timecode(source.start_us)} – ${timecode(source.end_us)}`
   }
 
-  function report(target, result) {
+  function report(target, result, includeSummary = true) {
     target.replaceChildren()
     if (!result) return
-    target.append(node('p', `${seconds(result.duration_us)} of ${seconds(result.brief.target_duration_us)} target · ${result.frame_count} frames · ${result.sample_count} audio samples`))
-    if (result.uncovered_protected.length) {
-      target.append(node('p', `Uncovered protected moments: ${result.uncovered_protected.join(', ')}`))
+    if (includeSummary) {
+      target.append(node('p', `${timecode(result.duration_us)} of ${timecode(result.brief.target_duration_us)} target · ${result.frame_count} frames · ${result.sample_count} audio samples`))
+      target.append(...protectedConflicts(result))
     }
     for (const [key, label] of [['kept','Kept source ranges'],['omitted','Omitted source ranges']]) {
       const details = node('details')
@@ -124,13 +186,49 @@ const EpisodeStudio = (() => {
     }
   }
 
-  function choiceRow(choice, index, choices, stale) {
+  function protectedConflicts(result) {
+    if (!result?.uncovered_protected.length) return []
+    const heading = node('h4', 'Uncovered protected moments')
+    const explanation = node('p', 'Keep each protected source range covered before applying the cut.')
+    const list = node('ul')
+    for (const id of result.uncovered_protected) {
+      const moment = result.brief.protected.find(item => item.id === id)
+      list.append(node('li', moment ? `${moment.label || id} · ${range(moment.source)}` : id))
+    }
+    return [heading, explanation, list]
+  }
+
+  function choiceRow(choice, index, choices, stale, showTrim) {
     const {clip, decision, locked} = choice
     const {id, source, reason} = clip
     const item = node('li')
+    item.dataset.clip = id
+    item.value = index + 1
     const heading = node('h4', id)
-    item.append(heading, node('p', range(source)), node('p', reason),
-      node('p', decision[0].toUpperCase()+decision.slice(1)+(locked ? ' · Locked' : '')))
+    const select = node('button', id)
+    select.type = 'button'
+    select.dataset.reviewControl = 'select'
+    select.setAttribute('aria-pressed', String(id === selectedClip))
+    select.addEventListener('click', () => {
+      selectedClip = id
+      updateReviewSelection()
+      if (matchMedia('(max-width: 710px)').matches) el('source-title').focus()
+    })
+    heading.replaceChildren(select)
+    const title = node('div')
+    title.className = 'episode-review-choice-title'
+    const status = node('span', decision[0].toUpperCase()+decision.slice(1))
+    status.className = 'episode-review-decision'
+    status.dataset.decision = decision
+    title.append(heading, status)
+    if (locked) {
+      const lock = node('span', 'Locked')
+      lock.className = 'episode-review-lock'
+      title.append(lock)
+    }
+    const sourceRange = node('p', range(source))
+    sourceRange.className = 'episode-review-timecode'
+    item.append(title, sourceRange, node('p', reason))
     const buttons = node('div')
     buttons.className = 'episode-actions'
     const disabled = locked || stale
@@ -142,25 +240,31 @@ const EpisodeStudio = (() => {
       action(locked ? 'Unlock' : 'Lock', {action:'lock', id, locked:!locked}, stale),
     )
     const details = node('details')
-    details.append(node('summary', 'Trim range'))
+    details.open = showTrim
+    const summary = node('summary', 'Trim range')
+    summary.dataset.reviewControl = 'trim'
+    details.append(summary)
     const form = node('form')
     form.className = 'episode-actions'
-    for (const [name, label] of [['start_us','Start (µs)'],['end_us','End (µs)']]) {
+    for (const [name, label] of [['start_us','Start timecode'],['end_us','End timecode']]) {
       const field = node('label', label)
       const input = node('input')
-      Object.assign(input, {name, value:source[name], type:'number', min:'0', step:'1', required:true, disabled})
+      Object.assign(input, {name, value:timecode(source[name]), type:'text', required:true, disabled})
+      input.dataset.reviewControl = name
       field.append(input)
       form.append(field)
     }
     const trim = node('button','Save trim')
     trim.type = 'submit'
+    trim.dataset.reviewControl = 'save-trim'
     trim.disabled = disabled
     form.append(trim)
     form.addEventListener('submit', event => {
       event.preventDefault()
-      const start_us = Number(form.elements.start_us.value), end_us = Number(form.elements.end_us.value)
-      if (!Number.isSafeInteger(start_us) || !Number.isSafeInteger(end_us)) {
-        el('status').textContent = 'Enter exact whole microseconds.'
+      const start_us = trimTime(form.elements.start_us.value, source.start_us)
+      const end_us = trimTime(form.elements.end_us.value, source.end_us)
+      if (!Number.isSafeInteger(start_us) || !Number.isSafeInteger(end_us) || end_us <= start_us) {
+        el('status').textContent = 'Enter start and end as HH:MM:SS.mmm, with the end after the start.'
         return
       }
       request({action:'edit',edit:{action:'trim',id,start_us,end_us}})
@@ -173,18 +277,49 @@ const EpisodeStudio = (() => {
   function render() {
     const choices = state?.draft?.choices ?? []
     const stale = state?.draft_stale
-    el('choices').replaceChildren(...choices.map((choice,index) => choiceRow(choice,index,choices,stale)))
+    const list = el('choices')
+    const active = document.activeElement
+    const focusId = list.contains(active) ? active.closest('li')?.dataset.clip : undefined
+    const focusControl = active?.dataset.reviewControl
+    const openTrims = new Set([...list.children].filter(row=>row.querySelector('details').open).map(row=>row.dataset.clip))
+    if (!choices.some(choice => choice.clip.id === selectedClip)) selectedClip = choices[0]?.clip.id
+    list.replaceChildren(...choices.map((choice,index) => choiceRow(choice,index,choices,stale,openTrims.has(choice.clip.id))))
+    el('draft').hidden = !state?.draft
+    el('empty').hidden = !state || Boolean(state.draft)
+    el('draft-details').hidden = !state?.draft_preview
+    filterChoices(choices)
+    if (focusId) {
+      const row = [...list.children].find(item => item.dataset.clip === focusId && !item.hidden)
+      const target = row && [...row.querySelectorAll('[data-review-control]')]
+        .find(control => control.dataset.reviewControl === focusControl && !control.disabled)
+      const fallback = row?.querySelector('[data-review-control="select"]') || el('search')
+      const control = target || fallback
+      control.focus({preventScroll:true})
+    }
+    updateReviewSelection()
     el('draft-status').textContent = stale ? 'Project changed. Re-review the draft before applying choices.'
-      : state?.draft_preview_error ?? (state?.draft ? '' : 'No saved draft.')
+      : state?.draft_preview_error ?? ''
+    el('duration').textContent = state?.draft_preview
+      ? `Draft duration ${timecode(state.draft_preview.duration_us)} · Target ${timecode(state.draft.brief.target_duration_us)}`
+      : state?.draft ? `Target duration ${timecode(state.draft.brief.target_duration_us)}` : ''
+    el('conflicts').replaceChildren(...protectedConflicts(state?.draft_preview))
+    el('conflicts').hidden = !el('conflicts').childElementCount
     el('review').hidden = !stale
-    el('apply').disabled = !choices.length || Boolean(stale) || choices.some(choice => choice.decision==='pending')
-      || !choices.some(choice => choice.decision==='accepted')
-    report(el('draft-report'), state?.draft_preview)
+    const eligible = state?.draft_preview && !stale && !choices.some(choice => choice.decision === 'pending')
+      && choices.some(choice => choice.decision === 'accepted') && !state.draft_preview.uncovered_protected.length
+    const program = state?.program
+    const applied = eligible && program
+      && JSON.stringify(state.draft_preview.clips) === JSON.stringify(program.clips)
+      && JSON.stringify(state.draft.brief) === JSON.stringify(program.brief)
+    el('applied').hidden = !applied
+    el('apply').disabled = !eligible || Boolean(applied)
+    report(el('draft-report'), state?.draft_preview, false)
     report(el('program'), state?.program)
     if (!state?.program) el('program').textContent = 'No approved program.'
     EpisodePublicationStudio.sync(state?.program)
     EpisodeGraphicsStudio.sync(state?.program)
     ProductInsertStudio.sync(state?.program)
+    updateReviewNavigation()
     const sources = (doc.recordings || []).filter(item => item.transcript)
     const recording = el('speech-search').elements.recording
     const selected = recording.value
@@ -197,6 +332,110 @@ const EpisodeStudio = (() => {
     choice.replaceChildren(...choices.filter(item=>!item.locked).map(item=>new Option(item.clip.id,item.clip.id)))
     if ([...choice.options].some(option=>option.value===prior)) choice.value = prior
     if (speechRevision !== undefined && speechRevision !== doc.revision) clearSpeech()
+  }
+
+  function filterChoices(choices = state?.draft?.choices ?? []) {
+    const terms = el('search').value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
+    const filter = el('filter').value
+    const counts = {accepted:0, rejected:0, pending:0}
+    let shown = 0
+    for (const [index, choice] of choices.entries()) {
+      const {clip, decision, locked} = choice
+      const searchable = [clip.id, clip.reason, clip.source.recording, range(clip.source)].join(' ').toLocaleLowerCase()
+      const matches = (filter === 'all' || filter === decision || (filter === 'locked' && locked))
+        && terms.every(term => searchable.includes(term))
+      el('choices').children[index].hidden = !matches
+      if (matches) shown++
+      counts[decision]++
+    }
+    const reviewed = counts.accepted + counts.rejected
+    el('counts').textContent = `${reviewed} of ${choices.length} reviewed · ${counts.accepted} accepted · ${counts.rejected} rejected`
+      + (shown === choices.length ? '' : ` · ${shown} shown`)
+    el('no-matches').hidden = shown > 0
+  }
+
+  function updateReviewNavigation() {
+    for (const button of el('dialog').querySelectorAll('[data-episode-jump]')) {
+      button.hidden = document.getElementById(button.dataset.episodeJump).hidden
+    }
+  }
+
+  function clearReviewMedia() {
+    reviewRequest?.abort()
+    reviewRequest = null
+    if (reviewAudioUrl) URL.revokeObjectURL(reviewAudioUrl)
+    reviewAudioUrl = null
+    for (const name of ['source-picture', 'source-sound']) {
+      el(name).hidden = true
+      el(name).removeAttribute('src')
+    }
+    el('source-status').textContent = ''
+  }
+
+  function updateReviewSelection() {
+    const clip = state?.draft?.choices.find(choice => choice.clip.id === selectedClip)?.clip
+    const ready = Boolean(clip && state.revision === doc.revision)
+    const key = ready ? JSON.stringify([state.revision, clip.id, clip.source]) : null
+    if (key !== reviewMedia) clearReviewMedia()
+    reviewMedia = key
+    for (const button of el('choices').querySelectorAll('[data-review-control="select"]')) {
+      button.setAttribute('aria-pressed', String(button.closest('li').dataset.clip === selectedClip))
+    }
+    el('source-range').textContent = clip ? `${clip.id} · ${range(clip.source)}` : 'Select a cut choice to preview it.'
+    for (const name of ['source-start', 'source-end']) el(name).disabled = !ready
+  }
+
+  async function previewChoice(boundary) {
+    const clip = state?.draft?.choices.find(choice => choice.clip.id === selectedClip)?.clip
+    if (!context || !clip || state.revision !== doc.revision) return
+    clearReviewMedia()
+    const origin = context, revision = doc.revision
+    const controller = new AbortController()
+    reviewRequest = controller
+    const current = () => reviewRequest === controller && context === origin && revision === doc.revision
+    const {recording:id, start_us, end_us} = clip.source
+    const duration = Math.min(700, Math.floor((end_us - start_us) / 1000))
+    const audioAt = boundary === 'start' ? start_us : end_us - duration * 1000
+    const requestAt = async (time, duration_ms) => {
+      const response = await fetch(`${origin.prefix}/recording-preview?revision=${revision}`, {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({id, time:`${time}/1000000`, duration_ms, representation:'original'}),
+        signal:controller.signal,
+      })
+      if (response.status === 409 && current()) {
+        el('source-status').textContent = 'Project changed. Choose a preview again after it reloads.'
+        await reloadState()
+      }
+      return jsonReply(response)
+    }
+    el('source-status').textContent = 'Decoding source preview…'
+    try {
+      // At EOF the final 48 kHz sample may be up to 21 µs before the boundary.
+      const source = doc.recordings?.find(item => item.id === id)
+      const pictureAt = Math.max(start_us, Math.min(end_us - 1, source?.audio ? source.duration_us - 22 : end_us - 1))
+      const picture = await requestAt(boundary === 'start' ? start_us : pictureAt,
+        boundary === 'start' ? Math.max(1,duration) : 1)
+      if (!current()) return
+      const pts = picture.picture.timestamp * picture.picture.time_base.numerator
+        / picture.picture.time_base.denominator * 1e6 - picture.container_origin_us
+      const label = `Original frame at ${timecode(Math.max(0, pts))}.`
+      el('source-picture').src = `data:image/png;base64,${picture.picture.png}`
+      el('source-picture').hidden = false
+      el('source-status').textContent = picture.sound ? label : `${label} No source audio.`
+      if (!duration || !picture.sound) return
+      const data = boundary === 'start' ? picture : await requestAt(audioAt,duration)
+      if (!current() || !data.sound) return
+      const bytes = Uint8Array.from(atob(data.sound.wav), character=>character.charCodeAt(0))
+      reviewAudioUrl = URL.createObjectURL(new Blob([bytes], {type:'audio/wav'}))
+      el('source-sound').src = reviewAudioUrl
+      el('source-sound').hidden = false
+      const milliseconds = Math.round(data.sound.sample_count * 1000 / data.sound.sample_rate)
+      el('source-status').textContent = `${label} ${milliseconds} ms audio from ${timecode(audioAt)}.`
+    } catch (error) {
+      if (current()) el('source-status').textContent = error.message
+    } finally {
+      if (reviewRequest === controller) reviewRequest = null
+    }
   }
 
   function clearSpeech() {
@@ -311,6 +550,11 @@ const EpisodeStudio = (() => {
 
   async function request(input) {
     if (!context || pending) return
+    if (input.action !== 'read' && state?.revision !== doc.revision) {
+      el('status').textContent = 'Loading the latest revision. Try the action again when it is ready.'
+      await request({action:'read'})
+      return
+    }
     const origin = context
     const revision = doc.revision
     pending = origin
@@ -324,14 +568,24 @@ const EpisodeStudio = (() => {
       const data = await jsonReply(response)
       if (origin !== context) return
       if (input.action==='preview') {
+        if (doc.revision !== revision) return
         report(el('preview'), data.preview)
         el('preview').hidden = false
         el('status').textContent = 'Preview ready.'
       } else {
+        const firstLoad = !state
+        const active = document.activeElement
         state = data
+        if (firstLoad) el('proposal-panel').open = !data.draft
         render()
         if (input.action==='edit') {
           el('preview').hidden = true
+          if (input.edit.action === 'save') {
+            el('proposal-panel').open = false
+            el('draft-title').focus()
+          }
+          if (input.edit.action === 'review' && active === el('review')) el('draft-title').focus({preventScroll:true})
+          if (input.edit.action === 'apply' && active === el('apply')) el('draft-title').focus({preventScroll:true})
           el('status').textContent = input.edit.action==='apply' ? 'Program applied.' : 'Draft saved.'
           await reloadState()
         }
@@ -354,6 +608,7 @@ const EpisodeStudio = (() => {
       return
     }
     EpisodeAudioStudio.sync({prefix:projectPrefix,revision:doc.revision})
+    updateReviewSelection()
     if (state && state.revision !== doc.revision) request({action:'read'})
   }
 
@@ -365,8 +620,13 @@ const EpisodeStudio = (() => {
     el('open').addEventListener('click', () => {
       context = {prefix:projectPrefix}
       state = null
+      selectedClip = null
+      el('search').value = ''
+      el('filter').value = 'all'
+      el('proposal-panel').open = false
       el('proposal').reset()
       el('preview').hidden = true
+      el('status').textContent = ''
       clearSpeech()
       render()
       el('dialog').showModal()
@@ -377,6 +637,8 @@ const EpisodeStudio = (() => {
       context = null
       pending = null
       el('dialog').setAttribute('aria-busy','false')
+      clearReviewMedia()
+      reviewMedia = null
       el('open').focus()
       clearSpeech()
       EpisodeAudioStudio.sync(null)
@@ -391,6 +653,18 @@ const EpisodeStudio = (() => {
       }
     })
     el('proposal').addEventListener('input', () => { el('preview').hidden = true })
+    el('search').addEventListener('input', () => filterChoices())
+    el('filter').addEventListener('change', () => filterChoices())
+    el('source-start').addEventListener('click', () => previewChoice('start'))
+    el('source-end').addEventListener('click', () => previewChoice('end'))
+    for (const jump of el('dialog').querySelectorAll('[data-episode-jump]')) {
+      jump.addEventListener('click', () => {
+        const section = document.getElementById(jump.dataset.episodeJump)
+        if (section instanceof HTMLDetailsElement) section.open = true
+        section.querySelector('summary, h3')?.focus({preventScroll:true})
+        section.scrollIntoView({block:'start'})
+      })
+    }
     el('review').addEventListener('click', () => request({action:'edit',edit:{action:'review'}}))
     el('apply').addEventListener('click', () => request({action:'edit',edit:{action:'apply'}}))
     el('speech-search').elements.recording.addEventListener('change', clearSpeech)
