@@ -135,6 +135,7 @@ pub(super) const VERBS: &[&str] = &[
     "inspect-path",
     "read-scene",
     "export-scene-glb",
+    "export-animated-scene-glb",
     "import-scene-glb",
     "edit-scene",
     "object-mesh",
@@ -415,6 +416,56 @@ pub(super) fn export_scene_glb(snapshot: &Snapshot, args: &[String]) -> Result<O
         .map_err(|error| error.to_string())?;
     Ok(Some(json!({
         "revision":snapshot.revision,"output":target,"bytes":bytes,"format":"glb","scene":summary
+    })))
+}
+
+pub(super) fn animated_glb_help() -> Value {
+    json!({
+        "route":"GET [PROJECT_PREFIX]/export-animated-scene.glb?revision=N&start=N&end=N",
+        "scope":"Exports one glTF 2.0 animation with visible Sculpt meshes and parent nodes in Y-up meters. Animation includes local object translation, quaternion rotation and positive scale. Cameras, lighting, normal and occlusion maps are omitted. Rig/bone deformation, physics, enabled cross-object Booleans and local shear are refused.",
+        "range":"Use zero-based start inclusive and end exclusive. Times begin at zero in the file and follow the saved rational frame rate. The final sampled pose holds through the exclusive end time. Local transforms match sampled frames at float32 precision. Hold cuts use an adjacent float32 time before the next key.",
+        "limits":{"minimum_frames":2,"maximum_frames":4096,"maximum_node_samples":65536,"maximum_triangle_samples":4000000,"maximum_bytes":liris::GLB_MAX_BYTES},
+        "file_response":["revision","output","bytes","format","animation"]
+    })
+}
+
+pub(super) fn export_animated_scene_glb(
+    snapshot: &Snapshot,
+    args: &[String],
+) -> Result<Option<Value>> {
+    let [target, first, left, second, right] = args else {
+        return Err("Expected OUTPUT.glb|- --start N --end N --if-revision N".into());
+    };
+    let (start, end) = match (first.as_str(), second.as_str()) {
+        ("--start", "--end") => (left, right),
+        ("--end", "--start") => (right, left),
+        _ => return Err("Provide one --start and one --end".into()),
+    };
+    let range = liris::AnimatedGlbRange {
+        start: start
+            .parse()
+            .map_err(|_| "Invalid Sculpt animation start frame")?,
+        end: end
+            .parse()
+            .map_err(|_| "Invalid Sculpt animation end frame")?,
+    };
+    if target == "-" {
+        return crate::write_binary_stdout(
+            &snapshot.document.export_animated_scene_glb(range)?.bytes,
+        );
+    }
+    let path = Path::new(target);
+    if !path
+        .extension()
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case("glb"))
+    {
+        return Err("Animated Sculpt scene export requires a .glb filename".into());
+    }
+    let (bytes, summary) = snapshot
+        .write_animated_scene_glb(path, range)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(json!({
+        "revision":snapshot.revision,"output":target,"bytes":bytes,"format":"glb","animation":summary
     })))
 }
 

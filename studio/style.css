@@ -5115,3 +5115,10 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 .clip-gain-tools .cluster,#audio-clip-gain-dialog .cluster{flex-wrap:wrap}
 .clip-gain-tools a{display:inline-block;margin-top:5px}
 #audio-clip-gain-dialog{width:min(420px,calc(100% - 24px));max-height:calc(100dvh - 24px);overflow:auto;overflow-wrap:anywhere}
+
+#sculpt-animated-glb summary{cursor:pointer;font-weight:600;padding-block:.3rem}
+#sculpt-animated-glb-form{display:grid;gap:.5rem;margin-block-start:.45rem}
+.sculpt-animated-glb-range{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem}
+.sculpt-animated-glb-range label{display:grid;min-width:0;gap:.2rem}
+.sculpt-animated-glb-range input{box-sizing:border-box;width:100%;min-width:0}
+#sculpt-export-animated-glb{justify-self:start;white-space:normal;text-align:start}

@@ -552,6 +552,17 @@ function mount() {
           <button type="button" class="cta" id="sculpt-export-scene-glb" data-action="sculpt-export:scene-glb">${icon('download')}Download scene GLB</button>
           <p>Exports all visible objects and their placements. An active animation preview is baked as a still pose.</p>
         </div>
+        <details class="sculpt-model-option" id="sculpt-animated-glb">
+          <summary>Export animated scene GLB</summary>
+          <form id="sculpt-animated-glb-form" aria-describedby="sculpt-animated-glb-scope">
+            <div class="sculpt-animated-glb-range">
+              <label>Start frame<input type="number" name="start" min="0" value="0" required></label>
+              <label>End before frame<input type="number" name="end" min="2" required></label>
+            </div>
+            <p id="sculpt-animated-glb-scope">Exports saved object motion. Cameras and lighting are omitted. Rigs, physics and geometry that changes with another object require a still export.</p>
+            <button type="submit" id="sculpt-export-animated-glb">Download animated GLB</button>
+          </form>
+        </details>
         <div class="sculpt-model-option">
           <button type="button" class="cta" id="sculpt-export-glb" data-action="sculpt-export:glb">${icon('download')}Download GLB</button>
           <button type="button" class="cta" id="sculpt-export-usdz" data-action="sculpt-export:usdz">${icon('download')}Download USDZ</button>
@@ -31753,6 +31764,15 @@ function syncSculptStage() {
     button.disabled = !mesh || Boolean(sculptDownload)
     button.title = sculptDraft ? 'Export saved geometry. Unapplied transforms are excluded.' : 'Download ' + label
   }
+  const animationForm = $('#sculpt-animated-glb-form')
+  const animated = Boolean(doc.timeline?.frames >= 2 && Object.keys(doc.sculpt_animation?.objects ?? {}).length)
+  animationForm.elements.start.max = Math.max(0, (doc.timeline?.frames ?? 2) - 2)
+  animationForm.elements.end.max = doc.timeline?.frames ?? 2
+  if (!animationForm.elements.end.value) {
+    animationForm.elements.end.placeholder = String(Math.min(doc.timeline?.frames ?? 2, 4096))
+  }
+  $('#sculpt-export-animated-glb').disabled = !mesh || !animated || Boolean(sculptDownload)
+  $('#sculpt-export-animated-glb').title = animated ? 'Download saved object motion' : 'Save object animation keys first'
   const modelStatus=$('#sculpt-model-status')
   modelStatus.textContent=sculptModelMessage
   modelStatus.hidden=!sculptModelMessage
@@ -31961,19 +31981,34 @@ async function importSculptMesh(event, place, scene = false) {
   }
 }
 
-async function exportSculptModel(format) {
-  if (!doc.sculpt || sculptDownload || mode!=='sculpt' || !['obj','glb','scene-glb','usdz','usd'].includes(format)) return
+document.addEventListener('submit', event => {
+  if (event.target.id !== 'sculpt-animated-glb-form') return
+  event.preventDefault()
+  const form = event.target
+  const start = form.elements.start.valueAsNumber
+  const end = form.elements.end.valueAsNumber
+  if (end - start < 2 || end - start > 4096) {
+    sculptModelMessage = 'Choose between 2 and 4096 frames.'
+    syncSculptStage()
+    return
+  }
+  exportSculptModel('animated-glb', {start, end})
+})
+
+async function exportSculptModel(format, range) {
+  if (!doc.sculpt || sculptDownload || mode!=='sculpt' || !['obj','glb','scene-glb','animated-glb','usdz','usd'].includes(format)) return
   const controller=new AbortController(), revision=doc.revision
   const scene = format === 'scene-glb'
+  const animated = format === 'animated-glb'
   const frame = scene ? SculptAnimationStudio.frameOptions().frame : undefined
-  sculptModelMessage='Preparing ' + (scene ? 'scene GLB' : format.toUpperCase()) + '…'
+  sculptModelMessage='Preparing ' + (animated ? 'animated GLB' : scene ? 'scene GLB' : format.toUpperCase()) + '…'
   sculptDownload = controller
   sculptError = ''
   syncSculptStage()
   try {
-    const extension = format === 'usd' ? 'usd.zip' : scene ? 'glb' : format
-    const endpoint = scene ? 'export-scene.glb' : 'export.' + extension
-    const query = new URLSearchParams({revision})
+    const extension = format === 'usd' ? 'usd.zip' : scene || animated ? 'glb' : format
+    const endpoint = animated ? 'export-animated-scene.glb' : scene ? 'export-scene.glb' : 'export.' + extension
+    const query = new URLSearchParams({revision, ...range})
     if (frame !== undefined) query.set('frame', frame)
     const response=await fetch(`${projectPrefix}/${endpoint}?${query}`,{signal:controller.signal})
     if (response.status===409) throw Error('The project changed. Download again from the latest revision.')
@@ -31986,12 +32021,22 @@ async function exportSculptModel(format) {
     if (doc.revision!==revision || current && current.next.revision!==revision)
       throw Error('The project changed. Download again from the latest revision.')
     const disposition=response.headers.get('Content-Disposition') ?? ''
-    const mediaType = {glb:'model/gltf-binary', 'scene-glb':'model/gltf-binary', usdz:'model/vnd.usdz+zip', usd:'application/zip'}[format]
+    const mediaType = {glb:'model/gltf-binary', 'scene-glb':'model/gltf-binary', 'animated-glb':'model/gltf-binary', usdz:'model/vnd.usdz+zip', usd:'application/zip'}[format]
     if (mediaType && (!blob.size || blob.type.split(';')[0]!==mediaType || !/^attachment\b/i.test(disposition)))
       throw Error('Studio did not return the requested 3D export.')
     const name=/filename="([a-z0-9][a-z0-9._-]*)"/i.exec(disposition)?.[1]
     saveDownload(blob,name || project.filename.replace(/\.svg$/i,'')+'.'+extension)
     sculptModelMessage='Download started.'
+    if (animated) {
+      const count = Number(response.headers.get('X-Liris-Animation-Nodes'))
+      const frames = Number(response.headers.get('X-Liris-Animation-Frames'))
+      const hidden = Number(response.headers.get('X-Liris-Scene-Hidden'))
+      const maps = Number(response.headers.get('X-Liris-Scene-Omitted-Maps'))
+      const cameras = Number(response.headers.get('X-Liris-Animation-Omitted-Cameras'))
+      sculptModelMessage = `Download started. ${frames} frames · ${count} animated ${count === 1 ? 'node' : 'nodes'}.`
+      if (hidden || maps || cameras) sculptModelMessage +=
+        ` Omitted ${hidden} hidden objects, ${maps} normal or occlusion maps and ${cameras} cameras.`
+    }
     if (scene) {
       const count = Number(response.headers.get('X-Liris-Scene-Objects'))
       const hidden = Number(response.headers.get('X-Liris-Scene-Hidden'))

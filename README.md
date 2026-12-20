@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0574997cba188fec5a7cad39b1f90dc7fc1b74d1dfcf0b6b701276dba13f6307 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f4eec2c7550fb2525db09bd43afcf2041ad12c87511e6a396652385c2d72f8ac -->
 
 # Liris
 
@@ -175,6 +175,16 @@ liris preferences reset shortcuts --id draw.pen --if-revision 5
 ```
 
 The CLI and Studio use the same host profile and revision. Open Preferences or open a new Studio view to see changes made externally. Shortcuts do not run while composing text, typing in an editable control, or using an open modal dialog.
+
+### Export an animated Sculpt scene
+
+In Sculpt, open **Export 3D model → Export animated scene GLB**. Enter the first frame and the frame to stop before. For example, a start of 8 and an end of 32 export 24 frames. The resulting clip starts at file time zero. It keeps the project’s frame rate and holds the last pose through the final frame.
+
+```text
+liris sculpt export-animated-scene-glb scene.json moving.glb --start 8 --end 32 --if-revision 12
+```
+
+The GLB embeds visible meshes, their parent hierarchy and supported textures. Object motion is exported as translation, rotation and scale. Cameras, lighting, normal maps and occlusion maps stay outside the export. Scenes with rigs, physics, enabled cross-object Boolean modifiers or local shear need a still export. The existing **Download scene GLB** action can bake the evaluated pose at one frame.
 
 ### Fit a Sculpt shot to output pixels
 

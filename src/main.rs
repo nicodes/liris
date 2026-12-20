@@ -791,6 +791,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "SOURCE.glb|-",
             "scene.json scene.glb".into(),
         ),
+        "export-animated-scene-glb" if workspace == Workspace::Sculpt => (
+            vec![argument("output","glb-file-or-stdout",true)],
+            vec![option("start","nonnegative-integer",true),option("end","nonnegative-integer",true)],
+            "OUTPUT.glb|- --start N --end N --if-revision N",
+            "scene.json moving.glb --start 0 --end 24 --if-revision 3".into(),
+        ),
         "export-scene-glb" if workspace == Workspace::Sculpt => (
             vec![argument("output","glb-file-or-stdout",true)],
             vec![option("frame","integer",false)],
@@ -2407,6 +2413,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     | "edit-scene"
                     | "edit-lighting"
                     | "edit-animation"
+                    | "export-animated-scene-glb"
                     | "set-physics"
                     | "clear-physics"
                     | "bake-physics"
@@ -3090,6 +3097,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "read-lighting" | "edit-lighting" | "set-environment" if workspace == Workspace::Sculpt => {
             description["lighting"] = sculpt_cli::lighting::help();
+        }
+        "export-animated-scene-glb" if workspace == Workspace::Sculpt => {
+            description["animated_glb"] = sculpt_cli::animated_glb_help();
         }
         "export-scene-glb" | "import-scene-glb" if workspace == Workspace::Sculpt => {
             description["scene_glb"] = sculpt_cli::scene_glb_help();
@@ -4526,6 +4536,7 @@ fn help(workspace: Workspace) -> Value {
         help["mesh_import"] = sculpt_cli::mesh_import_help();
         help["glb"] = sculpt_cli::glb_help();
         help["scene_glb"] = sculpt_cli::scene_glb_help();
+        help["animated_glb"] = sculpt_cli::animated_glb_help();
         help["usdz"] = sculpt_cli::usdz_help();
         help["usd"] = sculpt_cli::usd_help();
         help["texture_layers"] = sculpt_cli::texture_layer_help();
@@ -6506,6 +6517,7 @@ fn run() -> Result<Option<Value>> {
             | "mesh"
             | "read-scene"
             | "export-scene-glb"
+            | "export-animated-scene-glb"
             | "object-mesh"
             | "render"
             | "sample"
@@ -6591,6 +6603,12 @@ fn run() -> Result<Option<Value>> {
         return match op.as_str() {
             "bake" => sculpt_cli::bake(&snapshot, args),
             "export-scene-glb" => sculpt_cli::export_scene_glb(&snapshot, args),
+            "export-animated-scene-glb" if expected.is_some() => {
+                sculpt_cli::export_animated_scene_glb(&snapshot, args)
+            }
+            "export-animated-scene-glb" => {
+                Err("Animated Sculpt scene GLB export requires --if-revision".into())
+            }
             "fit-camera" => {
                 if expected.is_none() {
                     return Err("liris sculpt fit-camera requires --if-revision".into());

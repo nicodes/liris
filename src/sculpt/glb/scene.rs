@@ -3,7 +3,11 @@ use std::{collections::BTreeMap, mem};
 use serde::Serialize;
 use serde_json::json;
 
-use super::{Buffer, Document, atlas};
+use super::{
+    Buffer, Document,
+    animated::{AnimatedGlbRange, AnimatedSceneGlbExport, AnimatedSceneGlbSummary, Animation},
+    atlas,
+};
 use crate::sculpt::{cross, dot, normalize, scene::SceneTransform, sub};
 
 /// A portable static scene and a description of the evaluated data it contains.
@@ -13,7 +17,7 @@ pub struct SceneGlbExport {
     pub summary: SceneGlbSummary,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub struct SceneGlbSummary {
     pub objects: usize,
     pub hidden_objects: usize,
@@ -34,7 +38,52 @@ impl Document {
         self.with_sculpt_evaluation(|scene| scene.export_evaluated_scene_glb(None))
     }
 
+    /// Exports transform animation with one evaluated mesh per visible object.
+    pub fn export_animated_scene_glb(
+        &self,
+        range: AnimatedGlbRange,
+    ) -> Result<AnimatedSceneGlbExport, String> {
+        range.checked(self)?;
+        let animation = self
+            .sculpt_animation()
+            .ok_or("No Sculpt transform animation to export")?;
+        if self.sculpt_physics.is_some() || self.sculpt_physics_bake.is_some() {
+            return Err("Animated GLB cannot export a Sculpt physics scene".into());
+        }
+        if !animation.bones.is_empty() || self.sculpt_states().any(|state| state.rig.is_some()) {
+            return Err("Animated GLB cannot export a Sculpt rig or bone deformation".into());
+        }
+        if self.sculpt_states().any(|state| {
+            state.modifiers.iter().any(|modifier| {
+                modifier.enabled
+                    && matches!(
+                        modifier.effect,
+                        crate::sculpt::modifiers::ModifierEffect::Boolean { .. }
+                    )
+            })
+        }) {
+            return Err("Animated GLB cannot export cross-object Boolean geometry".into());
+        }
+        self.validate_sculpt_animation()?;
+        self.with_sculpt_evaluation(|scene| {
+            let (bytes, _, summary) = scene.build_evaluated_scene_glb(None, Some(range))?;
+            Ok(AnimatedSceneGlbExport {
+                bytes,
+                summary: summary.expect("requested animation"),
+            })
+        })
+    }
+
     fn export_evaluated_scene_glb(&self, frame: Option<u32>) -> Result<SceneGlbExport, String> {
+        let (bytes, summary, _) = self.build_evaluated_scene_glb(frame, None)?;
+        Ok(SceneGlbExport { bytes, summary })
+    }
+
+    fn build_evaluated_scene_glb(
+        &self,
+        frame: Option<u32>,
+        range: Option<AnimatedGlbRange>,
+    ) -> Result<(Vec<u8>, SceneGlbSummary, Option<AnimatedSceneGlbSummary>), String> {
         let scene = self.inspect_sculpt_scene()?;
         let mut summary = SceneGlbSummary {
             objects: 0,
@@ -81,6 +130,25 @@ impl Document {
             .iter()
             .zip(&included)
             .any(|(object, &include)| include && !is_trs(object.local));
+        if summary.affine_transforms_baked && range.is_some() {
+            return Err("Animated GLB cannot preserve a local sheared transform; clear local shear or export a static pose".into());
+        }
+        let animation = if let Some(range) = range {
+            let parents = scene
+                .objects
+                .iter()
+                .map(|object| object.parent.map(|id| indices[id]))
+                .collect::<Vec<_>>();
+            Some(Animation::prepare(
+                self,
+                range,
+                &scene.objects,
+                &parents,
+                &included,
+            )?)
+        } else {
+            None
+        };
         let mut exported = vec![0; states.len()];
         let mut nodes = Vec::new();
         let mut meshes = Vec::new();
@@ -108,6 +176,9 @@ impl Document {
                 object.local
             };
             let mut node = json!({"name":object.name,"matrix":column_major(local)});
+            if let Some(animation) = &animation {
+                animation.apply_start_pose(i, &mut node);
+            }
             let state = states[i];
             if !state.hidden_in_evaluation {
                 let mut mesh = self.evaluate_sculpt_object(state, mesh_transform)?;
@@ -127,16 +198,26 @@ impl Document {
                 } else {
                     object.world
                 };
-                for triangle in mesh.triangles {
-                    let [a, b, c] = triangle.map(|index| {
-                        let point = mesh.positions[index as usize].map(as_f32);
-                        output_world.position(point).map(as_f32)
+                let worlds = animation
+                    .as_ref()
+                    .map_or(std::slice::from_ref(&output_world), |animation| {
+                        animation.worlds(i)
                     });
-                    if normalize(cross(sub(b, a), sub(c, a))).is_none() {
-                        return Err(format!(
-                            "Sculpt object {:?} has a triangle that collapses at float32 world position precision",
-                            object.name
-                        ));
+                for (sample, &world) in worlds.iter().enumerate() {
+                    for triangle in mesh.triangles {
+                        let [a, b, c] = triangle.map(|index| {
+                            let point = mesh.positions[index as usize].map(as_f32);
+                            world.position(point).map(as_f32)
+                        });
+                        if normalize(cross(sub(b, a), sub(c, a))).is_none() {
+                            let at = range.map_or_else(String::new, |range| {
+                                format!(" at frame {}", range.start + sample as u32)
+                            });
+                            return Err(format!(
+                                "Sculpt object {:?} has a triangle that collapses at float32 world position precision{at}",
+                                object.name
+                            ));
+                        }
                     }
                 }
                 self.encode_glb_mesh(state, &mesh, &mut buffer, &mut pixels_left)?;
@@ -171,13 +252,16 @@ impl Document {
                 node["children"] = json!(children);
             }
         }
-        let bytes = buffer.finish_scene(
-            json!({"name":"Sculpt Scene","nodes":roots,"extras":{"lirisSceneExport":summary}}),
-            nodes,
-            meshes,
-            super::read::MAX_JSON,
-        )?;
-        Ok(SceneGlbExport { bytes, summary })
+        let mut scene =
+            json!({"name":"Sculpt Scene","nodes":roots,"extras":{"lirisSceneExport":summary}});
+        let animation = animation
+            .map(|animation| animation.encode(&mut buffer, &exported, summary))
+            .transpose()?;
+        if let Some(summary) = &animation {
+            scene["extras"]["lirisAnimationExport"] = json!(summary);
+        }
+        let bytes = buffer.finish_scene(scene, nodes, meshes, super::read::MAX_JSON)?;
+        Ok((bytes, summary, animation))
     }
 }
 

@@ -514,6 +514,7 @@ pub(super) fn help() -> Value {
 
     help["glb_export"] = crate::sculpt_cli::glb_help();
     help["scene_glb_export"] = crate::sculpt_cli::scene_glb_help();
+    help["animated_scene_glb_export"] = crate::sculpt_cli::animated_glb_help();
     help["usd_export"] = crate::sculpt_cli::usd_help();
     help["mesh_import"] = crate::sculpt_cli::mesh_import_help();
     help["slide_export"] = crate::docs_cli::slide_export_help();
@@ -3528,6 +3529,39 @@ impl Studio {
                 current_revision: snapshot.revision,
             }));
         }
+        if let MeshOutput::AnimatedSceneGlb(range) = output {
+            let export = snapshot
+                .document
+                .export_animated_scene_glb(range)
+                .map_err(render_error)?;
+            let body = Bytes::from_owner(SlottedBody {
+                bytes: export.bytes,
+                _slot: slot,
+            });
+            let mut reply = attachment(
+                crate::sculpt_cli::GLB_MEDIA_TYPE,
+                body,
+                &export_filename(&info.filename, None, "-animated.glb"),
+            )?;
+            let summary = export.summary;
+            for (header, value) in [
+                ("x-liris-scene-objects", summary.scene.objects),
+                ("x-liris-scene-hidden", summary.scene.hidden_objects),
+                (
+                    "x-liris-scene-omitted-maps",
+                    summary.scene.omitted_mesh_maps,
+                ),
+                ("x-liris-animation-nodes", summary.animated_nodes),
+                ("x-liris-animation-frames", summary.frames),
+                ("x-liris-animation-omitted-cameras", summary.omitted_cameras),
+            ] {
+                reply.headers_mut().insert(
+                    header,
+                    HeaderValue::from_str(&value.to_string()).map_err(ApiError::unavailable)?,
+                );
+            }
+            return Ok(reply);
+        }
         if let MeshOutput::SceneGlb(frame) = output {
             let export = snapshot
                 .document
@@ -3568,7 +3602,7 @@ impl Studio {
                 .map_err(render_error)?
                 .into_bytes(),
             MeshOutput::Glb => snapshot.document.export_glb().map_err(render_error)?,
-            MeshOutput::SceneGlb(_) => unreachable!(),
+            MeshOutput::SceneGlb(_) | MeshOutput::AnimatedSceneGlb(_) => unreachable!(),
             MeshOutput::Usdz => snapshot.document.export_usdz().map_err(render_error)?,
             MeshOutput::UsdZip => snapshot.document.export_usd_zip().map_err(render_error)?,
             MeshOutput::Json => {
@@ -3585,7 +3619,7 @@ impl Studio {
         let (media, extension) = match output {
             MeshOutput::Obj => (OBJ, ".obj"),
             MeshOutput::Glb => (crate::sculpt_cli::GLB_MEDIA_TYPE, ".glb"),
-            MeshOutput::SceneGlb(_) => unreachable!(),
+            MeshOutput::SceneGlb(_) | MeshOutput::AnimatedSceneGlb(_) => unreachable!(),
             MeshOutput::Usdz => (crate::sculpt_cli::USDZ_MEDIA_TYPE, ".usdz"),
             MeshOutput::UsdZip => (crate::sculpt_cli::USD_ZIP_MEDIA_TYPE, "-usd.zip"),
             MeshOutput::Json => return Ok(response(StatusCode::OK, JSON, body)),
@@ -6715,6 +6749,7 @@ enum MeshOutput {
     Obj,
     Glb,
     SceneGlb(Option<u32>),
+    AnimatedSceneGlb(liris::AnimatedGlbRange),
     Usdz,
     UsdZip,
 }
@@ -8679,7 +8714,25 @@ where
                 "export.usd.zip" => Some(MeshOutput::UsdZip),
                 _ => None,
             };
-            let mesh_read = if endpoint == "export-scene.glb" {
+            let mesh_read = if endpoint == "export-animated-scene.glb" {
+                let (revision, mut fields) =
+                    revision_query_fields(parts.uri.query(), "Sculpt animated GLB export")?;
+                let mut frame = |field| {
+                    fields
+                        .remove(field)
+                        .ok_or_else(|| ApiError::invalid(format!("Missing {field} frame")))?
+                        .parse::<u32>()
+                        .map_err(|_| ApiError::invalid(format!("Invalid {field} frame")))
+                };
+                let range = liris::AnimatedGlbRange {
+                    start: frame("start")?,
+                    end: frame("end")?,
+                };
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unknown Sculpt animated GLB option"));
+                }
+                Some((revision, MeshOutput::AnimatedSceneGlb(range)))
+            } else if endpoint == "export-scene.glb" {
                 let (revision, mut fields) =
                     revision_query_fields(parts.uri.query(), "Sculpt scene GLB export")?;
                 let frame = fields

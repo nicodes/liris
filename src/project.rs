@@ -775,6 +775,23 @@ impl Snapshot {
         Ok((export.bytes.len(), export.summary))
     }
 
+    /// Writes one portable animation clip without replacing an existing file.
+    pub fn write_animated_scene_glb(
+        &self,
+        path: &Path,
+        range: crate::AnimatedGlbRange,
+    ) -> Result<(usize, crate::AnimatedSceneGlbSummary), ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let export = self
+            .document
+            .export_animated_scene_glb(range)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &export.bytes, false)?;
+        Ok((export.bytes.len(), export.summary))
+    }
+
     /// Writes an embedded USDZ export without replacing an existing file.
     pub fn write_usdz(&self, path: &Path) -> Result<usize, ProjectError> {
         if optional_metadata(path)?.is_some() {

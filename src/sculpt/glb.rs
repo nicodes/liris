@@ -5,10 +5,12 @@ use serde_json::{Value, json};
 use super::{Document, EvaluatedMesh, Point, cross, normalize, sub};
 use crate::bounded_output::LimitedOutput;
 
+mod animated;
 mod import;
 mod read;
 mod scene;
 use super::atlas::{self, Atlas};
+pub use animated::{AnimatedGlbRange, AnimatedSceneGlbExport, AnimatedSceneGlbSummary};
 pub use import::GlbPlacement;
 pub(super) use import::linear_to_srgb;
 pub use scene::{SceneGlbExport, SceneGlbSummary};
@@ -23,6 +25,7 @@ struct Metadata {
     primitives: Vec<Value>,
     textures: Vec<Value>,
     images: Vec<Value>,
+    animations: Vec<Value>,
 }
 
 struct Buffer {
@@ -69,7 +72,17 @@ impl Buffer {
         ty: &str,
         bounds: bool,
     ) -> Result<usize, String> {
-        let view = self.add_view(Some(34962), |out| {
+        self.float_accessor(values, ty, bounds, Some(34962))
+    }
+
+    fn float_accessor<const N: usize>(
+        &mut self,
+        values: &[[f32; N]],
+        ty: &str,
+        bounds: bool,
+        target: Option<u32>,
+    ) -> Result<usize, String> {
+        let view = self.add_view(target, |out| {
             for value in values.iter().flatten() {
                 out.write_all(&value.to_le_bytes())?;
             }
@@ -184,6 +197,9 @@ impl Buffer {
             root["images"] = json!(meta.images);
             root["samplers"] =
                 json!([{"magFilter":9729,"minFilter":9729,"wrapS":33071,"wrapT":33071}]);
+        }
+        if !meta.animations.is_empty() {
+            root["animations"] = json!(meta.animations);
         }
         let mut json = LimitedOutput::new(metadata_limit as u64, "GLB metadata");
         serde_json::to_writer(&mut json, &root).map_err(|error| error.to_string())?;
@@ -600,6 +616,95 @@ mod tests {
         assert!(root.get("animations").is_none());
         assert!(doc.export_scene_glb(Some(4)).is_err());
         assert_eq!(doc.export_scene_glb(None).unwrap().bytes, base);
+    }
+
+    #[test]
+    fn animated_scene_glb_uses_trs_and_the_exclusive_end_on_a_fractional_clock() {
+        let mut doc = scene_fixture();
+        let q = std::f64::consts::FRAC_1_SQRT_2;
+        doc.edit(&[
+            json!({"op":"set_timeline","fps":"30000/1001","frames":5}),
+            json!({"op":"sculpt_animation","edit":{"operations":[
+                {"action":"set_object_key","object":"child","key":{"frame":0,"interpolation":"hold","pose":{
+                    "translation":[1,2,3],"rotation_xyzw":[0,0,q,q],"scale":[1,2,1]
+                }}},
+                {"action":"set_object_key","object":"child","key":{"frame":3,"pose":{
+                    "translation":[4,5,6],"rotation_xyzw":[0,0,-q,-q],"scale":[2,1,1]
+                }}}
+            ]}}),
+        ]).unwrap();
+        let stat = doc.export_scene_glb(None).unwrap();
+        let export = doc
+            .export_animated_scene_glb(AnimatedGlbRange { start: 1, end: 5 })
+            .unwrap();
+        let (root, bin) = decode(&export.bytes);
+        let (reference, _) = decode(&stat.bytes);
+        assert_eq!(root["meshes"], reference["meshes"]);
+        assert_eq!(root["textures"], reference["textures"]);
+        assert_eq!(doc.export_scene_glb(None).unwrap().bytes, stat.bytes);
+        assert_eq!(export.summary.frames, 4);
+        assert_eq!(export.summary.animated_nodes, 1);
+        assert_eq!(export.summary.duration_numerator, 4004);
+        assert_eq!(export.summary.duration_denominator, 30000);
+        assert_eq!(root["nodes"][0], reference["nodes"][0]);
+        assert_eq!(root["nodes"][1]["translation"], json!([1.0, 2.0, 3.0]));
+        assert!(root["nodes"][1].get("matrix").is_none());
+        let clip = &root["animations"][0];
+        assert_eq!(clip["channels"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            clip["channels"][1]["target"],
+            json!({"node":1,"path":"rotation"})
+        );
+        let floats = |index: &Value| -> Vec<f32> {
+            let accessor = &root["accessors"][index.as_u64().unwrap() as usize];
+            let view_index = accessor["bufferView"].as_u64().unwrap() as usize;
+            assert!(root["bufferViews"][view_index].get("target").is_none());
+            view(&root, view_index, bin)
+                .chunks_exact(4)
+                .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+                .collect()
+        };
+        let times = floats(&clip["samplers"][0]["input"]);
+        let step = 1001.0_f64 / 30000.0;
+        assert_eq!(
+            times,
+            [
+                0.0,
+                step as f32,
+                ((2.0 * step) as f32).next_down(),
+                (2.0 * step) as f32,
+                (3.0 * step) as f32,
+                (4.0 * step) as f32,
+            ]
+        );
+        let positions = floats(&clip["samplers"][0]["output"]);
+        assert_eq!(&positions[6..12], &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        assert_eq!(&positions[12..15], &positions[15..18]);
+        let rotations = floats(&clip["samplers"][1]["output"]);
+        assert!(
+            rotations
+                .chunks_exact(4)
+                .all(|value| value == [0.0, 0.0, q as f32, q as f32])
+        );
+        assert!(
+            doc.export_animated_scene_glb(AnimatedGlbRange { start: 0, end: 6 })
+                .is_err()
+        );
+        doc.edit(&[json!({"op":"sculpt_scene","edit":{"operations":[
+            {"action":"transform","id":"object","local":[[1,0.5,0,0],[0,1,0,0],[0,0,1,0]]}
+        ]}})])
+        .unwrap();
+        assert!(
+            doc.export_animated_scene_glb(AnimatedGlbRange { start: 1, end: 5 })
+                .unwrap_err()
+                .contains("local sheared transform")
+        );
+        assert!(
+            doc.export_scene_glb(None)
+                .unwrap()
+                .summary
+                .affine_transforms_baked
+        );
     }
 
     #[test]

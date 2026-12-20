@@ -44,8 +44,11 @@ impl SculptPose {
     }
 
     pub fn local_matrix(self) -> Result<SceneTransform, String> {
-        let pose = self.checked()?;
-        let [x, y, z, w] = pose.rotation_xyzw;
+        Ok(self.checked()?.matrix_from_unit_pose())
+    }
+
+    pub(super) fn matrix_from_unit_pose(self) -> SceneTransform {
+        let [x, y, z, w] = self.rotation_xyzw;
         let matrix = [
             [
                 1.0 - 2.0 * (y * y + z * z),
@@ -63,14 +66,14 @@ impl SculptPose {
                 1.0 - 2.0 * (x * x + y * y),
             ],
         ];
-        Ok(SceneTransform(std::array::from_fn(|row| {
+        SceneTransform(std::array::from_fn(|row| {
             [
-                matrix[row][0] * pose.scale[0],
-                matrix[row][1] * pose.scale[1],
-                matrix[row][2] * pose.scale[2],
-                pose.translation[row],
+                matrix[row][0] * self.scale[0],
+                matrix[row][1] * self.scale[1],
+                matrix[row][2] * self.scale[2],
+                self.translation[row],
             ]
-        })))
+        }))
     }
 
     /// Interpolates translation and scale linearly and follows the shortest rotation arc.
@@ -109,7 +112,7 @@ impl SculptPose {
     }
 }
 
-fn unit(quaternion: [f64; 4]) -> Result<[f64; 4], String> {
+pub(super) fn unit(quaternion: [f64; 4]) -> Result<[f64; 4], String> {
     if quaternion.iter().any(|n| !n.is_finite()) {
         return Err("Sculpt rotation requires a finite nonzero XYZW quaternion".into());
     }
@@ -258,6 +261,13 @@ pub fn sample_sculpt_pose(
     if keys.windows(2).any(|pair| pair[0].frame >= pair[1].frame) {
         return Err("Sculpt transform keys must be ordered by increasing frame".into());
     }
+    sample_validated_pose(keys, frame)
+}
+
+pub(super) fn sample_validated_pose(
+    keys: &[SculptTransformKey],
+    frame: u32,
+) -> Result<Option<SculptPose>, String> {
     let Some((before, next)) = bracket(keys, frame) else {
         return Ok(None);
     };
