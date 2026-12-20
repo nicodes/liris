@@ -19,6 +19,8 @@ pub(super) const VERBS: &[&str] = &[
     "remove-report-table",
     "set-report-reference",
     "remove-report-reference",
+    "set-report-note",
+    "remove-report-note",
 ];
 
 const NUMBERING: &str = "decimal|lower-roman|upper-roman|lower-letter|upper-letter|none";
@@ -30,6 +32,7 @@ pub(super) fn help() -> Value {
         "styles":"Styles have stable IDs and names. An existing custom style may be applied to any paragraph. Removing an assigned style requires clearing those assignments in the same batch or first in separate edits. The report uses the bundled sans and bold serif fonts with direct inline marks.",
         "tables":"Tables appear after stable paragraph anchors in insertion order at the same anchor. Cells accept UTF-8 text with optional U+2028 soft breaks. Row height is a minimum in points. Rows stay intact across page boundaries. Header rows repeat when requested. A row or group too tall for the page is reported.",
         "references":"References append text to a paragraph in insertion order. Set a stable paragraph or table target. Choose text for target prose or the table caption. Choose page for the live logical label or number for the table ordinal. The target paragraph’s own references stay out of its text label. Prefix and suffix are literal and include any desired spaces. Read-report gives the resolved value and its physical destination. Studio can jump to the destination. References print as text.",
+        "notes":"Notes use stable IDs and zero-based Unicode scalar offsets in the paragraph. Footnotes use continuous decimal numbering and endnotes use continuous lower-Roman numbering. Use DOCX for editable note interchange. Moving or removing a note is required before deleting its anchor.",
         "scope":"Preview and PDF share one paginator. The report uses left-to-right flow with the bundled fonts. Pagination reports unsupported glyphs. Use docs inspect to read saved settings independently of pagination. The PDF has vector typography and a selectable text layer. Review overlays remain in the native project.",
         "limits":{"pages":256,"styles_sections_tables_references_each":128,"table_cells":8192,"table_utf8_bytes":524288,"table_columns":16,"paper_points":[144,2000]},
         "batch_example":[{"op":"edit_report","edit":{"kind":"set-paper","paper":{"width":360,"height":300,"margin":30}}},{"op":"edit_report","edit":{"kind":"set-section","id":"main","section":{"header":"Winter field notes","footer":"Page {page}"}}}]
@@ -140,6 +143,23 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             vec![],
             "FILE ID",
             "field.json method-page",
+        ),
+        "set-report-note" => (
+            vec![file, id()],
+            opts(&[
+                ("kind", "footnote|endnote", true),
+                ("paragraph", "stable-paragraph-id", true),
+                ("offset", "zero-based-unicode-scalar-offset", true),
+                ("text", "plain-text", true),
+            ]),
+            "FILE ID --kind KIND --paragraph ID --offset N --text TEXT",
+            "field.json method-note --kind footnote --paragraph method --offset 12 --text 'Measured in April.'",
+        ),
+        "remove-report-note" => (
+            vec![file, id()],
+            vec![],
+            "FILE ID",
+            "field.json method-note",
         ),
         _ => return None,
     };
@@ -282,6 +302,12 @@ fn edit(verb: &str, id: &str, flags: &mut Flags<'_>) -> Result<Value> {
             "prefix":flags.remove("--prefix").unwrap_or(""),"suffix":flags.remove("--suffix").unwrap_or("")
         }}),
         "remove-report-reference" => json!({"kind":"remove-reference","id":id}),
+        "set-report-note" => json!({"kind":"set-note","id":id,"note":{
+            "kind":required(flags,"--kind")?,"paragraph":required(flags,"--paragraph")?,
+            "offset":required(flags,"--offset")?.parse::<usize>().map_err(|_| "Invalid --offset")?,
+            "text":required(flags,"--text")?
+        }}),
+        "remove-report-note" => json!({"kind":"remove-note","id":id}),
         _ => return Err(format!("Unknown report verb {verb}")),
     };
     Ok(value)

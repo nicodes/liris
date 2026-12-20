@@ -2769,6 +2769,8 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 .mix-key-actions{margin:7px 0}
 .mix-key-row{display:flex;align-items:center;gap:5px;padding-top:4px;font-size:11px}
 .mix-key-row span{flex:1}
+#audio-mixer-duck-parameters{padding:0;border:0;margin:0}
+#audio-mixer-duck-note{margin:3px 0 0;font-size:11px}
 #audio-mixer-dialog details{margin:12px 0;border-top:1px solid var(--line);padding-top:7px;font-size:12px}
 #audio-mixer-members{margin:6px 0;overflow-wrap:anywhere}
 .mix-route{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:end;margin:6px 0}

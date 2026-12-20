@@ -34,6 +34,19 @@ function audioMixerDialog() {
           </div>
         </fieldset>
       </details>
+      <details id="audio-mixer-ducking">
+        <summary>Sidechain ducking</summary>
+        <fieldset id="audio-mixer-duck-controls" class="mix-section">
+          <label>Key input <select id="audio-mixer-duck-key"></select></label>
+          <fieldset id="audio-mixer-duck-parameters" class="mix-fields" aria-label="Sidechain timing and gain">
+            <label>Threshold (dB)<input id="audio-mixer-duck-threshold_db" type="number" min="-72" max="0" step="any" required></label>
+            <label>Ratio (to 1)<input id="audio-mixer-duck-ratio" type="number" min="1" max="20" step="any" required></label>
+            <label>Attack (ms)<input id="audio-mixer-duck-attack_ms" type="number" min="0.1" max="200" step="any" required></label>
+            <label>Release (ms)<input id="audio-mixer-duck-release_ms" type="number" min="5" max="2000" step="any" required></label>
+          </fieldset>
+          <p class="muted" id="audio-mixer-duck-note">Set the key track’s output to Disconnected for detector-only routing.</p>
+        </fieldset>
+      </details>
       <fieldset id="audio-mixer-keys">
         <legend>Automation</legend>
         <div class="mix-fields">
@@ -95,11 +108,12 @@ function createAudioMixer(hooks) {
   const inserts = () => values().inserts || []
   const catalog = () => state?.insert_catalog?.effects || []
   const buses = () => state?.tracks.filter(track=>track.kind==='bus') || []
+  const duckDefaults = {threshold_db:-18,ratio:4,attack_ms:10,release_ms:150}
 
   function mark(key, value) {
     if (!chosen() || chosen().locked || state.revision !== hooks.revision()) return
     const draft = pending() || {revision:state.revision, patch:{}}
-    const fallback = {output:'master', sends:[], inserts:[]}
+    const fallback = {output:'master', sends:[], inserts:[], sidechain:null}
     if (JSON.stringify(value) === JSON.stringify(saved()[key] ?? fallback[key])) delete draft.patch[key]
     else draft.patch[key] = value
     if (Object.keys(draft.patch).length) drafts.set(select.value,draft)
@@ -113,7 +127,7 @@ function createAudioMixer(hooks) {
     const stale = state && (state.revision !== hooks.revision() || draft && draft.revision !== hooks.revision())
     const disabled = busy || !channel || channel.locked || Boolean(stale)
     node('settings').disabled = node('keys').disabled = disabled
-    node('signal-controls').disabled = node('rack-controls').disabled = disabled
+    node('signal-controls').disabled = node('rack-controls').disabled = node('duck-controls').disabled = disabled
     node('apply').disabled = disabled || !draft
     node('review').hidden = !stale
     node('discard').hidden = !draft
@@ -233,6 +247,19 @@ function createAudioMixer(hooks) {
     }))
   }
 
+  function paintDucking() {
+    const key = node('duck-key')
+    const ducking = values().sidechain
+    const tracks = state?.tracks.filter(track=>track.kind !== 'master' && track.id !== select.value) || []
+    node('ducking').hidden = !chosen() || chosen().kind === 'master'
+    key.replaceChildren(new Option('None', ''), ...tracks.map(track=>new Option(track.name, track.id)))
+    if (ducking && !tracks.some(track=>track.id===ducking.key)) key.add(new Option('Unavailable key',ducking.key))
+    key.value = ducking?.key ?? ''
+    node('duck-parameters').hidden = node('duck-parameters').disabled = !key.value
+    node('duck-note').hidden = !key.value
+    for (const [name, value] of Object.entries(duckDefaults)) node('duck-'+name).value = ducking?.[name] ?? value
+  }
+
   function paintKeys() {
     const list = node('key-list')
     list.replaceChildren(...keyChanges().map((key, index) => {
@@ -284,6 +311,7 @@ function createAudioMixer(hooks) {
     paintKeys()
     paintSignal()
     paintRack()
+    paintDucking()
     sync()
   }
 
@@ -345,6 +373,19 @@ function createAudioMixer(hooks) {
     const draft=pending()
     if (draft?.revision===hooks.revision()) commit([{op:'set_mix_track',track:select.value,mix:draft.patch}],select.value)
   })
+  node('duck-key').addEventListener('change', event=>{
+    const key = event.currentTarget.value
+    const settings = values().sidechain ?? saved()?.sidechain ?? duckDefaults
+    mark('sidechain', key ? {...settings,key} : null)
+    paintDucking()
+  })
+  for (const name of Object.keys(duckDefaults)) {
+    node('duck-'+name).addEventListener('input', event=>{
+      const field = event.currentTarget
+      const settings = values().sidechain
+      if (settings && field.checkValidity()) mark('sidechain', {...settings,[name]:field.valueAsNumber})
+    })
+  }
   node('output').addEventListener('change',event=>mark('output',event.target.value))
   node('add-send').addEventListener('click',()=>{
     const bus = node('send-target').value

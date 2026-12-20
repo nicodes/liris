@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use super::{
     super::{
-        ReportPaper, ReportReference, ReportReferenceFormat, ReportSection, ReportStyle,
-        ReportTable,
+        ReportNote, ReportNoteKind, ReportPaper, ReportReference, ReportReferenceFormat,
+        ReportSection, ReportStyle, ReportTable,
     },
     Docs, Paragraph, Report,
 };
@@ -28,6 +28,10 @@ pub(super) struct ImportedParagraph {
 }
 
 impl ImportedParagraph {
+    pub fn scalars(&self) -> usize {
+        self.scalars
+    }
+
     pub fn push(&mut self, text: &str, marks: Marks) -> Result<(), String> {
         let previous = self.text.len();
         if let Some(field) = self.fields.last_mut() {
@@ -97,6 +101,29 @@ impl ImportedReport {
             page_break_after: paragraph.page_break,
         });
         Ok(id)
+    }
+
+    pub fn note(
+        &mut self,
+        paragraph: &str,
+        offset: usize,
+        kind: ReportNoteKind,
+        text: String,
+    ) -> Result<(), String> {
+        let ordinal = self.report.notes.len() + 1;
+        if ordinal > super::super::MAX_ITEMS {
+            return Err("editable report exceeds 128 notes".into());
+        }
+        self.report.notes.insert(
+            format!("note-{ordinal:03}"),
+            ReportNote {
+                paragraph: paragraph.into(),
+                offset,
+                kind,
+                text,
+            },
+        );
+        Ok(())
     }
 
     pub fn previous(&self) -> Option<&str> {

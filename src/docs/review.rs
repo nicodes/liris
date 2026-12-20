@@ -404,6 +404,10 @@ impl Document {
         if matches!(edit.decision, Decision::Accept) {
             for proposal in affected {
                 let index = docs.index(&proposal.paragraph)?;
+                if docs.report.is_some() {
+                    let old_text = docs.paragraphs[index].text.clone();
+                    docs.rebase_notes(&proposal.paragraph, &old_text, &proposal.text)?;
+                }
                 let base = &mut docs.paragraphs[index];
                 docs.review
                     .rebase_comments(&base.id, &base.text, &proposal.text);

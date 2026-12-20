@@ -51,7 +51,15 @@ impl Document {
 
     /// Writes native paragraphs and supported report structures as an ODT package.
     pub fn export_odt(&self) -> Result<Vec<u8>, String> {
-        odt::write(self.docs()?)
+        let docs = self.docs()?;
+        if docs
+            .report
+            .as_ref()
+            .is_some_and(|report| !report.notes.is_empty())
+        {
+            return Err("ODT export cannot preserve report notes. Use DOCX for editable notes or export the report PDF.".into());
+        }
+        odt::write(docs)
     }
 }
 

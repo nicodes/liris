@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, HashSet};
 
 use roxmltree::Node;
 
-use super::{CAPTION, CONTENT, OFFICE, RELS, TYPES, WORD};
+use super::{CAPTION, CONTENT, OFFICE, RELS, TYPES, WORD, notes};
 use crate::docs::{
     Docs, ParagraphStyle,
     docx::import_run,
     report::{
-        ReportAlign, ReportFont, ReportNumbering, ReportPaper, ReportReferenceFormat,
-        ReportSection, ReportStyle, ReportTable,
+        ReportAlign, ReportFont, ReportNoteKind, ReportNumbering, ReportPaper,
+        ReportReferenceFormat, ReportSection, ReportStyle, ReportTable,
         exchange::{
             Archive,
             import::{ImportedParagraph, ImportedReference, ImportedReport},
@@ -35,15 +35,50 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
             && node.tag_name().namespace() == Some(ns)
             && matches!(
                 node.tag_name().name(),
-                "tbl" | "headerReference" | "footerReference" | "fldSimple"
+                "tbl"
+                    | "headerReference"
+                    | "footerReference"
+                    | "fldSimple"
+                    | "footnoteReference"
+                    | "endnoteReference"
             )
-    }) {
+    }) && !archive.contains("word/footnotes.xml")
+        && !archive.contains("word/endnotes.xml")
+    {
         return Ok(None);
     }
-    validate_types(&archive.part("[Content_Types].xml")?)?;
+    notes::check_custom_marks(body, ns)?;
+    let declared_notes = validate_types(&archive.part("[Content_Types].xml")?)?;
     validate_root(&archive.part("_rels/.rels")?)?;
     let relationships = archive.part("word/_rels/document.xml.rels")?;
-    let parts = validate_story(&relationships)?;
+    let (parts, linked_notes) = validate_story(&relationships)?;
+    let mut note_bodies = BTreeMap::new();
+    for kind in [ReportNoteKind::Footnote, ReportNoteKind::Endnote] {
+        let part = format!("word/{}s.xml", kind.word_tag());
+        let present = archive.contains(&part);
+        if present != declared_notes.contains(&kind) || present != linked_notes.contains(&kind) {
+            return Err(
+                "DOCX notes need matching parts, content types and internal relationships".into(),
+            );
+        }
+        if present {
+            let contents = notes::read_part(&archive.part(&part)?, ns, kind)?;
+            note_bodies.extend(contents.into_iter().map(|(id, text)| ((kind, id), text)));
+        }
+    }
+    if !note_bodies.is_empty() && archive.contains("word/settings.xml") {
+        let source = archive.part("word/settings.xml")?;
+        let settings = xml(&source)?;
+        let root = settings.root_element();
+        if !root.has_tag_name((ns, "settings")) {
+            return Err("invalid DOCX settings root".into());
+        }
+        for property in elements(root).filter(|item| {
+            item.has_tag_name((ns, "footnotePr")) || item.has_tag_name((ns, "endnotePr"))
+        }) {
+            notes::check_numbering(property, ns)?;
+        }
+    }
     let mut running = BTreeMap::new();
     for (id, (kind, path)) in &parts {
         running.insert(id.as_str(), read_running(&archive.part(path)?, ns, kind)?);
@@ -99,6 +134,9 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
                 let boundary =
                     child(block, ns, "pPr").is_some_and(|node| child(node, ns, "sectPr").is_some());
                 if parsed.caption {
+                    if !parsed.notes.is_empty() {
+                        return Err("DOCX note anchors in table captions are unsupported".into());
+                    }
                     if start_section || boundary {
                         return Err("DOCX section cannot start at a table caption".into());
                     }
@@ -116,6 +154,7 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
                     && parsed.content.text.is_empty()
                     && parsed.content.fields.is_empty()
                     && parsed.content.bookmarks.is_empty()
+                    && parsed.notes.is_empty()
                 {
                     start_section = true;
                     continue;
@@ -124,6 +163,12 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
                     report.page_break()?;
                 }
                 let id = report.paragraph(parsed.content)?;
+                for (offset, kind, number) in parsed.notes {
+                    let text = note_bodies
+                        .remove(&(kind, number))
+                        .ok_or("missing or duplicate DOCX note reference")?;
+                    report.note(&id, offset, kind, text)?;
+                }
                 if start_section {
                     report.section(
                         geometries
@@ -154,6 +199,9 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
     if start_section || geometries.next().is_some() {
         return Err("DOCX section requires a following paragraph anchor".into());
     }
+    if !note_bodies.is_empty() {
+        return Err("DOCX note body has no supported main-text anchor".into());
+    }
     Ok(Some(report.finish(true)?))
 }
 
@@ -166,6 +214,8 @@ fn allowed(name: &str) -> bool {
             | "word/_rels/document.xml.rels"
             | "word/styles.xml"
             | "word/settings.xml"
+            | "word/footnotes.xml"
+            | "word/endnotes.xml"
             | "word/fontTable.xml"
             | "word/theme/theme1.xml"
             | "word/numbering.xml"
@@ -189,7 +239,7 @@ fn running_path(name: &str, kind: &str) -> bool {
         })
 }
 
-fn validate_types(source: &str) -> Result<(), String> {
+fn validate_types(source: &str) -> Result<HashSet<ReportNoteKind>, String> {
     let doc = xml(source)?;
     let root = doc.root_element();
     if !root.has_tag_name((CONTENT, "Types")) {
@@ -197,6 +247,7 @@ fn validate_types(source: &str) -> Result<(), String> {
     }
     let mut seen = HashSet::new();
     let mut main = false;
+    let mut notes = HashSet::new();
     for node in elements(root) {
         let mime = node
             .attribute("ContentType")
@@ -218,6 +269,12 @@ fn validate_types(source: &str) -> Result<(), String> {
                 }
                 main = true;
             }
+            if let Some(kind) = note_part(path) {
+                if mime != format!("{TYPES}.{}s+xml", kind.word_tag()) {
+                    return Err("unsupported DOCX note story MIME type".into());
+                }
+                notes.insert(kind);
+            }
         } else if !node.has_tag_name((CONTENT, "Default")) {
             return Err("invalid DOCX content entry".into());
         }
@@ -225,7 +282,15 @@ fn validate_types(source: &str) -> Result<(), String> {
     if !main {
         return Err("missing DOCX main story MIME type".into());
     }
-    Ok(())
+    Ok(notes)
+}
+
+fn note_part(path: &str) -> Option<ReportNoteKind> {
+    match path {
+        "word/footnotes.xml" => Some(ReportNoteKind::Footnote),
+        "word/endnotes.xml" => Some(ReportNoteKind::Endnote),
+        _ => None,
+    }
 }
 
 fn relations<'a>(root: Node<'a, 'a>) -> Result<Vec<(&'a str, &'a str, &'a str)>, String> {
@@ -286,9 +351,12 @@ fn validate_root(source: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_story(source: &str) -> Result<BTreeMap<String, (String, String)>, String> {
+type RunningParts = BTreeMap<String, (String, String)>;
+
+fn validate_story(source: &str) -> Result<(RunningParts, HashSet<ReportNoteKind>), String> {
     let doc = xml(source)?;
     let mut running = BTreeMap::new();
+    let mut notes = HashSet::new();
     for (id, kind, target) in relations(doc.root_element())? {
         let path = target
             .strip_prefix('/')
@@ -304,12 +372,20 @@ fn validate_story(source: &str) -> Result<BTreeMap<String, (String, String)>, St
                 running.insert(id.into(), (kind.into(), path));
             }
             "styles" if path == "word/styles.xml" => (),
+            "footnotes" | "endnotes" => {
+                let kind = note_part(&path)
+                    .filter(|candidate| kind.strip_suffix('s') == Some(candidate.word_tag()))
+                    .ok_or("invalid DOCX note relationship target")?;
+                if !notes.insert(kind) {
+                    return Err("duplicate DOCX note relationship".into());
+                }
+            }
             "settings" | "fontTable" | "theme" | "numbering" | "stylesWithEffects"
             | "webSettings" => (),
             _ => return Err(format!("unsupported DOCX story relationship {kind:?}")),
         }
     }
-    Ok(running)
+    Ok((running, notes))
 }
 
 fn read_running(source: &str, ns: &str, kind: &str) -> Result<String, String> {
@@ -411,6 +487,7 @@ fn read_section(
                     .transpose()
                     .map_err(|_| "invalid DOCX starting page number")?;
             }
+            "footnotePr" | "endnotePr" => notes::check_numbering(property, ns)?,
             "type" if attr(property, ns, "val")? == "nextPage" => (),
             "cols" if matches!(property.attribute((ns, "num")), None | Some("1")) => (),
             _ => {
@@ -431,6 +508,7 @@ struct Parsed {
     content: ImportedParagraph,
     caption: bool,
     page_before: bool,
+    notes: Vec<(usize, ReportNoteKind, i32)>,
 }
 
 fn parse_paragraph(
@@ -442,6 +520,7 @@ fn parse_paragraph(
     let mut content = ImportedParagraph::default();
     let mut caption = false;
     let mut page_before = false;
+    let mut note_refs = Vec::new();
     let mut starts = BTreeMap::new();
     let mut ends = HashSet::new();
     let mut nodes = elements(node);
@@ -499,6 +578,16 @@ fn parse_paragraph(
                 if content.page_break {
                     return Err("DOCX page break must end its paragraph".into());
                 }
+                if let Some((kind, number)) = notes::reference(item, ns)? {
+                    if !content.fields.is_empty() {
+                        return Err(
+                            "DOCX note anchors after bookmark reference fields are unsupported"
+                                .into(),
+                        );
+                    }
+                    note_refs.push((content.scalars(), kind, number));
+                    continue;
+                }
                 let mut run = String::new();
                 let marks = import_run(item, ns, &mut run, &mut content.page_break)?;
                 content.push(&run, marks)?;
@@ -534,6 +623,7 @@ fn parse_paragraph(
         content,
         caption,
         page_before,
+        notes: note_refs,
     })
 }
 

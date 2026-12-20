@@ -229,6 +229,22 @@ pub struct ReportReference {
     pub suffix: String,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReportNoteKind {
+    Footnote,
+    Endnote,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportNote {
+    pub kind: ReportNoteKind,
+    pub paragraph: String,
+    pub offset: usize,
+    pub text: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
@@ -240,6 +256,8 @@ pub struct Report {
     pub references: BTreeMap<String, ReportReference>,
     pub reference_order: Vec<String>,
     pub table_order: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub notes: BTreeMap<String, ReportNote>,
 }
 
 impl Report {
@@ -253,10 +271,15 @@ impl Report {
             references: BTreeMap::new(),
             reference_order: Vec::new(),
             table_order: Vec::new(),
+            notes: BTreeMap::new(),
         }
     }
 
-    pub(super) fn validate(&self, ids: &HashSet<&String>) -> Result<(), String> {
+    pub(super) fn validate(
+        &self,
+        ids: &HashSet<&String>,
+        paragraphs: &[Paragraph],
+    ) -> Result<(), String> {
         let ReportPaper {
             width,
             height,
@@ -367,6 +390,73 @@ impl Report {
             check_text(&reference.prefix, 256)?;
             check_text(&reference.suffix, 256)?;
         }
+        if self.notes.len() > MAX_ITEMS {
+            return Err(format!("reports support at most {MAX_ITEMS} notes"));
+        }
+        for (id, note) in &self.notes {
+            validate_id(id)?;
+            let paragraph = paragraphs
+                .iter()
+                .find(|p| p.id == note.paragraph)
+                .ok_or_else(|| {
+                    format!(
+                        "unknown paragraph {:?} for report note {id:?}",
+                        note.paragraph
+                    )
+                })?;
+            if note.offset > paragraph.text.chars().count() {
+                return Err(format!(
+                    "report note {id:?} offset exceeds the paragraph's Unicode scalar length"
+                ));
+            }
+            if note.text.len() > MAX_CELL_BYTES
+                || note.text.split('\n').count() > 32
+                || note.text.contains(super::SOFT_LINE_BREAK)
+                || note
+                    .text
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+            {
+                return Err(format!(
+                    "report note {id:?} needs at most 32 plain paragraphs and {MAX_CELL_BYTES} bytes"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn notes_at(&self, paragraph: &str) -> Vec<(&str, &ReportNote)> {
+        let mut notes = self
+            .notes
+            .iter()
+            .filter(|(_, note)| note.paragraph == paragraph)
+            .map(|(id, note)| (id.as_str(), note))
+            .collect::<Vec<_>>();
+        notes.sort_by_key(|(_, note)| note.offset);
+        notes
+    }
+
+    fn rebase_note_span(
+        &mut self,
+        paragraph: &str,
+        start: usize,
+        old_end: usize,
+        new_end: usize,
+    ) -> Result<(), String> {
+        if let Some((id, _)) = self.notes.iter().find(|(_, note)| {
+            note.paragraph == paragraph && start < note.offset && note.offset < old_end
+        }) {
+            return Err(format!(
+                "edit crosses report note {id:?}; move or remove its anchor first"
+            ));
+        }
+        for note in self
+            .notes
+            .values_mut()
+            .filter(|note| note.paragraph == paragraph && note.offset >= old_end)
+        {
+            note.offset = new_end + (note.offset - old_end);
+        }
         Ok(())
     }
 }
@@ -441,6 +531,13 @@ pub(crate) enum ReportEdit {
     RemoveReference {
         id: String,
     },
+    SetNote {
+        id: String,
+        note: ReportNote,
+    },
+    RemoveNote {
+        id: String,
+    },
 }
 
 impl Docs {
@@ -453,6 +550,46 @@ impl Docs {
     pub(super) fn require_legacy_doc(&self) -> Result<(), String> {
         if self.report.is_some() {
             return Err("this format cannot preserve report layout and structure. Use docs export-report for a printable PDF.".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn rebase_notes(
+        &mut self,
+        paragraph: &str,
+        old: &str,
+        new: &str,
+    ) -> Result<(), String> {
+        if old != new && self.report.is_some() {
+            let (start, old_end, new_end) = super::review::changed_span(old, new);
+            self.rebase_report_note_span(paragraph, start, old_end, new_end)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn rebase_report_note_span(
+        &mut self,
+        paragraph: &str,
+        start: usize,
+        old_end: usize,
+        new_end: usize,
+    ) -> Result<(), String> {
+        if let Some(report) = &mut self.report {
+            report.rebase_note_span(paragraph, start, old_end, new_end)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn require_no_report_notes(&self, paragraph: &str) -> Result<(), String> {
+        if let Some(report) = &self.report
+            && let Some((id, _)) = report
+                .notes
+                .iter()
+                .find(|(_, note)| note.paragraph == paragraph)
+        {
+            return Err(format!(
+                "move or remove report note {id:?} before deleting its paragraph"
+            ));
         }
         Ok(())
     }
@@ -517,6 +654,19 @@ impl Document {
                 ReportEdit::RemoveReference { id } => {
                     remove(&mut report.references, &id)?;
                     report.reference_order.retain(|item| item != &id);
+                }
+                ReportEdit::SetNote { id, note } => {
+                    docs.review.require_editable(&note.paragraph)?;
+                    if let Some(previous) = report.notes.get(&id) {
+                        docs.review.require_editable(&previous.paragraph)?;
+                    }
+                    report.notes.insert(id, note);
+                }
+                ReportEdit::RemoveNote { id } => {
+                    if let Some(previous) = report.notes.get(&id) {
+                        docs.review.require_editable(&previous.paragraph)?;
+                    }
+                    remove(&mut report.notes, &id)?;
                 }
             }
         }

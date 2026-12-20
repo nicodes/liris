@@ -1,8 +1,12 @@
-use std::{collections::BTreeMap, f64::consts::PI};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    f64::consts::PI,
+};
 
 use super::{
     Address, Channel, Key, MIXER_MAX_RENDER_WORK, Mixer,
     inserts::{self, Rack},
+    sidechain::{self, Detector},
 };
 use crate::{
     Document,
@@ -23,9 +27,29 @@ pub(in crate::audio) struct Render<'a> {
     groups: Vec<Group<'a>>,
     buses: Vec<BusStage<'a>>,
     bus_buffers: Vec<Vec<Stereo>>,
+    schedule: Vec<Scheduled>,
+    key_buffers: Vec<Vec<f64>>,
     master: Processor<'a>,
     scratch: Vec<Stereo>,
     mono_scratch: Vec<Stereo>,
+}
+
+struct Scheduled {
+    stage: usize,
+    key: Option<usize>,
+    tap: Option<usize>,
+}
+
+impl Scheduled {
+    fn key(&self, buffers: &[Vec<f64>], offset: usize) -> f64 {
+        self.key.map_or(0.0, |index| buffers[index][offset])
+    }
+
+    fn tap(&self, buffers: &mut [Vec<f64>], offset: usize, signal: Stereo) {
+        if let Some(index) = self.tap {
+            buffers[index][offset] = signal[0].abs().max(signal[1].abs());
+        }
+    }
 }
 
 struct Group<'a> {
@@ -127,6 +151,10 @@ impl<'a> Render<'a> {
         let order = mixer.bus_order()?;
         let ids: BTreeMap<_, _> = order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
         let nonlinear = mixer.has_nonlinear_inserts();
+        let ducking = mixer.has_sidechain();
+        if solo_source.is_some() && ducking {
+            return Err("remove sidechain ducking before exporting additive stems".into());
+        }
         if solo_source.is_some() && nonlinear {
             return Err(
                 "bypass nonlinear rectifier inserts before exporting additive stems".into(),
@@ -135,9 +163,9 @@ impl<'a> Render<'a> {
 
         let rate = audio.sample_rate;
         let lead = mixer.tail_frames(rate, &order);
-        // A rectifier's DC blocker depends on preceding audio. Rendering from
-        // zero makes a range the same as the corresponding full-mix samples.
-        let from = if nonlinear {
+        // The detector and rectifier retain preceding history. Starting at
+        // zero makes a range equal to the corresponding full-mix samples.
+        let from = if nonlinear || ducking {
             0
         } else {
             start.saturating_sub(lead as u32)
@@ -183,7 +211,11 @@ impl<'a> Render<'a> {
                     sources.push((clip, wave, 10_f64.powf(db / 20.0)));
                 }
                 if !stereo.is_empty() || !mono.is_empty() {
-                    groups.push((Sources::Clips { stereo, mono }, channel));
+                    groups.push((
+                        Address::Audio(&route.id).id(),
+                        Sources::Clips { stereo, mono },
+                        channel,
+                    ));
                 }
             }
         }
@@ -205,13 +237,13 @@ impl<'a> Render<'a> {
                     lane == track && !matches!(solo_source, Some(StemSource::Voice(selected)) if voice != selected)
                 })?;
                 if !notes.is_empty() {
-                    groups.push((Sources::Notes(notes), channel));
+                    groups.push((Address::Beats(track).id(), Sources::Notes(notes), channel));
                 }
             }
         }
         let controls = groups
             .iter()
-            .map(|(source, channel)| {
+            .map(|(_, source, channel)| {
                 (
                     *channel,
                     matches!(source, Sources::Clips { mono, .. } if !mono.is_empty()),
@@ -223,6 +255,7 @@ impl<'a> Render<'a> {
             .map(|(channel, mono)| {
                 let cost = 1
                     + channel.sends.len() as u64
+                    + 8 * u64::from(channel.sidechain.is_some())
                     + channel.inserts.len() as u64 * (1 + u64::from(mono))
                     + if channel.low_pass_hz > 0 {
                         FILTER_TAPS as u64
@@ -245,11 +278,47 @@ impl<'a> Render<'a> {
         if state > MAX_EFFECT_STATE_FRAMES {
             return Err("audio mixer exceeds the combined effect history limit".into());
         }
+        let nodes = groups
+            .iter()
+            .map(|(id, _, channel)| (id.clone(), *channel))
+            .chain(
+                order
+                    .iter()
+                    .map(|id| (Address::Bus(id).id(), &mixer.buses[*id].mix)),
+            )
+            .collect::<Vec<_>>();
+        let sources: BTreeSet<_> = nodes
+            .iter()
+            .filter_map(|(_, channel)| channel.sidechain.as_ref().map(|sc| sc.key.as_str()))
+            .collect();
+        let taps: BTreeMap<_, _> = nodes
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .filter(|id| sources.contains(id))
+            .enumerate()
+            .map(|(index, id)| (id, index))
+            .collect();
+        let schedule = sidechain::order(&nodes)?
+            .into_iter()
+            .map(|stage| {
+                let (id, channel) = &nodes[stage];
+                Scheduled {
+                    stage,
+                    key: channel
+                        .sidechain
+                        .as_ref()
+                        .and_then(|sc| taps.get(sc.key.as_str()))
+                        .copied(),
+                    tap: taps.get(id.as_str()).copied(),
+                }
+            })
+            .collect();
+        let key_buffers = vec![vec![0.0; crate::audio::flac::BLOCK as usize]; taps.len()];
         Ok(Some(Self {
             start: from,
             groups: groups
                 .into_iter()
-                .map(|(source, channel)| {
+                .map(|(_, source, channel)| {
                     let mono = matches!(&source, Sources::Clips { mono, .. } if !mono.is_empty());
                     Group {
                         source,
@@ -270,6 +339,8 @@ impl<'a> Render<'a> {
                 })
                 .collect(),
             bus_buffers: vec![vec![[0.0; 2]; crate::audio::flac::BLOCK as usize]; order.len()],
+            schedule,
+            key_buffers,
             master: Processor::new(&mixer.master, rate, from, false),
             scratch: vec![[0.0; 2]; crate::audio::flac::BLOCK as usize],
             mono_scratch: vec![[0.0; 2]; crate::audio::flac::BLOCK as usize],
@@ -281,46 +352,61 @@ impl<'a> Render<'a> {
         for bus in &mut self.bus_buffers {
             bus[..mix.len()].fill([0.0; 2]);
         }
-        for group in &mut self.groups {
-            let scratch = &mut self.scratch[..mix.len()];
-            scratch.fill([0.0; 2]);
-            let mono = match &mut group.source {
-                Sources::Clips { stereo, mono } => {
-                    mix_clips(stereo, at, scratch);
-                    (!mono.is_empty()).then(|| {
-                        let buffer = &mut self.mono_scratch[..mix.len()];
-                        buffer.fill([0.0; 2]);
-                        mix_clips(mono, at, buffer);
-                        &*buffer
-                    })
-                }
-                Sources::Notes(notes) => {
-                    notes.mix(at, scratch);
-                    None
-                }
-            };
-            for (offset, source) in scratch.iter().enumerate() {
-                let mono = mono.map(|samples| samples[offset][0]);
-                let frame = group.processor.frame(at + offset as u32, *source, mono);
-                group
-                    .routes
-                    .deliver(frame, offset, mix, &mut self.bus_buffers);
-            }
+        for key in &mut self.key_buffers {
+            key[..mix.len()].fill(0.0);
         }
-        for (index, bus) in self.buses.iter_mut().enumerate() {
-            if bus.muted {
-                continue;
-            }
-            for offset in 0..mix.len() {
-                let frame =
-                    bus.processor
-                        .frame(at + offset as u32, self.bus_buffers[index][offset], None);
-                bus.routes
-                    .deliver(frame, offset, mix, &mut self.bus_buffers);
+        for step in &self.schedule {
+            if let Some(group) = self.groups.get_mut(step.stage) {
+                let scratch = &mut self.scratch[..mix.len()];
+                scratch.fill([0.0; 2]);
+                let mono = match &mut group.source {
+                    Sources::Clips { stereo, mono } => {
+                        mix_clips(stereo, at, scratch);
+                        (!mono.is_empty()).then(|| {
+                            let buffer = &mut self.mono_scratch[..mix.len()];
+                            buffer.fill([0.0; 2]);
+                            mix_clips(mono, at, buffer);
+                            &*buffer
+                        })
+                    }
+                    Sources::Notes(notes) => {
+                        notes.mix(at, scratch);
+                        None
+                    }
+                };
+                for (offset, source) in scratch.iter().enumerate() {
+                    let mono = mono.map(|samples| samples[offset][0]);
+                    let key = step.key(&self.key_buffers, offset);
+                    let frame = group
+                        .processor
+                        .frame(at + offset as u32, *source, mono, key);
+                    step.tap(&mut self.key_buffers, offset, frame.1);
+                    group
+                        .routes
+                        .deliver(frame, offset, mix, &mut self.bus_buffers);
+                }
+            } else {
+                let index = step.stage - self.groups.len();
+                let bus = &mut self.buses[index];
+                if bus.muted {
+                    continue;
+                }
+                for offset in 0..mix.len() {
+                    let key = step.key(&self.key_buffers, offset);
+                    let frame = bus.processor.frame(
+                        at + offset as u32,
+                        self.bus_buffers[index][offset],
+                        None,
+                        key,
+                    );
+                    step.tap(&mut self.key_buffers, offset, frame.1);
+                    bus.routes
+                        .deliver(frame, offset, mix, &mut self.bus_buffers);
+                }
             }
         }
         for (offset, frame) in mix.iter_mut().enumerate() {
-            *frame = self.master.frame(at + offset as u32, *frame, None).1;
+            *frame = self.master.frame(at + offset as u32, *frame, None, 0.0).1;
         }
     }
 }
@@ -441,6 +527,7 @@ struct Processor<'a> {
     echo: Option<Delay>,
     rack: Rack,
     mono_rack: Option<Rack>,
+    detector: Option<Detector>,
 }
 
 fn balance(pan: f64) -> Stereo {
@@ -481,10 +568,14 @@ impl<'a> Processor<'a> {
             }),
             rack: Rack::new(&channel.inserts, rate),
             mono_rack: mono.then(|| Rack::new(&channel.inserts, rate)),
+            detector: channel
+                .sidechain
+                .as_ref()
+                .map(|settings| Detector::new(settings, rate)),
         }
     }
 
-    fn frame(&mut self, frame: u32, input: Stereo, mono: Option<f64>) -> Processed {
+    fn frame(&mut self, frame: u32, input: Stereo, mono: Option<f64>, key: f64) -> Processed {
         let input = self.rack.frame(input);
         let mono = mono.map(|mono| {
             self.mono_rack
@@ -515,6 +606,13 @@ impl<'a> Processor<'a> {
         }
         if let Some(delay) = &mut self.echo {
             result = delay.frame(result);
+        }
+        if let Some(detector) = &mut self.detector {
+            let gain = detector.gain(key);
+            return (
+                pre.map(|sample| sample * gain),
+                result.map(|sample| sample * gain),
+            );
         }
         (pre, result)
     }

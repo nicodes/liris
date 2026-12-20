@@ -251,7 +251,7 @@ impl Docs {
             macros.validate(&self.sheets)?;
         }
         if let Some(report) = &self.report {
-            report.validate(&ids)?;
+            report.validate(&ids, &self.paragraphs)?;
         }
         if let Some(deck) = &self.deck {
             deck.validate()?;
@@ -411,6 +411,10 @@ impl Document {
         docs.review.require_editable(id)?;
         let mut paragraph = docs.paragraphs[index].clone();
         paragraph.apply_patch(text, style, runs)?;
+        if docs.report.is_some() {
+            let old_text = docs.paragraphs[index].text.clone();
+            docs.rebase_notes(id, &old_text, &paragraph.text)?;
+        }
         docs.review
             .rebase_comments(id, &docs.paragraphs[index].text, &paragraph.text);
         docs.paragraphs[index] = paragraph;
@@ -449,6 +453,7 @@ impl Document {
         let docs = self.docs_mut()?;
         let index = docs.index(id)?;
         docs.review.require_editable(id)?;
+        docs.require_no_report_notes(id)?;
         docs.review.detach_comments(id);
         docs.paragraphs.remove(index);
         Ok(())

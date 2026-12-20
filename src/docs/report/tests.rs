@@ -196,3 +196,66 @@ fn legacy_docs_preserve_existing_plain_text_export() {
             .contains_key("report")
     );
 }
+
+#[test]
+fn report_notes_keep_scalar_anchors_and_paginate_their_own_text() {
+    let mut doc = report(&[
+        json!({"op":"add_paragraph","id":"intro","text":"Café marsh."}),
+        json!({"op":"add_paragraph","id":"last","text":"The last crossing.","after":"intro"}),
+        edit(
+            "set-paper",
+            json!({"paper":{"width":230,"height":180,"margin":30}}),
+        ),
+        edit(
+            "set-note",
+            json!({"id":"evidence","note":{"kind":"footnote","paragraph":"intro","offset":4,"text":"Marker A.\nAnother line."}}),
+        ),
+        edit(
+            "set-note",
+            json!({"id":"survey","note":{"kind":"endnote","paragraph":"last","offset":18,"text":"Marker B."}}),
+        ),
+    ]);
+    let result = doc.read_report(Some(1)).unwrap();
+    assert_eq!(result.locations.notes["evidence"], 1);
+    assert_eq!(result.locations.notes["survey"], 1);
+    let blocks = result.page.unwrap().blocks;
+    let paragraph = blocks.iter().find(|block| block.id == "intro").unwrap();
+    let footnote = blocks
+        .iter()
+        .find(|block| block.kind == "footnote")
+        .unwrap();
+    let endnote = blocks.iter().find(|block| block.kind == "endnote").unwrap();
+    assert_eq!(paragraph.lines.join(" "), "Café1 marsh.");
+    assert_eq!(footnote.lines, ["1  Marker A.", "Another line."]);
+    assert_eq!(endnote.lines, ["i  Marker B."]);
+    assert!(footnote.y >= endnote.y + endnote.height);
+    assert!((footnote.y + footnote.height - 150.0).abs() < 0.01);
+    assert!(doc.export_odt().unwrap_err().contains("report notes"));
+
+    doc.edit(&[json!({"op":"set_paragraph","id":"intro","text":"New Café marsh."})])
+        .unwrap();
+    assert_eq!(
+        doc.read_report(None).unwrap().report.notes["evidence"].offset,
+        8
+    );
+    assert!(
+        doc.edit(&[json!({"op":"set_paragraph","id":"intro","text":"The clearing."})])
+            .unwrap_err()
+            .contains("crosses report note")
+    );
+    assert!(
+        doc.edit(&[json!({"op":"remove_paragraph","id":"intro"})])
+            .unwrap_err()
+            .contains("before deleting")
+    );
+    let read = doc.read_report(None).unwrap();
+    assert_eq!(read.report.notes["evidence"].offset, 8);
+
+    doc.edit(&[edit("set-note", json!({"id":"evidence","note":{"kind":"footnote","paragraph":"intro","offset":8,"text":"Long line.\n".repeat(20)}}))]).unwrap();
+    assert!(
+        doc.export_report_pdf()
+            .unwrap_err()
+            .contains("footnote \"evidence\" and its reference line cannot fit")
+    );
+    assert!(doc.export_docx().unwrap().starts_with(b"PK"));
+}

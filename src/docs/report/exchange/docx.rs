@@ -2,8 +2,8 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 use super::{
     super::{
-        ReportAlign, ReportFont, ReportNumbering, ReportPaper, ReportReferenceFormat,
-        ReportSection, ReportStyle,
+        ReportAlign, ReportFont, ReportNoteKind, ReportNumbering, ReportPaper,
+        ReportReferenceFormat, ReportSection, ReportStyle,
     },
     Docs, Paragraph, ReportSource, XML_HEADER, package, style_id, text,
 };
@@ -12,6 +12,7 @@ use crate::docs::{
     docx::{WORD, write_run},
 };
 
+mod notes;
 mod read;
 pub(in crate::docs) use read::read_docx;
 
@@ -58,6 +59,33 @@ pub(in crate::docs) fn write_docx(docs: &Docs) -> Result<Vec<u8>, String> {
             parts.push((format!("word/{name}"), part));
         }
     }
+    let mut note_bodies = BTreeMap::<_, Vec<_>>::new();
+    let mut note_refs = BTreeMap::new();
+    for paragraph in &docs.paragraphs {
+        let refs = source.report.notes_at(&paragraph.id);
+        if !refs.is_empty() {
+            note_refs.insert(
+                paragraph.id.as_str(),
+                refs.into_iter()
+                    .map(|(_, note)| {
+                        let bodies = note_bodies.entry(note.kind).or_default();
+                        bodies.push(note);
+                        (note.offset, note.kind, bodies.len())
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+    }
+    if !note_bodies.is_empty() {
+        parts.push(notes::settings(
+            note_bodies.keys().copied(),
+            &mut rels,
+            &mut content,
+        ));
+    }
+    for (kind, bodies) in note_bodies {
+        parts.push(notes::write_part(kind, &bodies, &mut rels, &mut content)?);
+    }
     let mut section_index = 0;
     for paragraph in &docs.paragraphs {
         let (_, section) = source.sections[section_index];
@@ -87,7 +115,10 @@ pub(in crate::docs) fn write_docx(docs: &Docs) -> Result<Vec<u8>, String> {
         }
         let _ = write!(xml, "<w:p><w:pPr><w:pStyle w:val=\"{style}\"/></w:pPr>");
         begin_mark(&mut xml, source.anchor(paragraph), &mut counter);
-        paragraph_body(&mut xml, paragraph)?;
+        let refs = note_refs
+            .get(paragraph.id.as_str())
+            .map_or(&[][..], Vec::as_slice);
+        paragraph_body(&mut xml, paragraph, refs)?;
         end_mark(&mut xml, counter);
         for (reference, target, cached) in source.references(paragraph) {
             write_run(&mut xml, &reference.prefix, Marks::default())?;
@@ -139,10 +170,13 @@ pub(in crate::docs) fn write_docx(docs: &Docs) -> Result<Vec<u8>, String> {
     package(parts, None)
 }
 
-fn paragraph_body(xml: &mut String, paragraph: &Paragraph) -> Result<(), String> {
-    if paragraph.runs.is_empty() {
-        write_run(xml, &paragraph.text, Marks::default())?;
-        return Ok(());
+fn paragraph_body(
+    xml: &mut String,
+    paragraph: &Paragraph,
+    refs: &[(usize, ReportNoteKind, usize)],
+) -> Result<(), String> {
+    if paragraph.runs.is_empty() && refs.is_empty() {
+        return write_run(xml, &paragraph.text, Marks::default()).map(|_| ());
     }
     let offsets = paragraph
         .text
@@ -150,15 +184,31 @@ fn paragraph_body(xml: &mut String, paragraph: &Paragraph) -> Result<(), String>
         .map(|(index, _)| index)
         .chain(std::iter::once(paragraph.text.len()))
         .collect::<Vec<_>>();
+    let mut refs = refs.iter().peekable();
+    let mut write_segment = |start, end, marks| -> Result<(), String> {
+        let mut cursor = start;
+        while let Some(&&(offset, kind, number)) = refs.peek() {
+            if offset > end {
+                break;
+            }
+            write_run(
+                xml,
+                &paragraph.text[offsets[cursor]..offsets[offset]],
+                marks,
+            )?;
+            notes::write_reference(xml, kind, number);
+            refs.next();
+            cursor = offset;
+        }
+        write_run(xml, &paragraph.text[offsets[cursor]..offsets[end]], marks).map(|_| ())
+    };
     let mut cursor = 0;
     for run in &paragraph.runs {
-        let (start, end) = (offsets[run.start], offsets[run.end]);
-        write_run(xml, &paragraph.text[cursor..start], Marks::default())?;
-        write_run(xml, &paragraph.text[start..end], run.marks())?;
-        cursor = end;
+        write_segment(cursor, run.start, Marks::default())?;
+        write_segment(run.start, run.end, run.marks())?;
+        cursor = run.end;
     }
-    write_run(xml, &paragraph.text[cursor..], Marks::default())?;
-    Ok(())
+    write_segment(cursor, offsets.len() - 1, Marks::default())
 }
 
 fn begin_mark(xml: &mut String, name: &str, counter: &mut usize) {

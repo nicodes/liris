@@ -4,8 +4,8 @@ use resvg::tiny_skia::Path;
 use serde::Serialize;
 
 use super::{
-    MAX_PAGES, Paragraph, Report, ReportAlign, ReportFont, ReportReferenceFormat, ReportSection,
-    ReportStyle, ReportTable,
+    MAX_PAGES, Paragraph, Report, ReportAlign, ReportFont, ReportNoteKind, ReportNumbering,
+    ReportReferenceFormat, ReportSection, ReportStyle, ReportTable,
 };
 use crate::docs::{Marks, SOFT_LINE_BREAK, slides::render::Typeface};
 
@@ -13,6 +13,7 @@ const GEOMETRY_POINTS: usize = 2_000_000;
 const MAX_PASSES: usize = 6;
 const RUNNING_GAP: f32 = 8.0;
 const CELL_PADDING: f32 = 5.0;
+const NOTE_GAP: f32 = 5.0;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ReportRead {
@@ -45,6 +46,8 @@ pub struct ReportPageInfo {
 pub struct ReportLocations {
     pub paragraphs: BTreeMap<String, usize>,
     pub tables: BTreeMap<String, usize>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub notes: BTreeMap<String, usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -75,6 +78,7 @@ pub(super) struct Span {
     pub marks: Marks,
     pub color: [u8; 3],
     pub size: f32,
+    pub rise: f32,
 }
 
 #[derive(Clone)]
@@ -87,6 +91,7 @@ pub(super) struct Line {
     pub size: f32,
     pub text: String,
     pub spans: Vec<Span>,
+    note_ids: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -102,8 +107,17 @@ pub(super) struct Page {
     pub(super) info: ReportPageInfo,
     blocks: Vec<ReportBlock>,
     footer: Option<Line>,
+    footnote_height: f32,
+    pub(super) footnote_rule: Option<f32>,
+    footnotes: Vec<PreparedNote>,
     pub(super) lines: Vec<Line>,
     pub(super) cells: Vec<Cell>,
+}
+
+struct PreparedNote {
+    id: String,
+    lines: Vec<Line>,
+    height: f32,
 }
 
 pub(super) struct Pagination {
@@ -229,6 +243,8 @@ struct Layouter<'a> {
     next_page: bool,
     locations: ReportLocations,
     fonts: Fonts,
+    note_numbers: BTreeMap<&'a str, String>,
+    endnotes: Vec<String>,
 }
 
 impl<'a> Layouter<'a> {
@@ -244,6 +260,8 @@ impl<'a> Layouter<'a> {
             next_page: true,
             locations: ReportLocations::default(),
             fonts: Fonts::new()?,
+            note_numbers: BTreeMap::new(),
+            endnotes: Vec::new(),
         })
     }
 
@@ -258,7 +276,20 @@ impl<'a> Layouter<'a> {
             .iter()
             .filter_map(|(id, section)| Some((section.start.as_deref()?, (id.as_str(), section))))
             .collect::<BTreeMap<_, _>>();
+        let mut counts = [0, 0];
         for paragraph in paragraphs {
+            for (id, note) in self.report.notes_at(&paragraph.id) {
+                let counter = &mut counts[usize::from(note.kind == ReportNoteKind::Endnote)];
+                *counter += 1;
+                let with_numbering = match note.kind {
+                    ReportNoteKind::Footnote => ReportNumbering::Decimal,
+                    ReportNoteKind::Endnote => ReportNumbering::LowerRoman,
+                };
+                self.note_numbers.insert(id, with_numbering.label(*counter));
+                if note.kind == ReportNoteKind::Endnote {
+                    self.endnotes.push(id.into());
+                }
+            }
             if let Some(&(id, section)) = sections.get(paragraph.id.as_str()) {
                 self.section_id = id;
                 self.section = section;
@@ -280,7 +311,32 @@ impl<'a> Layouter<'a> {
         if self.pages.is_empty() {
             self.ensure_page()?;
         }
+        for id in std::mem::take(&mut self.endnotes) {
+            let note = self.prepare_note(&id)?;
+            self.room(note.height)
+                .map_err(|error| format!("endnote {id:?} cannot fit on a report page: {error}"))?;
+            self.y += NOTE_GAP;
+            let block = note.block(
+                "endnote",
+                &mut self.y,
+                self.report.paper.margin,
+                self.pages.last_mut().expect("endnote page opened"),
+            );
+            self.locations.notes.insert(id, self.pages.len());
+            self.current().blocks.push(block);
+        }
         for page in &mut self.pages {
+            let mut y = self.bottom - page.footnote_height;
+            if !page.footnotes.is_empty() {
+                page.footnote_rule = Some(y + 0.5);
+            }
+            for note in std::mem::take(&mut page.footnotes) {
+                y += NOTE_GAP;
+                let id = note.id.clone();
+                let block = note.block("footnote", &mut y, self.report.paper.margin, page);
+                self.locations.notes.insert(id, page.info.physical);
+                page.blocks.push(block);
+            }
             page.lines.extend(page.footer.take());
         }
         Ok(Pagination {
@@ -359,6 +415,9 @@ impl<'a> Layouter<'a> {
             info,
             blocks: Vec::new(),
             footer,
+            footnote_height: 0.0,
+            footnote_rule: None,
+            footnotes: Vec::new(),
             lines,
             cells: Vec::new(),
         });
@@ -372,11 +431,38 @@ impl<'a> Layouter<'a> {
                 "a report line, table row or header group is taller than the usable page".into(),
             );
         }
-        if self.y + height > self.bottom + 0.001 {
+        if self.y + height > self.content_bottom() + 0.001 {
             self.next_page = true;
             self.ensure_page()?;
         }
         Ok(())
+    }
+
+    fn content_bottom(&self) -> f32 {
+        self.bottom - self.pages.last().map_or(0.0, |page| page.footnote_height)
+    }
+
+    fn prepare_note(&mut self, id: &str) -> Result<PreparedNote, String> {
+        let note = &self.report.notes[id];
+        let style = ReportStyle {
+            size: 9.0,
+            leading: 12.0,
+            ..ReportStyle::default()
+        };
+        let text = format!(
+            "{}  {}",
+            self.note_numbers[id],
+            note.text.replace('\n', "\u{2028}")
+        );
+        let lines = self
+            .fonts
+            .lines([(text.as_str(), Marks::default())], &style, self.width())?;
+        let height = NOTE_GAP + lines.iter().map(|line| line.height).sum::<f32>();
+        Ok(PreparedNote {
+            id: id.into(),
+            lines,
+            height,
+        })
     }
 
     fn current(&mut self) -> &mut Page {
@@ -395,22 +481,44 @@ impl<'a> Layouter<'a> {
             .get(&paragraph.id)
             .map_or(&preset, |id| &self.report.styles[id]);
         let mut pieces = Vec::new();
-        let mut cursor = 0;
-        if !paragraph.runs.is_empty() {
+        let entries = self.report.notes_at(&paragraph.id);
+        if paragraph.runs.is_empty() && entries.is_empty() {
+            pieces.push(ParagraphPiece::Text(&paragraph.text, Marks::default()));
+        } else {
             let offsets = paragraph
                 .text
                 .char_indices()
                 .map(|(index, _)| index)
                 .chain(std::iter::once(paragraph.text.len()))
                 .collect::<Vec<_>>();
+            let mut notes = entries.into_iter().peekable();
+            let mut segment = |start: usize, end: usize, marks| {
+                let mut cursor = start;
+                while let Some(&(id, note)) = notes.peek() {
+                    if note.offset > end {
+                        break;
+                    }
+                    pieces.push(ParagraphPiece::Text(
+                        &paragraph.text[offsets[cursor]..offsets[note.offset]],
+                        marks,
+                    ));
+                    pieces.push(ParagraphPiece::Note(id, self.note_numbers[id].as_str()));
+                    cursor = note.offset;
+                    notes.next();
+                }
+                pieces.push(ParagraphPiece::Text(
+                    &paragraph.text[offsets[cursor]..offsets[end]],
+                    marks,
+                ));
+            };
+            let mut cursor = 0;
             for run in &paragraph.runs {
-                let (start, end) = (offsets[run.start], offsets[run.end]);
-                pieces.push((&paragraph.text[cursor..start], Marks::default()));
-                pieces.push((&paragraph.text[start..end], run.marks()));
-                cursor = end;
+                segment(cursor, run.start, Marks::default());
+                segment(run.start, run.end, run.marks());
+                cursor = run.end;
             }
+            segment(cursor, offsets.len() - 1, Marks::default());
         }
-        pieces.push((&paragraph.text[cursor..], Marks::default()));
         let references = self
             .report
             .reference_order
@@ -428,7 +536,7 @@ impl<'a> Layouter<'a> {
             })
             .collect::<Vec<_>>();
         pieces.extend(references.iter().map(|value| {
-            (
+            ParagraphPiece::Text(
                 value.as_str(),
                 Marks {
                     underline: Some(true),
@@ -436,39 +544,58 @@ impl<'a> Layouter<'a> {
                 },
             )
         }));
-        let mut lines = self
-            .fonts
-            .lines(pieces, style, self.width())?
-            .into_iter()
-            .peekable();
-        while let Some(line) = lines.next() {
-            self.room(line.height)?;
+        let lines = self.fonts.paragraph_lines(pieces, style, self.width())?;
+        let mut block = None::<(usize, ReportBlock)>;
+        for line in lines {
+            let mut footnotes = Vec::new();
+            for id in &line.note_ids {
+                if self.report.notes[id].kind == ReportNoteKind::Footnote {
+                    footnotes.push(self.prepare_note(id)?);
+                }
+            }
+            let extra = footnotes.iter().map(|note| note.height).sum::<f32>();
+            self.room(line.height + extra).map_err(|error| {
+                if let Some(note) = footnotes.first() {
+                    format!(
+                        "footnote {:?} and its reference line cannot fit on a report page: {error}",
+                        note.id
+                    )
+                } else {
+                    error
+                }
+            })?;
             let page = self.pages.len();
+            if block
+                .as_ref()
+                .is_some_and(|(previous, _)| *previous != page)
+            {
+                let (previous, block) = block.take().expect("open paragraph block");
+                self.pages[previous - 1].blocks.push(block);
+            }
             self.locations
                 .paragraphs
                 .entry(paragraph.id.clone())
                 .or_insert(page);
-            let mut block = ReportBlock {
-                kind: "paragraph",
-                id: paragraph.id.clone(),
-                row: None,
-                repeated: false,
-                y: self.y,
-                height: 0.0,
-                lines: Vec::new(),
-            };
-            self.add_line(line, self.report.paper.margin, &mut block);
-            while lines
-                .peek()
-                .is_some_and(|line| self.y + line.height <= self.bottom + 0.001)
-            {
-                self.add_line(
-                    lines.next().expect("peeked report line"),
-                    self.report.paper.margin,
-                    &mut block,
-                );
-            }
-            self.current().blocks.push(block);
+            let (_, block) = block.get_or_insert_with(|| {
+                (
+                    page,
+                    ReportBlock {
+                        kind: "paragraph",
+                        id: paragraph.id.clone(),
+                        row: None,
+                        repeated: false,
+                        y: self.y,
+                        height: 0.0,
+                        lines: Vec::new(),
+                    },
+                )
+            });
+            self.add_line(line, self.report.paper.margin, block);
+            self.current().footnote_height += extra;
+            self.current().footnotes.extend(footnotes);
+        }
+        if let Some((page, block)) = block {
+            self.pages[page - 1].blocks.push(block);
         }
         self.y += style.after;
         Ok(())
@@ -576,7 +703,7 @@ impl<'a> Layouter<'a> {
         }
         self.add_row(id, &first, 1 + usize::from(table.header), false, false);
         for (i, row) in rows.enumerate() {
-            if self.y + row.height > self.bottom + 0.001 {
+            if self.y + row.height > self.content_bottom() + 0.001 {
                 self.next_page = true;
                 self.room(header_height + row.height)?;
                 if let Some(header) = &header {
@@ -648,6 +775,34 @@ impl Row {
     }
 }
 
+impl PreparedNote {
+    fn block(self, kind: &'static str, y: &mut f32, x: f32, page: &mut Page) -> ReportBlock {
+        let mut block = ReportBlock {
+            kind,
+            id: self.id,
+            row: None,
+            repeated: false,
+            y: *y,
+            height: 0.0,
+            lines: Vec::new(),
+        };
+        for mut line in self.lines {
+            line.x += x;
+            line.y = *y;
+            *y += line.height;
+            block.height += line.height;
+            block.lines.push(line.text.clone());
+            page.lines.push(line);
+        }
+        block
+    }
+}
+
+enum ParagraphPiece<'a> {
+    Text(&'a str, Marks),
+    Note(&'a str, &'a str),
+}
+
 struct Fonts {
     sans: Typeface,
     serif: Typeface,
@@ -687,6 +842,7 @@ impl Fonts {
             marks,
             color,
             size: style.size,
+            rise: 0.0,
         })
     }
 
@@ -696,9 +852,43 @@ impl Fonts {
         style: &ReportStyle,
         width: f32,
     ) -> Result<Vec<Line>, String> {
+        self.paragraph_lines(
+            pieces
+                .into_iter()
+                .map(|(text, marks)| ParagraphPiece::Text(text, marks)),
+            style,
+            width,
+        )
+    }
+
+    fn paragraph_lines<'a>(
+        &mut self,
+        pieces: impl IntoIterator<Item = ParagraphPiece<'a>>,
+        style: &ReportStyle,
+        width: f32,
+    ) -> Result<Vec<Line>, String> {
         let color = color(&style.color);
         let mut breaker = Breaker::new(style, width);
-        for (text, marks) in pieces {
+        for piece in pieces {
+            let (text, marks) = match piece {
+                ParagraphPiece::Text(text, marks) => (text, marks),
+                ParagraphPiece::Note(id, number) => {
+                    let marker_style = ReportStyle {
+                        size: style.size * 0.65,
+                        ..style.clone()
+                    };
+                    let mut span = self.span(number, Marks::default(), &marker_style, color)?;
+                    span.rise = style.size * 0.35;
+                    if span.width.max(ink_right(&span)) > breaker.limit {
+                        return Err(format!(
+                            "report note {id:?} marker is wider than its text column"
+                        ));
+                    }
+                    breaker.push(number, span);
+                    breaker.note_ids.push(id.into());
+                    continue;
+                }
+            };
             let mut offset = 0;
             for (index, ch) in text.char_indices() {
                 if ch.is_whitespace() {
@@ -767,6 +957,7 @@ struct Breaker<'a> {
     text: String,
     width: f32,
     ink_width: f32,
+    note_ids: Vec<String>,
 }
 
 impl<'a> Breaker<'a> {
@@ -780,6 +971,7 @@ impl<'a> Breaker<'a> {
             text: String::new(),
             width: 0.0,
             ink_width: 0.0,
+            note_ids: Vec::new(),
         }
     }
 
@@ -810,8 +1002,8 @@ impl<'a> Breaker<'a> {
         for span in &self.spans {
             if let Some(path) = &span.path {
                 let bounds = path.bounds();
-                top = top.max(-bounds.top());
-                bottom = bottom.max(bounds.bottom());
+                top = top.max(span.rise - bounds.top());
+                bottom = bottom.max(bounds.bottom() - span.rise);
                 left = left.min(span.x + bounds.left());
             }
         }
@@ -832,6 +1024,7 @@ impl<'a> Breaker<'a> {
             size: self.style.size,
             text: std::mem::take(&mut self.text),
             spans: std::mem::take(&mut self.spans),
+            note_ids: std::mem::take(&mut self.note_ids),
         });
         self.pending.clear();
         self.width = 0.0;

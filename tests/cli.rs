@@ -26623,6 +26623,105 @@ fn aaf_cli_selects_one_track_and_reopens_with_exact_clip_ranges() {
 }
 
 #[test]
+fn docs_report_notes_are_guarded_editable_and_round_trip_docx() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&["add-paragraph", PROJECT, "intro", "--text", "Café marsh."]);
+    docs(&["start-report", PROJECT]);
+    docs(&[
+        "format-text",
+        PROJECT,
+        "intro",
+        "--start",
+        "0",
+        "--end",
+        "7",
+        "--bold",
+        "true",
+    ]);
+    let help = docs(&["help"]);
+    for verb in ["set-report-note", "remove-report-note"] {
+        let description = docs(&["describe", verb]);
+        assert_eq!(description, docs(&[verb, "--help"]));
+        assert_eq!(description["syntax"], help["commands"][verb]);
+    }
+    docs(&[
+        "set-report-note",
+        PROJECT,
+        "sample",
+        "--kind",
+        "footnote",
+        "--paragraph",
+        "intro",
+        "--offset",
+        "4",
+        "--text",
+        "Measured in April.\nChecked in May.",
+    ]);
+    docs(&[
+        "set-report-note",
+        PROJECT,
+        "source",
+        "--kind",
+        "endnote",
+        "--paragraph",
+        "intro",
+        "--offset",
+        "11",
+        "--text",
+        "Archive report 19.",
+    ]);
+    let snapshot = docs(&["read-report", PROJECT, "--page", "1"]);
+    let saved = fs::read(workspace.0.join(PROJECT)).unwrap();
+    reject(&[
+        "set-report-note",
+        PROJECT,
+        "sample",
+        "--kind",
+        "footnote",
+        "--paragraph",
+        "intro",
+        "--offset",
+        "99",
+        "--text",
+        "Invalid offset.",
+    ]);
+    reject(&[
+        "remove-report-note",
+        PROJECT,
+        "sample",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), saved);
+    docs(&["export", PROJECT, "notes.docx"]);
+    docs(&["import", "reopened.json", "notes.docx"]);
+    let check = docs(&["read-report", "reopened.json", "--page", "1"]);
+    let report = &check["report"];
+    assert_eq!(report["notes"]["note-001"]["offset"], 4);
+    assert_eq!(
+        report["notes"]["note-001"]["text"],
+        "Measured in April.\nChecked in May."
+    );
+    assert_eq!(report["notes"]["note-002"]["offset"], 11);
+    assert_eq!(report["notes"]["note-002"]["kind"], "endnote");
+    let reopened = docs(&["inspect", "reopened.json"]);
+    assert_eq!(reopened["docs"]["paragraphs"][0]["text"], "Café marsh.");
+    assert_eq!(reopened["docs"]["paragraphs"][0]["runs"][0]["end"], 7);
+    assert_eq!(reopened["docs"]["paragraphs"][0]["runs"][0]["bold"], true);
+    docs(&["remove-report-note", PROJECT, "sample"]);
+    let removed = docs(&["read-report", PROJECT]);
+    assert!(removed["report"]["notes"].get("sample").is_none());
+    docs(&["undo", PROJECT]);
+    assert_eq!(
+        docs(&["read-report", PROJECT, "--page", "1"])["report"]["notes"],
+        snapshot["report"]["notes"]
+    );
+}
+
+#[test]
 fn docs_report_cli_describes_guards_persists_and_exports_pdf() {
     let workspace = Workspace::new();
     let docs = |args: &[&str]| workspace.workspace_ok("docs", args);

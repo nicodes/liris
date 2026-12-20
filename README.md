@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ce497137c3f81fac77f6f6cdf7976d95d2004465f1135e4dbf5f50f11e7cc247 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 36b962bf05ba4bf808b6d0ad61f478efdd6ec87f05a1ee2884b91cb0c65e5b51 -->
 
 # Liris
 
@@ -2859,6 +2859,29 @@ liris video seek seek-cuts.json --from 47 --to end --if-revision 1
 
 `seek` returns a position, preview frame and any matching clip edges. The first example finds the cut at frame 24. The last picture in the second clip is frame 47. The timeline ends at position 48, where the preview stays on frame 47. Edit searches are strictly directional and stay put if no edge is found. Pass comma-separated track IDs for targeted searches and use `previous-edit-all` or `next-edit-all` to include all tracks. Seeking leaves the saved document and the other editor's playhead unchanged.
 
+### Lower a track when another plays
+
+In **Mixer**, select the track to turn down. Open **Sidechain ducking** and choose a **Key input**. Set a threshold and ratio, then choose **Apply mix**. With a voice as the key, quiet passages let the music return to its usual level.
+
+Here the bass briefly drops when the kick plays. Listen to the two bounces. The kick still controls the bass in the second one, even though the kick itself is silent.
+
+```sh
+liris audio new duck.json
+liris audio add-pattern duck.json pulse --name Kick
+liris audio add-note duck.json pulse kick --voice kick --start 96
+liris audio add-pattern duck.json music --name Bass
+liris audio add-note duck.json music root --voice bass --key 45 --start 0 --length 360
+liris audio place-pattern duck.json bed --pattern music --start 0 --track 0
+liris audio place-pattern duck.json beat --pattern pulse --start 0 --track 1
+liris audio set-mix-track duck.json beats:1 --sidechain '{"key":"beats:2","threshold_db":-24,"ratio":4,"attack_ms":4,"release_ms":180}' --if-revision 6
+liris audio bounce duck.json together.wav --bit-depth 16
+liris audio set-mix-track duck.json beats:2 --output none --if-revision 7
+liris audio bounce duck.json bass-only.wav --bit-depth 16
+liris audio set-mix-track duck.json beats:1 --sidechain off --if-revision 8
+```
+
+The key can be an audio track, a Beats track or a bus. The detector follows the key's peak after its effects and fader. **Attack** controls how quickly the level falls. **Release** controls how quickly it comes back. Set the key output to **Disconnected** to keep only the control signal. Muting the key also mutes that signal. A track cannot drive itself, even through another bus.
+
 ### Save and organize tracks
 
 In Video, open **Timeline lanes**, choose **Tracks**, then **Save tracks**. This saves the current layout. You can now click a track heading to rename or reorder the track, move clips between tracks of the same kind, or create an empty track. Saving the layout is undoable.
@@ -3908,6 +3931,27 @@ liris docs export-report trip.json river.pdf
 `read-report --page` takes a one-based physical page. Check `references` for the resolved text, physical target and logical label. You can reference paragraph text, a table caption, a table number or a page. The table header can repeat on later pages. The row height is a minimum, and a whole row must fit on a page.
 
 The report uses left-to-right text and bundled fonts. Check the preview for supported glyphs. Use the PDF for the complete paginated result or `render-report-page` for an SVG of one page. The native project keeps the editable styles, paragraph anchors, sections and references.
+
+### Place a note at a word in a report
+
+In Docs, open **Report** and expand **Footnotes and endnotes**. Select a paragraph. Click after the word in **Anchor text**, then choose **Use text cursor**. Choose a note type, enter the note, and select **Save note**. **Preview note page** shows the printed result.
+
+```sh
+liris docs new survey.json
+liris docs add-paragraph survey.json log --text 'Café marsh. We saw two rails.'
+liris docs start-report survey.json --width 380 --height 320 --margin 36
+liris docs set-report-note survey.json point --kind footnote --paragraph log --offset 11 --text 'North edge of the boardwalk.' --if-revision 2
+liris docs set-report-note survey.json method --kind endnote --paragraph log --offset 29 --text 'Counted at first light.' --if-revision 3
+liris docs read-report survey.json --page 1 --if-revision 4
+liris docs export survey.json field-notes.docx --if-revision 4
+liris docs export-report survey.json field-notes.pdf --if-revision 4
+liris docs remove-report-note survey.json point --if-revision 4
+liris docs undo survey.json --if-revision 5
+```
+
+`--offset` counts Unicode scalar values before the marker. Here the first marker follows the period after “marsh”. Moving the text moves the marker. If you replace text across a marker, move or remove the note first. To revise a note, reuse its ID. Omit the number in the note body. Liris numbers footnotes with decimal digits at the foot of the page and endnotes with lowercase Roman numerals after the report body.
+
+DOCX supports plain note paragraphs with standard markers. Custom marks, styled note bodies, alternate numbering and ODT export with notes are unsupported. A footnote and its reference line must fit on the same page for print. If the preview reports that they are too tall, shorten the note, enlarge the page or make it an endnote.
 
 ### Exchange text and reports
 

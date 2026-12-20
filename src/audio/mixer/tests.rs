@@ -342,3 +342,84 @@ fn rack_order_bypass_and_rejections_share_the_atomic_project_edit() {
     near(clean[0][0], -0.4);
     near(clean[0][1], 0.2);
 }
+
+#[test]
+fn mixer_sidechain_ducks_using_an_inaudible_post_fader_bus_and_keeps_range_history() {
+    let bed = [0.125, -0.1];
+    let mut doc = Document::from_wav(&wave(48_000, 2, &vec![bed; 72_000]), "bed").unwrap();
+    doc.apply_wav(
+        WavPlacement::new(
+            &wave(48_000, 2, &vec![[0.5, -0.25]; 24_000]),
+            "voice",
+            24_000,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    doc.edit(&[
+        json!({"op":"save_audio_tracks"}),
+        json!({"op":"add_mix_bus","id":"key","name":"Voice detector"}),
+        json!({"op":"set_mix_track","track":"audio:audio-2","mix":{"output":"bus:key"}}),
+        json!({"op":"set_mix_track","track":"bus:key","mix":{"output":"none"}}),
+    ])
+    .unwrap();
+    assert!(take(&doc, None, None).iter().all(|&sample| sample == bed));
+
+    let key = json!({"key":"bus:key","threshold_db":-18,"ratio":4,"attack_ms":10,"release_ms":150});
+    let patch = |track, mix| json!({"op":"set_mix_track","track":track,"mix":mix});
+    doc.edit(&[patch("audio:audio-1", json!({"sidechain":key}))])
+        .unwrap();
+    let wet = take(&doc, None, None);
+    assert_eq!(wet[23_999], bed);
+    assert_eq!(wet[24_000], bed);
+    let expected = (10.0_f64.powf(-18.0 / 20.0) / 0.5).powf(0.75);
+    near(wet[47_999][0], f64::from(bed[0]) * expected);
+    near(wet[47_999][1], f64::from(bed[1]) * expected);
+    assert!(wet[25_000][0] < wet[24_500][0]);
+    assert!(wet[50_000][0] > wet[47_999][0]);
+    assert_eq!(wet[60_000], bed);
+    assert_eq!(take(&doc, Some(29_001), Some(53_217)), wet[29_001..53_217]);
+
+    let before = doc.read_mixer().unwrap();
+    for invalid in [
+        patch("audio:audio-1", json!({"output":"bus:key"})),
+        patch(
+            "audio:audio-1",
+            json!({"sidechain":{"key":"bus:missing","threshold_db":-18,"ratio":4,"attack_ms":10,"release_ms":150}}),
+        ),
+        patch(
+            "audio:audio-1",
+            json!({"sidechain":{"key":"audio:audio-1","threshold_db":-18,"ratio":4,"attack_ms":10,"release_ms":150}}),
+        ),
+        json!({"op":"remove_mix_bus","id":"key"}),
+    ] {
+        assert!(doc.edit(&[invalid]).is_err());
+        assert_eq!(doc.read_mixer().unwrap(), before);
+    }
+
+    doc.edit(&[patch("audio:audio-2", json!({"mute":true}))])
+        .unwrap();
+    assert!(take(&doc, None, None).iter().all(|&sample| sample == bed));
+    doc.edit(&[
+        patch("audio:audio-2", json!({"mute":false})),
+        patch("audio:audio-1", json!({"solo":true})),
+    ])
+    .unwrap();
+    assert!(take(&doc, None, None).iter().all(|&sample| sample == bed));
+    doc.edit(&[patch("audio:audio-2", json!({"solo":true}))])
+        .unwrap();
+    assert_eq!(take(&doc, None, None), wet);
+    doc.edit(&[patch("audio:audio-1", json!({"solo":false}))])
+        .unwrap();
+    assert!(
+        take(&doc, None, None)
+            .iter()
+            .all(|&sample| sample == [0.0; 2])
+    );
+    doc.edit(&[
+        patch("audio:audio-2", json!({"solo":false})),
+        patch("audio:audio-1", json!({"sidechain":null})),
+    ])
+    .unwrap();
+    assert!(take(&doc, None, None).iter().all(|&sample| sample == bed));
+}

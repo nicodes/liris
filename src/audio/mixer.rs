@@ -11,11 +11,13 @@ use crate::{present, valid_layer_id};
 mod inserts;
 mod render;
 mod routing;
+mod sidechain;
 use inserts::Insert;
 pub use inserts::mixer_effect_catalog;
 pub(super) use render::Render;
 use routing::{Bus, Send};
 pub use routing::{MAX_MIX_BUSES, MAX_MIX_SENDS};
+use sidechain::Sidechain;
 
 pub const MIXER_MAX_KEYS: usize = 128;
 pub const MIXER_MAX_ECHO_MS: u32 = 500;
@@ -57,6 +59,8 @@ struct Channel {
     sends: Vec<Send>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     inserts: Vec<Insert>,
+    #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    sidechain: Option<Sidechain>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -105,6 +109,8 @@ struct ChannelPatch {
     sends: Option<Vec<Send>>,
     #[serde(default, deserialize_with = "present")]
     inserts: Option<Vec<Insert>>,
+    #[serde(default, deserialize_with = "sidechain_patch")]
+    sidechain: Option<Option<Sidechain>>,
 }
 
 pub(crate) struct Route<'a> {
@@ -123,6 +129,15 @@ enum Address<'a> {
 }
 
 impl<'a> Address<'a> {
+    fn id(self) -> String {
+        match self {
+            Self::Master => "master".into(),
+            Self::Audio(id) => format!("audio:{id}"),
+            Self::Beats(track) => format!("beats:{}", track + 1),
+            Self::Bus(id) => format!("bus:{id}"),
+        }
+    }
+
     fn parse(value: &'a str) -> Result<Self, String> {
         if value == "master" {
             return Ok(Self::Master);
@@ -169,6 +184,12 @@ fn optional_keys<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Ve
     keys(deserializer).map(Some)
 }
 
+fn sidechain_patch<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<Sidechain>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
+}
+
 impl Channel {
     fn is_default(&self) -> bool {
         *self == Self::default()
@@ -208,6 +229,9 @@ impl Channel {
         if let Some(inserts) = patch.inserts {
             self.inserts = inserts;
         }
+        if let Some(sidechain) = patch.sidechain {
+            self.sidechain = sidechain;
+        }
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -240,6 +264,9 @@ impl Channel {
                 "echo accepts delay from 1 to {MIXER_MAX_ECHO_MS} ms and wet mix from 0 to 1"
             ));
         }
+        if let Some(sidechain) = &self.sidechain {
+            sidechain.validate()?;
+        }
         inserts::validate(&self.inserts)
     }
 }
@@ -258,6 +285,9 @@ impl Mixer {
             || self.beats.keys().any(|&track| track >= BEATS_TRACKS)
         {
             return Err("mixer track IDs or count are invalid".into());
+        }
+        if self.master.sidechain.is_some() {
+            return Err("master does not support a sidechain".into());
         }
         if self.master.mute || self.master.solo {
             return Err("master bus does not support mute or solo".into());
@@ -323,6 +353,22 @@ impl Document {
             }
             self.require_audio_mix_track(id)?;
         }
+        if let Some(Some(sidechain)) = &edit.mix.sidechain {
+            if sidechain.key == address.id() {
+                return Err("a mixer channel cannot key its own sidechain".into());
+            }
+            if let Address::Audio(id) = Address::parse(&sidechain.key)? {
+                if self.tracks.is_none() {
+                    self.save_audio_tracks()?;
+                }
+                if !self.saved_audio_mix_ids().contains(id) {
+                    return Err("sidechain references an unknown saved Audio track".into());
+                }
+            }
+        }
+        if matches!(address, Address::Master) && edit.mix.sidechain.is_some() {
+            return Err("master does not support a sidechain".into());
+        }
         if matches!(address, Address::Master)
             && (edit.mix.mute.is_some()
                 || edit.mix.solo.is_some()
@@ -340,7 +386,8 @@ impl Document {
                 return Err("solo source tracks feeding a bus".into());
             }
         }
-        let changes_routing = edit.mix.output.is_some() || edit.mix.sends.is_some();
+        let changes_routing =
+            edit.mix.output.is_some() || edit.mix.sends.is_some() || edit.mix.sidechain.is_some();
         let mut channel = audio.mixer.channel(address).clone();
         channel.patch(edit.mix);
         channel.validate()?;
@@ -355,12 +402,26 @@ impl Document {
     pub(crate) fn remove_mix_track(&mut self, id: &str) {
         if let Some(audio) = &mut self.audio {
             audio.mixer.audio.remove(id);
+            let key = Address::Audio(id).id();
+            for channel in audio
+                .mixer
+                .audio
+                .values_mut()
+                .chain(audio.mixer.beats.values_mut())
+                .chain(audio.mixer.buses.values_mut().map(|bus| &mut bus.mix))
+            {
+                if channel.sidechain.as_ref().is_some_and(|sc| sc.key == key) {
+                    channel.sidechain = None;
+                }
+            }
+            audio.mixer.audio.retain(|_, channel| !channel.is_default());
+            audio.mixer.beats.retain(|_, channel| !channel.is_default());
         }
     }
 
     pub(crate) fn validate_mix_membership(&self) -> Result<(), String> {
         if let Some(audio) = &self.audio
-            && !audio.mixer.audio.is_empty()
+            && (!audio.mixer.audio.is_empty() || audio.mixer.has_sidechain())
         {
             let valid = self.saved_audio_mix_ids();
             if audio
@@ -370,6 +431,11 @@ impl Document {
                 .any(|id| !valid.contains(id.as_str()))
             {
                 return Err("mixer references an unknown saved audio track".into());
+            }
+            if audio.mixer.sidechains().any(|sc| {
+                matches!(Address::parse(&sc.key), Ok(Address::Audio(id)) if !valid.contains(id))
+            }) {
+                return Err("sidechain references an unknown saved Audio track".into());
             }
         }
         Ok(())

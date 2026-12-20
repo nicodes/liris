@@ -36,8 +36,9 @@ pub(crate) fn describe(verb: &str) -> (Vec<Value>, Vec<Value>, &'static str, Str
                 option("output", "master|none|bus:ID", false),
                 option("sends", "send-array", false),
                 option("inserts", "ordered-insert-array", false),
+                option("sidechain", "sidechain-object-or-off", false),
             ],
-            "TRACK [--gain-db DB] [--pan N] [--mute BOOL] [--solo BOOL] [--gain-keys JSON] [--pan-keys JSON] [--low-pass-hz HZ] [--echo JSON|off] [--output master|none|bus:ID] [--sends JSON] [--inserts JSON]",
+            "TRACK [--gain-db DB] [--pan N] [--mute BOOL] [--solo BOOL] [--gain-keys JSON] [--pan-keys JSON] [--low-pass-hz HZ] [--echo JSON|off] [--output master|none|bus:ID] [--sends JSON] [--inserts JSON] [--sidechain JSON|off]",
             "song.json audio:audio-1 --gain-db -6 --pan -0.35 --echo '{\"delay_ms\":180,\"mix\":0.24}'".into(),
         )
     }
@@ -70,8 +71,9 @@ pub(crate) fn edit(args: &[String]) -> Result<Value> {
                     .map_err(|_| format!("{flag} requires an integer cutoff or 0 to bypass"))?
             ),
             "--echo" if raw == "off" => json!({"delay_ms":1,"mix":0}),
+            "--sidechain" if raw == "off" => Value::Null,
             "--output" => json!(raw),
-            "--gain-keys" | "--pan-keys" | "--echo" | "--sends" | "--inserts" => {
+            "--gain-keys" | "--pan-keys" | "--echo" | "--sends" | "--inserts" | "--sidechain" => {
                 serde_json::from_str(raw)
                     .map_err(|error| format!("Invalid {flag} JSON: {error}"))?
             }
@@ -95,6 +97,7 @@ pub(crate) fn help() -> Value {
         "routing":"Add stereo aux returns with add-mix-bus. Set a track or bus output to master, bus:ID or none. Optional sends mix into additional buses. Pre-fader sends tap the ordered inserts before channel gain, balance and the legacy filter and echo. Mute silences a channel and its sends. Solo source channels to hear their returns. Routing cycles and removal of a bus with incoming routes are refused.",
         "sends":[{"bus":"room","gain_db":-6,"pre_fader":true,"mute":false}],
         "inserts":{"catalog":"liris audio read-mix-effects","example":[{"effect":{"kind":"gain","db":-6}},{"effect":{"kind":"invert"},"bypass":true}],"behavior":"Sends and inserts replace the whole array. Use an empty array to clear. Built-in inserts are ordered and bypassable. Additive stems require linear processors."},
+        "sidechain":{"example":{"key":"audio:voice","threshold_db":-18,"ratio":4,"attack_ms":10,"release_ms":150},"behavior":"An Audio, Beats or bus key controls the target gain without being copied into its audio. The detector taps the key after fader and effects, before output and sends. A disconnected key can still duck the target. Ducking attenuates the target’s outputs and sends, including pre-fader sends. A muted or non-solo key contributes silence. Use --sidechain off to clear. Threshold is -72 to 0 dB; ratio 1 to 20; attack 0.1 to 200 ms; release 5 to 2000 ms. A range bounce includes detector history. Active sidechain settings are incompatible with additive stems."},
         "echo":"A finite single repeat with integer delay_ms and wet mix from 0 to 1. Mix affects both the dry and the delayed signal. Use off or mix 0 to bypass.",
         "tails":"Default bounces and playback end at the arrangement endpoint, including muted material. Request a later explicit end to include effect tails. A range bounce warms up the effects from preceding samples.",
         "stems":"Post-mix stems include the same master gain, balance and linear effects as the whole mix. With an active mixer and saved audio tracks, track grouping exports each PCM track and each Beats track. Voice grouping keeps PCM clips separate.",

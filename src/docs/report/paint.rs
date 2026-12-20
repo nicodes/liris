@@ -41,6 +41,13 @@ pub(super) fn svg(report: &Report, page: &Page) -> Result<String, String> {
                 cell.x, cell.y, cell.width, cell.height
             )?;
         }
+        if let Some(y) = page.footnote_rule {
+            let x = report.paper.margin;
+            writeln!(
+                out,
+                r##"<path d="M {x:.3} {y:.3} h 54" stroke="#20262c" stroke-width=".5"/>"##
+            )?;
+        }
         for line in &page.lines {
             write!(out, "<g><title>")?;
             for ch in line.text.chars() {
@@ -54,7 +61,7 @@ pub(super) fn svg(report: &Report, page: &Page) -> Result<String, String> {
             writeln!(out, "</title>")?;
             for span in &line.spans {
                 let x = line.x + span.x;
-                let y = line.y + line.baseline;
+                let y = line.y + line.baseline - span.rise;
                 let color = hex(span.color);
                 let stroke = span.size * 0.025;
                 if let Some(path) = &span.path {
@@ -121,9 +128,16 @@ pub(super) fn pdf(report: &Report, pagination: &Pagination) -> Result<Vec<u8>, S
                 rgb(&mut out, CELL_LINE, "RG")?;
                 writeln!(out, ".5 w {area} S")?;
             }
+            if let Some(y) = page.footnote_rule {
+                let x = report.paper.margin;
+                let end = x + 54.0;
+                rgb(&mut out, [32, 38, 44], "RG")?;
+                writeln!(out, ".5 w {x:.3} {y:.3} m {end:.3} {y:.3} l S")?;
+            }
             for line in &page.lines {
-                let y = line.y + line.baseline;
+                let baseline = line.y + line.baseline;
                 for span in &line.spans {
+                    let y = baseline - span.rise;
                     let x = line.x + span.x;
                     rgb(&mut out, span.color, "rg")?;
                     if let Some(path) = &span.path {
@@ -161,7 +175,7 @@ pub(super) fn pdf(report: &Report, pagination: &Pagination) -> Result<Vec<u8>, S
                         width: f64::from(line.width),
                         baseline: 0.0,
                     },
-                    [f64::from(line.x), f64::from(y)],
+                    [f64::from(line.x), f64::from(baseline)],
                     f64::from(line.size),
                 )?;
             }

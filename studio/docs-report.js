@@ -134,6 +134,29 @@ const DocsReport = (() => {
                 </div>
               </form>
             </details>
+            <details>
+              <summary>Footnotes and endnotes</summary>
+              <form id="report-note-form">
+                <label>Note <select id="report-note-picker"></select></label>
+                <div class="report-fields">
+                  <label>Note ID <input id="report-note-id" required></label>
+                  <label>Note type <select id="report-note-kind"><option value="footnote">Footnote</option><option value="endnote">Endnote</option></select></label>
+                </div>
+                <label>Anchor paragraph <select id="report-note-paragraph" required></select></label>
+                <label>Anchor text <textarea id="report-note-anchor" rows="2" readonly></textarea></label>
+                <div class="report-actions">
+                  <button type="button" id="report-note-cursor">Use text cursor</button>
+                  <label>Characters before note <input id="report-note-offset" type="number" min="0" step="1" required></label>
+                </div>
+                <label>Note text <textarea id="report-note-text" rows="4" maxlength="4096"></textarea></label>
+                <p id="report-note-resolution" role="status" hidden></p>
+                <div class="report-actions">
+                  <button type="submit" class="cta">Save note</button>
+                  <button type="button" id="report-note-remove">Remove note</button>
+                  <button type="button" id="report-note-jump" hidden>Preview note page</button>
+                </div>
+              </form>
+            </details>
           </div>
         </aside>
       </div>
@@ -291,16 +314,50 @@ const DocsReport = (() => {
       el('reference-jump').hidden = !resolved
     }
 
+    function renderNote() {
+      const id = value('note-picker')
+      const note = own(session.report.notes || {}, id)
+      set('note-id', id)
+      el('note-id').readOnly = Boolean(id)
+      set('note-kind', note?.kind ?? 'footnote')
+      options('note-paragraph', paragraphs(), note?.paragraph)
+      set('note-text', note?.text)
+      el('note-remove').disabled = !id
+      renderNoteAnchor(note?.offset)
+      renderNoteResolution()
+    }
+
+    function renderNoteAnchor(offset) {
+      const paragraph = session.paragraphs.find(({id}) => id === value('note-paragraph'))
+      const text = paragraph?.text || ''
+      const characters = Array.from(text)
+      el('note-cursor').disabled = !paragraph
+      el('note-offset').max = characters.length
+      set('note-offset', offset ?? characters.length)
+      set('note-anchor', text)
+      const index = characters.slice(0, number('note-offset')).join('').length
+      el('note-anchor').setSelectionRange(index, index)
+    }
+
+    function renderNoteResolution() {
+      const physical = own(session.read?.locations.notes || {}, value('note-picker'))
+      el('note-resolution').hidden = el('note-jump').hidden = !physical
+      el('note-resolution').textContent = physical ? `Note on physical page ${physical}` : ''
+    }
+
     function renderSettings(selections = {}) {
       renderHeader()
       if (!session.report) return
-      const {styles, sections, tables, references} = session.report
+      const {styles, sections, tables, references, notes = {}} = session.report
       options('style-picker', Object.entries(styles).map(([id, style]) => [id, style.name]), selections.style, 'New style')
       options('assignment-paragraph', paragraphs(), selections.paragraph)
       options('section-picker', Object.entries(sections).map(([id, section]) => [id, id === 'main' ? 'Main section' : section.header || id]),
         selections.section ?? 'main', 'New section')
       options('table-picker', Object.entries(tables).map(([id, table]) => [id, table.caption || id]), selections.table, 'New table')
       options('reference-picker', Object.keys(references).map(id => [id, id]), selections.reference, 'New reference')
+      options('note-picker', Object.entries(notes).map(([id, note]) =>
+        [id, `${note.kind === 'footnote' ? 'Footnote' : 'Endnote'} · ${short(note.text) || id}`]), selections.note, 'New note')
+      renderNote()
       renderStyle()
       renderAssignment()
       renderSection()
@@ -366,6 +423,7 @@ const DocsReport = (() => {
         status(`Physical page ${page} of ${info.pages.length} · Section ${info.page.section} · Revision ${active.revision}`)
         problem('')
         renderResolution()
+        renderNoteResolution()
       } catch (error) {
         if (!pending()) return
         if (active.page) set('page', String(active.page))
@@ -396,7 +454,7 @@ const DocsReport = (() => {
     function selected() {
       return {
         style: value('style-picker'), paragraph: value('assignment-paragraph'), section: value('section-picker'),
-        table: value('table-picker'), reference: value('reference-picker'),
+        table: value('table-picker'), reference: value('reference-picker'), note: value('note-picker'),
       }
     }
 
@@ -559,6 +617,28 @@ const DocsReport = (() => {
       }}, {...selected(), reference: id})
     })
     removeItem('reference')
+    onChange('note-picker', renderNote)
+    onChange('note-paragraph', () => renderNoteAnchor())
+    onChange('note-offset', () => {
+      if (el('note-offset').validity.valid) renderNoteAnchor(number('note-offset'))
+    })
+    click('note-cursor', () => {
+      const source = el('note-anchor')
+      const prefix = source.value.slice(0, source.selectionStart)
+      set('note-offset', Array.from(prefix).length)
+    })
+    click('note-jump', () => {
+      const physical = own(session.read?.locations.notes || {}, value('note-picker'))
+      if (physical) loadPage(session, physical)
+    })
+    submit('note', () => {
+      const id = value('note-id')
+      commit({kind: 'set-note', id, note: {
+        kind: value('note-kind'), paragraph: value('note-paragraph'),
+        offset: number('note-offset'), text: value('note-text'),
+      }}, {...selected(), note: id})
+    })
+    removeItem('note')
   }
   return {markup, mount}
 })()

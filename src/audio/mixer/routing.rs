@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Channel, Mixer};
+use super::{Address, Channel, Mixer, Sidechain, sidechain};
 use crate::{Document, audio::Audio, valid_layer_id};
 
 pub const MAX_MIX_BUSES: usize = 16;
@@ -40,6 +40,46 @@ impl Channel {
 }
 
 impl Mixer {
+    pub(super) fn sidechains(&self) -> impl Iterator<Item = &Sidechain> {
+        self.audio
+            .values()
+            .chain(self.beats.values())
+            .chain(self.buses.values().map(|bus| &bus.mix))
+            .filter_map(|channel| channel.sidechain.as_ref())
+    }
+
+    pub(super) fn has_sidechain(&self) -> bool {
+        self.sidechains().next().is_some()
+    }
+
+    fn validate_sidechains(&self) -> Result<(), String> {
+        if !self.has_sidechain() {
+            return Ok(());
+        }
+        if self.sidechains().any(|sc| {
+            matches!(Address::parse(&sc.key), Ok(Address::Bus(id)) if !self.buses.contains_key(id))
+        }) {
+            return Err("sidechain references an unknown mixer bus".into());
+        }
+        let nodes = self
+            .audio
+            .iter()
+            .map(|(id, mix)| (Address::Audio(id).id(), mix))
+            .chain(
+                self.beats
+                    .iter()
+                    .map(|(&id, mix)| (Address::Beats(id).id(), mix)),
+            )
+            .chain(
+                self.buses
+                    .iter()
+                    .map(|(id, bus)| (Address::Bus(id).id(), &bus.mix)),
+            )
+            .collect::<Vec<_>>();
+        sidechain::order(&nodes)?;
+        Ok(())
+    }
+
     pub(super) fn validate_routing(&self) -> Result<(), String> {
         if self.buses.len() > MAX_MIX_BUSES
             || self
@@ -84,7 +124,7 @@ impl Mixer {
             return Err("solo source tracks feeding a bus".into());
         }
         self.bus_order()?;
-        Ok(())
+        self.validate_sidechains()
     }
 
     pub(super) fn bus_order(&self) -> Result<Vec<&str>, String> {
@@ -157,6 +197,10 @@ impl Document {
             .any(|channel| channel.bus_edges().any(|target| target == id));
         if in_use {
             return Err("disconnect incoming mixer routes before removing this bus".into());
+        }
+        let key = Address::Bus(id).id();
+        if mixer.sidechains().any(|sidechain| sidechain.key == key) {
+            return Err("disconnect sidechain keys before removing this bus".into());
         }
         mixer.buses.remove(id).ok_or("unknown mixer bus")?;
         Ok(())
