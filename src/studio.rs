@@ -1016,6 +1016,7 @@ pub(super) fn help() -> Value {
     help["preferences_routes"] = json!({
         "host":"GET or POST /preferences-host",
         "project":"GET or POST [PROJECT_PREFIX]/preferences-project",
+        "shortcuts":"GET or POST /preferences-shortcuts with host revision and a set/reset change",
         "write":"Provide revision and either a changes object or reset:true."
     });
 
@@ -1556,6 +1557,7 @@ impl Studio {
                     "cli":self.executable.to_string_lossy(), "project":path.to_string_lossy(),
                     "id":info.id,"name":info.name,"filename":info.filename,"url":info.url,
                     "demo":is_demo, "wav_bounce":wav_bounce_capabilities(),
+                    "shortcut_defaults":liris::preferences::shortcuts::bindings(&Default::default()),
                     "project_sync":self.sync_folder.is_some(),
                     "organizations":self.organizations.is_some(),
                     "aiff_bounce":crate::audio::aiff_help(),

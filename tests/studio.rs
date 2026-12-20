@@ -19,6 +19,147 @@ use serde_json::{Value, json};
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[test]
+fn studio_shortcuts_share_host_revision_with_cli_and_reset_only_bindings() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let prefs = workspace.0.join("test-preferences.json");
+    // A version-1 profile from before shortcut overrides remains readable.
+    fs::write(
+        &prefs,
+        br#"{"version":1,"revision":7,"settings":{"startup_workspace":"video","motion":"reduce"}}"#,
+    )
+    .unwrap();
+    let original = fs::read(&prefs).unwrap();
+    let cli = |args: &[&str]| {
+        workspace
+            .liris()
+            .arg("preferences")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let read = |args: &[&str]| {
+        let result = cli(args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let key = |profile: &Value, id: &str| {
+        profile["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap()["key"]
+            .clone()
+    };
+    let before = read(&["show", "shortcuts", "--if-revision", "7"]);
+    assert_eq!(key(&before, "draw.pen"), "p");
+    assert_eq!(key(&before, "video.forward"), "ArrowRight");
+    assert_eq!(fs::read(&prefs).unwrap(), original);
+    for (id, shortcut, revision, error) in [
+        ("draw.pen", "r", "7", "conflicts"),
+        ("draw.pen", "Control+w", "7", "Browser modifier"),
+        ("draw.pen", "F5", "7", "Browser modifier"),
+        ("draw.pen", "g", "7", "reserved"),
+        ("draw.pen", "ArrowLeft", "7", "Video seeks"),
+        ("missing", "q", "7", "Unknown Studio shortcut"),
+        ("draw.pen", "q", "6", "revision"),
+    ] {
+        let output = cli(&[
+            "set",
+            "shortcuts",
+            "--id",
+            id,
+            "--key",
+            shortcut,
+            "--if-revision",
+            revision,
+        ]);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(error));
+        assert_eq!(fs::read(&prefs).unwrap(), original);
+    }
+    let set = read(&[
+        "set",
+        "shortcuts",
+        "--id",
+        "draw.pen",
+        "--key",
+        "Q",
+        "--if-revision",
+        "7",
+    ]);
+    assert_eq!(set["revision"], 8);
+    assert_eq!(key(&set, "draw.pen"), "q");
+    let same = read(&[
+        "set",
+        "shortcuts",
+        "--id",
+        "draw.pen",
+        "--key",
+        "q",
+        "--if-revision",
+        "8",
+    ]);
+    assert_eq!(same["revision"], 8);
+
+    let studio = workspace.serve(&["main.json"]);
+    assert_eq!(studio.get("/preferences-shortcuts").json(), set);
+    let change = json!({"action":"set","id":"video.forward","key":"q"});
+    studio
+        .post(
+            "/preferences-shortcuts",
+            json!({"revision":7,"changes":change}),
+        )
+        .assert_status(409);
+    let assigned = studio.post(
+        "/preferences-shortcuts",
+        json!({"revision":8,"changes":change}),
+    );
+    assigned.assert_status(200);
+    assert_eq!(key(&assigned.json(), "video.forward"), "q");
+    assert_eq!(assigned.json()["revision"], 9);
+    studio
+        .post(
+            "/preferences-shortcuts",
+            json!({"revision":9,"changes":{
+                "action":"set","id":"timeline.onion-skin","key":"q",
+            }}),
+        )
+        .assert_status(422);
+    assert_eq!(read(&["show", "shortcuts"])["revision"], 9);
+
+    let single = read(&[
+        "reset",
+        "shortcuts",
+        "--id",
+        "draw.pen",
+        "--if-revision",
+        "9",
+    ]);
+    assert_eq!(key(&single, "draw.pen"), "p");
+    assert_eq!(key(&single, "video.forward"), "q");
+    let reset = studio.post(
+        "/preferences-shortcuts",
+        json!({"revision":10,"reset":true}),
+    );
+    reset.assert_status(200);
+    assert_eq!(reset.json()["revision"], 11);
+    assert_eq!(key(&reset.json(), "video.forward"), "ArrowRight");
+    let host = read(&["show", "host"]);
+    assert_eq!(
+        host["settings"],
+        json!({"startup_workspace":"video","motion":"reduce"})
+    );
+    assert_eq!(host["revision"], 11);
+    assert_eq!(workspace.draw(&["inspect", "main.json"])["revision"], 0);
+}
+
+#[test]
 fn studio_sculpt_geometry_previews_guarded_typed_edits_and_rejects_malformed_graphs() {
     let workspace = Workspace::new();
     workspace.new_project("vase.json");

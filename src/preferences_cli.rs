@@ -2,15 +2,18 @@ use std::collections::BTreeMap;
 
 use liris::{
     ProjectEdit, ProjectError, ProjectFile,
-    preferences::{self, HostPatch, HostProfile, ProjectPreferences},
+    preferences::{
+        self, HostPatch, HostProfile, ProjectPreferences,
+        shortcuts::{self, ShortcutChange},
+    },
 };
 use serde_json::{Value, json};
 
 use crate::Result;
 
 pub(crate) fn help() -> Value {
-    json!({"usage":"liris preferences show|set|reset host|project", "commands":["show","set","reset"],"scopes":["host","project"],
-        "describe":"liris preferences describe show|set|reset|host|project|session",
+    json!({"usage":"liris preferences show|set|reset host|project|shortcuts", "commands":["show","set","reset"],"scopes":["host","project","shortcuts"],
+        "describe":"liris preferences describe show|set|reset|host|project|shortcuts|session",
         "profile":"LIRIS_PREFERENCES_FILE overrides the native host profile with an absolute filename.",
         "session":"Studio grid overrides apply to the currently open view. Use the Preferences dialog to return to the project grid."})
 }
@@ -20,6 +23,7 @@ fn describe(scope: &str) -> Result<Value> {
         "show" | "set" | "reset" => {
             let host = describe("host")?;
             let project = describe("project")?;
+            let shortcuts = describe("shortcuts")?;
             let examples = match scope {
                 "show" => [
                     "liris preferences show host",
@@ -35,8 +39,8 @@ fn describe(scope: &str) -> Result<Value> {
                 ],
             };
             Ok(
-                json!({"verb":scope, "examples":examples, "usage":[host[scope],project[scope]],
-                "scopes":["host","project"],"requires_revision":scope != "show"}),
+                json!({"verb":scope, "examples":examples, "usage":[host[scope],project[scope],shortcuts[scope]],
+                "scopes":["host","project","shortcuts"],"requires_revision":scope != "show"}),
             )
         }
         "host" => Ok(json!({"scope":"host",
@@ -49,10 +53,20 @@ fn describe(scope: &str) -> Result<Value> {
             "set":"liris preferences set project PROJECT --if-revision N --show-grid true|false",
             "reset":"liris preferences reset project PROJECT --if-revision N",
             "example":"liris preferences set project example.json --if-revision 0 --show-grid false"})),
+        "shortcuts" => Ok(json!({
+            "verb":"shortcuts","scope":"shortcuts",
+            "show":"liris preferences show shortcuts [--if-revision N]",
+            "set":"liris preferences set shortcuts --id ACTION --key KEY --if-revision N",
+            "reset":"liris preferences reset shortcuts [--id ACTION] --if-revision N",
+            "examples":["liris preferences show shortcuts",
+                "liris preferences set shortcuts --id draw.pen --key q --if-revision 0",
+                "liris preferences reset shortcuts --id draw.pen --if-revision 1"],
+            "behavior":"Uses the host profile revision. Omitting --id on shortcut reset restores all shortcut defaults and retains other host settings."
+        })),
         "session" => Ok(
             json!({"scope":"session", "studio":"Use Toggle grid in the editor. Preferences → Use project grid restores the saved default. A fresh view starts from the project."}),
         ),
-        _ => Err("preferences scope must be host, project, or session".into()),
+        _ => Err("preferences scope must be host, project, shortcuts, or session".into()),
     }
 }
 
@@ -70,21 +84,21 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
         return Err("run liris preferences help".into());
     };
     let (action, scope) = match first.as_str() {
-        "host" | "project" => (second, first),
+        "host" | "project" | "shortcuts" => (second, first),
         _ => (first, second),
     };
     if !matches!(action.as_str(), "show" | "set" | "reset") {
         return Err("preferences action must be show, set, or reset".into());
     }
     let (path, args) = match scope.as_str() {
-        "host" => (None, rest),
+        "host" | "shortcuts" => (None, rest),
         "project" => {
             let (path, args) = rest
                 .split_first()
                 .ok_or("project preferences require a project filename")?;
             (Some(path), args)
         }
-        _ => return Err("preferences scope must be host or project".into()),
+        _ => return Err("preferences scope must be host, project, or shortcuts".into()),
     };
     let mut pairs = args.chunks_exact(2);
     let mut flags = BTreeMap::new();
@@ -107,7 +121,9 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
     if action != "show" && revision.is_none() {
         return Err("saving or resetting preferences requires --if-revision".into());
     }
-    let response = if let Some(path) = path {
+    let response = if scope == "shortcuts" {
+        shortcut_preferences(action, revision, flags)?
+    } else if let Some(path) = path {
         project(path, action, revision, flags)?
     } else {
         host(action, revision, flags)?
@@ -120,6 +136,7 @@ fn host(action: &str, revision: Option<u64>, mut flags: BTreeMap<&str, &str>) ->
         Some(HostPatch {
             startup_workspace: parse(flags.remove("--startup-workspace"), "startup workspace")?,
             motion: parse(flags.remove("--motion"), "motion")?,
+            ..HostPatch::default()
         })
     } else {
         None
@@ -135,6 +152,44 @@ fn host(action: &str, revision: Option<u64>, mut flags: BTreeMap<&str, &str>) ->
             .map_err(|error| error.to_string())?
     };
     Ok(json!({"scope":"host","revision":profile.revision,"settings":profile.settings}))
+}
+
+fn shortcut_preferences(
+    action: &str,
+    revision: Option<u64>,
+    mut flags: BTreeMap<&str, &str>,
+) -> Result<Value> {
+    let change = match action {
+        "set" => Some(ShortcutChange::Set {
+            id: flags.remove("--id").ok_or("Specify --id")?.to_owned(),
+            key: flags.remove("--key").ok_or("Specify --key")?.to_owned(),
+        }),
+        "reset" => Some(flags.remove("--id").map_or(ShortcutChange::ResetAll, |id| {
+            ShortcutChange::Reset { id: id.to_owned() }
+        })),
+        _ => None,
+    };
+    remaining(flags)?;
+    let path = preferences::host_path().map_err(|error| error.to_string())?;
+    let profile = if let Some(shortcut) = change {
+        HostProfile::update(
+            &path,
+            revision.expect("write requires revision"),
+            Some(HostPatch {
+                shortcut: Some(shortcut),
+                ..HostPatch::default()
+            }),
+        )
+        .map_err(|error| error.to_string())?
+    } else {
+        let profile = HostProfile::read(&path).map_err(|error| error.to_string())?;
+        guard(revision, profile.revision)?;
+        profile
+    };
+    Ok(shortcuts::report(
+        profile.revision,
+        &profile.settings.shortcut_overrides,
+    ))
 }
 
 fn project(

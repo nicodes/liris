@@ -20,6 +20,24 @@ function preferencesMarkup() {
         <p data-status role="status"></p><p data-error role="alert" hidden></p>
       </fieldset>
     </form>
+    <details id="preferences-shortcut-options">
+      <summary>Keyboard shortcuts</summary>
+      <form id="preferences-shortcuts">
+        <fieldset>
+          <legend>Studio shortcuts</legend>
+          <label>Action <select name="command"></select></label>
+          <label>New shortcut <input name="key" type="text" autocomplete="off" spellcheck="false" maxlength="24" required></label>
+          <p class="muted">Use a letter or Shift+letter. Video navigation also supports arrows, Home and End. Browser combinations stay available.</p>
+          <div class="preferences-actions">
+            <button type="submit">Save shortcut</button>
+            <button type="button" name="reset">Reset selected shortcut</button>
+            <button type="button" name="reset_all">Reset all shortcuts</button>
+            <button type="button" name="review" hidden>Review latest shortcuts</button>
+          </div>
+          <p data-status role="status"></p><p data-error role="alert" hidden></p>
+        </fieldset>
+      </form>
+    </details>
     <form id="preferences-project">
       <fieldset>
         <legend>This project</legend>
@@ -47,10 +65,10 @@ function preferencesMarkup() {
 function installPreferences(context) {
   const dialog = document.querySelector('#preferences-dialog')
   const get = key => document.querySelector('#preferences-'+key)
-  const scopes = ['host','project']
+  const scopes = ['host','project','shortcuts']
   const profile = Object.fromEntries(scopes.map(scope => [scope, {form:get(scope), revision:null, working:false, stale:false}]))
   const action = (scope, selector) => profile[scope].form.querySelector(selector)
-  const endpoint = scope => (scope === 'host' ? '' : context.prefix) + '/preferences-' + scope
+  const endpoint = scope => (scope === 'project' ? context.prefix : '') + '/preferences-' + scope
   const close = get('close')
 
   function error(scope, text = '') {
@@ -61,7 +79,8 @@ function installPreferences(context) {
   function sync(scope) {
     const item = profile[scope]
     const disabled = item.revision === null || item.working || item.stale
-    action(scope,'[type="submit"]').disabled = action(scope,'[name="reset"]').disabled = disabled
+    const buttons = item.form.querySelectorAll('[type="submit"], [name="reset"], [name="reset_all"]')
+    for (const button of buttons) button.disabled = disabled
     const review = action(scope,'[name="review"]')
     review.hidden = !item.stale
     review.disabled = item.working
@@ -72,6 +91,15 @@ function installPreferences(context) {
     get('session').textContent = overridden ? `Temporary grid ${grid ? 'on' : 'off'}` : `Using project grid ${grid ? 'on' : 'off'}`
     get('use-project-grid').disabled = !overridden
   }
+  function showShortcut(keepDraft) {
+    const {form,bindings=[]} = profile.shortcuts
+    const binding = bindings.find(entry=>entry.id===form.elements.command.value)
+    if (!binding) return
+    if (!keepDraft) form.elements.key.value = binding.key
+    const display = key => key.split('+').map(part=>part.length===1?part.toUpperCase():part).join('+')
+    action('shortcuts','[data-status]').textContent = `Saved ${display(binding.key)} · Default ${display(binding.default_key)}`
+  }
+
   function show(scope, reply, keepDraft) {
     const {form} = profile[scope]
     profile[scope].stale = false
@@ -86,6 +114,15 @@ function installPreferences(context) {
       const workspace = [...form.elements.startup_workspace.options].find(option=>option.value===state.startup_workspace)?.textContent
       const motion = [...form.elements.motion.options].find(option=>option.value===state.motion)?.textContent
       action(scope,'[data-status]').textContent = `Saved settings · ${workspace} · ${motion}`
+    } else if (scope === 'shortcuts') {
+      const current = form.elements.command.value
+      const labels = {draw:'Draw',video:'Video'}
+      profile.shortcuts.bindings = reply.bindings
+      form.elements.command.replaceChildren(...reply.bindings.map(binding =>
+        new Option(`${binding.workspaces.map(workspace=>labels[workspace]).join(' / ')} · ${binding.label}`,binding.id)))
+      if (reply.bindings.some(binding=>binding.id===current)) form.elements.command.value = current
+      context.applyShortcuts(reply.bindings)
+      showShortcut(keepDraft)
     } else {
       if (!keepDraft) form.elements.show_grid.checked = state.show_grid
       action(scope,'[data-status]').textContent = `Saved grid ${state.show_grid ? 'on' : 'off'}`
@@ -112,22 +149,33 @@ function installPreferences(context) {
     if (profile[scope].revision === null || profile[scope].stale) return
     await process(scope,async()=>{
       const {form,revision}=profile[scope]
-      const changes = scope==='host' ? {startup_workspace:form.elements.startup_workspace.value,motion:form.elements.motion.value}
-        : {show_grid:form.elements.show_grid.checked}
+      let changes
+      if (scope==='host') changes = {startup_workspace:form.elements.startup_workspace.value,motion:form.elements.motion.value}
+      else if (scope==='project') changes = {show_grid:form.elements.show_grid.checked}
+      else if (reset==='selected') changes = {action:'reset',id:form.elements.command.value}
+      else changes = {action:'set',id:form.elements.command.value,key:form.elements.key.value.trim()}
+      const resetScope = reset===true || reset==='all'
       const response=await fetch(endpoint(scope),{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify(reset ? {revision,reset:true} : {revision,changes})})
+        body:JSON.stringify(resetScope ? {revision,reset:true} : {revision,changes})})
       if (response.status===409) profile[scope].stale=true
       const reply=await context.reply(response)
       if (scope==='project') await context.reload()
       show(scope,reply,false)
+      if (scope==='host') await read('shortcuts', !resetScope)
+      if (scope==='shortcuts') await read('host', true)
     })
   }
 
   for (const scope of scopes) {
     profile[scope].form.addEventListener('submit',event=>{event.preventDefault();save(scope,false)})
-    action(scope,'[name="reset"]').addEventListener('click',()=>save(scope,true))
+    action(scope,'[name="reset"]').addEventListener('click',()=>save(scope,scope==='shortcuts'?'selected':true))
     action(scope,'[name="review"]').addEventListener('click',()=>read(scope,true))
   }
+  action('shortcuts','[name="reset_all"]').addEventListener('click',()=>save('shortcuts','all'))
+  profile.shortcuts.form.elements.command.addEventListener('change',()=>{
+    error('shortcuts')
+    showShortcut(false)
+  })
   get('toggle-grid').addEventListener('click',()=>{context.sessionGrid(!context.session().grid);updateSession()})
   get('use-project-grid').addEventListener('click',()=>{context.sessionGrid(null);updateSession()})
   close.addEventListener('click',()=>dialog.close())

@@ -3716,6 +3716,9 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #preferences-dialog fieldset { display: grid; gap: .55rem; margin-bottom: .75rem; min-width: 0; }
 #preferences-dialog label { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
 #preferences-dialog p { margin: .35rem 0; overflow-wrap: anywhere; }
+#preferences-shortcut-options { margin-bottom: .75rem; }
+#preferences-shortcut-options summary { cursor: pointer; margin-bottom: .5rem; }
+#preferences-shortcuts :is(input,select) { min-width: 0; max-width: 100%; }
 #preferences-dialog section { margin-bottom: .75rem; }
 .preferences-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
 html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::before, html[data-reduce-interface-motion] *::after {

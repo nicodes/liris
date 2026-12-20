@@ -1,10 +1,14 @@
 use super::*;
-use liris::preferences::{self, HostPatch, HostProfile, ProjectPreferences};
+use liris::preferences::{
+    self, HostPatch, HostProfile, ProjectPreferences,
+    shortcuts::{self, ShortcutChange},
+};
 
 pub(super) const MAX_BODY: usize = 8192;
 
 pub(super) enum Request {
     Host,
+    Shortcuts,
     Project(Option<String>),
 }
 
@@ -31,6 +35,7 @@ impl Request {
     ) -> Option<ApiResult<Self>> {
         let request = match endpoint {
             "preferences-host" if id.is_none() => Self::Host,
+            "preferences-shortcuts" if id.is_none() => Self::Shortcuts,
             "preferences-project" => Self::Project(id.map(str::to_owned)),
             _ => return None,
         };
@@ -47,6 +52,11 @@ impl Request {
                 let path = preferences::host_path().map_err(ApiError::edit)?;
                 let profile = HostProfile::read(&path).map_err(ApiError::edit)?;
                 Ok(host_reply(profile))
+            }
+            Self::Shortcuts => {
+                let path = preferences::host_path().map_err(ApiError::edit)?;
+                let profile = HostProfile::read(&path).map_err(ApiError::edit)?;
+                Ok(shortcuts_reply(profile))
             }
             Self::Project(id) => {
                 let (_, path) = studio.map_project(id.as_deref())?;
@@ -66,6 +76,17 @@ impl Request {
                 let path = preferences::host_path().map_err(ApiError::edit)?;
                 Ok(host_reply(
                     HostProfile::update(&path, revision, patch).map_err(ApiError::edit)?,
+                ))
+            }
+            Self::Shortcuts => {
+                let (revision, change) = parse::<ShortcutChange>(bytes)?;
+                let path = preferences::host_path().map_err(ApiError::edit)?;
+                let patch = HostPatch {
+                    shortcut: Some(change.unwrap_or(ShortcutChange::ResetAll)),
+                    ..HostPatch::default()
+                };
+                Ok(shortcuts_reply(
+                    HostProfile::update(&path, revision, Some(patch)).map_err(ApiError::edit)?,
                 ))
             }
             Self::Project(id) => {
@@ -104,5 +125,12 @@ fn project_reply(snapshot: liris::Snapshot) -> Reply {
     json_reply(
         StatusCode::OK,
         json!({"scope":"project","revision":snapshot.revision,"settings":snapshot.document.project_preferences()}),
+    )
+}
+
+fn shortcuts_reply(profile: HostProfile) -> Reply {
+    json_reply(
+        StatusCode::OK,
+        shortcuts::report(profile.revision, &profile.settings.shortcut_overrides),
     )
 }

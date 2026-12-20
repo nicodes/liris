@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2988b50e65d61ecd9df34cca6f3afbd163e4ecbd347457209c8909baa763ea20 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 9ca26c9257945fe5ec20d6dfab0d6ce5dfe4260f1ac0861c3096dd46dac510ff -->
 
 # Liris
 
@@ -163,6 +163,18 @@ liris preferences reset project grid-study.json --if-revision 1
 ```
 
 For an isolated session, set `LIRIS_PREFERENCES_FILE` to an absolute path for both Studio and the CLI. Use `liris preferences show host` to read its revision before saving. For example, `liris preferences set host --if-revision 0 --startup-workspace photo --motion reduce` initializes a fresh profile. The project revision stays unchanged.
+
+### Customize Studio keyboard shortcuts
+
+Open **Preferences → Keyboard shortcuts**. Choose one of the listed Draw tools, Onion skin, or Video timeline navigation actions. Enter a letter or Shift+letter and select **Save shortcut**. Video seeks also accept arrows, Home, and End with optional Shift. The editor refuses conflicts in overlapping workspaces and keeps browser-modifier combinations outside the configurable set. **Reset selected shortcut** restores one default. **Reset all shortcuts** preserves other host preferences.
+
+```text
+liris preferences show shortcuts
+liris preferences set shortcuts --id draw.pen --key q --if-revision 4
+liris preferences reset shortcuts --id draw.pen --if-revision 5
+```
+
+The CLI and Studio use the same host profile and revision. Open Preferences or open a new Studio view to see changes made externally. Shortcuts do not run while composing text, typing in an editable control, or using an open modal dialog.
 
 ### Leave a project note
 

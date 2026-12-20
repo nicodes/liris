@@ -37,6 +37,7 @@ let stateTag = null, stateReadEpoch = 0
 let tool = 'select', grid = true, bounds = true, zoom = 1, pan = [0, 0], tab = 'design'
 let mode = 'draw', boardId = '', drawTool = 'select'
 let startupWorkspace='draw', sessionGridOverride=null, preferencesPanel
+let studioShortcuts = []
 const boardDrafts = new Map()
 const maxArtboardSide = 4_294_967_295
 const artboardNumber = new Intl.NumberFormat(undefined, {useGrouping: false, maximumFractionDigits: 4})
@@ -67,6 +68,30 @@ function fragment() {
 
 function applyHostPreferences(settings) {
   document.documentElement.toggleAttribute('data-reduce-interface-motion', settings?.motion === 'reduce')
+}
+
+function shortcutKey(target, workspace = mode) {
+  return studioShortcuts.find(binding=>binding.target===target && binding.workspaces.includes(workspace))?.key
+}
+
+function displayShortcut(key) {
+  return key.split('+').map(part=>part.length===1?part.toUpperCase():part).join('+')
+}
+
+function applyStudioShortcuts(bindings) {
+  if (!Array.isArray(bindings)) return
+  studioShortcuts = bindings
+  const tools = $('.tools')
+  if (tools) tools.innerHTML = toolbar()
+  const onion = $('#onion-toggle'), onionKey = shortcutKey('onion','draw')
+  if (onion && onionKey) {
+    onion.title = `Onion skin (${displayShortcut(onionKey)})`
+    onion.setAttribute('aria-keyshortcuts',displayShortcut(onionKey))
+  }
+  for (const button of document.querySelectorAll('#video-navigation [data-action^="video-seek:"]')) {
+    const key = shortcutKey(button.dataset.action.replace('video-seek:','seek:'),'video')
+    if (key) button.setAttribute('aria-keyshortcuts',displayShortcut(key))
+  }
 }
 
 function applyGridPreference() {
@@ -347,11 +372,15 @@ function toolbar() {
       + separator + button('grid', 'grid-2x2', 'Toggle grid (G)', grid ? 'active' : '')
       + button('fit', 'maximize', 'Fit artboard (0)')
   }
-  return ['select', 'direct', 'pen', 'hand', 'rectangle', 'ellipse', 'text', 'zoom'].map((name, index) => button(
-    'tool:' + name, ['mouse-pointer-2', 'spline', 'pen-tool', 'hand', 'square', 'circle', 'art-text', 'zoom-in'][index],
-    ['Select and move (V)', 'Direct select (A)', 'Draw path (P)', 'Pan (H or hold Space)', 'Draw rectangle (R)', 'Draw ellipse (E)', 'Text (T)', 'Zoom (Z)'][index],
-    tool === name ? 'active' : '',
-  )).join('') + separator + button('bounds', 'scan', 'Toggle selection bounds (B)', bounds ? 'active' : '')
+  return ['select', 'direct', 'pen', 'hand', 'rectangle', 'ellipse', 'text', 'zoom'].map((name, index) => {
+    const action = 'tool:' + name
+    const key = shortcutKey(action,'draw')
+    const labels = ['Select and move', 'Direct select', 'Draw path', 'Pan', 'Draw rectangle', 'Draw ellipse', 'Text', 'Zoom']
+    const fallback = ['V','A','P','H or hold Space','R','E','T','Z']
+    const markup = button(action, ['mouse-pointer-2','spline','pen-tool','hand','square','circle','art-text','zoom-in'][index],
+      `${labels[index]} (${key ? displayShortcut(key) : fallback[index]})`, tool === name ? 'active' : '')
+    return key ? markup.replace('<button ',`<button aria-keyshortcuts="${escape(displayShortcut(key))}" `) : markup
+  }).join('') + separator + button('bounds', 'scan', 'Toggle selection bounds (B)', bounds ? 'active' : '')
     + button('grid', 'grid-2x2', 'Toggle grid (G)', grid ? 'active' : '') + button('fit', 'maximize', 'Fit artboard (0)')
 }
 
@@ -912,7 +941,7 @@ function mount() {
     download:saveDownload, downloadCurrent:downloadIsCurrent, focus:()=>focusControl($('.project-name')),
   })
   preferencesPanel = installPreferences({
-    prefix:projectPrefix, reply:jsonReply, reload:reloadState, applyHost:applyHostPreferences,
+    prefix:projectPrefix, reply:jsonReply, reload:reloadState, applyHost:applyHostPreferences, applyShortcuts:applyStudioShortcuts,
     session:()=>({grid,overridden:sessionGridOverride!==null}),
     sessionGrid:value=>{sessionGridOverride=value;applyGridPreference();draw()},
     focus:()=>focusControl($('.project-name')),
@@ -1309,7 +1338,7 @@ function mount() {
     if (navigation.matches(':popover-open')) syncVideoNavigationPosition()
   })
   navigation.addEventListener('keydown', event => {
-    if (!event.target.matches('select') && videoNavigationShortcut(event)) event.stopPropagation()
+    if (dispatchStudioShortcut(event,true)) event.stopPropagation()
   })
   $('#active-board').addEventListener('change', event => {
     changeView(mode, event.target.value, 'pushState')
@@ -10263,9 +10292,10 @@ function onionRequestSettings() {
 }
 
 function onionControls() {
+  const shortcut = displayShortcut(shortcutKey('onion','draw') ?? 'Alt+Shift+o')
   return `<div class="onion-actions">
     <button type="button" id="onion-toggle" data-action="onion-toggle" aria-pressed="false"
-      aria-label="Onion skin" aria-keyshortcuts="Alt+Shift+O" title="Onion skin (Alt+Shift+O)">${icon('onion-skin')}Onion skin</button>
+      aria-label="Onion skin" aria-keyshortcuts="${escape(shortcut)}" title="Onion skin (${escape(shortcut)})">${icon('onion-skin')}Onion skin</button>
     <button type="button" id="onion-settings" popovertarget="onion-options" aria-haspopup="dialog"
       aria-label="Onion skin options" title="Onion skin options">${icon('chevron-down')}</button>
     <section id="onion-options" popover role="dialog" aria-labelledby="onion-heading">
@@ -10741,7 +10771,7 @@ function videoTransport() {
           ['clip-start', 'Shift+Home', 'Selected clip start'],
           ['clip-end', 'Shift+End', 'Selected clip end'],
         ].map(([action, shortcut, label]) =>
-          `<button type="button" data-action="video-seek:${action}" aria-keyshortcuts="${shortcut}">${label}</button>`
+          `<button type="button" data-action="video-seek:${action}" aria-keyshortcuts="${escape(displayShortcut(shortcutKey('seek:'+action,'video') ?? shortcut))}">${label}</button>`
         ).join('')}
       </div>
       <output id="video-navigation-position" role="status"></output>
@@ -14023,18 +14053,30 @@ function seekVideo(frame) {
   setVideoPosition(position, Math.min(position, end - 1))
 }
 
-function videoNavigationShortcut(event) {
-  if (mode !== 'video' || !doc.timeline || event.ctrlKey || event.metaKey || event.altKey) return false
-  const target = (event.shiftKey ? {
-    ArrowLeft: 'back-5', ArrowRight: 'forward-5', ArrowUp: 'previous-edit-all',
-    ArrowDown: 'next-edit-all', Home: 'clip-start', End: 'clip-end',
-  } : {
-    ArrowLeft: 'back', ArrowRight: 'forward', ArrowUp: 'previous-edit',
-    ArrowDown: 'next-edit', Home: 'start', End: 'end',
-  })[event.key]
-  if (!target) return false
+function dispatchStudioShortcut(event, seekOnly = false) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey
+    || event.getModifierState('AltGraph') || !doc || drag || videoPathDrag
+    || event.target.closest('input, select, textarea, [contenteditable], [role="textbox"]')
+    || document.querySelector('dialog[open]')) return false
+  const key = event.key.length===1 ? event.key.toLowerCase() : event.key
+  const chord = (event.altKey?'Alt+':'') + (event.shiftKey?'Shift+':'') + key
+  const shortcut = studioShortcuts.find(binding=>binding.workspaces.includes(mode)
+    && (binding.key===chord || binding.key==='Alt+Shift+o' && event.altKey && event.shiftKey && event.code==='KeyO')
+    && (!seekOnly || binding.target.startsWith('seek:')))
+  if (!shortcut) return false
+  const action = shortcut.target
+  if (action.startsWith('seek:')) {
+    if (!doc.timeline) return false
+    requestVideoSeek(action.slice(5))
+  } else if (action === 'onion') {
+    if (!doc.timeline) return false
+    if (!event.repeat) toggleOnion()
+  } else {
+    const button = [...document.querySelectorAll(`[data-action="${CSS.escape(action)}"]`)].find(controlCanFocus)
+    if (!button) return false
+    if (!event.repeat) button.click()
+  }
   event.preventDefault()
-  requestVideoSeek(target)
   return true
 }
 
@@ -35457,12 +35499,7 @@ document.addEventListener('keydown', event => {
     openTypeEditor({x, y})
     return
   }
-  if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey &&
-    (event.code === 'KeyO' || key === 'o') && doc.timeline && ['draw', 'video'].includes(mode)) {
-    event.preventDefault()
-    if (!event.repeat) toggleOnion()
-    return
-  }
+  if (dispatchStudioShortcut(event)) return
   if (photoBrushKey(event, key)) return
   const primary = event.ctrlKey || event.metaKey
   const layerAction = !event.shiftKey && (
@@ -35481,7 +35518,6 @@ document.addEventListener('keydown', event => {
     toggleAudio()
     return
   }
-  if (videoNavigationShortcut(event)) return
   if (mode === 'video' && !event.ctrlKey && !event.metaKey && !event.altKey && key === ' '
     && !event.target.closest('button, a')) {
     event.preventDefault()
@@ -35491,6 +35527,7 @@ document.addEventListener('keydown', event => {
   let action = {v: 'tool:select', a: 'tool:direct', p: 'tool:pen', h: 'tool:hand', r: 'tool:rectangle', e: 'tool:ellipse', z: 'tool:zoom',
     g: 'grid', b: 'bounds', '0': 'fit', '=': 'plus', '+': 'plus', '-': 'minus'}[key]
   if (supportsType() && key === 't') action = 'tool:text'
+  if (mode === 'draw' && studioShortcuts.length && ['v','a','p','r','e'].includes(key)) action = undefined
   if (mode === 'photo') action = {p: 'tool:brush', e: 'tool:eraser', s: 'tool:clone', j: event.shiftKey ? 'tool:repair' : 'tool:heal'}[key] ?? action
   if (primary) action = key === 'z' ? (event.shiftKey ? 'redo' : 'undo')
     : event.ctrlKey && !event.shiftKey && key === 'y' ? 'redo' : undefined
@@ -35795,14 +35832,16 @@ async function refresh() {
     if (!stillCurrent()) return
     if (snapshot) {
       if (!doc) {
-        const [opened, host] = await Promise.all([
+        const [opened, host, shortcuts] = await Promise.all([
           request(projectPrefix + '/setup'),
           request('/preferences-host').catch(()=>null),
+          request('/preferences-shortcuts').catch(()=>null),
         ])
         project = opened
         const preferred = host?.settings?.startup_workspace
         if (Object.hasOwn(workspaceNames, preferred)) startupWorkspace=preferred
         applyHostPreferences(host?.settings)
+        applyStudioShortcuts(shortcuts?.bindings ?? opened.shortcut_defaults)
         if (!stillCurrent()) return
         mount()
       }

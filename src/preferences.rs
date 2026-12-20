@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Document, ProjectError, ProjectFile, project};
 
+pub mod shortcuts;
+use shortcuts::{ShortcutChange, ShortcutOverrides};
+
 const PROFILE_VERSION: u32 = 1;
 const MAX_PROFILE_BYTES: u64 = 16 * 1024;
 
@@ -34,18 +37,21 @@ pub enum Motion {
     Reduce,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HostSettings {
     pub startup_workspace: StartupWorkspace,
     pub motion: Motion,
+    #[serde(skip_serializing_if = "ShortcutOverrides::is_empty")]
+    pub shortcut_overrides: ShortcutOverrides,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HostPatch {
     pub startup_workspace: Option<StartupWorkspace>,
     pub motion: Option<Motion>,
+    pub shortcut: Option<ShortcutChange>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -111,6 +117,8 @@ impl HostProfile {
                 "Unsupported host preferences version".into(),
             ));
         }
+        shortcuts::validate(&profile.settings.shortcut_overrides)
+            .map_err(ProjectError::InvalidDocument)?;
         Ok(profile)
     }
 
@@ -121,7 +129,9 @@ impl HostProfile {
         patch: Option<HostPatch>,
     ) -> Result<Self, ProjectError> {
         check_path(path)?;
-        if patch.is_some_and(|patch| patch.startup_workspace.is_none() && patch.motion.is_none()) {
+        if patch.as_ref().is_some_and(|patch| {
+            patch.startup_workspace.is_none() && patch.motion.is_none() && patch.shortcut.is_none()
+        }) {
             return Err(ProjectError::InvalidEdit(
                 "Choose a host preference to change".into(),
             ));
@@ -139,12 +149,21 @@ impl HostProfile {
         let _lock = ProjectFile::new(path).lock()?;
         let mut profile = Self::read(path)?;
         guard(profile.revision, expected)?;
-        let settings = patch.map_or_else(HostSettings::default, |patch| HostSettings {
-            startup_workspace: patch
+        let settings = if let Some(patch) = patch {
+            let mut settings = profile.settings.clone();
+            settings.startup_workspace = patch
                 .startup_workspace
-                .unwrap_or(profile.settings.startup_workspace),
-            motion: patch.motion.unwrap_or(profile.settings.motion),
-        });
+                .unwrap_or(settings.startup_workspace);
+            settings.motion = patch.motion.unwrap_or(settings.motion);
+            if let Some(change) = patch.shortcut {
+                change
+                    .apply(&mut settings.shortcut_overrides)
+                    .map_err(ProjectError::InvalidEdit)?;
+            }
+            settings
+        } else {
+            HostSettings::default()
+        };
         if settings != profile.settings {
             profile.revision = profile.revision.checked_add(1).ok_or_else(|| {
                 ProjectError::InvalidEdit("Host preferences revision overflow".into())
