@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1e71287aa29850d52682f81893a693f2aac0b7b755e40150e5b54df4189f5a69 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: cd538f52d53316ab4a0a6a1d6a335d61393817f1b3cd5aba6ef4dae0fc1ec37b -->
 
 # Liris
 
@@ -186,6 +186,19 @@ liris sculpt fit-camera scene.json --width 1600 --height 900 --margin 48 --camer
 ```
 
 The CLI reports the suggested pose and pixel bounds in left, top, right, bottom order. Pass that pose to `add-camera` or `set-camera` with the reported revision. Use `--object ID` to fit one visible object in the scene. Fit each needed frame when motion changes the composition.
+
+### Preserve imported PDF annotations
+
+Open **PDF pages** in Docs to see verified highlight regions and choose a note or reply. The annotation picker shows its author and parent when available. You can revise the text or rotate and reorder the page while keeping the original highlight geometry. Remove replies before deleting their parent.
+
+```text
+liris docs import-pdf survey.json survey.pdf
+liris docs read-pdf survey.json --page page-6 --if-revision 0
+liris docs rotate-pdf-page survey.json page-6 --degrees 90 --if-revision 0
+liris docs export-pdf survey.json rotated-survey.pdf --if-revision 1
+```
+
+Use the page ID reported by `read-pdf`. Imported authors, validated highlight quads and same-page Text replies survive editable PDF export. Import supports those fields within the existing ordinary PDF limits. A flattened redacted copy discards annotations and all searchable text.
 
 ### Edit an ordered PDF bookmark list
 

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize, Serializer, ser::SerializeSeq};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+mod annotations;
 pub mod bates;
 mod bookmarks;
 pub use bookmarks::{PDF_MAX_BOOKMARK_TITLE_BYTES, PDF_MAX_BOOKMARKS};
@@ -150,6 +151,12 @@ struct PdfAnnotation {
     kind: PdfKind,
     bounds: PdfBox,
     text: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::present"
+    )]
+    source_annotation: Option<bool>,
 }
 
 impl PdfAnnotation {
@@ -602,25 +609,60 @@ impl Pdf {
                 text,
             } => {
                 let page = self.pages[self.position(&page)?].id;
-                let item = PdfAnnotation {
+                let mut item = PdfAnnotation {
                     id,
                     page,
                     kind: annotation,
                     bounds: PdfBox::checked(bounds)?,
                     text,
+                    source_annotation: None,
                 };
                 item.validate(source.page(page)?.crop)?;
-                if let Some(existing) = self
+                if let Some(index) = self
                     .annotations
-                    .iter_mut()
-                    .find(|existing| existing.id == item.id)
+                    .iter()
+                    .position(|existing| existing.id == item.id)
                 {
-                    *existing = item;
+                    let existing = &self.annotations[index];
+                    let original_page = source.page(existing.page)?;
+                    if annotations::anchored(existing, original_page).is_some()
+                        || annotations::has_replies(original_page, existing, &self.annotations)
+                    {
+                        if existing.page != item.page
+                            || existing.kind != item.kind
+                            || !annotations::same_bounds(existing.bounds, item.bounds)
+                        {
+                            return Err("Imported annotation geometry and threaded identity must be kept. Edit its text or create a separate annotation.".into());
+                        }
+                        item.bounds = existing.bounds;
+                        item.source_annotation = Some(true);
+                    } else {
+                        item.source_annotation = existing.source_annotation.or(Some(false));
+                    }
+                    self.annotations[index] = item;
                 } else {
+                    if source
+                        .pages
+                        .iter()
+                        .any(|page| page.annotations.iter().any(|prior| prior.id == item.id))
+                    {
+                        item.source_annotation = Some(false);
+                    }
                     self.annotations.push(item);
                 }
             }
             PdfEdit::RemoveAnnotation { id } => {
+                if self.annotations.iter().any(|item| {
+                    source.page(item.page).is_ok_and(|page| {
+                        annotations::anchored(item, page)
+                            .is_some_and(|markup| markup.reply_to.as_deref() == Some(id.as_str()))
+                            && annotations::linked_parent(&self.annotations, page, &id).is_some()
+                    })
+                }) {
+                    return Err(
+                        "Remove the annotation's replies before removing their parent.".into(),
+                    );
+                }
                 remove(&mut self.annotations, &id, |entry| &entry.id)?
             }
             PdfEdit::SaveLocation {
@@ -671,8 +713,22 @@ impl Pdf {
             .iter()
             .filter(|item| item.page == edit.id)
             .map(|item| {
-                json!({"id":item.id,"kind":item.kind,"text":item.text,"bounds":item.bounds,
-                "display_bounds":item.bounds.transformed(matrix)})
+                let mut annotation = json!({"id":item.id,"kind":item.kind,"text":item.text,"bounds":item.bounds,
+                    "display_bounds":item.bounds.transformed(matrix)});
+                let preserved = annotations::anchored(item,page);
+                let has_replies = annotations::has_replies(page,item,&self.annotations);
+                if preserved.is_some() || has_replies {
+                    annotation["geometry_locked"] = json!(true);
+                }
+                if has_replies {
+                    annotation["has_replies"] = json!(true);
+                }
+                if let Some(markup) = preserved {
+                    let orphaned = markup.reply_to.as_deref()
+                        .is_some_and(|parent| annotations::linked_parent(&self.annotations,page,parent).is_none());
+                    markup.view(&mut annotation,matrix,orphaned);
+                }
+                annotation
             })
             .collect();
         info["redactions"]=self.redactions.iter().filter(|item|item.page==edit.id).map(|item|{
@@ -932,3 +988,6 @@ impl crate::Document {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod annotations_tests;

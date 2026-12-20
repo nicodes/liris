@@ -5,6 +5,7 @@ use std::{
 
 use super::{
     PDF_MAX_PAGES, PdfAnnotation, PdfBox, PdfKind,
+    annotations::{self, Markup},
     parse::{self, Dict, File, Value, get},
 };
 
@@ -18,6 +19,7 @@ pub(super) struct Page {
     pub(super) contents: Vec<usize>,
     pub(super) extras: Dict,
     pub(super) annotations: Vec<PdfAnnotation>,
+    pub(super) annotation_markup: BTreeMap<String, Markup>,
     pub(super) widgets: Vec<usize>,
 }
 
@@ -39,6 +41,7 @@ pub(super) fn collect(file: &File) -> Result<Vec<Page>, String> {
         visited: BTreeSet::new(),
         pages: Vec::new(),
         annotations: BTreeSet::new(),
+        markup_quads: 0,
     };
     visitor.walk(root, None, &Inherited::default(), 0)?;
     if visitor.pages.is_empty() {
@@ -52,6 +55,7 @@ struct Visitor<'a> {
     visited: BTreeSet<usize>,
     pages: Vec<Page>,
     annotations: BTreeSet<String>,
+    markup_quads: usize,
 }
 
 impl Visitor<'_> {
@@ -136,7 +140,11 @@ impl Visitor<'_> {
                     .resources
                     .unwrap_or_else(|| Arc::new(Value::Dict(Dict::new())));
                 let contents = self.contents(dict)?;
-                let (annotations, widgets) = self.annotations(dict, crop, id)?;
+                let AnnotationSet {
+                    annotations,
+                    markup,
+                    widgets,
+                } = self.annotations(dict, crop, id)?;
                 let extras = [b"BleedBox".as_slice(), b"TrimBox", b"ArtBox", b"Group"]
                     .into_iter()
                     .filter_map(|key| get(dict, key).map(|value| (key.to_vec(), value.clone())))
@@ -150,6 +158,7 @@ impl Visitor<'_> {
                     contents,
                     extras,
                     annotations,
+                    annotation_markup: markup,
                     widgets,
                 });
                 Ok(1)
@@ -184,9 +193,9 @@ impl Visitor<'_> {
         page: &Dict,
         crop: PdfBox,
         page_id: usize,
-    ) -> Result<(Vec<PdfAnnotation>, Vec<usize>), String> {
+    ) -> Result<AnnotationSet, String> {
         let Some(annots) = get(page, b"Annots") else {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(AnnotationSet::default());
         };
         let items = self
             .file
@@ -198,6 +207,8 @@ impl Visitor<'_> {
         }
         let mut result = Vec::new();
         let mut widgets = Vec::new();
+        let mut objects = BTreeMap::new();
+        let mut pending = Vec::new();
         for (index, item) in items.iter().enumerate() {
             let dict = self
                 .file
@@ -242,18 +253,41 @@ impl Visitor<'_> {
                 id.push('-');
             }
             self.annotations.insert(id.clone());
+            if let Some(object) = item.reference()
+                && objects.insert(object, id.clone()).is_some()
+            {
+                return Err("PDF page lists the same annotation object twice".into());
+            }
+            let markup = annotations::parse(self.file, dict, crop, bounds, kind)?;
+            self.markup_quads += markup.markup.quads.len();
+            if self.markup_quads > annotations::MAX_SOURCE_QUADS {
+                return Err("PDF highlight geometry exceeds its document limit".into());
+            }
+            pending.push((id.clone(), markup));
             let annotation = PdfAnnotation {
                 id,
                 page: page_id,
                 kind,
                 bounds,
                 text,
+                source_annotation: None,
             };
             annotation.validate(crop)?;
             result.push(annotation);
         }
-        Ok((result, widgets))
+        Ok(AnnotationSet {
+            annotations: result,
+            markup: annotations::resolve(pending, &objects)?,
+            widgets,
+        })
     }
+}
+
+#[derive(Default)]
+struct AnnotationSet {
+    annotations: Vec<PdfAnnotation>,
+    markup: BTreeMap<String, Markup>,
+    widgets: Vec<usize>,
 }
 
 pub(super) fn rect(file: &File, item: &Value) -> Result<PdfBox, String> {

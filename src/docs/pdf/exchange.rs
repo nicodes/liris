@@ -9,7 +9,7 @@ use kurbo::{Affine, Point};
 use crate::docs::slides::pdf::search::Search;
 
 use super::{
-    MAX_EXPORT_BYTES, Pdf, PdfAnnotation, PdfBox, PdfKind, Source, display,
+    MAX_EXPORT_BYTES, Pdf, PdfAnnotation, PdfBox, PdfKind, Source, annotations as markup, display,
     ocr::Layer,
     pages::{self, Page},
     parse::{self, Value},
@@ -63,11 +63,31 @@ pub(super) fn write_numbered(
     let forms = super::form::write(pdf, source, &mut output)?;
     let mut annotations = forms.widgets;
 
+    let annotation_objects = pdf
+        .annotations
+        .iter()
+        .map(|item| (item.id.as_str(), output.reserve()))
+        .collect::<BTreeMap<_, _>>();
     for item in &pdf.annotations {
         let page = source.page(item.page)?;
-        let id = output.reserve();
+        let id = annotation_objects[item.id.as_str()];
         let appearance = output.reserve();
-        write_annotation(&mut output, item, page.crop, id, appearance).map_err(failure)?;
+        let preserved = markup::anchored(item, page);
+        let parent = preserved.and_then(|markup| markup.reply_to.as_deref()).map(|parent| {
+            let parent = markup::linked_parent(&pdf.annotations,page,parent)
+                .ok_or("Imported PDF annotation reply has no matching parent. Remove the reply before exporting.")?;
+            Ok::<_,String>(annotation_objects[parent.id.as_str()])
+        }).transpose()?;
+        write_annotation(
+            &mut output,
+            item,
+            page.crop,
+            id,
+            appearance,
+            preserved,
+            parent,
+        )
+        .map_err(failure)?;
         annotations.entry(item.page).or_default().push(id);
     }
 
@@ -366,6 +386,8 @@ fn write_annotation(
     crop: PdfBox,
     id: usize,
     appearance: usize,
+    preserved: Option<&markup::Markup>,
+    parent: Option<usize>,
 ) -> io::Result<()> {
     let bounds = crop.pdf_bounds(item.bounds);
     let [x0, y0, x1, y1] = bounds.0;
@@ -374,22 +396,59 @@ fn write_annotation(
     let mut name = String::new();
     parse::write_hex(&mut name, item.id.as_bytes());
     let text = pages::encode_string(&item.text);
-    let (subtype, extra, graphic) = match item.kind {
-        PdfKind::Note => (
-            "Text",
-            " /Name /Comment".to_owned(),
-            format!(
-                "q 1 0.80 0.24 rg 0 0 {width} {height} re f 0.28 0.23 0.08 RG 0.6 w 0.4 0.4 {} {} re S Q",
-                (width - 0.8).max(0.0),
-                (height - 0.8).max(0.0)
-            ),
-        ),
-        PdfKind::Highlight => (
-            "Highlight",
-            format!(" /QuadPoints [{x0} {y1} {x1} {y1} {x0} {y0} {x1} {y0}]"),
-            format!("q /Tint gs 1 0.86 0.22 rg 0 0 {width} {height} re f Q"),
-        ),
+    let mut extra = String::new();
+    let (subtype, graphic) = match item.kind {
+        PdfKind::Note => {
+            extra.push_str(" /Name /Comment");
+            (
+                "Text",
+                format!(
+                    "q 1 0.80 0.24 rg 0 0 {width} {height} re f 0.28 0.23 0.08 RG 0.6 w 0.4 0.4 {} {} re S Q",
+                    (width - 0.8).max(0.0),
+                    (height - 0.8).max(0.0)
+                ),
+            )
+        }
+        PdfKind::Highlight => {
+            let mut graphic = "q /Tint gs 1 0.86 0.22 rg ".to_owned();
+            if let Some(preserved) = preserved.filter(|markup| !markup.quads.is_empty()) {
+                extra.push_str(" /QuadPoints [");
+                for quad in &preserved.quads {
+                    for point in quad.chunks_exact(2) {
+                        write!(extra, "{} {} ", crop.0[0] + point[0], crop.0[3] - point[1])
+                            .unwrap();
+                    }
+                    for (index, [x, y]) in markup::polygon(*quad).into_iter().enumerate() {
+                        let op = if index == 0 { 'm' } else { 'l' };
+                        write!(
+                            graphic,
+                            "{} {} {op} ",
+                            crop.0[0] + x - x0,
+                            crop.0[3] - y - y0
+                        )
+                        .unwrap();
+                    }
+                    graphic.push_str("h f ");
+                }
+                extra.push(']');
+            } else {
+                write!(
+                    extra,
+                    " /QuadPoints [{x0} {y1} {x1} {y1} {x0} {y0} {x1} {y0}]"
+                )
+                .unwrap();
+                write!(graphic, "0 0 {width} {height} re f ").unwrap();
+            }
+            graphic.push('Q');
+            ("Highlight", graphic)
+        }
     };
+    if let Some(author) = preserved.and_then(|markup| markup.author.as_deref()) {
+        write!(extra, " /T {}", pages::encode_string(author)).unwrap();
+    }
+    if let Some(parent) = parent {
+        write!(extra, " /IRT {parent} 0 R /RT /R").unwrap();
+    }
     let resources = if item.kind == PdfKind::Highlight {
         " /Resources << /ExtGState << /Tint << /Type /ExtGState /ca 0.32 /BM /Multiply >> >> >>"
     } else {

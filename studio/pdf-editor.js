@@ -152,6 +152,7 @@ const PdfEditor = (() => {
               <input id="pdf-bounds" type="text" aria-describedby="pdf-bounds-help" placeholder="x0, y0, x1, y1" required>
             </label>
             <small id="pdf-bounds-help">Click the page to place a note or select a match to use its bounds.</small>
+            <p id="pdf-annotation-details" hidden></p>
             <label>Text <textarea id="pdf-comment" rows="3" maxlength="4096"></textarea></label>
             <button type="submit">Save annotation</button>
           </form>
@@ -343,8 +344,14 @@ const PdfEditor = (() => {
       }
       for (const annotation of page.annotations) {
         const selected = annotation.id === selectedAnnotation
-        rectangle(annotation.display_bounds, `pdf-mark ${annotation.kind}${selected ? ' selected' : ''}`,
-          {'data-annotation':annotation.id})
+        if (annotation.reply_to && !annotation.reply_parent_missing && !selected) continue
+        const style = `pdf-mark ${annotation.kind}${selected ? ' selected' : ''}`
+        if (annotation.display_quads?.length) {
+          for (const polygon of annotation.display_quads) {
+            overlay.append(svg('polygon',{points:polygon.map(point=>point.join(',')).join(' '),
+              class:style,'vector-effect':'non-scaling-stroke','data-annotation':annotation.id}))
+          }
+        } else rectangle(annotation.display_bounds,style,{'data-annotation':annotation.id})
       }
       for (const region of page.redactions ?? []) {
         const style = region.id === selectedRegion ? 'pdf-redaction selected' : 'pdf-redaction'
@@ -366,7 +373,20 @@ const PdfEditor = (() => {
       el('kind').value = annotation?.kind ?? (suggested ? 'highlight' : 'note')
       el('bounds').value = (annotation?.bounds ?? suggested)?.join(', ') ?? ''
       el('comment').value = annotation?.text ?? ''
+      el('bounds').readOnly = Boolean(annotation?.geometry_locked)
+      el('kind').disabled = Boolean(annotation?.geometry_locked)
       el('remove-annotation').hidden = !annotation
+      el('remove-annotation').disabled = Boolean(annotation?.has_replies)
+      const parent = annotation?.reply_to && selectedPage()?.annotations.find(item => item.id === annotation.reply_to)
+      const details = [
+        annotation?.author && `Author: ${annotation.author}`,
+        annotation?.reply_to && (annotation.reply_parent_missing ? 'Original parent missing. Remove this reply before exporting.' :
+          `Reply to ${parent?.author || parent?.text || annotation.reply_to}`),
+        annotation?.has_replies && 'Remove the replies first to delete this annotation.',
+        annotation?.geometry_locked && 'Imported geometry is preserved. You can update the text.',
+      ].filter(Boolean)
+      el('annotation-details').textContent = details.join(' ')
+      el('annotation-details').hidden = !details.length
       drawOverlay()
     }
 
@@ -473,7 +493,7 @@ const PdfEditor = (() => {
       ocrWord = null
       if (el('ocr-panel').open) await loadOcr(page.id)
       el('annotation').replaceChildren(new Option('New annotation',''),...page.annotations.map(item =>
-        new Option(`${item.kind === 'note' ? 'Note' : 'Highlight'} · ${item.text || item.id}`,item.id)))
+        new Option(`${item.reply_to ? 'Reply' : item.kind === 'note' ? 'Note' : 'Highlight'} · ${item.text || item.id}`,item.id)))
       annotationForm(page.annotations.some(item => item.id === selectedAnnotation) ? selectedAnnotation : '',
         selectedHit?.page === page.id ? selectedHit.bounds : null)
       const location = selectedHit?.id ?? ''
