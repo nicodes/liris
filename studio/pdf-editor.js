@@ -89,6 +89,26 @@ const PdfEditor = (() => {
             <p id="pdf-signature-status" role="status"></p>
             <ul id="pdf-signature-results" aria-label="PDF signature checks"></ul>
           </details>
+          <details id="pdf-bates-panel">
+            <summary>Bates numbering</summary>
+            <form id="pdf-bates-form">
+              <label>Saved PDF project<select id="pdf-bates-source"></select></label>
+              <button type="button" id="pdf-bates-add">Add project</button>
+              <ol id="pdf-bates-order" aria-label="PDF numbering order"></ol>
+              <div class="report-fields">
+                <label>Prefix<input id="pdf-bates-prefix" maxlength="32"></label>
+                <label>Suffix<input id="pdf-bates-suffix" maxlength="32"></label>
+                <label>First number<input id="pdf-bates-start" type="number" min="1" max="999999999999" step="1" value="1" required></label>
+                <label>Digits<input id="pdf-bates-digits" type="number" min="1" max="12" step="1" value="6" required></label>
+              </div>
+              <div class="pdf-actions">
+                <button type="submit" id="pdf-bates-preview" disabled>Preview ranges</button>
+                <button type="button" id="pdf-bates-export" disabled>Download numbered PDFs</button>
+              </div>
+              <p id="pdf-bates-status" role="status"></p>
+              <ol id="pdf-bates-ranges" aria-label="Bates number ranges" hidden></ol>
+            </form>
+          </details>
           <div class="pdf-actions">
             <button id="pdf-undo" type="button">Undo</button>
             <button id="pdf-redo" type="button">Redo</button>
@@ -551,6 +571,150 @@ const PdfEditor = (() => {
       handler()
     })
     const click = (id, handler) => el(id).addEventListener('click', handler)
+
+    const batesPanel = el('bates-panel'), batesForm = el('bates-form')
+    const batesSource = el('bates-source'), batesStatus = el('bates-status')
+    let batesProjects = [], batesOrder = [], batesPlan = null, batesBusy = false, batesSession = 0
+
+    function batesRequest() {
+      const settings = {
+        prefix:el('bates-prefix').value, suffix:el('bates-suffix').value,
+        start:el('bates-start').valueAsNumber, digits:el('bates-digits').valueAsNumber,
+      }
+      const documents = batesOrder.map(({id,revision,filename},index) => ({
+        project:id, revision, output:`${String(index+1).padStart(2,'0')}-${filename.replace(/\.svg$/i,'').slice(0,74).replace(/[^a-z0-9]+$/i,'')}.pdf`,
+      }))
+      return {settings,documents}
+    }
+
+    function syncBates() {
+      const projects = batesProjects.filter(item=>!batesOrder.some(selected=>selected.id===item.id))
+      const previous = batesSource.value
+      batesSource.replaceChildren(...projects.map(item=>new Option(item.name,item.id)))
+      if (projects.some(item=>item.id===previous)) batesSource.value = previous
+      batesSource.disabled = batesBusy || !projects.length
+      el('bates-add').disabled = batesSource.disabled || batesOrder.length >= 16
+      el('bates-preview').disabled = batesBusy || batesOrder.length < 2
+      el('bates-export').disabled = batesBusy || !batesPlan
+      el('bates-order').replaceChildren(...batesOrder.map((item,index)=>{
+        const row=document.createElement('li')
+        const label=document.createElement('span')
+        label.textContent = `${item.name} · r${item.revision}`
+        row.append(label)
+        for (const [verb, offset] of [['Move earlier',-1], ['Move later',1], ['Remove',0]]) {
+          const button=document.createElement('button')
+          button.type='button'
+          button.textContent=verb
+          button.setAttribute('aria-label',`${verb} ${item.name}`)
+          const target=index+offset
+          button.disabled=batesBusy || target<0 || target>=batesOrder.length
+          button.addEventListener('click',()=>{
+            if (offset) [batesOrder[index],batesOrder[target]]=[batesOrder[target],batesOrder[index]]
+            else batesOrder.splice(index,1)
+            batesPlan=null
+            batesStatus.textContent=''
+            syncBates()
+            el('bates-order').children[Math.min(target,batesOrder.length-1)]?.querySelector('button:not(:disabled)')?.focus()
+          })
+          row.append(button)
+        }
+        return row
+      }))
+      const ranges=el('bates-ranges')
+      ranges.hidden=!batesPlan
+      ranges.replaceChildren(...(batesPlan?.documents ?? []).map((entry,index)=>{
+        const row=document.createElement('li')
+        row.textContent=`${batesOrder[index].name} · ${entry.first_label} to ${entry.last_label} · ${entry.pages} pages`
+        return row
+      }))
+    }
+
+    async function withBates(action) {
+      if (batesBusy || !dialog.open) return
+      const generation=batesSession
+      const current=()=>dialog.open && generation===batesSession
+      batesBusy=true
+      syncBates()
+      try { await action(current) }
+      catch (failure) {
+        if (current()) {
+          batesPlan=null
+          batesStatus.textContent=failure.message
+        }
+      } finally {
+        if (current()) {
+          batesBusy=false
+          syncBates()
+        }
+      }
+    }
+
+    batesPanel.addEventListener('toggle',()=>{
+      if (!batesPanel.open || batesProjects.length) return
+      withBates(async current=>{
+        const projects=await api.request('/projects')
+        if (current()) batesProjects=projects
+      })
+    })
+    click('bates-add',()=>{
+      const item=batesProjects.find(project=>project.id===batesSource.value)
+      if (!item) return
+      withBates(async current=>{
+        const state=await api.request(item.url+'state',{cache:'no-store'})
+        if (!state.pdf) throw new Error('Choose a saved project with an imported PDF.')
+        if (!current()) return
+        batesOrder.push({...item,revision:state.revision})
+        batesPlan=null
+        batesStatus.textContent=''
+      })
+    })
+    batesForm.addEventListener('input',event=>{
+      if (event.target===batesSource) return
+      batesPlan=null
+      batesStatus.textContent=''
+      syncBates()
+    })
+    const batesPost=(action,request)=>fetch('/'+action+'-pdf-bates',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(request),
+    })
+    submit('bates-form',()=>withBates(async current=>{
+      const request=batesRequest()
+      const signature=JSON.stringify(request)
+      batesPlan=null
+      const response=await batesPost('preview',request)
+      const result=await response.json()
+      if (!response.ok) throw new Error(result.error ?? 'Could not preview Bates numbering.')
+      if (!current() || signature!==JSON.stringify(batesRequest())) return
+      batesPlan=result
+      batesStatus.textContent=`${result.pages} pages across ${result.documents.length} PDFs.`
+    }))
+    click('bates-export',()=>{
+      if (!batesPlan) return
+      withBates(async current=>{
+        const request=batesRequest()
+        const signature=JSON.stringify(request)
+        const response=await batesPost('export',request)
+        if (!response.ok) {
+          const data=await response.json()
+          throw new Error(response.status===409 ? 'A source changed. Remove it and add its saved revision again.' : data.error)
+        }
+        const zip=await response.blob()
+        if (!current() || signature!==JSON.stringify(batesRequest())) return
+        api.download(zip,'numbered-pdfs.zip')
+        batesStatus.textContent='Numbered PDFs downloaded.'
+      })
+    })
+    dialog.addEventListener('close',()=>{
+      batesSession++
+      batesBusy=false
+      batesOrder=[]
+      batesProjects=[]
+      batesPlan=null
+      batesPanel.open=false
+      batesForm.reset()
+      batesStatus.textContent=''
+      syncBates()
+    })
 
     click('open', () => {
       clearSearch()

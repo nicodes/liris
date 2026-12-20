@@ -155,3 +155,73 @@ fn pdf_prunes_removed_page_streams_and_rejects_active_or_invalid_input() {
             .is_err()
     );
 }
+
+#[test]
+fn bates_stamps_are_searchable_on_rotated_crops_and_keep_source_streams() {
+    let bytes = file(false);
+    let original = parse::File::read(Arc::from(bytes.clone())).unwrap();
+    let mut document = Document::from_pdf(PdfInput::read(bytes).unwrap()).unwrap();
+    document
+        .edit(&[json!({"op":"edit_pdf","edit":{"kind":"move_page","page":"page-6","to":1}})])
+        .unwrap();
+    let (pdf, source) = document.pdf_work().unwrap();
+    for page in &source.pages {
+        text::check_overlay_state(&source.file, page).unwrap();
+    }
+    let numbered =
+        exchange::write_numbered(pdf, source, &["REC-(0007)".into(), "REC-(0008)".into()]).unwrap();
+    let package = parse::File::read(Arc::from(numbered.clone())).unwrap();
+    for id in [5, 7] {
+        let old_range = original.object(id).unwrap().stream.clone().unwrap();
+        let new_range = package.object(id).unwrap().stream.clone().unwrap();
+        assert_eq!(original.bytes[old_range], package.bytes[new_range]);
+    }
+    let reopened = Document::from_pdf(PdfInput::read(numbered).unwrap()).unwrap();
+    assert_eq!(
+        reopened.search_pdf("Ridge checkpoint", None).unwrap()["hits"][0]["position"],
+        1
+    );
+    assert_eq!(
+        reopened.search_pdf("Repeat marker", None).unwrap()["hits"][0]["position"],
+        2
+    );
+    let stamp = reopened.search_pdf("REC-(0007)", None).unwrap();
+    assert_eq!(stamp["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(stamp["hits"][0]["position"], 1);
+    let span = stamp["hits"][0]["bounds"].as_array().unwrap();
+    let source_rect = PdfBox([
+        span[0].as_f64().unwrap(),
+        span[1].as_f64().unwrap(),
+        span[2].as_f64().unwrap(),
+        span[3].as_f64().unwrap(),
+    ]);
+    let page = source.page(6).unwrap();
+    let visible = source_rect.transformed(display(page.crop, 90));
+    let crop = page.crop.local().transformed(display(page.crop, 90));
+    assert!((crop.width() - visible.0[2] - 12.0).abs() < 1.0);
+    assert!((crop.height() - visible.0[3] - 12.0).abs() < 4.0);
+    assert_eq!(
+        reopened.search_pdf("REC-(0008)", None).unwrap()["hits"][0]["position"],
+        2
+    );
+}
+
+#[test]
+fn bates_overlay_refuses_unbalanced_graphics_and_inline_images() {
+    for (original, replacement, message) in [
+        ("620 re f Q BT", "620 re f q BT", "unbalanced"),
+        ("620 re f Q BT", "620 re f BI B", "Inline PDF images"),
+    ] {
+        assert_eq!(original.len(), replacement.len());
+        let mut input = file(false);
+        let position = input
+            .windows(original.len())
+            .position(|span| span == original.as_bytes())
+            .unwrap();
+        input[position..position + original.len()].copy_from_slice(replacement.as_bytes());
+        let document = Document::from_pdf(PdfInput::read(input).unwrap()).unwrap();
+        let (_, source) = document.pdf_work().unwrap();
+        let error = text::check_overlay_state(&source.file, source.page(6).unwrap()).unwrap_err();
+        assert!(error.contains(message), "{error}");
+    }
+}

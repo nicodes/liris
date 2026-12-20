@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5a7ac490b4d896703bc03b186cd8d7664d8adc03dafc9d07afa838e7d1c780e5 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2ce2aa7732c2b25a7bb90730c8ca4dffb50951644600681fe2b0298f9255dd03 -->
 
 # Liris
 
@@ -5151,6 +5151,16 @@ liris docs export-pdf passage.json route-review.pdf --if-revision 4
 ```
 
 The exported PDF contains retained pages, text notes and highlights. Saved search locations stay in the project. Replacing an existing PDF requires `--replace true`. Use static PDFs up to 8 MiB with classic cross-reference tables. Search depends on the text encoding. The preview can omit complex graphics. Scans need a text layer for search. Encrypted files, active actions and incremental saves are outside this workflow.
+
+### Number a set of separate PDFs
+
+Open **Docs → PDF pages → Bates numbering**. Add saved local PDF projects and arrange them in the desired order. Set the first number and digit count and, optionally, a prefix or suffix. Preview each document's inclusive range before downloading. The ZIP contains individually numbered searchable PDFs plus a manifest. The input PDFs and saved projects stay unchanged.
+
+```text
+{"settings":{"prefix":"REC-","start":7,"digits":4},"documents":[{"project":"first.json","revision":0,"output":"first-numbered.pdf"},{"project":"second.json","revision":0,"output":"second-numbered.pdf"}]}
+```
+
+Save this manifest as `set.json` and use `liris docs preview-pdf-bates set.json --output numbered.zip` followed by `liris docs export-pdf-bates set.json numbered.zip`. Use each source's own revision, page order and portable PDF output name. If a source changes, remove it and add its latest saved revision before previewing again. A set holds 2–16 distinct projects and up to 256 retained pages. The numbering width must accommodate the entire range. Finish pending redaction work on the source before using it here.
 
 ### Recognize text on a scanned PDF page
 

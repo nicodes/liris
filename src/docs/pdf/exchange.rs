@@ -16,6 +16,17 @@ use super::{
 };
 
 pub(super) fn write(pdf: &Pdf, source: &Source) -> Result<Vec<u8>, String> {
+    write_numbered(pdf, source, &[])
+}
+
+pub(super) fn write_numbered(
+    pdf: &Pdf,
+    source: &Source,
+    labels: &[String],
+) -> Result<Vec<u8>, String> {
+    if !labels.is_empty() && (labels.len() != pdf.pages.len() || !pdf.redactions.is_empty()) {
+        return Err("Bates labels must cover exactly the retained, unredacted pages".into());
+    }
     let mut output =
         crate::pdf_file::File::new(MAX_EXPORT_BYTES, "editable PDF").map_err(failure)?;
     let last = *source
@@ -28,6 +39,18 @@ pub(super) fn write(pdf: &Pdf, source: &Source) -> Result<Vec<u8>, String> {
         output.reserve();
     }
     let page_tree = output.reserve();
+    let bates_font = if labels.is_empty() {
+        None
+    } else {
+        let id = output.reserve();
+        output
+            .object(
+                id,
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>",
+            )
+            .map_err(failure)?;
+        Some(id)
+    };
     let catalog = source.file.root;
     let mut objects = BTreeMap::new();
     let mut required = BTreeSet::new();
@@ -50,7 +73,7 @@ pub(super) fn write(pdf: &Pdf, source: &Source) -> Result<Vec<u8>, String> {
     let mut kids = String::new();
     let mut search = Search::default();
     let mut save_graphics = None;
-    for item in &pdf.pages {
+    for (position, item) in pdf.pages.iter().enumerate() {
         let page = source.page(item.id)?;
         for id in &page.contents {
             retain(*id, source, &page_ids, &mut required)?;
@@ -65,7 +88,8 @@ pub(super) fn write(pdf: &Pdf, source: &Source) -> Result<Vec<u8>, String> {
             .map(|layer| ocr_content(source, page, layer, &mut output, &mut search))
             .transpose()?;
         let mut contents = page.contents.clone();
-        let resources = if let Some((stream, resources)) = &overlay {
+        let has_ocr = overlay.is_some();
+        if has_ocr || bates_font.is_some() {
             let prefix = if let Some(id) = save_graphics {
                 id
             } else {
@@ -75,14 +99,24 @@ pub(super) fn write(pdf: &Pdf, source: &Source) -> Result<Vec<u8>, String> {
                 id
             };
             contents.insert(0, prefix);
-            contents.push(*stream);
+        }
+        let mut resources = overlay.map(|(stream, resources)| {
+            contents.push(stream);
             resources
-        } else {
-            page.resources.as_ref()
-        };
+        });
+        if let Some(font) = bates_font {
+            let base = resources.as_ref().unwrap_or(page.resources.as_ref());
+            let (with_font, name) = bates_resources(source, base, font)?;
+            let stamp =
+                super::bates::paint(page, item.rotation, &labels[position], &name, !has_ocr);
+            let stream = output.reserve();
+            output.stream(stream, stamp.as_bytes()).map_err(failure)?;
+            contents.push(stream);
+            resources = Some(with_font);
+        }
         let page_object = format_page(
             page,
-            resources,
+            resources.as_ref().unwrap_or(page.resources.as_ref()),
             &contents,
             page_tree,
             item.rotation,
@@ -199,6 +233,29 @@ fn ocr_content(
     }
     resources.insert(b"Font".to_vec(), Value::Dict(fonts));
     Ok((id, Value::Dict(resources)))
+}
+
+fn bates_resources(source: &Source, base: &Value, font: usize) -> Result<(Value, String), String> {
+    let mut resources = base.dict().ok_or("invalid PDF resources")?.clone();
+    let mut fonts = resources
+        .get(b"Font".as_slice())
+        .map(|fonts| {
+            source
+                .file
+                .resolve(fonts)?
+                .dict()
+                .cloned()
+                .ok_or_else(|| "invalid PDF font resources".to_owned())
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let name = (1..)
+        .map(|index| format!("LirisBates{index}"))
+        .find(|name| !fonts.contains_key(name.as_bytes()))
+        .expect("bounded PDF font resources");
+    fonts.insert(name.as_bytes().to_vec(), Value::Ref(font));
+    resources.insert(b"Font".to_vec(), Value::Dict(fonts));
+    Ok((Value::Dict(resources), name))
 }
 
 fn failure(error: io::Error) -> String {

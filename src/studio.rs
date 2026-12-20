@@ -20,6 +20,7 @@ mod layer_comps;
 mod library;
 mod material;
 mod organizations;
+mod pdf_bates;
 mod photo_depth;
 mod photo_print;
 mod plugin_bounce;
@@ -530,6 +531,7 @@ pub(super) fn help() -> Value {
         "ocr_recognize":"POST [PROJECT_PREFIX]/pdf-recognize with revision, page, language and optional dpi",
         "search":"GET [PROJECT_PREFIX]/pdf-search?revision=N&query=TEXT[&page=ID]",
         "export":"GET [PROJECT_PREFIX]/pdf-export.pdf?revision=N",
+        "bates":"POST /preview-pdf-bates or /export-pdf-bates with settings and ordered registered project IDs, pinned revisions and output basenames",
         "redaction_review":"GET [PROJECT_PREFIX]/pdf-redaction-review?revision=N[&dpi=N]",
         "redacted_copy":"GET [PROJECT_PREFIX]/pdf-redacted.pdf?revision=N[&dpi=N]",
         "scope":crate::pdf_cli::help()
@@ -3914,6 +3916,7 @@ enum Post {
     PluginRender(plugin_render::Request),
     PluginAutomation(plugin_bounce::Automation),
     StripSilence(strip_silence::Request),
+    PdfBates(bool),
     ProjectSync(project_sync::Request),
     Organizations(organizations::Request),
     PdfRecognize(Option<String>),
@@ -4078,6 +4081,12 @@ enum Edit {
 impl Post {
     fn from_path(path: &str, query: Option<&str>) -> ApiResult<Self> {
         let (project, endpoint) = project_route(path);
+        if matches!(endpoint, "preview-pdf-bates" | "export-pdf-bates") {
+            if project.is_some() || query.is_some() {
+                return Err(ApiError::invalid("Bates sets take a global JSON request"));
+            }
+            return Ok(Self::PdfBates(endpoint == "export-pdf-bates"));
+        }
         if matches!(endpoint, "compare-docs" | "accept-docs-comparison") {
             if query.is_some() {
                 return Err(ApiError::invalid("Document comparison takes JSON options"));
@@ -7260,6 +7269,11 @@ where
             JSON,
             strip_silence::MAX_BODY,
             "Expected strip silence options and revision",
+        ),
+        Post::PdfBates(_) => (
+            JSON,
+            pdf_bates::MAX_BODY,
+            "Expected a bounded Bates set request",
         ),
         Post::DocsCompare(..) => (
             JSON,

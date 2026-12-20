@@ -300,6 +300,52 @@ struct Interpreter<'a> {
     outlines: Option<super::outline::Outlines>,
 }
 
+/// Ensure an appended overlay can return to the default page graphics state.
+pub(super) fn check_overlay_state(file: &File, page: &Page) -> Result<(), String> {
+    let mut remaining = PAGE_STREAM_BYTES;
+    let mut budget = 250_000;
+    let mut operations = 0;
+    let mut graphics = 0_u32;
+    let mut marked = 0_u32;
+    let mut text = false;
+    let invalid = || "PDF page has unbalanced graphics, marked content or text state".to_owned();
+    for stream in &page.contents {
+        let data = file.stream(*stream, remaining)?;
+        remaining -= data.len();
+        let mut cursor = Cursor::at(&data, 0);
+        while let Some(byte) = cursor.peek() {
+            if matches!(
+                byte,
+                b'/' | b'(' | b'[' | b'<' | b'+' | b'-' | b'.' | b'0'..=b'9'
+            ) {
+                cursor.value(&mut budget)?;
+                continue;
+            }
+            operations += 1;
+            if operations > MAX_PAGE_OPERATORS {
+                return Err("PDF page exceeds the Bates overlay operator limit".into());
+            }
+            match cursor.word()? {
+                b"BI" => {
+                    return Err("Inline PDF images are outside the Bates overlay subset".into());
+                }
+                b"q" => graphics += 1,
+                b"Q" => graphics = graphics.checked_sub(1).ok_or_else(invalid)?,
+                b"BMC" | b"BDC" => marked += 1,
+                b"EMC" => marked = marked.checked_sub(1).ok_or_else(invalid)?,
+                b"BT" if !text => text = true,
+                b"ET" if text => text = false,
+                b"BT" | b"ET" => return Err(invalid()),
+                _ => {}
+            }
+        }
+    }
+    if graphics != 0 || marked != 0 || text {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 pub(super) fn interpret(file: &File, page: &Page) -> Result<PageView, String> {
     interpret_page(file, page, None)
 }

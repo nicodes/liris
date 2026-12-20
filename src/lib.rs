@@ -73,6 +73,7 @@ pub use docs::compare::{
     CompareGranularity, CompareInlineDecision, CompareInlineSelection,
     DOCS_COMPARE_MAX_INPUT_BYTES, DOCS_COMPARE_MAX_WORK, DocsCompareFormat,
 };
+pub use docs::pdf::bates as pdf_bates;
 pub use docs::pdf::{
     PDF_IDENTITY_MAX_BYTES, PDF_IMPORT_MAX_BYTES, PDF_MAX_ANNOTATIONS, PDF_MAX_FIELD_BYTES,
     PDF_MAX_FIELD_WIDGETS, PDF_MAX_FIELDS, PDF_MAX_LOCATIONS, PDF_MAX_NOTE_BYTES, PDF_MAX_PAGES,

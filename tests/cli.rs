@@ -27866,6 +27866,104 @@ fn beats_two_cli_discovers_instruments_and_round_trips_tempo_midi() {
 mod pdf_fixture;
 
 #[test]
+fn docs_bates_previews_and_atomically_packages_ordered_searchable_pdfs() {
+    use std::io::Read;
+
+    let workspace = Workspace::new();
+    let root = &workspace.0;
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("docs", args);
+    let input = pdf_fixture::two_pages();
+    fs::write(root.join("original.pdf"), &input).unwrap();
+    docs(&["import-pdf", "a.json", "original.pdf"]);
+    docs(&["import-pdf", "b.json", "original.pdf"]);
+    docs(&["remove-pdf-page", "b.json", "page-6", "--if-revision", "0"]);
+    let a = fs::read(root.join("a.json")).unwrap();
+    let b = fs::read(root.join("b.json")).unwrap();
+    let request = json!({"settings":{"prefix":"REC-","start":7,"digits":4},"documents":[
+        {"project":"a.json","revision":0,"output":"A.pdf"},
+        {"project":"b.json","revision":1,"output":"B.pdf"}
+    ]});
+    let request_path = root.join("set.json");
+    let write =
+        |value: &Value| fs::write(&request_path, serde_json::to_vec(value).unwrap()).unwrap();
+    write(&request);
+    let help = docs(&["help"]);
+    for verb in ["preview-pdf-bates", "export-pdf-bates"] {
+        assert_eq!(help["commands"][verb], docs(&["describe", verb])["syntax"]);
+    }
+    let preview = docs(&["preview-pdf-bates", "set.json", "--output", "numbered.zip"]);
+    assert_eq!(preview["pages"], 3);
+    assert_eq!(preview["documents"][0]["first_label"], "REC-0007");
+    assert_eq!(preview["documents"][0]["last_label"], "REC-0008");
+    assert_eq!(preview["documents"][1]["first_label"], "REC-0009");
+    assert!(!root.join("numbered.zip").exists());
+    let result = docs(&["export-pdf-bates", "set.json", "numbered.zip"]);
+    assert_eq!(result["documents"], preview["documents"]);
+    let zip = fs::read(root.join("numbered.zip")).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&zip)).unwrap();
+    assert_eq!(
+        archive.file_names().map(Result::unwrap).collect::<Vec<_>>(),
+        ["A.pdf", "B.pdf", "manifest.json"]
+    );
+    let manifest: Value =
+        serde_json::from_reader(archive.by_name("manifest.json").unwrap()).unwrap();
+    assert_eq!(manifest, preview);
+    for (pdf, project, expected) in [
+        ("A.pdf", "check-a.json", vec!["REC-0007", "REC-0008"]),
+        ("B.pdf", "check-b.json", vec!["REC-0009"]),
+    ] {
+        let mut bytes = Vec::new();
+        archive
+            .by_name(pdf)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        fs::write(root.join(pdf), bytes).unwrap();
+        docs(&["import-pdf", project, pdf]);
+        assert_eq!(
+            docs(&["read-pdf", project])["pages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            expected.len()
+        );
+        for (i, label) in expected.into_iter().enumerate() {
+            let matches = docs(&["search-pdf", project, label]);
+            assert_eq!(matches["hits"].as_array().unwrap().len(), 1);
+            assert_eq!(matches["hits"][0]["position"], i + 1);
+        }
+        let original = docs(&["search-pdf", project, "glacier field"]);
+        assert!(!original["hits"].as_array().unwrap().is_empty());
+    }
+    assert_eq!(fs::read(root.join("original.pdf")).unwrap(), input);
+    assert_eq!(fs::read(root.join("a.json")).unwrap(), a);
+    assert_eq!(fs::read(root.join("b.json")).unwrap(), b);
+    reject(&["preview-pdf-bates", "set.json", "--output", "numbered.zip"]);
+    reject(&["export-pdf-bates", "set.json", "numbered.zip"]);
+    assert_eq!(fs::read(root.join("numbered.zip")).unwrap(), zip);
+
+    for change in [
+        json!({"project":"a.json","revision":0,"output":"B.pdf"}),
+        json!({"project":"b.json","revision":0,"output":"B.pdf"}),
+        json!({"project":"b.json","revision":1,"output":"a.pdf"}),
+        json!({"project":"b.json","revision":1,"output":"../outside.pdf"}),
+        json!({"project":"b.json","revision":1,"output":"con.pdf"}),
+    ] {
+        let mut malformed = request.clone();
+        malformed["documents"][1] = change;
+        write(&malformed);
+        reject(&["export-pdf-bates", "set.json", "failed.zip"]);
+        assert!(!root.join("failed.zip").exists());
+    }
+    let mut overflow = request.clone();
+    overflow["settings"]["start"] = json!(9999);
+    write(&overflow);
+    reject(&["export-pdf-bates", "set.json", "failed.zip"]);
+    assert!(!root.join("failed.zip").exists());
+}
+
+#[test]
 fn docs_pdf_page_preview_uses_stable_ids_and_guards_source_artwork() {
     let workspace = Workspace::new();
     let pdf = |args: &[&str]| workspace.workspace_ok("docs", args);

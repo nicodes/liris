@@ -20,6 +20,8 @@ pub(super) const VERBS: &[&str] = &[
     "import",
     "import-sheet",
     "import-pdf",
+    "preview-pdf-bates",
+    "export-pdf-bates",
     "pdf-security-status",
     "import-protected-pdf",
     "export-protected-pdf",

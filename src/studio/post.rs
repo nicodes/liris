@@ -26,7 +26,8 @@ impl Studio {
             | Post::PlaceMidi(..)
             | Post::ImportAudio(..)
             | Post::PlaceAudio(..) => self.post_audio(action, body, filename, cancelled),
-            Post::PdfVerify(..)
+            Post::PdfBates(..)
+            | Post::PdfVerify(..)
             | Post::PdfSign(..)
             | Post::PdfUnlock(..)
             | Post::PdfProtect(..)
@@ -512,6 +513,7 @@ impl Studio {
                     &export_filename(&info.filename, None, "-protected.pdf"),
                 )
             }
+            Post::PdfBates(export) => pdf_bates::run(self, &body, export, cancelled),
             Post::PdfRecognize(project) => {
                 let payload: PdfRecognition = decode(
                     &body,

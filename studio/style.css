@@ -4727,3 +4727,7 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 .photo-lens-pictures { display:flex; flex-wrap:wrap; gap:.6rem; }
 .photo-lens-pictures figure { flex:1 1 12rem; min-width:0; margin:0 0 .55rem; }
 .photo-lens-pictures img { display:block; width:100%; aspect-ratio:4 / 3; max-height:28vh; object-fit:contain; background:repeating-conic-gradient(#26383e 0 25%,#334850 0 50%) 0 / 14px 14px; }
+
+#pdf-bates-order > li { display: flex; flex-wrap: wrap; gap: .35rem; margin: .35rem 0; }
+#pdf-bates-order > li > span { flex-basis: 100%; overflow-wrap: anywhere; }
+#pdf-bates-ranges { overflow-wrap: anywhere; }

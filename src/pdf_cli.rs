@@ -1,3 +1,5 @@
+mod bates;
+
 use std::{
     collections::BTreeMap,
     io::{self, ErrorKind, IsTerminal, Read},
@@ -16,6 +18,8 @@ use crate::{Result, argument, finite_number, option, read_source, write_binary_s
 
 pub(super) const VERBS: &[&str] = &[
     "import-pdf",
+    bates::PREVIEW,
+    bates::EXPORT,
     "pdf-security-status",
     "import-protected-pdf",
     "export-protected-pdf",
@@ -55,6 +59,7 @@ pub(super) fn help() -> Value {
         "forms":"Edit values of static AcroForm text fields and checkboxes. Text values use WinAnsi characters, respect field length and multiline settings, and share their value across widgets. Export writes standard editable form fields and explicit appearances. Read-only fields remain read-only.",
         "positions":"Rectangles are X0,Y0,X1,Y1 in points from the unrotated crop's top-left, increasing right and down. Reads report both source bounds and quarter-turned display bounds.",
         "preview":"preview-pdf-page shows the rotated source artwork in SVG. It can expose original text. Annotations, form controls and pending redactions are separate overlays. Use export-redacted-pdf to remove content. Local SVG preview supports simple vector paint, common uncompressed or Flate image streams, JPEG images, and simple-font text. Complex graphics, unsupported encodings, and scanned pages have limited or unavailable preview/search.",
+        "bates":"Preview and export an ordered set of pinned saved PDF projects. One ZIP retains separate numbered PDFs with searchable stamps and an allocation manifest.",
         "redaction":"Saved rectangles are pending regions. A separate flattened copy replaces their pixels, discards all searchable text on every page, and includes fresh image data only. Review checks complete rendering, rotation, limits and unsupported source content before export.",
         "export":"Use export-redacted-pdf when you have marked regions. export-pdf --allow-unredacted true deliberately retains original content under every pending region. Writes a standalone PDF. Preserves retained page content and resource streams byte-for-byte. Emits editable Text notes and rectangular Highlight annotations.",
         "unsupported":["encryption","active actions","external streams","XFA, scripts, nested fields and unsupported field types","incremental and hybrid xrefs","object streams","PDF 2.0"],
@@ -65,6 +70,9 @@ pub(super) fn help() -> Value {
 }
 
 pub(super) fn describe(verb: &str) -> Option<Value> {
+    if matches!(verb, bates::PREVIEW | bates::EXPORT) {
+        return bates::describe(verb);
+    }
     if verb == "verify-pdf-signatures" {
         return Some(
             json!({"verb":verb,"syntax":"liris docs verify-pdf-signatures SOURCE.pdf|-",
@@ -255,6 +263,9 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
 }
 
 pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
+    if matches!(verb, bates::PREVIEW | bates::EXPORT) {
+        return bates::run(verb, args);
+    }
     if verb == "verify-pdf-signatures" {
         let [source] = args else {
             return Err("Provide exactly one signed PDF".into());
