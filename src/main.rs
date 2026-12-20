@@ -6930,7 +6930,9 @@ fn run() -> Result<Option<Value>> {
             }
             "preview-colors" => canvas::preview_colors(&snapshot, args).map(Some),
             "slides" => docs_cli::slides(&snapshot, args).map(Some),
-            "preview-development" => photo::development::preview(&snapshot, args),
+            "preview-development" => {
+                photo::development::preview(&snapshot, args, expected.is_some())
+            }
             "preview-catalog-sync" => photo::catalog_sync::preview(&snapshot, args).map(Some),
             "read-photo-trash" => photo::trash::read(&snapshot, args).map(Some),
             "preview-photo-trash" => photo::trash::preview(&snapshot, args).map(Some),
@@ -7080,7 +7082,7 @@ fn run() -> Result<Option<Value>> {
             let changes = steps(workspace, &op, args)?;
             if expected.is_none() && changes.iter().any(photo::development::requires_revision) {
                 return Err(
-                    "Saving a master tone curve, local color adjustment, catalog optics or crop requires --if-revision"
+                    "Saving a development section state, master tone curve, local color adjustment, catalog optics or crop requires --if-revision"
                         .into(),
                 );
             }

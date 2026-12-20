@@ -11,7 +11,7 @@ pub(crate) fn help() -> Value {
         "default_scope":"all",
         "max_packet_bytes":PHOTO_XMP_MAX_BYTES,
         "max_targets":PHOTO_XMP_MAX_TARGETS,
-        "scope":"Exchanges star rating, pick/reject flag, color label, and global exposure, temperature and tint. Local masks, placed artwork and unrelated metadata remain as saved.",
+        "scope":"Exchanges star rating, pick/reject flag, color label, and global exposure, temperature and tint. Imports preserve native section enabled states and update the authored numbers. Exports use the effective numeric controls, so bypassed values and section flags stay in the native project. Local masks, placed artwork and unrelated metadata remain as saved.",
         "input":"UTF-8 RDF/XMP. Supply another --also ID pair per additional photo. Preview is read-only. Import applies the supplied fields to every target in one undoable edit.",
         "output":"Fresh UTF-8 XMP with the supported settings. The file excludes image bytes, identifying metadata, the master curve, local masks, catalog optics and crop. File destinations require .xmp and must be new.",
         "batch_example":{"op":"import_xmp","ids":["frame","detail"],"scope":"metadata","xmp":"<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmp:Rating=\"4\"/></rdf:RDF>"}

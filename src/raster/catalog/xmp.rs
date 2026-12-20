@@ -440,6 +440,8 @@ impl Document {
                         exposure: development.exposure,
                         temperature: development.temperature,
                         tint: development.tint,
+                        light_enabled: None,
+                        white_balance_enabled: None,
                         reset: None,
                         masks: None,
                         master_curve: None,
@@ -457,7 +459,7 @@ impl Document {
     /// Writes portable XMP containing only supported metadata and global development settings.
     pub fn export_xmp(&self, id: &str) -> Result<Vec<u8>, String> {
         let photo = &self.photo_library.photos[self.photo_library.photo_index(id)?];
-        let settings = photo.development.unwrap_or(Development::NEUTRAL);
+        let settings = photo.development.unwrap_or(Development::NEUTRAL).active();
         let label = match photo.label {
             Label::None => "None",
             Label::Red => "Red",

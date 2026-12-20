@@ -4288,6 +4288,18 @@ struct PhotoDevelopmentRequest {
         deserialize_with = "present_photo_value",
         skip_serializing_if = "Option::is_none"
     )]
+    light_enabled: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present_photo_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    white_balance_enabled: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present_photo_value",
+        skip_serializing_if = "Option::is_none"
+    )]
     reset: Option<bool>,
     #[serde(
         default,

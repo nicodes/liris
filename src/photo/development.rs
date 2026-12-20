@@ -16,6 +16,10 @@ pub(crate) fn help() -> Value {
             "tint":{"minimum":-150,"maximum":150,"default":0}
         },
         "settings":"Edits patch the current settings and render again from the original. Use --reset alone to clear global settings and local masks and restore the original PNG. Existing placed layers retain the pixels they had when placed.",
+        "sections":{"light":"Exposure", "white_balance":"Temperature and tint",
+                    "options":["--light-enabled true|false","--white-balance-enabled true|false"],
+                    "scope":"Bypass retains the saved sliders and uses neutral settings for that global section. Local masks, master tone curve, optics and crop remain active. Reset returns both sections to enabled defaults.",
+                    "revision":"Pass --if-revision for bypass previews, changes to section states or edits to a photo with a bypassed section."},
         "inputs":"Add-photo and add-photos recognize PNG, JPEG and the supported DNG subset by content.",
         "dng":"Classic TIFF DNG with a single full-image directory, uncompressed stripped 16-bit unsigned RGB LinearRaw or one of four Bayer layouts, standard orientation, black and white levels, ColorMatrix1 and AsShotNeutral. Dimensions 2–16,384 per axis and at most 9 million pixels. Other RAW formats are outside scope.",
         "privacy":"DNG imports embed the original file, including its metadata, in the saved project. Photo queries, inspect and Studio assets expose only normalized PNGs or digests.",
@@ -73,6 +77,8 @@ pub(crate) fn options() -> Vec<Value> {
     vec![
         json!({"name":"--exposure","type":"number","minimum":-5,"maximum":5,"required":false}),
         json!({"name":"--temperature","type":"integer","minimum":2000,"maximum":50000,"required":false}),
+        json!({"name":"--light-enabled","type":"boolean","required":false,"requires_revision":true}),
+        json!({"name":"--white-balance-enabled","type":"boolean","required":false,"requires_revision":true}),
         json!({"name":"--tint","type":"number","minimum":-150,"maximum":150,"required":false}),
         json!({"name":"--masks","type":"file-or-stdin","required":false,"maximum_bytes":MASK_INPUT_MAX_BYTES,"conflicts_with":["--reset","--clear-masks"]}),
         json!({"name":"--clear-masks","type":"switch","required":false,"conflicts_with":["--reset","--masks"]}),
@@ -140,6 +146,8 @@ fn patch(id: &str, flags: &[String]) -> Result<PhotoDevelopmentEdit> {
             let field = match flag {
                 "--exposure" => "exposure",
                 "--tint" => "tint",
+                "--light-enabled" => "light_enabled",
+                "--white-balance-enabled" => "white_balance_enabled",
                 "--temperature" => "temperature",
                 "--masks" | "--clear-masks" => "masks",
                 "--master-curve" | "--clear-master-curve" => "master_curve",
@@ -162,6 +170,11 @@ fn patch(id: &str, flags: &[String]) -> Result<PhotoDevelopmentEdit> {
                 .next()
                 .ok_or_else(|| format!("{flag} requires a value"))?;
             patch[field] = match flag {
+                "--light-enabled" | "--white-balance-enabled" => json!(match value.as_str() {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(format!("{flag} requires true or false")),
+                }),
                 "--exposure" | "--tint" => json!(finite_number(value, flag)?),
                 "--temperature" => json!(
                     value
@@ -208,6 +221,8 @@ pub(crate) fn requires_revision(change: &Value) -> bool {
         && (change.get("master_curve").is_some()
             || change.get("optics").is_some()
             || change.get("crop").is_some()
+            || change.get("light_enabled").is_some()
+            || change.get("white_balance_enabled").is_some()
             || change["masks"].as_array().is_some_and(|masks| {
                 masks
                     .iter()
@@ -224,13 +239,20 @@ pub(crate) fn change(args: &[String]) -> Result<Value> {
     Ok(change)
 }
 
-pub(crate) fn preview(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+pub(crate) fn preview(
+    snapshot: &Snapshot,
+    args: &[String],
+    guarded: bool,
+) -> Result<Option<Value>> {
     let [id, output, flags @ ..] = args else {
         return Err(
             "Expected liris photo preview-development PROJECT ID OUTPUT|- and settings".into(),
         );
     };
     let edit = patch(id, flags)?;
+    if !guarded && edit.changes_sections() {
+        return Err("Previewing a development section enabled state requires --if-revision".into());
+    }
     if output == "-" {
         return crate::write_binary_stdout(&snapshot.document.preview_development(edit)?);
     }

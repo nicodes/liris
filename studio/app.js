@@ -21697,6 +21697,7 @@ const libraryFilter=id=>photoLibraryState().filters.find(filter=>filter.id===id)
 const libraryAsset=asset=>/^[a-f0-9]{64}$/.test(asset)?`${projectPrefix}/assets/${asset}.png`:''
 const libraryOptionMarkup=items=>items.map(([id,label])=>`<option value="${escape(id)}">${escape(label)}</option>`).join('')
 
+const photoDevelopSections={light_enabled:'Enable Light',white_balance_enabled:'Enable white balance'}
 const photoDevelopFields={exposure:['Exposure (EV)',-5,5,.05,0],temperature:['Temperature (K)',2000,50000,50,6500],tint:['Tint',-150,150,1,0]}
 let photoDevelopSession, photoLibraryDownload
 
@@ -22001,6 +22002,7 @@ function photoCurveProblem(points) {
 function expandPhotoDevelopReset(session) {
   if (!session.reset) return
   session.patch=savedPhotoDevelopment(null)
+  session.sectionFlags={light_enabled:true,white_balance_enabled:true}
   session.masks=[]
   session.curve=[]
   session.optics={reset:true}
@@ -22356,6 +22358,12 @@ function photoDevelopDialog() {
         </div>
       </div>
       <form id="photo-develop-form">
+        <fieldset class="photo-develop-section-flags" aria-describedby="photo-develop-section-help">
+          <legend>Global adjustments</legend>
+          ${Object.entries(photoDevelopSections).map(([key,label])=>`<label>
+            <input type="checkbox" id="photo-develop-${key}" data-develop-section="${key}" checked>${label}</label>`).join('')}
+          <p id="photo-develop-section-help" class="muted">Turn off a section to bypass it in the preview. Its values stay editable.</p>
+        </fieldset>
         ${Object.entries(photoDevelopFields).map(([key,[name,min,max,step,base]])=>`<div class="photo-develop-control">
           <label for="photo-develop-${key}">${name}</label>
           <input type="number" id="photo-develop-${key}" data-develop-field="${key}" min="${min}" max="${max}" step="${key==='temperature'?1:'any'}" value="${base}">
@@ -22390,7 +22398,7 @@ function savedPhotoDevelopment(photo) {
 }
 
 function pendingPhotoDevelopment(session) {
-  return session.reset || session.masks!==undefined || session.curve!==undefined || session.optics!==undefined || session.crop!==undefined || Object.keys(session.patch).length>0
+  return session.reset || session.masks!==undefined || session.curve!==undefined || session.optics!==undefined || session.crop!==undefined || Object.keys(session.patch).length>0 || Boolean(session.sectionFlags)
 }
 
 function photoDevelopValues(session,photo) {
@@ -22399,7 +22407,7 @@ function photoDevelopValues(session,photo) {
 
 function photoDevelopPatch(session,ignoreCrop=false) {
   if (session.reset) return {reset:true}
-  const patch={}
+  const patch={...session.sectionFlags}
   for (const [key,value] of Object.entries(session.patch)) {
     const [,min,max]=photoDevelopFields[key]
     if (!Number.isFinite(value) || value<min || value>max || key==='temperature' && !Number.isInteger(value)) return null
@@ -22466,6 +22474,11 @@ function syncPhotoDevelop() {
     if (input.value!==text && input!==document.activeElement) input.value=text
     if (Number.isFinite(value) && slider!==document.activeElement && Number(slider.value)!==value) slider.value=value
     input.disabled=slider.disabled=blocked
+  }
+  for (const key of Object.keys(photoDevelopSections)) {
+    const field=$('#photo-develop-'+key)
+    field.checked=session.reset || (session.sectionFlags?.[key] ?? photo?.development?.[key] ?? true)
+    field.disabled=blocked
   }
   const toggle=$('#photo-develop-original')
   toggle.disabled=!photo || session.cropFrame
@@ -22601,6 +22614,7 @@ async function applyPhotoDevelopment(event) {
     const saved=await apply([{op:'develop_photo',id:session.id,...patch}],session.revision,error=>{session.error=error})
     if (saved && photoDevelopSession===session) {
       session.patch={}
+      session.sectionFlags=undefined
       session.masks=undefined
       session.curve=undefined
       session.optics=undefined
@@ -22673,9 +22687,19 @@ function setupPhotoDevelopment() {
     session.message=''
     schedulePhotoDevelopPreview()
   })
+  form.addEventListener('change',event=>{
+    const session=photoDevelopSession, key=event.target.dataset.developSection
+    if(!session||!key||session.revision!==doc.revision)return
+    expandPhotoDevelopReset(session)
+    session.sectionFlags={...session.sectionFlags,[key]:event.target.checked}
+    session.original=false
+    session.message=''
+    schedulePhotoDevelopPreview()
+  })
   form.addEventListener('submit',applyPhotoDevelopment)
   $('#photo-develop-reset').addEventListener('click',()=>{
     photoDevelopSession.patch={}
+    photoDevelopSession.sectionFlags=undefined
     photoDevelopSession.masks=undefined
     photoDevelopSession.curve=undefined
     photoDevelopSession.optics=undefined
@@ -22699,6 +22723,7 @@ function setupPhotoDevelopment() {
   $('#photo-develop-discard').addEventListener('click',()=>{
     const session=photoDevelopSession
     session.patch={}
+    session.sectionFlags=undefined
     session.masks=undefined
     session.curve=undefined
     session.optics=undefined

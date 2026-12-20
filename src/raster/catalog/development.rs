@@ -10,12 +10,24 @@ use super::{
 };
 use crate::raster::{Image, MAX_RASTER_EDIT_PIXELS, decode_rgba, dng, encode_image};
 
+fn enabled() -> bool {
+    true
+}
+
+fn is_enabled(value: &bool) -> bool {
+    *value
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Development {
     pub(super) exposure: f64,
     pub(super) temperature: u32,
     pub(super) tint: f64,
+    #[serde(default = "enabled", skip_serializing_if = "is_enabled")]
+    pub(super) light_enabled: bool,
+    #[serde(default = "enabled", skip_serializing_if = "is_enabled")]
+    pub(super) white_balance_enabled: bool,
 }
 
 impl Development {
@@ -23,7 +35,21 @@ impl Development {
         exposure: 0.0,
         temperature: 6500,
         tint: 0.0,
+        light_enabled: true,
+        white_balance_enabled: true,
     };
+
+    pub(super) fn active(self) -> Self {
+        let mut result = Self::NEUTRAL;
+        if self.light_enabled {
+            result.exposure = self.exposure;
+        }
+        if self.white_balance_enabled {
+            result.temperature = self.temperature;
+            result.tint = self.tint;
+        }
+        result
+    }
 
     pub(super) fn validate(self) -> Result<(), String> {
         if !(-5.0..=5.0).contains(&self.exposure) {
@@ -67,6 +93,18 @@ pub struct PhotoDevelopmentEdit {
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
+    pub(super) light_enabled: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) white_balance_enabled: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) reset: Option<bool>,
     #[serde(
         default,
@@ -103,10 +141,16 @@ pub(super) struct EffectiveDevelopment<'a> {
 }
 
 impl PhotoDevelopmentEdit {
+    /// Whether this patch explicitly changes a section's enabled state.
+    pub fn changes_sections(&self) -> bool {
+        self.light_enabled.is_some() || self.white_balance_enabled.is_some()
+    }
+
     fn settings<'a>(&'a self, photo: &'a Photo) -> Result<EffectiveDevelopment<'a>, String> {
         let has_controls = self.exposure.is_some()
             || self.temperature.is_some()
             || self.tint.is_some()
+            || self.changes_sections()
             || self.masks.is_some()
             || self.master_curve.is_some()
             || self.optics.is_some()
@@ -125,7 +169,7 @@ impl PhotoDevelopmentEdit {
         }
         if !has_controls {
             return Err(
-                "photo development requires an exposure, temperature, tint, masks, a master curve, optics, a crop or reset".into(),
+                "photo development requires an exposure, temperature, tint, masks, a master curve, optics, a crop, a section enabled state or reset".into(),
             );
         }
         let current = photo.development.unwrap_or(Development::NEUTRAL);
@@ -133,6 +177,10 @@ impl PhotoDevelopmentEdit {
             exposure: self.exposure.unwrap_or(current.exposure),
             temperature: self.temperature.unwrap_or(current.temperature),
             tint: self.tint.unwrap_or(current.tint),
+            light_enabled: self.light_enabled.unwrap_or(current.light_enabled),
+            white_balance_enabled: self
+                .white_balance_enabled
+                .unwrap_or(current.white_balance_enabled),
         };
         next.validate()?;
         let masks = self.masks.as_deref().unwrap_or(&photo.local_masks);
@@ -180,6 +228,7 @@ impl Document {
             optics,
             crop,
         } = *settings;
+        let global = global.active();
         let [width, height] = photo.source_size();
         *work = work
             .checked_add(photo.render_cost(optics, crop))
@@ -200,7 +249,7 @@ impl Document {
         {
             return Ok(base.clone());
         }
-        if photo.development.unwrap_or(Development::NEUTRAL) == global
+        if photo.development.unwrap_or(Development::NEUTRAL).active() == global
             && photo.local_masks == masks
             && photo.master_curve.as_ref() == curve
             && photo.optics.unwrap_or_default() == optics
@@ -244,6 +293,16 @@ impl Document {
         } else {
             encode_image(width, height, rgba)
         }
+    }
+
+    pub(crate) fn requires_photo_section_revision(&self, edit: &PhotoDevelopmentEdit) -> bool {
+        edit.changes_sections()
+            || self
+                .photo_library
+                .photo_index(&edit.id)
+                .ok()
+                .and_then(|index| self.photo_library.photos[index].development)
+                .is_some_and(|settings| !settings.light_enabled || !settings.white_balance_enabled)
     }
 
     pub(crate) fn develop_photo(

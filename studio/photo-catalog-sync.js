@@ -117,8 +117,9 @@ const PhotoCatalogSync=(()=>{
         return item
       }
       const changes=element('ul')
-      for (const {group,before,after} of row.differences) {
-        const change=element('li',`${names[group]} · ${describe(group,before)} → ${describe(group,after)}`)
+      for (const {group,before,after,before_enabled,after_enabled} of row.differences) {
+        const status=enabled=>enabled===false?' (bypassed)':''
+        const change=element('li',`${names[group]} · ${describe(group,before)}${status(before_enabled)} → ${describe(group,after)}${status(after_enabled)}`)
         if (group==='masks') {
           const details=element('details')
           details.append(element('summary','Mask settings before and after'),element('pre',JSON.stringify({before,after},null,2)))

@@ -48,6 +48,15 @@ fn settings(photo: &Photo, group: Group) -> Value {
     }
 }
 
+fn enabled(photo: &Photo, group: Group) -> Option<bool> {
+    let saved = photo.development.unwrap_or(Development::NEUTRAL);
+    match group {
+        Group::Exposure => Some(saved.light_enabled),
+        Group::WhiteBalance => Some(saved.white_balance_enabled),
+        Group::Masks => None,
+    }
+}
+
 impl Document {
     fn plan_photo_catalog_sync(
         &self,
@@ -87,17 +96,26 @@ impl Document {
             let mut patch = Map::new();
             for (&group, after) in groups.iter().zip(&source_values) {
                 let before = settings(photo, group);
-                if &before == after {
+                let before_enabled = enabled(photo, group);
+                let after_enabled = enabled(from, group);
+                if &before == after && before_enabled == after_enabled {
                     continue;
                 }
-                differences.push(json!({"group":group,"before":before,"after":after}));
+                let mut difference = json!({"group":group,"before":before,"after":after});
+                if before_enabled == Some(false) || after_enabled == Some(false) {
+                    difference["before_enabled"] = json!(before_enabled);
+                    difference["after_enabled"] = json!(after_enabled);
+                }
+                differences.push(difference);
                 match group {
                     Group::Exposure => {
                         patch.insert("exposure".into(), after.clone());
+                        patch.insert("light_enabled".into(), json!(after_enabled));
                     }
                     Group::WhiteBalance => {
                         patch.insert("temperature".into(), after["temperature"].clone());
                         patch.insert("tint".into(), after["tint"].clone());
+                        patch.insert("white_balance_enabled".into(), json!(after_enabled));
                     }
                     Group::Masks => {
                         patch.insert("masks".into(), after.clone());

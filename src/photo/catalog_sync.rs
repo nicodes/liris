@@ -15,8 +15,8 @@ pub(crate) fn options() -> Vec<Value> {
 pub(crate) fn help() -> Value {
     json!({
         "groups":{
-            "exposure":"Global exposure (EV)",
-            "white-balance":"Global temperature (K) and tint",
+            "exposure":"Saved exposure (EV) and Light enabled state",
+            "white-balance":"Saved temperature (K), tint and White balance enabled state",
             "masks":"Replace the entire destination mask list, including its geometry and order. An empty source list clears destination masks. Normalized coordinates are reused with each destination's dimensions."
         },
         "maximum_targets":liris::PHOTO_SYNC_MAX_TARGETS,

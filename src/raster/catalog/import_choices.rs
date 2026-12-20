@@ -65,6 +65,7 @@ impl Choices {
                 exposure: recipe.exposure.unwrap_or(neutral.exposure),
                 temperature: recipe.temperature.unwrap_or(neutral.temperature),
                 tint: recipe.tint.unwrap_or(neutral.tint),
+                ..neutral
             }
             .validate()?;
         }
@@ -183,6 +184,8 @@ impl Document {
                         exposure: recipe.exposure,
                         temperature: recipe.temperature,
                         tint: recipe.tint,
+                        light_enabled: None,
+                        white_balance_enabled: None,
                         reset: None,
                         masks: None,
                         master_curve: None,

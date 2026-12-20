@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: be46da2350b74f577c9d2d5cf93ce5186402ad59046762d2b712e6aff04cbc0a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: dce78407c25093a0c649c76d3b7eabb62705b77deb96f3e6b6c54e426eae80c5 -->
 
 # Liris
 
@@ -2595,6 +2595,19 @@ DNG support covers small, single-image classic TIFF files with uncompressed 16-b
 In the Photo library, select a catalog photo and choose **Create virtual copy**. Name the new entry and adjust its development independently. The new copy starts with the selected variant’s settings and continues to point to the first original. Export the entries separately to compare their adjustment choices.
 
 Keep the original while variants refer to it. Use **Detach copy** to turn a variant into an independent catalog entry while preserving its current image and adjustments. Use `photo photos` to inspect origin IDs and `photo create-virtual-copy` or `photo detach-virtual-copy` with the current revision.
+
+### Bypass Light or white balance during development
+
+In **Photo library → Develop → Global adjustments**, turn off **Enable Light** or **Enable white balance** to compare a render with that section bypassed. Apply the adjustments to save the enabled state. The exposure, temperature and tint controls stay editable while their sections are off. Turn the section back on to see the current values take effect.
+
+```text
+liris photo preview-development catalog.json cedar muted.png --light-enabled false --if-revision 6
+liris photo develop catalog.json cedar --light-enabled false --if-revision 6
+liris photo develop catalog.json cedar --exposure 0.75 --if-revision 7
+liris photo develop catalog.json cedar --light-enabled true --if-revision 8
+```
+
+Light bypass renders global exposure at 0 EV. White balance bypass uses the neutral temperature and tint. Local masks, master tone curve, manual optics and crop stay active. Reset development reenables both sections and clears all adjustments. Develop variants store both enables and the visible slider values. A native catalog transfer copies the selected section's saved values and enabled state. XMP export uses the effective numeric settings. XMP import updates saved sliders and preserves each photo's native enabled state. Bypass changes and edits to a photo with a section bypassed require the current project revision.
 
 ### Save named Develop variants
 

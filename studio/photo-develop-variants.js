@@ -31,7 +31,7 @@ function setupPhotoDevelopVariants(context) {
 
   const names={global:'Exposure and white balance',curve:'Master tone curve',masks:'Local masks',optics:'Manual optics',crop:'Crop'}
   const describe={
-    global:value=>`${value.exposure} EV · ${value.temperature} K · tint ${value.tint}`,
+    global:value=>`${value.exposure} EV${value.light_enabled===false?' (bypassed)':''} · ${value.temperature} K · tint ${value.tint}${value.white_balance_enabled===false?' (bypassed)':''}`,
     curve:value=>value?.map(point=>point.join(' → ')).join(', ') || 'Neutral',
     masks:value=>!value.length?'None':value.map(mask=>mask.name).join(', '),
     optics:value=>`Distortion ${value.distortion ?? 0} · vignetting ${value.vignetting ?? 0}`,

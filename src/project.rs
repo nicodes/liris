@@ -3390,6 +3390,16 @@ impl ProjectFile {
                 project.commit_document(candidate, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
+                if expected_revision.is_none()
+                    && changes.iter().any(|change| {
+                        matches!(change, Change::DevelopPhoto(edit)
+                    if project.document.requires_photo_section_revision(edit))
+                    })
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Changing a bypassed photo or its development section states requires an expected revision".into()
+                    ));
+                }
                 if changes
                     .iter()
                     .any(|change| matches!(change, Change::ImportPhotoChoices(_)))

@@ -45587,3 +45587,168 @@ fn reviewed_photo_import_handles_id_content_recipe_and_input_changes_atomically(
     );
     assert!(state["photos"][1].get("development").is_none());
 }
+
+#[test]
+fn photo_develop_bypass_preserves_values_pixels_sync_and_named_variants() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let rejects = |args: &[&str]| workspace.workspace_fails("photo", args);
+    let saved = || fs::read(workspace.0.join(PROJECT)).unwrap();
+    let rev = || {
+        serde_json::from_slice::<Value>(&saved()).unwrap()["revision"]
+            .as_u64()
+            .unwrap()
+            .to_string()
+    };
+    let guard = |args: &[&str]| photo(&[args, &["--if-revision", &rev()]].concat());
+    let output = |args: &[&str]| {
+        let output = workspace.workspace_command("photo", args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let raster = |id: &str| output(&["export-photo", PROJECT, id, "-"]);
+    let state = || photo(&["photos", PROJECT])["photos"].clone();
+    workspace.ok(&["new", "source.json", "--width", "16", "--height", "12"]);
+    workspace.ok(&[
+        "create",
+        "source.json",
+        "rectangle",
+        "color",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "16",
+        "--height",
+        "12",
+        "--fill",
+        "#4478a2",
+    ]);
+    workspace.ok(&["render", "source.json", "source.png"]);
+    photo(&["new", PROJECT, "--width", "16", "--height", "12"]);
+    photo(&["add-photo", PROJECT, "cedar", "source.png"]);
+    photo(&["add-photo", PROJECT, "second", "source.png"]);
+    let original = raster("cedar");
+    guard(&[
+        "develop",
+        PROJECT,
+        "cedar",
+        "--temperature",
+        "4300",
+        "--tint",
+        "18",
+    ]);
+    let white_balance = raster("cedar");
+    guard(&["develop", PROJECT, "cedar", "--exposure", "0.75"]);
+    let edited = raster("cedar");
+    assert_ne!(edited, white_balance);
+
+    let before = saved();
+    rejects(&[
+        "preview-development",
+        PROJECT,
+        "cedar",
+        "-",
+        "--light-enabled",
+        "false",
+    ]);
+    rejects(&[
+        "develop",
+        PROJECT,
+        "cedar",
+        "--light-enabled",
+        "false",
+        "--if-revision",
+        "0",
+    ]);
+    let review = output(&[
+        "preview-development",
+        PROJECT,
+        "cedar",
+        "-",
+        "--light-enabled",
+        "false",
+        "--if-revision",
+        &rev(),
+    ]);
+    assert_eq!(review, white_balance);
+    assert_eq!(saved(), before);
+    guard(&["develop", PROJECT, "cedar", "--light-enabled", "false"]);
+    assert_eq!(raster("cedar"), white_balance);
+    assert_eq!(state()[0]["development"]["exposure"], 0.75);
+    rejects(&["develop", PROJECT, "cedar", "--exposure", "1.25"]);
+    guard(&["develop", PROJECT, "cedar", "--exposure", "1.25"]);
+    assert_eq!(raster("cedar"), white_balance);
+    assert_eq!(state()[0]["development"]["exposure"], 1.25);
+    guard(&[
+        "save-develop-variant",
+        PROJECT,
+        "cedar",
+        "muted",
+        "Muted exposure",
+    ]);
+
+    let xmp = String::from_utf8(output(&["export-xmp", PROJECT, "cedar", "-"])).unwrap();
+    assert!(xmp.contains("crs:Exposure2012=\"0\""));
+    assert!(xmp.contains("crs:Temperature=\"4300\""));
+    let plan = guard(&[
+        "preview-catalog-sync",
+        PROJECT,
+        "cedar",
+        "--target",
+        "second",
+        "--group",
+        "exposure",
+    ]);
+    assert_eq!(plan["targets"][0]["differences"][0]["after_enabled"], false);
+    guard(&[
+        "sync-catalog",
+        PROJECT,
+        "cedar",
+        "--target",
+        "second",
+        "--group",
+        "exposure",
+    ]);
+    assert_eq!(raster("second"), original);
+    assert_eq!(state()[1]["development"]["light_enabled"], false);
+    assert_eq!(state()[1]["development"]["temperature"], 6500);
+    guard(&["develop", PROJECT, "second", "--light-enabled", "true"]);
+    let light_only = raster("second");
+
+    guard(&[
+        "develop",
+        PROJECT,
+        "cedar",
+        "--white-balance-enabled",
+        "false",
+    ]);
+    assert_eq!(raster("cedar"), original);
+    guard(&["develop", PROJECT, "cedar", "--light-enabled", "true"]);
+    assert_eq!(raster("cedar"), light_only);
+    assert_eq!(state()[0]["development"]["temperature"], 4300);
+    guard(&[
+        "develop",
+        PROJECT,
+        "cedar",
+        "--white-balance-enabled",
+        "true",
+    ]);
+    let fully_enabled = raster("cedar");
+    let preview = guard(&["preview-develop-variant", PROJECT, "cedar", "muted"]);
+    assert_eq!(preview["after"]["global"]["light_enabled"], false);
+    assert_eq!(preview["after"]["global"]["exposure"], 1.25);
+    guard(&["restore-develop-variant", PROJECT, "cedar", "muted"]);
+    assert_eq!(raster("cedar"), white_balance);
+    guard(&["undo", PROJECT]);
+    assert_eq!(raster("cedar"), fully_enabled);
+    guard(&["redo", PROJECT]);
+    assert_eq!(raster("cedar"), white_balance);
+    assert_eq!(state()[0]["development"]["light_enabled"], false);
+    assert_eq!(raster("second"), light_only);
+}
