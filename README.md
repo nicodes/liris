@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 32cb47c1b0171ad2383d2d8411884420bb4155241dda1590959e15ea41470ab6 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: cc337ca2bc529ddad9f0f98f378cbb5190db4bd2bdeb70ebfb85a6a6cc6463d2 -->
 
 # Liris
 
@@ -908,6 +908,19 @@ liris sculpt export-stencil card.json checked.svg --if-revision 0
 An SVG may carry inert `class` attributes. The Stencil importer does not apply stylesheets. Supported inline paint, transforms and visibility still apply. Hidden and unpainted geometry contribute no cuts. Use solid, closed outline strokes for cut paths. An explicit `data-layer`, `data-kind` or `data-operation` value must be `cut`. Export engravings, guides, registration marks and other non-cut layers separately.
 
 A marked stroke-only outline uses even-odd nesting when its SVG supplies no local or inherited fill rule. This makes a closed contour inside another contour a hole. An explicit SVG fill rule still takes precedence. Unmarked SVG keeps its usual fill rule. Scripts, links, stylesheets, unsupported effects and dashed cut strokes are refused. Use **Replace saved stencil** or `--replace true --if-revision N` when replacing an existing stencil.
+
+### Annotate a material graph
+
+In **Sculpt → Material graph**, open **Graph comments**. Create a comment with text and signed X/Y coordinates, then save. Select a saved comment or its board card to edit the text and position. You can also drag a saved card to move it. Delete a comment through the panel. The graph’s Undo and Redo cover each saved comment edit.
+
+```text
+liris sculpt add-material-comment surface.json grain --text 'Compare the roughness here' --x 28 --y 140 --if-revision 1
+liris sculpt set-material-comment surface.json grain --x -30 --y 180 --if-revision 2
+liris sculpt read-material-comments surface.json --if-revision 3
+liris sculpt remove-material-comment surface.json grain --if-revision 3
+```
+
+Comments stay in the native project and preserve all rendered maps. Text may contain tabs and multiple lines. Each material graph can store up to 32 comments. SBS preflight reports that graph comments are omitted and requires explicit acknowledgment before export.
 
 ### Lay out selected material nodes
 

@@ -234,3 +234,80 @@
 .material-bypass p {
   margin: 0;
 }
+
+#material-comments {
+  min-width: 0;
+  margin-block: .5rem;
+  padding: .55rem;
+  border: 1px solid #566072;
+  border-radius: .4rem;
+}
+
+#material-comments summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+#material-comments form {
+  display: grid;
+  gap: .45rem;
+  margin-top: .5rem;
+}
+
+.material-comment-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .45rem;
+  margin-top: .35rem;
+}
+
+#material-comments label {
+  display: grid;
+  gap: .25rem;
+  min-width: 0;
+}
+
+#material-comments :is(input,select,textarea) {
+  width: 100%;
+  min-width: 0;
+}
+
+#material-comment-cards {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+#material-comment-cards .material-comment-card {
+  position: absolute;
+  box-sizing: border-box;
+  z-index: 3;
+  width: 208px;
+  height: 104px;
+  padding: .5rem;
+  display: grid;
+  align-content: start;
+  gap: .25rem;
+  text-align: left;
+  overflow: hidden;
+  pointer-events: auto;
+  touch-action: none;
+  background: #403725;
+  color: #ffe6aa;
+  border: 1px solid #a48a51;
+  cursor: grab;
+}
+
+.material-comment-card[aria-pressed="true"] {
+  outline: 2px solid #f7cd78;
+}
+
+.material-comment-card span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

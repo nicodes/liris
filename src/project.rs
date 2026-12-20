@@ -3420,12 +3420,14 @@ impl ProjectFile {
                             change,
                             Change::EditMaterial {
                                 edit: crate::sculpt::procedural::MaterialEdit::SetNodeBypass { .. }
+                                    | crate::sculpt::procedural::MaterialEdit::Comments { .. }
                             }
                         )
                     })
                 {
                     return Err(ProjectError::InvalidEdit(
-                        "Material node bypass requires an expected revision".into(),
+                        "Material node bypass and graph comments require an expected revision"
+                            .into(),
                     ));
                 }
                 if expected_revision.is_none()

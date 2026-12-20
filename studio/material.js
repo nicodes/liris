@@ -69,8 +69,9 @@ const SculptMaterials = (() => {
               <span id="material-wire-status" role="status"></span>
             </div>
             <div class="material-canvas" id="material-canvas" aria-label="Graph board">
-              <div id="material-cards"><canvas id="material-wires" aria-hidden="true"></canvas><div id="material-nodes"></div></div>
+              <div id="material-cards"><canvas id="material-wires" aria-hidden="true"></canvas><div id="material-nodes"></div><div id="material-comment-cards"></div></div>
             </div>
+            ${MaterialComments.markup()}
             <section id="material-inspector" class="material-inspector" aria-label="Node inspector"></section>
           </section>
           <section class="material-preview" aria-label="Material preview">
@@ -99,9 +100,10 @@ const SculptMaterials = (() => {
     dialog = $('#material-dialog')
     MaterialSbs.mount(context)
     MaterialLayout.mount(context)
+    MaterialComments.mount({...context,busy:()=>saving})
     for (const button of document.querySelectorAll('[data-open-material-graph]')) button.addEventListener('click',open)
     dialog.addEventListener('click',click)
-    dialog.addEventListener('submit',submit)
+    dialog.addEventListener('submit',event=>{if(event.target.id!=='material-comment-form')submit(event)})
     dialog.addEventListener('change',change)
     dialog.addEventListener('input',event => {
       if (event.target.matches('#material-yaw, #material-pitch')) {
@@ -111,6 +113,7 @@ const SculptMaterials = (() => {
       }
     })
     dialog.addEventListener('close',releasePreview)
+    dialog.addEventListener('close',MaterialComments.reset)
     dialog.addEventListener('keydown',event => {
       if (event.key === 'Escape' && wire) {
         event.preventDefault()
@@ -177,6 +180,7 @@ const SculptMaterials = (() => {
     arrange.disabled = material.nodes.length < 2
     dialog.querySelector('[data-material-action="layout"]').disabled = material.nodes.length < 2
     arrange.textContent = overlaps ? 'Separate overlapping nodes' : 'Arrange nodes'
+    MaterialComments.sync()
     redrawCards()
     renderInspector()
     renderControls()
@@ -187,7 +191,8 @@ const SculptMaterials = (() => {
   }
 
   function positionOf(node) {
-    const [left,top] = graph().nodes.reduce(([x,y],item) => [Math.min(x,item.at[0]),Math.min(y,item.at[1])],[0,0])
+    const material=graph()
+    const [left,top] = [...material.nodes,...(material.comments||[])].reduce(([x,y],item) => [Math.min(x,item.at[0]),Math.min(y,item.at[1])],[0,0])
     return [node.at[0]-left+12,node.at[1]-top+12]
   }
 
@@ -208,8 +213,9 @@ const SculptMaterials = (() => {
         <button type="button" class="material-out" data-material-source="${html(node.id)}" aria-label="${html(node.label)} output">${ports.output}<i></i></button>
       </article>`
     }).join('')
-    cards().style.width = width+'px'
-    cards().style.height = height+'px'
+    const [commentWidth,commentHeight]=MaterialComments.paint(positionOf)
+    cards().style.width = Math.max(width,commentWidth)+'px'
+    cards().style.height = Math.max(height,commentHeight)+'px'
     $('#material-nodes').innerHTML = markup
     renderWireState()
     drawWires()

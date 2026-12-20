@@ -31,6 +31,7 @@ mod level_controls_cli;
 mod markers_cli;
 mod master_cli;
 mod material_cli;
+mod material_comments_cli;
 mod material_sbs_cli;
 mod object_blend_cli;
 mod org_cli;
@@ -554,6 +555,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         && let Some(description) = sketch_cli::describe(verb)
             .or_else(|| sketch_dxf_cli::describe(verb))
             .or_else(|| stencil_cli::describe(verb))
+            .or_else(|| material_comments_cli::describe(verb))
             .or_else(|| material_cli::describe(verb))
             .or_else(|| material_sbs_cli::describe(verb))
     {
@@ -6375,6 +6377,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Video && video::multicam::VERBS.contains(&op.as_str()) {
         return video::multicam::run(&op, &project, &input);
+    }
+    if workspace == Workspace::Sculpt && material_comments_cli::VERBS.contains(&op.as_str()) {
+        return material_comments_cli::run(&op, &project, &input);
     }
     if workspace == Workspace::Sculpt && material_cli::VERBS.contains(&op.as_str()) {
         return material_cli::run(&op, &project, &input);

@@ -13,6 +13,7 @@ use super::Document;
 use crate::{presentation::validate_name, valid_layer_id};
 
 pub(crate) mod bypass;
+pub(crate) mod comments;
 pub(crate) mod controls;
 mod evaluate;
 pub(crate) mod layout;
@@ -82,6 +83,12 @@ pub(crate) struct MaterialGraph {
     controls: Vec<controls::Control>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     control_presets: controls::Presets,
+    #[serde(
+        default,
+        deserialize_with = "comments::deserialize",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    comments: Vec<comments::Comment>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -307,6 +314,7 @@ impl MaterialGraph {
             outputs: BTreeMap::new(),
             controls: Vec::new(),
             control_presets: BTreeMap::new(),
+            comments: Vec::new(),
         }
     }
 
@@ -532,6 +540,7 @@ impl MaterialGraph {
 
     pub(crate) fn validate(&self) -> Result<(), String> {
         self.plan()?;
+        self.validate_comments()?;
         self.validate_control_presets()
     }
 
@@ -688,6 +697,9 @@ pub(crate) enum MaterialEdit {
     Controls {
         edit: controls::Edit,
     },
+    Comments {
+        edit: comments::Edit,
+    },
     AddNode {
         id: String,
         label: String,
@@ -759,6 +771,7 @@ impl Document {
             Arrange {} => graph.arrange()?,
             Layout { layout } => graph.edit_layout(&layout)?,
             Controls { edit } => graph.edit_controls(edit)?,
+            Comments { edit } => graph.edit_comments(edit)?,
             AddNode {
                 id,
                 label,

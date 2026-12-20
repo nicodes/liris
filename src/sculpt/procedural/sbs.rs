@@ -110,6 +110,9 @@ fn export_graph(graph: &MaterialGraph) -> Result<(Cow<'_, MaterialGraph>, Diagno
     if !graph.control_presets.is_empty() {
         diagnostics.loss("SBS omits saved material control presets.");
     }
+    if !graph.comments.is_empty() {
+        diagnostics.loss("SBS export omits saved material graph comments.");
+    }
     Ok((flat, diagnostics))
 }
 

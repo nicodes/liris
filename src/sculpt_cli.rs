@@ -28,6 +28,10 @@ pub(crate) mod physics;
 pub(crate) mod rigging;
 
 pub(super) const VERBS: &[&str] = &[
+    "read-material-comments",
+    "add-material-comment",
+    "set-material-comment",
+    "remove-material-comment",
     "read-sbs",
     "read-detail-source",
     "read-texture-decals",
