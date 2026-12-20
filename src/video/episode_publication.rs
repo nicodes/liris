@@ -1,8 +1,9 @@
-use std::path::Path;
+use std::{io::Read, path::Path};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use liris::{
-    CaptionFormat, ProjectEdit, ProjectError, ProjectFile, Snapshot, episode::PublicationEdit,
+    CaptionFormat, ProjectEdit, ProjectError, ProjectFile, Snapshot,
+    episode::{CaptionPassEdit, CaptionPassSpec, PublicationEdit},
     recordings::RecordingRoot,
 };
 use serde::Deserialize;
@@ -16,13 +17,25 @@ pub(crate) const VERBS: &[&str] = &[
     "export-episode-captions",
     "export-episode-metadata",
     "preview-episode-caption",
+    "read-episode-caption-pass",
+    "preview-episode-caption-pass",
+    "edit-episode-caption-pass",
 ];
-pub(crate) const MAX_BODY: usize = 32 * 1024;
+pub(crate) const MAX_BODY: usize = 320 * 1024;
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
     Read,
+    CaptionPassRead {
+        clip: String,
+    },
+    CaptionPassPreview {
+        pass: CaptionPassSpec,
+    },
+    CaptionPassEdit {
+        edit: CaptionPassEdit,
+    },
     Edit {
         edit: PublicationEdit,
     },
@@ -44,6 +57,24 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             "",
             "Read approved caption cues, source evidence, chapter times and publication copy.",
             "publication.json --if-revision 7",
+        ),
+        "read-episode-caption-pass" => (
+            false,
+            " --clip ID",
+            "Read the current clip-relative caption basis, saved pass and hidden corrections.",
+            "publication.json --clip harbor --if-revision 7",
+        ),
+        "preview-episode-caption-pass" => (
+            false,
+            " --spec JSON|-",
+            "Review the complete replacement, coverage gaps and hidden corrections. A ready preview returns a review token for the exact revision and input.",
+            r#"publication.json --spec '{"clip":"harbor","cues":[{"id":"opening","start_us":0,"end_us":1300000,"text":"Harbor lights turn on."}]}' --if-revision 7"#,
+        ),
+        "edit-episode-caption-pass" => (
+            false,
+            " --spec JSON|-",
+            "Apply the exact reviewed pass, or clear the saved pass and restore generated cues and their corrections. Neither operation changes the transcript or the approved edit.",
+            r#"publication.json --spec '{"action":"clear","clip":"harbor"}' --if-revision 8"#,
         ),
         "edit-episode-publication" => (
             false,
@@ -78,6 +109,10 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     let mut options = vec![option("if-revision", "nonnegative-integer", true)];
     match verb {
         "edit-episode-publication" => options.push(option("spec", "json", true)),
+        "read-episode-caption-pass" => options.push(option("clip", "approved-clip-id", true)),
+        "preview-episode-caption-pass" | "edit-episode-caption-pass" => {
+            options.push(option("spec", "bounded-json-or-stdin", true))
+        }
         "export-episode-captions" => options.push(option("format", "srt|vtt", true)),
         "preview-episode-caption" => options.extend([
             option("frame", "zero-based-episode-frame", true),
@@ -89,7 +124,13 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     Some(
         json!({"verb":verb,"syntax":format!("liris video {verb} PROJECT{}{} --if-revision N",if output {" OUTPUT|-"} else {""},flags),
             "examples":[format!("liris video {verb} {example}")],"arguments":arguments,"options":options,"behavior":behavior,
-            "timebase":"Integer microseconds on the approved episode clock. Cue ends are exclusive.",
+            "timebase":if verb.ends_with("-caption-pass") {
+                "Cue times are integer microseconds relative to the approved clip's playable start. Ends are exclusive."
+            } else { "Integer microseconds on the approved episode clock. Cue ends are exclusive." },
+            "caption_pass":{"maximum_cues":512,"characters_per_line":42,"lines":2,"maximum_utf8_bytes_per_cue":400,
+                "coverage":"Coverage gaps block approval unless allow_uncovered is true. List the exact displayed acknowledge_corrections IDs to hide them until clear.",
+                "approval":{"action":"apply","pass":"same reviewed spec","review":"preview review token"}},
+
         }),
     )
 }
@@ -123,7 +164,8 @@ pub(crate) fn run(verb: &str, argv: &[String]) -> Result<Option<Value>> {
     }
     let mut revision = None;
     let mut format = None;
-    let mut spec = None;
+    let mut spec: Option<Value> = None;
+    let mut clip = None;
     let mut frame = None;
     let mut burn = None;
     let mut root = None;
@@ -135,12 +177,35 @@ pub(crate) fn run(verb: &str, argv: &[String]) -> Result<Option<Value>> {
             "--format" if format.is_none() && verb == "export-episode-captions" => {
                 format = Some(CaptionFormat::parse(&pair[1])?)
             }
+            "--clip" if clip.is_none() && verb == "read-episode-caption-pass" => {
+                clip = Some(pair[1].clone())
+            }
             "--spec"
                 if spec.is_none()
-                    && verb == "edit-episode-publication"
-                    && pair[1].len() <= MAX_BODY =>
+                    && matches!(
+                        verb,
+                        "edit-episode-publication"
+                            | "preview-episode-caption-pass"
+                            | "edit-episode-caption-pass"
+                    ) =>
             {
-                spec = Some(serde_json::from_str(&pair[1]).map_err(|error| error.to_string())?)
+                let raw = if pair[1] == "-" && verb != "edit-episode-publication" {
+                    let mut bytes = Vec::new();
+                    std::io::stdin()
+                        .lock()
+                        .take((MAX_BODY + 1) as u64)
+                        .read_to_end(&mut bytes)
+                        .map_err(|error| error.to_string())?;
+                    bytes
+                } else {
+                    pair[1].as_bytes().to_vec()
+                };
+                if raw.len() > MAX_BODY
+                    || (verb == "edit-episode-publication" && raw.len() > 32 * 1024)
+                {
+                    return Err("Episode publication specification exceeds its input limit".into());
+                }
+                spec = Some(serde_json::from_slice(&raw).map_err(|error| error.to_string())?);
             }
             "--frame" if frame.is_none() && verb == "preview-episode-caption" => {
                 frame = Some(pair[1].parse::<u32>().map_err(|_| invalid())?)
@@ -189,7 +254,19 @@ pub(crate) fn run(verb: &str, argv: &[String]) -> Result<Option<Value>> {
     let request = match verb {
         "read-episode-publication" => Request::Read,
         "edit-episode-publication" => Request::Edit {
-            edit: spec.ok_or_else(invalid)?,
+            edit: serde_json::from_value(spec.ok_or_else(invalid)?)
+                .map_err(|error| error.to_string())?,
+        },
+        "read-episode-caption-pass" => Request::CaptionPassRead {
+            clip: clip.ok_or_else(invalid)?,
+        },
+        "preview-episode-caption-pass" => Request::CaptionPassPreview {
+            pass: serde_json::from_value(spec.ok_or_else(invalid)?)
+                .map_err(|error| error.to_string())?,
+        },
+        "edit-episode-caption-pass" => Request::CaptionPassEdit {
+            edit: serde_json::from_value(spec.ok_or_else(invalid)?)
+                .map_err(|error| error.to_string())?,
         },
         "preview-episode-caption" => Request::Frame {
             frame: frame.ok_or_else(invalid)?,
@@ -233,6 +310,28 @@ pub(crate) fn execute(
         return Ok(value);
     }
     let request = match request {
+        Request::CaptionPassRead { clip } => {
+            let pass = snapshot
+                .document
+                .read_episode_caption_pass(&clip)
+                .map_err(invalid)?;
+            return Ok(json!({"revision":revision,"caption_pass":pass}));
+        }
+        Request::CaptionPassPreview { pass } => {
+            let pass = snapshot
+                .document
+                .preview_episode_caption_pass(&pass, revision)
+                .map_err(invalid)?;
+            return Ok(json!({"revision":revision,"caption_pass":pass}));
+        }
+        Request::CaptionPassEdit { edit } => {
+            let saved = file.update(Some(revision), ProjectEdit::EpisodeCaptionPass(edit))?;
+            let preview = saved
+                .document
+                .preview_episode_publication()
+                .map_err(invalid)?;
+            return Ok(json!({"revision":saved.revision,"publication":preview}));
+        }
         Request::Edit { edit } => {
             let saved = file.update(Some(revision), ProjectEdit::EpisodePublication(edit))?;
             let preview = saved

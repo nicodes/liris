@@ -9,7 +9,7 @@ use crate::{
     },
 };
 
-const MAX_CUES: usize = 4_000;
+pub(super) const MAX_CUES: usize = 4_000;
 const LINE: usize = 42;
 const MAX_CUE_US: u64 = 5_000_000;
 const GAP_US: u64 = 1_000_000;
@@ -31,8 +31,13 @@ pub(super) fn frame_us(frame: u32, clock: RecordingRational) -> u64 {
         as u64
 }
 
-fn sample_us(sample: u64) -> u64 {
+pub(super) fn sample_us(sample: u64) -> u64 {
     (u128::from(sample) * 1_000_000 / u128::from(EPISODE_SAMPLE_RATE)) as u64
+}
+
+pub(crate) fn frame_at_or_after(us: u64, clock: RecordingRational) -> u32 {
+    (u128::from(us) * u128::from(clock.numerator))
+        .div_ceil(1_000_000 * u128::from(clock.denominator)) as u32
 }
 
 fn movie_time(clip: &ResolvedEpisodeClip, source_us: u64) -> u64 {

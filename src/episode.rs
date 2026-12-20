@@ -3,9 +3,11 @@ pub mod audio;
 pub mod brand;
 pub mod graphics;
 mod publication;
+pub(crate) use publication::frame_at_or_after;
 mod speech;
 pub mod thumbnail;
 pub use publication::{
+    CaptionPassCue, CaptionPassEdit, CaptionPassReview, CaptionPassSpec, CaptionPassStatus,
     EpisodeCue, MetadataField, PublicationChapter, PublicationCue, PublicationEdit,
     PublicationFrame, PublicationPreview, PublicationText,
 };

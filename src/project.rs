@@ -1818,6 +1818,7 @@ pub enum ProjectEdit {
     ThumbnailCrop(crate::episode::thumbnail::ThumbnailCrop),
     EpisodeAudio(Option<Box<crate::episode::audio::EpisodeAudioSettings>>),
     EpisodePublication(crate::episode::PublicationEdit),
+    EpisodeCaptionPass(crate::episode::CaptionPassEdit),
     EpisodeGraphics(crate::episode::graphics::GraphicEdit),
     EpisodeProduct(Box<crate::episode::graphics::ProductEdit>),
     PlaceSmart(PreparedSmart, String, f64, f64),
@@ -3449,6 +3450,18 @@ impl ProjectFile {
                     .edit_episode(*edit, project.revision, revision)
                     .map_err(ProjectError::InvalidEdit)?;
                 edited.validate().map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::EpisodeCaptionPass(edit) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Episode caption passes require an expected revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .edit_episode_caption_pass(project.revision, edit)
+                    .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }
             ProjectEdit::EpisodePublication(edit) => {

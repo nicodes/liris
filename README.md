@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6316643af46ffb756eeabe6deb98a8552373c842a1b66dcb6cc0ae4489cb662b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5bf27b0166f1bd624f4c0fbf6cd5329f26b8ed38559247ef927b6214ad0e8ddd -->
 
 # Liris
 
@@ -280,6 +280,20 @@ liris draw sample motion.json --frame 4
 ```
 
 The outgoing key owns the curve. X and Y are separate. Other channels keep their existing hold, cubic and preset easing. Preview before choosing **Apply easing**. Undo restores the previous curve. Native projects retain the editable points, while frame-based animation exports contain their sampled motion.
+
+### Review a caption pass for one Episode clip
+
+In **Episode cut → Captions → Reviewed caption pass**, choose an approved clip and edit its cue JSON. Preview timing and wording before approving the whole replacement. Times are integer microseconds relative to the approved clip’s playable start. Cue ends are exclusive. Use one or two nonempty lines per cue, up to 42 characters per line.
+
+```text
+liris video read-episode-caption-pass episode.json --clip main --if-revision 7
+liris video preview-episode-caption-pass episode.json --spec - --if-revision 7 < pass.json
+liris video edit-episode-caption-pass episode.json --spec - --if-revision 7 < approval.json
+```
+
+The approval document uses `action: apply`, the exact `pass` specification and the preview’s `review` token. A pass lists a clip and its ordered cues, each with an ID, start, end and text. Overlapping or out-of-clip cues fail. Acknowledge uncovered generated timing with `allow_uncovered` and list any correction IDs to keep dormant in `acknowledge_corrections`. Clear the saved pass to restore the generated cues and their corrections.
+
+The pass feeds subtitle export, package sidecars and burned captions. Source timing or transcript changes can stale a pass. Re-review or clear it before delivering captions.
 
 ### Leave a project note
 

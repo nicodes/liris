@@ -1,5 +1,10 @@
+mod caption_pass;
 mod captions;
+pub use caption_pass::{
+    CaptionPassCue, CaptionPassEdit, CaptionPassReview, CaptionPassSpec, CaptionPassStatus,
+};
 pub use captions::EpisodeCue;
+pub(crate) use captions::frame_at_or_after;
 
 use std::path::Path;
 use std::{
@@ -18,6 +23,8 @@ use crate::{CaptionFormat, Document, ProjectError, TimelineMarkerKind, recording
 pub(super) struct Publication {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     captions: BTreeMap<String, Override>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    passes: BTreeMap<String, caption_pass::SavedPass>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     metadata: BTreeMap<MetadataField, Override>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -75,6 +82,8 @@ pub struct PublicationCue {
     pub cue: EpisodeCue,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub correction: Option<PublicationText>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reviewed_pass: bool,
 }
 
 impl PublicationCue {
@@ -109,6 +118,8 @@ pub struct PublicationPreview {
     pub public_markers: BTreeSet<String>,
     pub missing_markers: Vec<String>,
     pub missing_transcripts: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub caption_passes: Vec<CaptionPassStatus>,
 }
 
 pub struct PublicationFrame {
@@ -179,6 +190,7 @@ fn valid_basis(value: &str) -> bool {
 
 impl Publication {
     pub(super) fn validate(&self) -> Result<(), String> {
+        self.validate_caption_passes()?;
         if self.captions.len() > 4_000 || self.chapters.len() > 384 || self.markers.len() > 128 {
             return Err("Episode delivery adjustments exceed their limits".into());
         }
@@ -228,7 +240,18 @@ impl PublicationPreview {
         Ok(raw.len())
     }
 
-    pub fn sidecar(&self, format: CaptionFormat) -> Result<String, String> {
+    fn validate_caption_pass_delivery(&self) -> Result<(), String> {
+        if self.caption_passes.iter().any(|pass| pass.state == "stale") {
+            return Err("Review or clear stale caption passes before delivering captions".into());
+        }
+        if self.cues.len() > captions::MAX_CUES {
+            return Err("The effective caption list exceeds 4,000 cues".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_caption_delivery(&self) -> Result<(), String> {
+        self.validate_caption_pass_delivery()?;
         if !self.removed_corrections.is_empty()
             || self
                 .cues
@@ -237,6 +260,11 @@ impl PublicationPreview {
         {
             return Err("Review the stale caption corrections before exporting".into());
         }
+        Ok(())
+    }
+
+    pub fn sidecar(&self, format: CaptionFormat) -> Result<String, String> {
+        self.validate_caption_delivery()?;
         if self.cues.is_empty() {
             return Err("No approved spoken ranges have caption timing".into());
         }
@@ -282,6 +310,9 @@ impl Document {
         let (output, recording, source_time_us) = self.publication_source_time(frame)?;
         let time = captions::frame_us(frame, output.clock);
         let preview = self.preview_episode_publication()?;
+        if burn {
+            preview.validate_caption_pass_delivery()?;
+        }
         let cue = preview
             .cues
             .into_iter()
@@ -409,16 +440,29 @@ impl Document {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let cues: Vec<_> = generated
-            .into_iter()
-            .map(|cue| {
-                let correction = state
-                    .captions
-                    .get(&cue.id)
-                    .map(|changed| text_view(&cue.text, &digest(&cue), Some(changed)));
-                PublicationCue { cue, correction }
-            })
-            .collect();
+        let (mut cues, caption_passes, replaced) =
+            caption_pass::effective(self, &approved, state, &generated);
+        let mut dormant = BTreeSet::new();
+        for pass in caption_passes.iter().filter(|pass| pass.state == "active") {
+            dormant.extend(pass.hidden_corrections.iter().map(|item| item.id.as_str()));
+        }
+        cues.extend(
+            generated
+                .into_iter()
+                .filter(|cue| !replaced.contains(&cue.clip))
+                .map(|cue| {
+                    let correction = state
+                        .captions
+                        .get(&cue.id)
+                        .map(|changed| text_view(&cue.text, &digest(&cue), Some(changed)));
+                    PublicationCue {
+                        cue,
+                        correction,
+                        reviewed_pass: false,
+                    }
+                }),
+        );
+        cues.sort_by_key(|cue| (cue.cue.start_us, cue.cue.end_us));
         let removed = |input: &BTreeMap<String, Override>, exists: &dyn Fn(&str) -> bool| {
             input
                 .iter()
@@ -430,7 +474,7 @@ impl Document {
                 .collect()
         };
         let removed_corrections = removed(&state.captions, &|id| {
-            cues.iter().any(|cue| cue.cue.id == id)
+            dormant.contains(id) || cues.iter().any(|cue| cue.cue.id == id)
         });
         let removed_chapters = removed(&state.chapters, &|id| {
             chapters.iter().any(|chapter| chapter.id == id)
@@ -445,6 +489,7 @@ impl Document {
             public_markers: state.markers.clone(),
             missing_markers,
             missing_transcripts,
+            caption_passes,
         })
     }
 
@@ -466,6 +511,9 @@ impl Document {
                     .iter()
                     .find(|cue| cue.cue.id == id)
                     .ok_or("Unknown delivered caption cue")?;
+                if cue.reviewed_pass {
+                    return Err("Revise the reviewed caption pass to change this cue".into());
+                }
                 state.captions.insert(
                     id,
                     Override {

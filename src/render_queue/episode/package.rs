@@ -324,17 +324,8 @@ fn publication_files(
 ) -> Result<(Vec<Sidecar>, Vec<DeliveryCaptionCue>), String> {
     let mut files = Vec::new();
     let mut cues = Vec::new();
-    if !publication.removed_corrections.is_empty()
-        || publication.cues.iter().any(|cue| {
-            cue.correction
-                .as_ref()
-                .is_some_and(|correction| correction.stale)
-        })
-    {
-        report.blockers.push(
-            "Review stale or orphaned caption corrections on the approved cut before packaging."
-                .into(),
-        );
+    if let Err(reason) = publication.validate_caption_delivery() {
+        report.blockers.push(reason);
     } else if publication.cues.is_empty() {
         report.omitted.push(EpisodePackageOmission {
             items: &["captions.srt","captions.vtt"],

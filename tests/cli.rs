@@ -1003,6 +1003,172 @@ fn episode_publication_retimes_approved_speech_and_flags_independent_copy_overri
 }
 
 #[test]
+fn episode_caption_pass_reviews_atomic_timing_edits_keeps_corrections_and_blocks_stale_delivery() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    support::transcript::recording(&workspace.0.join(PROJECT));
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("video", args);
+    video(&["set-timeline", PROJECT, "--fps", "24", "--frames", "120"]);
+    let transcript = json!({"language":"en","segments":[
+        {"start":0.30,"end":1.20,"text":"Now assemble the picture","words":[
+            {"word":"Now","start":0.30,"end":0.48},
+            {"word":"assemble","start":0.50,"end":0.70},
+            {"word":"the","start":0.72,"end":0.81},
+            {"word":"picture","start":0.87,"end":1.20}
+        ]},
+        {"start":2.2,"end":2.6,"text":"Check the result"}
+    ]});
+    fs::write(workspace.0.join("voice.json"), transcript.to_string()).unwrap();
+    video(&[
+        "import-transcript",
+        PROJECT,
+        "take",
+        "voice.json",
+        "--if-revision",
+        "1",
+    ]);
+    let revision = || video(&["inspect", PROJECT])["revision"].to_string();
+    let spec = |verb: &str, edit: &Value| {
+        video(&[
+            verb,
+            PROJECT,
+            "--spec",
+            &edit.to_string(),
+            "--if-revision",
+            &revision(),
+        ])
+    };
+    let refuse = |verb: &str, edit: &Value| {
+        fail(&[
+            verb,
+            PROJECT,
+            "--spec",
+            &edit.to_string(),
+            "--if-revision",
+            &revision(),
+        ])
+    };
+    spec(
+        "save-episode-draft",
+        &json!({"brief":{"audience":"Demo","target_duration_us":2_000_000},
+        "clips":[{"id":"main","source":{"recording":"take","start_us":400000,"end_us":1500000},"reason":"Opening"},
+        {"id":"after","source":{"recording":"take","start_us":2100000,"end_us":2900000},"reason":"Conclusion"}]}),
+    );
+    for id in ["main", "after"] {
+        spec(
+            "edit-episode-choice",
+            &json!({"action":"decide","id":id,"decision":"accepted"}),
+        );
+    }
+    video(&["apply-episode", PROJECT, "--if-revision", &revision()]);
+    let publication = || {
+        video(&[
+            "read-episode-publication",
+            PROJECT,
+            "--if-revision",
+            &revision(),
+        ])["publication"]
+            .clone()
+    };
+    let before = publication();
+    let correction_id = before["cues"][0]["id"].as_str().unwrap();
+    assert_eq!(before["cues"][0]["text"], "assemble the picture");
+    spec(
+        "edit-episode-publication",
+        &json!({"action":"caption","id":correction_id,"text":"Assemble the image"}),
+    );
+    let program =
+        || video(&["read-episode", PROJECT, "--if-revision", &revision()])["program"].clone();
+    let approved = program();
+    let mut pass = json!({"clip":"main","cues":[
+        {"id":"lead","start_us":0,"end_us":420000,"text":"Now assemble"},
+        {"id":"object","start_us":460000,"end_us":760000,"text":"the picture"}
+    ]});
+    let preview = |pass: &Value| spec("preview-episode-caption-pass", pass)["caption_pass"].clone();
+    let saved_file = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let refused = preview(&pass);
+    assert_eq!(refused["blockers"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        refused["hidden_corrections"][0]["text"],
+        "Assemble the image"
+    );
+    assert!(!refused["uncovered"].as_array().unwrap().is_empty());
+    assert!(refused["review"].is_null());
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), saved_file);
+    let mut overlap = pass.clone();
+    overlap["cues"][1]["start_us"] = json!(400000);
+    refuse("preview-episode-caption-pass", &overlap);
+    let mut outside = pass.clone();
+    outside["cues"][1]["end_us"] = json!(1_550_000);
+    refuse("preview-episode-caption-pass", &outside);
+    pass["allow_uncovered"] = json!(true);
+    pass["acknowledge_corrections"] = json!([correction_id]);
+    let exact = preview(&pass);
+    let approve = json!({"action":"apply","pass":pass,"review":exact["review"]});
+    let mut mismatch = approve.clone();
+    mismatch["pass"]["cues"][0]["text"] = json!("Different words");
+    refuse("edit-episode-caption-pass", &mismatch);
+    spec("edit-episode-caption-pass", &approve);
+    assert_eq!(program(), approved);
+    let effective = publication();
+    assert_eq!(effective["cues"][0]["id"], "pass:main:lead");
+    assert_eq!(effective["cues"][0]["start_us"], 0);
+    assert_eq!(effective["cues"][1]["text"], "the picture");
+    assert_eq!(effective["cues"][2], before["cues"][1]);
+    assert_eq!(effective["caption_passes"][0]["state"], "active");
+    assert_eq!(effective["removed_corrections"], json!([]));
+    for (format, name) in [("srt", "captions.srt"), ("vtt", "captions.vtt")] {
+        video(&[
+            "export-episode-captions",
+            PROJECT,
+            name,
+            "--format",
+            format,
+            "--if-revision",
+            &revision(),
+        ]);
+        let text = fs::read_to_string(workspace.0.join(name)).unwrap();
+        assert!(text.contains("Now assemble") && text.contains("Check the result"));
+        assert!(!text.contains("Assemble the image"));
+    }
+    spec(
+        "edit-episode-caption-pass",
+        &json!({"action":"clear","clip":"main"}),
+    );
+    assert_eq!(
+        publication()["cues"][0]["correction"]["text"],
+        "Assemble the image"
+    );
+    video(&["undo", PROJECT, "--if-revision", &revision()]);
+    assert_eq!(publication()["cues"][0]["text"], "Now assemble");
+    video(&[
+        "review-episode-draft",
+        PROJECT,
+        "--if-revision",
+        &revision(),
+    ]);
+    spec(
+        "edit-episode-choice",
+        &json!({"action":"trim","id":"main","start_us":450000,"end_us":1500000}),
+    );
+    video(&["apply-episode", PROJECT, "--if-revision", &revision()]);
+    assert_eq!(publication()["caption_passes"][0]["state"], "stale");
+    fail(&[
+        "export-episode-captions",
+        PROJECT,
+        "stale.srt",
+        "--format",
+        "srt",
+        "--if-revision",
+        &revision(),
+    ]);
+    assert!(!workspace.0.join("stale.srt").exists());
+    video(&["undo", PROJECT, "--if-revision", &revision()]);
+    assert_eq!(publication()["caption_passes"][0]["state"], "active");
+}
+
+#[test]
 fn episode_speech_keeps_the_preferred_take_and_corrects_words_without_recutting() {
     let workspace = Workspace::new();
     workspace.create_project();

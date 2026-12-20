@@ -174,15 +174,7 @@ impl<'a> Overlays<'a> {
 
 fn approved_captions(doc: &Document) -> Result<Vec<PublicationCue>, String> {
     let publication = doc.preview_episode_publication()?;
-    if !publication.removed_corrections.is_empty()
-        || publication.cues.iter().any(|cue| {
-            cue.correction
-                .as_ref()
-                .is_some_and(|correction| correction.stale)
-        })
-    {
-        return Err("Review stale caption corrections before burning episode captions".into());
-    }
+    publication.validate_caption_delivery()?;
     if publication.cues.is_empty() {
         return Err("No approved captions can be burned into this episode".into());
     }
@@ -197,10 +189,7 @@ struct Captions {
 
 impl Captions {
     fn new(cues: Vec<PublicationCue>, clock: RecordingRational, size: [u32; 2]) -> Self {
-        let frame_at_or_after = |us: u64| {
-            (u128::from(us) * u128::from(clock.numerator))
-                .div_ceil(1_000_000 * u128::from(clock.denominator)) as u32
-        };
+        let frame_at_or_after = |us| crate::episode::frame_at_or_after(us, clock);
         let mut items: Vec<_> = cues
             .into_iter()
             .map(|cue| {

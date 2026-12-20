@@ -4929,3 +4929,8 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 .video-ease-point input{width:100%;min-width:0}
 .video-ease-point button{grid-column:1/-1;justify-self:start}
 .video-ease-points>button{justify-self:start}
+
+#episode-publication-pass-form{display:grid;gap:6px;min-width:0}
+#episode-publication-pass-clip,#episode-publication-pass-cues{box-sizing:border-box;width:100%;min-width:0}
+#episode-publication-pass-cues{font-family:monospace}
+#episode-publication-pass-report{max-height:240px;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap}
