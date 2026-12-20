@@ -11,7 +11,7 @@ use crate::{present, valid_layer_id};
 mod inserts;
 mod render;
 mod routing;
-mod sidechain;
+pub(crate) mod sidechain;
 use inserts::Insert;
 pub use inserts::mixer_effect_catalog;
 pub(super) use render::Render;

@@ -31,7 +31,7 @@ impl Sidechain {
     }
 }
 
-pub(super) struct Detector {
+pub(crate) struct Detector {
     threshold: f64,
     slope: f64,
     attack: f64,
@@ -41,17 +41,33 @@ pub(super) struct Detector {
 
 impl Detector {
     pub(super) fn new(settings: &Sidechain, rate: u32) -> Self {
+        Self::with_parameters(
+            settings.threshold_db,
+            settings.ratio,
+            settings.attack_ms,
+            settings.release_ms,
+            rate,
+        )
+    }
+
+    pub(crate) fn with_parameters(
+        threshold_db: f64,
+        ratio: f64,
+        attack_ms: f64,
+        release_ms: f64,
+        rate: u32,
+    ) -> Self {
         let response = |ms: f64| -(-1000.0 / (ms * f64::from(rate))).exp_m1();
         Self {
-            threshold: 10.0_f64.powf(settings.threshold_db / 20.0),
-            slope: 1.0 - settings.ratio.recip(),
-            attack: response(settings.attack_ms),
-            release: response(settings.release_ms),
+            threshold: 10.0_f64.powf(threshold_db / 20.0),
+            slope: 1.0 - ratio.recip(),
+            attack: response(attack_ms),
+            release: response(release_ms),
             envelope: 0.0,
         }
     }
 
-    pub(super) fn gain(&mut self, peak: f64) -> f64 {
+    pub(crate) fn gain(&mut self, peak: f64) -> f64 {
         let coefficient = if peak > self.envelope {
             self.attack
         } else {

@@ -21,7 +21,8 @@ pub fn audition_sample(bytes: &[u8]) -> Result<(serde_json::Value, Vec<u8>), Str
 }
 
 use bwf::Bwf;
-mod fade;
+pub(crate) mod episode_bed;
+pub(crate) mod fade;
 mod flac;
 pub use flac::FLAC_IMPORT_MAX_BYTES;
 mod lanes;

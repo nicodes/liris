@@ -13,7 +13,10 @@ use super::{JobState, lock, open_lock, private_dir, read, valid_id, write};
 use crate::{
     CodecTools, Document, MAX_FILE_BYTES, ProjectFile,
     codecs::episode::{EpisodeSource, MAX_CHUNK_BYTES, MAX_MASTER_BYTES, VideoChunk},
-    episode::EpisodeResolution,
+    episode::{
+        EpisodeResolution,
+        audio::{EPISODE_PCM_POLICY_VERSION, EpisodeAudioProcessor, prepare_episode_pcm_mix},
+    },
     recordings::RecordingRoot,
 };
 
@@ -23,7 +26,7 @@ const MAX_JOBS: usize = 16;
 const CHUNK_FRAMES: u32 = 120;
 const VERSION: u32 = 1;
 
-/// A pinned project's future audio mix, in contiguous 48 kHz stereo frames.
+/// A pinned project's audio mix, in contiguous 48 kHz stereo frames.
 pub trait EpisodePcmMix {
     fn mix(&mut self, first_sample: u64, frames: &mut [[i16; 2]]) -> Result<(), String>;
 }
@@ -40,6 +43,25 @@ pub struct EpisodePcmPipeline {
     pub version: &'static str,
     pub prepare: EpisodePcmFactory,
 }
+
+impl EpisodePcmMix for EpisodeAudioProcessor<'_> {
+    fn mix(&mut self, first_sample: u64, frames: &mut [[i16; 2]]) -> Result<(), String> {
+        EpisodeAudioProcessor::mix(self, first_sample, frames)
+    }
+}
+
+fn prepare_native_mix<'a>(
+    document: &'a Document,
+    program: &'a EpisodeResolution,
+) -> Result<Option<Box<dyn EpisodePcmMix + 'a>>, String> {
+    Ok(prepare_episode_pcm_mix(document, program)?
+        .map(|processor| Box::new(processor) as Box<dyn EpisodePcmMix + 'a>))
+}
+
+const NATIVE_PCM_PIPELINE: EpisodePcmPipeline = EpisodePcmPipeline {
+    version: EPISODE_PCM_POLICY_VERSION,
+    prepare: prepare_native_mix,
+};
 
 /// A pinned project's future graphics overlay in packed, straight-alpha RGBA.
 pub trait EpisodeRgbaOverlay {
@@ -248,7 +270,7 @@ impl EpisodeRenderQueue {
     }
 
     pub fn run(&self, id: &str, root: &RecordingRoot) -> Result<EpisodeRenderJob, String> {
-        self.run_with_pcm(id, root, None)
+        self.run_with_pcm(id, root, Some(NATIVE_PCM_PIPELINE))
     }
 
     pub fn run_with_pcm(
@@ -263,7 +285,7 @@ impl EpisodeRenderQueue {
     }
 
     pub fn start(self, id: String, root: RecordingRoot) -> Result<EpisodeRenderJob, String> {
-        self.start_with_pcm(id, root, None)
+        self.start_with_pcm(id, root, Some(NATIVE_PCM_PIPELINE))
     }
 
     pub fn start_with_pcm(

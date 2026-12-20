@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2837dc822b62b9067ad4d7508c51795b44c1f1d864d5145493c6b4a25eefc640 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 01cf346d308646a600331ae0b9861dd8e6e05095596e444d7381c6ec97561e8a -->
 
 # Liris
 
@@ -2981,6 +2981,21 @@ liris video inspect-episode-render episode.json JOB_ID
 Replace `JOB_ID` with the returned `job.id`. A running job reports verified frame and sample counts. You can run `liris video cancel-episode-render episode.json JOB_ID` from another terminal, then repeat the same run command to resume. The completed MP4 appears after inspection. A cancelled job retains its checked work beside the project. Use `liris video remove-episode-render episode.json JOB_ID` to remove a finished or cancelled job and its local working files. This leaves an exported movie in place.
 
 Keep the originals available, even if you used proxies to choose the shots. Allow extra disk space for compressed picture chunks and uncompressed audio while the job runs. Edits made after queuing require a fresh job.
+
+### Audition and mix an episode
+
+Open **Episode cut → Dialogue and mix**. Pick a short excerpt across a cut, listen to the original dialogue and the processed mix, then check the loudness, true peak and clipping report. You can adjust the settings and listen again before saving. The loudness and peak targets are reference readings. An excerpt measures just that interval.
+
+The following commands assume the approved episode at revision 6 and a local media root. They compare the same 1.5 seconds of original and processed audio without editing the project.
+
+```text
+liris video read-episode-audio episode.json
+liris video preview-episode-audio episode.json --from-sample 0 --duration-ms 1500 --output dry --if-revision 6 > original.wav
+liris video preview-episode-audio episode.json --from-sample 0 --duration-ms 1500 --spec '{"dialogue":{"noise":{"threshold_db":-45,"reduction_db":12},"fade_ms":12}}' --output processed --if-revision 6 > audition.wav
+liris video set-episode-audio episode.json --spec '{"dialogue":{"noise":{"threshold_db":-45,"reduction_db":12},"fade_ms":12}}' --if-revision 6
+```
+
+Episode time is measured in stereo sample frames at 48 kHz. Request 1 to 2,000 ms per preview. For music and sound effects, add tracks in Audio, read their IDs with `read-episode-audio` and assign them under **Mix**. Enable ducking to lower music during speech. The settings follow the approved program. Save them before queuing a new movie. Pass `--spec null` to `set-episode-audio` with the current revision to reset them.
 
 ### Open a short QuickTime movie
 

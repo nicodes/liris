@@ -2,6 +2,7 @@ pub(crate) mod animation_exchange;
 pub(crate) mod captions;
 pub(crate) mod compositions;
 pub(crate) mod episode;
+pub(crate) mod episode_audio;
 pub(crate) mod episode_render;
 pub(crate) mod expression;
 pub(crate) mod lottie;
@@ -65,6 +66,9 @@ pub(super) const VERBS: &[&str] = &[
     "list-recordings",
     "preview-recording",
     "read-episode",
+    "read-episode-audio",
+    "set-episode-audio",
+    "preview-episode-audio",
     "preview-episode",
     "save-episode-draft",
     "edit-episode-choice",

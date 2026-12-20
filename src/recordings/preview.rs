@@ -102,6 +102,25 @@ pub struct RecordingSound {
     pub sample_count: u32,
 }
 
+impl RecordingSound {
+    /// Reads the PCM from the canonical stereo WAV emitted by the recording reader.
+    pub fn pcm16_stereo(&self) -> Result<Vec<[i16; 2]>, String> {
+        let pcm = self.wav.get(44..).ok_or("Invalid recording preview WAV")?;
+        if pcm.len() as u64 != u64::from(self.sample_count) * 4 {
+            return Err("Invalid recording preview WAV length".into());
+        }
+        Ok(pcm
+            .chunks_exact(4)
+            .map(|frame| {
+                [
+                    i16::from_le_bytes([frame[0], frame[1]]),
+                    i16::from_le_bytes([frame[2], frame[3]]),
+                ]
+            })
+            .collect())
+    }
+}
+
 /// An open, verified source. A reader can serve successive seeks without rehashing
 /// the full file. Each decode checks that the same handle has remained unchanged.
 pub struct RecordingReader {

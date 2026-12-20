@@ -1,4 +1,4 @@
-/* global $, doc, jsonReply, mode, projectPrefix, reloadState */
+/* global $, EpisodeAudioStudio, doc, jsonReply, mode, projectPrefix, reloadState */
 const EpisodeStudio = (() => {
   const el = name => $('#video-episode-' + name)
   let context
@@ -73,6 +73,7 @@ const EpisodeStudio = (() => {
         <h3 id="video-episode-program-title">Approved program</h3>
         <div id="video-episode-program"></div>
       </section>
+      ${EpisodeAudioStudio.markup()}
       <p id="video-episode-status" role="status"></p>
     </dialog>`
   }
@@ -346,10 +347,12 @@ const EpisodeStudio = (() => {
       el('dialog').close()
       return
     }
+    EpisodeAudioStudio.sync({prefix:projectPrefix,revision:doc.revision})
     if (state && state.revision !== doc.revision) request({action:'read'})
   }
 
   function mount() {
+    EpisodeAudioStudio.mount()
     el('open').addEventListener('click', () => {
       context = {prefix:projectPrefix}
       state = null
@@ -358,6 +361,7 @@ const EpisodeStudio = (() => {
       clearSpeech()
       render()
       el('dialog').showModal()
+      EpisodeAudioStudio.sync({prefix:projectPrefix,revision:doc.revision})
       request({action:'read'})
     })
     el('dialog').addEventListener('close', () => {
@@ -366,6 +370,7 @@ const EpisodeStudio = (() => {
       el('dialog').setAttribute('aria-busy','false')
       el('open').focus()
       clearSpeech()
+      EpisodeAudioStudio.sync(null)
     })
     el('proposal').addEventListener('submit', event => {
       event.preventDefault()

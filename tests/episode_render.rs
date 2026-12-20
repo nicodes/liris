@@ -202,5 +202,55 @@ fn episode_render_resumes_verified_originals_without_replacing_output() {
     );
     assert_eq!(fs::read(&destination).unwrap(), bytes);
     workspace.ok(&["remove-episode-render", project, id]);
-    assert_eq!(fs::read(destination).unwrap(), bytes);
+    assert_eq!(fs::read(&destination).unwrap(), bytes);
+
+    let settings = serde_json::from_value(json!({"mix":{"dialogue_gain_db":-12.0}})).unwrap();
+    liris::ProjectFile::new(workspace.0.join(project))
+        .update(
+            Some(8),
+            liris::ProjectEdit::EpisodeAudio(Some(Box::new(settings))),
+        )
+        .unwrap();
+    let mixed = workspace.ok(&[
+        "queue-episode-render",
+        project,
+        "--filename",
+        "mixed.mp4",
+        "--if-revision",
+        "9",
+    ]);
+    let mixed_id = mixed["job"]["id"].as_str().unwrap();
+    let mixed = workspace.ok(&["run-episode-render", project, mixed_id]);
+    assert_eq!(mixed["job"]["inspection"], job["inspection"]);
+    let average = |filename: &str| {
+        let pcm = successful(
+            Command::new(&ffmpeg)
+                .current_dir(&workspace.0)
+                .args([
+                    "-v",
+                    "error",
+                    "-i",
+                    filename,
+                    "-map",
+                    "0:a",
+                    "-f",
+                    "s16le",
+                    "-c:a",
+                    "pcm_s16le",
+                    "pipe:1",
+                ])
+                .output()
+                .unwrap(),
+        );
+        let samples = pcm[4 * 4_000..4 * 14_000].chunks_exact(4);
+        samples
+            .map(|sample| f64::from(i16::from_le_bytes([sample[0], sample[1]])).abs())
+            .sum::<f64>()
+            / 10_000.0
+    };
+    let ratio = average("mixed.mp4") / average("master.mp4");
+    assert!(
+        (0.23..=0.28).contains(&ratio),
+        "Expected 12 dB attenuation, got amplitude ratio {ratio}"
+    );
 }

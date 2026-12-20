@@ -626,6 +626,12 @@ pub(super) fn help() -> Value {
             "import":{"id":"recording-id","data":{},"replace":false},"remove":{"id":"recording-id"}},
         "timebase":"Integer microseconds from the recording origin. End is exclusive.",
     });
+    help["episode_audio"] = json!({
+        "endpoint":"POST [PROJECT_PREFIX]/episode-audio?revision=N",
+        "actions":["read","save","preview"],
+        "preview":{"action":"preview","first_sample":0,"duration_ms":1000},
+        "time":"Program samples use the approved 48 kHz audio clock.",
+    });
     help["episode"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode?revision=N","actions":["read","preview","edit"],"workflow":"Preview a proposal, save a draft, review its choices and apply the accepted program."});
     help["speech"] = json!({"endpoint":"POST [PROJECT_PREFIX]/speech?revision=N","actions":["search","preview","correct"],"cli_describe":"liris video describe preview-speech-range"});
     help["episode_render"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode-render","actions":["queue","list","run","cancel","inspect","remove"],"workflow":"Queue by revision and local MP4 basename. Run or resume from verified originals and checkpoints. The master is published beside the project."});
@@ -3745,6 +3751,7 @@ enum Post {
     RecordingProxy(Option<String>, u64),
     Transcripts(Option<String>, u64),
     Episode(Option<String>, u64),
+    EpisodeAudio(Option<String>, u64),
     Speech(Option<String>, u64),
     Preferences(preferences::Request),
     Extension(extensions::Request),
@@ -3974,6 +3981,12 @@ impl Post {
             return Ok(Self::Transcripts(
                 project.map(str::to_owned),
                 required_revision(query, "Recording transcripts")?,
+            ));
+        }
+        if endpoint == "episode-audio" {
+            return Ok(Self::EpisodeAudio(
+                project.map(str::to_owned),
+                required_revision(query, "Episode audio")?,
             ));
         }
         if endpoint == "episode" {
@@ -6559,6 +6572,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/video-recording-preview.js"),
             "application/javascript; charset=utf-8",
         ),
+        "/video-episode-audio.js" => (
+            include_bytes!("../studio/video-episode-audio.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/video-episode.js" => (
             include_bytes!("../studio/video-episode.js"),
             "text/javascript; charset=utf-8",
@@ -6841,6 +6858,11 @@ where
             JSON,
             liris::recordings::transcript::MAX_TRANSCRIPT_INPUT + 4096,
             "Expected a bounded recording transcript operation",
+        ),
+        Post::EpisodeAudio(..) => (
+            JSON,
+            crate::video::episode_audio::MAX_BODY as usize,
+            "Expected bounded episode audio settings or preview options",
         ),
         Post::Episode(..) => (
             JSON,

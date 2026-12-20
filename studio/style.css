@@ -4243,3 +4243,33 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #episode-render-jobs section { margin-top: .85rem; padding-top: .65rem; border-top: 1px solid var(--line, #35363c); }
 #episode-render-jobs :is(h3,p) { overflow-wrap: anywhere; margin: .3rem 0; }
 #episode-render-jobs progress { display: block; width: 100%; max-width: 26rem; height: .75rem; margin-top: .5rem; }
+
+#episode-audio-panel {
+  border-top: 1px solid var(--line);
+  margin-block-start: 1rem;
+  padding-block-start: .75rem;
+}
+#episode-audio-panel > summary { cursor: pointer; }
+#episode-audio-settings, #episode-audio-players { display: grid; gap: .7rem; }
+#episode-audio-settings fieldset { min-width: 0; }
+.episode-audio-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: .6rem;
+  align-items: end;
+}
+.episode-audio-fields label, #episode-audio-players label {
+  display: grid;
+  gap: .3rem;
+  min-width: 0;
+}
+.episode-audio-fields input, .episode-audio-fields select, #episode-audio-players audio {
+  width: 100%;
+  min-width: 0;
+}
+.episode-audio-toggle {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+  margin-block: .4rem;
+}

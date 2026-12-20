@@ -87,6 +87,7 @@ impl Studio {
             | Post::RecordingProxy(..)
             | Post::Transcripts(..)
             | Post::Episode(..)
+            | Post::EpisodeAudio(..)
             | Post::Speech(..)
             | Post::PlaceMov(..)
             | Post::PlaceSequence(..)
@@ -1203,6 +1204,18 @@ impl Studio {
                     request,
                     None,
                     &mut || cancelled.load(std::sync::atomic::Ordering::Relaxed),
+                )
+                .map_err(ApiError::edit)?;
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::EpisodeAudio(project, revision) => {
+                let request = serde_json::from_slice(&body).map_err(ApiError::invalid)?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let result = crate::video::episode_audio::studio(
+                    &ProjectFile::new(path),
+                    revision,
+                    request,
+                    &mut || cancelled.load(Ordering::Relaxed),
                 )
                 .map_err(ApiError::edit)?;
                 Ok(json_reply(StatusCode::OK, result))

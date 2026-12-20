@@ -1,4 +1,5 @@
 //! Non-destructive source choices and the independently approved episode program.
+pub mod audio;
 mod speech;
 mod timing;
 pub use speech::{SpeechEvidence, SpeechPause, SpeechSearch, SpeechSearchResults, SpeechSelection};
@@ -121,6 +122,8 @@ pub(crate) struct Episode {
     draft: Option<EpisodeDraft>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     program: Option<ApprovedEpisode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    audio: Option<audio::EpisodeAudioSettings>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -272,6 +275,9 @@ impl Document {
     }
 
     pub(crate) fn validate_episode(&self) -> Result<(), String> {
+        if let Some(settings) = self.episode_audio() {
+            settings.validate()?;
+        }
         if let Some(draft) = self.episode_draft() {
             self.validate_episode_proposal(
                 &draft.brief,

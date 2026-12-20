@@ -34,8 +34,14 @@ impl Fade {
         if remaining >= self.length {
             return 1.0;
         }
-        let t = f64::from(remaining) / f64::from(self.length);
-        match self.shape {
+        self.shape
+            .gain_at(f64::from(remaining) / f64::from(self.length))
+    }
+}
+
+impl FadeShape {
+    pub(crate) fn gain_at(self, t: f64) -> f64 {
+        match self {
             FadeShape::Linear => t,
             FadeShape::EqualPower => (FRAC_PI_2 * t).sin(),
             FadeShape::SCurve => (1.0 - (PI * t).cos()) / 2.0,
