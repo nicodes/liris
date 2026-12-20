@@ -77,6 +77,38 @@ pub fn write_photo_action_preview(path: &Path, png: &[u8]) -> Result<(), Project
 }
 
 impl Snapshot {
+    /// Writes a reviewed publication package atomically without replacing an existing file.
+    pub fn write_publication_package(
+        &self,
+        path: &Path,
+        options: crate::PublicationPackageOptions,
+        plan: &str,
+    ) -> Result<(usize, serde_json::Value), ProjectError> {
+        if !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            return Err(ProjectError::InvalidEdit(
+                "Publication package output requires a new .zip file".into(),
+            ));
+        }
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::InvalidEdit(
+                "Publication package output already exists".into(),
+            ));
+        }
+        let (bytes, report) = self
+            .export_publication_package(options, plan, || false)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false).map_err(|_| {
+            ProjectError::InvalidEdit(
+                "Cannot write a new publication package at the selected destination".into(),
+            )
+        })?;
+        Ok((bytes.len(), report))
+    }
+
     /// Writes an explicitly requested publication artwork preview without replacing existing files.
     pub fn write_publication_relink_preview(
         &self,
@@ -2171,6 +2203,24 @@ pub(crate) fn write_embedded_photo(document: &Document) -> Result<Vec<u8>, Strin
     }
     .encode(SMART_SOURCE_MAX_BYTES)
     .map_err(|error| format!("cannot retain Smart Object contents: {error}"))
+}
+
+pub(crate) fn write_publication_package_project(
+    document: Document,
+    limit: usize,
+) -> Result<Vec<u8>, ProjectError> {
+    StoredProject {
+        review: None,
+        handoff: None,
+        sync: None,
+        format: FORMAT,
+        revision: 0,
+        document,
+        versions: Vec::new(),
+        past: VecDeque::new(),
+        future: VecDeque::new(),
+    }
+    .encode(limit)
 }
 
 struct StoredProject {

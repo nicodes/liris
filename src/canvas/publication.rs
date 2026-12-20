@@ -261,6 +261,7 @@ pub(crate) fn verbs() -> impl Iterator<Item = &'static str> {
         .chain(super::component_cli::COMMANDS)
         .map(|command| command.verb)
         .chain(super::relink::BATCH_VERBS.iter().copied())
+        .chain(super::package::VERBS.iter().copied())
 }
 
 fn command(verb: &str) -> Option<&'static Command> {
@@ -296,6 +297,9 @@ fn syntax(command: &Command) -> String {
 }
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
+    if let Some(package) = super::package::describe(verb) {
+        return Some(package);
+    }
     if let Some(batch) = super::relink::describe_batch(verb) {
         return Some(batch);
     }
@@ -399,6 +403,9 @@ pub(crate) fn help() -> Value {
 }
 
 pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<Option<Value>> {
+    if super::package::VERBS.contains(&verb) {
+        return super::package::run(project, verb, args);
+    }
     if super::relink::BATCH_VERBS.contains(&verb) {
         return super::relink::run_batch(project, verb, args);
     }

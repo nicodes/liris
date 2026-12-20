@@ -308,6 +308,19 @@ impl FontPool {
             && self.0.values().map(|font| font.bytes.len()).sum::<usize>() <= FONT_MAX_PROJECT_BYTES
     }
 
+    pub(crate) fn publication_package_fonts(&self) -> Vec<serde_json::Value> {
+        self.0
+            .iter()
+            .map(|(asset, font)| {
+                let editable_embedding = open_face(&font.bytes).is_ok_and(|face| {
+                    face.table_data(Tag::new(b"OS/2")).is_some() && check_editable(&face).is_ok()
+                });
+                serde_json::json!({"sha256":asset,"family":font.family,"style":font.style,
+                "bytes":font.bytes.len(),"editable_embedding":editable_embedding})
+            })
+            .collect()
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

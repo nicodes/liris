@@ -73,6 +73,7 @@ impl Studio {
             | Post::PlaceIdml(..)
             | Post::PublicationRelinkPreview(..)
             | Post::PublicationRelinkBatch(..)
+            | Post::PublicationPackage(..)
             | Post::ImportSvg
             | Post::ImportSheet(..)
             | Post::ImportDelimited(..)
@@ -1129,6 +1130,42 @@ impl Studio {
                     StatusCode::CREATED,
                     json!({"project": project, "report": report}),
                 ))
+            }
+            Post::PublicationPackage(project, export) => {
+                let request: crate::canvas::package::Request =
+                    decode(&body, "Invalid publication package request")?;
+                if request.plan.is_some() != export {
+                    return Err(ApiError::invalid(
+                        "Review the publication package before exporting it",
+                    ));
+                }
+                let slot = Arc::clone(&self.docs_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is preparing another document. Try again.")
+                    })?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path).read().map_err(|_| {
+                    ApiError::unavailable("The current publication could not be read")
+                })?;
+                if snapshot.revision != request.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let is_cancelled = || cancelled.load(Ordering::Relaxed);
+                if let Some(plan) = request.plan {
+                    let (bytes, _) = snapshot
+                        .export_publication_package(request.options, &plan, is_cancelled)
+                        .map_err(render_error)?;
+                    let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                    attachment("application/zip", body, "publication-package.zip")
+                } else {
+                    let report = snapshot
+                        .preview_publication_package(request.options, is_cancelled)
+                        .map_err(render_error)?;
+                    Ok(json_reply(StatusCode::OK, report))
+                }
             }
             Post::PublicationRelinkBatch(project, revision, applying) => {
                 #[derive(Deserialize)]

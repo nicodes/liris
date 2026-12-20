@@ -1087,6 +1087,12 @@ pub(super) fn help() -> Value {
     help["publication_routes"] = json!({
         "overlay":"GET [PROJECT_PREFIX]/publication-overlay.svg?revision=N&board=ID",
         "proof":"GET [PROJECT_PREFIX]/publication-proof.pdf?revision=N[&layout=pages|spreads&scale=1|2|3&allow_overset=true]",
+        "package":{
+            "preview":"POST [PROJECT_PREFIX]/preview-publication-package",
+            "export":"POST [PROJECT_PREFIX]/export-publication-package",
+            "preview_example":{"revision":4,"options":{"proof":true,"acknowledge_fonts":false}},
+            "export_example":{"revision":4,"options":{"proof":true,"acknowledge_fonts":false},"plan":"reviewed plan"}
+        },
         "edition_report":"GET [PROJECT_PREFIX]/publication-edition?revision=N&format=epub|fixed-epub|pptx[&title=TEXT&author=TEXT&language=TAG&pages=1-3]",
         "edition":"GET [PROJECT_PREFIX]/publication-edition.epub or publication-edition.pptx with the same options and optional allow_loss=true",
         "press_report":"POST [PROJECT_PREFIX]/publication-press?revision=N with the CMYK printer ICC as application/octet-stream",
@@ -4287,6 +4293,7 @@ enum Post {
     PlaceIdml(Option<String>, u64, bool, bool),
     PublicationRelinkPreview(Option<String>, u64, String),
     PublicationRelinkBatch(Option<String>, u64, bool),
+    PublicationPackage(Option<String>, bool),
     ImportLayeredPhoto(LayeredFormat),
     ImportRaster(RasterInput),
     ImportDepthPhoto,
@@ -5103,6 +5110,20 @@ impl Post {
                         id.map(str::to_owned),
                         revision,
                         operation == "apply-publication-relink-batch",
+                    ));
+                }
+                if matches!(
+                    operation,
+                    "preview-publication-package" | "export-publication-package"
+                ) {
+                    if query.is_some() {
+                        return Err(ApiError::invalid(
+                            "Publication package requests take JSON options",
+                        ));
+                    }
+                    return Ok(Self::PublicationPackage(
+                        id.map(str::to_owned),
+                        operation == "export-publication-package",
                     ));
                 }
                 if operation == "publication-relink.png" {
@@ -7333,6 +7354,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/audio-capture-worklet.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/publication-package.js" => (
+            include_bytes!("../studio/publication-package.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/publication-artwork-batch.js" => (
             include_bytes!("../studio/publication-artwork-batch.js"),
             "text/javascript; charset=utf-8",
@@ -7909,6 +7934,11 @@ where
             PENPOT_MEDIA,
             liris::PENPOT_MAX_BYTES,
             "Choose a Penpot package of at most 16 MiB",
+        ),
+        Post::PublicationPackage(..) => (
+            JSON,
+            2048,
+            "Expected publication package JSON of at most 2 KiB",
         ),
         Post::PublicationRelinkBatch(..) => (
             JSON,

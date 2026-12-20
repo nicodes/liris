@@ -476,6 +476,7 @@ function mount() {
         <button type="button" id="publication-artwork-batch-open" aria-haspopup="dialog" hidden>Relink multiple artwork files…</button>
         <button type="button" data-action="publication-relink-menu" aria-haspopup="dialog" hidden>${icon('image')}Imported artwork…</button>
         <button type="button" data-action="publication-edition-menu" aria-haspopup="dialog" hidden>${icon('download')}Export publication…</button>
+        <button type="button" data-action="publication-package-menu" aria-haspopup="dialog" hidden>${icon('download')}Package publication…</button>
         <button type="button" data-action="publication-press-menu" aria-haspopup="dialog" hidden>${icon('download')}CMYK press PDF…</button>
         <button type="button" data-draw-animation data-action="draw-animation-import" aria-haspopup="dialog" hidden>${icon('film')}Import Animate or SVG animation…</button>
         <button type="button" data-vector-pdf data-action="vector-pdf:open" aria-haspopup="dialog" hidden>${icon('folder-open')}Open editable PDF or AI…</button>
@@ -849,7 +850,7 @@ function mount() {
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
       <button type="button" data-action="artwork-views-open" aria-haspopup="dialog"><span>Saved views…</span></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationPackageStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -5159,6 +5160,7 @@ const finderButtons = {
   'layout-guides': ['[data-action="artwork-guides-open"]','#artwork-guide-dialog'],
   'gradient-presets': ['[data-action="gradient-presets-open"]','#gradient-presets-dialog'],
   'canvas-components': ['[data-action="canvas-components-open"]','#canvas-components-dialog'],
+  'publication-package': ['[data-action="publication-package-menu"]','#publication-package-dialog'],
   'publication-proof': ['[data-action="publication-preview"]','#publication-proof-dialog'],
   'publication-wrap': ['[data-action="publication-wrap-menu"]','#text-wrap-dialog'],
   'publication-export': ['[data-action="publication-edition-menu"]','#publication-edition-dialog'],
@@ -6537,6 +6539,7 @@ function publicationNavigator(board) {
     <div class="publication-nav-actions">
       <button type="button" data-action="publication-add-page" aria-haspopup="dialog">${icon('plus')}Add page</button>
       <button type="button" data-action="publication-preview" aria-haspopup="dialog">${icon('monitor')}Proof…</button>
+      <button type="button" data-action="publication-package" aria-haspopup="dialog">${icon('download')}Package publication…</button>
       <button type="button" data-action="publication-edition" aria-haspopup="dialog">${icon('download')}EPUB or PowerPoint…</button>
       <button type="button" data-action="idml-export" aria-haspopup="dialog">${icon('download')}Export IDML…</button>
       <button type="button" data-action="publication-story-edit" aria-haspopup="dialog">Manuscripts…</button>
@@ -8685,6 +8688,7 @@ async function publicationAction(action,value,control) {
   if(verb==='story-frame') return openStoryEditor('frames',value,control)
   if (Object.hasOwn(publicationFormTitles,verb)) return openPublicationForm(verb,control,value)
   if (verb === 'preview') return openPublicationProof(control)
+  if (verb === 'package' || verb === 'package-menu') return PublicationPackageStudio.open(control)
   if (verb === 'edition' || verb === 'edition-menu') return openPublicationEdition(control)
   if (verb === 'press-menu') return openPublicationPress(control)
   if (verb === 'guides') {
@@ -8710,6 +8714,10 @@ async function publicationAction(action,value,control) {
 function setupPublication() {
   setupPublicationEdition()
   setupPublicationPress()
+  PublicationPackageStudio.setup({
+    context:()=>({revision:doc?.revision,project:projectPrefix,allowed:mode==='canvas' && Boolean(doc?.publication),canOpen:!busy&&!drag}),
+    reload:reloadState,json:jsonReply,current:downloadIsCurrent,save:saveDownload,focus:focusControl
+  })
   const dialog = $('#publication-dialog'), proof = $('#publication-proof-dialog')
   $('#publication-form').addEventListener('submit',submitPublicationForm)
   $('#publication-form').addEventListener('change',syncPublicationForm)
@@ -32318,6 +32326,7 @@ function panels() {
   $('[data-action="publication-index-menu"]').hidden = mode !== 'canvas' || !doc.publication
   $('[data-action="publication-relink-menu"]').hidden = mode !== 'canvas' || !publicationArtwork().length
   $('[data-action="publication-edition-menu"]').hidden = mode !== 'canvas' || !doc.publication
+  $('[data-action="publication-package-menu"]').hidden = mode !== 'canvas' || !doc.publication
   $('[data-action="publication-press-menu"]').hidden = mode !== 'canvas' || !doc.publication
   syncPaletteImport()
   rememberVideoDetails()
@@ -34434,6 +34443,7 @@ function update(next) {
   syncPublicationIndex()
   syncPublicationRelink()
   PublicationArtworkBatch.sync()
+  PublicationPackageStudio.sync()
   canvasComponentsPanel?.sync()
   canvasPenpotPanel?.sync()
   drawCompoundPanel?.sync()

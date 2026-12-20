@@ -2,6 +2,7 @@ pub(crate) mod brand;
 pub(crate) mod component_cli;
 pub(crate) mod idml;
 mod index;
+pub(crate) mod package;
 pub(crate) mod penpot;
 pub(crate) mod publication;
 mod relink;

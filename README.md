@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 67c955614d8d79c8c00dc2b3cbf65de2453e1d803797965d7367b222b3d49b72 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 376bddca80795b71fd00fc5dfaf5269782cafa968beaca367bed216d92690e3f -->
 
 # Liris
 
@@ -1260,6 +1260,18 @@ liris canvas export-proof rail.json timetable.pdf --layout spreads --scale 2
 Open **Text wrap** to choose an object and allow text beside its bounding box or skip the entire occupied band. Offsets use millimetres in top, left, bottom, right order. A rule on parent artwork normally affects local overrides. Set `--apply-to-inherited true` to include pages still using the parent copy. Use `clear-text-wrap` to return to an inherited rule. Contours and transparent pixels do not affect these bounds.
 
 Inspect `read-story-tables` for the row range and repeated header on each page. Check unplaced rows and clipped cell text before exporting. A fixed row height can leave text out of the proof. Use a minimum height or increase available space. IDML export carries supported tables and warns before omitting wrap rules.
+
+### Package an editable publication
+
+In Canvas, open **Projects → Package publication** and review the contents. The ZIP contains a fresh editable `publication.json`, deduplicated artwork PNGs and a manifest with hashes and uses. Hidden layers, off-page artwork, parent pages and unplaced editable text remain in the editable copy. Undo history, named versions and sync or review state are omitted. The usual printable RGB proof is included unless you turn it off. Confirm that you may share any embedded custom fonts, then download the reviewed ZIP.
+
+```text
+liris canvas preview-publication-package book.json --if-revision 4 > review.json
+plan=$(python3 -c 'import json; print(json.load(open("review.json"))["plan"])')
+liris canvas export-publication-package book.json handoff.zip --if-revision 4 --plan "$plan"
+```
+
+Supply the same options to both commands. Use `--proof false` for an editable-only ZIP or `--acknowledge-fonts true` when the review lists shareable custom fonts. Resolve missing imported artwork first. Package export uses only saved, embedded artwork and writes to a new ZIP path.
 
 ### Hand off an editable publication table
 

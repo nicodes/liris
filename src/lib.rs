@@ -143,6 +143,7 @@ pub use publication::{
     inspect_indesign_page, is_indesign_binary,
 };
 use publication::{IndexEdit, Publication, PublicationEdit, StoryEdit};
+pub use publication::{PUBLICATION_PACKAGE_MAX_BYTES, PublicationPackageOptions};
 mod draw_perspective;
 use draw_perspective::DrawPerspective;
 pub use draw_perspective::{

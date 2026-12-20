@@ -43660,3 +43660,193 @@ fn photo_catalog_crop_cli_requires_revision_and_round_trips_raw_source_size() {
     photo(&["undo", PROJECT, "--if-revision", "3"]);
     assert_eq!(photo(&["photos", PROJECT])["photos"][0]["width"], 1);
 }
+
+#[test]
+fn canvas_publication_package_is_deterministic_editable_and_guarded() {
+    use std::io::{Cursor, Read};
+
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    workspace.create_project();
+    canvas(&[
+        "start-publication",
+        PROJECT,
+        "--width-mm",
+        "96",
+        "--height-mm",
+        "90",
+        "--if-revision",
+        "0",
+    ]);
+    canvas(&[
+        "add-page",
+        PROJECT,
+        "page-2",
+        "--name",
+        "Second",
+        "--if-revision",
+        "1",
+    ]);
+    fs::write(
+        workspace.0.join("tile.png"),
+        support::photo_png([210, 92, 35, 255]),
+    )
+    .unwrap();
+    for (id, x, revision) in [("first", "32", "2"), ("second", "64", "3")] {
+        photo(&[
+            "place",
+            PROJECT,
+            id,
+            "tile.png",
+            "--x",
+            x,
+            "--y",
+            "32",
+            "--if-revision",
+            revision,
+        ]);
+    }
+    canvas(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"set","id":"second","visible":false}]"#,
+        "--if-revision",
+        "4",
+    ]);
+    let path = workspace.0.join(PROJECT);
+    let original = fs::read(&path).unwrap();
+    let report = canvas(&["preview-publication-package", PROJECT, "--if-revision", "5"]);
+    assert_eq!(report["ready"], true);
+    assert_eq!(report["pages"], 2);
+    assert_eq!(report["hidden_layers"], 1);
+    assert_eq!(report["artwork_uses"], 2);
+    assert_eq!(report["artwork"].as_array().unwrap().len(), 1);
+    assert_eq!(report["artwork"][0]["uses"][1]["hidden"], true);
+    assert_eq!(report["proof"]["pages"], 2);
+    let plan = report["plan"].as_str().unwrap();
+    let export = |filename, revision, token| {
+        [
+            "export-publication-package",
+            PROJECT,
+            filename,
+            "--if-revision",
+            revision,
+            "--plan",
+            token,
+        ]
+    };
+    for target in ["checked.zip", "second.zip"] {
+        let result = canvas(&export(target, "5", plan));
+        assert_eq!(result["manifest"], report);
+    }
+    let actual = fs::read(workspace.0.join("checked.zip")).unwrap();
+    assert_eq!(actual, fs::read(workspace.0.join("second.zip")).unwrap());
+    let mut archive = zip::ZipArchive::new(Cursor::new(&actual)).unwrap();
+    assert_eq!(archive.len(), 4);
+    for entry in report["files"].as_array().unwrap() {
+        use sha2::{Digest, Sha256};
+        let mut file = archive.by_name(entry["name"].as_str().unwrap()).unwrap();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        assert_eq!(entry["sha256"], format!("{:x}", Sha256::digest(&bytes)));
+        if entry["name"] == "publication.json" {
+            let saved: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(saved["revision"], 0);
+            assert_eq!(saved["past"], json!([]));
+            assert_eq!(saved["future"], json!([]));
+            fs::write(workspace.0.join("reopened.json"), &bytes).unwrap();
+        }
+        if entry["name"] == "proof.pdf" {
+            fs::write(workspace.0.join("checked.pdf"), bytes).unwrap();
+        }
+    }
+    canvas(&[
+        "export-proof",
+        "reopened.json",
+        "reopened.pdf",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(
+        fs::read(workspace.0.join("reopened.pdf")).unwrap(),
+        fs::read(workspace.0.join("checked.pdf")).unwrap()
+    );
+    assert_eq!(
+        canvas(&["read-publication", "reopened.json"])["pages"],
+        canvas(&["read-publication", PROJECT])["pages"]
+    );
+    workspace.workspace_fails("canvas", &export("checked.zip", "5", plan));
+    workspace.workspace_fails("canvas", &export("stale.zip", "4", plan));
+    workspace.workspace_fails(
+        "canvas",
+        &[
+            "export-publication-package",
+            PROJECT,
+            "options.zip",
+            "--if-revision",
+            "5",
+            "--plan",
+            plan,
+            "--proof",
+            "false",
+        ],
+    );
+    assert_eq!(actual, fs::read(workspace.0.join("checked.zip")).unwrap());
+    assert_eq!(original, fs::read(path).unwrap());
+    for filename in ["stale.zip", "options.zip"] {
+        assert!(!workspace.0.join(filename).exists());
+    }
+}
+
+#[test]
+fn canvas_publication_package_refuses_other_active_workspaces() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    workspace.create_project();
+    canvas(&[
+        "start-publication",
+        PROJECT,
+        "--width-mm",
+        "100",
+        "--height-mm",
+        "100",
+        "--if-revision",
+        "0",
+    ]);
+    fs::write(
+        workspace.0.join("image.png"),
+        support::photo_png([180, 60, 30, 255]),
+    )
+    .unwrap();
+    workspace.workspace_ok(
+        "photo",
+        &[
+            "add-photo",
+            PROJECT,
+            "catalog",
+            "image.png",
+            "--if-revision",
+            "1",
+        ],
+    );
+    let report = canvas(&[
+        "preview-publication-package",
+        PROJECT,
+        "--if-revision",
+        "2",
+        "--proof",
+        "false",
+    ]);
+    assert_eq!(report["ready"], false);
+    assert!(
+        report["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|blocker| blocker
+                .as_str()
+                .is_some_and(|text| text.contains("non-publication")))
+    );
+    assert!(report.get("plan").is_none());
+}

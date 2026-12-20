@@ -4998,3 +4998,12 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #photo-crop-overlay{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);touch-action:none;cursor:crosshair}
 .photo-crop-shade{fill:#0008}
 .photo-crop-outline{fill:none;stroke:#fff;stroke-width:1.5;stroke-dasharray:4 2;vector-effect:non-scaling-stroke}
+
+#publication-package-dialog{width:min(555px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;overflow-wrap:anywhere}
+#publication-package-dialog fieldset{min-width:0;margin-block:8px}
+#publication-package-dialog label{display:flex;gap:8px;align-items:center;margin:5px 0}
+#publication-package-dialog label input{flex:none}
+#publication-package-result ul{padding-inline-start:21px}
+#publication-package-blockers{color:var(--error,#ffb4ad)}
+#publication-package-inventory ul{max-height:160px;overflow:auto}
+#publication-package-dialog button{min-height:32px}

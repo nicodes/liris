@@ -14,6 +14,8 @@ pub(crate) mod edition;
 pub use artwork_relink::PUBLICATION_ARTWORK_SOURCE_MAX_BYTES;
 mod idml;
 mod indesign;
+mod package;
+pub use package::{PUBLICATION_PACKAGE_MAX_BYTES, PublicationPackageOptions};
 mod press;
 pub use edition::{PublicationEditionFormat, PublicationEditionOptions, PublicationEditionReport};
 mod proof;

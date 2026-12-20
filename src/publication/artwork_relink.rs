@@ -241,6 +241,16 @@ impl Publication {
             .collect()
     }
 
+    pub(super) fn has_unsafe_package_artwork_names(&self) -> bool {
+        self.imported_artwork.iter().any(|slot| {
+            !batch::safe_name(&slot.name)
+                || slot
+                    .source_frame
+                    .as_deref()
+                    .is_some_and(|name| !batch::safe_name(name))
+        })
+    }
+
     pub(super) fn uses_imported_artwork_page(&self, id: &str) -> bool {
         self.imported_artwork.iter().any(|slot| {
             slot.placement
