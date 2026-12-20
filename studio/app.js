@@ -21690,6 +21690,7 @@ const libraryPhoto=id=>photoLibraryState().photos.find(photo=>photo.id===id)
 const libraryAlbum=id=>photoLibraryState().albums.find(album=>album.id===id)
 const libraryQueryAlbums=()=>[...photoLibraryState().albums,...(photoLibraryState().smart_albums || [])]
 const libraryQueryAlbum=id=>libraryQueryAlbums().find(album=>album.id===id)
+const libraryStacks=()=>photoLibraryState().stacks || []
 const libraryFilter=id=>photoLibraryState().filters.find(filter=>filter.id===id)
 const libraryAsset=asset=>/^[a-f0-9]{64}$/.test(asset)?`${projectPrefix}/assets/${asset}.png`:''
 const libraryOptionMarkup=items=>items.map(([id,label])=>`<option value="${escape(id)}">${escape(label)}</option>`).join('')
@@ -23460,6 +23461,10 @@ function photoLibraryDialog() {
       <label>Album<select id="photo-library-album"></select></label>
       <label>Saved filter<select id="photo-library-filter"></select></label>
     </div>
+    <div class="photo-library-actions">
+      <button type="button" id="photo-stack-open" aria-haspopup="dialog">Photo stacks…</button>
+      <label id="photo-library-show-stacks" hidden><input type="checkbox" id="photo-library-all-stack-photos"> Show all photos</label>
+    </div>
     <details id="photo-library-criteria">
       <summary>More filters</summary>
       <div class="photo-library-query">
@@ -23565,10 +23570,26 @@ function libraryResult(session) {
       ? session.result.photos : []
 }
 
-function libraryPhotoCard(photo,selected,disabled) {
+function libraryStackBrowse(photos,stacks,showAll) {
+  const positions=new Map(stacks.flatMap(stack=>stack.members.map(id=>[id,stack])))
+  const byId=new Map(photos.map(photo=>[photo.id,photo]))
+  const emitted=new Set()
+  return photos.flatMap(photo=>{
+    const stack=positions.get(photo.id)
+    if (!stack) return [photo]
+    if (emitted.has(stack.id)) return []
+    emitted.add(stack.id)
+    const ids=stack.collapsed && !showAll?stack.members.slice(0,1):stack.members
+    return ids.map(id=>byId.get(id)).filter(Boolean)
+  })
+}
+
+function libraryPhotoCard(photo,selected,disabled,stack) {
+  const count=stack?`${stack.members.length} photos`:''
+  const stackInfo=stack?` · Cover of ${stack.name}, ${count}`:''
   const asset=libraryAsset(photo.asset)
   return `<button type="button" class="photo-library-card" data-library-photo="${escape(photo.id)}" aria-pressed="${selected}"
-    aria-label="${escape(photo.name + ' · ' + libraryRatings[photo.rating][1] + ' · ' + libraryFlags[photo.flag] + ' · ' + libraryLabels[photo.label] + (photo.raw_asset?' · DNG original':'') + (photo.copy_of?' · Virtual copy':''))}"
+    aria-label="${escape(photo.name + ' · ' + libraryRatings[photo.rating][1] + ' · ' + libraryFlags[photo.flag] + ' · ' + libraryLabels[photo.label] + (photo.raw_asset?' · DNG original':'') + (photo.copy_of?' · Virtual copy':'')+stackInfo)}"
     ${disabled&&!selected?'disabled':''}>
     <span class="photo-library-thumb">${asset?`<img src="${asset}" alt="" loading="lazy" decoding="async">`:''}
       ${photo.flag!=='none'?`<small>${libraryFlags[photo.flag]}</small>`:''}
@@ -23576,6 +23597,7 @@ function libraryPhotoCard(photo,selected,disabled) {
     <strong title="${escape(photo.name)}">${escape(photo.name)}</strong>
     <span class="photo-library-card-meta"><span aria-hidden="true">${'★'.repeat(photo.rating)}${'☆'.repeat(5-photo.rating)}</span>
       ${photo.copy_of?'<span>Copy</span>':''}
+      ${stack?`<span class="photo-library-stack-count" title="${escape(stack.name)}">${count}</span>`:''}
       ${photo.label!=='none'?`<i data-library-color="${escape(photo.label)}" aria-hidden="true"></i>`:''}</span>
   </button>`
 }
@@ -23584,13 +23606,20 @@ function syncPhotoLibrary() {
   const session=photoLibrarySession
   if (!session) return
   const {photos,albums,filters}=photoLibraryState(), {draft}=session
-  const shown=libraryResult(session), stale=draft && draft.revision!==doc.revision
+  const matches=libraryResult(session), stacks=libraryStacks()
+  const plain=!session.filter && !Object.keys(session.query).length
+  const shown=plain && stacks.length?libraryStackBrowse(matches,stacks,session.showAllStackPhotos):matches
+  const covers=new Map(stacks.map(stack=>[stack.members[0],stack]))
+  const stale=draft && draft.revision!==doc.revision
   const allBlocked=session.saving || Boolean(session.fileCheck) || mode!=='photo'
   const pendingPhoto=draft?.kind==='photo', pendingCopy=draft?.kind==='copy', pendingAlbum=draft?.kind==='album', pendingFilter=draft?.kind==='filter'
   const blocked=allBlocked || Boolean(stale)
   const missing=Boolean(((pendingPhoto||pendingCopy)&&!libraryPhoto(draft.id)) || (pendingAlbum&&draft.id&&!libraryAlbum(draft.id))
     || (pendingFilter&&draft.query.album&&!libraryQueryAlbum(draft.query.album)))
-  if (!draft && !shown.some(photo=>photo.id===session.photo)) session.photo=shown[0]?.id ?? ''
+  if (!draft && !shown.some(photo=>photo.id===session.photo)) {
+    const cover=plain?stacks.find(stack=>stack.members.includes(session.photo))?.members[0]:null
+    session.photo=shown.find(photo=>photo.id===cover)?.id ?? shown[0]?.id ?? ''
+  }
   if (photoLibraryDownload?.session===session && session.photo!==photoLibraryDownload.id) {
     photoLibraryDownload.controller.abort()
     photoLibraryDownload=undefined
@@ -23599,7 +23628,7 @@ function syncPhotoLibrary() {
   const photo=libraryPhoto(session.photo), album=libraryAlbum(session.albumTarget)
   const gallery=$('#photo-library-gallery'), cardId=document.activeElement?.dataset.libraryPhoto
   const visible=shown.slice(0,session.limit)
-  const cards=visible.map(item=>libraryPhotoCard(item,item.id===session.photo,Boolean(draft)||allBlocked)).join('')
+  const cards=visible.map(item=>libraryPhotoCard(item,item.id===session.photo,Boolean(draft)||allBlocked,covers.get(item.id))).join('')
   const markup=cards || `<p class="photo-library-empty">${session.read?'Filtering photos…':photos.length?'No photos match these filters.':'Add JPEG, PNG, or supported DNG files to start this library.'}</p>`
   if (session.markup!==markup) {
     session.markup=gallery.innerHTML=markup
@@ -23607,6 +23636,10 @@ function syncPhotoLibrary() {
   }
   $('#photo-library-count').textContent=shown.length===photos.length?`${photos.length} ${photos.length===1?'photo':'photos'}`:`${shown.length} of ${photos.length} photos`
   $('#photo-library-more').hidden=visible.length===shown.length
+  $('#photo-stack-open').disabled=allBlocked || Boolean(draft)
+  $('#photo-library-show-stacks').hidden=!plain || !stacks.some(stack=>stack.collapsed)
+  $('#photo-library-all-stack-photos').disabled=allBlocked || Boolean(draft)
+  $('#photo-library-all-stack-photos').checked=Boolean(session.showAllStackPhotos)
   $('#photo-library-slides-open').disabled=$('#photo-library-contact-open').disabled=allBlocked || Boolean(draft) || !photos.length
   $('#photo-library-print-open').disabled=allBlocked || Boolean(draft)
   $('#photo-library-smart-open').disabled=allBlocked || Boolean(draft)
@@ -23900,6 +23933,23 @@ function setupPhotoLibrary() {
   PhotoPrint.bind()
   PhotoLayerComps.bind()
   setupPhotoXmp()
+  PhotoStacks.setup({
+    context:()=>({photos:photoLibraryState().photos,stacks:libraryStacks(),
+      selected:photoLibrarySession?.photo,revision:doc?.revision,project:projectPrefix,
+      allowed:mode==='photo' && Boolean(photoLibrarySession)}),
+    newId:state=>makeLibraryId('stack-',state.stacks)(),
+    apply:(edit,revision,onError)=>apply([{op:'edit_photo_stack',edit}],revision,onError),
+    refresh:reloadState,
+    notify:()=>{
+      if (!photoLibrarySession) return
+      photoLibrarySession.message='Saved photo stack edit.'
+      syncPhotoLibrary()
+    }
+  })
+  $('#photo-library-all-stack-photos').addEventListener('change',event=>{
+    photoLibrarySession.showAllStackPhotos=event.target.checked
+    syncPhotoLibrary()
+  })
   PhotoSmartAlbums.setup({
     context:()=>({photos:photoLibraryState().photos,albums:photoLibraryState().smart_albums || [],
       selected:photoLibrarySession?.query.album,revision:doc?.revision,project:projectPrefix,
@@ -37104,6 +37154,7 @@ function update(next) {
   photoDevelopmentChanged()
   syncPhotoXmp()
   PhotoCatalogSync.sync()
+  PhotoStacks.sync()
   PhotoSmartAlbums.sync()
   PhotoCatalogFields.sync()
   PhotoCollectionExport.sync()

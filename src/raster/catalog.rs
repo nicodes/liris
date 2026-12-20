@@ -31,6 +31,8 @@ mod local_masks;
 mod optics;
 mod print_layout;
 mod smart_album;
+mod stacks;
+pub use stacks::{PHOTO_MAX_STACKS, PHOTO_STACK_MAX_MEMBERS, PhotoStackEdit};
 mod sync;
 pub use smart_album::{
     PHOTO_MAX_SMART_ALBUMS, PHOTO_SMART_MAX_DEPTH, PHOTO_SMART_MAX_NODES, PHOTO_SMART_MAX_TEXT,
@@ -308,6 +310,12 @@ pub(crate) struct PhotoLibrary {
         skip_serializing_if = "Vec::is_empty"
     )]
     smart_albums: Vec<smart_album::SmartAlbum>,
+    #[serde(
+        default,
+        deserialize_with = "stacks::deserialize",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    stacks: Vec<stacks::Stack>,
     #[serde(default, skip_serializing_if = "print_layout::PhotoPrints::is_empty")]
     print: print_layout::PhotoPrints,
 }
@@ -467,6 +475,7 @@ impl PhotoLibrary {
             && self.albums.is_empty()
             && self.filters.is_empty()
             && self.smart_albums.is_empty()
+            && self.stacks.is_empty()
             && self.print.is_empty()
     }
 
@@ -480,6 +489,7 @@ impl PhotoLibrary {
             "album",
         )?;
         self.validate_smart_albums(&album_ids)?;
+        self.validate_stacks(&photo_ids)?;
         check_records(
             self.filters
                 .iter()
@@ -660,6 +670,9 @@ impl Document {
         let mut result = json!({"photos":photos,"albums":library.albums,"filters":library.filters});
         if !library.smart_albums.is_empty() {
             result["smart_albums"] = json!(library.smart_albums);
+        }
+        if !library.stacks.is_empty() {
+            result["stacks"] = json!(library.stacks);
         }
         Ok(result)
     }
@@ -918,6 +931,11 @@ impl Document {
         {
             return Err(format!(
                 "Photo {id:?} has virtual copies. Detach or remove its copies before removing the original."
+            ));
+        }
+        if let Some(stack) = library.photo_stack_id(id) {
+            return Err(format!(
+                "Photo {id:?} belongs to stack {stack:?}. Update or unstack it before deleting the photo."
             ));
         }
         library.photos.remove(index);
@@ -1217,6 +1235,114 @@ mod tests {
             doc.asset_png(original).is_some(),
             "the raster layer retains its original for reset"
         );
+    }
+
+    #[test]
+    fn photo_stacks_preserve_order_full_query_and_independent_metadata() {
+        let mut doc = Document::new(16, 12).unwrap();
+        let png = png();
+        doc.edit(&[
+            add("cedar", "Cedar.png", &png),
+            add("dune", "Dune.png", &png),
+            add("harbor", "Harbor.png", &png),
+            json!({"op":"set_photo","id":"dune","rating":4,"flag":"pick"}),
+            json!({"op":"add_album","id":"shoot","name":"Shoot"}),
+            json!({"op":"include_photo","id":"dune","album":"shoot"}),
+            json!({"op":"edit_photo_smart_album","edit":{"action":"create","id":"picks","name":"Picks",
+                "rule":{"kind":"flag","value":"pick"}}}),
+        ]).unwrap();
+        let change = |edit| json!({"op":"edit_photo_stack","edit":edit});
+        let create = change(
+            json!({"action":"create","id":"series","name":"Exposure series",
+            "members":["dune","cedar","harbor"],"collapsed":true}),
+        );
+        let before = doc.inspect();
+        assert_eq!(
+            doc.preview_edit(create.clone()).unwrap()["after"]["members"],
+            json!(["dune", "cedar", "harbor"])
+        );
+        assert_eq!(doc.inspect(), before);
+        doc.edit(&[create]).unwrap();
+        assert_eq!(
+            ids(&doc.photos(&PhotoQuery::default(), None).unwrap()),
+            ["cedar", "dune", "harbor"]
+        );
+        for id in ["shoot", "picks"] {
+            assert_eq!(
+                ids(&doc.photos(&query(json!({"album":id})), None).unwrap()),
+                ["dune"]
+            );
+        }
+        let conflict = change(
+            json!({"action":"create","id":"again","name":"Second","members":["cedar","harbor"]}),
+        );
+        assert!(
+            doc.preview_edit(conflict)
+                .unwrap_err()
+                .contains("already belongs")
+        );
+        assert!(
+            doc.edit(&[json!({"op":"remove_photo","id":"dune"})])
+                .unwrap_err()
+                .contains("belongs to stack")
+        );
+        doc.edit(&[change(
+            json!({"action":"set_cover","id":"series","photo":"harbor"}),
+        )])
+        .unwrap();
+        let stack = doc.read_photo_stacks(Some("series")).unwrap();
+        assert_eq!(
+            stack["stack"]["members"],
+            json!(["harbor", "dune", "cedar"])
+        );
+        assert_eq!(stack["stack"]["collapsed"], true);
+        doc.edit(&[change(
+            json!({"action":"set_collapsed","id":"series","collapsed":false}),
+        )])
+        .unwrap();
+        assert_eq!(
+            doc.read_photo_stacks(Some("series")).unwrap()["stack"]["collapsed"],
+            false
+        );
+        doc.edit(&[change(
+            json!({"action":"update","id":"series","name":"Edited","members":["cedar","harbor"]}),
+        )])
+        .unwrap();
+        assert_eq!(
+            doc.read_photo_stacks(Some("series")).unwrap()["stack"]["name"],
+            "Edited"
+        );
+        doc.edit(&[change(json!({"action":"unstack","id":"series"}))])
+            .unwrap();
+        assert_eq!(doc.read_photo_stacks(None).unwrap()["stacks"], json!([]));
+        assert_eq!(
+            ids(&doc.photos(&PhotoQuery::default(), None).unwrap()),
+            ["cedar", "dune", "harbor"]
+        );
+        assert_eq!(
+            doc.photos(&query(json!({"album":"picks"})), None).unwrap()["photos"][0]["rating"],
+            4
+        );
+    }
+
+    #[test]
+    fn photo_stacks_reject_bad_size_duplicates_and_missing_members() {
+        let mut doc = Document::new(16, 12).unwrap();
+        let png = png();
+        doc.edit(&[add("one", "Park.png", &png), add("two", "Ridge.png", &png)])
+            .unwrap();
+        let before = doc.inspect();
+        for members in [
+            vec!["one"],
+            vec!["one", "one"],
+            vec!["one", "missing"],
+            vec!["one"; 33],
+        ] {
+            let change = json!({"op":"edit_photo_stack","edit":{"action":"create","id":"series","name":"Series","members":members}});
+            assert!(doc.preview_edit(change.clone()).is_err());
+            assert!(doc.edit(&[change]).is_err());
+        }
+        assert_eq!(doc.inspect(), before);
     }
 
     #[test]

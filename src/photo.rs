@@ -15,6 +15,7 @@ pub(crate) mod sidecar;
 pub(crate) mod slides;
 pub(crate) mod smart_albums;
 pub(crate) mod stack_modes;
+pub(crate) mod stacks;
 pub(crate) mod thumbnail;
 
 use std::{
@@ -90,6 +91,9 @@ pub(super) const VERBS: &[&str] = &[
     "place-photo",
     "develop",
     "preview-development",
+    "read-photo-stacks",
+    "preview-photo-stack",
+    "edit-photo-stack",
     "read-smart-albums",
     "preview-smart-album",
     "edit-smart-album",

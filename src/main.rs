@@ -1438,6 +1438,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "SOURCE.svg or - for stdin",
             "drawing.json drawing.svg".into(),
         ),
+        "read-photo-stacks" => (
+            vec![argument("stack", "photo-stack-id", false)], vec![],
+            "[STACK] [--if-revision N]", "shoot.json bracket --if-revision 4".into(),
+        ),
+        "preview-photo-stack" | "edit-photo-stack" => (
+            vec![], photo::stacks::options(), "--spec JSON|- --if-revision N",
+            photo::stacks::EXAMPLE.into(),
+        ),
         "read-smart-albums" => (
             vec![argument("album", "smart-album-id", false)], vec![],
             "[ALBUM] [--if-revision N]", "shoot.json keepers --if-revision 8".into(),
@@ -2847,6 +2855,23 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 description["batch_example"] = json!([help["batch_example"]]);
             }
             description["photo_xmp"] = help;
+        }
+        "read-photo-stacks" | "preview-photo-stack" | "edit-photo-stack" => {
+            let help = photo::stacks::help();
+            if verb != "read-photo-stacks" {
+                description["requires_revision"] = json!(true);
+                if let Some(flag) = description["options"].as_array_mut().and_then(|options| {
+                    options
+                        .iter_mut()
+                        .find(|option| option["name"] == "--if-revision")
+                }) {
+                    flag["required"] = json!(true);
+                }
+            }
+            if verb == "edit-photo-stack" {
+                description["batch_example"] = json!([help["batch_example"]]);
+            }
+            description["photo_stacks"] = help;
         }
         "read-smart-albums" | "preview-smart-album" | "edit-smart-album" => {
             let help = photo::smart_albums::help();
@@ -5004,6 +5029,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             _,
         ) => return photo::library::steps(op, a),
         ("import-xmp", _) => return Ok(vec![photo::sidecar::change(a)?]),
+        ("edit-photo-stack", _) => return Ok(vec![photo::stacks::change(a)?]),
         ("edit-smart-album", _) => return Ok(vec![photo::smart_albums::change(a)?]),
         ("edit-catalog-fields", _) => return Ok(vec![photo::catalog_fields::change(a)?]),
         ("sync-catalog", _) => {
@@ -6376,6 +6402,8 @@ fn run() -> Result<Option<Value>> {
             | "edit-catalog-fields"
             | "preview-smart-album"
             | "edit-smart-album"
+            | "preview-photo-stack"
+            | "edit-photo-stack"
     ) {
         (0..input.len())
             .step_by(2)
@@ -6607,6 +6635,9 @@ fn run() -> Result<Option<Value>> {
     {
         return Err("Photo catalog fields preview and apply require --if-revision".into());
     }
+    if matches!(op.as_str(), "preview-photo-stack" | "edit-photo-stack") && expected.is_none() {
+        return Err("Photo stack preview and apply require --if-revision".into());
+    }
     if matches!(op.as_str(), "preview-smart-album" | "edit-smart-album") && expected.is_none() {
         return Err("Smart album preview and apply require --if-revision".into());
     }
@@ -6698,6 +6729,8 @@ fn run() -> Result<Option<Value>> {
             | "export-smart"
             | "preview-development"
             | "preview-catalog-sync"
+            | "read-photo-stacks"
+            | "preview-photo-stack"
             | "read-smart-albums"
             | "preview-smart-album"
             | "preview-catalog-fields"
@@ -6853,6 +6886,8 @@ fn run() -> Result<Option<Value>> {
             "slides" => docs_cli::slides(&snapshot, args).map(Some),
             "preview-development" => photo::development::preview(&snapshot, args),
             "preview-catalog-sync" => photo::catalog_sync::preview(&snapshot, args).map(Some),
+            "read-photo-stacks" => photo::stacks::read(&snapshot, args).map(Some),
+            "preview-photo-stack" => photo::stacks::preview(&snapshot, args).map(Some),
             "read-smart-albums" => photo::smart_albums::read(&snapshot, args).map(Some),
             "preview-smart-album" => photo::smart_albums::preview(&snapshot, args).map(Some),
             "preview-catalog-fields" => photo::catalog_fields::preview(&snapshot, args).map(Some),

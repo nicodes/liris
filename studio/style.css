@@ -5556,3 +5556,30 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   overflow: auto;
   padding-inline-start: 1.25rem;
 }
+
+#photo-stack-dialog {
+  box-sizing: border-box;
+  width: min(40rem, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+}
+#photo-stack-dialog :is(fieldset, select, input) {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+}
+#photo-stack-dialog label:not(#photo-stack-start-state) {
+  display: grid;
+  gap: 0.35rem;
+  margin-block: 0.4rem;
+}
+#photo-stack-dialog :is(ol, p) {
+  overflow-wrap: anywhere;
+}
+#photo-stack-members li {
+  margin-block: 0.5rem;
+}
+.photo-stack-member-name {
+  display: block;
+  margin-bottom: 0.25rem;
+}

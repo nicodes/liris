@@ -315,6 +315,7 @@ pub use raster::{
     PHOTO_MAX_SMART_ALBUMS, PHOTO_SMART_MAX_DEPTH, PHOTO_SMART_MAX_NODES, PHOTO_SMART_MAX_TEXT,
     PhotoSmartAlbumEdit,
 };
+pub use raster::{PHOTO_MAX_STACKS, PHOTO_STACK_MAX_MEMBERS, PhotoStackEdit};
 pub use raster::{PHOTO_SYNC_MAX_TARGETS, PhotoCatalogSync};
 pub use sculpt::animation as sculpt_animation;
 pub use sculpt::components as sculpt_components;
@@ -1900,6 +1901,9 @@ enum Change {
     DevelopPhoto(PhotoDevelopmentEdit),
     PhotoDevelopVariant(raster::catalog::develop_variants::Edit),
     SyncPhotoCatalog(PhotoCatalogSync),
+    EditPhotoStack {
+        edit: PhotoStackEdit,
+    },
     EditPhotoSmartAlbum {
         edit: PhotoSmartAlbumEdit,
     },
@@ -2210,6 +2214,7 @@ impl Change {
             | Self::DevelopPhoto(_)
             | Self::PhotoDevelopVariant(_)
             | Self::SyncPhotoCatalog(_)
+            | Self::EditPhotoStack { .. }
             | Self::EditPhotoSmartAlbum { .. }
             | Self::EditPhotoCatalogFields { .. }
             | Self::ImportXmp(_)
@@ -3863,6 +3868,7 @@ impl Document {
             Change::SyncPhotoCatalog(args) => {
                 self.sync_photo_catalog(args, processed_pixels, &mut photo_work.mask_work)?
             }
+            Change::EditPhotoStack { edit } => self.edit_photo_stack(&edit)?,
             Change::EditPhotoSmartAlbum { edit } => self.edit_photo_smart_album(&edit)?,
             Change::EditPhotoCatalogFields { edit } => self.edit_photo_catalog_fields(edit)?,
             Change::ImportXmp(args) => self.import_xmp(args, photo_work, processed_pixels)?,

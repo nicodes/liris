@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a60661217f12743cb6c63905b0f9dfccca893a4b8046d72f517535530cb420e3 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: cf4f822839fe456f5e800fc0d9343c8080f99015b48a1cded1610f4e67713acc -->
 
 # Liris
 
@@ -837,6 +837,19 @@ liris photo photos shoot.json --album keepers
 ```
 
 Use `update` with the same ID and the complete new rule and name, or `remove` with only the ID. A smart album referenced by a saved filter can be removed after that filter is removed. Removing an album keeps its photos. Rating 0 matches unrated items when used with the **Exactly** comparison. Text checks match case-insensitive substrings in the selected saved field. The catalog supports up to 32 smart albums, with up to six levels and 32 nodes per rule.
+
+### Organize a Photo stack
+
+In **Photo → Photo library → Photo stacks**, name a stack and add two or more photos. Arrange members with **Move up**, **Move down** or **Make cover**. The first photo is the cover. Preview and apply the edit. Open an existing stack to edit its order, collapse or expand it, or unstack its photos.
+
+```text
+liris photo preview-photo-stack shoot.json --spec '{"action":"create","id":"bracket","name":"Window bracket","members":["middle","dark","bright"],"collapsed":true}' --if-revision 3
+liris photo edit-photo-stack shoot.json --spec '{"action":"create","id":"bracket","name":"Window bracket","members":["middle","dark","bright"],"collapsed":true}' --if-revision 3
+liris photo read-photo-stacks shoot.json bracket --if-revision 4
+liris photo edit-photo-stack shoot.json --spec '{"action":"set_cover","id":"bracket","photo":"bright"}' --if-revision 4
+```
+
+Use **Show all photos** to browse every stack member without saving a change. Filters and searches include every matching photo. CLI queries, albums and print/export selections retain all photos in catalog order. Each photo can belong to one stack, with 2–32 members per stack. Virtual copies start outside stacks. Before deleting a photo in a stack, remove it from the stack or unstack. Unstack retains every original and its catalog metadata. Stack edits are undoable.
 
 ### Leave a project note
 
