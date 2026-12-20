@@ -58,6 +58,7 @@ pub use sequence::{
 use stems::StemSource;
 pub use stems::{STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES, StemsGroup, StemsOptions};
 mod recording;
+pub(crate) mod repeat;
 mod wav;
 pub use recording::{
     MonitorMeter, MonitorOptions, PCM_CAPTURE_FORMATS, PCM_CAPTURE_MAX_BYTES, PCM_CAPTURE_MAX_RATE,

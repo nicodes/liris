@@ -11,6 +11,7 @@ pub(crate) use offline_clap::linux::{
     VST3_WORKER_ARGUMENT, WORKER_ARGUMENT as CLAP_WORKER_ARGUMENT, worker as run_plugin_worker,
 };
 pub(crate) mod recording;
+pub(crate) mod repeat;
 pub(crate) mod sample_browser;
 pub(crate) mod strip_preset;
 pub(crate) mod strip_silence;
@@ -70,6 +71,8 @@ pub(super) const VERBS: &[&str] = &[
     "move-clip",
     "trim-clip",
     "split-clip",
+    "preview-repeat-clip",
+    "repeat-clip",
     "fade-clip",
     "set-clip",
     "remove-clip",

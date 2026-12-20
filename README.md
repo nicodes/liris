@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f646e6268875b2cbe0cddb835f72c2326b419ada720fbb54cd5d02a4f2480a19 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 493a5c21be4bd282f2f024e5a068348e0705ab0cb224f1c1ebfb316662c69bb2 -->
 
 # Liris
 
@@ -2795,6 +2795,18 @@ liris audio undo session.json --if-revision 5
 ```
 
 The result is an embedded float32 WAV using the selected source channel count. The operation preserves supported source trims, clip gain and fades. It refuses overlapping or mixed-channel selections, affected locked or muted clips, linked or retimed media, protected recording or plug-in provenance, video timelines, and edits that cut through a fade in a way that would change retained audio.
+
+### Repeat a clip to an exact sample length
+
+In **Audio → Clips**, select the original clip and choose **Repeat clip**. Enter the total sample count starting at the original clip start, including the original clip. Preview the source waveform and exact boundaries, then apply. A 960-sample clip repeated to 2,400 samples has two full periods and a final 480-sample clip.
+
+```text
+liris audio preview-repeat-clip session.json cue --length 2400 --if-revision 4
+liris audio repeat-clip session.json cue --length 2400 --if-revision 4
+liris audio undo session.json --if-revision 5
+```
+
+Each occurrence remains editable and keeps the media, source offset, clip gain and fade shapes. A shorter final piece clamps each fade to its duration. Clips may end exactly next to a neighbor. Liris refuses overlap on the source track, locked edits and lengths that would shorten the original. Linked, retimed and provenance-bearing clips and Video timelines are outside this workflow. Applying to automatic Audio lanes saves their current layout to keep all repeats together.
 
 ### Edit a group of notes
 

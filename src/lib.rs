@@ -1330,6 +1330,7 @@ enum Change {
         at: u32,
     },
     ConsolidateClips(audio::consolidate::ConsolidateClips),
+    RepeatAudioClip(audio::repeat::RepeatAudioClip),
     PrintAudioTrack(audio::mixer::print::PrintAudioTrack),
     RemoveClip {
         id: String,
@@ -2068,6 +2069,7 @@ impl Change {
             | Self::FadeClip { .. }
             | Self::SplitClip { .. }
             | Self::ConsolidateClips(_)
+            | Self::RepeatAudioClip(_)
             | Self::PrintAudioTrack(_)
             | Self::RemoveClip { .. }
             | Self::Sequence(_)
@@ -2456,6 +2458,7 @@ impl Document {
                         | Change::TrimClip { .. }
                         | Change::SplitClip { .. }
                         | Change::ConsolidateClips(_)
+                        | Change::RepeatAudioClip(_)
                         | Change::RemoveClip { .. }
                         | Change::SetTimeline { .. }
                         | Change::AddTitle(_)
@@ -3272,6 +3275,7 @@ impl Document {
             } => self.fade_clip(&id, side, length, shape)?,
             Change::SplitClip { id, new_id, at } => self.split_clip(&id, new_id, at)?,
             Change::ConsolidateClips(edit) => self.consolidate_clips(edit)?,
+            Change::RepeatAudioClip(edit) => self.repeat_audio_clip(edit)?,
             Change::PrintAudioTrack(edit) => self.print_audio_track(edit)?,
             Change::RemoveClip { id } => self.remove_clip(&id)?,
             Change::Sequence(edit) => self.edit_sequence(edit)?,

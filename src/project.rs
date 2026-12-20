@@ -3027,6 +3027,15 @@ impl ProjectFile {
                         "Printing an Audio track requires an expected revision".into(),
                     ));
                 }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::RepeatAudioClip(_)))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Repeating an Audio clip requires an expected revision".into(),
+                    ));
+                }
                 let edited = project
                     .document
                     .edited_changes(changes.into_iter().map(Ok))

@@ -1268,6 +1268,7 @@ function mount() {
   setupAudioRecorder()
   setupAudioMixer()
   setupAudioConsolidate()
+  setupAudioRepeat()
   setupBeats()
   setupMidiImport()
   $('#video-scrub').addEventListener('input', event => seekVideo(Number(event.target.value)))
@@ -5089,6 +5090,7 @@ const finderButtons = {
   'named-versions': ['#project-versions-open','#project-version-dialog'],
   'audio-samples': ['[data-action="audio-sample-browser"]','#sample-browser'],
   'audio-consolidate': ['[data-action="audio-consolidate"]','#audio-consolidate-dialog'],
+  'audio-repeat': ['[data-action="audio-repeat"]','#audio-repeat-dialog'],
   'strip-silence': ['[data-action="strip-silence-open"]','#strip-silence-dialog'],
   'plugin-bounce': ['[data-action="plugin-bounce-open"]','#plugin-bounce-dialog'],
   'layout-guides': ['[data-action="artwork-guides-open"]','#artwork-guide-dialog'],
@@ -16342,7 +16344,7 @@ function wavDepthField(id, selected = '16') {
     .map(([depth, label]) => `<option value="${depth}" ${depth===selected?'selected':''}>${label}</option>`).join('')}</select></label>`
 }
 let audioClipId, audioHead = 0, audioZoom = 1, audioPlacement
-let audioRecorder, audioMixer, openAudioConsolidate
+let audioRecorder, audioMixer, openAudioConsolidate, openAudioRepeat, syncAudioRepeat
 let audioContext, audioPlayer, audioStarting, audioMix, audioDownload
 const audioDrafts = new Map(), waveformCache = new Map()
 let waveformQueue = Promise.resolve()
@@ -17371,6 +17373,7 @@ function audioStage() {
     <div class="audio-view-toggle" role="group" aria-label="Audio view">
       <button type="button" id="audio-view-clips" aria-pressed="true">Clips</button>
       <button type="button" id="audio-view-beats" aria-pressed="false">Beats</button>
+      <button type="button" data-action="audio-repeat" aria-haspopup="dialog">Repeat clip…</button>
       <button type="button" data-action="audio-consolidate" aria-haspopup="dialog">Consolidate clips…</button>
       <button type="button" data-action="audio-mixer" aria-haspopup="dialog">Mixer</button>
       <button type="button" data-action="audio-sample-browser" aria-haspopup="dialog">Samples…</button>
@@ -17391,7 +17394,7 @@ function audioStage() {
         <div id="audio-playhead" aria-hidden="true"></div>
       </div>
     </div>
-  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${audioConsolidateDialog()}${beatNoteToolDialog()}`
+  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${audioConsolidateDialog()}${audioRepeatDialog()}${beatNoteToolDialog()}`
 }
 
 function audioConsolidateDialog() {
@@ -17483,6 +17486,117 @@ function setupAudioConsolidate() {
     }
   })
   dialog.addEventListener('close', () => $('[data-action="audio-consolidate"]')?.focus())
+}
+
+function audioRepeatDialog() {
+  return `<dialog id="audio-repeat-dialog" aria-labelledby="audio-repeat-title">
+    <form>
+      <h2 id="audio-repeat-title">Repeat clip</h2>
+      <p id="audio-repeat-source"></p>
+      <label>Total samples including the original clip
+        <input name="length" type="number" min="1" max="${AUDIO_MAX_FRAME}" step="1" required>
+      </label>
+      <p id="audio-repeat-status" role="status"></p>
+      <div id="audio-repeat-wave" role="img" aria-label="Proposed repeat waveform" hidden></div>
+      <div class="strip-silence-actions">
+        <button type="button" id="audio-repeat-preview">Preview repeats</button>
+        <button type="submit" id="audio-repeat-apply" disabled>Apply repeats</button>
+        <button type="button" id="audio-repeat-close">Close</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function setupAudioRepeat() {
+  const dialog=$('#audio-repeat-dialog'), form=dialog.querySelector('form'), input=form.elements.namedItem('length')
+  const source=$('#audio-repeat-source'), status=$('#audio-repeat-status'), wave=$('#audio-repeat-wave')
+  const preview=$('#audio-repeat-preview'), submit=$('#audio-repeat-apply'), close=$('#audio-repeat-close')
+  let scope, proposal, requestId=0, working=false
+  const valid=()=>scope && projectPrefix===scope.project && doc?.revision===scope.revision
+  const invalidate=()=>{
+    requestId++
+    proposal=undefined
+    wave.replaceChildren()
+    wave.hidden=true
+    submit.disabled=true
+  }
+  const controls=()=>{
+    preview.disabled=working || !valid() || !form.checkValidity()
+    input.disabled=working || !valid()
+    submit.disabled=working || !valid() || !proposal
+  }
+  syncAudioRepeat=()=>{
+    if (!dialog.open) return
+    if (!valid()) {
+      invalidate()
+      status.textContent='The project changed. Reopen Repeat clip to preview the saved selection.'
+    }
+    controls()
+  }
+  openAudioRepeat=()=>{
+    const clip=currentAudioClip()
+    if (!clip || itemLocked(clip) || clip.linked_layer || clipHasDraft(clip) || doc.timeline || busy) return
+    scope={project:projectPrefix,revision:doc.revision,clip}
+    invalidate()
+    input.min=String(clip.length+1)
+    input.max=String(AUDIO_MAX_FRAME-clip.start)
+    input.value=String(Math.min(clip.length*2,AUDIO_MAX_FRAME-clip.start))
+    source.textContent=`${audioName(clip)} · starts at sample ${clip.start} · ${clip.length} samples per period`
+    status.textContent=''
+    dialog.showModal()
+    controls()
+  }
+  input.addEventListener('input',()=>{invalidate();status.textContent='';controls()})
+  preview.addEventListener('click',async()=>{
+    if (preview.disabled) return
+    invalidate()
+    const ticket=requestId, change={op:'repeat_audio_clip',id:scope.clip.id,length:input.valueAsNumber}
+    working=true
+    controls()
+    status.textContent='Previewing repeat range…'
+    try {
+      const result=await request(scope.project+'/preview-edit',{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:scope.revision,change}),
+      })
+      if (!dialog.open || ticket!==requestId || !valid()) return
+      proposal={result,change}
+      status.textContent=`${result.pieces.length} clips · ${result.start}–${result.end} samples (end exclusive)`
+      for (const piece of result.pieces) {
+        const canvas=document.createElement('canvas')
+        const fraction=piece.length/result.length
+        canvas.width=Math.max(2,Math.round(600*fraction))
+        canvas.height=44
+        canvas.style.width=`${fraction*100}%`
+        canvas.title=`${piece.id} · samples ${piece.start}–${piece.start+piece.length}`
+        wave.append(canvas)
+        paintWaveform(canvas,piece)
+      }
+      wave.hidden=false
+    } catch(error) {
+      if (ticket===requestId && dialog.open) status.textContent=error.message
+    } finally {
+      working=false
+      controls()
+    }
+  })
+  form.addEventListener('submit',async event=>{
+    event.preventDefault()
+    if (submit.disabled || !proposal || !valid()) return
+    const {change,result}=proposal
+    invalidate()
+    working=true
+    controls()
+    try {
+      if (await apply([change],scope.revision,error=>{status.textContent=error})) {
+        audioClipId=result.pieces.at(-1).id
+        dialog.close()
+        panels()
+        say('Repeated clips saved.')
+      }
+    } finally {working=false;controls()}
+  })
+  close.addEventListener('click',()=>dialog.close())
+  dialog.addEventListener('close',()=>{invalidate();$('[data-action="audio-repeat"]')?.focus()})
 }
 
 function audioList() {
@@ -17750,6 +17864,7 @@ function renderAudioLanes() {
   $('#audio-empty').hidden = audioView === 'beats' || Boolean(clips.length)
   $('#audio-arrangement').hidden = audioView === 'beats' || !clips.length
   $('[data-action="audio-consolidate"]').hidden = audioView !== 'clips' || Boolean(doc.timeline)
+  $('[data-action="audio-repeat"]').hidden = audioView !== 'clips' || Boolean(doc.timeline)
   for (const id of waveformCache.keys()) if (!clips.some(clip => clip.asset === id)) waveformCache.delete(id)
   lanes.innerHTML = clips.map(clip => `<div class="audio-lane">
     <button type="button" class="audio-wave ${clip.muted ? 'muted-clip' : ''}" data-action="audio-select:${escape(clip.id)}"
@@ -17808,6 +17923,8 @@ function syncAudioTransport() {
   split.title = itemLocked(clip) ? 'Unlock this clip to split' : clip && clipHasDraft(clip)
     ? 'Apply or discard clip edits before splitting' : split.disabled ? 'Move the playhead inside the selected clip' : 'Split clip at playhead'
   $('[data-action="audio-consolidate"]').disabled = busy || !audioClips().length
+  $('[data-action="audio-repeat"]').disabled = busy || !clip || itemLocked(clip) || Boolean(clip.linked_layer) || clipHasDraft(clip)
+  syncAudioRepeat?.()
   $('#audio-zoom').disabled = !end
   syncBeatsPlayhead()
   audioMixer?.sync()
@@ -18336,6 +18453,7 @@ async function audioAction(action, value, control) {
   else if (action === 'audio-play') toggleAudio()
   else if (action === 'audio-record') { if (!busy) audioRecorder.show() }
   else if (action === 'audio-consolidate') { if (!busy) openAudioConsolidate() }
+  else if (action === 'audio-repeat') { if (!busy) openAudioRepeat() }
   else if (action === 'audio-mixer') { if (!busy) audioMixer.open() }
   else if (action === 'audio-split') splitAudioClip()
   else if (action === 'audio-linked-video' && clip?.linked_layer && !busy) {
