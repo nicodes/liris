@@ -54,9 +54,10 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
                 option("burn-captions", "boolean", false),
                 option("mastering", "boolean", false),
                 json!({"name":"--max-makeup-db","type":"number","minimum":0,"maximum":30,"default":24,"requires":"--mastering true","required":false}),
+                json!({"name":"--aac-headroom-db","type":"number","minimum":0.5,"maximum":6,"default":0.5,"requires":"--mastering true","required":false}),
             ],
-            " --filename OUTPUT.mp4 --if-revision N [--burn-captions true|false] [--mastering true [--max-makeup-db N]]",
-            "Queue a pinned approved episode. Mastering is off unless requested. It measures the full postmix PCM and uses the saved advisory targets for episodes up to 12 hours. The PCM report identifies capped gain, peak reduction and unmet targets. Separate delivery verification inspects the encoded MP4.",
+            " --filename OUTPUT.mp4 --if-revision N [--burn-captions true|false] [--mastering true [--max-makeup-db N] [--aac-headroom-db N]]",
+            "Queue a pinned approved episode. Mastering is off unless requested. It measures the full postmix PCM and uses the saved advisory targets for episodes up to 12 hours. The PCM report identifies capped gain, peak reduction and unmet targets. AAC headroom lowers the PCM peak ceiling before encoding. Verify the resulting MP4 separately. If encoded peaks exceed the target, queue a new filename with more headroom and verify again.",
         ),
         "list-episode-renders" => (
             "",
@@ -113,12 +114,13 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     };
     let mut root = None;
     let request = match (verb, rest) {
-        ("queue-episode-render", flags) if matches!(flags.len(), 4 | 6 | 8 | 10) => {
+        ("queue-episode-render", flags) if matches!(flags.len(), 4 | 6 | 8 | 10 | 12) => {
             let mut filename = None;
             let mut revision = None;
             let mut burn_captions = None;
             let mut mastering = None;
             let mut max_makeup_db = None;
+            let mut aac_headroom_db = None;
             for flag in flags.chunks_exact(2) {
                 match flag[0].as_str() {
                     "--filename" if filename.is_none() => filename = Some(flag[1].clone()),
@@ -134,15 +136,24 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                     "--max-makeup-db" if max_makeup_db.is_none() => {
                         max_makeup_db = Some(flag[1].parse::<f64>().map_err(|_| invalid())?);
                     }
+                    "--aac-headroom-db" if aac_headroom_db.is_none() => {
+                        aac_headroom_db = Some(flag[1].parse::<f64>().map_err(|_| invalid())?);
+                    }
                     _ => return Err(invalid()),
                 }
             }
             if mastering != Some(true) && max_makeup_db.is_some() {
                 return Err("--max-makeup-db requires --mastering true".into());
             }
-            let mastering = mastering.unwrap_or(false).then(|| EpisodeMasteringOptions {
-                max_makeup_db: max_makeup_db
-                    .unwrap_or_else(|| EpisodeMasteringOptions::default().max_makeup_db),
+            if mastering != Some(true) && aac_headroom_db.is_some() {
+                return Err("--aac-headroom-db requires --mastering true".into());
+            }
+            let mastering = mastering.unwrap_or(false).then(|| {
+                let defaults = EpisodeMasteringOptions::default();
+                EpisodeMasteringOptions {
+                    max_makeup_db: max_makeup_db.unwrap_or(defaults.max_makeup_db),
+                    aac_headroom_db: aac_headroom_db.unwrap_or(defaults.aac_headroom_db),
+                }
             });
             Request::Queue {
                 mastering,

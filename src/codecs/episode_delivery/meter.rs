@@ -130,7 +130,7 @@ pub(super) fn measure_pcm(
         && actual > target
     {
         report.warn("true_peak_above_reference",
-            format!("The encoded master peaks at {actual:.1} dBTP, above the {target:.1} dBTP reference."));
+            format!("The encoded master peaks at {actual:.1} dBTP, above the {target:.1} dBTP reference. To retry, queue a new MP4 filename with mastering enabled and more AAC headroom (--aac-headroom-db 0.5 to 6), then verify the new output. If the limit is already selected, lower the mix true-peak target and review the new revision."));
     }
     Ok(report)
 }

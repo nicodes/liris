@@ -155,6 +155,27 @@ pub struct EpisodeRenderJob {
     pub mastering_active: bool,
 }
 
+impl EpisodeRenderJob {
+    fn mastering_matches_receipt(&self, receipt: &Master) -> bool {
+        if self.pcm_mastering != receipt.pcm_mastering {
+            return false;
+        }
+        match (self.mastering, self.pcm_mastering.as_ref()) {
+            (None, None) => true,
+            (Some(options), Some(report)) => {
+                options.validate().is_ok()
+                    && report.matches(
+                        self.samples,
+                        options,
+                        report.target_lufs,
+                        report.target_true_peak_dbtp,
+                    )
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct Fingerprint {
     bytes: u64,
@@ -346,7 +367,7 @@ impl EpisodeRenderQueue {
         if job.status == JobState::Done {
             let master: Master = serde_json::from_slice(&read(&folder.join("master.json"), 8192)?)
                 .map_err(json_error)?;
-            if job.pcm_mastering != master.pcm_mastering {
+            if !job.mastering_matches_receipt(&master) {
                 return Err("Episode mastering report does not match the master receipt".into());
             }
             let destination = self.destination(&job.filename)?;

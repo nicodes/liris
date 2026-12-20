@@ -14,7 +14,16 @@ use crate::episode::audio::{EpisodeAudioReport, meter::Meter};
 const POLICY: &str = "liris-episode-mastering-v1";
 const DEFAULT_MAKEUP_DB: f64 = 24.0;
 const MAX_MAKEUP_DB: f64 = 30.0;
-const AAC_HEADROOM_DB: f64 = 0.5;
+const DEFAULT_AAC_HEADROOM_DB: f64 = 0.5;
+const MAX_AAC_HEADROOM_DB: f64 = 6.0;
+
+fn default_aac_headroom() -> f64 {
+    DEFAULT_AAC_HEADROOM_DB
+}
+
+fn uses_default_aac_headroom(value: &f64) -> bool {
+    *value == DEFAULT_AAC_HEADROOM_DB
+}
 const QUANTIZATION_GUARD_DB: f64 = 0.02;
 const TARGET_TOLERANCE_LU: f64 = 1.0;
 const SAMPLE_RATE: f64 = 48_000.0;
@@ -27,12 +36,18 @@ const RELEASE_SECONDS: f64 = 0.080;
 #[serde(default, deny_unknown_fields)]
 pub struct EpisodeMasteringOptions {
     pub max_makeup_db: f64,
+    #[serde(
+        default = "default_aac_headroom",
+        skip_serializing_if = "uses_default_aac_headroom"
+    )]
+    pub aac_headroom_db: f64,
 }
 
 impl Default for EpisodeMasteringOptions {
     fn default() -> Self {
         Self {
             max_makeup_db: DEFAULT_MAKEUP_DB,
+            aac_headroom_db: DEFAULT_AAC_HEADROOM_DB,
         }
     }
 }
@@ -42,11 +57,22 @@ impl EpisodeMasteringOptions {
         if !(0.0..=MAX_MAKEUP_DB).contains(&self.max_makeup_db) {
             return Err("Episode mastering makeup limit must be between 0 and 30 dB".into());
         }
+        if !(DEFAULT_AAC_HEADROOM_DB..=MAX_AAC_HEADROOM_DB).contains(&self.aac_headroom_db) {
+            return Err("Episode mastering AAC headroom must be between 0.5 and 6 dB".into());
+        }
         Ok(())
     }
 
     pub(super) fn policy(self, postmix: &str) -> String {
-        format!("{postmix}+{POLICY}:{:016x}", self.max_makeup_db.to_bits())
+        let base = format!("{postmix}+{POLICY}:{:016x}", self.max_makeup_db.to_bits());
+        if uses_default_aac_headroom(&self.aac_headroom_db) {
+            base
+        } else {
+            format!(
+                "{base}:aac-headroom:{:016x}",
+                self.aac_headroom_db.to_bits()
+            )
+        }
     }
 }
 
@@ -58,6 +84,11 @@ pub struct EpisodeMasteringReport {
     pub target_true_peak_dbtp: f64,
     pub pcm_ceiling_dbtp: f64,
     pub max_makeup_db: f64,
+    #[serde(
+        default = "default_aac_headroom",
+        skip_serializing_if = "uses_default_aac_headroom"
+    )]
+    pub aac_headroom_db: f64,
     pub before_lufs: Option<f64>,
     pub after_lufs: Option<f64>,
     pub before_true_peak_dbtp: Option<f64>,
@@ -83,7 +114,8 @@ impl EpisodeMasteringReport {
         self.samples == samples
             && self.target_lufs == target_lufs
             && self.target_true_peak_dbtp == target_peak
-            && self.pcm_ceiling_dbtp == target_peak - AAC_HEADROOM_DB
+            && self.pcm_ceiling_dbtp == target_peak - options.aac_headroom_db
+            && self.aac_headroom_db == options.aac_headroom_db
             && self.max_makeup_db == options.max_makeup_db
             && self
                 .after_true_peak_dbtp
@@ -231,7 +263,7 @@ pub(super) fn master(
     if before.samples != samples || std::fs::metadata(pcm).map_err(io_error)?.len() != bytes {
         return Err("Episode mastering PCM does not match the pinned sample count".into());
     }
-    let ceiling = target_peak - AAC_HEADROOM_DB;
+    let ceiling = target_peak - options.aac_headroom_db;
     let requested_gain = before.integrated_lufs.map(|level| target_lufs - level);
     let applied_gain = requested_gain.map_or(0.0, |gain| gain.min(options.max_makeup_db));
     let (mut after, reduction) =
@@ -277,6 +309,7 @@ pub(super) fn master(
         target_true_peak_dbtp: target_peak,
         pcm_ceiling_dbtp: ceiling,
         max_makeup_db: options.max_makeup_db,
+        aac_headroom_db: options.aac_headroom_db,
         before_lufs: before.integrated_lufs,
         after_lufs: after.integrated_lufs,
         before_true_peak_dbtp: before.true_peak_dbtp,
@@ -313,6 +346,45 @@ mod tests {
         }
     }
 
+    #[test]
+    fn aac_headroom_defaults_keep_the_legacy_policy_and_nondefaults_do_not() {
+        let legacy = r#"{"max_makeup_db":24.0}"#;
+        let options: EpisodeMasteringOptions = serde_json::from_str(legacy).unwrap();
+        assert_eq!(options.aac_headroom_db, 0.5);
+        assert_eq!(serde_json::to_string(&options).unwrap(), legacy);
+        assert_eq!(
+            options.policy("postmix"),
+            "postmix+liris-episode-mastering-v1:4038000000000000"
+        );
+        for value in [0.0, 0.49, 6.01, f64::NAN, f64::INFINITY] {
+            assert!(
+                EpisodeMasteringOptions {
+                    aac_headroom_db: value,
+                    ..options
+                }
+                .validate()
+                .is_err()
+            );
+        }
+        let raised = EpisodeMasteringOptions {
+            aac_headroom_db: 2.5,
+            ..options
+        };
+        raised.validate().unwrap();
+        assert_ne!(raised.policy("postmix"), options.policy("postmix"));
+        let pcm = Scratch::file();
+        let frames = tone(12_000, 32_000.0);
+        std::fs::write(&pcm.0, encode(&frames)).unwrap();
+        let mut analysis = Analysis::default();
+        analysis.measure(&frames);
+        let report = master(&pcm.0, 12_000, analysis, raised, -18.0, -1.0, &mut || false).unwrap();
+        assert_eq!(report.aac_headroom_db, 2.5);
+        assert_eq!(report.pcm_ceiling_dbtp, -3.5);
+        assert!(report.after_true_peak_dbtp.unwrap() <= -3.5);
+        assert!(report.matches(12_000, raised, -18.0, -1.0));
+        assert!(!report.matches(12_000, options, -18.0, -1.0));
+    }
+
     fn encode(frames: &[[i16; 2]]) -> Vec<u8> {
         frames
             .iter()
@@ -328,7 +400,10 @@ mod tests {
             path,
             frames.len() as u64,
             analysis,
-            EpisodeMasteringOptions { max_makeup_db },
+            EpisodeMasteringOptions {
+                max_makeup_db,
+                ..Default::default()
+            },
             -18.0,
             -1.0,
             &mut || false,
@@ -363,7 +438,8 @@ mod tests {
         assert!(sufficient.matches(
             frames.len() as u64,
             EpisodeMasteringOptions {
-                max_makeup_db: 30.0
+                max_makeup_db: 30.0,
+                ..Default::default()
             },
             -18.0,
             -1.0

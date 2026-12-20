@@ -102,12 +102,12 @@ impl EpisodeRenderQueue {
                 "A master matching the render receipt is required to measure encoded audio.",
             ),
         };
+        if !job.mastering_matches_receipt(&master) {
+            return Err(invalid(
+                "Episode mastering report does not match the master receipt".into(),
+            ));
+        }
         if let Some(mastering) = &job.pcm_mastering {
-            if master.pcm_mastering.as_ref() != Some(mastering) {
-                return Err(invalid(
-                    "Episode mastering report does not match the master receipt".into(),
-                ));
-            }
             report.warnings.push("Mastering values measure PCM before AAC encoding. Delivery checks inspect the finished movie separately.".into());
             if mastering.loudness_target_met == Some(false) {
                 report

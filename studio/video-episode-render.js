@@ -5,6 +5,8 @@ const EpisodeRenderStudio = (() => {
   let pending
   let timer
   let signature
+  let listedJobs = []
+  let retryRevision
   let packageJob
   let packageRevision
   let thumbnailProjects = []
@@ -21,7 +23,8 @@ const EpisodeRenderStudio = (() => {
         <label class="episode-render-caption-toggle"><input name="burn" type="checkbox">Burn captions</label>
         <label class="episode-render-caption-toggle"><input name="master" type="checkbox" aria-describedby="episode-render-mastering-hint">Master full-program audio</label>
         <label>Maximum makeup gain (dB)<input name="makeup" type="number" value="24" min="0" max="30" step="any" required disabled></label>
-        <p id="episode-render-mastering-hint">Uses the saved loudness and true-peak targets on the complete mix. The result can fall short when the gain limit or peak protection applies.</p>
+        <label>AAC headroom (dB)<input name="headroom" type="number" value="0.5" min="0.5" max="6" step="any" required disabled aria-describedby="episode-render-mastering-hint"></label>
+        <p id="episode-render-mastering-hint">Uses the saved loudness and true-peak targets on the complete mix. The result can fall short when the gain limit or peak protection applies. More AAC headroom lowers the PCM peak ceiling. Verify the encoded MP4 separately.</p>
         <button type="submit">Queue approved cut</button>
       </form>
       <div id="episode-render-jobs" aria-label="Render jobs"></div>
@@ -62,7 +65,7 @@ const EpisodeRenderStudio = (() => {
     if (!report) return
     const unit=(value,suffix)=>value==null?'unavailable':`${value.toFixed(1)} ${suffix}`
     card.append(node('p',`PCM before AAC: ${unit(report.before_lufs,'LUFS')} → ${unit(report.after_lufs,'LUFS')} · target ${report.target_lufs} LUFS`),
-      node('p',`PCM true peak ${unit(report.after_true_peak_dbtp,'dBTP')} · PCM ceiling ${report.pcm_ceiling_dbtp} dBTP (0.5 dB encoder headroom)`),
+      node('p',`PCM true peak ${unit(report.after_true_peak_dbtp,'dBTP')} · PCM ceiling ${report.pcm_ceiling_dbtp} dBTP (${report.aac_headroom_db ?? 0.5} dB AAC headroom)`),
       node('p',`Gain ${report.applied_gain_db.toFixed(1)} dB · limiter up to ${report.maximum_limiter_reduction_db.toFixed(1)} dB · final peak trim ${report.ceiling_trim_db.toFixed(2)} dB`))
     if (report.gain_capped) card.append(node('p','Requested makeup exceeded the selected limit.'))
     if (report.loudness_target_met===false) card.append(node('p','The mastered PCM remains outside the loudness target tolerance.'))
@@ -75,6 +78,7 @@ const EpisodeRenderStudio = (() => {
     const serialized = JSON.stringify(jobs)
     if (signature === serialized) return
     signature = serialized
+    listedJobs = jobs
     const focused = document.activeElement?.dataset.episodeJobButton
     const current = el('jobs')
     current.replaceChildren()
@@ -227,12 +231,47 @@ const EpisodeRenderStudio = (() => {
     const list = node('ul')
     list.append(...checks.map(check=>node('li',`${check.passed?'Passed':'Failed'} · ${check.detail}`)))
     content.replaceChildren(result,...audioMeter(data.audio_meter),list,...data.warnings.map(warning=>node('p',warning)))
+    const audio = data.audio_meter
+    if (data.ready && audio?.warnings.some(warning=>warning.id==='true_peak_above_reference')) {
+      const retry = node('button','Prepare a retry with more AAC headroom')
+      retry.type = 'button'
+      retry.addEventListener('click',()=>prepareRetry(data))
+      content.append(retry)
+    }
     el('delivery').hidden = false
   }
 
+  function prepareRetry(data) {
+    if (data.revision !== doc.revision || data.revision !== data.project_revision) {
+      el('status').textContent = 'The saved revision has changed since this delivery. Review the current approved cut before retrying.'
+      return
+    }
+    const job = listedJobs.find(job=>job.id===data.job)
+    if (!job) return
+    const prior = job.mastering?.aac_headroom_db ?? 0.5
+    if (prior >= 6) {
+      el('status').textContent = 'This render already uses 6 dB of AAC headroom. Review a lower saved true-peak target before retrying.'
+      return
+    }
+    const overshoot = data.audio_meter.true_peak_dbtp-data.audio_meter.target_true_peak_dbtp
+    const fields = el('form').elements
+    retryRevision = data.revision
+    fields.filename.value = ''
+    fields.burn.checked = job.burn_captions
+    fields.master.checked = true
+    fields.makeup.disabled = false
+    fields.makeup.value = job.mastering?.max_makeup_db ?? 24
+    fields.headroom.disabled = false
+    fields.headroom.value = Math.min(6, Math.ceil((prior + overshoot + 0.5) * 2) / 2)
+    fields.filename.focus()
+    el('status').textContent = 'Enter a new MP4 filename, review the settings, then queue the retry.'
+  }
+
   async function request(input) {
-    if (!session || pending) {
-      if (session && input.package) el('package-report').textContent = 'The render panel is busy. Try the package action again.'
+    if (!session) return
+    if (pending && (pending.action!=='list' || input.action==='list')) {
+      if (input.package) el('package-report').textContent = 'The render panel is busy. Try the package action again.'
+      else if (input.action!=='list') el('status').textContent = 'The render panel is busy. Try the action again.'
       return
     }
     if (mode!=='video' || projectPrefix!==session.prefix) {
@@ -240,7 +279,8 @@ const EpisodeRenderStudio = (() => {
       return
     }
     const origin = session
-    pending = origin
+    const operation = {action:input.action}
+    pending = operation
     if (input.action!=='list') el('status').textContent = ''
     try {
       const send = (body, endpoint='episode-render') => fetch(`${origin.prefix}/${endpoint}`,{
@@ -271,20 +311,22 @@ const EpisodeRenderStudio = (() => {
         return
       }
       const list = input.action==='list' ? data : await jsonReply(await send({action:'list'}))
-      if (session===origin) {
+      if (session===origin && pending===operation) {
         render(list.jobs)
+        if (input.action==='queue') retryRevision = undefined
         if (input.action==='queue' && input.mastering) {
           el('form').elements.master.checked=false
           el('form').elements.makeup.disabled=true
+          el('form').elements.headroom.disabled=true
         }
       }
     } catch (error) {
-      if (session===origin) {
+      if (session===origin && pending===operation) {
         if (input.package && input.id === packageJob) el('package-report').textContent = error.message
         else if (!input.package) el('status').textContent = error.message
       }
     } finally {
-      if (pending===origin) pending = null
+      if (pending===operation) pending = null
     }
   }
 
@@ -292,13 +334,15 @@ const EpisodeRenderStudio = (() => {
     el('open').addEventListener('click',()=>{
       session = {prefix:projectPrefix}
       signature = null
+      listedJobs = []
+      retryRevision = undefined
       el('status').textContent = ''
       el('delivery').hidden = true
       el('package').hidden = true
       el('package-form').reset()
-      el('form').elements.master.checked=false
-      el('form').elements.makeup.value='24'
+      el('form').reset()
       el('form').elements.makeup.disabled=true
+      el('form').elements.headroom.disabled=true
       packageJob = null
       el('jobs').replaceChildren()
       el('dialog').showModal()
@@ -307,12 +351,16 @@ const EpisodeRenderStudio = (() => {
     })
     el('form').elements.master.addEventListener('change',event=>{
       el('form').elements.makeup.disabled=!event.target.checked
+      el('form').elements.headroom.disabled=!event.target.checked
     })
     el('form').addEventListener('submit',event=>{
       event.preventDefault()
       const fields = event.currentTarget.elements
-      const input={action:'queue',revision:doc.revision,filename:fields.filename.value.trim(),burn_captions:fields.burn.checked}
-      if (fields.master.checked) input.mastering={max_makeup_db:fields.makeup.valueAsNumber}
+      const input={action:'queue',revision:retryRevision ?? doc.revision,filename:fields.filename.value.trim(),burn_captions:fields.burn.checked}
+      if (fields.master.checked) {
+        input.mastering={max_makeup_db:fields.makeup.valueAsNumber}
+        if (fields.headroom.valueAsNumber !== 0.5) input.mastering.aac_headroom_db=fields.headroom.valueAsNumber
+      }
       request(input)
     })
     el('package-thumbnail').addEventListener('toggle',listThumbnails)

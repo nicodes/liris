@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4f8b3cf63e56726035c52d5f696ffe7dc45e2ff8b42ca7d304d90032943bd510 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: cd12d4f4c2dfad00c17cfe0487c964b9b4cb1dea55471319dfb67f33f3029bba -->
 
 # Liris
 
@@ -397,6 +397,18 @@ liris draw undo poster.json --if-revision 5
 ```
 
 The query includes its reference and returns eligible IDs in stack order from back to front. Paint matching uses supported solid colors or None. Opacity and blend use saved leaf properties, and stroke width is the stored value. Group appearance and render transforms can change how those properties look. Guides, masks, instances and compound parts are excluded.
+
+### Retry a delivery above the AAC peak target
+
+When **Verify delivery** flags an encoded true peak, choose **Prepare a retry with more AAC headroom**. Studio fills a suggested margin for the verified revision. Give the retry a new MP4 filename, review the settings, queue, render and verify it. The original delivery and receipt stay available.
+
+```text
+liris video queue-episode-render episode.json --if-revision 7 --filename retry.mp4 --mastering true --aac-headroom-db 3
+liris video run-episode-render episode.json JOB_ID
+liris video verify-episode-delivery episode.json JOB_ID
+```
+
+Set 0.5–6 dB with mastering enabled. The default is 0.5 dB. With a −1 dBTP target and 3 dB of headroom, the PCM peak ceiling is −4 dBTP. A larger margin can lower loudness and the encoded peak still depends on AAC. Verify the new movie to measure the result. If a job needs more than 6 dB of headroom, review a lower saved true-peak target.
 
 ### Leave a project note
 
