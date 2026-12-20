@@ -168,6 +168,8 @@ struct Clip {
         skip_serializing_if = "Option::is_none"
     )]
     linked_layer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window_link: Option<linked::window::WindowLink>,
     #[serde(
         default,
         deserialize_with = "super::present",
@@ -220,6 +222,9 @@ impl Clip {
             .is_some_and(|asset| !valid_digest(asset))
         {
             return Err("invalid original soundtrack digest".into());
+        }
+        if let Some(anchor) = self.window_link {
+            anchor.validate_clip(self)?;
         }
         if self.length == 0
             || self
@@ -519,6 +524,7 @@ impl WavPlacement {
             track_locked: false,
             editorial_label: None,
             linked_layer: None,
+            window_link: None,
             bwf,
             external_bounce: None,
             fade_in: None,
@@ -878,6 +884,7 @@ impl Document {
                 track_locked: false,
                 editorial_label: None,
                 linked_layer: None,
+                window_link: None,
                 bwf: None,
                 external_bounce: None,
                 fade_in: None,

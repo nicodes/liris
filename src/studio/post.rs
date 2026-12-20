@@ -11,6 +11,14 @@ impl Studio {
         cancelled: &AtomicBool,
     ) -> ApiResult<Reply> {
         match action {
+            Post::AudioWindowLink(project, preview) => {
+                let input = decode(&body, "Invalid recorder window link")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let result =
+                    crate::video::window_link::execute(&ProjectFile::new(path), input, preview)
+                        .map_err(ApiError::edit)?;
+                Ok(json_reply(StatusCode::OK, result))
+            }
             Post::FlattenMulticam(project) => {
                 let request: Revision = decode(&body, "Invalid multicam flatten request")?;
                 let (_, path) = self.map_project(project.as_deref())?;

@@ -1901,6 +1901,10 @@ pub enum ProjectEdit {
     CommentRevision(RevisionLayer, String),
     RevertRevisionLayer(RevisionLayer),
     FlattenMulticam,
+    LinkAudioWindows {
+        picture: String,
+        audio: String,
+    },
     JumpRevision(u64),
     NamedVersion(ProjectVersionEdit),
     Undo,
@@ -4020,6 +4024,18 @@ impl ProjectFile {
                     ));
                 }
                 project.edit_version(edit, revision)?;
+            }
+            ProjectEdit::LinkAudioWindows { picture, audio } => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Linking recorder windows requires an expected revision".into(),
+                    ));
+                }
+                let mut document = project.document.clone();
+                document
+                    .link_audio_windows(&picture, &audio)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(document, revision);
             }
             ProjectEdit::FlattenMulticam => {
                 if expected_revision.is_none() {

@@ -31,6 +31,11 @@ impl Document {
         format: &str,
     ) -> Result<StraightCut<'_>, String> {
         self.validate()?;
+        if self.has_window_audio_links() {
+            return Err(format!(
+                "{format} cannot preserve independently anchored sound-window links. Unlink them before editable exchange."
+            ));
+        }
         if self.has_sequence_patterns() {
             return Err(format!(
                 "{format} cannot preserve editable audio patterns; bounce them to WAV first"

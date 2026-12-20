@@ -9,6 +9,8 @@ use super::{
 };
 use crate::{Document, Layer, timeline::LayerSpan};
 
+pub(super) mod window;
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 struct Timing {
     start: u32,
@@ -60,6 +62,9 @@ impl Document {
         };
         let clip = &audio.clips[index];
         clip.require_unlocked()?;
+        if clip.window_link.is_some() {
+            return Err("Unlink the recorder window before retiming the picture".into());
+        }
         if clip.bwf.is_some() {
             return Err("clip speed cannot preserve linked Broadcast Wave time references".into());
         }
@@ -210,6 +215,7 @@ impl Document {
         let clip = &mut audio.clips[index];
         clip.require_unlocked()?;
         clip.linked_layer = None;
+        clip.window_link = None;
         Ok(())
     }
 
@@ -275,6 +281,12 @@ impl Document {
             let corrected = project(clip, layer, span, None, timeline.fps, audio.sample_rate)?;
             let stored = Timing::of(clip);
             if corrected != stored {
+                if clip.window_link.is_some() {
+                    return Err(format!(
+                        "Linked recorder {:?} disagrees with its saved window anchor",
+                        clip.id
+                    ));
+                }
                 let old = project_timing(
                     clip,
                     layer,
@@ -637,6 +649,9 @@ fn project(
     fps: f64,
     sample_rate: u32,
 ) -> Result<Timing, String> {
+    if let Some(anchor) = clip.window_link {
+        return anchor.project(clip, layer, span, origin, fps, sample_rate);
+    }
     let mode = if clip.linked_layer.is_some() {
         Projection::Linked
     } else {
@@ -950,7 +965,7 @@ mod tests {
         assert_eq!(wav.samples(0, format.frames), samples);
     }
 
-    fn place(doc: &mut Document, id: &str, start: u32, frames: u32) {
+    pub(super) fn place(doc: &mut Document, id: &str, start: u32, frames: u32) {
         let png = encode_png(1, 1, vec![21, 65, 135, 255]).unwrap();
         let images = (0..frames)
             .map(|i| (format!("still{i}.png"), png.clone()))
@@ -959,7 +974,7 @@ mod tests {
             .unwrap();
     }
 
-    fn sound(doc: &mut Document, id: &str, frames: u32) {
+    pub(super) fn sound(doc: &mut Document, id: &str, frames: u32) {
         let mut wav = header(Format {
             sample_rate: 48_000,
             channels: 2,
@@ -1311,5 +1326,83 @@ mod tests {
                 .edit(&[json!({"op":"link","id":"take","clip":"old-sound"})])
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::tests::{place, sound};
+    use super::*;
+
+    #[test]
+    fn calibrated_window_link_preserves_distinct_sources_through_move_trim_and_split() {
+        for (num, den) in [(24_i64, 1_i64), (30_000, 1_001)] {
+            let mut doc = Document::new(2, 2).unwrap();
+            let clock = |frame: i64| (frame * 48_000 * den).div_euclid(num) as u32;
+            doc.edit(&[json!({"op":"set_timeline","fps":num as f64/den as f64,"frames":36})])
+                .unwrap();
+            place(&mut doc, "camera", 1, 15);
+            sound(&mut doc, "field", 19_000);
+            doc.edit(&[json!({"op":"set_span","id":"camera","start":4,"end":11})])
+                .unwrap();
+            let clip = &mut doc.audio.as_mut().unwrap().clips[0];
+            clip.start = clock(4);
+            clip.offset = 4321;
+            clip.length = clock(11) - clock(4);
+            let before = doc.bounce_wav(None, None).unwrap();
+            let plan = doc.preview_audio_window_link("camera", "field").unwrap();
+            assert_eq!(plan["picture_source_frames"], json!([3, 10]));
+            assert_eq!(
+                plan["recorder_source_samples"],
+                json!([4321, 4321 + clock(11) - clock(4)])
+            );
+            doc.link_audio_windows("camera", "field").unwrap();
+            doc.validate_audio_links().unwrap();
+            assert_eq!(doc.bounce_wav(None, None).unwrap(), before);
+            let saved = serde_json::to_value(&doc).unwrap();
+            doc = serde_json::from_value(saved.clone()).unwrap();
+            let error = doc
+                .edit(&[json!({"op":"set_span","id":"camera","start":1,"end":11})])
+                .unwrap_err();
+            assert!(error.contains("recorder source window"), "{error}");
+            assert_eq!(serde_json::to_value(&doc).unwrap(), saved);
+
+            for start in [7, 2, 9, 4] {
+                doc.edit(&[json!({"op":"move_span","id":"camera","start":start})])
+                    .unwrap();
+                let clip = &doc.audio.as_ref().unwrap().clips[0];
+                assert_eq!(Timing::of(clip).offset, 4321);
+                assert_eq!(clip.start, clock(start));
+                assert_eq!(clip.length, clock(11) - clock(4));
+            }
+            assert_eq!(doc.bounce_wav(None, None).unwrap(), before);
+            doc.edit(&[json!({"op":"set_span","id":"camera","start":5,"end":11})])
+                .unwrap();
+            let trimmed = doc.bounce_wav(None, None).unwrap();
+            assert_eq!(
+                doc.audio.as_ref().unwrap().clips[0].offset,
+                4321 + clock(5) - clock(4)
+            );
+            doc.edit(&[json!({"op":"split_layer","id":"camera","new_id":"tail","frame":8})])
+                .unwrap();
+            let clips = &doc.audio.as_ref().unwrap().clips;
+            assert_eq!(clips[0].start + clips[0].length, clips[1].start);
+            assert_eq!(clips[0].offset + clips[0].length, clips[1].offset);
+            assert_eq!(doc.bounce_wav(None, None).unwrap(), trimmed);
+            assert!(
+                doc.export_otio()
+                    .unwrap_err()
+                    .contains("independently anchored")
+            );
+            assert!(
+                doc.export_fcpxml()
+                    .unwrap_err()
+                    .contains("independently anchored")
+            );
+            doc.unlink_audio("camera").unwrap();
+            doc.unlink_audio("tail").unwrap();
+            assert!(!doc.has_window_audio_links());
+            assert_eq!(doc.bounce_wav(None, None).unwrap(), trimmed);
+        }
     }
 }

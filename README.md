@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 66f431816d2939fa762bdba9d979a22c99c87fc10a45a58491c0b51df8baedf4 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2ceffee1ced252b1ba9a60b5e106fd4146bd38cdf8a9e46fd95b297bd00c3500 -->
 
 # Liris
 
@@ -491,6 +491,18 @@ liris video undo edit.json --if-revision 13
 ```
 
 Neutral cuts reuse the existing source frames. For a graded cut, Liris applies the camera grade followed by the cut grade to its entire source range, including trim handles. The preview lists this work before you commit. The resulting cut uses baked picture pixels and the original angle remains available. Restore the program with Undo to change its multicamera grading. Flatten refuses retimed sources, unsupported dependencies and excessive baked media. Native clips remain editable. Separate OTIO and FCPXML restrictions still apply to timelines with hidden layers, transforms or unsupported media.
+
+### Link independently recorded sound
+
+In **Video → Linked audio**, choose an independent recorder clip. Align its active timeline start and end with the picture first. Choose **Preview aligned windows** to inspect their separate source ranges, then **Link aligned windows** to keep their timing together.
+
+```text
+liris video preview-link-windows edit.json camera recorder --if-revision 8
+liris video link-windows edit.json camera recorder --if-revision 8
+liris video move-span edit.json camera --start 12 --if-revision 9
+```
+
+Picture and recorder sources may start at different positions and have different durations. Linking preserves the current sound sample-for-sample. Moving and trimming use the original calibration phase, so at fractional frame rates a moved sample boundary can be one sample from the absolute frame rounding. Ordinary linked split stays sample-contiguous. Edits that require unavailable source frames or samples are refused. Unlink before changing the clip speed or exporting the pair as independent editable tracks in OTIO, FCPXML or Video AAF.
 
 ### Leave a project note
 

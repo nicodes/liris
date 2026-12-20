@@ -5123,3 +5123,5 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 .sculpt-animated-glb-range label{display:grid;min-width:0;gap:.2rem}
 .sculpt-animated-glb-range input{box-sizing:border-box;width:100%;min-width:0}
 #sculpt-export-animated-glb{justify-self:start;white-space:normal;text-align:start}
+
+.video-link-window-controls{display:flex;flex-wrap:wrap;gap:.4rem;margin-block:.35rem}

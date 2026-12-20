@@ -1164,6 +1164,12 @@ pub(super) fn help() -> Value {
         "edit":"POST [PROJECT_PREFIX]/edit-level-controls with {revision,edit}",
         "cli_describe":"liris video describe edit-level-controls",
     });
+    help["audio_window_links"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-link-windows",
+        "apply":"POST [PROJECT_PREFIX]/link-windows",
+        "body":"{revision,picture,audio}",
+        "cli_describe":"liris video describe link-windows"
+    });
     help["audio_mixer"] = crate::audio::mixer::help();
     help["otio_import"] = json!({
         "route":"POST /import-otio",
@@ -4429,6 +4435,7 @@ enum Post {
     RevisionReview(Option<String>, bool),
     RevisionJump(Option<String>),
     FlattenMulticam(Option<String>),
+    AudioWindowLink(Option<String>, bool),
     NamedVersion(Option<String>),
     SelectionTransfer(Option<String>, SelectionTransfer),
     SimplifyPath(Option<String>, bool),
@@ -5036,6 +5043,17 @@ impl Post {
                 ));
             }
             return Ok(Self::NamedVersion(project.map(str::to_owned)));
+        }
+        if matches!(endpoint, "preview-link-windows" | "link-windows") {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Linking recorder windows takes a guarded JSON body",
+                ));
+            }
+            return Ok(Self::AudioWindowLink(
+                project.map(str::to_owned),
+                endpoint == "preview-link-windows",
+            ));
         }
         if endpoint == "flatten-multicam" {
             if query.is_some() {
@@ -8461,6 +8479,7 @@ where
         Post::RevisionReview(..)
         | Post::RevisionJump(..)
         | Post::FlattenMulticam(..)
+        | Post::AudioWindowLink(..)
         | Post::NamedVersion(..) => (
             JSON,
             8 * 1024,

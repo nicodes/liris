@@ -14761,6 +14761,7 @@ function videoSpanLabel(span) {
 
 const videoLinkChoices = new Map()
 const videoLinkErrors = new Map()
+let audioWindowLinkPending
 
 function linkedAudioForLayer(id) {
   return id ? audioClips().find(clip => clip.linked_layer === id) : null
@@ -14774,6 +14775,8 @@ function videoLinkInspector(layer) {
   const stale = choice && choice.revision !== doc.revision
   const locked = lockedNodes.has(layer.id) || itemLocked(linked)
   const error = videoLinkErrors.get(layer.id)
+  const plan = !stale && available ? choice?.windowPlan : null
+  const canLink = available && !stale && !locked
   const select = !linked && clips.length ? `<select id="video-link-clip"
       aria-label="Audio clip to link" aria-describedby="video-link-status video-link-hint">
       <option value="" ${choice ? '' : 'selected'}>Choose an audio clip…</option>
@@ -14788,11 +14791,17 @@ function videoLinkInspector(layer) {
       ? '<button type="button" data-action="video-link-remove">Unlink</button>' : ''}</div>
     <p id="video-link-status" class="muted">${linked ? escape(audioName(linked)) : 'No clip linked'}</p>
     ${select ? `<div class="video-link-row">${select}
-      <button type="button" data-action="video-link-apply" ${available && !stale && !locked ? '' : 'disabled'}>Link</button></div>` : ''}
+      <button type="button" data-action="video-link-apply" ${canLink ? '' : 'disabled'}>Link</button></div>
+      <div class="video-link-window-controls">
+        <button type="button" data-action="video-link-window-preview" ${canLink ? '' : 'disabled'}>Preview aligned windows</button>
+        ${plan ? '<button type="button" data-action="video-link-window-apply">Link aligned windows</button>' : ''}
+      </div>` : ''}
+    ${plan ? `<p role="status">Picture source frames ${plan.picture_source_frames.join('–')} · Recorder source samples ${plan.recorder_source_samples.join('–')} · Timeline samples ${plan.timeline_samples.join('–')}. Current sound stays unchanged.</p>` : ''}
     <p id="video-link-hint" class="muted">${locked
       ? (lockedNodes.has(layer.id) ? 'Unlock the picture layer to change its link.' : 'Unlock the paired clip in Audio to change timing or unlink.')
-      : linked ? 'Timing edits carry the paired sound. Unlink to change either clip’s timing independently.'
-        : clips.length ? 'Link a clip with matching source and timeline timing.' : 'Place an unlinked audio clip in Audio to pair it.'}</p>
+      : linked ? (linked.window_link ? 'The aligned recorder window retains its source offset. Unlink to retime or edit the two clips independently.'
+        : 'Timing edits carry the paired sound. Unlink to change either clip’s timing independently.')
+        : clips.length ? 'Use Link for matching full sources. Preview aligned windows for separately recorded sound.' : 'Place an unlinked audio clip in Audio to pair it.'}</p>
     ${!linked && stale ? `<p class="muted" role="status">${available
       ? 'Project changed. Review this clip before linking.' : 'The previous choice is unavailable. Choose another clip.'}</p>
       ${available ? '<button type="button" data-action="video-link-review">Review latest</button>' : ''}` : ''}
@@ -14805,13 +14814,17 @@ function syncVideoLink(layer) {
   if (!panel || panel.dataset.layerId !== layer.id) return
   const linked = linkedAudioForLayer(layer.id)
   const locked = Boolean(lockedNodes.has(layer.id) || itemLocked(linked))
-  const inactive = Boolean(busy || playback || drag)
+  const inactive = Boolean(busy || playback || drag || audioWindowLinkPending)
   const selected = videoLinkChoices.get(layer.id)
   const available = audioClips().some(clip => clip.id === selected?.clip && !clip.linked_layer && !itemLocked(clip))
   const select = $('#video-link-clip')
   if (select) select.disabled = locked || inactive
   const link = panel.querySelector('[data-action="video-link-apply"]')
   if (link) link.disabled = locked || inactive || !available || selected.revision !== doc.revision
+  for (const action of ['preview','apply']) {
+    const control = panel.querySelector(`[data-action="video-link-window-${action}"]`)
+    if (control) control.disabled = locked || inactive || !available || selected.revision!==doc.revision
+  }
   const unlink = panel.querySelector('[data-action="video-link-remove"]')
   if (unlink) unlink.disabled = locked || inactive
   const review = panel.querySelector('[data-action="video-link-review"]')
@@ -14838,9 +14851,16 @@ async function videoLinkAction(action) {
   if (action === 'video-link-review') {
     if (!linked && available && choice.revision !== doc.revision) {
       choice.revision = doc.revision
+      choice.windowPlan = null
       videoLinkErrors.delete(id)
       panels()
       $('[data-action="video-link-apply"]:enabled')?.focus({preventScroll: true})
+    }
+    return
+  }
+  if (action==='video-link-window-preview' || action==='video-link-window-apply') {
+    if (!linked && available && choice.revision===doc.revision) {
+      await videoWindowLink(layer,choice,action==='video-link-window-preview')
     }
     return
   }
@@ -14858,6 +14878,49 @@ async function videoLinkAction(action) {
     if (videoLayer()?.id === id) {
       const next = saved && !unlink ? $('[data-action="video-link-remove"]') : $('#video-link-clip')
       next?.focus({preventScroll: true})
+    }
+  }
+}
+
+async function videoWindowLink(layer, choice, preview) {
+  if (audioWindowLinkPending || (!preview && !choice.windowPlan)) return
+  const id = layer.id, prefix = projectPrefix
+  const current = () => projectPrefix===prefix && mode==='video'
+    && videoLinkChoices.get(id)===choice
+  const operation = {}
+  audioWindowLinkPending = operation
+  videoLinkErrors.delete(id)
+  syncVideoLink(layer)
+  try {
+    const response = await fetch(prefix+(preview?'/preview-link-windows':'/link-windows'),{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({revision:choice.revision,picture:id,audio:choice.clip}),
+    })
+    if (!current()) return
+    if (response.status===409) {
+      choice.windowPlan = null
+      await reloadState()
+    }
+    const result = await jsonReply(response)
+    if (!current()) return
+    if (preview) {
+      if (result.revision!==doc.revision || result.revision!==choice.revision) return
+      choice.windowPlan = result.plan
+    } else {
+      await reloadState()
+      if (current()) videoLinkChoices.delete(id)
+    }
+  } catch (error) {
+    if (current()) videoLinkErrors.set(id,error.message)
+  } finally {
+    if (audioWindowLinkPending===operation) audioWindowLinkPending = null
+    if (projectPrefix===prefix && mode==='video' && videoLayer()?.id===id) {
+      panels()
+      const next = preview && choice.windowPlan ? 'video-link-window-apply'
+        : linkedAudioForLayer(id) ? 'video-link-remove' : 'video-link-clip'
+      const control = next==='video-link-clip' ? $('#video-link-clip')
+        : $(`#video-link [data-action="${next}"]:enabled`)
+      control?.focus({preventScroll:true})
     }
   }
 }

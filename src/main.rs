@@ -490,6 +490,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if workspace == Workspace::Video
         && let Some(description) = video::adjustment::describe(verb)
             .or_else(|| video::multicam::describe(verb))
+            .or_else(|| video::window_link::describe(verb))
             .or_else(|| video::motion_scene::describe(verb))
             .or_else(|| video::expression::describe(verb))
             .or_else(|| video::animation_exchange::describe(verb))
@@ -6107,6 +6108,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Audio && audio::instruments::VERBS.contains(&op.as_str()) {
         return audio::instruments::run(&op, &project, &input);
+    }
+    if workspace == Workspace::Video && video::window_link::VERBS.contains(&op.as_str()) {
+        return video::window_link::run(&project, &op, &input);
     }
     if workspace == Workspace::Video && video::expression::VERBS.contains(&op.as_str()) {
         return video::expression::run(&op, &project, &input);

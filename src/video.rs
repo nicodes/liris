@@ -28,6 +28,7 @@ pub(crate) mod sprite_sheet;
 pub(crate) mod symbols;
 pub(crate) mod tracks;
 pub(crate) mod transcripts;
+pub(crate) mod window_link;
 
 use liris::Snapshot;
 use serde_json::{Value, json};
@@ -196,6 +197,8 @@ pub(super) const VERBS: &[&str] = &[
     "place-sequence",
     "place-mov",
     "link",
+    "preview-link-windows",
+    "link-windows",
     "unlink",
     "slip",
     "ripple",
