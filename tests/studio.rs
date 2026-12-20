@@ -13056,6 +13056,22 @@ fn studio_canvas_indd_preview_is_read_only_and_idml_paragraph_edits_are_guarded(
     post("/inspect-idml?page=5&page=2", &native_pages, "Pages.indt").assert_status(400);
     assert_eq!(studio.get("/state").json(), before);
 
+    let recovery = support::idml::recovery_fixture();
+    post("/inspect-idml", &recovery, "Recovery.idml").assert_status(422);
+    let reviewed = post("/inspect-idml?recover=true", &recovery, "Recovery.idml");
+    reviewed.assert_status(200);
+    assert_eq!(
+        reviewed.json()["report"]["linked_assets"][0]["name"],
+        "drawing sheet.png"
+    );
+    post(
+        "/place-idml?revision=0&recover=true",
+        &recovery,
+        "Recovery.idml",
+    )
+    .assert_status(422);
+    assert_eq!(studio.get("/state").json(), before);
+
     let idml = support::idml::paragraph_fixture(false);
     let info = post("/inspect-idml", &idml, "Tide.indd").json();
     assert_eq!(info["report"]["styled_paragraphs"], 2);

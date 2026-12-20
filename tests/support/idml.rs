@@ -229,3 +229,44 @@ fn contiguous_object(source: &mut Vec<u8>, id: u32, payload: &[u8]) {
     source.extend_from_slice(b"\xfd\xce\xdb\x70\xf7\x86\x4b\x4f\xa4\xd3\xc7\x28\xb3\x41\x71\x06");
     source.extend_from_slice(&descriptor);
 }
+
+pub fn recovery_fixture() -> Vec<u8> {
+    let mut input = ZipArchive::new(Cursor::new(fixture(false, false))).unwrap();
+    let mut parts = Vec::new();
+    for index in 1..input.len() {
+        let mut entry = input.by_index(index).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        let mut xml = String::new();
+        entry.read_to_string(&mut xml).unwrap();
+        match name.as_str() {
+            "designmap.xml" => {
+                xml = xml.replace(
+                    "</Document>",
+                    r#"<idPkg:Story src="Stories/Parent.xml"/></Document>"#,
+                )
+            }
+            "MasterSpreads/Leaf.xml" => {
+                xml = xml.replace("</MasterSpread>", &format!(
+                    r#"<TextFrame Self="master-note" ParentStory="parent-note">{RECT}</TextFrame></MasterSpread>"#
+                ));
+            }
+            "Spreads/First.xml" => {
+                xml = xml.replace(r#"<TextFrame Self="frame-a""#, r#"<Group ItemTransform="1 0 0 1 12 8"><TextFrame Self="frame-a""#)
+                    .replace("</TextFrame>", "</TextFrame></Group>")
+                    .replace("</Spread>", r#"<Rectangle Self="photo"><Image><Link Self="photo-link" LinkResourceURI="https://example.invalid/private/drawing%20sheet.png?token=unpublished#secret" LinkResourceFormat="$ID/PNG" StoredState="Normal"/></Image></Rectangle></Spread>"#);
+            }
+            _ => {}
+        }
+        parts.push((name, xml));
+    }
+    parts.push(("Stories/Parent.xml".into(), wrapped("Story", &format!(
+        r#"<Story Self="parent-note" StoryTitle="Parent note"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/tide"><CharacterStyleRange><Content>Parent café</Content><Footnote><ParagraphStyleRange><CharacterStyleRange><Content>Footnote text</Content></CharacterStyleRange></ParagraphStyleRange></Footnote><Content>{}</Content><TextVariableInstance ResultText="9"/></CharacterStyleRange></ParagraphStyleRange></Story>"#,
+        "卵".repeat(8192)
+    ))));
+    package(
+        &parts
+            .iter()
+            .map(|(path, xml)| (path.as_str(), xml.as_str()))
+            .collect::<Vec<_>>(),
+    )
+}

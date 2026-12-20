@@ -59,7 +59,7 @@ impl Studio {
             | Post::ImportPenpot(..)
             | Post::RefreshPenpotLibrary(..)
             | Post::PlacePenpot(..)
-            | Post::InspectIdml(_)
+            | Post::InspectIdml(..)
             | Post::ImportIdml(..)
             | Post::PlaceIdml(..)
             | Post::ImportSvg
@@ -948,7 +948,7 @@ impl Studio {
                     ))
                 }
             }
-            Post::InspectIdml(page) => {
+            Post::InspectIdml(page, recover) => {
                 let decoded = percent_decode_str(filename).decode_utf8_lossy();
                 let native_name = std::path::Path::new(decoded.as_ref())
                     .extension()
@@ -961,6 +961,11 @@ impl Studio {
                 if liris::is_indesign_binary(&body)
                     || native_name && !body.starts_with(b"PK\x03\x04")
                 {
+                    if recover {
+                        return Err(ApiError::invalid(
+                            "Editable text recovery requires an IDML package",
+                        ));
+                    }
                     let report = liris::inspect_indesign_page(&body, page).map_err(render_error)?;
                     return Ok(json_reply(
                         StatusCode::OK,
@@ -972,15 +977,17 @@ impl Studio {
                         "Page preview selection requires a native INDD or INDT file",
                     ));
                 }
-                let prepared = liris::PreparedIdml::read(&body).map_err(render_error)?;
+                let prepared = liris::PreparedIdml::read_with_recovery(&body, recover)
+                    .map_err(render_error)?;
                 prepared.validate().map_err(render_error)?;
                 Ok(json_reply(
                     StatusCode::OK,
                     json!({"report": prepared.report()}),
                 ))
             }
-            Post::ImportIdml(allow_loss) => {
-                let prepared = liris::PreparedIdml::read(&body).map_err(render_error)?;
+            Post::ImportIdml(allow_loss, recover) => {
+                let prepared = liris::PreparedIdml::read_with_recovery(&body, recover)
+                    .map_err(render_error)?;
                 let report = prepared.report();
                 let document = prepared.document(allow_loss).map_err(render_error)?;
                 let project = self.library.create(
@@ -992,9 +999,10 @@ impl Studio {
                     json!({"project": project, "report": report}),
                 ))
             }
-            Post::PlaceIdml(project, revision, allow_loss) => {
+            Post::PlaceIdml(project, revision, allow_loss, recover) => {
                 let (_, path) = self.map_project(project.as_deref())?;
-                let prepared = liris::PreparedIdml::read(&body).map_err(render_error)?;
+                let prepared = liris::PreparedIdml::read_with_recovery(&body, recover)
+                    .map_err(render_error)?;
                 let report = prepared.report();
                 let saved = ProjectFile::new(path)
                     .update(Some(revision), ProjectEdit::PlaceIdml(prepared, allow_loss))

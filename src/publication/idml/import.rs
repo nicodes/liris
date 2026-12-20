@@ -13,6 +13,8 @@ use super::{
     package::{Package, parse, valid_path},
 };
 
+mod recovery;
+
 type Xml<'a, 'input> = Node<'a, 'input>;
 
 fn children<'a, 'input>(
@@ -198,7 +200,7 @@ fn package_node<'a, 'i>(root: Xml<'a, 'i>, kind: &str) -> Result<Xml<'a, 'i>, St
     child(root, kind).ok_or_else(|| format!("IDML {kind} package part has no {kind}"))
 }
 
-pub(super) fn read(bytes: &[u8]) -> Result<Layout, String> {
+pub(super) fn read(bytes: &[u8], recover: bool) -> Result<Layout, String> {
     let mut pkg = Package::open(bytes)?;
     let index = pkg.read("designmap.xml")?;
     let parsed = parse(&index)?;
@@ -280,7 +282,12 @@ pub(super) fn read(bytes: &[u8]) -> Result<Layout, String> {
         .find(|part| part.kind == "Styles")
         .map(|part| pkg.read(&part.path))
         .transpose()?;
-    let styles = read_styles(styles.as_deref(), &palette, &mut warnings)?;
+    let styles = if recover {
+        warnings.insert("Recovery uses the default font, style, columns and insets. Anchored objects and live notes are omitted from the layout.".into());
+        Vec::new()
+    } else {
+        read_styles(styles.as_deref(), &palette, &mut warnings)?
+    };
     let mut model = Layout {
         width,
         height,
@@ -295,9 +302,12 @@ pub(super) fn read(bytes: &[u8]) -> Result<Layout, String> {
         frames: Vec::new(),
         art: Vec::new(),
         warnings,
+        recovered: recover,
+        linked_assets: Vec::new(),
     };
     let mut parents = BTreeMap::new();
     let mut ids = BTreeSet::new();
+    let mut links = BTreeMap::new();
     for part in parts.iter().filter(|part| part.kind == "MasterSpread") {
         let input = pkg.read(&part.path)?;
         let parsed = parse(&input)?;
@@ -328,8 +338,14 @@ pub(super) fn read(bytes: &[u8]) -> Result<Layout, String> {
         if !(1..=2).contains(&slots.len()) {
             return Err("unsupported IDML master spread geometry".into());
         }
+        if recover {
+            recovery::record_assets(master, &mut model);
+        }
         let mut art = vec![Vec::new(); slots.len()];
         for node in master.children().filter(Node::is_element) {
+            if recover && recovery::omitted_parent_item(node, &mut model, &mut ids, &mut links)? {
+                continue;
+            }
             if let Some(mut item) = read_art(node, &slots, &palette, &mut model.warnings)? {
                 let index = slots
                     .iter()
@@ -387,7 +403,6 @@ pub(super) fn read(bytes: &[u8]) -> Result<Layout, String> {
             );
         }
     }
-    let mut links = BTreeMap::new();
     let mut spread_sizes = Vec::new();
     for part in parts.iter().filter(|part| part.kind == "Spread") {
         let input = pkg.read(&part.path)?;
@@ -444,6 +459,11 @@ pub(super) fn read(bytes: &[u8]) -> Result<Layout, String> {
             return Err("unsupported IDML spread size".into());
         }
         spread_sizes.push(slots.len());
+        if recover {
+            recovery::record_assets(spread, &mut model);
+            recovery::spread_items(spread, &slots, &palette, &mut model, &mut ids, &mut links)?;
+            continue;
+        }
         for node in spread.children().filter(Node::is_element) {
             if node.tag_name().name() == "TextFrame" {
                 let (frame, link) = read_frame(node, &slots, &mut model.warnings)?;
@@ -470,11 +490,23 @@ pub(super) fn read(bytes: &[u8]) -> Result<Layout, String> {
         let text = pkg.read(&part.path)?;
         let parsed = parse(&text)?;
         let node = package_node(parsed.root_element(), "Story")?;
-        let story = read_story(node, &palette, &mut model.styles, &mut model.warnings)?;
-        if !ids.insert(story.id.clone()) {
-            return Err("duplicate IDML story identifier".into());
+        let stories = if recover {
+            recovery::record_assets(node, &mut model);
+            recovery::story_parts(node, &mut model.warnings)?
+        } else {
+            vec![read_story(
+                node,
+                &palette,
+                &mut model.styles,
+                &mut model.warnings,
+            )?]
+        };
+        for story in stories {
+            if !ids.insert(story.id.clone()) {
+                return Err("duplicate IDML story identifier".into());
+            }
+            model.stories.push(story);
         }
-        model.stories.push(story);
     }
     connect(&mut model, &links)?;
     retain_distinct_defaults(&mut model.styles, &model.stories);
@@ -821,6 +853,19 @@ struct Link {
     next: Option<String>,
 }
 
+fn frame_link(node: Xml<'_, '_>) -> Link {
+    let reference = |name| {
+        node.attribute(name)
+            .filter(|value| *value != NONE)
+            .map(str::to_owned)
+    };
+    Link {
+        story: reference("ParentStory"),
+        prev: reference("PreviousTextFrame"),
+        next: reference("NextTextFrame"),
+    }
+}
+
 fn read_frame(
     node: Xml<'_, '_>,
     slots: &[(String, Rect)],
@@ -919,11 +964,6 @@ fn read_frame(
     if column_gutter < 0.0 || column_gutter * (column_count - 1) as f64 >= rect.w - 2.0 * padding {
         return Err("IDML text column gutters must leave room for every column".into());
     }
-    let reference = |name| {
-        node.attribute(name)
-            .filter(|value| *value != NONE)
-            .map(str::to_owned)
-    };
     Ok((
         Frame {
             id: id(node)?,
@@ -935,11 +975,7 @@ fn read_frame(
             column_count,
             column_gutter,
         },
-        Link {
-            story: reference("ParentStory"),
-            prev: reference("PreviousTextFrame"),
-            next: reference("NextTextFrame"),
-        },
+        frame_link(node),
     ))
 }
 
@@ -1348,14 +1384,23 @@ fn connect(layout: &mut Layout, links: &BTreeMap<String, Link>) -> Result<(), St
         .map(|story| story.id.as_str())
         .collect();
     for link in links.values() {
-        if let Some(story) = &link.story {
-            if !stories.contains(story.as_str()) {
-                return Err(format!("IDML frame references missing story {story:?}"));
-            }
-        } else if link.prev.is_some() || link.next.is_some() {
-            return Err("unassigned IDML frame cannot have thread links".into());
+        let invalid = link
+            .story
+            .as_ref()
+            .is_some_and(|story| !stories.contains(story.as_str()))
+            || link.story.is_none() && (link.prev.is_some() || link.next.is_some());
+        if invalid && layout.recovered {
+            layout.warnings.insert(
+                "Text frames with missing stories or invalid threads may remain unassigned.".into(),
+            );
+        } else if invalid {
+            return Err(match &link.story {
+                Some(story) => format!("IDML frame references missing story {story:?}"),
+                None => "unassigned IDML frame cannot have thread links".into(),
+            });
         }
     }
+    let placed: BTreeSet<_> = layout.frames.iter().map(|frame| &frame.id).collect();
     for story in &mut layout.stories {
         let members: BTreeSet<_> = links
             .iter()
@@ -1373,30 +1418,53 @@ fn connect(layout: &mut Layout, links: &BTreeMap<String, Link>) -> Result<(), St
         if members.is_empty() {
             continue;
         }
-        let heads: Vec<_> = members
-            .iter()
-            .filter(|id| links[**id].prev.is_none())
-            .collect();
-        if heads.len() != 1 {
-            return Err("IDML story must have one thread origin".into());
-        }
-        let mut cursor = Some((*heads[0]).clone());
-        let mut previous = None;
-        let mut visited = BTreeSet::new();
-        while let Some(id) = cursor {
-            if !members.contains(&id) || !visited.insert(id.clone()) || links[&id].prev != previous
-            {
-                return Err("invalid cyclic, nonreciprocal, or disconnected IDML thread".into());
+        let order = match thread_order(&members, links) {
+            Ok(order) => order,
+            Err(error) if !layout.recovered => return Err(error),
+            Err(_) => {
+                layout.warnings.insert(
+                    "Unresolvable IDML text threads use publication reading order for their retained frames.".into()
+                );
+                layout
+                    .frames
+                    .iter()
+                    .filter(|frame| members.contains(&frame.id))
+                    .map(|frame| frame.id.clone())
+                    .collect()
             }
-            cursor = links[&id].next.clone();
-            previous = Some(id.clone());
-            story.order.push(id);
-        }
-        if visited.len() != members.len() {
-            return Err("IDML story contains disconnected text frames".into());
-        }
+        };
+        story.order = order.into_iter().filter(|id| placed.contains(id)).collect();
     }
     Ok(())
+}
+
+fn thread_order(
+    members: &BTreeSet<&String>,
+    links: &BTreeMap<String, Link>,
+) -> Result<Vec<String>, String> {
+    let heads: Vec<_> = members
+        .iter()
+        .filter(|id| links[**id].prev.is_none())
+        .collect();
+    if heads.len() != 1 {
+        return Err("IDML story must have one thread origin".into());
+    }
+    let mut order = Vec::new();
+    let mut cursor = Some((*heads[0]).clone());
+    let mut previous = None;
+    let mut visited = BTreeSet::new();
+    while let Some(id) = cursor {
+        if !members.contains(&id) || !visited.insert(id.clone()) || links[&id].prev != previous {
+            return Err("invalid cyclic, nonreciprocal, or disconnected IDML thread".into());
+        }
+        cursor = links[&id].next.clone();
+        previous = Some(id.clone());
+        order.push(id);
+    }
+    if visited.len() != members.len() {
+        return Err("IDML story contains disconnected text frames".into());
+    }
+    Ok(order)
 }
 
 fn setting<'a>(node: Xml<'a, '_>, key: &str) -> Option<&'a str> {

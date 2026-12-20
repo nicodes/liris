@@ -286,6 +286,8 @@ pub(super) fn model(document: &Document) -> Result<Layout, String> {
         frames,
         art,
         warnings,
+        recovered: false,
+        linked_assets: Vec::new(),
     })
 }
 

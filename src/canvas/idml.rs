@@ -13,6 +13,7 @@ use crate::Result;
 pub(crate) const MEDIA: &str = "application/vnd.adobe.indesign-idml-package";
 const SOURCE: (&str, &str) = ("source", "idml-file-or-stdin");
 const PAGE: (&str, &str, bool, &[&str]) = ("page", "positive-integer", false, &[]);
+const RECOVER: (&str, &str, bool, &[&str]) = ("recover", "boolean", false, &["true", "false"]);
 const LOSS: (&str, &str, bool, &[&str]) = ("allow-loss", "boolean", false, &["true", "false"]);
 
 pub(super) const COMMANDS: &[Command] = &[
@@ -51,21 +52,21 @@ pub(super) const COMMANDS: &[Command] = &[
         verb: "inspect-idml",
         action: "inspect",
         arguments: &[SOURCE],
-        flags: &[],
+        flags: &[RECOVER],
         example: "book.idml",
     },
     Command {
         verb: "import-idml",
         action: "import",
         arguments: &[SOURCE],
-        flags: &[LOSS],
+        flags: &[LOSS, RECOVER],
         example: "book.json book.idml",
     },
     Command {
         verb: "place-idml",
         action: "place",
         arguments: &[SOURCE],
-        flags: &[LOSS],
+        flags: &[LOSS, RECOVER],
         example: "book.json book.idml --if-revision 2",
     },
     Command {
@@ -90,7 +91,7 @@ pub(crate) fn help() -> Value {
         "maximum_bytes":IDML_MAX_BYTES,
         "media_type":MEDIA,
         "scope":"Editable IDML publication pages, facing spreads, simple parent artwork, ordered text threads, named paragraph styles, uniform paragraph formatting, editable story tables, and top-level rectangle and ellipse artwork. INDD and INDT inspection reads bounded document XMP and lists embedded page previews. Recover a selected page as PNG or place it as a flattened raster reference. Native object conversion is unavailable.",
-        "losses":"Inspect source or project first. If the report contains warnings, exchange requires --allow-loss true. Linked graphics, unsafe ZIP paths and invalid thread links are refused.",
+        "losses":"Inspect source or project first. If the report contains warnings, exchange requires --allow-loss true. Normal exchange refuses unsupported graphics and thread links. Review --recover true to keep bounded editable text and supported page items while reporting losses and linked asset metadata. No external URI is opened. Unsafe ZIP paths are always refused.",
         "revision":"Placing IDML into an existing project is one undoable revision. The project must have no publication. Import creates a new project and output paths never overwrite existing files."
     })
 }
@@ -128,10 +129,16 @@ pub(crate) fn inspect(verb: &str, args: &[String]) -> Result<Option<Value>> {
             "width":preview.width,"height":preview.height,"editable":false}),
         ));
     }
-    let [source] = args else {
-        return Err(format!("Expected liris canvas {verb} INPUT|-"));
+    let (source, recover) = match args {
+        [source] => (source, false),
+        [source, flag, value] if flag == "--recover" => (source, recovery_option(Some(value))?),
+        _ => {
+            return Err(format!(
+                "Expected liris canvas {verb} INPUT|- [--recover BOOL]"
+            ));
+        }
     };
-    let prepared = load(source)?;
+    let prepared = load(source, recover)?;
     prepared.validate()?;
     Ok(Some(json!(prepared.report())))
 }
@@ -144,8 +151,16 @@ pub(crate) fn preview_page(value: &str) -> Result<u32> {
         .ok_or_else(|| "InDesign preview page must be a positive integer".into())
 }
 
-fn load(source: &str) -> Result<PreparedIdml> {
-    PreparedIdml::read(&read_source(source)?)
+fn load(source: &str, recover: bool) -> Result<PreparedIdml> {
+    PreparedIdml::read_with_recovery(&read_source(source)?, recover)
+}
+
+pub(crate) fn recovery_option(value: Option<&str>) -> Result<bool> {
+    match value {
+        None | Some("false") => Ok(false),
+        Some("true") => Ok(true),
+        _ => Err("IDML recovery requires true or false".into()),
+    }
 }
 
 fn read_source(source: &str) -> Result<Vec<u8>> {
@@ -212,6 +227,11 @@ pub(super) fn run(
             "editable":false,"page":report.preview_page,"width":preview.width,"height":preview.height,"layer":args[1]}),
         ));
     }
+    let recover = if matches!(command.action, "import" | "place") {
+        recovery_option(options.remove("--recover"))?
+    } else {
+        false
+    };
     let allow = match options.remove("--allow-loss") {
         None | Some("false") => false,
         Some("true") => true,
@@ -222,7 +242,7 @@ pub(super) fn run(
     }
     match command.action {
         "import" | "place" => {
-            let source = load(&args[0])?;
+            let source = load(&args[0], recover)?;
             let report = source.report();
             let snapshot = if command.action == "import" {
                 if revision.is_some() {

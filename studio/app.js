@@ -6368,6 +6368,10 @@ function idmlDialog() {
         <h3 id="idml-report-title">Preflight</h3>
         <p id="idml-counts"></p>
         <ul id="idml-warnings" hidden></ul>
+        <details id="idml-linked-assets" hidden>
+          <summary>Omitted graphic assets</summary>
+          <ul id="idml-linked-list"></ul>
+        </details>
         <label id="idml-consent-label" hidden><input id="idml-consent" type="checkbox">I accept the listed changes.</label>
       </section>
       <section id="idml-native" aria-labelledby="idml-native-title" hidden>
@@ -6383,6 +6387,7 @@ function idmlDialog() {
       <p id="idml-error" role="alert" hidden></p>
       <footer>
         <button type="button" id="idml-close">Close</button>
+        <button type="button" id="idml-recover" hidden>Review text recovery</button>
         <button type="button" id="idml-preflight" hidden>Review current revision</button>
         <button type="submit" id="idml-commit" class="cta" disabled></button>
       </footer>
@@ -6404,6 +6409,9 @@ function syncIdmlDialog() {
   $('#idml-file').disabled = session.mutating
   $('#idml-native-page').disabled = session.mutating
   $('#idml-native-download').disabled = session.working || session.mutating
+  $('#idml-recover').hidden = !session.file || !session.error || Boolean(session.native)
+    || session.action==='export' || session.recover
+  $('#idml-recover').disabled = session.working || session.mutating
   $('#idml-close').disabled = session.mutating
   $('#idml-preflight').hidden = !stale || placementBlocked ||
     (session.action === 'place' && !session.file)
@@ -6418,6 +6426,14 @@ function showIdmlReport(report) {
   const session = idmlSession
   session.report = report
   $('#idml-report').hidden = !report
+  const assets = report?.linked_assets || []
+  $('#idml-linked-assets').hidden = !assets.length
+  $('#idml-linked-assets').open = false
+  $('#idml-linked-list').replaceChildren(...assets.map(asset=>{
+    const item = document.createElement('li')
+    item.textContent = `${asset.name} · ${asset.format} · ${asset.embedded ? 'Embedded' : 'Linked'}`
+    return item
+  }))
   $('#idml-consent').checked = false
   $('#idml-native').hidden = true
   $('#idml-native-preview').removeAttribute('src')
@@ -6522,8 +6538,10 @@ async function preflightIdml() {
   $('#idml-status').textContent = 'Checking InDesign file…'
   syncIdmlDialog()
   try {
+    const inspection = session.page ? `/inspect-idml?page=${session.page}` :
+      session.recover ? '/inspect-idml?recover=true' : '/inspect-idml'
     const result = exporting ? await request(`${projectPrefix}/idml-info?revision=${session.revision}`,{signal:controller.signal}) :
-      await request(session.page ? `/inspect-idml?page=${session.page}` : '/inspect-idml',idmlUpload(file,controller.signal))
+      await request(inspection,idmlUpload(file,controller.signal))
     if (idmlSession !== session || controller.signal.aborted) return
     if (result.native_indesign) {
       session.native = result.native_indesign
@@ -6535,7 +6553,7 @@ async function preflightIdml() {
         'Choose an IDML export to open an editable layout.'
     } else {
       showIdmlReport(result.report)
-      $('#idml-status').textContent = 'Preflight complete.'
+      $('#idml-status').textContent = result.report.recovered ? 'Review the text recovery and accept the listed losses to continue.' : 'Preflight complete.'
     }
   } catch (error) {
     if (!controller.signal.aborted && idmlSession === session) session.error = error.message
@@ -6566,7 +6584,8 @@ async function commitIdml(event) {
   }
   const {action,revision,file,preview} = session
   const allow_loss = $('#idml-consent').checked
-  const query = new URLSearchParams({revision,allow_loss})
+  const options = session.recover ? {allow_loss,recover:true} : {allow_loss}
+  const query = new URLSearchParams({revision,...options})
   const controller = new AbortController()
   const exporting = action === 'export'
   session.controller = controller
@@ -6597,7 +6616,7 @@ async function commitIdml(event) {
       $('#idml-dialog').close()
       say('InDesign preview placed as a raster layer.')
     } else if (action === 'open') {
-      const created = await request('/import-idml?' + new URLSearchParams({allow_loss}),idmlUpload(file,controller.signal))
+      const created = await request('/import-idml?' + new URLSearchParams(options),idmlUpload(file,controller.signal))
       const url = created.project?.url
       if (!/^\/projects\/[a-f0-9]{32}\/$/.test(url)) throw Error('Studio did not return a valid project.')
       location.assign(url + boardHash('canvas','page-1'))
@@ -6631,7 +6650,14 @@ function setupIdml() {
     idmlSession.file = event.currentTarget.files[0]
     idmlSession.native = null
     idmlSession.page = null
+    idmlSession.recover = false
     preflightIdml()
+  })
+  $('#idml-recover').addEventListener('click',()=>{
+    if (!idmlSession) return
+    idmlSession.recover = true
+    preflightIdml()
+    focusControl($('#idml-status'))
   })
   $('#idml-native-page').addEventListener('change',event=>{
     if (!idmlSession) return

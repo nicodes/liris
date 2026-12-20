@@ -42,6 +42,21 @@ pub struct IdmlReport {
     #[serde(skip_serializing_if = "zero_count")]
     pub tables: usize,
     pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub recovered: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub linked_assets: Vec<IdmlLinkedAsset>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct IdmlLinkedAsset {
+    pub name: String,
+    pub format: String,
+    pub embedded: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn zero_count(value: &usize) -> bool {
@@ -62,6 +77,8 @@ struct Layout {
     frames: Vec<Frame>,
     art: Vec<Artwork>,
     warnings: BTreeSet<String>,
+    recovered: bool,
+    linked_assets: Vec<IdmlLinkedAsset>,
 }
 
 struct Template {
@@ -168,6 +185,8 @@ impl Layout {
             artwork: self.art.len(),
             tables: self.stories.iter().map(|story| story.tables.len()).sum(),
             warnings: self.warnings.iter().cloned().collect(),
+            recovered: self.recovered,
+            linked_assets: self.linked_assets.clone(),
         }
     }
 
@@ -188,10 +207,15 @@ pub struct PreparedIdml(Layout);
 impl PreparedIdml {
     /// Validates package structure and resolves the supported IDML publication model.
     pub fn read(bytes: &[u8]) -> Result<Self, String> {
+        Self::read_with_recovery(bytes, false)
+    }
+
+    /// Opts into bounded text recovery when the source uses unsupported IDML layout features.
+    pub fn read_with_recovery(bytes: &[u8], recover: bool) -> Result<Self, String> {
         if super::is_indesign_binary(bytes) {
             return Err("Editable opening requires an IDML export. Use inspect-indd to review any embedded metadata and preview.".into());
         }
-        import::read(bytes).map(Self)
+        import::read(bytes, recover).map(Self)
     }
 
     /// Returns supported item counts and all known conversion losses.

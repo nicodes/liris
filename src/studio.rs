@@ -967,7 +967,7 @@ pub(super) fn help() -> Value {
     help["canvas_components"] = crate::canvas::component_cli::help();
     help["publication_idml"] = crate::canvas::idml::help();
     help["publication_idml_routes"] = json!({
-        "inspect_input":"POST /inspect-idml (optional ?page=N for embedded INDD or INDT page previews)",
+        "inspect_input":"POST /inspect-idml (optional ?page=N for native previews or ?recover=true for editable IDML text recovery)",
         "open":"POST /import-idml[?allow_loss=true]",
         "place":"POST [PROJECT_PREFIX]/place-idml?revision=N[&allow_loss=true]",
         "inspect_export":"GET [PROJECT_PREFIX]/idml-info?revision=N",
@@ -3903,14 +3903,14 @@ enum Post {
     ImportSvg,
     VectorPdf(vector_pdf::Import),
     DrawAnimation(draw_animation::Request),
-    InspectIdml(Option<u32>),
+    InspectIdml(Option<u32>, bool),
     InspectPenpot,
     SketchDesign(Option<bool>),
     ImportPenpot(bool),
     PlacePenpot(Option<String>, u64, bool, Option<bool>),
     RefreshPenpotLibrary(Option<String>, u64, Option<bool>),
-    ImportIdml(bool),
-    PlaceIdml(Option<String>, u64, bool),
+    ImportIdml(bool, bool),
+    PlaceIdml(Option<String>, u64, bool, bool),
     ImportLayeredPhoto(LayeredFormat),
     ImportRaster(RasterInput),
     ImportDepthPhoto,
@@ -4482,18 +4482,24 @@ impl Post {
                 };
                 Ok(Self::ImportPenpot(allow_loss))
             }
-            "/inspect-idml" => {
-                let page = query
-                    .map(|query| {
-                        let page = query.strip_prefix("page=").ok_or_else(|| {
-                            ApiError::invalid("InDesign preview accepts a single page option")
-                        })?;
-                        crate::canvas::idml::preview_page(page).map_err(ApiError::invalid)
-                    })
-                    .transpose()?;
-                Ok(Self::InspectIdml(page))
+            "/inspect-idml" => match query {
+                None => Ok(Self::InspectIdml(None, false)),
+                Some("recover=true") => Ok(Self::InspectIdml(None, true)),
+                Some(query) => {
+                    let page = query.strip_prefix("page=").ok_or_else(|| {
+                        ApiError::invalid(
+                            "InDesign inspection takes a single page=N or recover=true option",
+                        )
+                    })?;
+                    let page =
+                        crate::canvas::idml::preview_page(page).map_err(ApiError::invalid)?;
+                    Ok(Self::InspectIdml(Some(page), false))
+                }
+            },
+            "/import-idml" => {
+                let (allow_loss, recover) = idml_import_options(query)?;
+                Ok(Self::ImportIdml(allow_loss, recover))
             }
-            "/import-idml" => Ok(Self::ImportIdml(idml_loss_option(query)?)),
             "/import-ora" | "/import-psd" | "/import-psb" => {
                 let format = LayeredFormat::parse(&path["/import-".len()..])
                     .expect("known layered image format");
@@ -4644,11 +4650,13 @@ impl Post {
                     ));
                 }
                 if operation == "place-idml" {
-                    let (revision, fields) = revision_query_fields(query, "IDML placement")?;
+                    let (revision, mut fields) = revision_query_fields(query, "IDML placement")?;
+                    let recover = idml_recovery(fields.remove("recover").as_deref())?;
                     return Ok(Self::PlaceIdml(
                         id.map(str::to_owned),
                         revision,
                         idml_loss_fields(fields)?,
+                        recover,
                     ));
                 }
                 if matches!(
@@ -5206,14 +5214,24 @@ fn penpot_loss(
 
 const IDML_MEDIA: &str = crate::canvas::idml::MEDIA;
 
-fn idml_loss_option(query: Option<&str>) -> ApiResult<bool> {
-    match query {
-        None | Some("allow_loss=false") => Ok(false),
-        Some("allow_loss=true") => Ok(true),
-        _ => Err(ApiError::invalid(
-            "IDML exchange accepts a single allow_loss=true or allow_loss=false option",
-        )),
+fn idml_recovery(value: Option<&str>) -> ApiResult<bool> {
+    crate::canvas::idml::recovery_option(value).map_err(ApiError::invalid)
+}
+
+fn idml_import_options(query: Option<&str>) -> ApiResult<(bool, bool)> {
+    let mut fields = BTreeMap::new();
+    if let Some(query) = query {
+        for item in query.split('&') {
+            let (key, value) = item
+                .split_once('=')
+                .ok_or_else(|| ApiError::invalid("Invalid IDML import option"))?;
+            if fields.insert(key.to_owned(), value.to_owned()).is_some() {
+                return Err(ApiError::invalid("Duplicate IDML import option"));
+            }
+        }
     }
+    let recover = idml_recovery(fields.remove("recover").as_deref())?;
+    Ok((idml_loss_fields(fields)?, recover))
 }
 
 fn idml_loss_fields(mut fields: BTreeMap<String, String>) -> ApiResult<bool> {
@@ -7301,7 +7319,7 @@ where
             liris::PENPOT_MAX_BYTES,
             "Choose a Penpot package of at most 16 MiB",
         ),
-        Post::InspectIdml(_) | Post::ImportIdml(_) | Post::PlaceIdml(..) => (
+        Post::InspectIdml(..) | Post::ImportIdml(..) | Post::PlaceIdml(..) => (
             IDML_MEDIA,
             liris::IDML_MAX_BYTES,
             "Choose an IDML package of at most 16 MiB",

@@ -25764,6 +25764,69 @@ fn canvas_indd_preflights_bounded_native_metadata_and_guards_existing_projects()
 }
 
 #[test]
+fn canvas_idml_recovery_preserves_grouped_text_and_reviews_omitted_assets() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("canvas", args);
+    let source = support::idml::recovery_fixture();
+    fs::write(workspace.0.join("recovery.idml"), &source).unwrap();
+    fails(&["inspect-idml", "recovery.idml"]);
+    let report = canvas(&["inspect-idml", "recovery.idml", "--recover", "true"]);
+    assert_eq!(report["recovered"], true);
+    assert_eq!(report["pages"], 3);
+    assert_eq!(report["frames"], 2);
+    assert_eq!(report["stories"], 3);
+    assert!((report["width_mm"].as_f64().unwrap() - 200.0 * 25.4 / 72.0).abs() < 1e-8);
+    assert_eq!(
+        report["linked_assets"],
+        json!([{"name":"drawing sheet.png","format":"PNG","embedded":false}])
+    );
+    assert!(
+        report["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning.as_str().unwrap().contains("Parent text frames"))
+    );
+    fails(&["import-idml", PROJECT, "recovery.idml", "--recover", "true"]);
+    assert!(!workspace.0.join(PROJECT).exists());
+    let imported = canvas(&[
+        "import-idml",
+        PROJECT,
+        "recovery.idml",
+        "--recover",
+        "true",
+        "--allow-loss",
+        "true",
+    ]);
+    assert_eq!(imported["report"], report);
+    let layout = canvas(&["read-stories", PROJECT]);
+    assert_eq!(layout["stories"][0]["text"], support::idml::TEXT);
+    assert_eq!(
+        layout["stories"][0]["frames"],
+        json!(["idml-frame-1", "idml-frame-2"])
+    );
+    assert_eq!(layout["stories"][1]["frames"], json!([]));
+    assert_eq!(layout["stories"][2]["frames"], json!([]));
+    let parent = format!(
+        "{}{}",
+        layout["stories"][1]["text"].as_str().unwrap(),
+        layout["stories"][2]["text"].as_str().unwrap()
+    );
+    assert_eq!(
+        parent,
+        format!("Parent café\nFootnote text\n{}9", "卵".repeat(8192))
+    );
+    assert!(
+        (layout["frames"][0]["rect"]["x_mm"].as_f64().unwrap() - 32.0 * 25.4 / 72.0).abs() < 1e-8
+    );
+    assert!(
+        (layout["frames"][0]["rect"]["y_mm"].as_f64().unwrap() - 38.0 * 25.4 / 72.0).abs() < 1e-8
+    );
+    assert_eq!(fs::read(workspace.0.join("recovery.idml")).unwrap(), source);
+}
+
+#[test]
 fn canvas_indd_selects_active_master_and_recovers_only_the_requested_page() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 

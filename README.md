@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1dee053cd3eaba02762336b3b3d061fd2bbdc8d5a52ca1995c6e0e74e6048770 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 137dc037ba403507add7ca254d866af0fb0b7e18621f345eeeabf226768ff10f -->
 
 # Liris
 
@@ -1088,6 +1088,18 @@ liris canvas read-stories planted.json
 Omit `--style` from `set-story-paragraph-style` to return to the manuscript default.
 
 For a paragraph with one consistent size and color override, importing IDML creates a style for its effective appearance. Read `liris canvas read-stories reflow.json` to find the style attached to a paragraph. Use `set-story-style` with the returned ID to edit it. Different overrides on the same named source style can produce different editable styles.
+
+### Recover grouped text from an IDML package
+
+If opening an IDML file stops on unsupported groups or artwork, choose **Review text recovery** in Canvas. Check the page size, warnings and omitted links before accepting the changes. Use the following commands on an existing IDML file that needs recovery.
+
+```text
+liris canvas inspect-idml leaflet.idml --recover true
+liris canvas import-idml recovered.json leaflet.idml --recover true --allow-loss true
+liris canvas read-stories recovered.json
+```
+
+Recovery uses default formatting. A translated group can retain supported rectangular frame positions. Other text can appear in stories with no assigned frame, and long articles may split into continuation stories. Check all story text, unplaced frames and linked artwork before export. Recovery leaves the package untouched and does not follow links to other files.
 
 ### Choose an embedded page preview
 
