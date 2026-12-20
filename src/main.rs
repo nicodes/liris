@@ -2438,6 +2438,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     }
     if matches!(verb, "note-tool" | "preview-note-tool") {
         description["note_tools"] = audio::note_tool_help();
+        description["examples"].as_array_mut().expect("CLI examples").push(json!(format!(
+            r#"liris audio {verb} song.json intro --notes '["c","e","passing","d","a"]' --tool '{{"kind":"arpeggiate","grid":12,"grouping":"by-onset"}}' --if-revision 6"#
+        )));
     }
     if matches!(
         verb,

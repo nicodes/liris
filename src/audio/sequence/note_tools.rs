@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
 
 use serde::{Deserialize, Serialize};
@@ -40,7 +40,23 @@ pub(crate) enum NoteTool {
         direction: ArpeggioDirection,
         #[serde(default = "one_octave")]
         range: u8,
+        #[serde(default, skip_serializing_if = "ArpeggioGrouping::is_single_chord")]
+        grouping: ArpeggioGrouping,
     },
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ArpeggioGrouping {
+    #[default]
+    SingleChord,
+    ByOnset,
+}
+
+impl ArpeggioGrouping {
+    fn is_single_chord(&self) -> bool {
+        *self == Self::SingleChord
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
@@ -70,6 +86,16 @@ fn half_length() -> f64 {
 }
 
 impl NoteTool {
+    pub(crate) fn groups_by_onset(self) -> bool {
+        matches!(
+            self,
+            Self::Arpeggiate {
+                grouping: ArpeggioGrouping::ByOnset,
+                ..
+            }
+        )
+    }
+
     fn validate(self) -> Result<(), String> {
         match self {
             Self::Quantize { grid, strength, .. }
@@ -119,6 +145,31 @@ pub(super) struct ToolReport {
     changes: Vec<NoteChange>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     added: Vec<Note>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    chord_groups: Vec<ChordGroup>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    skipped_singletons: Vec<SkippedSingleton>,
+}
+
+impl ToolReport {
+    pub(super) fn has_chords(&self) -> bool {
+        !self.chord_groups.is_empty()
+    }
+}
+
+#[derive(Serialize)]
+struct ChordGroup {
+    start: u32,
+    end: u32,
+    notes: Vec<String>,
+    changed: usize,
+    added: usize,
+}
+
+#[derive(Serialize)]
+struct SkippedSingleton {
+    id: String,
+    start: u32,
 }
 
 fn nearest(value: u32, grid: u32) -> u32 {
@@ -187,19 +238,25 @@ impl Sequence {
             clamped: Vec::new(),
             changes: Vec::new(),
             added: Vec::new(),
+            chord_groups: Vec::new(),
+            skipped_singletons: Vec::new(),
         };
         if let NoteTool::Arpeggiate {
             grid,
             direction,
             range,
+            grouping,
         } = tool
         {
             arpeggiate(
                 pattern,
-                &indexes,
-                grid,
-                direction,
-                range,
+                indexes,
+                ArpeggioSettings {
+                    grid,
+                    direction,
+                    octaves: range,
+                    grouping,
+                },
                 available,
                 &mut report,
             )?;
@@ -281,23 +338,100 @@ impl Sequence {
     }
 }
 
-fn arpeggiate(
-    pattern: &mut Pattern,
-    indexes: &[usize],
+struct ArpeggioSettings {
     grid: u32,
     direction: ArpeggioDirection,
     octaves: u8,
+    grouping: ArpeggioGrouping,
+}
+
+struct ArpeggioPlan<'a> {
+    report: &'a mut ToolReport,
+    available: usize,
+    used: BTreeSet<String>,
+    next_id: std::ops::RangeFrom<usize>,
+    changed_indexes: Vec<usize>,
+}
+
+fn arpeggiate(
+    pattern: &mut Pattern,
+    indexes: Vec<usize>,
+    settings: ArpeggioSettings,
     available: usize,
     report: &mut ToolReport,
 ) -> Result<(), String> {
-    let first = pattern.notes[indexes[0]].start;
-    if indexes.len() < 2
-        || indexes
-            .iter()
-            .any(|&index| pattern.notes[index].start != first)
-    {
-        return Err("arpeggiate requires at least two notes starting at the same tick".into());
+    let mut groups = BTreeMap::new();
+    let grouped = settings.grouping == ArpeggioGrouping::ByOnset;
+    if grouped {
+        for index in indexes {
+            groups
+                .entry(pattern.notes[index].start)
+                .or_insert_with(Vec::new)
+                .push(index);
+        }
+    } else {
+        let first = pattern.notes[indexes[0]].start;
+        if indexes.len() < 2
+            || indexes
+                .iter()
+                .any(|&index| pattern.notes[index].start != first)
+        {
+            return Err("arpeggiate requires at least two notes starting at the same tick".into());
+        }
+        groups.insert(first, indexes);
     }
+
+    let mut plan = ArpeggioPlan {
+        report,
+        available,
+        used: pattern.notes.iter().map(|note| note.id.clone()).collect(),
+        next_id: 1..,
+        changed_indexes: Vec::new(),
+    };
+    for (first, indexes) in groups {
+        if indexes.len() == 1 {
+            plan.report.skipped_singletons.push(SkippedSingleton {
+                id: pattern.notes[indexes[0]].id.clone(),
+                start: first,
+            });
+            continue;
+        }
+        let changed_before = plan.report.changes.len();
+        let added_before = plan.report.added.len();
+        let end = plan_chord(pattern, &indexes, first, &settings, &mut plan).map_err(|error| {
+            if grouped {
+                format!("Chord at tick {first}: {error}")
+            } else {
+                error
+            }
+        })?;
+        if grouped {
+            plan.report.chord_groups.push(ChordGroup {
+                start: first,
+                end,
+                notes: indexes
+                    .iter()
+                    .map(|&index| pattern.notes[index].id.clone())
+                    .collect(),
+                changed: plan.report.changes.len() - changed_before,
+                added: plan.report.added.len() - added_before,
+            });
+        }
+    }
+    for (index, change) in plan.changed_indexes.into_iter().zip(&plan.report.changes) {
+        pattern.notes[index] = change.after.clone();
+    }
+    pattern.notes.extend(plan.report.added.iter().cloned());
+    Ok(())
+}
+
+fn plan_chord(
+    pattern: &Pattern,
+    indexes: &[usize],
+    first: u32,
+    settings: &ArpeggioSettings,
+    plan: &mut ArpeggioPlan<'_>,
+) -> Result<u32, String> {
     let end = indexes
         .iter()
         .map(|&index| {
@@ -306,8 +440,10 @@ fn arpeggiate(
         })
         .max()
         .expect("nonempty validated chord");
+    let grid = settings.grid;
     let steps = (end - first).div_ceil(grid) as usize;
-    if steps.saturating_sub(indexes.len()) > available {
+    let new_notes = steps.saturating_sub(indexes.len());
+    if new_notes > plan.available {
         return Err(format!(
             "arpeggio exceeds the {SEQUENCE_MAX_NOTES} note limit"
         ));
@@ -316,12 +452,12 @@ fn arpeggiate(
     let mut tones = Vec::new();
     for &index in indexes {
         let note = &pattern.notes[index];
-        for octave in 0..octaves {
+        for octave in 0..settings.octaves {
             let key = u16::from(note.key) + 12 * u16::from(octave);
             if key <= 127 {
                 tones.push((key as u8, index));
             } else {
-                report.clamped.push(note.id.clone());
+                plan.report.clamped.push(note.id.clone());
                 break;
             }
         }
@@ -333,7 +469,7 @@ fn arpeggiate(
         );
     }
     let count = tones.len();
-    let tone_at = |step: usize| match direction {
+    let tone_at = |step: usize| match settings.direction {
         ArpeggioDirection::Up => step % count,
         ArpeggioDirection::Down => count - 1 - step % count,
         ArpeggioDirection::UpDown => {
@@ -350,10 +486,7 @@ fn arpeggiate(
         );
     }
 
-    let mut used: BTreeSet<_> = pattern.notes.iter().map(|note| note.id.clone()).collect();
-    let mut next_id = 1..;
     let mut replaced = BTreeSet::new();
-    let mut changed_indexes = Vec::new();
     for step in 0..steps {
         let (key, index) = tones[tone_at(step)];
         let before = &pattern.notes[index];
@@ -363,27 +496,25 @@ fn arpeggiate(
         after.length = grid.min(end - after.start);
         if replaced.insert(index) {
             if after != *before {
-                changed_indexes.push(index);
-                report.changes.push(NoteChange {
+                plan.changed_indexes.push(index);
+                plan.report.changes.push(NoteChange {
                     id: after.id.clone(),
                     before: before.clone(),
                     after,
                 });
             }
         } else {
-            after.id = next_id
+            after.id = plan
+                .next_id
                 .by_ref()
                 .map(|id| format!("arp-{id}"))
-                .find(|id| used.insert(id.clone()))
+                .find(|id| plan.used.insert(id.clone()))
                 .expect("bounded note IDs");
-            report.added.push(after);
+            plan.report.added.push(after);
         }
     }
-    for (index, change) in changed_indexes.into_iter().zip(&report.changes) {
-        pattern.notes[index] = change.after.clone();
-    }
-    pattern.notes.extend(report.added.iter().cloned());
-    Ok(())
+    plan.available -= new_notes;
+    Ok(end)
 }
 
 impl Document {

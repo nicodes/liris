@@ -857,9 +857,11 @@ pub(super) fn note_tool_help() -> Value {
             {"kind":"legato"},
             {"kind":"staccato","factor":0.5},
             {"kind":"set-length","length":24},
-            {"kind":"arpeggiate","grid":12,"direction":"up","range":1}
+            {"kind":"arpeggiate","grid":12,"direction":"up","range":1},
+            {"kind":"arpeggiate","grid":12,"direction":"up","range":1,"grouping":"by-onset"}
         ],
-        "arpeggiate":"Select a simultaneous chord with distinct pitches. Grid is in ticks, direction is up, down or up-down, and range is 1–4 octaves. The last step ends with the longest selected note. Additional notes are reported in added. Original IDs are retained on their first step, along with source velocity and pan.",
+        "arpeggiate":"Select one simultaneous chord with distinct pitches, or set grouping to by-onset to process every selected exact-onset chord independently. Grouped preview reports chord_groups and skipped_singletons. Singletons and unselected notes are unchanged. Groups keep their own duration and can overlap. An all-singleton preview makes no changes, and apply requires a chord and the reviewed --if-revision.",
+        "arpeggio_settings":"Grid is in ticks, direction is up, down or up-down, and range is 1–4 octaves. A group ends at its longest source note end; its final step can be shorter than the grid. Original IDs stay on their first step. Added notes inherit their source velocity and pan. Duplicate pitches or an insufficient grid refuse the whole edit.",
         "boundary":"Notes stay inside the fixed pattern duration. Transpose applies one shift to the whole selection and reports the applied shift. Review clamped note IDs in the reply.",
         "batch":{"op":"note_tool","pattern":"intro","notes":["first","second"],"tool":{"kind":"quantize","grid":24,"strength":0.5}}
     })
@@ -874,6 +876,9 @@ pub(super) fn run_note_tool(
     let command = sequence_command(op).ok_or("unknown note tool command")?;
     let mut change = command.edit(args)?;
     change["op"] = json!("note_tool");
+    if op == "note-tool" && change["tool"]["grouping"] == "by-onset" && expected.is_none() {
+        return Err("Grouped arpeggiation requires the reviewed --if-revision".into());
+    }
     let snapshot = project.read().map_err(|error| error.to_string())?;
     if expected.is_some_and(|revision| revision != snapshot.revision) {
         return Err(liris::ProjectError::Conflict {

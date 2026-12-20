@@ -44819,3 +44819,193 @@ fn audio_clip_gain_guarded_preview_print_and_undo_keep_original_embedded() {
     assert_eq!(restored["asset"], saved["asset"]);
     assert_eq!(restored["gain_db"], -6.0);
 }
+
+#[test]
+fn grouped_audio_arpeggiation_keeps_staggered_notes_and_reviews_one_atomic_edit() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    let failure = |args: &[&str]| {
+        let output = workspace.workspace_command("audio", args).output().unwrap();
+        assert!(!output.status.success(), "{args:?} unexpectedly succeeded");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    audio(&["new", PROJECT]);
+    audio(&["add-pattern", PROJECT, "phrase", "--bars", "1"]);
+    for (id, voice, tick, length, pitch, velocity, pan) in [
+        ("a", "keys", "12", "84", "60", "0.5", "-0.5"),
+        ("b", "keys", "12", "84", "67", "0.75", "0.25"),
+        ("passing", "keys", "18", "36", "74", "0.625", "0"),
+        ("c", "keys", "48", "49", "64", "0.375", "0.5"),
+        ("d", "keys", "48", "31", "69", "0.875", "-0.25"),
+        ("arp-1", "keys", "150", "15", "55", "0.25", "0.75"),
+        ("duplicate", "keys", "48", "31", "69", "0.625", "0.25"),
+        ("bass", "bass", "48", "24", "38", "0.5", "-0.4"),
+    ] {
+        audio(&[
+            "add-note",
+            PROJECT,
+            "phrase",
+            id,
+            "--voice",
+            voice,
+            "--start",
+            tick,
+            "--length",
+            length,
+            "--key",
+            pitch,
+            "--velocity",
+            velocity,
+            "--pan",
+            pan,
+        ]);
+    }
+    let inspect = || audio(&["inspect", PROJECT]);
+    let original = inspect();
+    let revision = original["revision"].as_u64().unwrap();
+    let current = revision.to_string();
+    let notes = |state: &Value| state["audio"]["sequence"]["patterns"][0]["notes"].clone();
+    let path = workspace.0.join(PROJECT);
+    let bytes = fs::read(&path).unwrap();
+    let strict = r#"{"kind":"arpeggiate","grid":12}"#;
+    let grouped = r#"{"kind":"arpeggiate","grid":12,"grouping":"by-onset"}"#;
+    let selected = r#"["d","passing","c","b","arp-1","a"]"#;
+    let preview = |selection, tool| {
+        audio(&[
+            "preview-note-tool",
+            PROJECT,
+            "phrase",
+            "--notes",
+            selection,
+            "--tool",
+            tool,
+            "--if-revision",
+            &current,
+        ])
+    };
+    let plan = preview(selected, grouped);
+    assert_eq!(
+        plan["chord_groups"],
+        json!([
+            {"start":12,"end":96,"notes":["a","b"],"changed":2,"added":5},
+            {"start":48,"end":97,"notes":["c","d"],"changed":2,"added":3},
+        ])
+    );
+    assert_eq!(
+        plan["skipped_singletons"],
+        json!([
+            {"id":"passing","start":18},
+            {"id":"arp-1","start":150},
+        ])
+    );
+    assert_eq!(plan["added"][0]["id"], "arp-2");
+    assert_eq!(plan["added"][7]["id"], "arp-9");
+    let tail = &plan["added"][7];
+    assert_eq!(tail["start"], 96);
+    assert_eq!(tail["length"], 1);
+    assert_eq!(tail["key"], 64);
+    assert_eq!(tail["velocity"], 0.375);
+    assert_eq!(tail["pan"], 0.5);
+    let no_chords = preview(r#"["passing","arp-1"]"#, grouped);
+    assert_eq!(no_chords["changes"], json!([]));
+    assert_eq!(no_chords["skipped_singletons"].as_array().unwrap().len(), 2);
+    let apply = |selection, tool| {
+        [
+            "note-tool",
+            PROJECT,
+            "phrase",
+            "--notes",
+            selection,
+            "--tool",
+            tool,
+            "--if-revision",
+            &current,
+        ]
+    };
+    assert!(failure(&apply(selected, strict)).contains("same tick"));
+    assert!(failure(&apply(r#"["passing","arp-1"]"#, grouped)).contains("no simultaneous chord"));
+    assert!(
+        failure(&apply(
+            selected,
+            r#"{"kind":"arpeggiate","grid":60,"grouping":"by-onset"}"#,
+        ))
+        .contains("Chord at tick 48")
+    );
+    assert!(
+        failure(&apply(r#"["a","b","c","d","duplicate"]"#, grouped)).contains("pitches overlap")
+    );
+    assert!(failure(&apply(r#"["a","b","bass"]"#, grouped)).contains("one voice"));
+    assert!(
+        failure(&[
+            "note-tool",
+            PROJECT,
+            "phrase",
+            "--notes",
+            selected,
+            "--tool",
+            grouped,
+        ])
+        .contains("reviewed --if-revision")
+    );
+    let batch = json!([{"op":"note_tool","pattern":"phrase","notes":["a","b","c","d"],
+                        "tool":{"kind":"arpeggiate","grid":12,"grouping":"by-onset"}}])
+    .to_string();
+    assert!(failure(&["apply", PROJECT, &batch]).contains("reviewed revision"));
+    let stale = (revision - 1).to_string();
+    assert!(
+        failure(&[
+            "note-tool",
+            PROJECT,
+            "phrase",
+            "--notes",
+            selected,
+            "--tool",
+            grouped,
+            "--if-revision",
+            &stale,
+        ])
+        .to_lowercase()
+        .contains("revision conflict")
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+
+    let saved = audio(&apply(selected, grouped));
+    for key in ["changes", "added", "chord_groups", "skipped_singletons"] {
+        assert_eq!(saved[key], plan[key]);
+    }
+    let after = notes(&inspect());
+    assert_eq!(after.as_array().unwrap().len(), 16);
+    let get = |array: &Value, id: &str| {
+        array
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|note| note["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    for id in ["passing", "arp-1", "duplicate", "bass"] {
+        assert_eq!(get(&after, id), get(&notes(&original), id));
+    }
+    let all_ids = after
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|note| note["id"].as_str().unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(all_ids.len(), 16);
+    audio(&[
+        "undo",
+        PROJECT,
+        "--if-revision",
+        &(revision + 1).to_string(),
+    ]);
+    assert_eq!(notes(&inspect()), notes(&original));
+    audio(&[
+        "redo",
+        PROJECT,
+        "--if-revision",
+        &(revision + 2).to_string(),
+    ]);
+    assert_eq!(notes(&inspect()), after);
+}

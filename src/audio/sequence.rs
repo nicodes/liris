@@ -573,7 +573,12 @@ impl Sequence {
                 notes,
                 tool,
             } => {
-                self.apply_note_tool(&pattern, &notes, tool)?;
+                let report = self.apply_note_tool(&pattern, &notes, tool)?;
+                if tool.groups_by_onset() && !report.has_chords() {
+                    return Err(
+                        "Selection contains no simultaneous chord groups to arpeggiate".into(),
+                    );
+                }
             }
             SequenceEdit::RemoveNote { pattern, id } => {
                 let index = self.pattern_index(&pattern)?;

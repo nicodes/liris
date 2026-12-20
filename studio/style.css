@@ -4050,7 +4050,7 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #beats-note-tool label{display:flex;align-items:center;flex-wrap:wrap;gap:.4rem;margin:.55rem 0}
 #beats-note-tool select[multiple]{display:block;inline-size:100%;min-inline-size:0}
 #beats-note-tool fieldset{margin:.55rem 0;padding:.4rem .65rem;border:1px solid #475c62;border-radius:.45rem}
-#beats-note-tool-changes{max-block-size:8rem;overflow:auto;padding-inline-start:1.2rem}
+#beats-note-tool :is(#beats-note-tool-changes,#beats-note-tool-groups){max-block-size:8rem;overflow:auto;padding-inline-start:1.2rem;overflow-wrap:anywhere}
 
 #path-simplify-dialog,#stroke-outline-dialog{max-height:90dvh;overflow:auto}
 #stroke-outline-layer{overflow-wrap:anywhere}

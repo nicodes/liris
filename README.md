@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 18d772aa1591a36d78b5b41a1e985ddd6ca8ee22fe6ef8f980cb40a35ad694b2 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 66f431816d2939fa762bdba9d979a22c99c87fc10a45a58491c0b51df8baedf4 -->
 
 # Liris
 
@@ -3406,6 +3406,17 @@ liris audio note-tool song.json phrase --notes '["low","middle","high"]' --tool 
 ```
 
 Each resulting note carries its source pitch's velocity and pan. The pattern stays the same length, and the final step can be shorter to fit the chord's latest ending. Other notes stay in place. Liris refuses staggered or duplicate pitches, overlapping octave expansions, and timing that would drop a selected pitch. The preview reports any expanded pitches omitted above MIDI key 127.
+
+### Arpeggiate selected chord groups
+
+In **Audio → Beats → Note tools**, select notes from one pattern and one sound. Choose **Arpeggiate**, then **Group chords by start tick**. Set the step, direction and octave range. Preview the chord windows, timing changes and any isolated notes that stay in place.
+
+```text
+liris audio preview-note-tool song.json verse --notes '["c","e","passing","d","a"]' --tool '{"kind":"arpeggiate","grid":12,"grouping":"by-onset"}' --if-revision 6
+liris audio note-tool song.json verse --notes '["c","e","passing","d","a"]' --tool '{"kind":"arpeggiate","grid":12,"grouping":"by-onset"}' --if-revision 6
+```
+
+Each chord starts at its existing tick and ends at the longest selected note’s end. Groups may overlap. The tool retains pitch velocity and pan, and Undo restores all affected groups together. The default still requires one simultaneous chord. An invalid chord prevents the grouped edit.
 
 ### Set an exact note duration
 
