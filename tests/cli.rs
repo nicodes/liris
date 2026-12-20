@@ -44756,3 +44756,48 @@ fn artwork_text_find_replace_reviews_exact_unicode_and_protects_other_layers() {
     draw(&["redo", PROJECT, "--if-revision", "9"]);
     assert_eq!(draw(&["inspect", PROJECT, "headline"]), modified);
 }
+
+#[test]
+fn audio_clip_gain_guarded_preview_print_and_undo_keep_original_embedded() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    fs::write(workspace.0.join("gain.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    audio(&["import", PROJECT, "gain.wav", "--id", "cue"]);
+    let saved = audio(&[
+        "edit-clip-gain",
+        PROJECT,
+        "cue",
+        "--db",
+        "-6",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(saved["gain_db"], -6.0);
+    assert_eq!(saved["revision"], 1);
+    let path = workspace.0.join(PROJECT);
+    let initial = fs::read(&path).unwrap();
+    let preview = audio(&[
+        "preview-render-clip-gain",
+        PROJECT,
+        "cue",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(preview["original_asset"], saved["asset"]);
+    assert_eq!(fs::read(&path).unwrap(), initial);
+    workspace.workspace_fails(
+        "audio",
+        &["render-clip-gain", PROJECT, "cue", "--if-revision", "0"],
+    );
+    assert_eq!(fs::read(&path).unwrap(), initial);
+    let printed = audio(&["render-clip-gain", PROJECT, "cue", "--if-revision", "1"]);
+    assert_eq!(printed["revision"], 2);
+    assert_ne!(printed["resulting_asset"], printed["original_asset"]);
+    let read = audio(&["read-clip-gain", PROJECT, "cue", "--if-revision", "2"]);
+    assert_eq!(read["original_asset"], saved["asset"]);
+    assert_eq!(read["gain_db"], 0.0);
+    audio(&["undo", PROJECT, "--if-revision", "2"]);
+    let restored = audio(&["read-clip-gain", PROJECT, "cue", "--if-revision", "3"]);
+    assert_eq!(restored["asset"], saved["asset"]);
+    assert_eq!(restored["gain_db"], -6.0);
+}

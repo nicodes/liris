@@ -1349,6 +1349,7 @@ function mount() {
   setupAudioMixer()
   setupAudioConsolidate()
   setupAudioRepeat()
+  setupAudioClipGain()
   setupBeats()
   setupMidiImport()
   $('#video-scrub').addEventListener('input', event => seekVideo(Number(event.target.value)))
@@ -18042,7 +18043,7 @@ function audioStage() {
         <div id="audio-playhead" aria-hidden="true"></div>
       </div>
     </div>
-  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${audioConsolidateDialog()}${audioRepeatDialog()}${beatNoteToolDialog()}`
+  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${audioConsolidateDialog()}${audioRepeatDialog()}${audioClipGainDialog()}${beatNoteToolDialog()}`
 }
 
 function audioConsolidateDialog() {
@@ -18257,6 +18258,116 @@ function audioList() {
       ${itemLocked(clip) ? icon('lock') : ''}</button>`).join('')}</div>`
 }
 
+let audioClipGainSession
+
+function audioClipGainControls(clip) {
+  const locked = itemLocked(clip) || clipHasDraft(clip)
+  const bypassed = Boolean(clip.gain_bypassed)
+  const disabled = locked ? 'disabled' : ''
+  return `<section class="block clip-gain-tools" aria-label="Clip gain tools">
+    <p class="muted">${bypassed ? `Bypassed · saved ${clip.gain_db} dB` : `Active clip gain · ${clip.gain_db} dB`}</p>
+    <div class="cluster">
+      <button type="button" data-action="audio-gain-nudge:-1" ${locked || clip.gain_db < -143 ? 'disabled' : ''}>−1 dB</button>
+      <button type="button" data-action="audio-gain-nudge:1" ${locked || clip.gain_db > 35 ? 'disabled' : ''}>+1 dB</button>
+      <button type="button" data-action="audio-gain-bypass" ${disabled}>${bypassed ? 'Enable clip gain' : 'Bypass clip gain'}</button>
+      <button type="button" data-action="audio-print-gain" aria-haspopup="dialog"
+        ${locked || clip.linked_layer || clip.retime_source || clip.external_bounce || bypassed || !clip.gain_db ? 'disabled' : ''}>Render clip gain…</button>
+    </div>
+    ${clip.gain_original_source ? `<a href="${projectPrefix}/assets/${escape(clip.gain_original_source)}.wav"
+      download="original-clip-source.wav">Download original source</a>` : ''}
+  </section>`
+}
+
+function audioClipGainDialog() {
+  return `<dialog id="audio-clip-gain-dialog" aria-labelledby="audio-clip-gain-title">
+    <div class="between"><h2 id="audio-clip-gain-title">Render clip gain</h2>
+      <form method="dialog"><button type="submit">Close</button></form>
+    </div>
+    <p id="audio-clip-gain-source"></p>
+    <p class="muted">Render active gain into a new full-length float WAV. The clip’s trim, fades and mix settings stay in place. The original source remains embedded.</p>
+    <p id="audio-clip-gain-status" role="status"></p>
+    <div class="cluster">
+      <button type="button" id="audio-clip-gain-preview" autofocus>Preview gain render</button>
+      <button type="button" id="audio-clip-gain-save" class="cta" disabled>Save rendered gain</button>
+    </div>
+  </dialog>`
+}
+
+function clearAudioClipGain(message='') {
+  if (audioClipGainSession) audioClipGainSession.plan = null
+  $('#audio-clip-gain-status').textContent = message
+  $('#audio-clip-gain-save').disabled = true
+}
+
+function syncAudioClipGain() {
+  const session = audioClipGainSession
+  if (!session || session.saving) return
+  if (mode!=='audio' || projectPrefix!==session.prefix) $('#audio-clip-gain-dialog').close()
+  else if(session.revision!==doc.revision) {
+    clearAudioClipGain('The project changed. Reopen Render clip gain to preview the latest source.')
+    $('#audio-clip-gain-preview').disabled = true
+  }
+}
+
+function openAudioClipGain(clip) {
+  if (!clip || busy || itemLocked(clip) || clipHasDraft(clip)) return
+  audioClipGainSession = {id:clip.id,prefix:projectPrefix,revision:doc.revision,plan:null,pending:false}
+  $('#audio-clip-gain-source').textContent = audioName(clip)
+  $('#audio-clip-gain-preview').disabled = false
+  clearAudioClipGain()
+  $('#audio-clip-gain-dialog').showModal()
+}
+
+function setupAudioClipGain() {
+  const dialog = $('#audio-clip-gain-dialog')
+  const preview = $('#audio-clip-gain-preview'), save = $('#audio-clip-gain-save')
+  dialog.addEventListener('close',()=>{
+    audioClipGainSession = null
+    focusControl($('[data-action="audio-print-gain"]')) || focusControl($('[data-action="audio-gain-bypass"]'))
+  })
+  preview.addEventListener('click',async()=>{
+    const session = audioClipGainSession
+    if (!session || session.pending || busy || session.revision!==doc.revision) return
+    session.pending = true
+    preview.disabled = true
+    clearAudioClipGain('Measuring the source…')
+    const change = {op:'render_clip_gain',id:session.id}
+    try {
+      const plan = await request(session.prefix+'/preview-edit',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({revision:session.revision,change}),
+      })
+      if (session!==audioClipGainSession || plan.revision!==doc.revision) return
+      const number = value=>value.toLocaleString(undefined,{maximumSignificantDigits:6})
+      const peak = plan.rendered_peak ? `${number(20 * Math.log10(plan.rendered_peak))} dBFS` : 'silent'
+      $('#audio-clip-gain-status').textContent = `${number(plan.gain_db)} dB into ${number(plan.source_frames)} source frames · peak ${peak} · trim offset ${number(plan.offset)} samples. Saved clip gain becomes 0 dB.`
+      session.plan = change
+      save.disabled = false
+    } catch (error) {
+      if (session===audioClipGainSession) clearAudioClipGain(error.message)
+    } finally {
+      if (session===audioClipGainSession) {
+        session.pending = false
+        preview.disabled = session.revision!==doc.revision
+      }
+    }
+  })
+  save.addEventListener('click',async()=>{
+    const session = audioClipGainSession
+    if (!session?.plan || session.pending || busy || session.revision!==doc.revision || session.prefix!==projectPrefix) return
+    session.saving = true
+    preview.disabled = save.disabled = true
+    const saved = await apply([session.plan],session.revision,message=>clearAudioClipGain(message))
+    if (session!==audioClipGainSession) return
+    session.saving = false
+    if (saved) dialog.close()
+    else {
+      preview.disabled = false
+      syncAudioClipGain()
+    }
+  })
+}
+
 const audioFields = {
   move: {label: 'Move', op: 'move_clip', keys: ['start']},
   trim: {label: 'Apply trim', op: 'trim_clip', keys: ['start', 'end']},
@@ -18367,6 +18478,7 @@ function audioInspector() {
   </section>
   ${audioBwfDetails(clip)}
   ${section('gain', 'Gain', [['gain_db', 'Gain (dB)', clip.gain_db]])}
+  ${audioClipGainControls(clip)}
   ${fadeControls(clip)}
   <details class="audio-precision"><summary>Position and trim</summary>
     ${section('move', 'Position', [['start', 'Start sample', clip.start]])}
@@ -19142,6 +19254,13 @@ async function audioAction(action, value, control) {
   else if (action === 'audio-record') { if (!busy) audioRecorder.show() }
   else if (action === 'audio-consolidate') { if (!busy) openAudioConsolidate() }
   else if (action === 'audio-repeat') { if (!busy) openAudioRepeat() }
+  else if (action === 'audio-print-gain') openAudioClipGain(clip)
+  else if (['audio-gain-nudge','audio-gain-bypass'].includes(action) && clip && !busy && !itemLocked(clip) && !clipHasDraft(clip)) {
+    const values = action==='audio-gain-bypass'
+      ? {action:'bypass',bypassed:!clip.gain_bypassed}
+      : {action:'adjust',delta_db:Number(value)}
+    apply([{op:'edit_clip_gain',edit:{id:clip.id,...values}}],doc.revision)
+  }
   else if (action === 'audio-mixer') { if (!busy) audioMixer.open() }
   else if (action === 'audio-split') splitAudioClip()
   else if (action === 'audio-linked-video' && clip?.linked_layer && !busy) {
@@ -34859,6 +34978,7 @@ function update(next) {
   }
   if (doc?.revision!==next.revision) SlidePreviews.invalidate()
   doc = next
+  syncAudioClipGain()
   syncDrawSimilar()
   openPluginBounce?.checkSource()
   slideMediaPanel?.syncPreview()

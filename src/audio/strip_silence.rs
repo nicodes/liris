@@ -257,7 +257,7 @@ impl Document {
                 .get(&clip.asset)
                 .ok_or("missing audio source")?;
             let start = clip.offset + active.start - clip.start;
-            let gain = 10_f64.powf(clip.gain_db / 20.0);
+            let gain = 10_f64.powf(clip.effective_gain_db() / 20.0);
             let depth = wave.format.depth;
             let decode = depth.decoder();
             for (index, samples) in wave

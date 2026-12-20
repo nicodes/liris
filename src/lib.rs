@@ -1363,6 +1363,12 @@ enum Change {
         start: u32,
         end: u32,
     },
+    EditClipGain {
+        edit: audio::clip_gain::ClipGainEdit,
+    },
+    RenderClipGain {
+        id: String,
+    },
     SetClip {
         id: String,
         #[serde(default, deserialize_with = "present")]
@@ -2069,6 +2075,7 @@ impl Change {
             | Self::ClearSpan { id }
             | Self::MoveSpan { id, .. }
             | Self::RetimeClip { id, .. }
+            | Self::RenderClipGain { id }
             | Self::SplitLayer { id, .. }
             | Self::SetKeepArea { id, .. }
             | Self::SetOnion { id, .. }
@@ -2143,6 +2150,7 @@ impl Change {
             | Self::MoveClip { .. }
             | Self::TrimClip { .. }
             | Self::SetClip { .. }
+            | Self::EditClipGain { .. }
             | Self::FadeClip { .. }
             | Self::SplitClip { .. }
             | Self::ConsolidateClips(_)
@@ -3387,6 +3395,8 @@ impl Document {
             Change::Unclip { id } => self.set_clip(&id, None)?,
             Change::MoveClip { id, start } => self.move_clip(&id, start)?,
             Change::TrimClip { id, start, end } => self.trim_clip(&id, start, end)?,
+            Change::EditClipGain { edit } => self.edit_clip_gain(edit)?,
+            Change::RenderClipGain { id } => self.render_clip_gain(&id)?,
             Change::SetClip {
                 id,
                 gain_db,

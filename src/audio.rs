@@ -21,6 +21,7 @@ pub fn audition_sample(bytes: &[u8]) -> Result<(serde_json::Value, Vec<u8>), Str
 }
 
 use bwf::Bwf;
+pub(crate) mod clip_gain;
 pub(crate) mod consolidate;
 pub(crate) mod episode_bed;
 pub(crate) mod fade;
@@ -145,6 +146,10 @@ struct Clip {
     offset: u32,
     length: u32,
     gain_db: f64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    gain_bypassed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gain_original_source: Option<String>,
     muted: bool,
     locked: bool,
     #[serde(skip)]
@@ -227,6 +232,13 @@ impl Clip {
                 .is_none_or(|end| end > self.source_frames)
         {
             return Err(format!("clip {:?} exceeds valid sample bounds", self.id));
+        }
+        if self
+            .gain_original_source
+            .as_deref()
+            .is_some_and(|asset| !valid_digest(asset))
+        {
+            return Err("Invalid original clip gain WAV digest".into());
         }
         if !(AUDIO_MIN_GAIN_DB..=AUDIO_MAX_GAIN_DB).contains(&self.gain_db) {
             return Err(format!(
@@ -468,6 +480,8 @@ impl WavPlacement {
             offset: 0,
             length: wave.format.frames,
             gain_db: 0.0,
+            gain_bypassed: false,
+            gain_original_source: None,
             muted: false,
             locked: false,
             track_locked: false,
@@ -822,6 +836,8 @@ impl Document {
                 offset: 0,
                 length: format.frames,
                 gain_db: 0.0,
+                gain_bypassed: false,
+                gain_original_source: None,
                 muted: false,
                 locked: false,
                 track_locked: false,
@@ -1030,9 +1046,9 @@ impl Document {
                 .get(&clip.asset)
                 .ok_or("missing WAV source")?;
             let db = if clip.channels == 1 {
-                clip.gain_db - 3.0
+                clip.effective_gain_db() - 3.0
             } else {
-                clip.gain_db
+                clip.effective_gain_db()
             };
             clips.push((clip, wave, 10_f64.powf(db / 20.0)));
         }

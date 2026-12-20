@@ -3204,6 +3204,18 @@ impl ProjectFile {
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
                 if expected_revision.is_none()
+                    && changes.iter().any(|change| {
+                        matches!(
+                            change,
+                            Change::EditClipGain { .. } | Change::RenderClipGain { .. }
+                        )
+                    })
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Clip gain edits require an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
                     && changes
                         .iter()
                         .any(|change| matches!(change, Change::ObjectBlend { .. }))

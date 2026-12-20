@@ -5108,3 +5108,7 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 @media(max-width:430px) {
   #artwork-find-layers article > div {grid-template-columns:minmax(0,1fr)}
 }
+
+.clip-gain-tools .cluster,#audio-clip-gain-dialog .cluster{flex-wrap:wrap}
+.clip-gain-tools a{display:inline-block;margin-top:5px}
+#audio-clip-gain-dialog{width:min(420px,calc(100% - 24px));max-height:calc(100dvh - 24px);overflow:auto;overflow-wrap:anywhere}

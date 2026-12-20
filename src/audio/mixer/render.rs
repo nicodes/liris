@@ -425,7 +425,7 @@ fn clip_sources<'a>(
             .0
             .get(&clip.asset)
             .ok_or("missing WAV source")?;
-        let db = clip.gain_db - if clip.channels == 1 { 3.0 } else { 0.0 };
+        let db = clip.effective_gain_db() - if clip.channels == 1 { 3.0 } else { 0.0 };
         work += u64::from(clip.end().min(end) - clip.start.max(start));
         let sources = if split_mono && clip.channels == 1 {
             &mut mono

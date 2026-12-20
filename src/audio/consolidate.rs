@@ -130,7 +130,7 @@ impl Document {
                 .ok_or("missing WAV source")?;
             let decode = wave.format.depth.decoder();
             let size = wave.format.depth.sample_bytes();
-            let gain = 10_f64.powf(clip.gain_db / 20.0);
+            let gain = 10_f64.powf(clip.effective_gain_db() / 20.0);
             let offset = clip.offset + start - clip.start;
             let index = data_start + (start - edit.start) as usize * format.stride();
             let destination = wav[index..].chunks_exact_mut(format.stride());

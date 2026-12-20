@@ -126,6 +126,7 @@ impl Document {
     pub fn preview_edit(&self, change: Value) -> Result<Value, String> {
         let change = Change::parse(&change).map_err(|error| error.to_string())?;
         match &change {
+            Change::RenderClipGain { id } => return self.preview_render_clip_gain(id),
             Change::EditPathEndpoints { edit } => return self.preview_path_endpoints(edit),
             Change::RepeatAudioClip(edit) => return self.preview_repeat_audio_clip(edit),
             Change::PrintAudioTrack(edit) => return self.preview_audio_track_print(edit),

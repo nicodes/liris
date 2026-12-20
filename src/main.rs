@@ -327,6 +327,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| audio::strip_preset::describe(verb))
             .or_else(|| audio::track_print::describe(verb))
             .or_else(|| audio::mix_range::describe(verb))
+            .or_else(|| audio::clip_gain::describe(verb))
             .or_else(|| audio::repeat::describe(verb))
             .or_else(|| audio::plugin_bounce::describe(verb))
             .or_else(|| audio::vst3::describe(verb))
@@ -4090,6 +4091,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "split_clip",
                 "fade_clip",
                 "set_clip",
+                "edit_clip_gain",
+                "render_clip_gain",
                 "remove_clip",
                 "set_tempo",
                 "set_tempo_map",
@@ -5992,6 +5995,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Audio && audio::repeat::VERBS.contains(&input[0].as_str()) {
         return audio::repeat::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Audio && audio::clip_gain::VERBS.contains(&input[0].as_str()) {
+        return audio::clip_gain::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Audio && audio::mix_range::VERBS.contains(&input[0].as_str()) {
         return audio::mix_range::run(&input[0], &input[1..]);

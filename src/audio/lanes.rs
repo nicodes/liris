@@ -80,7 +80,7 @@ impl Audio {
                 source_frames: clip.source_frames,
                 channels: clip.channels,
                 bit_depth: clip.bit_depth,
-                has_mix_effects: clip.gain_db != 0.0
+                has_mix_effects: clip.effective_gain_db() != 0.0
                     || clip.fade_in.is_some()
                     || clip.fade_out.is_some(),
             });

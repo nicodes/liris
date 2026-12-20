@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d6c32336109526b12046db85d7ab634770ec38a3791f7b824c8494d3fa9f9bfc -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a548260aba47d2d1c8062fe1bf83e5b502ede65f275d56fef36d0a6512534456 -->
 
 # Liris
 
@@ -3330,6 +3330,19 @@ liris audio thin-mix-automation session.json --track audio:audio-1 --lane gain -
 ```
 
 Gain error is measured in dB, and pan error in balance units. Zero requires exact computed lane values. Thinning retains the first and last existing selected keys and every key and lane value outside the interval. Saved automation holds stay in place. The preview also measures the underlying keys before holds mask any difference. Mixer effects with memory can carry an audible effect beyond the selection.
+
+### Adjust, bypass and render clip gain
+
+In the **Audio clip inspector**, enter the gain or nudge it by 1 dB. **Bypass clip gain** uses unity clip gain while retaining the saved dB value. **Enable clip gain** restores that value. Fades and track processing remain active.
+
+```text
+liris audio edit-clip-gain session.json cue --delta-db -1 --if-revision 6
+liris audio edit-clip-gain session.json cue --bypass true --if-revision 7
+liris audio preview-render-clip-gain session.json cue --if-revision 8
+liris audio render-clip-gain session.json cue --if-revision 8
+```
+
+Enable nonzero gain before rendering it. The result is a full-length float32 source, leaving the trim offset and unused handles available. The clip gain resets to 0 dB and the original source remains embedded and downloadable in Studio. A render requires an unlocked, unlinked native source. Retimed and approved bounce sources are refused, and the float32 source must fit the native 16 MiB WAV limit and project capacity.
 
 ### Edit a group of notes
 

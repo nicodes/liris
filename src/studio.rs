@@ -498,6 +498,12 @@ pub(super) fn help() -> Value {
         "edit":"POST [PROJECT_PREFIX]/apply with expected revision",
         "example":{"op":"edit_path_endpoints","edit":{"action":"average_join","first":"left","second":"right","seam":"preserve"}},
     });
+    help["clip_gain"] = json!({
+        "edit":"POST [PROJECT_PREFIX]/apply with revision and edit_clip_gain",
+        "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and render_clip_gain",
+        "render":"POST [PROJECT_PREFIX]/apply with revision and render_clip_gain",
+        "example":{"op":"edit_clip_gain","edit":{"action":"adjust","id":"voice","delta_db":1}},
+    });
     help["stroke_outline"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-outline-stroke",
         "edit":"POST [PROJECT_PREFIX]/apply using outline_stroke",
