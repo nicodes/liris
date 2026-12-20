@@ -27,6 +27,7 @@ const MAX_TEXT: usize = 96 * 1024;
 #[derive(Debug, Serialize)]
 pub struct NativeInDesignProvenance {
     pub profile: &'static str,
+    pub object_map_page: u32,
     pub stories: Vec<NativeInDesignStory>,
 }
 
@@ -58,7 +59,7 @@ struct NativePage {
 }
 
 pub(super) fn recover(bytes: &[u8]) -> NativeResult<(Layout, NativeInDesignProvenance)> {
-    let index = Index::open(bytes)?;
+    let (index, object_map_page) = Index::open(bytes)?;
     let document = index.object(1, DOCUMENT)?;
     let spreads = list(component(&document, 0x501)?, 64)?;
     let source_stories = list(component(&document, 0x222)?, 32)?;
@@ -121,7 +122,8 @@ pub(super) fn recover(bytes: &[u8]) -> NativeResult<(Layout, NativeInDesignProve
         linked_assets: Vec::new(),
     };
     let mut provenance = NativeInDesignProvenance {
-        profile: "CS6 little-endian single-map",
+        profile: "CS6 little-endian saved object map",
+        object_map_page,
         stories: Vec::new(),
     };
     let mut attached = BTreeSet::new();

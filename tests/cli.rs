@@ -39411,3 +39411,53 @@ fn video_scene_detection_splits_fractional_movies_and_keeps_the_mixed_audio_exac
         ],
     );
 }
+
+#[test]
+fn canvas_native_indesign_uses_the_saved_map_only() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("canvas", args);
+    for active in [8, 9] {
+        let bytes = support::idml::native_dual_map_story_fixture(active);
+        let input = format!("dual-{active}.indd");
+        let project = format!("dual-{active}.json");
+        fs::write(workspace.0.join(&input), &bytes).unwrap();
+        let inspected = canvas(&["inspect-indd-stories", &input]);
+        assert_eq!(inspected["native_provenance"]["object_map_page"], active);
+        canvas(&[
+            "import-indd-stories",
+            &project,
+            &input,
+            "--allow-loss",
+            "true",
+        ]);
+        let stories = canvas(&["read-stories", &project]);
+        assert_eq!(stories["stories"][0]["text"], "Cove café\nNext line\n");
+        assert_eq!(fs::read(workspace.0.join(input)).unwrap(), bytes);
+    }
+    let bytes = support::idml::native_dual_map_story_fixture(8);
+    let mut ambiguous = bytes.clone();
+    let stale = b"prior version";
+    let offset = ambiguous
+        .windows(stale.len())
+        .position(|bytes| bytes == stale)
+        .unwrap();
+    ambiguous[offset..offset + stale.len()].copy_from_slice(b"saved version");
+    fs::write(workspace.0.join("same-metadata.indd"), ambiguous).unwrap();
+    fails(&["inspect-indd-stories", "same-metadata.indd"]);
+    let mut incomplete = bytes;
+    incomplete[8 * 4096 + 140..8 * 4096 + 144].fill(0);
+    fs::write(workspace.0.join("broken-active.indd"), incomplete).unwrap();
+    fails(&[
+        "import-indd-stories",
+        "broken.json",
+        "broken-active.indd",
+        "--allow-loss",
+        "true",
+    ]);
+    assert!(!workspace.0.join("broken.json").exists());
+    let mut missing_active = support::idml::native_dual_map_story_fixture(9);
+    missing_active[9 * 4096..10 * 4096].fill(0);
+    fs::write(workspace.0.join("missing-active.indd"), missing_active).unwrap();
+    fails(&["inspect-indd-stories", "missing-active.indd"]);
+}

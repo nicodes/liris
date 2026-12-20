@@ -274,6 +274,12 @@ pub fn recovery_fixture() -> Vec<u8> {
 /// An original single-map document with an exact rectangle and an unreferenced
 /// story object that must not appear in the recovered publication.
 pub fn native_story_fixture() -> Vec<u8> {
+    let mut bytes = native_dual_map_story_fixture(8);
+    bytes[9 * 4096..10 * 4096].fill(0);
+    bytes
+}
+
+fn native_story_storage_fixture() -> Vec<u8> {
     const PAGE: usize = 4096;
     let mut source = vec![0; 13 * PAGE];
     for index in 0..=1 {
@@ -436,4 +442,109 @@ pub fn native_story_fixture() -> Vec<u8> {
     source[8 * PAGE..8 * PAGE + 4].copy_from_slice(&986_u32.to_le_bytes());
     source[8 * PAGE + 132..8 * PAGE + 140].copy_from_slice(&words(&[10, 12]));
     source
+}
+
+pub fn native_dual_map_story_fixture(active_map: usize) -> Vec<u8> {
+    const PAGE: usize = 4096;
+    const COUNT: usize = 16;
+    let mut bytes = native_story_storage_fixture();
+    bytes.resize((COUNT + 1) * PAGE, 0);
+    for master in 0..=1 {
+        bytes[master * PAGE + 280..master * PAGE + 284]
+            .copy_from_slice(&(COUNT as u32).to_le_bytes());
+    }
+    bytes.copy_within(8 * PAGE..9 * PAGE, 9 * PAGE);
+    bytes[9 * PAGE + 4088..9 * PAGE + 4092].copy_from_slice(&8_u32.to_le_bytes());
+    bytes[9 * PAGE + 132..9 * PAGE + 136].copy_from_slice(&13_u32.to_le_bytes());
+    bytes[9 * PAGE + 136..9 * PAGE + 140].copy_from_slice(&15_u32.to_le_bytes());
+    bytes.copy_within(10 * PAGE..11 * PAGE, 13 * PAGE);
+    bytes.copy_within(12 * PAGE..13 * PAGE, 15 * PAGE);
+
+    let active = b"\n<metadata>saved version</metadata>\n<?xpacket end=\"w\"?>";
+    let stale = b"\n<metadata>prior version</metadata>\n<?xpacket end=\"w\"?>";
+    let paged = b"<?xpacket begin=\"\xef\xbb\xbf\" id=\"W6M1MpCehiHzreSzNTczkc0d\"?>";
+    let contiguous = b"<?xpacket begin=\"\xef\xbb\xbf\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>";
+    let packet = |wrapper: &[u8], xml: &[u8]| {
+        [
+            &((wrapper.len() + xml.len()) as u32).to_le_bytes()[..],
+            wrapper,
+            xml,
+        ]
+        .concat()
+    };
+    let uid = 0x8000_0001_u32;
+    let class = 0xc000_0000_u32;
+    for (map, leaf, data, overflow) in [(8, 10, 12, 11), (9, 13, 15, 14)] {
+        bytes[map * PAGE..map * PAGE + 4].copy_from_slice(&985_u32.to_le_bytes());
+        bytes[map * PAGE + 140..map * PAGE + 144].copy_from_slice(&(overflow as u32).to_le_bytes());
+        let record = packet(paged, if map == active_map { active } else { stale });
+        let page = &mut bytes[data * PAGE..(data + 1) * PAGE];
+        let slot = u32::from_le_bytes(page[4060..4064].try_into().unwrap()) + 1;
+        let text_slot = 7;
+        let text_dir = 4060 - 4 * text_slot;
+        let text_offset =
+            u32::from_le_bytes(page[text_dir..text_dir + 4].try_into().unwrap()) as usize;
+        if map != active_map {
+            page[text_offset + 32..text_offset + 34].copy_from_slice(&('D' as u16).to_le_bytes());
+        }
+        let text_length = usize::from(u16::from_le_bytes(
+            page[text_offset..text_offset + 2].try_into().unwrap(),
+        ));
+        let text = page[text_offset + 4..text_offset + text_length].to_vec();
+        let (first, rest) = text.split_at(33);
+        let chained_length = 12 + first.len();
+        page[text_offset..text_offset + 2].copy_from_slice(&(chained_length as u16).to_le_bytes());
+        page[text_offset + 2..text_offset + 4]
+            .copy_from_slice(&(0x8000_u16 | text_slot as u16).to_le_bytes());
+        page[text_offset + 4..text_offset + 8].copy_from_slice(&0x0001_0000_u32.to_le_bytes());
+        page[text_offset + 8..text_offset + 12].copy_from_slice(&3_u32.to_le_bytes());
+        page[text_offset + 12..text_offset + chained_length].copy_from_slice(first);
+        let record_offset = 1024;
+        page[4060..4064].copy_from_slice(&slot.to_le_bytes());
+        let directory = 4060 - 4 * slot as usize;
+        page[directory..directory + 4].copy_from_slice(&(record_offset as u32).to_le_bytes());
+        let allocation = (record.len() + 4) as u16;
+        page[record_offset..record_offset + 2].copy_from_slice(&allocation.to_le_bytes());
+        page[record_offset + 2..record_offset + 4].copy_from_slice(&(slot as u16).to_le_bytes());
+        page[record_offset + 4..record_offset + usize::from(allocation)].copy_from_slice(&record);
+        let page = &mut bytes[overflow * PAGE..(overflow + 1) * PAGE];
+        page[..2].copy_from_slice(&((rest.len() + 4) as u16).to_le_bytes());
+        page[2..4].copy_from_slice(&1_u16.to_le_bytes());
+        page[4..4 + rest.len()].copy_from_slice(rest);
+        page[4060..4064].copy_from_slice(&1_u32.to_le_bytes());
+        page[4084..4088].copy_from_slice(&9_u32.to_le_bytes());
+        page[4088..4092].copy_from_slice(&3_u32.to_le_bytes());
+        let page = &mut bytes[leaf * PAGE..(leaf + 1) * PAGE];
+        let rows = u32::from_le_bytes(page[..4].try_into().unwrap());
+        page[..4].copy_from_slice(&(rows + 2).to_le_bytes());
+        let start = 4 + rows as usize * 16;
+        for (index, field) in [
+            0,
+            uid,
+            class,
+            0,
+            1,
+            uid,
+            (slot << 16) | record.len() as u32,
+            2,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            page[start + 4 * index..start + 4 * index + 4].copy_from_slice(&field.to_le_bytes());
+        }
+    }
+    let saved = packet(contiguous, active);
+    let base = COUNT * PAGE;
+    bytes[base..base + 16]
+        .copy_from_slice(b"\xde\x39\x39\x79\x51\x88\x4b\x6c\x8e\x63\xee\xf8\xae\xe0\xdd\x38");
+    bytes[base + 16..base + 20].copy_from_slice(&uid.to_le_bytes());
+    bytes[base + 20..base + 24].copy_from_slice(&class.to_le_bytes());
+    bytes[base + 24..base + 28].copy_from_slice(&(saved.len() as u32).to_le_bytes());
+    let end = base + 32 + saved.len();
+    bytes[base + 32..end].copy_from_slice(&saved);
+    bytes[end..end + 16]
+        .copy_from_slice(b"\xfd\xce\xdb\x70\xf7\x86\x4b\x4f\xa4\xd3\xc7\x28\xb3\x41\x71\x06");
+    bytes.copy_within(base + 16..base + 32, end + 16);
+    bytes
 }

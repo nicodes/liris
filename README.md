@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 30df0bfc012c7cf04d27c86ad3612754f9543be74e07d9a1c3872a1328b29b05 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e8ae87807908b565ccf1fd1de2bed1d5dbf4a4bdc3ed1918738dea1150ead7e7 -->
 
 # Liris
 
@@ -1129,6 +1129,18 @@ liris canvas read-stories recovered.json
 ```
 
 Inspect before accepting the listed losses. Opening makes a new project and leaves the source untouched. The editable text may have different line breaks, fonts or layout. Native recovery does not restore the full publication.
+
+### Inspect the saved version of a binary document
+
+For supported CS6 documents and templates, `canvas inspect-indd-stories` identifies the saved object map and follows story parts that cross storage blocks. Check `native_provenance.object_map_page` alongside the recovered text. The map number is an internal file location, separate from the publication page number.
+
+```text
+liris canvas inspect-indd-stories issue.indd
+liris canvas import-indd-stories issue.json issue.indd --allow-loss true
+liris canvas read-stories issue.json
+```
+
+If the saved version cannot be identified reliably, obtain an IDML export from the source application.
 
 ### Format part of a manuscript
 
