@@ -1733,6 +1733,7 @@ pub enum ProjectEdit {
     RecordMidi(crate::MidiRecording),
     PlaceObj(ObjPlacement),
     SculptDetailSource(Option<crate::SculptDetailSource>),
+    SculptComponents(Box<crate::sculpt_components::ComponentPlan>),
     PlaceGlb(GlbPlacement),
     SetTexture(TexturePlacement),
     SetMeshMap(crate::MeshMapPlacement),
@@ -3044,6 +3045,19 @@ impl ProjectFile {
                 edited
                     .apply_obj(placement)
                     .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::SculptComponents(plan) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Sculpt component edits require an expected revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .apply_sculpt_components(*plan)
+                    .map_err(ProjectError::InvalidEdit)?;
+                edited.validate().map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }
             ProjectEdit::SculptDetailSource(source) => {

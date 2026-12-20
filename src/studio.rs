@@ -3778,6 +3778,7 @@ enum Post {
     Episode(Option<String>, u64),
     EpisodeBrand(Option<String>, u64),
     EpisodeThumbnail(Option<String>, u64),
+    SculptComponents(Option<String>, u64),
     EpisodeAudio(Option<String>, u64),
     EpisodePublication(Option<String>, u64),
     EpisodeGraphics(Option<String>, u64),
@@ -4025,6 +4026,12 @@ impl Post {
             return Ok(Self::EpisodeThumbnail(
                 project.map(str::to_owned),
                 required_revision(query, "Episode thumbnail")?,
+            ));
+        }
+        if endpoint == "sculpt-components" {
+            return Ok(Self::SculptComponents(
+                project.map(str::to_owned),
+                required_revision(query, "Sculpt components")?,
             ));
         }
         if endpoint == "brand-kit" {
@@ -6668,6 +6675,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/episode-thumbnail.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/sculpt-components.js" => (
+            include_bytes!("../studio/sculpt-components.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/brand-kit.js" => (
             include_bytes!("../studio/brand-kit.js"),
             "text/javascript; charset=utf-8",
@@ -6975,6 +6986,7 @@ where
             "Expected bounded episode audio settings or preview options",
         ),
         Post::EpisodeThumbnail(..) => (JSON, 4096, "Expected bounded thumbnail options"),
+        Post::SculptComponents(..) => (JSON, 8192, "Expected a bounded Sculpt component request"),
         Post::EpisodeBrand(..) => (
             JSON,
             liris::episode::brand::BRAND_KIT_MAX_BYTES + 128 * 1024,

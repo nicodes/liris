@@ -41,6 +41,7 @@ pub use texture::{
     SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, TexturePlacement,
     is_valid_sculpt_material_name,
 };
+pub mod components;
 mod pool;
 pub mod scene;
 use pool::MeshAsset;

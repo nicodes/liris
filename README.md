@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e10d58f7c69f1e726c1bbd37c963c60e042b6fbb9ed9567209cca5232a0bc99f -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0523479e9ecf036ca59ddb73014f663183688cf8725546e99d48a30f938d99f5 -->
 
 # Liris
 
@@ -3735,6 +3735,24 @@ liris sculpt render stand.json stand.png --if-revision 2 --projection perspectiv
 ```
 
 Use the IDs from `read-scene` for subsequent edits. Its `local` matrix acts relative to the parent and `world` includes the full chain. Translations in both matrices use meters, even when the primitive dimensions use centimeters. Pass `-` in place of the edit to read JSON from standard input.
+
+### Edit part of a mesh
+
+Select an object and open **Mesh components**. Choose **Move vertices**, **Extrude face** or **Bevel edge**. Select IDs from the list and enter an offset, distance or width. **Preview edit** shows the proposed geometry without saving. **Apply edit** creates one undoable change.
+
+This example uses Python 3 to choose the upward-facing polygon on a box and carry the object and base mesh identity into both commands.
+
+```sh
+liris sculpt new block.json
+liris sculpt edit-scene block.json '{"operations":[{"action":"create_primitive","id":"block","name":"Block","primitive":{"kind":"box","width":1,"height":1,"depth":1}}]}' --if-revision 0
+liris sculpt read-components block.json --kind faces --limit 12 > components.json
+spec=$(python3 -c 'import json; data=json.load(open("components.json")); print(json.dumps({"target":data["page"]["target"],"operation":{"action":"extrude_face","face":next(f["id"] for f in data["page"]["items"] if f["normal"][1]>0.99),"distance":0.3}}))')
+liris sculpt preview-component-edit block.json --spec "$spec" --if-revision 1
+liris sculpt apply-component-edit block.json --spec "$spec" --if-revision 1
+liris sculpt read-components block.json --kind edges --limit 8
+```
+
+Read the selection again after a geometry edit. Face IDs belong to the reviewed mesh, and an edge ID is a pair of vertex IDs. Complete extrusion and beveling before painting or baking. Both operations reject a textured mesh to protect its surface mapping.
 
 ### Render a mesh preview
 

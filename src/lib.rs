@@ -267,6 +267,7 @@ pub use raster::{
     PhotoXmpEdit, PhotoXmpScope, SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS,
     SEQUENCE_MIN_FRAMES,
 };
+pub use sculpt::components as sculpt_components;
 pub use sculpt::scene as sculpt_scene;
 pub use sculpt::{
     GLB_MAX_BYTES, GlbPlacement, MeshMapPlacement, OBJ_IMPORT_MAX_BYTES, ObjPlacement,

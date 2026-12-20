@@ -387,7 +387,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     }
 
     if workspace == Workspace::Sculpt
-        && let Some(description) = sculpt_cli::describe_detail(verb)
+        && let Some(description) =
+            sculpt_cli::describe_detail(verb).or_else(|| sculpt_cli::components::describe(verb))
     {
         return Ok(description);
     }
@@ -5411,6 +5412,10 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Video && video::speech::VERBS.contains(&input[0].as_str()) {
         return video::speech::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Sculpt && sculpt_cli::components::VERBS.contains(&input[0].as_str())
+    {
+        return sculpt_cli::components::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Canvas && canvas::brand::VERBS.contains(&input[0].as_str()) {
         return canvas::brand::run(&input[0], &input[1..]);

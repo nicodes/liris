@@ -4512,3 +4512,14 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 
 .sculpt-scene-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
 #sculpt-scene-dialog .sculpt-scene-heading h2{margin:0}
+#sculpt-components-dialog { box-sizing:border-box; inline-size:min(45rem,calc(100vw - 1.5rem)); max-block-size:calc(100dvh - 1.5rem); overflow:auto; }
+.sculpt-component-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr)); gap:.65rem; }
+#sculpt-components-offsets { grid-column:1 / -1; }
+.sculpt-component-fields label { display:grid; gap:.25rem; min-inline-size:0; }
+#sculpt-components-dialog input[type=number], #sculpt-components-dialog select { inline-size:100%; min-inline-size:0; box-sizing:border-box; }
+#sculpt-components-dialog fieldset { min-inline-size:0; margin:.75rem 0; }
+#sculpt-components-items { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr)); gap:.3rem .75rem; }
+#sculpt-components-items label { display:flex; align-items:center; gap:.4rem; overflow-wrap:anywhere; }
+.sculpt-component-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; margin-block:.55rem; }
+.sculpt-component-actions p { margin:0; }
+#sculpt-components-proof { display:block; max-inline-size:100%; margin-block:.6rem; border:1px solid var(--border,#596471); }

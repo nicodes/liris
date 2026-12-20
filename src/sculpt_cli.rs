@@ -15,9 +15,15 @@ use serde_json::{Value, json};
 
 use crate::Result;
 
+pub(crate) mod components;
+
 pub(super) const VERBS: &[&str] = &[
     "read-sbs",
     "read-detail-source",
+    "read-components",
+    "select-components",
+    "preview-component-edit",
+    "apply-component-edit",
     "set-detail-source",
     "clear-detail-source",
     "import-sbs",
