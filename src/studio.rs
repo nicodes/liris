@@ -3510,15 +3510,33 @@ impl Studio {
         cancelled: &AtomicBool,
     ) -> ApiResult<Reply> {
         let (info, path) = self.map_project(project)?;
-        let snapshot = ProjectFile::new(path)
-            .read()
-            .map_err(ApiError::unavailable)?;
+        let file = ProjectFile::new(path);
+        let snapshot = file.read().map_err(ApiError::unavailable)?;
         if options.revision != snapshot.revision {
             return Err(ApiError::edit(ProjectError::Conflict {
                 current_revision: snapshot.revision,
             }));
         }
+        if let BounceRange::Audition { start, end } = options.range {
+            let bytes = snapshot
+                .document
+                .render_mix_audition(start, end, || cancelled.load(Ordering::Relaxed))
+                .map_err(render_error)?;
+            let current = file.read().map_err(ApiError::unavailable)?.revision;
+            if current != options.revision {
+                return Err(ApiError::edit(ProjectError::Conflict {
+                    current_revision: current,
+                }));
+            }
+            let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+            return attachment(
+                "audio/wav",
+                body,
+                &export_filename(&info.filename, None, "-audition.wav"),
+            );
+        }
         let (start, end, suffix) = match options.range {
+            BounceRange::Audition { .. } => unreachable!("handled audition"),
             BounceRange::Samples { start, end } => (start, end, options.format.suffix()),
             BounceRange::Frames { from, to } => {
                 let range = snapshot
@@ -5748,6 +5766,10 @@ struct AudioBounce {
 }
 
 enum BounceRange {
+    Audition {
+        start: u32,
+        end: u32,
+    },
     Samples {
         start: Option<u32>,
         end: Option<u32>,
@@ -8593,6 +8615,44 @@ where
                 let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
                 return blocking(move || {
                     studio.export_beat(project.as_deref(), format, query, slot, &cancelled)
+                })
+                .await;
+            }
+            if endpoint == "mix-audition.wav" {
+                let (revision, mut fields) =
+                    revision_query_fields(parts.uri.query(), "Mixer audition")?;
+                let start = fields
+                    .remove("start")
+                    .ok_or_else(|| ApiError::invalid("Provide audition start"))?;
+                let end = fields
+                    .remove("end")
+                    .ok_or_else(|| ApiError::invalid("Provide audition end"))?;
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid(
+                        "Unexpected mixer audition query arguments",
+                    ));
+                }
+                let range = BounceRange::Audition {
+                    start: wav_boundary(&start, WavOperation::Bounce)?,
+                    end: wav_boundary(&end, WavOperation::Bounce)?,
+                };
+                let options = AudioBounce {
+                    bwf_from: None,
+                    format: AudioFormat::Wav,
+                    range,
+                    revision,
+                    depth: WavDepth::Float32,
+                };
+                let project = project.map(str::to_owned);
+                let slot = Arc::clone(&studio.wav_bounces)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another mix. Try again.")
+                    })?;
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
+                return blocking(move || {
+                    studio.bounce_audio(project.as_deref(), options, slot, &cancelled)
                 })
                 .await;
             }

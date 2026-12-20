@@ -2863,7 +2863,7 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #audio-mixer-members{margin:6px 0;overflow-wrap:anywhere}
 .mix-route{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:end;margin:6px 0}
 .mix-section{min-width:0;border:0;padding:0;margin:7px 0}
-#audio-mixer-strip .mix-section,#audio-mixer-print .mix-section{display:grid;gap:6px;overflow-wrap:anywhere}
+#audio-mixer-strip .mix-section,#audio-mixer-print .mix-section,#audio-mixer-audition .mix-section{display:grid;gap:6px;overflow-wrap:anywhere}
 #audio-mixer-strip-changes,#audio-mixer-print-plan{margin:4px 0;padding-inline-start:18px}
 .mix-card{padding:7px;border:1px solid var(--line);border-radius:5px;margin-top:7px}
 .mix-card-heading{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-bottom:6px}

@@ -10,6 +10,7 @@ pub(crate) mod plugin_bounce;
 pub(crate) use offline_clap::linux::{
     VST3_WORKER_ARGUMENT, WORKER_ARGUMENT as CLAP_WORKER_ARGUMENT, worker as run_plugin_worker,
 };
+pub(crate) mod range_audition;
 pub(crate) mod recording;
 pub(crate) mod repeat;
 pub(crate) mod sample_browser;
@@ -48,6 +49,7 @@ pub(super) const VERBS: &[&str] = &[
     "place",
     "inspect",
     "read-mixer",
+    range_audition::VERB,
     "export-mix-strip",
     "inspect-mix-strip",
     "preview-mix-strip",

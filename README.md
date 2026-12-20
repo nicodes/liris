@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3588dddb168f9a4cdc545b08df6664ca0caf0a580c8cf6fed20f24d1f6ed4e2a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a90ba95779af267bf13cd755527f4d389e326e992f87298ced547aae74374723 -->
 
 # Liris
 
@@ -2807,6 +2807,17 @@ liris audio undo session.json --if-revision 5
 ```
 
 Each occurrence remains editable and keeps the media, source offset, clip gain and fade shapes. A shorter final piece clamps each fade to its duration. Clips may end exactly next to a neighbor. Liris refuses overlap on the source track, locked edits and lengths that would shorten the original. Linked, retimed and provenance-bearing clips and Video timelines are outside this workflow. Applying to automatic Audio lanes saves their current layout to keep all repeats together.
+
+### Listen to a saved mixer range
+
+In **Audio → Mixer**, open **Audition saved sample range** and enter the first sample and exclusive end. Use **Start at playhead** to set the first sample from the timeline. Select **Loop range** to repeat until you stop. Playback uses the saved mix at that project revision and supports windows of up to eight seconds. A change to the saved revision stops the audition.
+
+```text
+liris audio audition-mix-range session.json --from 2400 --to 12000 --if-revision 5
+liris audio audition-mix-range session.json --from 2400 --to 12000 --if-revision 5 --output wav > window.wav
+```
+
+The default CLI output describes the bounds, format and revision. The WAV contains 32-bit float stereo samples and preserves mixer processing before and inside the chosen range.
 
 ### Edit a group of notes
 

@@ -16358,7 +16358,7 @@ function wavDepthField(id, selected = '16') {
 }
 let audioClipId, audioHead = 0, audioZoom = 1, audioPlacement
 let audioRecorder, audioMixer, openAudioConsolidate, openAudioRepeat, syncAudioRepeat
-let audioContext, audioPlayer, audioStarting, audioMix, audioDownload
+let audioContext, audioPlayer, audioStarting, audioMix, audioDownload, audioAudition
 const audioDrafts = new Map(), waveformCache = new Map()
 let waveformQueue = Promise.resolve()
 const audioClips = () => doc?.audio?.clips || []
@@ -16470,6 +16470,10 @@ function setupAudioMixer() {
     refresh: reloadState,
     frame: () => audioPosition(),
     play: toggleAudio,
+    playRange: range => playSavedAudio(range),
+    rangeActive: () => Boolean(audioAudition),
+    stopRange: () => { if (audioAudition) stopAudio() },
+    extent: audioLength,
     canPlay: () => Boolean(doc && audioLength()),
     playing: () => Boolean(audioPlayer || audioStarting),
     apply,
@@ -17898,7 +17902,10 @@ function renderAudioLanes() {
 
 function audioPosition() {
   if (!audioPlayer) return audioHead
-  return Math.min(audioLength(), audioPlayer.offset + Math.floor(Math.max(0, audioContext.currentTime - audioPlayer.time) * audioRate()))
+  const {offset,time,range}=audioPlayer
+  const frames=Math.floor(Math.max(0,audioContext.currentTime-time)*audioRate())
+  if (range?.loop) return offset + frames % (range.end-offset)
+  return Math.min(range?.end ?? audioLength(),offset+frames)
 }
 
 function syncAudioTransport() {
@@ -17946,6 +17953,8 @@ function syncAudioTransport() {
 function stopAudio(updateControls = true) {
   audioStarting?.abort()
   audioStarting = null
+  const audition = audioAudition
+  audioAudition = null
   if (audioPlayer) {
     audioHead = audioPosition()
     const player = audioPlayer
@@ -17955,6 +17964,7 @@ function stopAudio(updateControls = true) {
     player.source.stop()
     player.source.disconnect()
   }
+  audition?.notify('Audition stopped.')
   if (updateControls && doc && mode === 'audio') syncAudioTransport()
 }
 
@@ -18017,35 +18027,63 @@ function saveDownload(blob, filename) {
 
 async function toggleAudio() {
   if (audioPlayer || audioStarting) { stopAudio(); return }
-  if (mode !== 'audio' || !audioLength()) return
-  const revision = doc.revision
+  await playSavedAudio()
+}
+
+async function playSavedAudio(range) {
+  if (mode !== 'audio' || !audioLength() || range && range.revision !== doc.revision) return
+  if (range) stopAudio(false)
+  const revision = doc.revision, project = projectPrefix
   const controller = new AbortController()
+  const current = () => !controller.signal.aborted && mode === 'audio' &&
+    projectPrefix === project && doc.revision === revision
   audioStarting = controller
+  audioAudition = range
+  range?.notify('Loading audition…')
   syncAudioTransport()
   try {
     audioContext ||= new AudioContext()
     await audioContext.resume()
-    if (!audioMix || audioMix.revision !== revision) {
-      const blob = await readBounce(revision, controller.signal)
-      const buffer = await decodeMix(blob)
-      if (controller.signal.aborted || mode !== 'audio' || doc.revision !== revision) return
-      audioMix = {revision, buffer}
+    if (!current()) return
+    let buffer
+    if (range) {
+      const query = new URLSearchParams({revision,start:range.start,end:range.end})
+      buffer = await decodeMix(await readWav('/mix-audition.wav?' + query,controller.signal))
+      if (!current()) return
+      if (buffer.length !== range.end-range.start || buffer.numberOfChannels !== 2 ||
+          buffer.sampleRate !== audioRate()) throw new Error('Studio received an unexpected audition range.')
+      await request(project+'/mixer?revision='+revision,{signal:controller.signal,cache:'no-store'})
+    } else {
+      if (!audioMix || audioMix.revision !== revision) {
+        buffer = await decodeMix(await readBounce(revision,controller.signal))
+        if (!current()) return
+        audioMix = {revision,buffer}
+      }
+      buffer = audioMix.buffer
     }
-    if (controller.signal.aborted || mode !== 'audio' || doc.revision !== revision) return
-    if (audioHead >= audioLength()) audioHead = 0
+    if (!current()) return
+    if (range) audioHead = range.start
+    else if (audioHead >= audioLength()) audioHead = 0
     const source = audioContext.createBufferSource()
-    source.buffer = audioMix.buffer
+    source.buffer = buffer
+    source.loop = Boolean(range?.loop)
+    if (source.loop) source.loopEnd = buffer.length / buffer.sampleRate
     source.connect(audioContext.destination)
-    const player = {source, offset: audioHead, time: audioContext.currentTime, request: 0}
-    audioPlayer = player
+    const player = {source,offset:audioHead,time:audioContext.currentTime,request:0,range}
     source.onended = () => {
       if (audioPlayer !== player) return
       audioPlayer = null
+      audioAudition = null
+      cancelAnimationFrame(player.request)
       source.disconnect()
-      audioHead = audioLength()
+      audioHead = range?.end ?? audioLength()
+      range?.notify('Audition finished.')
       syncAudioTransport()
     }
-    source.start(0, audioHead / audioRate())
+    try {source.start(0,range ? 0 : audioHead / audioRate())}
+    catch (error) {source.disconnect();throw error}
+    audioPlayer = player
+    range?.notify(range.loop ? 'Looping audition.' : 'Playing audition.')
     const tick = () => {
       if (audioPlayer !== player) return
       syncAudioTransport()
@@ -18053,9 +18091,15 @@ async function toggleAudio() {
     }
     player.request = requestAnimationFrame(tick)
   } catch (error) {
-    if (!controller.signal.aborted) say(error.message || 'The saved mix could not be played')
+    if (!controller.signal.aborted) {
+      if (range) range.notify(error.message || 'The saved range could not be played.')
+      else say(error.message || 'The saved mix could not be played')
+    }
   } finally {
-    if (audioStarting === controller) audioStarting = null
+    if (audioStarting === controller) {
+      audioStarting = null
+      if (range && audioPlayer?.range !== range) audioAudition = null
+    }
     if (mode === 'audio') syncAudioTransport()
   }
 }

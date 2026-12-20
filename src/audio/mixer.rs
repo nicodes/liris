@@ -483,6 +483,7 @@ impl Document {
         Ok(json!({
             "sample_rate": self.audio.as_ref().map_or(48_000, |audio| audio.sample_rate),
             "saved_tracks":self.tracks.is_some(),
+            "audition_max_frames":self.audio.as_ref().map_or(48_000, |audio| audio.sample_rate) * super::MIX_AUDITION_MAX_SECONDS,
             "tracks":tracks,
             "insert_catalog":mixer_effect_catalog(),
             "maximum_buses":MAX_MIX_BUSES,

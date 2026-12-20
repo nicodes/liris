@@ -116,6 +116,21 @@ function audioMixerDialog() {
       </div>
       <button type="button" id="audio-mixer-remove-bus" hidden>Remove selected bus</button>
     </details>
+    <details id="audio-mixer-audition">
+      <summary>Audition saved sample range</summary>
+      <div class="mix-section">
+        <div class="mix-fields">
+          <label>First sample<input id="audio-mixer-audition-start" type="number" min="0" step="1" required></label>
+          <label>End sample (exclusive)<input id="audio-mixer-audition-end" type="number" min="1" step="1" required></label>
+        </div>
+        <label class="mix-check"><input id="audio-mixer-audition-loop" type="checkbox">Loop range</label>
+        <div class="mix-actions">
+          <button type="button" id="audio-mixer-audition-use-head">Start at playhead</button>
+          <button type="button" id="audio-mixer-audition-play">Play range</button>
+        </div>
+        <p id="audio-mixer-audition-status" role="status"></p>
+      </div>
+    </details>
     <div class="mix-actions mix-footer">
       <button type="button" id="audio-mixer-preview">Play saved mix</button>
       <button type="button" id="audio-mixer-close">Close</button>
@@ -183,6 +198,14 @@ function createAudioMixer(hooks) {
     if (printPreview && (stale || printPreview.change.source !== channel?.id.slice(6) || draft)) {
       clearPrint('Preview again after reviewing the saved mixer.')
     }
+    const auditionActive = hooks.rangeActive()
+    const auditionStart = node('audition-start'), auditionEnd = node('audition-end')
+    auditionStart.max = String(Math.max(0,hooks.extent()-1))
+    auditionEnd.max = String(hooks.extent())
+    const rangeAvailable = state && !stale && !busy && hooks.extent()>0
+    node('audition-use-head').disabled = !rangeAvailable
+    node('audition-play').disabled = !(auditionActive || rangeAvailable && auditionStart.checkValidity() && auditionEnd.checkValidity())
+    node('audition-play').textContent = auditionActive ? 'Stop range' : 'Play range'
     if (stale && !busy) report('The project changed. Review the latest mixer before applying.')
   }
 
@@ -421,6 +444,7 @@ function createAudioMixer(hooks) {
       const next = await hooks.read(hooks.revision())
       if (ticket !== epoch || !dialog.open) return
       state = next
+      if (node('audition').open) fillAuditionRange(false)
       select.replaceChildren(...state.tracks.map(track=>{
         const label = track.placements?.length
           ? track.name + ' · ' + track.placements.join(', ')
@@ -625,6 +649,41 @@ function createAudioMixer(hooks) {
   })
   node('discard').addEventListener('click',()=>{drafts.delete(select.value);paint();report('Mixer edits discarded.')})
   node('review').addEventListener('click',()=>load(true))
+  function fillAuditionRange(useHead) {
+    if (!state || !hooks.extent()) return
+    const start=node('audition-start'), end=node('audition-end')
+    if (useHead || !start.value || !end.value) {
+      start.value=Math.min(hooks.frame(),hooks.extent()-1)
+      end.value=Math.min(Number(start.value)+state.sample_rate,hooks.extent())
+    }
+    sync()
+  }
+
+  node('audition').addEventListener('toggle',()=>{
+    if (node('audition').open) fillAuditionRange(false)
+    else hooks.stopRange()
+  })
+  node('audition-use-head').addEventListener('click',()=>{
+    hooks.stopRange()
+    fillAuditionRange(true)
+  })
+  node('audition').addEventListener('input',()=>{
+    hooks.stopRange()
+    node('audition-status').textContent=''
+    sync()
+  })
+  node('audition-play').addEventListener('click',()=>{
+    if (hooks.rangeActive()) {hooks.stopRange();return}
+    if (node('audition-play').disabled) return
+    const start=node('audition-start').valueAsNumber,end=node('audition-end').valueAsNumber
+    const notify=message=>{node('audition-status').textContent=message}
+    if (start>=end) {notify('The audition end must be after its first sample.');return}
+    if (end-start>state.audition_max_frames) {
+      notify(`Choose at most ${state.audition_max_frames} samples per audition.`)
+      return
+    }
+    hooks.playRange({start,end,revision:state.revision,loop:node('audition-loop').checked,notify})
+  })
   node('preview').addEventListener('click',hooks.play)
   node('clip').addEventListener('change',sync)
   node('move-clip').addEventListener('click',()=>{
@@ -644,7 +703,11 @@ function createAudioMixer(hooks) {
     commit(edits)
   })
   node('close').addEventListener('click',()=>dialog.close())
-  dialog.addEventListener('close',()=>{epoch++;busy=false;clearStrip();clearPrint();node('strip-file').value=''})
+  dialog.addEventListener('close',()=>{
+    hooks.stopRange()
+    node('audition-status').textContent=''
+    epoch++;busy=false;clearStrip();clearPrint();node('strip-file').value=''
+  })
   return {
     open(){dialog.showModal();load()},
     close(){if(dialog.open)dialog.close()},
