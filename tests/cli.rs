@@ -42646,3 +42646,209 @@ fn draw_explicit_handle_pairs_follow_shifted_keys_and_undo() {
         before["layers"][0]["x"]
     );
 }
+
+#[test]
+fn photo_catalog_sync_reviews_only_selected_groups_and_commits_once() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    photo(&["new", PROJECT, "--width", "32", "--height", "24"]);
+    for (file, color) in [
+        ("source.png", [120, 40, 20, 255]),
+        ("destination.png", [20, 90, 130, 127]),
+    ] {
+        fs::write(workspace.0.join(file), support::photo_png(color)).unwrap();
+    }
+    photo(&[
+        "add-photos",
+        PROJECT,
+        "source",
+        "source.png",
+        "target",
+        "destination.png",
+        "--if-revision",
+        "0",
+    ]);
+    photo(&[
+        "create-virtual-copy",
+        PROJECT,
+        "target",
+        "variant",
+        "--name",
+        "Variant",
+        "--if-revision",
+        "1",
+    ]);
+    let setup = json!([
+        {"op":"develop_photo","id":"source","exposure":0.75,"temperature":7800,"tint":16},
+        {"op":"develop_photo","id":"target","exposure":-0.5,"temperature":5400,"tint":-12},
+        {"op":"develop_photo","id":"variant","exposure":0.75,"temperature":4700,"tint":18}
+    ])
+    .to_string();
+    photo(&["apply", PROJECT, &setup, "--if-revision", "2"]);
+    let path = workspace.0.join(PROJECT);
+    let bytes = fs::read(&path).unwrap();
+    let before = photo(&["photos", PROJECT])["photos"].clone();
+    let transfer = |verb| {
+        [
+            verb,
+            PROJECT,
+            "source",
+            "--target",
+            "target",
+            "--target",
+            "variant",
+            "--group",
+            "exposure",
+            "--if-revision",
+            "3",
+        ]
+    };
+    let review = photo(&transfer("preview-catalog-sync"));
+    assert_eq!(review["revision"], 3);
+    assert_eq!(review["changed_targets"], 1);
+    assert_eq!(
+        review["targets"][0]["differences"],
+        json!([
+            {"group":"exposure","before":-0.5,"after":0.75}
+        ])
+    );
+    assert_eq!(review["targets"][1]["differences"], json!([]));
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    workspace.workspace_fails(
+        "photo",
+        &[
+            "sync-catalog",
+            PROJECT,
+            "source",
+            "--target",
+            "target",
+            "--target",
+            "absent",
+            "--group",
+            "exposure",
+            "--if-revision",
+            "3",
+        ],
+    );
+    workspace.workspace_fails("photo", &[
+        "apply", PROJECT,
+        r#"[{"op":"sync_photo_catalog","source":"source","targets":["target"],"groups":["exposure"]}]"#,
+    ]);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(photo(&transfer("sync-catalog"))["revision"], 4);
+
+    let after = photo(&["photos", PROJECT])["photos"].clone();
+    assert_eq!(after[0], before[0]);
+    assert_eq!(after[2], before[2]);
+    assert_eq!(after[2]["copy_of"], "target");
+    assert_eq!(
+        after[1]["development"],
+        json!({"exposure":0.75,"temperature":5400,"tint":-12.0})
+    );
+    assert_eq!(after[1]["source_asset"], before[1]["source_asset"]);
+    let bytes = fs::read(&path).unwrap();
+    workspace.workspace_fails("photo", &transfer("sync-catalog"));
+    workspace.workspace_fails(
+        "photo",
+        &[
+            "sync-catalog",
+            PROJECT,
+            "source",
+            "--target",
+            "target",
+            "--group",
+            "exposure",
+            "--if-revision",
+            "4",
+        ],
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(
+        photo(&["undo", PROJECT, "--if-revision", "4"])["revision"],
+        5
+    );
+    assert_eq!(photo(&["photos", PROJECT])["photos"], before);
+    assert_eq!(
+        photo(&["redo", PROJECT, "--if-revision", "5"])["revision"],
+        6
+    );
+    assert_eq!(photo(&["photos", PROJECT])["photos"], after);
+}
+
+#[test]
+fn photo_catalog_sync_replaces_masks_and_copies_white_balance() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    fs::write(
+        workspace.0.join("source.png"),
+        support::photo_png([200, 75, 40, 160]),
+    )
+    .unwrap();
+    photo(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    photo(&[
+        "add-photos",
+        PROJECT,
+        "source",
+        "source.png",
+        "target",
+        "source.png",
+        "--if-revision",
+        "0",
+    ]);
+    let setup = json!([
+        {"op":"develop_photo","id":"source","temperature":7200,"tint":-12},
+        {"op":"develop_photo","id":"target","exposure":0.5,"masks":[
+            {"id":"sky","name":"Sky","exposure":-1,
+             "components":[{"kind":"linear","start":[0,0],"end":[0,0.6]}]}
+        ]}
+    ])
+    .to_string();
+    photo(&["apply", PROJECT, &setup, "--if-revision", "1"]);
+    let before = photo(&["photos", PROJECT]);
+    let review = photo(&[
+        "preview-catalog-sync",
+        PROJECT,
+        "source",
+        "--target",
+        "target",
+        "--group",
+        "white-balance",
+        "--group",
+        "masks",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(
+        review["targets"][0]["differences"][1]["before"][0]["name"],
+        "Sky"
+    );
+    assert_eq!(review["targets"][0]["differences"][1]["after"], json!([]));
+    assert_eq!(
+        photo(&[
+            "sync-catalog",
+            PROJECT,
+            "source",
+            "--target",
+            "target",
+            "--group",
+            "white-balance",
+            "--group",
+            "masks",
+            "--if-revision",
+            "2",
+        ])["revision"],
+        3
+    );
+    let after = photo(&["photos", PROJECT]);
+    assert_eq!(
+        after["photos"][1]["development"],
+        json!({"exposure":0.5,"temperature":7200,"tint":-12.0})
+    );
+    assert!(
+        after["photos"][1]
+            .get("local_masks")
+            .is_none_or(|masks| masks == &json!([]))
+    );
+    photo(&["undo", PROJECT, "--if-revision", "3"]);
+    assert_eq!(photo(&["photos", PROJECT])["photos"], before["photos"]);
+}

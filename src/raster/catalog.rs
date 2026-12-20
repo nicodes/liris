@@ -14,6 +14,7 @@ use super::{
 mod development;
 mod local_masks;
 mod print_layout;
+mod sync;
 mod xmp;
 use super::dng;
 use development::Development;
@@ -30,6 +31,7 @@ pub use print_layout::{
     PhotoPrintLayout, PhotoPrintMargins, PhotoPrintPaper, PhotoPrintRect, PhotoPrintSettings,
     PhotoPrintStack, PhotoPrintTemplate,
 };
+pub use sync::{PHOTO_SYNC_MAX_TARGETS, PhotoCatalogSync};
 pub use xmp::{PHOTO_XMP_MAX_BYTES, PHOTO_XMP_MAX_TARGETS, PhotoXmpEdit, PhotoXmpScope};
 
 pub const PHOTO_MAX_PHOTOS: usize = 128;

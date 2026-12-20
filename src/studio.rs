@@ -740,6 +740,12 @@ pub(super) fn help() -> Value {
         "maximum_export_json_bytes":PHOTO_LIST_LIMIT,
         "scope":development
     });
+    help["photo_catalog_sync"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-catalog-sync",
+        "apply":"POST [PROJECT_PREFIX]/apply with sync_photo_catalog",
+        "preview_example":{"revision":2,"source":"ridge","targets":["harbor","orchard"],"groups":["exposure"]},
+        "scope":crate::photo::catalog_sync::help()
+    });
     help["photo_xmp"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-xmp",
         "export":"POST [PROJECT_PREFIX]/export-xmp",
@@ -4279,6 +4285,7 @@ enum Post {
     Prototype(Option<String>),
     Photos(Option<String>),
     PreviewDevelopment(Option<String>),
+    PreviewCatalogSync(Option<String>),
     ExportPhoto(Option<String>),
     PreviewXmp(Option<String>),
     ExportXmp(Option<String>),
@@ -5252,6 +5259,14 @@ impl Post {
                     } else {
                         Self::ExportPhoto(id)
                     });
+                }
+                if operation == "preview-catalog-sync" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid(
+                            "Photo catalog preview takes JSON options",
+                        ));
+                    }
+                    return Ok(Self::PreviewCatalogSync(id.map(str::to_owned)));
                 }
                 if matches!(operation, "preview-xmp" | "export-xmp") {
                     if query.is_some() {
@@ -7217,6 +7232,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/revision-review.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/photo-catalog-sync.js" => (
+            include_bytes!("../studio/photo-catalog-sync.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/photo-actions.js" => (
             include_bytes!("../studio/photo-actions.js"),
             "text/javascript; charset=utf-8",
@@ -8075,6 +8094,7 @@ where
             "Expected photo XMP preview JSON within the request byte limit",
         ),
         Post::Photos(..)
+        | Post::PreviewCatalogSync(..)
         | Post::ExportPhoto(..)
         | Post::ExportXmp(..)
         | Post::PhotoSlides { .. } => (

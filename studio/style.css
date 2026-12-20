@@ -4937,3 +4937,15 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 .video-ease-segment{margin:0}
 .video-ease-segment .video-ease-point{margin:3px 0}
 .video-ease-segment input{padding:4px 6px;border-radius:4px;border:1px solid var(--line);background:var(--input);color:var(--ink)}
+
+#photo-sync-dialog{width:min(540px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;overflow-wrap:anywhere}
+#photo-sync-dialog fieldset{min-width:0;margin:8px 0;padding:8px}
+#photo-sync-groups label{display:inline-flex;gap:4px;align-items:center;margin:4px 8px 4px 0}
+#photo-sync-targets{max-height:clamp(80px,24dvh,160px);overflow:auto}
+#photo-sync-targets label{display:flex;gap:8px;align-items:center;padding:4px}
+#photo-sync-targets input{flex:none}
+#photo-sync-targets small{display:block;color:var(--muted)}
+#photo-sync-rows,#photo-sync-rows ul{padding-inline-start:18px}
+#photo-sync-rows li{margin-block:4px}
+#photo-sync-result pre{white-space:pre-wrap;max-height:160px;overflow:auto}
+#photo-sync-dialog button{min-height:32px}

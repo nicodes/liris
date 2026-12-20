@@ -121,6 +121,7 @@ impl Studio {
             | Post::PlaceSmartStack(..)
             | Post::SmartObject { .. }
             | Post::PreviewDevelopment(..)
+            | Post::PreviewCatalogSync(..)
             | Post::ExportPhoto(..)
             | Post::PreviewXmp(..)
             | Post::ExportXmp(..)
@@ -1906,6 +1907,34 @@ impl Studio {
                     .map_err(render_error)?;
                 let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
                 attachment(media, body, &export_filename(&info.filename, None, suffix))
+            }
+            Post::PreviewCatalogSync(project) => {
+                let mut request: Value = decode(&body, "Invalid photo catalog sync preview")?;
+                let fields = request
+                    .as_object_mut()
+                    .ok_or_else(|| ApiError::invalid("Expected photo catalog sync options"))?;
+                let revision = fields
+                    .remove("revision")
+                    .and_then(|value| value.as_u64())
+                    .ok_or_else(|| {
+                        ApiError::invalid("Photo catalog sync preview requires a revision")
+                    })?;
+                let selection = serde_json::from_value(request).map_err(ApiError::invalid)?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let mut preview = snapshot
+                    .document
+                    .preview_photo_catalog_sync(selection)
+                    .map_err(render_error)?;
+                preview["revision"] = json!(snapshot.revision);
+                Ok(json_reply(StatusCode::OK, preview))
             }
             Post::PreviewXmp(project) => {
                 let request: PhotoXmpRequest = decode(&body, "Invalid photo XMP preview request")?;

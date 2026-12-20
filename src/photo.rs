@@ -1,4 +1,5 @@
 pub(crate) mod actions;
+pub(crate) mod catalog_sync;
 pub(crate) mod contact_sheet;
 pub(crate) mod depth;
 pub(crate) mod development;
@@ -80,6 +81,8 @@ pub(super) const VERBS: &[&str] = &[
     "place-photo",
     "develop",
     "preview-development",
+    "preview-catalog-sync",
+    "sync-catalog",
     "export-photo",
     "preview-xmp",
     "import-xmp",

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fdc619e6cd16b04229a8678eabb62338ba4bc8dedde0e186c3c9e9fe1cbf14dc -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 72fddf95664cdaa126114474451edeffca6adcfc7223868962139ad64ba3edb6 -->
 
 # Liris
 
@@ -2246,6 +2246,17 @@ liris photo preview-repair edge.json image proposed.png --method guided-arc --po
 ```
 
 The example uses the circular sign recipe. Use `--view before` for the saved artboard and `--view areas` for the marked source crop. Apply the same options with `liris photo repair` and the reviewed revision. The optional context padding is 32–64 source pixels.
+
+### Transfer catalog photo settings
+
+Open **Photo library**, select the source photo, then choose **Transfer settings**. Choose destination photos and the saved settings to copy. Review the before and after values, then apply as one undoable edit. Choose **Review latest photos** if a project change makes the preview stale.
+
+```text
+liris photo preview-catalog-sync shoot.json ridge --target harbor --target orchard --group exposure --if-revision 2
+liris photo sync-catalog shoot.json ridge --target harbor --target orchard --group exposure --if-revision 2
+```
+
+Use the revision returned by `photo photos` for preview and keep that revision for apply. Repeat `--group` to combine exposure, white-balance or masks. Masks replace the entire destination list and use the same normalized coordinates on each photo. An empty source mask list clears destination masks. The preview describes settings changes. Existing placed layers keep their pixels.
 
 ### Save and replay a Photo action
 

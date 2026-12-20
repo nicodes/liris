@@ -3066,6 +3066,15 @@ impl ProjectFile {
                 project.commit_document(candidate, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
+                if changes
+                    .iter()
+                    .any(|change| matches!(change, Change::SyncPhotoCatalog(_)))
+                    && (expected_revision.is_none() || changes.len() != 1)
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Catalog settings transfer requires a revision and its own edit".into(),
+                    ));
+                }
                 if expected_revision.is_none()
                     && changes.iter().any(|change| matches!(change, Change::Repair(stroke) if stroke.uses_guided_arc()))
                 {

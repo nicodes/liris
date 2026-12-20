@@ -286,6 +286,7 @@ pub use raster::{
     PhotoXmpEdit, PhotoXmpScope, SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS,
     SEQUENCE_MIN_FRAMES,
 };
+pub use raster::{PHOTO_SYNC_MAX_TARGETS, PhotoCatalogSync};
 pub use sculpt::animation as sculpt_animation;
 pub use sculpt::components as sculpt_components;
 pub use sculpt::density as sculpt_density;
@@ -1799,6 +1800,7 @@ enum Change {
     },
     SetPhoto(raster::SetPhoto),
     DevelopPhoto(PhotoDevelopmentEdit),
+    SyncPhotoCatalog(PhotoCatalogSync),
     ImportXmp(PhotoXmpEdit),
     RemovePhoto {
         id: String,
@@ -2093,6 +2095,7 @@ impl Change {
             | Self::DetachVirtualCopy { .. }
             | Self::SetPhoto(_)
             | Self::DevelopPhoto(_)
+            | Self::SyncPhotoCatalog(_)
             | Self::ImportXmp(_)
             | Self::RemovePhoto { .. }
             | Self::PlacePhoto(_)
@@ -3643,6 +3646,9 @@ impl Document {
             Change::SetPhoto(args) => self.set_photo(args)?,
             Change::DevelopPhoto(args) => {
                 self.develop_photo(args, processed_pixels, &mut photo_work.mask_work)?
+            }
+            Change::SyncPhotoCatalog(args) => {
+                self.sync_photo_catalog(args, processed_pixels, &mut photo_work.mask_work)?
             }
             Change::ImportXmp(args) => self.import_xmp(args, photo_work, processed_pixels)?,
             Change::RemovePhoto { id } => self.remove_photo(&id)?,
