@@ -16,6 +16,8 @@ pub(crate) const VERBS: &[&str] = &[
     "set-multicam-audio",
     "set-multicam-range",
     "remove-multicam",
+    "preview-flatten-multicam",
+    "flatten-multicam",
 ];
 
 type Field = (&'static str, &'static str, bool);
@@ -103,6 +105,20 @@ fn command(verb: &str) -> Command {
             "--start 7 --end 48",
             "Trim or extend the program. Retained cuts keep their synchronization and visible source frames.",
         ),
+        "preview-flatten-multicam" => (
+            "preview_flatten",
+            &[][..],
+            &[][..],
+            "--if-revision 8",
+            "Review native cuts, exact source frames, recorder sound and the bounded number of graded source frames and handles.",
+        ),
+        "flatten-multicam" => (
+            "flatten",
+            &[][..],
+            &[][..],
+            "--if-revision 8",
+            "Replace the multicam output with ordinary timed clips as one guarded Undo. Keep original angles hidden and retain recorder sound, source handles and output stacking. Grades become baked PNG footage.",
+        ),
         "remove-multicam" => (
             "remove",
             &[][..],
@@ -133,7 +149,11 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         syntax.push_str(&position.to_ascii_uppercase());
         arguments.push(argument(position, kind, true));
     }
-    let mut flags = vec![option("if-revision", "nonnegative-integer", false)];
+    let mut flags = vec![option(
+        "if-revision",
+        "nonnegative-integer",
+        command.action == "flatten",
+    )];
     for &(name, kind, required) in command.flags {
         let text = format!("--{name} {}", name.to_ascii_uppercase());
         syntax.push(' ');
@@ -148,7 +168,11 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             flags.push(option(name, kind, required));
         }
     }
-    syntax.push_str(" [--if-revision N]");
+    syntax.push_str(if command.action == "flatten" {
+        " --if-revision N"
+    } else {
+        " [--if-revision N]"
+    });
     Some(json!({
         "verb":verb,"syntax":syntax,"arguments":arguments,"options":flags,
         "examples":[format!("liris video {verb} edit.json {}",command.example).trim_end()],
@@ -218,13 +242,28 @@ pub(crate) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
             return Err(format!("Missing --{name}"));
         }
     }
-    let saved = if command.action == "read" {
+    if command.action == "flatten" {
+        let revision = revision.ok_or("Flatten multicam requires --if-revision")?;
+        let saved = project
+            .update(Some(revision), ProjectEdit::FlattenMulticam)
+            .map_err(|error| error.to_string())?;
+        return Ok(Some(
+            json!({"action":verb,"revision":saved.revision,"multicam":null}),
+        ));
+    }
+    let saved = if matches!(command.action, "read" | "preview_flatten") {
         let snapshot = project.read().map_err(|error| error.to_string())?;
         if revision.is_some_and(|expected| expected != snapshot.revision) {
             return Err(ProjectError::Conflict {
                 current_revision: snapshot.revision,
             }
             .to_string());
+        }
+        if command.action == "preview_flatten" {
+            let report = snapshot.document.preview_multicam_flatten()?;
+            return Ok(Some(
+                json!({"action":verb,"revision":snapshot.revision,"plan":report}),
+            ));
         }
         snapshot
     } else {

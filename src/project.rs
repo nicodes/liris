@@ -1883,6 +1883,7 @@ pub enum ProjectEdit {
     ImportMaterialSbs(crate::MaterialSbsImport, bool),
     CommentRevision(RevisionLayer, String),
     RevertRevisionLayer(RevisionLayer),
+    FlattenMulticam,
     JumpRevision(u64),
     NamedVersion(ProjectVersionEdit),
     Undo,
@@ -3039,6 +3040,7 @@ impl ProjectFile {
             .revision
             .checked_add(1)
             .ok_or(ProjectError::RevisionOverflow)?;
+        let flattening_multicam = matches!(edit, ProjectEdit::FlattenMulticam);
         let jumping_history = matches!(edit, ProjectEdit::JumpRevision(..));
         let adding_comment = matches!(edit, ProjectEdit::CommentRevision(..));
         let editing_version = matches!(edit, ProjectEdit::NamedVersion(..));
@@ -3995,6 +3997,18 @@ impl ProjectFile {
                 }
                 project.edit_version(edit, revision)?;
             }
+            ProjectEdit::FlattenMulticam => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Flattening multicam requires an expected revision".into(),
+                    ));
+                }
+                let mut document = project.document.clone();
+                document
+                    .flatten_multicam(cancelled)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(document, revision);
+            }
             ProjectEdit::JumpRevision(id) => {
                 if expected_revision.is_none() {
                     return Err(ProjectError::InvalidEdit(
@@ -4011,14 +4025,15 @@ impl ProjectFile {
             .document
             .validate()
             .map_err(ProjectError::InvalidDocument)?;
-        let retained_history = (editing_version || jumping_history).then(|| {
-            let past = if restoring_version {
-                project.past.len().min(HISTORY)
-            } else {
-                project.past.len()
-            };
-            (past, project.future.len())
-        });
+        let retained_history =
+            (editing_version || jumping_history || flattening_multicam).then(|| {
+                let past = if restoring_version || flattening_multicam {
+                    project.past.len().min(HISTORY)
+                } else {
+                    project.past.len()
+                };
+                (past, project.future.len())
+            });
         let bytes = project.encode(limit)?;
         if let Some((past, future)) = retained_history
             && (project.past.len() != past || project.future.len() != future)

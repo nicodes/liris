@@ -1,4 +1,4 @@
-/* global $, doc, mode, layers, busy, playback, projectPrefix, videoFrame, itemLocked, escape, focusControl, pngAssetPath, apply, stopVideo, seekVideo, toggleVideo, reloadState, say */
+/* global $, doc, mode, layers, busy, playback, projectPrefix, videoFrame, itemLocked, escape, focusControl, pngAssetPath, apply, stopVideo, seekVideo, toggleVideo, reloadState, say, jsonReply */
 const MulticamStudio = (() => {
   let session
   const el = name => $('#multicam-' + name)
@@ -118,6 +118,15 @@ const MulticamStudio = (() => {
         <button type="submit">Save program range</button>
       </form>
       <button type="button" data-multicam-action="remove-program">Remove program and restore sources</button>
+    </details>
+    <details>
+      <summary>Flatten multicam</summary>
+      <button type="button" data-multicam-action="plan-flatten">Preview flatten</button>
+      <section id="multicam-flatten-plan" hidden>
+        <p id="multicam-flatten-summary" role="status"></p>
+        <ol id="multicam-flatten-clips"></ol>
+        <button type="button" data-multicam-action="flatten">Flatten to editable clips</button>
+      </section>
     </details>`
   }
 
@@ -262,6 +271,7 @@ const MulticamStudio = (() => {
     try {
       const saved = await apply([{op:'edit_multicam',edit:change}],current.revision,report)
       if (saved && session === current) {
+        current.flattenPlan = null
         current.revision = doc.revision
         current.programId = doc.multicam?.id
         current.message = 'Multicam project saved.'
@@ -278,11 +288,64 @@ const MulticamStudio = (() => {
     }
   }
 
+  async function flatten(preview) {
+    const current = session
+    if (!current || current.working || busy || stale() || !doc.multicam || (!preview && !current.flattenPlan)) return
+    const prefix = projectPrefix
+    const valid = () => session === current && projectPrefix === prefix
+    stopVideo()
+    current.working = true
+    report('')
+    sync()
+    try {
+      const response = await (preview
+        ? fetch(prefix+'/preview-flatten-multicam?'+new URLSearchParams({revision:current.revision}))
+        : fetch(prefix+'/flatten-multicam',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({revision:current.revision})}))
+      if (!valid()) return
+      if (response.status===409) {
+        current.flattenPlan = null
+        if (el('flatten-plan')) el('flatten-plan').hidden = true
+        await reloadState()
+      }
+      const data = await jsonReply(response)
+      if (!valid()) return
+      if (preview) {
+        if (data.revision!==doc.revision || stale()) return
+        current.flattenPlan = data.plan
+        const plan = data.plan
+        const footage = plan.baked_frames
+          ? `Grades bake ${plan.baked_frames} source frames, including ${plan.baked_handle_frames} trim-handle frames. `
+          : ''
+        const audio = plan.audio ? `Recorder ${plan.audio} stays in the mix. ` : ''
+        el('flatten-summary').textContent = `${plan.clips.length} editable picture clips. ${footage}${audio}Original camera layers remain hidden.`
+        el('flatten-clips').replaceChildren(...plan.clips.map(clip=>{
+          const row = document.createElement('li')
+          row.textContent = `${clip.name} · Timeline ${clip.start}–${clip.end} · Source ${clip.source_in}–${clip.source_out}`
+          return row
+        }))
+        el('flatten-plan').hidden = false
+        return
+      }
+      await reloadState()
+      if (valid()) {
+        el('dialog').close()
+        say('Multicam flattened to editable timeline clips.')
+      }
+    } catch (error) {
+      if (valid()) report(error.message)
+    } finally {
+      current.working = false
+      sync()
+    }
+  }
+
   async function review() {
     const previousId = session?.programId
     try {
       await reloadState()
       if (!session) return
+      session.flattenPlan = null
       session.revision = doc.revision
       session.programId = doc.multicam?.id
       render(previousId === session.programId)
@@ -360,6 +423,8 @@ const MulticamStudio = (() => {
       else if (action==='remove-camera') {button.closest('.multicam-source').remove(); sync()}
       else if (action==='switch') save({kind:'switch',frame:videoFrame,angle:button.dataset.angle})
       else if (action==='remove-cut') save({kind:'remove_cut',frame:Number(button.dataset.frame)})
+      else if (action==='plan-flatten') flatten(true)
+      else if (action==='flatten') flatten(false)
       else if (action==='remove-program') save({kind:'remove'})
       else if (action==='reset-grade') updateGradeFields(neutral)
       else if (action==='seek') seekVideo(Number(button.dataset.frame))

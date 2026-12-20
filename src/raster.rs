@@ -442,7 +442,7 @@ impl Assets {
         self.insert_footage(id, image);
     }
 
-    fn insert_footage(&mut self, id: String, image: Image) {
+    pub(super) fn insert_footage(&mut self, id: String, image: Image) {
         self.0.entry(id).or_insert(image);
     }
 

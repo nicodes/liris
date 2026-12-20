@@ -236,3 +236,122 @@ fn apng_tracks_cuts_and_grades_between_static_camera_sources() {
     }
     assert_eq!(frame, 12);
 }
+
+#[test]
+fn flatten_keeps_every_picture_frame_audio_and_full_source_handles() {
+    let mut doc = seed();
+    doc.edit(&cuts()).unwrap();
+    doc.edit(&[
+        edit(json!({"kind":"set_grade","angle":"east","grade":{"saturation":0}})),
+        edit(json!({"kind":"set_grade","frame":5,"grade":{"exposure":0.5}})),
+        json!({"op":"set_clip_label","clips":["video:program"],"label":"teal"}),
+    ])
+    .unwrap();
+    let source_png = doc.layers[1]
+        .raster
+        .as_ref()
+        .unwrap()
+        .sequence
+        .as_ref()
+        .unwrap()
+        .frames
+        .clone();
+    let original_layers = doc.layers[..3]
+        .iter()
+        .map(|layer| serde_json::to_value(layer).unwrap())
+        .collect::<Vec<_>>();
+    let mix = doc.bounce_wav(None, None).unwrap();
+    let frames: Vec<_> = (0..12).map(|frame| rendered(&doc, frame)).collect();
+    let plan = doc.preview_multicam_flatten().unwrap();
+    assert_eq!(plan["clips"][0]["source_in"], 2);
+    assert_eq!(plan["clips"][1]["source_in"], 0);
+    assert_eq!(plan["clips"][2]["source_out"], 10);
+    assert_eq!(plan["baked_frames"], 12);
+    assert_eq!(plan["baked_handle_frames"], 9);
+    assert_eq!(plan["label"], "teal");
+
+    let prior = serde_json::to_vec(&doc).unwrap();
+    let mut checks = 0;
+    assert!(
+        doc.flatten_multicam(&mut || {
+            checks += 1;
+            checks == 4
+        })
+        .unwrap_err()
+        .contains("cancelled")
+    );
+    assert_eq!(serde_json::to_vec(&doc).unwrap(), prior);
+    doc.flatten_multicam(&mut || false).unwrap();
+    doc.validate().unwrap();
+    assert!(doc.inspect_multicam().is_null());
+    assert_eq!(doc.bounce_wav(None, None).unwrap(), mix);
+    assert_eq!(
+        doc.layers[..3]
+            .iter()
+            .map(|layer| serde_json::to_value(layer).unwrap())
+            .collect::<Vec<_>>(),
+        original_layers
+    );
+    let new_names: Vec<_> = doc.layers[3..]
+        .iter()
+        .map(|layer| layer.id.as_str())
+        .collect();
+    assert_eq!(new_names, ["program", "program-cut-2", "program-cut-3"]);
+    for cut in &doc.layers[3..] {
+        let raster = cut.raster.as_ref().unwrap();
+        let sequence = raster.sequence.as_ref().unwrap();
+        assert_eq!(raster.asset, sequence.frames[0]);
+    }
+    let graded = doc.layers[4]
+        .raster
+        .as_ref()
+        .unwrap()
+        .sequence
+        .as_ref()
+        .unwrap();
+    assert_eq!(graded.frames.len(), 12);
+    assert_ne!(graded.frames[11], source_png[11]);
+    assert_eq!(graded.index_at(5), Some(0));
+    assert!(std::sync::Arc::ptr_eq(
+        &doc.layers[0]
+            .raster
+            .as_ref()
+            .unwrap()
+            .sequence
+            .as_ref()
+            .unwrap()
+            .frames,
+        &doc.layers[3]
+            .raster
+            .as_ref()
+            .unwrap()
+            .sequence
+            .as_ref()
+            .unwrap()
+            .frames
+    ));
+    let after: Vec<_> = (0..12).map(|frame| rendered(&doc, frame)).collect();
+    assert_eq!(after, frames);
+    let reopened = serde_json::from_slice::<Document>(&serde_json::to_vec(&doc).unwrap()).unwrap();
+    assert!((0..12).all(|frame| rendered(&reopened, frame) == frames[frame as usize]));
+}
+
+#[test]
+fn flatten_refuses_a_locked_program_without_a_partial_change() {
+    let mut doc = seed();
+    doc.edit(&cuts()).unwrap();
+    doc.edit(&[json!({"op":"set","id":"program","locked":true})])
+        .unwrap();
+    let before = serde_json::to_vec(&doc).unwrap();
+    assert!(
+        doc.preview_multicam_flatten()
+            .unwrap_err()
+            .contains("locked")
+    );
+    assert!(
+        doc.flatten_multicam(&mut || false)
+            .unwrap_err()
+            .contains("locked")
+    );
+    assert_eq!(serde_json::to_vec(&doc).unwrap(), before);
+}

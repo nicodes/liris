@@ -3534,6 +3534,9 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #multicam-dialog form>button{justify-self:start}
 #multicam-error{color:#ffbd9e;overflow-wrap:anywhere}
 #multicam-error:empty,#multicam-status:empty{display:none}
+#multicam-flatten-plan{margin-block:.5rem;overflow-wrap:anywhere}
+#multicam-flatten-clips{padding-inline-start:1.4rem;max-block-size:12rem;overflow:auto}
+#multicam-flatten-clips li{padding-block:.2rem}
 .multicam-fields,.multicam-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(7rem,100%),1fr));gap:.5rem}
 .multicam-grid{grid-template-columns:repeat(auto-fit,minmax(min(9rem,100%),1fr))}
 .multicam-actions,.multicam-monitor-tools,#multicam-cut-list li{display:flex;align-items:end;gap:.5rem;flex-wrap:wrap}

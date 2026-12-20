@@ -151,6 +151,8 @@ pub(super) const VERBS: &[&str] = &[
     "set-multicam-audio",
     "set-multicam-range",
     "remove-multicam",
+    "preview-flatten-multicam",
+    "flatten-multicam",
     "read-compositions",
     "read-composition-unpack",
     "preview-unpack-composition",

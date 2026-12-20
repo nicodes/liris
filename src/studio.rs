@@ -734,6 +734,8 @@ pub(super) fn help() -> Value {
     help["multicam"] = json!({
         "read":"GET [PROJECT_PREFIX]/state",
         "preview":"GET [PROJECT_PREFIX]/multicam.png?revision=N&frame=N[&angle=SOURCE_LAYER_ID]",
+        "flatten_preview":"GET [PROJECT_PREFIX]/preview-flatten-multicam?revision=N",
+        "flatten":"POST [PROJECT_PREFIX]/flatten-multicam with {revision}",
         "edits":"POST [PROJECT_PREFIX]/apply with edit_multicam",
         "supports":crate::video::multicam::describe("create-multicam"),
     });
@@ -3693,6 +3695,26 @@ impl Studio {
         Ok(response(StatusCode::OK, media, body))
     }
 
+    fn multicam_flatten_preview(&self, project: Option<&str>, revision: u64) -> ApiResult<Reply> {
+        let (_, path) = self.map_project(project)?;
+        let snapshot = ProjectFile::new(path)
+            .read()
+            .map_err(ApiError::unavailable)?;
+        if revision != snapshot.revision {
+            return Err(ApiError::edit(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }));
+        }
+        let plan = snapshot
+            .document
+            .preview_multicam_flatten()
+            .map_err(render_error)?;
+        Ok(json_reply(
+            StatusCode::OK,
+            json!({"revision":revision,"plan":plan}),
+        ))
+    }
+
     fn multicam_preview(
         &self,
         project: Option<&str>,
@@ -4310,6 +4332,7 @@ enum Post {
     ProjectHandoff(Option<String>),
     RevisionReview(Option<String>, bool),
     RevisionJump(Option<String>),
+    FlattenMulticam(Option<String>),
     NamedVersion(Option<String>),
     SelectionTransfer(Option<String>, SelectionTransfer),
     SimplifyPath(Option<String>, bool),
@@ -4917,6 +4940,14 @@ impl Post {
                 ));
             }
             return Ok(Self::NamedVersion(project.map(str::to_owned)));
+        }
+        if endpoint == "flatten-multicam" {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Flatten multicam takes a guarded JSON body",
+                ));
+            }
+            return Ok(Self::FlattenMulticam(project.map(str::to_owned)));
         }
         if endpoint == "jump-revision" {
             if query.is_some() {
@@ -8330,7 +8361,10 @@ where
         Post::PointTrack(..) => (JSON, 4096, "Expected bounded point tracking options"),
         Post::PreviewStrokeOutline(..) => (JSON, 4096, "Expected a guarded stroke outline request"),
         Post::SimplifyPath(..) => (JSON, 4096, "Expected bounded path simplification options"),
-        Post::RevisionReview(..) | Post::RevisionJump(..) | Post::NamedVersion(..) => (
+        Post::RevisionReview(..)
+        | Post::RevisionJump(..)
+        | Post::FlattenMulticam(..)
+        | Post::NamedVersion(..) => (
             JSON,
             8 * 1024,
             "Expected a revision edit JSON body of at most 8 KiB",
@@ -9365,6 +9399,20 @@ where
                 };
                 return blocking(move || studio.motion(project.as_deref(), revision, frame, slot))
                     .await;
+            }
+            if endpoint == "preview-flatten-multicam" {
+                let (revision, fields) =
+                    revision_query_fields(parts.uri.query(), "Multicam flatten preview")?;
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid(
+                        "Unexpected multicam flatten preview arguments",
+                    ));
+                }
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.multicam_flatten_preview(project.as_deref(), revision)
+                })
+                .await;
             }
             if endpoint == "multicam.png" {
                 let (revision, mut fields) =

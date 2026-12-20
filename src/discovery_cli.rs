@@ -283,7 +283,16 @@ const STUDIO_LINKS: &[StudioLink] = &[
         "compositions",
         "Compositions",
     ),
-    StudioLink::new(&[Video], &["read-multicam"], "multicam", "Multicam"),
+    StudioLink::new(
+        &[Video],
+        &[
+            "read-multicam",
+            "preview-flatten-multicam",
+            "flatten-multicam",
+        ],
+        "multicam",
+        "Multicam",
+    ),
     StudioLink::new(
         &[Video],
         &["read-motion"],

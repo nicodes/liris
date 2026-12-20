@@ -11,6 +11,19 @@ impl Studio {
         cancelled: &AtomicBool,
     ) -> ApiResult<Reply> {
         match action {
+            Post::FlattenMulticam(project) => {
+                let request: Revision = decode(&body, "Invalid multicam flatten request")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let saved = ProjectFile::new(path)
+                    .update_cancellable(request.revision, ProjectEdit::FlattenMulticam, || {
+                        cancelled.load(Ordering::Relaxed)
+                    })
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"multicam":null}),
+                ))
+            }
             Post::PluginBounce(..)
             | Post::PluginRender(..)
             | Post::PluginAutomation(..)

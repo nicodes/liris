@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a548260aba47d2d1c8062fe1bf83e5b502ede65f275d56fef36d0a6512534456 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0574997cba188fec5a7cad39b1f90dc7fc1b74d1dfcf0b6b701276dba13f6307 -->
 
 # Liris
 
@@ -469,6 +469,18 @@ liris video verify-episode-delivery episode.json JOB_ID
 ```
 
 Recovery is off by default. The job reports estimated baseline PCM loudness where measured, additional gain, number of dry measurements, and whether the mastered PCM met the target. When the cap or peak ceiling prevents reaching the target, the original settings are kept. Short and silent material still receives no inferred gain. Verify the encoded MP4 separately.
+
+### Flatten a multicamera program into editable clips
+
+In **Video → Multicam → Flatten multicam**, select **Preview flatten**. Compare each cut’s exclusive-end timeline and source ranges. Choose **Flatten to editable clips** to replace the program in one Undo step. The cut layers retain the program’s assigned track, picture stacking and editorial label. The original angles stay available as hidden layers and the existing recorder continues through the mixer.
+
+```text
+liris video preview-flatten-multicam edit.json --if-revision 12
+liris video flatten-multicam edit.json --if-revision 12
+liris video undo edit.json --if-revision 13
+```
+
+Neutral cuts reuse the existing source frames. For a graded cut, Liris applies the camera grade followed by the cut grade to its entire source range, including trim handles. The preview lists this work before you commit. The resulting cut uses baked picture pixels and the original angle remains available. Restore the program with Undo to change its multicamera grading. Flatten refuses retimed sources, unsupported dependencies and excessive baked media. Native clips remain editable. Separate OTIO and FCPXML restrictions still apply to timelines with hidden layers, transforms or unsupported media.
 
 ### Leave a project note
 

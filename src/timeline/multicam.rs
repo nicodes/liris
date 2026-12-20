@@ -13,6 +13,7 @@ use crate::{
 };
 
 use super::{LayerSpan, frame_sample};
+mod flatten;
 
 pub const MULTICAM_MAX_ANGLES: usize = 8;
 pub const MULTICAM_MAX_CUTS: usize = 128;
