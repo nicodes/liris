@@ -18,12 +18,25 @@ pub(crate) const VERBS: &[&str] = &[
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
-    Queue { revision: u64, filename: String },
+    Queue {
+        revision: u64,
+        filename: String,
+        #[serde(default)]
+        burn_captions: bool,
+    },
     List,
-    Run { id: String },
-    Cancel { id: String },
-    Inspect { id: String },
-    Remove { id: String },
+    Run {
+        id: String,
+    },
+    Cancel {
+        id: String,
+    },
+    Inspect {
+        id: String,
+    },
+    Remove {
+        id: String,
+    },
 }
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
@@ -33,8 +46,9 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             vec![
                 option("filename", "local-mp4-basename", true),
                 option("if-revision", "nonnegative-integer", true),
+                option("burn-captions", "boolean", false),
             ],
-            " --filename OUTPUT.mp4 --if-revision N",
+            " --filename OUTPUT.mp4 --if-revision N [--burn-captions true|false]",
             "Queue a pinned approved episode. The final MP4 is saved beside its project.",
         ),
         "list-episode-renders" => (
@@ -92,14 +106,18 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     };
     let mut root = None;
     let request = match (verb, rest) {
-        ("queue-episode-render", flags) if flags.len() == 4 => {
+        ("queue-episode-render", flags) if matches!(flags.len(), 4 | 6) => {
             let mut filename = None;
             let mut revision = None;
+            let mut burn_captions = None;
             for flag in flags.chunks_exact(2) {
                 match flag[0].as_str() {
                     "--filename" if filename.is_none() => filename = Some(flag[1].clone()),
                     "--if-revision" if revision.is_none() => {
                         revision = Some(flag[1].parse().map_err(|_| invalid())?)
+                    }
+                    "--burn-captions" if burn_captions.is_none() => {
+                        burn_captions = Some(flag[1].parse().map_err(|_| invalid())?)
                     }
                     _ => return Err(invalid()),
                 }
@@ -107,6 +125,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             Request::Queue {
                 revision: revision.ok_or_else(invalid)?,
                 filename: filename.ok_or_else(invalid)?,
+                burn_captions: burn_captions.unwrap_or(false),
             }
         }
         ("list-episode-renders", []) => Request::List,
@@ -131,7 +150,11 @@ pub(crate) fn execute(
 ) -> Result<Value> {
     let queue = EpisodeRenderQueue::new(path)?;
     let result = match request {
-        Request::Queue { revision, filename } => json!({"job":queue.enqueue(revision, &filename)?}),
+        Request::Queue {
+            revision,
+            filename,
+            burn_captions,
+        } => json!({"job":queue.enqueue_with_captions(revision, &filename, burn_captions)?}),
         Request::List => json!({"jobs":queue.list()?}),
         Request::Run { id } => {
             let root = match root {

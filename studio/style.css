@@ -4247,6 +4247,8 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 .episode-actions label { display: grid; }
 .episode-actions input { width: 9rem; max-width: 100%; }
 #episode-render-dialog { width: min(40rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; }
+#episode-render-dialog .episode-render-caption-toggle { display: flex; align-items: center; gap: .35rem; }
+#episode-render-dialog .episode-render-caption-toggle input { width: auto; }
 #episode-render-jobs section { margin-top: .85rem; padding-top: .65rem; border-top: 1px solid var(--line, #35363c); }
 #episode-render-jobs :is(h3,p) { overflow-wrap: anywhere; margin: .3rem 0; }
 #episode-render-jobs progress { display: block; width: 100%; max-width: 26rem; height: .75rem; margin-top: .5rem; }

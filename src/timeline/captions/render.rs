@@ -11,6 +11,17 @@ pub(crate) fn burn_caption_on_picture(
     let mut doc = Document::new(width, height)?;
     let picture = crate::raster::Placement::new(png, "original-picture", 0.0, 0.0)?;
     doc.apply_raster(picture)?;
+    append_episode_caption(&mut doc, text)?;
+    doc.render_png(None, 1, None)
+}
+
+pub(crate) fn episode_caption_rgba(width: u32, height: u32, text: &str) -> Result<Vec<u8>, String> {
+    let mut doc = Document::new(width, height)?;
+    append_episode_caption(&mut doc, text)?;
+    crate::png_render::PngPlan::new(&doc, None, 1, None)?.render_pixels(&doc, None)
+}
+
+fn append_episode_caption(doc: &mut Document, text: &str) -> Result<(), String> {
     let track = Track {
         id: "episode-caption".into(),
         name: "Episode caption".into(),
@@ -27,9 +38,9 @@ pub(crate) fn burn_caption_on_picture(
         background_id: "episode-caption-backdrop".into(),
         latest: None,
     };
-    let layers = overlay.render(&doc, text)?;
+    let layers = overlay.render(doc, text)?;
     doc.layers.extend(layers);
-    doc.render_png(None, 1, None)
+    Ok(())
 }
 
 pub(crate) struct CaptionOverlay<'a> {

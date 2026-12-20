@@ -13,6 +13,7 @@ const EpisodeRenderStudio = (() => {
       </header>
       <form id="episode-render-form" class="episode-actions">
         <label>MP4 filename<input name="filename" maxlength="96" value="episode.mp4" required></label>
+        <label class="episode-render-caption-toggle"><input name="burn" type="checkbox">Burn captions</label>
         <button type="submit">Queue approved cut</button>
       </form>
       <div id="episode-render-jobs" aria-label="Render jobs"></div>
@@ -48,6 +49,7 @@ const EpisodeRenderStudio = (() => {
       progress.setAttribute('aria-label','Verified picture frames')
       card.append(title, node('p',`Revision ${job.revision} · ${job.status}`), progress,
         node('p',`${job.frames_done} / ${job.frames} frames · ${job.samples_done} / ${job.samples} audio samples`))
+      if (job.video_cache_notice) card.append(node('p',job.video_cache_notice))
       if (job.error) card.append(node('p',job.error))
       if (job.inspection) {
         const media = job.inspection
@@ -140,7 +142,8 @@ const EpisodeRenderStudio = (() => {
     })
     el('form').addEventListener('submit',event=>{
       event.preventDefault()
-      request({action:'queue',revision:doc.revision,filename:event.currentTarget.elements.filename.value.trim()})
+      const fields = event.currentTarget.elements
+      request({action:'queue',revision:doc.revision,filename:fields.filename.value.trim(),burn_captions:fields.burn.checked})
     })
     el('dialog').addEventListener('close',()=>{
       clearInterval(timer)

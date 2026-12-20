@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 95516931ffe4da9ac0dfb28b74bc587b900a52cc1efb84047030013d6b188703 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 980b0a0d73c1bb943fc52c729de33f08c4f5de87d3af69d6df22c0df220b6292 -->
 
 # Liris
 
@@ -3025,6 +3025,18 @@ liris video verify-episode-delivery episode.json JOB_ID --media-root ./recording
 Check the report’s `ready` field, individual checks, warnings and revision. Verification compares source identities and the file digest, then checks decoded picture and sound against the approved timing and the progressive H.264 and 48 kHz stereo AAC-LC preset. A queued revision can differ from the current project.
 
 To check subtitle timing as well, supply `--caption-timing timing.json` with an array of cue IDs, starts and ends in microseconds. A single entry looks like `[{"id":"opening","start_us":100000,"end_us":800000}]`. Use the cue ranges for the pinned cut. This timing check does not review spelling or meaning. Listen to the result and inspect the picture before sharing.
+
+### Include subtitles in the picture
+
+When the words are approved, select the caption option in **Render episode** to include them in the saved video. You can also request it when queuing a new job.
+
+```text
+liris video queue-episode-render episode.json --filename crossing-captioned.mp4 --burn-captions true --if-revision 8
+```
+
+Open the job and render as usual. Captions are fixed into the image on frames inside the approved cues. A clean version can use a separate job with the option off and an SRT or WebVTT file for selectable subtitles.
+
+A resumed render verifies its saved work. If the video color conversion has changed, Studio and `inspect-episode-render` report that cached pictures need rebuilding. Verified audio can be reused. To make a new version of a completed movie, queue a new job with a different filename.
 
 ### Open a short QuickTime movie
 

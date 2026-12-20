@@ -21,6 +21,9 @@ use super::{
 
 pub(crate) const MAX_CHUNK_BYTES: u64 = 512 * 1024 * 1024;
 pub(crate) const MAX_MASTER_BYTES: u64 = 128 * 1024 * 1024 * 1024;
+pub(crate) const EPISODE_VIDEO_POLICY: &str = "accurate-color-v1";
+const EPISODE_COLOR_SCALE: &str =
+    "flags=bicubic+accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range=tv";
 const MICROSECONDS: i128 = 1_000_000;
 const LONG_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
 
@@ -114,6 +117,7 @@ impl CodecTools {
         &self,
         source: &mut EpisodeSource,
         chunk: VideoChunk<'_>,
+        overlay: Option<&Path>,
         output: &Path,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<(), String> {
@@ -144,9 +148,11 @@ impl CodecTools {
             MICROSECONDS * i128::from(time_base.numerator),
         );
         let phase = video_phase(time_base, clock, speed, target, base)?;
-        // Normalize each source before concatenating clips with different color ranges.
+        // Keep automatic input color detection. Accurate rounding and full chroma
+        // avoid a downward RGB bias when swscale converts the source matrix.
+        let picture_filter = episode_picture_filter(width, height);
         let mut filters = format!(
-            "trim=end_pts={stop_pts},{phase},fps=fps={}/{}:start_time=0:round=near,tpad=stop_mode=clone:stop={length},scale=w={width}:h={height}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1:out_color_matrix=bt709:out_range=tv,format=yuv420p,pad=w={width}:h={height}:x=(ow-iw)/2:y=(oh-ih)/2:color=black,setparams=range=limited:colorspace=bt709",
+            "trim=end_pts={stop_pts},{phase},fps=fps={}/{}:start_time=0:round=near,tpad=stop_mode=clone:stop={length},{picture_filter}",
             clock.numerator, clock.denominator,
         );
         let incoming = match previous {
@@ -174,13 +180,21 @@ impl CodecTools {
             filters.push_str(",setpts=PTS-STARTPTS");
         }
         let mut command = self.recording_decoder(seek);
-        command
-            .arg("-map")
-            .arg(format!("0:{}", source.saved.video_stream_index))
-            .arg("-vf")
-            .arg(filters)
-            .arg("-frames:v")
-            .arg(length.to_string());
+        if let Some(overlay) = overlay {
+            command.args(["-protocol_whitelist","file","-f","rawvideo","-pixel_format","rgba",
+                "-video_size"]).arg(format!("{width}x{height}")).arg("-framerate")
+                .arg(format!("{}/{}",clock.numerator,clock.denominator)).arg("-i").arg(overlay)
+                .args(["-filter_complex_threads","1","-filter_complex"])
+                .arg(format!("[0:{}]{filters}[picture];[1:v:0]scale={EPISODE_COLOR_SCALE},format=yuva420p,setparams=range=limited:colorspace=bt709[graphics];[picture][graphics]overlay=x=0:y=0:shortest=1:format=yuv420:alpha=straight[episode]",source.saved.video_stream_index))
+                .args(["-map","[episode]"]);
+        } else {
+            command
+                .arg("-map")
+                .arg(format!("0:{}", source.saved.video_stream_index))
+                .arg("-vf")
+                .arg(filters);
+        }
+        command.arg("-frames:v").arg(length.to_string());
         command
             .args([
                 "-an",
@@ -504,6 +518,12 @@ fn video_phase(
     ))
 }
 
+fn episode_picture_filter(width: u32, height: u32) -> String {
+    format!(
+        "scale=w={width}:h={height}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1:{EPISODE_COLOR_SCALE},format=yuv420p,pad=w={width}:h={height}:x=(ow-iw)/2:y=(oh-ih)/2:color=black,setparams=range=limited:colorspace=bt709"
+    )
+}
+
 fn ceil(numerator: i128, denominator: i128) -> i128 {
     numerator.div_euclid(denominator) + i128::from(numerator.rem_euclid(denominator) != 0)
 }
@@ -520,4 +540,67 @@ fn gcd(mut a: u32, mut b: u32) -> u32 {
         (a, b) = (b, a % b);
     }
     a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::episode_picture_filter;
+    use std::process::Command;
+
+    #[test]
+    fn normalization_keeps_untagged_preview_color_without_darkening() {
+        let Some(ffmpeg) = std::env::var_os("LIRIS_FFMPEG") else {
+            return;
+        };
+        let source = "nullsrc=s=96x48:r=24,geq=lum='if(lt(X,24),29,if(lt(X,48),225,if(lt(X,72),94,141)))':cb='if(lt(X,24),128,if(lt(X,36),99,155))':cr='if(lt(X,24),128,if(lt(X,36),182,74))'";
+        let render = |filter: &str| {
+            let output = Command::new(&ffmpeg)
+                .args([
+                    "-v",
+                    "error",
+                    "-filter_threads",
+                    "1",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    source,
+                    "-vf",
+                    filter,
+                    "-frames:v",
+                    "1",
+                    "-threads:v",
+                    "1",
+                    "-pix_fmt",
+                    "rgb24",
+                    "-f",
+                    "rawvideo",
+                    "-",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(output.stdout.len(), 96 * 48 * 3);
+            output.stdout
+        };
+        for range in ["limited", "full"] {
+            let tag = format!("setparams=range={range}");
+            let preview = render(&tag);
+            let normalized = render(&format!("{tag},{}", episode_picture_filter(96, 48)));
+            for channel in 0..3 {
+                let mut error = 0;
+                for (x, y) in [(12, 24), (36, 24), (60, 24), (84, 24)] {
+                    let offset = 3 * (96 * y + x) + channel;
+                    error += i32::from(normalized[offset]) - i32::from(preview[offset]);
+                }
+                assert!(
+                    error.abs() <= 5,
+                    "{range}, RGB channel {channel}: {error}/4"
+                );
+            }
+        }
+    }
 }

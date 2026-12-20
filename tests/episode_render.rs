@@ -5,6 +5,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 struct Project(PathBuf);
 
@@ -162,6 +163,16 @@ fn episode_render_resumes_verified_originals_without_replacing_output() {
     let destination = workspace.0.join("master.mp4");
     assert!(!destination.exists());
     fs::rename(moved, source).unwrap();
+    let folder = workspace.0.join("review.json.liris-episodes").join(id);
+    let old_checkpoint = folder.join("picture-0000000-0000030.mp4");
+    let stale = b"old color policy picture";
+    fs::write(&old_checkpoint, stale).unwrap();
+    fs::write(
+        old_checkpoint.with_extension("mp4.json"),
+        json!({"bytes": stale.len(), "sha256": format!("{:x}", Sha256::digest(stale))}).to_string(),
+    )
+    .unwrap();
+
     workspace.ok(&[
         "create",
         project,
@@ -183,6 +194,22 @@ fn episode_render_resumes_verified_originals_without_replacing_output() {
     assert_eq!(job["inspection"]["frames"], 60);
     assert_eq!(job["inspection"]["samples"], 96_096);
     assert_eq!(job["inspection"]["audio_channels"], 2);
+    assert!(
+        job["video_cache_notice"]
+            .as_str()
+            .unwrap()
+            .contains("color conversion")
+    );
+    assert_ne!(fs::read(old_checkpoint).unwrap(), stale);
+    let receipt_path = folder.join("master.json");
+    let mut legacy_receipt: Value =
+        serde_json::from_slice(&fs::read(&receipt_path).unwrap()).unwrap();
+    legacy_receipt
+        .as_object_mut()
+        .unwrap()
+        .remove("video_policy")
+        .unwrap();
+    fs::write(&receipt_path, legacy_receipt.to_string()).unwrap();
     let inspect = workspace.ok(&["inspect-episode-render", project, id]);
     assert_eq!(inspect["job"], *job);
     let bytes = fs::read(&destination).unwrap();

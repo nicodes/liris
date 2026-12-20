@@ -9,7 +9,7 @@ mod sidecar;
 pub use sidecar::CaptionFormat;
 pub(crate) use sidecar::write_times;
 mod render;
-pub(crate) use render::{CaptionOverlay, burn_caption_on_picture};
+pub(crate) use render::{CaptionOverlay, burn_caption_on_picture, episode_caption_rgba};
 
 pub const MAX_CAPTION_BYTES: usize = 512 * 1024;
 pub const MAX_CAPTION_TRACKS: usize = 8;
