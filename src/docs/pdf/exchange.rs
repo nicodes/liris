@@ -14,6 +14,7 @@ use super::{
     ocr::Layer,
     pages::{self, Page},
     parse::{self, Value},
+    placed_text,
 };
 
 pub(super) fn write(pdf: &Pdf, source: &Source) -> Result<Vec<u8>, String> {
@@ -84,7 +85,7 @@ fn write_document(
             (page.id, output_id)
         })
         .collect();
-    let bates_font = if labels.is_empty() {
+    let courier_font = if labels.is_empty() && pdf.placed_text.is_empty() {
         None
     } else {
         let id = output.reserve();
@@ -96,6 +97,7 @@ fn write_document(
             .map_err(failure)?;
         Some(id)
     };
+    let bates_font = courier_font.filter(|_| !labels.is_empty());
     let catalog = source.file.root;
     let mut objects = BTreeMap::new();
     let mut required = BTreeSet::new();
@@ -143,6 +145,7 @@ fn write_document(
     let mut save_graphics = None;
     for (position, item) in pdf.pages.iter().enumerate() {
         let page = item.artwork(source)?;
+        let placed = pdf.placed_on(item.id);
         for id in &page.contents {
             retain(*id, source, &page_ids, &mut required)?;
         }
@@ -173,7 +176,7 @@ fn write_document(
             .transpose()?;
         let mut contents = page.contents.clone();
         let has_ocr = overlay.is_some();
-        if has_ocr || bates_font.is_some() {
+        if has_ocr || bates_font.is_some() || !placed.is_empty() {
             let prefix = if let Some(id) = save_graphics {
                 id
             } else {
@@ -188,11 +191,26 @@ fn write_document(
             contents.push(stream);
             resources
         });
+        if let Some(font) = courier_font.filter(|_| !placed.is_empty()) {
+            super::text::check_overlay_state(&source.file, &page)?;
+            let base = resources.as_ref().unwrap_or(base_resources.as_ref());
+            let (with_font, name) = overlay_resources(source, base, font, "LirisText")?;
+            let stream = output.reserve();
+            let data = placed_text::paint(&placed, &name, !has_ocr)?;
+            output.stream(stream, data.as_bytes()).map_err(failure)?;
+            contents.push(stream);
+            resources = Some(with_font);
+        }
         if let Some(font) = bates_font {
             let base = resources.as_ref().unwrap_or(base_resources.as_ref());
-            let (with_font, name) = bates_resources(source, base, font)?;
-            let stamp =
-                super::bates::paint(&page, item.rotation, &labels[position], &name, !has_ocr);
+            let (with_font, name) = overlay_resources(source, base, font, "LirisBates")?;
+            let stamp = super::bates::paint(
+                &page,
+                item.rotation,
+                &labels[position],
+                &name,
+                !has_ocr && placed.is_empty(),
+            );
             let stream = output.reserve();
             output.stream(stream, stamp.as_bytes()).map_err(failure)?;
             contents.push(stream);
@@ -343,7 +361,12 @@ fn ocr_content(
     Ok((id, Value::Dict(resources)))
 }
 
-fn bates_resources(source: &Source, base: &Value, font: usize) -> Result<(Value, String), String> {
+fn overlay_resources(
+    source: &Source,
+    base: &Value,
+    font: usize,
+    prefix: &str,
+) -> Result<(Value, String), String> {
     let mut resources = base.dict().ok_or("invalid PDF resources")?.clone();
     let mut fonts = resources
         .get(b"Font".as_slice())
@@ -358,7 +381,7 @@ fn bates_resources(source: &Source, base: &Value, font: usize) -> Result<(Value,
         .transpose()?
         .unwrap_or_default();
     let name = (1..)
-        .map(|index| format!("LirisBates{index}"))
+        .map(|index| format!("{prefix}{index}"))
         .find(|name| !fonts.contains_key(name.as_bytes()))
         .expect("bounded PDF font resources");
     fonts.insert(name.as_bytes().to_vec(), Value::Ref(font));

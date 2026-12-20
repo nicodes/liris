@@ -4893,3 +4893,9 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #pdf-extract-order li span{display:block}
 #pdf-extract-order button{margin-inline-end:4px}
 #pdf-extract-form .pdf-actions{flex-wrap:wrap}
+
+#pdf-place-text-panel select,#pdf-place-text-form input{width:100%;min-width:0}
+#pdf-place-text-form{display:grid;gap:8px}
+#pdf-place-text-form label{display:grid;gap:4px;min-width:0}
+.pdf-place-text-position{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,92px),1fr));gap:8px}
+#pdf-place-text-form .pdf-actions{flex-wrap:wrap}

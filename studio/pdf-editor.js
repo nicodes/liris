@@ -91,6 +91,25 @@ const PdfEditor = (() => {
           </div>
           <p id="pdf-preview-warning" role="status" hidden></p>
           <details><summary>Page text</summary><pre id="pdf-text"></pre></details>
+          <details id="pdf-place-text-panel">
+            <summary>Place searchable text</summary>
+            <label for="pdf-place-text-item">Editable text</label>
+            <select id="pdf-place-text-item"></select>
+            <form id="pdf-place-text-form">
+              <label>Text to place<input id="pdf-place-text-value" type="text" maxlength="160" required></label>
+              <p id="pdf-place-text-guide">Measure from the top-left of the unrotated page. Use one WinAnsi line in Courier.</p>
+              <div class="pdf-place-text-position" aria-describedby="pdf-place-text-guide">
+                <label>Baseline X (pt)<input id="pdf-place-text-x" type="number" min="0" step="any" required></label>
+                <label>Baseline Y (pt)<input id="pdf-place-text-y" type="number" min="0" step="any" required></label>
+                <label>Font size (pt)<input id="pdf-place-text-size" type="number" min="4" max="96" step="any" value="12" required></label>
+              </div>
+              <div class="pdf-actions">
+                <button id="pdf-place-text-save" type="submit">Add searchable text</button>
+                <button id="pdf-place-text-remove" type="button" hidden>Remove placed text</button>
+              </div>
+            </form>
+            <p id="pdf-place-text-status" role="status"></p>
+          </details>
           <details id="pdf-ocr-panel">
             <summary>Recognize and review text</summary>
             <form id="pdf-ocr-recognize">
@@ -233,6 +252,7 @@ const PdfEditor = (() => {
     let documentPdf
     let selectedId
     let selectedAnnotation = ''
+    let selectedPlacedText = ''
     let selectedBookmark = ''
     let selectedHit
     let hits = []
@@ -456,6 +476,22 @@ const PdfEditor = (() => {
       }
     }
 
+    function placedTextFields(id) {
+      const page=selectedPage()
+      const label=page?.placed_text?.find(item=>item.id===id)
+      selectedPlacedText=label?.id ?? ''
+      el('place-text-item').value=selectedPlacedText
+      el('place-text-value').value=label?.text ?? ''
+      el('place-text-x').value=label?.baseline[0] ?? ''
+      el('place-text-y').value=label?.baseline[1] ?? ''
+      el('place-text-size').value=label?.size ?? 12
+      el('place-text-save').textContent=label ? 'Update placed text' : 'Add searchable text'
+      el('place-text-remove').hidden=!label
+      const blocked=Boolean(page?.redactions?.length)
+      el('place-text-save').disabled=blocked
+      el('place-text-status').textContent=blocked ? 'Resolve pending redactions to add or update text on this page.' : ''
+    }
+
     function annotationForm(id, suggested = null) {
       selectedAnnotation = id
       const annotation = selectedPage()?.annotations.find(item => item.id === id)
@@ -582,7 +618,9 @@ const PdfEditor = (() => {
       el('reset-crop').disabled = page.crop_locked || !page.crop_edited
       el('insert-position').max = data.pages.length + 1
       el('insert-position').value = page.position + 1
-      el('insert-blank').disabled = el('duplicate-page').disabled = data.pages.length >= 256
+      el('insert-blank').disabled = data.pages.length >= 256
+      el('duplicate-page').disabled = data.pages.length >= 256 || Boolean(page.placed_text?.length)
+      el('duplicate-page').title = page.placed_text?.length ? 'Remove editable placed text before duplicating this page.' : ''
       el('preview-frame').style.aspectRatio = `${page.width} / ${page.height}`
       el('preview').hidden = false
       el('preview').src = endpoint('pdf-page.svg', {page:page.id})
@@ -590,6 +628,10 @@ const PdfEditor = (() => {
       el('preview-warning').textContent = (page.warnings ?? []).join(' ')
       el('preview-warning').hidden = !(page.warnings?.length)
       el('text').textContent = page.text ?? ''
+      el('place-text-item').replaceChildren(new Option('New text',''), ...((page.placed_text ?? []).map(item=>
+        new Option(item.text,item.id))))
+      placedTextFields(selectedPlacedText)
+
       ocrPage = null
       ocrWord = null
       if (el('ocr-panel').open) await loadOcr(page.id)
@@ -937,6 +979,7 @@ const PdfEditor = (() => {
         el('file').value = ''
         selectedId = null
         selectedAnnotation = ''
+        selectedPlacedText = ''
         clearSearch()
         await load()
       }
@@ -1012,6 +1055,22 @@ const PdfEditor = (() => {
       el('bounds').value = [sourceX,sourceY,Math.min(page.source_width,sourceX+18),
         Math.min(page.source_height,sourceY+18)].map(pt).join(', ')
       el('comment').focus()
+    })
+    el('place-text-item').addEventListener('change',event=>placedTextFields(event.target.value))
+    submit('place-text-form', () => {
+      if (!selectedPage() || selectedPage().redactions?.length) return
+      const id=selectedPlacedText || 'placed-text-'+crypto.randomUUID()
+      const at=[el('place-text-x').valueAsNumber,el('place-text-y').valueAsNumber]
+      const size=el('place-text-size').valueAsNumber
+      if (![...at,size].every(Number.isFinite)) {
+        error('Enter both baseline coordinates and the font size in points.')
+        return
+      }
+      commit({kind:'set_page_text',id,page:selectedId,at,size,text:el('place-text-value').value},
+        ()=>{selectedPlacedText=id})
+    })
+    click('place-text-remove',()=>{
+      if(selectedPlacedText) commit({kind:'remove_page_text',id:selectedPlacedText})
     })
     submit('annotation-form', () => {
       const pieces = el('bounds').value.split(',')

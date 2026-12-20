@@ -80,6 +80,7 @@ impl Pdf {
     ) -> Result<(), String> {
         let original = self.original_page(source, id)?;
         crop.check_in_media(original.media)?;
+        self.check_placed_text_crop(id, crop)?;
         let fits = |bounds| {
             original
                 .crop

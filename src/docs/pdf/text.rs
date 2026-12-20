@@ -12,6 +12,7 @@ use super::{
     PdfBox,
     pages::Page,
     parse::{Cursor, Dict, File, Value, get},
+    placed_text::{ADVANCE, Label},
 };
 
 const PAGE_STREAM_BYTES: usize = 4 * 1024 * 1024;
@@ -307,8 +308,11 @@ pub(super) fn check_overlay_state(file: &File, page: &Page) -> Result<(), String
     let mut operations = 0;
     let mut graphics = 0_u32;
     let mut marked = 0_u32;
+    let mut compatible = 0_u32;
     let mut text = false;
-    let invalid = || "PDF page has unbalanced graphics, marked content or text state".to_owned();
+    let invalid = || {
+        "PDF page has unbalanced graphics, marked content, compatibility or text state".to_owned()
+    };
     for stream in &page.contents {
         let data = file.stream(*stream, remaining)?;
         remaining -= data.len();
@@ -323,16 +327,18 @@ pub(super) fn check_overlay_state(file: &File, page: &Page) -> Result<(), String
             }
             operations += 1;
             if operations > MAX_PAGE_OPERATORS {
-                return Err("PDF page exceeds the Bates overlay operator limit".into());
+                return Err("PDF page exceeds the page overlay operator limit".into());
             }
             match cursor.word()? {
                 b"BI" => {
-                    return Err("Inline PDF images are outside the Bates overlay subset".into());
+                    return Err("Inline PDF images are outside the page overlay subset".into());
                 }
                 b"q" => graphics += 1,
                 b"Q" => graphics = graphics.checked_sub(1).ok_or_else(invalid)?,
                 b"BMC" | b"BDC" => marked += 1,
                 b"EMC" => marked = marked.checked_sub(1).ok_or_else(invalid)?,
+                b"BX" => compatible += 1,
+                b"EX" => compatible = compatible.checked_sub(1).ok_or_else(invalid)?,
                 b"BT" if !text => text = true,
                 b"ET" if text => text = false,
                 b"BT" | b"ET" => return Err(invalid()),
@@ -340,27 +346,40 @@ pub(super) fn check_overlay_state(file: &File, page: &Page) -> Result<(), String
             }
         }
     }
-    if graphics != 0 || marked != 0 || text {
+    if graphics != 0 || marked != 0 || compatible != 0 || text {
         return Err(invalid());
     }
     Ok(())
 }
 
-pub(super) fn interpret(file: &File, page: &Page) -> Result<PageView, String> {
-    interpret_page(file, page, None)
+pub(super) fn interpret_with_placed(
+    file: &File,
+    page: &Page,
+    placed: &[&Label],
+) -> Result<PageView, String> {
+    interpret_page(file, page, None, placed)
 }
 
 pub(super) fn complete(file: &File, page: &Page) -> Result<PageView, String> {
+    complete_with_placed(file, page, &[])
+}
+
+pub(super) fn complete_with_placed(
+    file: &File,
+    page: &Page,
+    placed: &[&Label],
+) -> Result<PageView, String> {
     if get(&page.extras, b"Group").is_some() {
         return Err("PDF transparency groups are outside the complete redaction renderer".into());
     }
-    interpret_page(file, page, Some(super::outline::Outlines::new()?))
+    interpret_page(file, page, Some(super::outline::Outlines::new()?), placed)
 }
 
 fn interpret_page(
     file: &File,
     page: &Page,
     outlines: Option<super::outline::Outlines>,
+    placed: &[&Label],
 ) -> Result<PageView, String> {
     let mut data = Vec::new();
     for stream in &page.contents {
@@ -430,6 +449,9 @@ fn interpret_page(
             return Err((*reason).to_owned());
         }
     }
+    if !placed.is_empty() {
+        interpreter.show_placed(placed)?;
+    }
     Ok(PageView {
         drawing: interpreter.drawing,
         lines: interpreter.lines,
@@ -443,6 +465,42 @@ fn interpret_page(
 }
 
 impl Interpreter<'_> {
+    fn show_placed(&mut self, placed: &[&Label]) -> Result<(), String> {
+        // The source has already rendered. This private key only exists while
+        // drawing the placed text and cannot collide with a source font.
+        let font = b"".to_vec();
+        self.fonts.insert(
+            font.clone(),
+            Font {
+                family: "Courier New, monospace",
+                fixed_width: Some(1000.0 * ADVANCE),
+                normal: false,
+                bold: false,
+                italic: false,
+                first: 0,
+                widths: Vec::new(),
+                known_encoding: true,
+                unicode: BTreeMap::new(),
+                type3: false,
+                redaction_font: true,
+            },
+        );
+        self.graphics = Graphics::default();
+        self.graphics.text.font = font;
+        self.in_text = true;
+        for label in placed {
+            self.next_line = true;
+            self.graphics.text.size = label.size;
+            let [x, y] = label.baseline;
+            self.text_matrix = Affine::translate((x, y));
+            self.show(&label.encoded()?)?;
+            if self.drawing.len() > PAGE_PREVIEW_BYTES {
+                return Err("PDF page preview exceeds its drawing limit".into());
+            }
+        }
+        Ok(())
+    }
+
     fn operation(&mut self, op: &[u8], args: &[Value]) -> Result<(), String> {
         let n = |index: usize| {
             args.get(index)

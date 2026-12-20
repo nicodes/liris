@@ -18228,3 +18228,34 @@ fn studio_extract_pdf_pages_is_a_revision_guarded_read() {
     let private = studio.get("/pdf-extracted.pdf?revision=1&pages=page-6%2Cpage-6");
     assert!(private.status >= 400 && !private.body.starts_with(b"%PDF"));
 }
+
+#[test]
+fn studio_pdf_placed_text_uses_the_shared_revision_guard_and_is_searchable() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"import_pdf",
+        "data":STANDARD.encode(pdf_fixture::two_pages())}]}),
+        )
+        .assert_status(200);
+    let changes = json!([{"op":"edit_pdf","edit":{"kind":"set_page_text","id":"proof",
+        "page":"page-4","at":[20,70],"size":12,"text":"Desk review"}}]);
+    studio
+        .post("/apply", json!({"revision":0,"changes":changes}))
+        .assert_status(409);
+    studio
+        .post("/apply", json!({"revision":1,"changes":changes}))
+        .assert_status(200);
+    let search = studio.get("/pdf-search?revision=2&query=Desk%20review");
+    search.assert_status(200);
+    assert_eq!(search.json()["hits"][0]["page"], "page-4");
+    let pdf = studio.get("/pdf-export.pdf?revision=2");
+    pdf.assert_status(200);
+    assert!(pdf.body.starts_with(b"%PDF"));
+    let marker = b"4465736B20726576696577";
+    assert!(pdf.body.windows(marker.len()).any(|part| part == marker));
+}

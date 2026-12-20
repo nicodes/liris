@@ -42216,3 +42216,47 @@ fn docs_pdf_extract_pages_preserves_order_without_writing_source_or_overwriting(
     );
     assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), source);
 }
+
+#[test]
+fn docs_place_text_requires_revision_and_supports_remove_and_undo() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let original = pdf_fixture::two_pages();
+    fs::write(workspace.0.join("source.pdf"), &original).unwrap();
+    docs(&["import-pdf", PROJECT, "source.pdf"]);
+    let initial = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let set = [
+        "set-pdf-page-text",
+        PROJECT,
+        "label",
+        "--page",
+        "page-4",
+        "--at",
+        "20,70",
+        "--size",
+        "12",
+        "--text",
+        "Reviewed Côte",
+    ];
+    workspace.workspace_fails("docs", &set);
+    workspace.workspace_fails("docs", &[set.as_slice(), &["--if-revision", "9"]].concat());
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), initial);
+    docs(&[set.as_slice(), &["--if-revision", "0"]].concat());
+    let read = docs(&["read-pdf", PROJECT, "--page", "page-4"]);
+    assert_eq!(read["selected"]["placed_text"][0]["text"], "Reviewed Côte");
+    docs(&[
+        "remove-pdf-page-text",
+        PROJECT,
+        "label",
+        "--if-revision",
+        "1",
+    ]);
+    let read = docs(&["read-pdf", PROJECT, "--page", "page-4"]);
+    assert_eq!(read["selected"]["placed_text"], json!([]));
+    docs(&["undo", PROJECT, "--if-revision", "2"]);
+    docs(&["export-pdf", PROJECT, "copy.pdf", "--if-revision", "3"]);
+    docs(&["import-pdf", "copy.json", "copy.pdf"]);
+    let found = docs(&["search-pdf", "copy.json", "Reviewed Côte"]);
+    assert_eq!(found["hits"][0]["page"], "page-4");
+    assert_eq!(fs::read(workspace.0.join("source.pdf")).unwrap(), original);
+}

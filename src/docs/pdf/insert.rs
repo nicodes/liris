@@ -142,6 +142,9 @@ impl Pdf {
         if !artwork.widgets.is_empty() {
             return Err("Cannot duplicate a PDF page with interactive form widgets".into());
         }
+        if self.placed_text.iter().any(|item| item.page == edit.id) {
+            return Err("Cannot duplicate a PDF page with editable placed text".into());
+        }
         if self.annotations.iter().any(|item| item.page == edit.id)
             || self.ocr.contains_key(&edit.id)
         {

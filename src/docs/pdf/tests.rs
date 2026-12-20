@@ -450,3 +450,129 @@ fn pdf_extract_preserves_checked_xyz_destination_in_selected_output() {
         json!({"type":"xyz","left":23.0,"top":null,"zoom":1.25})
     );
 }
+
+#[test]
+fn pdf_placed_text_tracks_page_identity_and_round_trips_as_visible_searchable_text() {
+    let bytes = resource_selection_pdf(false);
+    let mut doc = Document::from_pdf(PdfInput::read(bytes.clone()).unwrap()).unwrap();
+    let add = |page: &str, id: &str, value: &str, at: [f64; 2]| {
+        json!({"op":"edit_pdf","edit":{"kind":"set_page_text","page":page,"id":id,
+            "at":at,"size":11,"text":value}})
+    };
+    doc.edit(&[
+        add("page-3", "stamp", "Café (north)", [24., 95.]),
+        add("page-7", "omitted", "SEPARATE MARKER", [15., 74.]),
+    ])
+    .unwrap();
+    let read = doc.read_pdf(Some("page-3")).unwrap();
+    assert_eq!(
+        read["selected"]["placed_text"][0]["baseline"],
+        json!([24., 95.])
+    );
+    assert_eq!(read["selected"]["text"], "Retained orchard\nCafé (north)");
+    let svg = doc.preview_pdf("page-3").unwrap();
+    assert!(svg.contains("Courier New, monospace") && svg.contains(">é</text>"));
+    let before = doc.search_pdf("café (north)", None).unwrap();
+    assert_eq!(before["hits"][0]["page"], "page-3");
+    assert!(
+        doc.edit(&[add("page-3", "stamp", "Wrong ⛰", [24., 95.])])
+            .is_err()
+    );
+    assert!(
+        doc.edit(&[add("page-3", "stamp", "Clipped", [175., 115.])])
+            .is_err()
+    );
+    assert_eq!(doc.read_pdf(Some("page-3")).unwrap(), read);
+    assert!(
+        doc.edit(&[
+            json!({"op":"edit_pdf","edit":{"kind":"duplicate_page","page":"page-3","at":2}})
+        ])
+        .is_err()
+    );
+    doc.edit(&[
+        json!({"op":"edit_pdf","edit":{"kind":"rotate_page","page":"page-3","degrees":90}}),
+        json!({"op":"edit_pdf","edit":{"kind":"move_page","page":"page-3","to":2}}),
+    ])
+    .unwrap();
+    let after = doc.search_pdf("café (north)", None).unwrap();
+    assert_eq!(after["hits"][0]["bounds"], before["hits"][0]["bounds"]);
+    assert_ne!(
+        after["hits"][0]["display_bounds"],
+        before["hits"][0]["display_bounds"]
+    );
+    let subset = doc.extract_pdf_pages(&["page-3".into()]).unwrap();
+    let reopened = Document::from_pdf(PdfInput::read(subset).unwrap()).unwrap();
+    let restored = reopened.read_pdf(Some("page-3")).unwrap();
+    assert_eq!(
+        restored["selected"]["text"],
+        "Retained orchard\nCafé (north)"
+    );
+    assert_eq!(restored["selected"]["rotation"], 90);
+    assert_eq!(restored["pages"].as_array().unwrap().len(), 1);
+    assert!(
+        restored["selected"]["placed_text"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(doc.pdf_work().unwrap().1.file.bytes.as_ref(), bytes);
+    doc.edit(&[json!({"op":"edit_pdf","edit":{"kind":"remove_page","page":"page-3"}})])
+        .unwrap();
+    assert!(
+        doc.search_pdf("café (north)", None).unwrap()["hits"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn pdf_placed_text_before_redaction_cannot_leak_as_text_in_flattened_output() {
+    let mut doc =
+        Document::from_pdf(PdfInput::read(resource_selection_pdf(false)).unwrap()).unwrap();
+    doc.edit(&[
+        json!({"op":"edit_pdf","edit":{"kind":"set_page_text","page":"page-3","id":"private",
+        "at":[24.,95.],"size":11,"text":"DRAFT LABEL"}}),
+    ])
+    .unwrap();
+    doc.edit(&[
+        json!({"op":"edit_pdf","edit":{"kind":"set_redaction","id":"pending",
+        "page":"page-3","bounds":[20.,82.,100.,100.]}}),
+    ])
+    .unwrap();
+    assert!(doc.export_pdf_document().is_err());
+    assert!(doc.extract_pdf_pages(&["page-7".into()]).is_err());
+    assert!(
+        doc.edit(&[
+            json!({"op":"edit_pdf","edit":{"kind":"set_page_text","page":"page-3","id":"private",
+        "at":[24.,95.],"size":11,"text":"OVERWRITE"}})
+        ])
+        .is_err()
+    );
+    let (pdf, _) = doc.pdf_work().unwrap();
+    assert!(
+        pdf.check_placed_text_crop(3, PdfBox([0., 0., 30., 120.]))
+            .is_err()
+    );
+    assert!(
+        pdf.check_placed_text_crop(3, PdfBox([0., 0., 180., 120.]))
+            .is_ok()
+    );
+
+    let flattened = doc.export_redacted_pdf(72).unwrap();
+    for marker in [
+        b"DRAFT LABEL".as_slice(),
+        b"4452414654204C4142454C",
+        b"/Font",
+        b"/Metadata",
+    ] {
+        assert!(!flattened.windows(marker.len()).any(|part| part == marker));
+    }
+    let reimport = Document::from_pdf(PdfInput::read(flattened).unwrap()).unwrap();
+    assert!(
+        reimport.search_pdf("DRAFT LABEL", None).unwrap()["hits"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}

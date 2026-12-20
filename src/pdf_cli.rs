@@ -48,6 +48,8 @@ pub(super) const VERBS: &[&str] = &[
     "set-pdf-page-crop",
     "reset-pdf-page-crop",
     "remove-pdf-page",
+    "set-pdf-page-text",
+    "remove-pdf-page-text",
     "set-pdf-annotation",
     "remove-pdf-annotation",
     "save-pdf-location",
@@ -76,6 +78,8 @@ fn requires_revision(verb: &str) -> bool {
                 | "duplicate-pdf-page"
                 | "set-pdf-page-crop"
                 | "reset-pdf-page-crop"
+                | "set-pdf-page-text"
+                | "remove-pdf-page-text"
         )
 }
 
@@ -85,11 +89,11 @@ pub(super) fn help() -> Value {
         "edit":"Stable source page IDs survive moves and quarter-turn rotations. Page positions and search hit numbers start at 1. Removing a page also removes its annotations, saved locations and page bookmarks from the active document. Undo restores them.",
         "page_insertion":{"positions":"Use a one-based destination slot from 1 through page count plus one.",
             "blank":"Insert explicit point dimensions between 1 and 2000 pt independently.",
-            "duplicate":"Copy source artwork, current rotation and crop to an independent page. Pages with annotations, OCR, interactive widgets or pending redactions are refused. Shared artwork cannot be marked for redaction while other copies remain.",
+            "duplicate":"Copy source artwork, current rotation and crop to an independent page. Pages with annotations, placed text, OCR, interactive widgets or pending redactions are refused. Shared artwork cannot be marked for redaction while other copies remain.",
             "batch":{"op":"edit_pdf","edit":{"kind":"insert_blank_page","at":2,"width":115,"height":95}}},
-        "page_crop":{"coordinates":"Absolute unrotated PDF points [left,bottom,right,top] inside MediaBox; y increases upwards.",
+        "page_crop":{"coordinates":"Absolute unrotated PDF points [left,bottom,right,top] inside the MediaBox. The y axis points up.",
             "reset":"Restore the original source crop. Changes are revision-guarded and undoable.",
-            "scope":"The crop hides content in previews and local search. Ordinary PDF export retains source artwork and searchable content outside the crop. Changes that clip annotations, saved search locations or form widgets are refused. Pages with saved recognition or pending redactions cannot change crop.",
+            "scope":"The crop hides content in previews and local search. Ordinary PDF export retains source artwork and searchable content outside the crop. Changes that clip annotations, placed text, saved search locations or form widgets are refused. Pages with saved recognition or pending redactions cannot change crop.",
             "batch_example":{"op":"edit_pdf","edit":{"kind":"set_page_crop","page":"page-5","bounds":[15,35,190,135]}}},
         "bookmarks":"Read and edit an ordered flat outline of local page destinations. New or retargeted bookmarks fit the whole page. Existing checked /Fit and /XYZ destinations persist through edited PDF export. Unsupported outlines block editable export. Image-only redaction export contains no outline titles or destinations.",
         "search":"Case-insensitive, whitespace-normalized matches from supported simple font text. Reports missing or simplified content per page. Search locations save a result's source coordinates and stable page ID.",
@@ -102,6 +106,7 @@ pub(super) fn help() -> Value {
         "bates":"Preview and export an ordered set of pinned saved PDF projects. One ZIP retains separate numbered PDFs with searchable stamps and an allocation manifest.",
         "redaction":"Saved rectangles are pending regions. A separate flattened copy replaces their pixels, discards all searchable text on every page, and includes fresh image data only. Review checks complete rendering, rotation, limits and unsupported source content before export.",
         "export":"Use export-redacted-pdf when you have marked regions. export-pdf --allow-unredacted true deliberately retains original content under every pending region. Writes a standalone PDF. Preserves retained page content and resource streams byte-for-byte. Emits editable Text notes and Highlight annotations. Verified imported authors, highlight quads and same-page Text replies are retained.",
+        "placed_text":"Set or remove visible regular Courier text by stable ID. The baseline is measured from the top-left of the unrotated crop (x right, y down). Use one printable WinAnsi line of at most 160 characters and 4 to 96 points. New labels are editable in the project and ordinary PDF export writes selectable text.",
         "annotations":"read-pdf exposes imported author, quad_points, display_quads and reply_to when present. For preserved annotations, retain kind, page and bounds when using set-pdf-annotation to revise text. Remove replies before removing their parent.",
         "extraction":"Extracts a nonempty ordered selection of stable page IDs. Preserves supported page streams, editable annotations, OCR and local bookmarks for selected pages. Pending redactions, forms and unsupported resource graphs block extraction. The saved project is read-only.",
         "unsupported":["encryption","active actions","external streams","XFA, scripts, nested fields and unsupported field types","incremental and hybrid xrefs","object streams","PDF 2.0"],
@@ -295,6 +300,23 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             "field.json page-5 --if-revision 4",
         ),
         "remove-pdf-page" => (vec![file, page()], vec![], "FILE ID", "field.json page-7"),
+        "set-pdf-page-text" => (
+            vec![file, id()],
+            vec![
+                option("page", "stable-pdf-page-id", true),
+                option("at", "x,y-unrotated-baseline-points", true),
+                option("size", "decimal-points-4-through-96", true),
+                option("text", "one-printable-WinAnsi-line", true),
+            ],
+            "FILE ID --page PAGE --at X,Y --size POINTS --text TEXT",
+            "field.json title --page page-4 --at 28,92 --size 12 --text 'Survey checked' --if-revision 0",
+        ),
+        "remove-pdf-page-text" => (
+            vec![file, id()],
+            vec![],
+            "FILE ID",
+            "field.json title --if-revision 1",
+        ),
         "set-pdf-annotation" => (
             vec![file, id()],
             vec![
@@ -784,6 +806,19 @@ fn edit(verb: &str, id: &str, mut flags: BTreeMap<&str, &str>) -> Result<Value> 
         }
         "reset-pdf-page-crop" => json!({"kind":"reset_page_crop","page":id}),
         "remove-pdf-page" => json!({"kind":"remove_page","page":id}),
+        "set-pdf-page-text" => {
+            let at = required(&mut flags, "--at")?
+                .split(',')
+                .map(|coord| finite_number(coord.trim(), "--at"))
+                .collect::<Result<Vec<_>>>()?;
+            if at.len() != 2 {
+                return Err("--at requires an x,y baseline in points".into());
+            }
+            let size = finite_number(required(&mut flags, "--size")?, "--size")?;
+            json!({"kind":"set_page_text","id":id,"page":required(&mut flags,"--page")?,
+                "at":at,"size":size,"text":required(&mut flags,"--text")?})
+        }
+        "remove-pdf-page-text" => json!({"kind":"remove_page_text","id":id}),
         "set-pdf-annotation" => {
             let page = required(&mut flags, "--page")?;
             let kind = required(&mut flags, "--kind")?;

@@ -61,6 +61,9 @@ pub(super) fn extract(
     selected
         .annotations
         .retain(|item| seen.contains(&item.page));
+    selected
+        .placed_text
+        .retain(|item| seen.contains(&item.page));
     selected.locations.retain(|item| seen.contains(&item.page));
     selected.ocr.retain(|id, _| seen.contains(id));
     if let Some(items) = &mut selected.bookmarks {

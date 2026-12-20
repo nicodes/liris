@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 96f8c47b9501194b9c505d35170ea26d46f78cd74253f762759241e998ddc0a8 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7e776572aadc2e3f60dfe461e84401d5af2535be05e30bc842875f87d074933a -->
 
 # Liris
 
@@ -246,6 +246,18 @@ liris docs duplicate-pdf-page field.json page-6 --at 4 --if-revision 5
 ```
 
 Duplication copies source artwork and current rotation from a page without annotations, saved recognition, interactive form widgets, or pending redactions. Existing bookmarks stay on their original pages. Remove other copies of shared artwork before marking a redaction.
+
+### Place searchable text on a PDF page
+
+Open **Docs → PDF pages → Place searchable text**. Choose a page, enter a single line and set the baseline X and Y in points from the top-left of the unrotated page crop. The text uses regular black Courier, at 4–96 pt, with up to 160 printable WinAnsi characters. Choose an existing label to update or remove it. A quarter-turn keeps the label on the same source page. Use Undo to recover a previous edit.
+
+```text
+liris docs read-pdf survey.json --page page-6
+liris docs set-pdf-page-text survey.json station --page page-6 --at 28,103.4 --size 12 --text 'Café station' --if-revision 0
+liris docs export-pdf survey.json marked.pdf --if-revision 1
+```
+
+Ordinary PDF export and ordered page extraction write placed text as selectable page content. Reopen the original Liris project to edit the placement. Image-only redaction paints placed text before applying the mask. A page with pending redactions is closed to new placement and editing. Remove editable labels before duplicating their page.
 
 ### Leave a project note
 

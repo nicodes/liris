@@ -39,6 +39,7 @@ struct Layout<'a> {
     width_px: u32,
     height_px: u32,
     regions: Vec<(&'a Redaction, PdfBox)>,
+    placed: Vec<&'a super::placed_text::Label>,
 }
 
 impl Layout<'_> {
@@ -61,7 +62,7 @@ impl Layout<'_> {
     }
 
     fn svg(&self, source: &Source) -> Result<String, String> {
-        let view = text::complete(&source.file, &self.page)?;
+        let view = text::complete_with_placed(&source.file, &self.page, &self.placed)?;
         view.svg(self.page.crop, self.matrix, self.width, self.height)
     }
 
@@ -182,6 +183,7 @@ fn page_layout<'a>(
         height,
         width_px: (width * scale).ceil() as u32,
         height_px: (height * scale).ceil() as u32,
+        placed: pdf.placed_on(edit.id),
         regions: pdf
             .redactions
             .iter()

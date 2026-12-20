@@ -20,6 +20,7 @@ pub use insert::{PDF_INSERT_MAX_POINTS, PDF_INSERT_MIN_POINTS};
 mod ocr;
 pub use ocr::{PDF_OCR_DEFAULT_DPI, PreparedPdfOcr, pdf_ocr_status};
 pub(crate) mod outline;
+mod placed_text;
 mod redaction;
 pub use form::{PDF_MAX_FIELD_BYTES, PDF_MAX_FIELD_WIDGETS, PDF_MAX_FIELDS, PdfFieldValue};
 pub use redaction::{PDF_MAX_REDACTIONS, PDF_REDACTION_DEFAULT_DPI};
@@ -218,6 +219,8 @@ pub(crate) struct Pdf {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     form_values: BTreeMap<String, PdfFieldValue>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    placed_text: Vec<placed_text::Label>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     redactions: Vec<redaction::Redaction>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     ocr: ocr::Layers,
@@ -272,6 +275,16 @@ pub(crate) enum PdfEdit {
     },
     ResetPageCrop {
         page: String,
+    },
+    SetPageText {
+        id: String,
+        page: String,
+        at: [f64; 2],
+        size: f64,
+        text: String,
+    },
+    RemovePageText {
+        id: String,
     },
     SetAnnotation {
         id: String,
@@ -548,6 +561,7 @@ impl Pdf {
                 self.check_page_crop(source, edit.id, crop)?;
             }
         }
+        self.validate_placed_text(source)?;
         ocr::validate(self, source)
     }
 
@@ -644,6 +658,7 @@ impl Pdf {
                     items.retain(|item| item.page != page);
                 }
                 self.redactions.retain(|item| item.page != page);
+                self.placed_text.retain(|item| item.page != page);
                 self.ocr.remove(&page);
                 self.form_values.retain(|id, _| {
                     source.form.field(id).is_ok_and(|field| {
@@ -653,6 +668,18 @@ impl Pdf {
                             .any(|widget| self.pages.iter().any(|page| page.id == widget.page))
                     })
                 });
+            }
+            PdfEdit::SetPageText {
+                id,
+                page,
+                at,
+                size,
+                text,
+            } => {
+                self.set_placed_text(source, id, &page, at, size, text)?;
+            }
+            PdfEdit::RemovePageText { id } => {
+                remove(&mut self.placed_text, &id, |item| &item.id)?;
             }
             PdfEdit::SetAnnotation {
                 id,
@@ -770,6 +797,12 @@ impl Pdf {
             "source_width":crop.width(),
             "source_height":crop.height(),"width":bounds.width(),"height":bounds.height(),
             "source_to_display":matrix});
+        info["placed_text"] = json!(
+            self.placed_on(edit.id)
+                .iter()
+                .map(|item| item.report(crop, matrix))
+                .collect::<Vec<_>>()
+        );
         info["annotations"] = self
             .annotations
             .iter()
@@ -825,7 +858,7 @@ impl Pdf {
                         .into(),
                 );
             }
-            match text::interpret(&source.file, &page) {
+            match text::interpret_with_placed(&source.file, &page, &self.placed_on(edit.id)) {
                 Ok(view) => {
                     decoded += view.decoded_bytes;
                     if !view.warnings.is_empty() {
@@ -931,6 +964,7 @@ impl crate::Document {
                 .collect(),
             locations: Vec::new(),
             bookmarks: None,
+            placed_text: Vec::new(),
             form_values: BTreeMap::new(),
             redactions: Vec::new(),
             ocr: BTreeMap::new(),
@@ -982,7 +1016,11 @@ impl crate::Document {
             let position = pdf.position(page)?;
             let mut selected = pdf.page_view(source, position)?;
             let artwork = pdf.pages[position].artwork(source)?;
-            match text::interpret(&source.file, &artwork) {
+            match text::interpret_with_placed(
+                &source.file,
+                &artwork,
+                &pdf.placed_on(pdf.pages[position].id),
+            ) {
                 Ok(view) => {
                     selected["text"] = json!(view.text());
                     selected["warnings"] = json!(view.warnings);
@@ -1035,7 +1073,7 @@ impl crate::Document {
         let original = edit.artwork(source)?;
         let matrix = display(original.crop, edit.rotation);
         let output = original.crop.local().transformed(matrix);
-        text::interpret(&source.file, &original)?.svg(
+        text::interpret_with_placed(&source.file, &original, &pdf.placed_on(edit.id))?.svg(
             original.crop,
             matrix,
             output.width(),
