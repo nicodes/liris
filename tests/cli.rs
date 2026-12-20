@@ -1169,6 +1169,264 @@ fn episode_caption_pass_reviews_atomic_timing_edits_keeps_corrections_and_blocks
 }
 
 #[test]
+fn transcript_timing_check_maps_half_open_seams_and_repeated_speed_adjusted_clips() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    let path = workspace.0.join(PROJECT);
+    support::transcript::recording(&path);
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("video", args);
+    video(&["set-timeline", PROJECT, "--fps", "24", "--frames", "120"]);
+    let input = json!({"segments":[
+        {"start":0.0,"end":0.4,"text":"pre","words":[{"word":"pre","start":0.1,"end":0.1}]},
+        {"start":0.5,"end":1.5,"text":"start carry gear center seam","words":[
+            {"word":"start","start":0.5,"end":0.5},
+            {"word":"carry","start":0.6,"end":0.9},
+            {"word":"gear","start":0.8,"end":1.15},
+            {"word":"center","start":1.0,"end":1.0},
+            {"word":"seam","start":1.5,"end":1.5}
+        ]},
+        {"start":1.5,"end":2.5,"text":"open last","words":[
+            {"word":"open","start":1.5,"end":1.5},
+            {"word":"last","start":2.5,"end":2.5}
+        ]},
+        {"start":3.7,"end":4.0,"text":"end","words":[{"word":"end","start":4.0,"end":4.0}]}
+    ]});
+    fs::write(workspace.0.join("timed.json"), input.to_string()).unwrap();
+    video(&[
+        "import-transcript",
+        PROJECT,
+        "take",
+        "timed.json",
+        "--if-revision",
+        "1",
+    ]);
+    let revision = || video(&["inspect", PROJECT])["revision"].to_string();
+    let spec = |verb: &str, edit: Value| {
+        video(&[
+            verb,
+            PROJECT,
+            "--spec",
+            &edit.to_string(),
+            "--if-revision",
+            &revision(),
+        ])
+    };
+    let time = |id, start, end, numerator, denominator| {
+        json!({
+            "id":id,"reason":"Compare timing","source":{"recording":"take","start_us":start,"end_us":end},
+            "speed":{"numerator":numerator,"denominator":denominator}
+        })
+    };
+    spec(
+        "save-episode-draft",
+        json!({"brief":{"audience":"Reference","target_duration_us":3_500_000},"clips":[
+            time("fast",500000,1500000,2,1),time("repeat",500000,1500000,1,2),time("after",1500000,2500000,1,1)
+        ]}),
+    );
+    for id in ["fast", "repeat", "after"] {
+        spec(
+            "edit-episode-choice",
+            json!({"action":"decide","id":id,"decision":"accepted"}),
+        );
+    }
+    video(&["apply-episode", PROJECT, "--if-revision", &revision()]);
+    let saved = fs::read(&path).unwrap();
+    let timing = |flags: &[&str]| {
+        video(
+            &[
+                &[
+                    "check-transcript-timing",
+                    PROJECT,
+                    "take",
+                    "--if-revision",
+                    &revision(),
+                ][..],
+                flags,
+            ]
+            .concat(),
+        )["timing"]
+            .clone()
+    };
+    let all = timing(&[]);
+    assert_eq!(all["total_words"], 9);
+    assert_eq!(all["matched"], 7);
+    assert_eq!(
+        all["counts"],
+        json!({"zero":7,"overlap":0,"in_approved":4,"approved_occurrences":6})
+    );
+    let rows = all["rows"].as_array().unwrap();
+    assert_eq!(rows.last().unwrap()["word"]["start_us"], 4_000_000);
+    assert_eq!(rows.last().unwrap()["word"]["end_us"], 4_000_000);
+    let center = &rows[2];
+    assert_eq!(center["word"]["id"], 5);
+    assert_eq!(center["segment"], 2);
+    assert_eq!(center["before"][1]["text"], "gear");
+    assert_eq!(
+        center["approved"][0]["episode_range"],
+        json!({"start_us":250000,"end_us":250000})
+    );
+    assert_eq!(
+        center["approved"][1]["episode_range"],
+        json!({"start_us":1500000,"end_us":1500000})
+    );
+    assert_eq!(
+        rows[1]["approved"][0]["source_range"],
+        json!({"start_us":500000,"end_us":500000})
+    );
+    assert_eq!(rows[3]["approved"].as_array().unwrap().len(), 1);
+    assert_eq!(rows[3]["approved"][0]["clip"], "after");
+    assert_eq!(
+        rows[4]["approved"][0]["episode_range"],
+        json!({"start_us":2500000,"end_us":2500000})
+    );
+    assert!(rows[5]["approved"].as_array().unwrap().is_empty());
+
+    let overlap = timing(&["--kind", "overlap", "--clip", "fast"]);
+    assert_eq!(overlap["matched"], 1);
+    assert_eq!(overlap["rows"][0]["word"]["id"], 4);
+    assert_eq!(overlap["rows"][0]["earlier"]["id"], 3);
+    assert_eq!(
+        overlap["rows"][0]["affected"],
+        json!({"start_us":800000,"end_us":900000})
+    );
+    assert_eq!(
+        overlap["rows"][0]["approved"][0]["episode_range"],
+        json!({"start_us":150000,"end_us":200000})
+    );
+    assert_eq!(
+        timing(&["--kind", "overlap", "--min-overlap-us", "100001"])["matched"],
+        0
+    );
+    let page = timing(&["--approved-only", "true", "--limit", "2"]);
+    assert_eq!(page["matched"], 4);
+    assert_eq!(page["next_offset"], 2);
+    let rest = timing(&["--approved-only", "true", "--limit", "2", "--offset", "2"]);
+    assert_eq!(rest["rows"][0]["word"]["id"], 6);
+    assert_eq!(rest["rows"][1]["word"]["id"], 7);
+    assert!(rest["next_offset"].is_null());
+    assert_eq!(
+        timing(&["--from-us", "500000", "--to-us", "1500000"])["matched"],
+        2
+    );
+    let loaded = spec(
+        "read-transcript-segment",
+        json!({"recording":"take","segment":3,"word":7}),
+    );
+    assert_eq!(loaded["focus_word"], 7);
+    assert_eq!(loaded["words"][0]["start_us"], loaded["words"][0]["end_us"]);
+    fail(&[
+        "read-transcript-segment",
+        PROJECT,
+        "--spec",
+        r#"{"recording":"take","segment":2,"word":7}"#,
+        "--if-revision",
+        &revision(),
+    ]);
+    fail(&[
+        "check-transcript-timing",
+        PROJECT,
+        "take",
+        "--if-revision",
+        "0",
+    ]);
+    fail(&[
+        "check-transcript-timing",
+        PROJECT,
+        "take",
+        "--from-us",
+        "500000",
+        "--if-revision",
+        &revision(),
+    ]);
+    fail(&[
+        "check-transcript-timing",
+        PROJECT,
+        "take",
+        "--limit",
+        "51",
+        "--if-revision",
+        &revision(),
+    ]);
+    assert_eq!(fs::read(path).unwrap(), saved);
+}
+
+#[test]
+fn transcript_timing_pages_long_segments_and_focuses_exact_late_word() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    let file = workspace.0.join(PROJECT);
+    support::transcript::recording(&file);
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let make =
+        |words: Vec<Value>| json!({"segments":[{"start":0,"end":1,"text":"." , "words":words}]});
+    let path = workspace.0.join("long.json");
+    let no_words = make(vec![]);
+    fs::write(&path, no_words.to_string()).unwrap();
+    video(&[
+        "import-transcript",
+        PROJECT,
+        "take",
+        "long.json",
+        "--if-revision",
+        "0",
+    ]);
+    let empty = video(&[
+        "check-transcript-timing",
+        PROJECT,
+        "take",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(empty["timing"]["total_words"], 0);
+    assert_eq!(empty["timing"]["rows"], json!([]));
+    video(&["undo", PROJECT, "--if-revision", "1"]);
+    fs::write(
+        &path,
+        make(
+            (0..140)
+                .map(|_| json!({"word":"t","start":0.5,"end":0.5}))
+                .collect(),
+        )
+        .to_string(),
+    )
+    .unwrap();
+    video(&[
+        "import-transcript",
+        PROJECT,
+        "take",
+        "long.json",
+        "--if-revision",
+        "2",
+    ]);
+    let page = video(&[
+        "check-transcript-timing",
+        PROJECT,
+        "take",
+        "--offset",
+        "139",
+        "--limit",
+        "1",
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(page["timing"]["matched"], 140);
+    assert!(page["timing"]["next_offset"].is_null());
+    assert_eq!(page["timing"]["rows"][0]["word"]["id"], 140);
+    let loaded = video(&[
+        "read-transcript-segment",
+        PROJECT,
+        "--spec",
+        r#"{"recording":"take","segment":1,"word":140}"#,
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(loaded["word_offset"], 12);
+    assert_eq!(loaded["words"][127]["id"], 140);
+    assert_eq!(loaded["focus_word"], 140);
+}
+
+#[test]
 fn episode_speech_keeps_the_preferred_take_and_corrects_words_without_recutting() {
     let workspace = Workspace::new();
     workspace.create_project();

@@ -4,7 +4,7 @@ use liris::{
     Document, ProjectEdit, ProjectError, ProjectFile,
     recordings::{
         RecordingEdit,
-        transcript::{Segment, SegmentCorrection, SegmentId},
+        transcript::{Segment, SegmentCorrection, SegmentId, WordId},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,7 @@ const SEGMENT_WORD_LIMIT: usize = 128;
 pub(crate) struct Read {
     recording: String,
     segment: SegmentId,
+    word: Option<WordId>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -51,9 +52,29 @@ fn header(segment: &Segment) -> Value {
 pub(super) fn read(doc: &Document, revision: u64, request: Read) -> Result<Value, ProjectError> {
     let segment =
         selected(doc, &request.recording, request.segment).map_err(ProjectError::InvalidEdit)?;
-    let words = &segment.words[..segment.words.len().min(SEGMENT_WORD_LIMIT)];
+    let offset = request
+        .word
+        .map(|id| {
+            segment
+                .words
+                .iter()
+                .position(|word| word.id == id)
+                .map(|position| {
+                    position
+                        .saturating_sub(SEGMENT_WORD_LIMIT / 2)
+                        .min(segment.words.len().saturating_sub(SEGMENT_WORD_LIMIT))
+                })
+                .ok_or_else(|| {
+                    ProjectError::InvalidEdit(
+                        "This word does not belong to the requested transcript segment".into(),
+                    )
+                })
+        })
+        .transpose()?
+        .unwrap_or(0);
+    let words = &segment.words[offset..(offset + SEGMENT_WORD_LIMIT).min(segment.words.len())];
     Ok(
-        json!({"revision":revision,"recording":request.recording,"segment":header(segment),"words":words}),
+        json!({"revision":revision,"recording":request.recording,"segment":header(segment),"words":words,"word_offset":offset,"focus_word":request.word}),
     )
 }
 

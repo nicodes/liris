@@ -82,6 +82,29 @@ const EpisodeStudio = (() => {
           <label>Minimum transcript gap (seconds)<input type="number" name="pause" min="0" step="0.1"></label>
           <button type="submit">Find passages</button>
         </form>
+        <details id="video-episode-timing-panel">
+          <summary>Check word timing</summary>
+          <form id="video-episode-timing-query">
+            <div class="episode-actions">
+              <label>Issue type<select name="kind"><option value="zero">Zero duration</option><option value="overlap">Timing overlaps</option><option value="all">Both issues</option></select></label>
+              <label><input name="approved" type="checkbox"> Approved cut only</label>
+              <label>Approved clip<select name="clip"><option value="">All clips</option></select></label>
+            </div>
+            <details><summary>Source range</summary>
+              <div class="episode-actions">
+                <label>From source (µs)<input name="from" type="number" min="0" max="9007199254740991" step="1"></label>
+                <label>To source (µs)<input name="to" type="number" min="1" max="9007199254740991" step="1"></label>
+              </div>
+            </details>
+            <button type="submit">Check selected recording</button>
+          </form>
+          <p id="video-episode-timing-status" role="status"></p>
+          <ol id="video-episode-timing-results" aria-label="Word timing findings"></ol>
+          <div class="episode-actions" id="video-episode-timing-paging" hidden>
+            <button id="video-episode-timing-previous" type="button">Previous timing results</button>
+            <button id="video-episode-timing-next" type="button">Next timing results</button>
+          </div>
+        </details>
         <ul id="video-episode-speech-results" aria-label="Matches and gaps"></ul>
         <form id="video-episode-speech-range" class="episode-actions">
           <label>First word ID<input name="first" type="number" min="1" step="1"></label>
@@ -540,6 +563,7 @@ const EpisodeStudio = (() => {
     recording.replaceChildren(...sources.map(item => new Option(item.path,item.id)))
     if (sources.some(item => item.id === selected)) recording.value = selected
     if (!sources.length) recording.replaceChildren(new Option('No recording with a transcript',''))
+    syncTiming()
     el('speech-brief').hidden = Boolean(state?.draft)
     el('speech-trim').hidden = !choices.length
     const choice = el('speech-trim').elements.choice, prior = choice.value
@@ -720,7 +744,7 @@ const EpisodeStudio = (() => {
     el('speech-proof').textContent = `${results.matches.length} matching passages · ${results.pauses.length} gaps${results.more_matches || results.more_pauses ? ' · Results limited' : ''}`
   }
 
-  let loadedSegment, segmentReview
+  let loadedSegment, segmentReview, timingPage
 
   function invalidateSegmentReview() {
     segmentReview = undefined
@@ -751,10 +775,11 @@ const EpisodeStudio = (() => {
     el('segment-words').hidden = data.words.length===0
     el('segment-word-count').textContent = data.words.length===data.segment.word_count
       ? `${data.words.length} existing words.`
-      : `Showing ${data.words.length} of ${data.segment.word_count} words. Other word IDs can be corrected with the CLI.`
+      : `Showing words ${data.word_offset+1}–${data.word_offset+data.words.length} of ${data.segment.word_count}.`
     el('segment-word-fields').replaceChildren(...data.words.map(word => {
       const fieldset = node('fieldset')
       fieldset.className = 'episode-actions'
+      fieldset.dataset.wordId = word.id
       fieldset.append(node('legend', `Word ${word.id}`))
       for (const [field, title, type] of [['text','Text','text'],['start_us','Start (µs)','number'],['end_us','End (µs)','number']]) {
         const label = node('label',title), input = node('input')
@@ -815,6 +840,97 @@ const EpisodeStudio = (() => {
     target.hidden = false
   }
 
+  function clearTiming(message='') {
+    timingPage=undefined
+    el('timing-status').textContent=message
+    el('timing-results').replaceChildren()
+    el('timing-paging').hidden=true
+  }
+
+  function syncTiming() {
+    if (timingPage && timingPage.revision!==doc.revision) clearTiming('The project changed. Run the word timing check again.')
+    const form=el('timing-query')
+    const clip=form.elements.clip
+    const remembered=clip.value
+    const recording=el('speech-search').elements.recording.value
+    const ids=(state?.program?.clips || []).map(row=>row.clip || row)
+      .filter(item=>item.source.recording===recording).map(item=>item.id)
+    const signature=JSON.stringify(ids)
+    if (clip.dataset.ids!==signature) {
+      clip.replaceChildren(new Option('All clips',''),...ids.map(id=>new Option(id,id)))
+      if (ids.includes(remembered)) clip.value=remembered
+      clip.dataset.ids=signature
+    }
+    for (const field of form.querySelectorAll('input,select')) field.disabled=Boolean(pending)
+    clip.disabled ||= !ids.length
+    form.querySelector('button').disabled=Boolean(pending) || !recording
+    el('timing-previous').disabled=Boolean(pending) || !timingPage?.result.offset
+    el('timing-next').disabled=Boolean(pending) || timingPage?.result.next_offset==null
+  }
+
+  function openTimingWord(row, queryRevision, recording) {
+    if (pending || queryRevision!==doc.revision || recording!==el('speech-search').elements.recording.value) return
+    if (loadedSegment?.revision===doc.revision) {
+      const patch=segmentPatch().patch
+      if (patch.words.length || Object.keys(patch).length>2) {
+        el('timing-status').textContent='Review or reload the current segment before opening another word.'
+        return
+      }
+    }
+    el('segment-correction').open=true
+    el('segment-load').elements.segment.value=row.segment
+    requestSegmentCorrection({action:'read_segment',segment:{recording,segment:row.segment,word:row.word.id}})
+  }
+
+  function showTiming(result, queryRevision, query) {
+    timingPage={result,revision:queryRevision,query}
+    const stamp=range=>range.start_us===range.end_us ? `${range.start_us} µs` : `${range.start_us}–${range.end_us} µs`
+    const format=result.matched ? `Showing ${result.offset+1}–${result.offset+result.rows.length} of ${result.matched}.` : 'No matching timing issues.'
+    el('timing-status').textContent=`${format} ${result.counts.zero} zero duration · ${result.counts.overlap} overlaps · ${result.counts.in_approved} in the approved cut across ${result.counts.approved_occurrences} occurrences.`
+    el('timing-results').replaceChildren(...result.rows.map(row=>{
+      const item=node('li')
+      const button=node('button',`Review word ${row.word.id} in segment ${row.segment}`)
+      button.type='button'
+      button.onclick=()=>openTimingWord(row,queryRevision,result.recording)
+      const neighbor=words=>words.map(item=>item.text).join(' ')
+      const line=[neighbor(row.before),`[${row.word.text}]`,neighbor(row.after)].filter(Boolean).join(' ')
+      const issue=row.kind==='zero' ? 'Zero duration' : `Overlap with word ${row.earlier.id} in segment ${row.earlier.segment}`
+      item.append(node('p',`${line} · ${issue} at source ${stamp(row.affected)}`),button)
+      if (row.approved.length) {
+        const list=node('ul')
+        for (const occurrence of row.approved) {
+          list.append(node('li',`${occurrence.clip} · Source ${stamp(occurrence.source_range)} · Episode ${stamp(occurrence.episode_range)} · ${occurrence.speed.numerator}/${occurrence.speed.denominator}×`))
+        }
+        item.append(list)
+      }
+      return item
+    }))
+    el('timing-paging').hidden=result.offset===0 && result.next_offset==null
+    syncTiming()
+  }
+
+  async function requestTiming(query) {
+    if (!context || pending || !query.recording) return
+    const origin=context, revision=doc.revision
+    pending=origin
+    el('timing-status').textContent='Checking saved word timing…'
+    syncTiming()
+    try {
+      const response=await fetch(`${origin.prefix}/speech?revision=${revision}`,{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'timing',query}),
+      })
+      if (response.status===409) await reloadState()
+      const data=await jsonReply(response)
+      if (origin!==context || query.recording!==el('speech-search').elements.recording.value) return
+      if (revision!==doc.revision || revision!==data.revision) throw Error('The project changed. Run the word timing check again.')
+      showTiming(data.timing,revision,query)
+    } catch(error) {
+      if (origin===context) clearTiming(error.message)
+    } finally {
+      if (pending===origin) {pending=null;syncTiming();sync()}
+    }
+  }
+
   async function requestSegmentCorrection(payload) {
     if (!context || pending) return
     const origin = context, revision = doc.revision
@@ -846,6 +962,12 @@ const EpisodeStudio = (() => {
           }
           fillSegment(data)
           status.textContent = `Segment ${data.segment.id} loaded.`
+          if (data.focus_word) {
+            el('segment-words').open = true
+            const field = el('segment-word-fields').querySelector(`[data-word-id="${data.focus_word}"]`)
+            field?.querySelector('[data-field="start_us"]')?.focus()
+            status.textContent = `Segment ${data.segment.id}, word ${data.focus_word} loaded.`
+          }
         } else {
           if (JSON.stringify(segmentPatch())!==JSON.stringify(payload.correction)) {
             status.textContent = 'The correction changed. Preview the latest values.'
@@ -977,6 +1099,7 @@ const EpisodeStudio = (() => {
         pending = null
         el('dialog').setAttribute('aria-busy','false')
         if (input.action!=='read' && input.action!=='preview_picture_hold') sync()
+        else if (origin === context && el('dialog').open) syncTiming()
       }
     }
   }
@@ -988,6 +1111,7 @@ const EpisodeStudio = (() => {
       return
     }
     EpisodeAudioStudio.sync({prefix:projectPrefix,revision:doc.revision})
+    syncTiming()
     updateReviewSelection()
     if (state && state.revision !== doc.revision) request({action:'read'})
   }
@@ -1008,6 +1132,7 @@ const EpisodeStudio = (() => {
       el('preview').hidden = true
       el('status').textContent = ''
       clearSpeech()
+      clearTiming()
       render()
       el('dialog').showModal()
       EpisodeAudioStudio.sync({prefix:projectPrefix,revision:doc.revision})
@@ -1027,6 +1152,7 @@ const EpisodeStudio = (() => {
       holdDrafts.clear()
       el('open').focus()
       clearSpeech()
+      clearTiming()
       EpisodeAudioStudio.sync(null)
     })
     el('proposal').addEventListener('submit', event => {
@@ -1056,6 +1182,25 @@ const EpisodeStudio = (() => {
     el('discard-all').addEventListener('click', () => request({action:'edit',edit:{action:'discard_all_replacements'}}))
     el('speech-search').elements.recording.addEventListener('change', clearSpeech)
     el('speech-search').elements.recording.addEventListener('change', syncSegmentCorrection)
+    el('speech-search').elements.recording.addEventListener('change',()=>{clearTiming();syncTiming()})
+    el('timing-query').addEventListener('input',()=>{clearTiming();syncTiming()})
+    el('timing-query').addEventListener('submit',event=>{
+      event.preventDefault()
+      const fields=event.currentTarget.elements
+      requestTiming({recording:el('speech-search').elements.recording.value,
+        kind:fields.kind.value,approved_only:fields.approved.checked,clip:fields.clip.value||null,
+        from_us:fields.from.value===''?null:fields.from.valueAsNumber,
+        to_us:fields.to.value===''?null:fields.to.valueAsNumber,offset:0})
+    })
+    el('timing-previous').addEventListener('click',()=>{
+      if (timingPage?.revision===doc.revision)
+        requestTiming({...timingPage.query,offset:Math.max(0,timingPage.result.offset-timingPage.result.limit)})
+    })
+    el('timing-next').addEventListener('click',()=>{
+      if (timingPage?.revision===doc.revision && timingPage.result.next_offset!==null)
+        requestTiming({...timingPage.query,offset:timingPage.result.next_offset})
+    })
+
     el('segment-load').addEventListener('submit', event => {
       event.preventDefault()
       const ready = event.currentTarget.elements.segment.valueAsNumber

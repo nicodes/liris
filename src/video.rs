@@ -70,6 +70,7 @@ pub(super) const VERBS: &[&str] = &[
     "transcribe-recording",
     "preview-transcript-alignment",
     "search-speech",
+    "check-transcript-timing",
     "preview-speech-range",
     "correct-transcript-word",
     "read-transcript-segment",

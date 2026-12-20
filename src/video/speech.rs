@@ -3,16 +3,18 @@ use std::path::Path;
 use crate::{Result, argument, option};
 use liris::{
     ProjectEdit, ProjectError, ProjectFile,
-    episode::{SpeechSearch, SpeechSelection},
+    episode::{SpeechSearch, SpeechSelection, WordTimingQuery},
     recordings::{RecordingEdit, transcript::WordId},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 mod segment;
+mod timing;
 
 pub(crate) const VERBS: &[&str] = &[
     "search-speech",
+    timing::VERB,
     "preview-speech-range",
     "correct-transcript-word",
     "read-transcript-segment",
@@ -24,6 +26,7 @@ pub(crate) const MAX_BODY: usize = 16 * 1024;
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
+    Timing { query: WordTimingQuery },
     Search { search: SpeechSearch },
     Preview { preview: Preview },
     Correct { correction: Correction },
@@ -58,6 +61,9 @@ pub(crate) struct Correction {
 }
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
+    if verb == timing::VERB {
+        return Some(timing::describe());
+    }
     let (behavior, spec) = match verb {
         "search-speech" => (
             "Find exact normalized transcript phrases and timestamp gaps for comparison.",
@@ -118,6 +124,9 @@ liris video correct-transcript-segment episode.json --spec "$apply" --if-revisio
 }
 
 pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
+    if verb == timing::VERB {
+        return timing::run(args);
+    }
     let invalid = || format!("Invalid arguments. Run liris video describe {verb}");
     let [path, flags @ ..] = args else {
         return Err(invalid());
@@ -182,6 +191,14 @@ pub(crate) fn execute(
         });
     }
     match request {
+        Request::Timing { query } => {
+            let report = snapshot
+                .document
+                .check_word_timing(&query)
+                .map_err(ProjectError::InvalidEdit)?;
+            Ok(json!({"revision":revision,"timing":report}))
+        }
+
         Request::ReadSegment { segment: request } => {
             segment::read(&snapshot.document, revision, request)
         }

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0bff239bd81586273573aec330aaecf22fb953d009f769a354af1ebd442d9535 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8b915de119d97d96869fe87e6c93c406603d67e44a893d33594875041a9b0b03 -->
 
 # Liris
 
@@ -317,6 +317,18 @@ liris photo develop catalog.json ridge --clear-master-curve --if-revision 4
 ```
 
 The curve works on rendered sRGB code-value luma and preserves chroma within gamut. Reset just the curve or reset the whole development. The original and earlier placed layers stay unchanged. Ordinary PNG and JPEG exports include the rendered adjustments. XMP sidecars omit the native curve and local masks.
+
+### Check saved transcript word timing
+
+In **Video → Episode cut → Speech**, choose the recording and open **Check word timing**. The default lists words whose start and end stamps are equal. Read each occurrence’s source and approved episode positions, or select **Review word** to open the exact word in the existing segment editor. The check never edits timing.
+
+```text
+liris video check-transcript-timing episode.json take --if-revision 8
+liris video check-transcript-timing episode.json take --approved-only true --limit 20 --if-revision 8
+liris video check-transcript-timing episode.json take --kind overlap --clip fast --min-overlap-us 40000 --if-revision 8
+```
+
+Each approved repeat is shown separately at its own speed-mapped position. A zero stamp counts at a clip’s start and is excluded from its end. Use `next_offset` from the report as the next request’s `--offset` with the same revision and filters.
 
 ### Leave a project note
 

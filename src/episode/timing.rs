@@ -146,6 +146,17 @@ pub(super) fn resolve<'a>(
     })
 }
 
+pub(super) fn audio_output_us(clip: &ResolvedEpisodeClip, source_us: u64) -> u64 {
+    let speed = clip.clip.speed.unwrap_or(RecordingRational {
+        numerator: 1,
+        denominator: 1,
+    });
+    let src_offset = u128::from(source_us - clip.clip.source.start_us);
+    let start = u128::from(clip.start_sample) * 1_000_000 * u128::from(speed.numerator);
+    let offset = src_offset * u128::from(speed.denominator) * u128::from(EPISODE_SAMPLE_RATE);
+    ((start + offset) / (u128::from(speed.numerator) * u128::from(EPISODE_SAMPLE_RATE))) as u64
+}
+
 pub(crate) fn picture_source_phase(
     clip: &ResolvedEpisodeClip,
     clock: RecordingRational,

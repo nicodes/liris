@@ -14,8 +14,10 @@ pub use publication::{
 mod picture;
 pub use picture::PictureHoldPreview;
 mod timing;
+mod word_timing;
 pub use speech::{SpeechEvidence, SpeechPause, SpeechSearch, SpeechSearchResults, SpeechSelection};
 pub(crate) use timing::picture_source_phase;
+pub use word_timing::{TimingKind, WordTimingQuery, WordTimingReport};
 
 use std::{collections::HashSet, sync::Arc};
 

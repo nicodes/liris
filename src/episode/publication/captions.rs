@@ -1,6 +1,9 @@
 use serde::Serialize;
 
-use super::super::{EPISODE_SAMPLE_RATE, EpisodeResolution, ResolvedEpisodeClip, SourceRange};
+use super::super::{
+    EPISODE_SAMPLE_RATE, EpisodeResolution, ResolvedEpisodeClip, SourceRange,
+    timing::audio_output_us as movie_time,
+};
 use crate::{
     Document,
     recordings::{
@@ -38,17 +41,6 @@ pub(super) fn sample_us(sample: u64) -> u64 {
 pub(crate) fn frame_at_or_after(us: u64, clock: RecordingRational) -> u32 {
     (u128::from(us) * u128::from(clock.numerator))
         .div_ceil(1_000_000 * u128::from(clock.denominator)) as u32
-}
-
-fn movie_time(clip: &ResolvedEpisodeClip, source_us: u64) -> u64 {
-    let speed = clip.clip.speed.unwrap_or(RecordingRational {
-        numerator: 1,
-        denominator: 1,
-    });
-    let src_offset = u128::from(source_us - clip.clip.source.start_us);
-    let start = u128::from(clip.start_sample) * 1_000_000 * u128::from(speed.numerator);
-    let offset = src_offset * u128::from(speed.denominator) * u128::from(EPISODE_SAMPLE_RATE);
-    ((start + offset) / (u128::from(speed.numerator) * u128::from(EPISODE_SAMPLE_RATE))) as u64
 }
 
 fn layout(text: &str) -> String {
