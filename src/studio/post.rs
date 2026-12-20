@@ -1378,6 +1378,7 @@ impl Studio {
                     &ProjectFile::new(path),
                     Some(revision),
                     request,
+                    None,
                 )
                 .map_err(ApiError::edit)?;
                 Ok(json_reply(StatusCode::OK, result))

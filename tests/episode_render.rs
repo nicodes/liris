@@ -517,3 +517,189 @@ fn centered_episode_dissolve_preserves_the_cut_clock_and_approved_audio() {
     let c = bit("dissolve.mp4", 124);
     assert!(a + 30 < b && b + 30 < c, "{a} {b} {c}");
 }
+
+#[test]
+fn episode_shot_replacement_checks_local_identity_before_staging_and_applying() {
+    let Some(ffmpeg) =
+        std::env::var_os("LIRIS_FFMPEG").filter(|_| liris::CodecTools::discover().is_ok())
+    else {
+        return;
+    };
+    let project = Project::new();
+    for (name, color) in [("take.mov", "red"), ("alternate.mov", "blue")] {
+        let spectrum = format!("color=c={color}:s=64x48:r=20:d=1");
+        successful(
+            Command::new(&ffmpeg)
+                .current_dir(&project.0)
+                .args([
+                    "-v", "error", "-f", "lavfi", "-i", &spectrum, "-threads", "1", "-c:v",
+                    "mjpeg", "-pix_fmt", "yuvj444p", name,
+                ])
+                .output()
+                .unwrap(),
+        );
+    }
+    let file = "shot.json";
+    project.ok(&["new", file, "--width", "64", "--height", "48"]);
+    project.ok(&["set-timeline", file, "--fps", "20", "--frames", "12"]);
+    for (name, id, revision) in [
+        ("take.mov", "take", "1"),
+        ("alternate.mov", "alternate", "2"),
+    ] {
+        project.ok(&[
+            "attach-recording",
+            file,
+            name,
+            "--id",
+            id,
+            "--if-revision",
+            revision,
+        ]);
+    }
+    let proposal = json!({
+        "brief":{"audience":"Sample","target_duration_us":600000},
+        "clips":[
+            {"id":"first","reason":"Keep cut","source":{"recording":"take","start_us":150000,"end_us":550000}},
+            {"id":"second","reason":"Keep detail","source":{"recording":"take","start_us":0,"end_us":200000}}
+        ]
+    }).to_string();
+    project.ok(&[
+        "save-episode-draft",
+        file,
+        "--if-revision",
+        "3",
+        "--spec",
+        &proposal,
+    ]);
+    let decide = |revision: &str, id: &str| {
+        let decision = json!({"action":"decide","id":id,"decision":"accepted"}).to_string();
+        project.ok(&[
+            "edit-episode-choice",
+            file,
+            "--if-revision",
+            revision,
+            "--spec",
+            &decision,
+        ])
+    };
+    decide("4", "first");
+    decide("5", "second");
+    let original = project.ok(&["apply-episode", file, "--if-revision", "6"])["program"].clone();
+    let replacement = r#"{"action":"replace_source","id":"first","source":{"recording":"alternate","start_us":200000,"end_us":600000}}"#;
+    let replace = |rev: &str| {
+        project.run(&[
+            "edit-episode-choice",
+            file,
+            "--if-revision",
+            rev,
+            "--spec",
+            replacement,
+        ])
+    };
+    let raw = fs::read(project.0.join(file)).unwrap();
+    assert!(!replace("6").status.success());
+    let alternate = project.0.join("alternate.mov");
+    let moved = project.0.join("away.mov");
+    fs::rename(&alternate, &moved).unwrap();
+    let missing = replace("7");
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("is missing"));
+    assert_eq!(fs::read(project.0.join(file)).unwrap(), raw);
+    fs::rename(&moved, &alternate).unwrap();
+    let staged: Value = serde_json::from_slice(&successful(replace("7"))).unwrap();
+    assert_eq!(staged["program"], original);
+    assert_eq!(staged["draft"]["choices"][0]["decision"], "pending");
+    assert!(
+        !project
+            .run(&["apply-episode", file, "--if-revision", "8"])
+            .status
+            .success()
+    );
+    decide("8", "first");
+    let saved = fs::read(project.0.join(file)).unwrap();
+    let bytes = fs::read(&alternate).unwrap();
+    let mut changed = bytes.clone();
+    let last = changed.last_mut().unwrap();
+    *last ^= 1;
+    fs::write(&alternate, changed).unwrap();
+    let refused = project.run(&["apply-episode", file, "--if-revision", "9"]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("has changed"));
+    assert_eq!(fs::read(project.0.join(file)).unwrap(), saved);
+    fs::write(&alternate, bytes).unwrap();
+    let approved = project.ok(&["apply-episode", file, "--if-revision", "9"])["program"].clone();
+    assert_eq!(
+        approved["clips"][0]["clip"]["source"]["recording"],
+        "alternate"
+    );
+    assert_eq!(approved["clips"][1], original["clips"][1]);
+    for key in ["frame_count", "sample_count", "duration_us"] {
+        assert_eq!(approved[key], original[key]);
+    }
+    project.ok(&["undo", file, "--if-revision", "10"]);
+    assert_eq!(
+        project.ok(&["read-episode", file, "--if-revision", "11"])["program"],
+        original
+    );
+    project.ok(&["review-episode-draft", file, "--if-revision", "11"]);
+    let reject = r#"{"action":"decide","id":"first","decision":"rejected"}"#;
+    let blocked = project.run(&[
+        "edit-episode-choice",
+        file,
+        "--if-revision",
+        "12",
+        "--spec",
+        reject,
+    ]);
+    assert!(!blocked.status.success());
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("Discard"));
+
+    fs::rename(&alternate, &moved).unwrap();
+    let discard = r#"{"action":"discard_replacement","id":"first"}"#;
+    let discarded = project.ok(&[
+        "edit-episode-choice",
+        file,
+        "--if-revision",
+        "12",
+        "--spec",
+        discard,
+    ]);
+    assert_eq!(
+        discarded["draft"]["choices"][0]["clip"],
+        original["clips"][0]["clip"]
+    );
+    assert_eq!(discarded["draft"]["choices"][0]["decision"], "accepted");
+    project.ok(&[
+        "edit-episode-choice",
+        file,
+        "--if-revision",
+        "13",
+        "--spec",
+        reject,
+    ]);
+    let without_original = project.ok(&["apply-episode", file, "--if-revision", "14"]);
+    assert_eq!(
+        without_original["program"]["clips"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        without_original["program"]["clips"][0]["clip"],
+        original["clips"][1]["clip"]
+    );
+
+    decide("15", "first");
+    assert_eq!(
+        project.ok(&["apply-episode", file, "--if-revision", "16"])["program"],
+        original
+    );
+    let missing_again = replace("17");
+    assert!(!missing_again.status.success());
+    assert!(String::from_utf8_lossy(&missing_again.stderr).contains("is missing"));
+    assert_eq!(
+        project.ok(&["read-episode", file, "--if-revision", "17"])["program"],
+        original
+    );
+}

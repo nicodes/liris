@@ -109,6 +109,8 @@ pub struct EpisodeChoice {
     pub clip: EpisodeClip,
     pub decision: EpisodeDecision,
     pub locked: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    replacement_pending: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -161,6 +163,14 @@ pub enum EpisodeEdit {
         start_us: u64,
         end_us: u64,
     },
+    ReplaceSource {
+        id: String,
+        source: SourceRange,
+    },
+    DiscardReplacement {
+        id: String,
+    },
+    DiscardAllReplacements,
     TrimSpeech {
         id: String,
         selection: SpeechSelection,
@@ -404,6 +414,13 @@ impl Document {
             publication.validate()?;
         }
         if let Some(draft) = self.episode_draft() {
+            if draft.choices.iter().any(|choice| {
+                choice.replacement_pending && choice.decision == EpisodeDecision::Rejected
+            }) {
+                return Err(
+                    "Discard the staged replacement before rejecting its original shot".into(),
+                );
+            }
             self.validate_episode_proposal(
                 &draft.brief,
                 draft.choices.iter().map(|choice| &choice.clip),
@@ -468,6 +485,121 @@ impl Document {
         Ok(())
     }
 
+    pub(crate) fn episode_media_checks<'a>(
+        &'a self,
+        edit: &'a EpisodeEdit,
+    ) -> Result<Vec<&'a RecordingSource>, String> {
+        match edit {
+            EpisodeEdit::ReplaceSource { id, source } => {
+                self.validate_episode_replacement(id, source)?;
+                Ok(vec![self.recording(&source.recording)?])
+            }
+            EpisodeEdit::Apply => {
+                let Some(draft) = self.episode_draft() else {
+                    return Ok(Vec::new());
+                };
+                if draft
+                    .choices
+                    .iter()
+                    .any(|choice| choice.decision == EpisodeDecision::Pending)
+                {
+                    return Ok(Vec::new());
+                }
+                let mut changed = HashSet::new();
+                for choice in draft.choices.iter().filter(|choice| {
+                    choice.replacement_pending && choice.decision == EpisodeDecision::Accepted
+                }) {
+                    self.validate_replacement_constraints(choice, &choice.clip.source)?;
+                    changed.insert(choice.clip.source.recording.as_str());
+                }
+                Ok(self
+                    .recordings()
+                    .iter()
+                    .filter(|recording| changed.contains(recording.id.as_str()))
+                    .collect())
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    fn validate_episode_replacement(&self, id: &str, source: &SourceRange) -> Result<(), String> {
+        let draft = self.episode_draft().ok_or("Save an episode draft first")?;
+        let choice = &draft.choices[draft.index(id)?];
+        if choice.locked {
+            return Err(format!("Episode choice {id:?} is locked"));
+        }
+        if draft.choices.iter().any(|neighbor| {
+            neighbor.locked
+                && (matches!(&choice.clip.transition, EpisodeTransition::CrossDissolve { to, .. } if to == &neighbor.clip.id)
+                    || matches!(&neighbor.clip.transition, EpisodeTransition::CrossDissolve { to, .. } if to == id))
+        }) {
+            return Err("Unlock the other shot in the centered dissolve before replacing its source".into());
+        }
+        if choice.decision == EpisodeDecision::Rejected {
+            return Err("Include the shot before replacing its recording".into());
+        }
+        if source == &choice.clip.source
+            || source.recording == choice.clip.source.recording && !choice.replacement_pending
+        {
+            return Err(
+                "Choose a different linked recording or change the staged replacement range".into(),
+            );
+        }
+        self.validate_replacement_constraints(choice, source)
+    }
+
+    fn approved_shot<'a>(
+        program: &'a ApprovedEpisode,
+        id: &str,
+    ) -> Result<&'a EpisodeClip, String> {
+        program
+            .clips
+            .iter()
+            .find(|clip| clip.id == id)
+            .ok_or_else(|| format!("The approved original for shot {id:?} is unavailable"))
+    }
+
+    fn validate_replacement_constraints(
+        &self,
+        choice: &EpisodeChoice,
+        source: &SourceRange,
+    ) -> Result<(), String> {
+        use graphics::GraphicAnchor;
+        let id = &choice.clip.id;
+        let approved = Self::approved_shot(
+            self.episode_program()
+                .ok_or("Only a shot in the approved program can be replaced")?,
+            id,
+        )?;
+        source.validate(self)?;
+        let current = &choice.clip.source;
+        let length = source.end_us - source.start_us;
+        if length != current.end_us - current.start_us
+            || length != approved.source.end_us - approved.source.start_us
+            || choice.clip.speed != approved.speed
+        {
+            return Err("Replacement must keep the exact approved shot duration and speed".into());
+        }
+        let has_source_graphic = self.episode_graphics().iter().any(|item| {
+            if item.pin.is_some() {
+                return false;
+            }
+            match &item.spec.anchor {
+                GraphicAnchor::Clip { clip, .. } => {
+                    clip == id && source.start_us != approved.source.start_us
+                }
+                GraphicAnchor::Speech { clip, .. } => {
+                    clip == id && source.recording != approved.source.recording
+                }
+                _ => false,
+            }
+        });
+        if has_source_graphic {
+            return Err("Pin the shot's source-linked graphics to output time before replacing its recording".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn edit_episode(
         &mut self,
         edit: EpisodeEdit,
@@ -486,6 +618,7 @@ impl Document {
                         clip,
                         decision: EpisodeDecision::Pending,
                         locked: false,
+                        replacement_pending: false,
                     })
                     .collect();
                 if episode
@@ -522,12 +655,43 @@ impl Document {
         }
         match edit {
             EpisodeEdit::Save { .. } | EpisodeEdit::Review => {}
-            EpisodeEdit::Decide { id, decision } => draft.unlocked(&id)?.decision = decision,
+            EpisodeEdit::Decide { id, decision } => {
+                let choice = draft.unlocked(&id)?;
+                if decision == EpisodeDecision::Rejected && choice.replacement_pending {
+                    return Err(
+                        "Discard the staged replacement before rejecting its original shot".into(),
+                    );
+                }
+                choice.decision = decision;
+            }
+
             EpisodeEdit::Trim {
                 id,
                 start_us,
                 end_us,
             } => draft.trim_choice(self.recordings(), &id, start_us, end_us)?,
+            EpisodeEdit::ReplaceSource { id, source } => {
+                self.validate_episode_replacement(&id, &source)?;
+                let before = timing::coverage(&draft.brief, draft.included(), self.recordings()).2;
+                let choice = draft.unlocked(&id)?;
+                choice.clip.source = source;
+                choice.decision = EpisodeDecision::Pending;
+                choice.replacement_pending = true;
+                let after = timing::coverage(&draft.brief, draft.included(), self.recordings()).2;
+                if after.iter().any(|moment| !before.contains(moment)) {
+                    return Err("This replacement would exclude a protected moment".into());
+                }
+            }
+            EpisodeEdit::DiscardReplacement { id } => {
+                draft.discard_replacements(
+                    Some(&id),
+                    episode.program.as_ref(),
+                    self.recordings(),
+                )?;
+            }
+            EpisodeEdit::DiscardAllReplacements => {
+                draft.discard_replacements(None, episode.program.as_ref(), self.recordings())?;
+            }
             EpisodeEdit::TrimSpeech { id, selection } => {
                 let evidence = self.speech_range(&selection)?;
                 let choice = draft.unlocked(&id)?;
@@ -558,6 +722,7 @@ impl Document {
                     },
                     decision: EpisodeDecision::Pending,
                     locked: false,
+                    replacement_pending: false,
                 });
             }
             EpisodeEdit::Move { id, index } => draft.move_to(&id, index)?,
@@ -580,6 +745,13 @@ impl Document {
                 draft.choices[index].locked = locked;
             }
             EpisodeEdit::Apply => {
+                if draft.choices.iter().any(|choice| {
+                    choice.replacement_pending && choice.decision == EpisodeDecision::Rejected
+                }) {
+                    return Err(
+                        "Discard the staged replacement before rejecting its original shot".into(),
+                    );
+                }
                 if draft
                     .choices
                     .iter()
@@ -588,6 +760,11 @@ impl Document {
                     return Err(
                         "Accept or reject every draft choice before applying the episode".into(),
                     );
+                }
+                for choice in &draft.choices {
+                    if choice.replacement_pending && choice.decision == EpisodeDecision::Accepted {
+                        self.validate_replacement_constraints(choice, &choice.clip.source)?;
+                    }
                 }
                 let clips: Vec<_> = draft.included().cloned().collect();
                 if clips.is_empty() {
@@ -605,6 +782,9 @@ impl Document {
                 let mut timeline = self.require_timeline()?;
                 timeline.frames = program.frame_count;
                 self.set_timeline(timeline)?;
+                for choice in &mut draft.choices {
+                    choice.replacement_pending = false;
+                }
                 episode.program = Some(ApprovedEpisode {
                     brief: draft.brief.clone(),
                     clips,
@@ -616,12 +796,46 @@ impl Document {
             &draft.brief,
             draft.choices.iter().map(|choice| &choice.clip),
         )?;
-        timing::resolve(
-            &draft.brief,
-            draft.included(),
-            self.episode_clock()?,
-            self.recordings(),
-        )?;
+        let clock = self.episode_clock()?;
+        let resolved = timing::resolve(&draft.brief, draft.included(), clock, self.recordings())?;
+        if draft
+            .choices
+            .iter()
+            .any(|choice| choice.replacement_pending)
+        {
+            let approved = episode
+                .program
+                .as_ref()
+                .ok_or("The approved replacement sources are unavailable")?;
+            let originals = draft
+                .choices
+                .iter()
+                .filter(|choice| choice.decision != EpisodeDecision::Rejected)
+                .map(|choice| {
+                    let mut clip = choice.clip.clone();
+                    if choice.replacement_pending {
+                        clip.source
+                            .clone_from(&Self::approved_shot(approved, &clip.id)?.source);
+                    }
+                    Ok(clip)
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let fallback =
+                timing::resolve(&draft.brief, originals.iter(), clock, self.recordings()).map_err(
+                    |error| {
+                        format!(
+                            "The draft would prevent discarding its staged replacements: {error}"
+                        )
+                    },
+                )?;
+            if fallback
+                .uncovered_protected
+                .iter()
+                .any(|moment| !resolved.uncovered_protected.contains(moment))
+            {
+                return Err("The draft would prevent discarding its staged replacements without losing protected moments".into());
+            }
+        }
         draft.reviewed_revision = next;
         episode.draft = Some(draft);
         self.episode = Some(Arc::new(episode));
@@ -630,6 +844,41 @@ impl Document {
 }
 
 impl EpisodeDraft {
+    fn discard_replacements(
+        &mut self,
+        id: Option<&str>,
+        approved: Option<&ApprovedEpisode>,
+        recordings: &[RecordingSource],
+    ) -> Result<(), String> {
+        let program = approved.ok_or("The approved replacement sources are unavailable")?;
+        let before = timing::coverage(&self.brief, self.included(), recordings).2;
+        let mut discarded = false;
+        for choice in self
+            .choices
+            .iter_mut()
+            .filter(|choice| choice.replacement_pending && id.is_none_or(|id| choice.clip.id == id))
+        {
+            if choice.locked {
+                return Err(format!("Episode choice {:?} is locked", choice.clip.id));
+            }
+            let original = Document::approved_shot(program, &choice.clip.id)?;
+            choice.clip.source.clone_from(&original.source);
+            choice.decision = EpisodeDecision::Accepted;
+            choice.replacement_pending = false;
+            discarded = true;
+        }
+        if !discarded {
+            return Err("No staged replacement matches the requested discard".into());
+        }
+        let after = timing::coverage(&self.brief, self.included(), recordings).2;
+        if after.iter().any(|moment| !before.contains(moment)) {
+            return Err(
+                "Discard all staged replacements together to retain protected moments".into(),
+            );
+        }
+        Ok(())
+    }
+
     fn trim_choice(
         &mut self,
         recordings: &[RecordingSource],
@@ -638,7 +887,11 @@ impl EpisodeDraft {
         end_us: u64,
     ) -> Result<(), String> {
         let before = timing::coverage(&self.brief, self.included(), recordings).2;
-        let clip = &mut self.unlocked(id)?.clip;
+        let choice = self.unlocked(id)?;
+        if choice.replacement_pending {
+            return Err("Use Replace source to adjust the staged replacement range".into());
+        }
+        let clip = &mut choice.clip;
         clip.source.start_us = start_us;
         clip.source.end_us = end_us;
         let after = timing::coverage(&self.brief, self.included(), recordings).2;
@@ -705,3 +958,6 @@ fn check_text(value: &str, field: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod replacement_tests;

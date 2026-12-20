@@ -1735,6 +1735,9 @@ impl TryFrom<Vec<Value>> for EditBatch {
     }
 }
 
+/// An episode edit whose local recordings were verified at the expected revision.
+pub struct VerifiedEpisodeEdit(Box<crate::episode::EpisodeEdit>, u64);
+
 /// A project mutation. A successful mutation advances the revision exactly once.
 pub enum ProjectEdit {
     ImportPdf(crate::PdfInput, bool),
@@ -1766,6 +1769,7 @@ pub enum ProjectEdit {
     AssetLink(Box<crate::AssetLinkEdit>),
     Recording(crate::recordings::RecordingEdit),
     Episode(Box<crate::episode::EpisodeEdit>),
+    VerifiedEpisode(VerifiedEpisodeEdit),
     EpisodeBrand(crate::episode::brand::BrandEdit),
     ThumbnailCrop(crate::episode::thumbnail::ThumbnailCrop),
     EpisodeAudio(Option<Box<crate::episode::audio::EpisodeAudioSettings>>),
@@ -2653,6 +2657,69 @@ impl ProjectFile {
     /// History keeps up to 50 undo snapshots. If project data exceeds 32 MiB,
     /// it drops the oldest undo snapshots first, then the farthest redo
     /// snapshots, until the current document and remaining history fit.
+    /// Verify replacement media outside the write lock, then commit against the same revision.
+    pub fn update_episode(
+        &self,
+        revision: u64,
+        edit: crate::episode::EpisodeEdit,
+        media_root: Option<&Path>,
+    ) -> Result<Snapshot, ProjectError> {
+        use crate::{
+            episode::EpisodeEdit,
+            recordings::{RecordingRoot, RecordingStatus},
+        };
+        if !matches!(
+            &edit,
+            EpisodeEdit::ReplaceSource { .. } | EpisodeEdit::Apply
+        ) {
+            return self.update(Some(revision), ProjectEdit::Episode(Box::new(edit)));
+        }
+
+        let snapshot = self.read()?;
+        if snapshot.revision != revision {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        if snapshot
+            .document
+            .episode_draft()
+            .is_some_and(|draft| draft.reviewed_revision != revision)
+        {
+            return Err(ProjectError::InvalidEdit(
+                "The episode draft needs re-review against the current project revision".into(),
+            ));
+        }
+        let recordings = snapshot
+            .document
+            .episode_media_checks(&edit)
+            .map_err(ProjectError::InvalidEdit)?;
+        if recordings.is_empty() {
+            return self.update(Some(revision), ProjectEdit::Episode(Box::new(edit)));
+        }
+        let root = match media_root {
+            Some(path) => RecordingRoot::new(path),
+            None => RecordingRoot::from_env(),
+        }
+        .map_err(ProjectError::InvalidEdit)?;
+        for source in recordings {
+            let message = match root.status(source) {
+                RecordingStatus::Available => continue,
+                RecordingStatus::Missing => "is missing",
+                RecordingStatus::Changed => "has changed",
+                RecordingStatus::Unsafe => "could not be verified safely",
+            };
+            return Err(ProjectError::InvalidEdit(format!(
+                "Replacement recording {:?} {message}",
+                source.id
+            )));
+        }
+        self.update(
+            Some(revision),
+            ProjectEdit::VerifiedEpisode(VerifiedEpisodeEdit(Box::new(edit), revision)),
+        )
+    }
+
     pub fn update(
         &self,
         expected_revision: Option<u64>,
@@ -2711,6 +2778,8 @@ impl ProjectFile {
             edit,
             ProjectEdit::NamedVersion(ProjectVersionEdit::Restore { .. })
         );
+        let verified_episode_media = matches!(&edit, ProjectEdit::VerifiedEpisode(VerifiedEpisodeEdit(_, checked))
+            if Some(*checked) == expected_revision);
         match edit {
             ProjectEdit::EditInspectionHypothesis(edit) => {
                 if expected_revision.is_none() {
@@ -3117,10 +3186,22 @@ impl ProjectFile {
                 edited.validate().map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }
-            ProjectEdit::Episode(edit) => {
+            ProjectEdit::Episode(edit)
+            | ProjectEdit::VerifiedEpisode(VerifiedEpisodeEdit(edit, _)) => {
                 if expected_revision.is_none() {
                     return Err(ProjectError::InvalidEdit(
                         "Episode edits require an expected revision".into(),
+                    ));
+                }
+                if !verified_episode_media
+                    && !project
+                        .document
+                        .episode_media_checks(&edit)
+                        .map_err(ProjectError::InvalidEdit)?
+                        .is_empty()
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Verify replacement media before editing or applying the draft".into(),
                     ));
                 }
                 let mut edited = project.document.clone();

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 48035fa2c8e7bd3eab3851dce56c7fe30fd04f0686439a23bedce1b39d7c7dd8 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 07857104338047b61dee8e08fa83a79a34cdb03765f31b7a2d0504e73933666b -->
 
 # Liris
 
@@ -3231,6 +3231,18 @@ liris video read-episode speech.json
 ```
 
 Use `trim_speech` to adjust an existing choice by word IDs. Ordinary decision, move and lock actions work on the same draft. If recognition got a word wrong, `correct-transcript-word` changes the text while keeping the original media, timestamps and approved clip ranges.
+
+### Replace one approved shot
+
+In **Video → Episode cut → Review**, expand **Replace source** on an approved shot. Choose a different linked recording and enter a source range of exactly the same duration. The draft becomes Pending. Preview and accept the candidate to use it when you next apply the cut.
+
+```text
+liris video edit-episode-choice episode.json --if-revision 7 --media-root recordings --spec '{"action":"replace_source","id":"arrival","source":{"recording":"alternate","start_us":500000,"end_us":1500000}}'
+liris video edit-episode-choice episode.json --if-revision 8 --spec '{"action":"decide","id":"arrival","decision":"accepted"}'
+liris video apply-episode episode.json --if-revision 9 --media-root recordings
+```
+
+The existing cut remains approved while you work. Use **Discard replacement** to recover the original accepted shot, or **Discard all replacements** when their protected moments depend on one another. To remove the shot from the cut, discard its alternate first and then reject the original.
 
 ### Render an approved episode
 

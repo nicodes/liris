@@ -11,6 +11,7 @@ const EpisodeStudio = (() => {
   let reviewRequest
   let reviewAudioUrl
   let reviewMedia
+  const replacementDrafts = new Map()
 
   function dialog() {
     return `<dialog id="video-episode-dialog" aria-labelledby="video-episode-title">
@@ -37,6 +38,7 @@ const EpisodeStudio = (() => {
             <span id="video-episode-applied" hidden><span aria-hidden="true">✓ </span>Current cut applied</span>
             <button type="button" id="video-episode-review">Re-review latest revision</button>
             <button type="button" id="video-episode-apply">Apply approved choices</button>
+            <button type="button" id="video-episode-discard-all" hidden>Discard all replacements</button>
           </div>
         </div>
         <div id="video-episode-conflicts"></div>
@@ -198,7 +200,65 @@ const EpisodeStudio = (() => {
     return [heading, explanation, list]
   }
 
-  function choiceRow(choice, index, choices, stale, showTrim) {
+  function replacementEditor(clip, replacementPending, disabled, open) {
+    const {id, source} = clip
+    const candidates = (doc.recordings ?? []).filter(recording => replacementPending || recording.id !== source.recording)
+    if (!candidates.length) return null
+    const draft = replacementDrafts.get(id)
+    const details = node('details')
+    details.dataset.replaceEditor = id
+    details.open = open
+    const summary = node('summary', 'Replace source')
+    summary.dataset.reviewControl = 'replace-source'
+    const form = node('form')
+    form.className = 'episode-actions episode-replacement'
+    const picker = node('select')
+    picker.name = 'recording'
+    picker.required = true
+    picker.disabled = disabled
+    picker.dataset.reviewControl = 'replacement-recording'
+    picker.replaceChildren(new Option('Choose a linked recording', ''), ...candidates.map(recording =>
+      new Option(recording.path,recording.id)))
+    picker.value = candidates.some(item => item.id === draft?.recording) ? draft.recording : ''
+    const recording = node('label', 'Replacement recording')
+    recording.append(picker)
+    form.append(recording)
+    for (const [name,label] of [['start_us','Replacement start timecode'],['end_us','Replacement end timecode']]) {
+      const field = node('label', label)
+      const input = node('input')
+      Object.assign(input,{name,value:draft?.[name] ?? timecode(source[name]),type:'text',required:true,disabled})
+      input.dataset.reviewControl = 'replacement-' + name
+      field.append(input)
+      form.append(field)
+    }
+    const save = node('button', 'Save replacement')
+    save.type = 'submit'
+    save.disabled = disabled
+    save.dataset.reviewControl = 'save-replacement'
+    form.append(save)
+    form.addEventListener('input', () => {
+      const {start_us,end_us} = form.elements
+      replacementDrafts.set(id,{recording:picker.value,start_us:start_us.value,end_us:end_us.value})
+    })
+    form.addEventListener('submit', event => {
+      event.preventDefault()
+      const start_us = trimTime(form.elements.start_us.value,source.start_us)
+      const end_us = trimTime(form.elements.end_us.value,source.end_us)
+      if (!Number.isSafeInteger(start_us) || !Number.isSafeInteger(end_us) || end_us <= start_us) {
+        el('status').textContent = 'Enter replacement timecodes with the end after the start.'
+        return
+      }
+      if (end_us - start_us !== source.end_us - source.start_us) {
+        el('status').textContent = 'Keep the same source duration for the replacement.'
+        return
+      }
+      request({action:'edit',edit:{action:'replace_source', id, source:{recording:picker.value,start_us,end_us}}})
+    })
+    details.append(summary,form)
+    return details
+  }
+
+  function choiceRow(choice, index, choices, stale, showTrim, showReplacement) {
     const {clip, decision, locked} = choice
     const {id, source, reason} = clip
     const item = node('li')
@@ -234,11 +294,14 @@ const EpisodeStudio = (() => {
     const disabled = locked || stale
     buttons.append(
       action('Accept', {action:'decide', id, decision:'accepted'}, disabled || decision==='accepted'),
-      action('Reject', {action:'decide', id, decision:'rejected'}, disabled || decision==='rejected'),
+      action('Reject', {action:'decide', id, decision:'rejected'}, disabled || decision==='rejected' || choice.replacement_pending),
       action('Move up', {action:'move', id, index:index-1}, disabled || index===0 || choices[index-1]?.locked),
       action('Move down', {action:'move', id, index:index+1}, disabled || index===choices.length-1 || choices[index+1]?.locked),
       action(locked ? 'Unlock' : 'Lock', {action:'lock', id, locked:!locked}, stale),
     )
+    if (choice.replacement_pending) {
+      buttons.append(action('Discard replacement', {action:'discard_replacement',id},disabled))
+    }
     const details = node('details')
     details.open = showTrim
     const summary = node('summary', 'Trim range')
@@ -271,6 +334,10 @@ const EpisodeStudio = (() => {
     })
     details.append(form)
     item.append(buttons, details)
+    if (state?.program?.clips.some(row => row.clip.id === id) && decision !== 'rejected') {
+      const replacement = replacementEditor(clip,choice.replacement_pending,disabled,showReplacement)
+      if (replacement) item.append(replacement)
+    }
     const next = choices.slice(index + 1).find(candidate => candidate.decision !== 'rejected')
     const dissolve = clip.transition?.kind === 'cross_dissolve' ? clip.transition : null
     if (decision !== 'rejected' && (next || dissolve)) {
@@ -311,8 +378,9 @@ const EpisodeStudio = (() => {
     const focusId = list.contains(active) ? active.closest('li')?.dataset.clip : undefined
     const focusControl = active?.dataset.reviewControl
     const openTrims = new Set([...list.children].filter(row=>row.querySelector('details').open).map(row=>row.dataset.clip))
+    const openReplacements = new Set([...list.querySelectorAll('[data-replace-editor][open]')].map(details=>details.dataset.replaceEditor))
     if (!choices.some(choice => choice.clip.id === selectedClip)) selectedClip = choices[0]?.clip.id
-    list.replaceChildren(...choices.map((choice,index) => choiceRow(choice,index,choices,stale,openTrims.has(choice.clip.id))))
+    list.replaceChildren(...choices.map((choice,index) => choiceRow(choice,index,choices,stale,openTrims.has(choice.clip.id),openReplacements.has(choice.clip.id))))
     el('draft').hidden = !state?.draft
     el('empty').hidden = !state || Boolean(state.draft)
     el('draft-details').hidden = !state?.draft_preview
@@ -334,6 +402,9 @@ const EpisodeStudio = (() => {
     el('conflicts').replaceChildren(...protectedConflicts(state?.draft_preview))
     el('conflicts').hidden = !el('conflicts').childElementCount
     el('review').hidden = !stale
+    const replacements = choices.filter(choice => choice.replacement_pending)
+    el('discard-all').hidden = replacements.length < 2
+    el('discard-all').disabled = stale || replacements.some(choice => choice.locked)
     const eligible = state?.draft_preview && !stale && !choices.some(choice => choice.decision === 'pending')
       && choices.some(choice => choice.decision === 'accepted') && !state.draft_preview.uncovered_protected.length
     const program = state?.program
@@ -605,6 +676,13 @@ const EpisodeStudio = (() => {
         const firstLoad = !state
         const active = document.activeElement
         state = data
+        const replaced = input.action === 'edit' && input.edit.action === 'replace_source'
+        const discarded = input.action === 'edit' && input.edit.action === 'discard_replacement'
+        const discardedAll = input.action === 'edit' && input.edit.action === 'discard_all_replacements'
+        if (replaced || discarded) {
+          selectedClip = input.edit.id
+          replacementDrafts.delete(selectedClip)
+        } else if (discardedAll) replacementDrafts.clear()
         if (firstLoad) el('proposal-panel').open = !data.draft
         render()
         if (input.action==='edit') {
@@ -615,7 +693,10 @@ const EpisodeStudio = (() => {
           }
           if (input.edit.action === 'review' && active === el('review')) el('draft-title').focus({preventScroll:true})
           if (input.edit.action === 'apply' && active === el('apply')) el('draft-title').focus({preventScroll:true})
-          el('status').textContent = input.edit.action==='apply' ? 'Program applied.' : 'Draft saved.'
+          el('status').textContent = replaced ? 'Draft source replaced. Preview and accept it before applying.'
+            : discarded ? 'Replacement discarded. The original shot is accepted.'
+            : discardedAll ? 'Replacements discarded. The original shots are accepted.'
+            : input.edit.action==='apply' ? 'Program applied.' : 'Draft saved.'
           await reloadState()
         }
       }
@@ -668,6 +749,7 @@ const EpisodeStudio = (() => {
       el('dialog').setAttribute('aria-busy','false')
       clearReviewMedia()
       reviewMedia = null
+      replacementDrafts.clear()
       el('open').focus()
       clearSpeech()
       EpisodeAudioStudio.sync(null)
@@ -696,6 +778,7 @@ const EpisodeStudio = (() => {
     }
     el('review').addEventListener('click', () => request({action:'edit',edit:{action:'review'}}))
     el('apply').addEventListener('click', () => request({action:'edit',edit:{action:'apply'}}))
+    el('discard-all').addEventListener('click', () => request({action:'edit',edit:{action:'discard_all_replacements'}}))
     el('speech-search').elements.recording.addEventListener('change', clearSpeech)
     el('speech-range').addEventListener('input', () => { selectedSegment = undefined; clearSpeechMedia() })
     el('speech-search').addEventListener('submit', event => {

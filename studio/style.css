@@ -4355,6 +4355,10 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 .episode-actions { display: flex; flex-wrap: wrap; gap: .35rem; align-items: end; }
 .episode-actions label { display: grid; }
 .episode-actions input { width: 9rem; max-width: 100%; }
+.episode-replacement label { min-width: 0; max-width: 100%; }
+.episode-replacement select { width: min(14rem, 100%); }
+.episode-replacement { margin-block: .35rem; }
+
 #episode-render-dialog { width: min(40rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; }
 #episode-render-dialog .episode-render-caption-toggle { display: flex; align-items: center; gap: .35rem; }
 #episode-render-dialog .episode-render-caption-toggle input { width: auto; }
