@@ -20183,7 +20183,7 @@ const photoMaskGeometry={
 }
 
 function photoLocalMaskEditor() {
-  return `<details id="photo-develop-masks"><summary>Local exposure masks</summary>
+  return `<details id="photo-develop-masks"><summary>Local development masks</summary>
     <div class="photo-local-mask-actions">
       <button type="button" id="photo-mask-new-linear">+ Linear mask</button>
       <button type="button" id="photo-mask-new-radial">+ Radial mask</button>
@@ -20193,6 +20193,8 @@ function photoLocalMaskEditor() {
       <div class="photo-local-grid">
         <label>Name<input id="photo-local-mask-name" maxlength="160"></label>
         <label>Exposure (EV)<input id="photo-local-mask-exposure" type="number" min="-5" max="5" step="any"></label>
+        <label>Saturation<input id="photo-local-mask-saturation" type="number" min="-100" max="100" step="any"></label>
+        <label>Shadows<input id="photo-local-mask-shadows" type="number" min="-100" max="100" step="any"></label>
       </div>
       <div class="photo-local-checks">
         <label><input type="checkbox" id="photo-local-mask-visible">Enabled</label>
@@ -20229,6 +20231,9 @@ function photoLocalMaskProblem(masks) {
     if (!mask.name.trim() || [...mask.name].length>80 || /[\u0000-\u001f\u007f-\u009f]/u.test(mask.name))
       return 'Use a mask name of 1–80 printable characters.'
     if (!Number.isFinite(mask.exposure) || Math.abs(mask.exposure)>5) return 'Mask exposure must be between −5 and 5 EV.'
+    if (['saturation','shadows'].some(key=>!Number.isFinite(mask[key] ?? 0) || Math.abs(mask[key] ?? 0)>100))
+      return 'Mask saturation and shadows must be between −100 and 100.'
+
     for (const part of mask.components) {
       const positions=part.kind==='linear'?[...part.start,...part.end]:part.center
       if (positions.some(value=>!Number.isFinite(value)||value<0||value>1)) return 'Mask positions must be between 0 and 1.'
@@ -20271,6 +20276,8 @@ function syncPhotoLocalMasks(session,photo,blocked) {
   }
   set('photo-local-mask-name',mask.name)
   set('photo-local-mask-exposure',mask.exposure)
+  set('photo-local-mask-saturation',mask.saturation ?? 0)
+  set('photo-local-mask-shadows',mask.shadows ?? 0)
   set('photo-local-mask-visible',mask.visible!==false)
   set('photo-local-mask-invert',mask.invert===true)
   set('photo-mask-component-op',part.op ?? 'add')
@@ -20324,11 +20331,7 @@ function photoMaskOverlay(session,photo) {
 
 function beginPhotoMaskDraft(session) {
   const photo=libraryPhoto(session.id)
-  if (session.reset) {
-    session.patch=savedPhotoDevelopment(null)
-    session.masks=[]
-    session.reset=false
-  }
+  expandPhotoDevelopReset(session)
   session.masks ??=structuredClone(photo?.local_masks ?? [])
   session.original=false
   return session.masks
@@ -20402,6 +20405,8 @@ function setupPhotoLocalMasks() {
   const fields={
     'photo-local-mask-name':(event,mask)=>{mask.name=event.target.value},
     'photo-local-mask-exposure':(event,mask)=>{mask.exposure=event.target.valueAsNumber},
+    'photo-local-mask-saturation':(event,mask)=>{mask.saturation=event.target.valueAsNumber},
+    'photo-local-mask-shadows':(event,mask)=>{mask.shadows=event.target.valueAsNumber},
     'photo-local-mask-visible':(event,mask)=>{mask.visible=event.target.checked},
     'photo-local-mask-invert':(event,mask)=>{mask.invert=event.target.checked},
     'photo-mask-component-op':(event,mask,part)=>{part.op=event.target.value},
@@ -20416,7 +20421,7 @@ function setupPhotoLocalMasks() {
     const handle=event.target.dataset.photoMaskHandle, session=photoDevelopSession
     if (!handle || event.button!==0 || !session || session.applying || session.revision!==doc.revision) return
     event.preventDefault()
-    const previous={masks:session.masks&&structuredClone(session.masks),reset:session.reset,patch:{...session.patch}}
+    const previous={masks:session.masks&&structuredClone(session.masks),curve:session.curve,reset:session.reset,patch:{...session.patch}}
     session.maskDrag={id:event.pointerId,handle,previous,moved:false}
     overlay.setPointerCapture(event.pointerId)
   })
@@ -20444,12 +20449,145 @@ function setupPhotoLocalMasks() {
   overlay.addEventListener('lostpointercapture',event=>end(event,true))
   $('#photo-local-mask-discard-conflict').addEventListener('click',()=>{
     const session=photoDevelopSession, photo=libraryPhoto(session.id)
+    expandPhotoDevelopReset(session)
     session.masks=undefined
-    session.reset=false
     session.maskBase=photoMasksSignature(photo)
-    session.revision=doc.revision
+    reviewPhotoDevelopRevision(session,photo)
     session.message='Using the saved masks. Other draft settings were kept.'
     schedulePhotoDevelopPreview()
+  })
+}
+
+const photoNeutralCurve=[[0,0],[1,1]]
+const photoCurveSignature=photo=>JSON.stringify(photo?.master_curve ?? [])
+const photoCurve=(session,photo)=>session.reset ? [] : session.curve ?? photo?.master_curve ?? []
+const photoCurveConflict=(session,photo)=>(session.reset || session.curve!==undefined) &&
+  session.curveBase!==photoCurveSignature(photo)
+
+function photoCurveProblem(points) {
+  if (!points.length) return ''
+  return points.length<2 || points.length>12 || points.some(([x,y],i)=>
+    !Number.isFinite(x) || !Number.isFinite(y) || x<0 || x>1 || y<0 || y>1 ||
+    (i>0 && (x-points[i-1][0]<1/1024 || y<points[i-1][1])))
+    ? 'Use increasing input points at least 1/1024 apart, with nondecreasing output from 0 to 1.' : ''
+}
+
+function expandPhotoDevelopReset(session) {
+  if (!session.reset) return
+  session.patch=savedPhotoDevelopment(null)
+  session.masks=[]
+  session.curve=[]
+  session.reset=false
+}
+
+function reviewPhotoDevelopRevision(session,photo) {
+  if (photoMaskConflict(session,photo) || photoCurveConflict(session,photo)) return false
+  session.revision=doc.revision
+  session.maskBase=photoMasksSignature(photo)
+  session.curveBase=photoCurveSignature(photo)
+  return true
+}
+
+function photoToneCurveEditor() {
+  return `<details id="photo-master-curve"><summary>Master tone curve</summary>
+    <svg id="photo-master-curve-graph" viewBox="0 0 108 105" role="img" aria-label="Master tone curve from input luma to output luma"></svg>
+    <p class="muted">Input and output from 0 to 1. Black and white stay fixed.</p>
+    <div id="photo-master-curve-points"></div>
+    <div class="photo-local-mask-actions">
+      <button type="button" id="photo-master-curve-add">Add tone point</button>
+      <button type="button" id="photo-master-curve-clear">Reset curve</button>
+    </div>
+  </details>`
+}
+
+function photoToneSlopes(points) {
+  const h=points.slice(1).map(([x],i)=>x-points[i][0])
+  const sec=h.map((width,i)=>(points[i+1][1]-points[i][1])/width)
+  const end=(a,b,c,d)=>Math.max(0,Math.min(3*c,((2*a+b)*c-a*d)/(a+b)))
+  return points.map((_,i)=>{
+    if (sec.length===1) return sec[0]
+    if (i===0) return end(h[0],h[1],sec[0],sec[1])
+    if (i===h.length) return end(h[i-1],h[i-2],sec[i-1],sec[i-2])
+    if (!sec[i-1] || !sec[i]) return 0
+    const a=2*h[i]+h[i-1],b=h[i]+2*h[i-1]
+    return (a+b)/(a/sec[i-1]+b/sec[i])
+  })
+}
+
+function syncPhotoToneCurve(session,photo,blocked) {
+  const authored=photoCurve(session,photo), points=authored.length ? authored : photoNeutralCurve
+  const rows=$('#photo-master-curve-points'), invalid=photoCurveProblem(authored)
+  if (rows.children.length!==points.length-2) rows.innerHTML=points.slice(1,-1).map((_,i)=>`
+    <div class="photo-tone-point">
+      <label>Point ${i+1} input<input type="number" min="0" max="1" step="any" data-tone-index="${i+1}" data-tone-axis="0"></label>
+      <label>Point ${i+1} output<input type="number" min="0" max="1" step="any" data-tone-index="${i+1}" data-tone-axis="1"></label>
+      <button type="button" aria-label="Remove tone point ${i+1}" data-tone-remove="${i+1}">Remove</button>
+    </div>`).join('')
+  for (const input of rows.querySelectorAll('input')) {
+    const value=points[Number(input.dataset.toneIndex)][Number(input.dataset.toneAxis)]
+    if (input!==document.activeElement) input.value=Number.isFinite(value)?Number(value.toPrecision(6)):''
+    input.disabled=blocked
+  }
+  for (const button of rows.querySelectorAll('button')) button.disabled=blocked
+  $('#photo-master-curve-add').disabled=blocked || Boolean(invalid) || points.length>=12
+  $('#photo-master-curve-clear').disabled=blocked || !authored.length
+  const graph=$('#photo-master-curve-graph')
+  const plotted=invalid ? photoNeutralCurve : points, slopes=photoToneSlopes(plotted)
+  const loc=(x,y)=>`${4+100*x} ${101-97*y}`
+  let d=`M${loc(0,0)}`
+  for (let i=0;i<plotted.length-1;i++) {
+    const [x0,y0]=plotted[i],[x1,y1]=plotted[i+1], h=(x1-x0)/3
+    d+=` C${loc(x0+h,y0+h*slopes[i])} ${loc(x1-h,y1-h*slopes[i+1])} ${loc(x1,y1)}`
+  }
+  graph.replaceChildren(svgEl('path',{d:'M4 4 V101 H104 M4 101 L104 4',class:'photo-tone-axis'}),
+    svgEl('path',{d,class:'photo-tone-line'}),...plotted.map(([x,y])=>
+      svgEl('circle',{cx:4+100*x,cy:101-97*y,r:2,class:'photo-tone-knot'})))
+}
+
+function setupPhotoToneCurve() {
+  const edit=action=>{
+    const session=photoDevelopSession,photo=session&&libraryPhoto(session.id)
+    if (!photo || session.revision!==doc.revision || session.applying) return
+    expandPhotoDevelopReset(session)
+    const saved=photoCurve(session,photo)
+    session.curve=action(structuredClone(saved.length?saved:photoNeutralCurve))
+    session.original=false
+    session.message=''
+    schedulePhotoDevelopPreview()
+  }
+  const rows=$('#photo-master-curve-points')
+  rows.addEventListener('input',event=>{
+    const {toneIndex,toneAxis}=event.target.dataset
+    if (toneIndex) edit(points=>{points[Number(toneIndex)][Number(toneAxis)]=event.target.valueAsNumber;return points})
+  })
+  rows.addEventListener('click',event=>{
+    const index=Number(event.target.dataset.toneRemove)
+    if (!index) return
+    edit(points=>{points.splice(index,1);return points.length===2?[]:points})
+    $('#photo-master-curve-add').focus()
+  })
+  $('#photo-master-curve-add').addEventListener('click',()=>{
+    let index=1
+    edit(points=>{
+      for(let i=2;i<points.length;i++)
+        if(points[i][0]-points[i-1][0]>points[index][0]-points[index-1][0]) index=i
+      const [left,right]=points.slice(index-1,index+1)
+      const slopes=photoToneSlopes(points), dx=right[0]-left[0]
+      const y=(left[1]+right[1])/2+dx*(slopes[index-1]-slopes[index])/8
+      points.splice(index,0,[(left[0]+right[0])/2,Math.max(left[1],Math.min(right[1],y))])
+      return points
+    })
+    rows.querySelector(`[data-tone-index="${index}"]`)?.focus()
+  })
+  $('#photo-master-curve-clear').addEventListener('click',()=>edit(()=>[]))
+  $('#photo-master-curve-discard-conflict').addEventListener('click',()=>{
+    const session=photoDevelopSession,photo=libraryPhoto(session.id)
+    expandPhotoDevelopReset(session)
+    session.curve=undefined
+    session.curveBase=photoCurveSignature(photo)
+    reviewPhotoDevelopRevision(session,photo)
+    session.message='Using the saved curve. Other draft settings were kept.'
+    schedulePhotoDevelopPreview(0)
   })
 }
 
@@ -20472,6 +20610,7 @@ function photoDevelopDialog() {
           <input type="number" id="photo-develop-${key}" data-develop-field="${key}" min="${min}" max="${max}" step="${key==='temperature'?1:'any'}" value="${base}">
           <input type="range" id="photo-develop-${key}-slider" data-develop-field="${key}" aria-label="${name} slider" min="${min}" max="${max}" step="${step}" value="${base}">
         </div>`).join('')}
+        ${photoToneCurveEditor()}
         ${photoLocalMaskEditor()}
         <button type="button" id="photo-develop-reset">Reset development</button>
         <p class="muted">Adjustments use the library original. Changes apply to future placements.</p>
@@ -20482,6 +20621,7 @@ function photoDevelopDialog() {
       <div class="photo-library-actions">
         <button type="submit" form="photo-develop-form" id="photo-develop-apply" class="cta">Apply adjustments</button>
         <button type="button" id="photo-develop-review" hidden>Review latest</button>
+        <button type="button" id="photo-master-curve-discard-conflict" hidden>Use saved curve</button>
         <button type="button" id="photo-local-mask-discard-conflict" hidden>Use saved masks</button>
         <button type="button" id="photo-develop-discard" hidden>Discard draft</button>
       </div>
@@ -20494,7 +20634,7 @@ function savedPhotoDevelopment(photo) {
 }
 
 function pendingPhotoDevelopment(session) {
-  return session.reset || session.masks!==undefined || Object.keys(session.patch).length>0
+  return session.reset || session.masks!==undefined || session.curve!==undefined || Object.keys(session.patch).length>0
 }
 
 function photoDevelopValues(session,photo) {
@@ -20512,6 +20652,10 @@ function photoDevelopPatch(session) {
   if (session.masks!==undefined) {
     if (photoLocalMaskProblem(session.masks)) return null
     patch.masks=session.masks
+  }
+  if (session.curve!==undefined) {
+    if (photoCurveProblem(session.curve)) return null
+    patch.master_curve=session.curve
   }
   return patch
 }
@@ -20531,8 +20675,10 @@ function syncPhotoDevelop() {
   const values=photoDevelopValues(session,photo)
   const blocked=session.applying || !photo || mode!=='photo' || stale
   const conflict=Boolean(stale && photo && photoMaskConflict(session,photo))
+  const curveConflict=Boolean(stale && photo && photoCurveConflict(session,photo))
   const patch=photoDevelopPatch(session)
   syncPhotoLocalMasks(session,photo,blocked)
+  syncPhotoToneCurve(session,photo,blocked)
   const handles=$('#photo-mask-handles')
   handles.hidden=!photoMaskPart(session,photo)
   handles.disabled=session.original
@@ -20559,12 +20705,14 @@ function syncPhotoDevelop() {
   else if (!url) image.removeAttribute('src')
   image.alt=photo?`${photo.name}, ${session.original?'original':preview?'preview':'saved development'}`:''
   $('#photo-develop-apply').disabled=blocked || !dirty || !patch || !preview || Boolean(session.preview || session.maskDrag)
-  $('#photo-develop-reset').disabled=blocked || (!dirty&&!photo?.development&&!photo?.local_masks?.length)
+  $('#photo-develop-reset').disabled=blocked || (!dirty&&!photo?.development&&!photo?.master_curve&&!photo?.local_masks?.length)
   $('#photo-develop-cancel').disabled=session.applying
   $('#photo-develop-cancel').textContent=dirty?'Cancel':'Close'
   $('#photo-develop-retry').hidden=!session.error || stale || !dirty || !patch
   $('#photo-develop-retry').disabled=blocked || Boolean(session.preview)
-  $('#photo-develop-review').hidden=!stale || !photo || conflict
+  $('#photo-develop-review').hidden=!stale || !photo || conflict || curveConflict
+  $('#photo-master-curve-discard-conflict').hidden=!curveConflict
+  $('#photo-master-curve-discard-conflict').disabled=session.applying
   $('#photo-local-mask-discard-conflict').hidden=!conflict
   $('#photo-local-mask-discard-conflict').disabled=session.applying
   $('#photo-develop-review').disabled=session.applying
@@ -20573,9 +20721,10 @@ function syncPhotoDevelop() {
   const status=$('#photo-develop-status')
   const saved=savedPhotoDevelopment(photo)
   status.textContent=!photo?'This photo was removed. Close or discard the draft.'
+    : curveConflict?'The saved curve changed while you were editing. Use the saved curve to keep other draft settings, or discard the whole draft.'
     : conflict?'The saved masks changed while you were editing. Use the saved masks to keep other draft settings, or discard the whole draft.'
       : stale?`The photo changed. Saved settings are ${saved.exposure} EV, ${saved.temperature} K and tint ${saved.tint}. Review to keep only your changes.`
-      : !patch?(session.masks && photoLocalMaskProblem(session.masks) || 'Enter values within the ranges shown. Temperature must be a whole number.')
+      : !patch?(session.curve && photoCurveProblem(session.curve) || session.masks && photoLocalMaskProblem(session.masks) || 'Enter values within the ranges shown. Temperature must be a whole number.')
         : session.error || (session.preview?'Preparing preview…':session.message)
   status.hidden=!status.textContent
 }
@@ -20634,6 +20783,7 @@ function photoDevelopmentChanged() {
     if (!pendingPhotoDevelopment(session) && !session.applying) {
       session.revision=doc.revision
       session.maskBase=photoMasksSignature(libraryPhoto(session.id))
+      session.curveBase=photoCurveSignature(libraryPhoto(session.id))
     }
   }
   syncPhotoDevelop()
@@ -20643,8 +20793,9 @@ function openPhotoDevelop() {
   const library=photoLibrarySession, photo=libraryPhoto(library?.photo)
   if (mode!=='photo' || !photo || library.draft || library.saving || busy || photoDevelopSession) return
   photoDevelopSession={id:photo.id,revision:doc.revision,patch:{},message:'',error:'',original:false,
-    maskBase:photoMasksSignature(photo),handles:true}
+    maskBase:photoMasksSignature(photo),curveBase:photoCurveSignature(photo),handles:true}
   $('#photo-develop-masks').open=Boolean(photo.local_masks?.length)
+  $('#photo-master-curve').open=Boolean(photo.master_curve?.length)
   syncPhotoDevelop()
   $('#photo-develop-dialog').showModal()
   $('#photo-develop-exposure').focus()
@@ -20663,7 +20814,9 @@ async function applyPhotoDevelopment(event) {
     if (saved && photoDevelopSession===session) {
       session.patch={}
       session.masks=undefined
+      session.curve=undefined
       session.maskBase=photoMasksSignature(libraryPhoto(session.id))
+      session.curveBase=photoCurveSignature(libraryPhoto(session.id))
       session.reset=false
       session.revision=doc.revision
       session.original=false
@@ -20679,17 +20832,13 @@ async function applyPhotoDevelopment(event) {
 
 function setupPhotoDevelopment() {
   setupPhotoLocalMasks()
+  setupPhotoToneCurve()
   const dialog=$('#photo-develop-dialog'),form=$('#photo-develop-form')
   $('#photo-library-develop').addEventListener('click',openPhotoDevelop)
   form.addEventListener('input',event=>{
     const session=photoDevelopSession, key=event.target.dataset.developField
     if (!session || !key || session.revision!==doc.revision) return
-    if (session.reset) {
-      // A manual change following reset keeps the other settings at their defaults.
-      session.patch=savedPhotoDevelopment(null)
-      session.masks=[]
-      session.reset=false
-    }
+    expandPhotoDevelopReset(session)
     session.patch[key]=event.target.valueAsNumber
     session.original=false
     session.message=''
@@ -20699,6 +20848,7 @@ function setupPhotoDevelopment() {
   $('#photo-develop-reset').addEventListener('click',()=>{
     photoDevelopSession.patch={}
     photoDevelopSession.masks=undefined
+    photoDevelopSession.curve=undefined
     photoDevelopSession.reset=true
     photoDevelopSession.original=false
     schedulePhotoDevelopPreview()
@@ -20710,9 +20860,7 @@ function setupPhotoDevelopment() {
   $('#photo-develop-retry').addEventListener('click',()=>schedulePhotoDevelopPreview(0))
   $('#photo-develop-review').addEventListener('click',()=>{
     const session=photoDevelopSession, photo=libraryPhoto(session.id)
-    if (photoMaskConflict(session,photo)) return
-    session.revision=doc.revision
-    session.maskBase=photoMasksSignature(photo)
+    if (!reviewPhotoDevelopRevision(session,photo)) return
     session.message='Latest settings reviewed.'
     schedulePhotoDevelopPreview(0)
   })
@@ -20720,7 +20868,9 @@ function setupPhotoDevelopment() {
     const session=photoDevelopSession
     session.patch={}
     session.masks=undefined
+    session.curve=undefined
     session.maskBase=photoMasksSignature(libraryPhoto(session.id))
+    session.curveBase=photoCurveSignature(libraryPhoto(session.id))
     session.reset=false
     session.original=false
     session.revision=doc.revision

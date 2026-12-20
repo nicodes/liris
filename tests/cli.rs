@@ -42852,3 +42852,73 @@ fn photo_catalog_sync_replaces_masks_and_copies_white_balance() {
     photo(&["undo", PROJECT, "--if-revision", "3"]);
     assert_eq!(photo(&["photos", PROJECT])["photos"], before["photos"]);
 }
+
+#[test]
+fn photo_master_curve_cli_matches_preview_requires_revision_and_resets_independently() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    photo(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    fs::write(workspace.0.join("source.dng"), support::tiny_linear_dng()).unwrap();
+    photo(&["add-photo", PROJECT, "raw", "source.dng"]);
+    fs::write(workspace.0.join("curve.json"), b"[[0,0],[0.25,0.4],[1,1]]").unwrap();
+    let options = ["--master-curve", "curve.json"];
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    photo(
+        &[
+            &["preview-development", PROJECT, "raw", "preview.png"][..],
+            &options,
+            &["--if-revision", "1"],
+        ]
+        .concat(),
+    );
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    let edits = [&["develop", PROJECT, "raw"][..], &options].concat();
+    workspace.workspace_fails("photo", &edits);
+    workspace.workspace_fails(
+        "photo",
+        &[edits.as_slice(), &["--if-revision", "0"]].concat(),
+    );
+    photo(&[edits.as_slice(), &["--if-revision", "1"]].concat());
+    photo(&[
+        "export-photo",
+        PROJECT,
+        "raw",
+        "developed.png",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(
+        fs::read(workspace.0.join("preview.png")).unwrap(),
+        fs::read(workspace.0.join("developed.png")).unwrap()
+    );
+    photo(&[
+        "develop",
+        PROJECT,
+        "raw",
+        "--exposure",
+        "0.25",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(
+        photo(&["photos", PROJECT])["photos"][0]["master_curve"],
+        json!([[0., 0.], [0.25, 0.4], [1., 1.]])
+    );
+    photo(&[
+        "develop",
+        PROJECT,
+        "raw",
+        "--clear-master-curve",
+        "--if-revision",
+        "3",
+    ]);
+    let state = photo(&["photos", PROJECT]);
+    assert!(state["photos"][0].get("master_curve").is_none());
+    assert_eq!(state["photos"][0]["development"]["exposure"], 0.25);
+    photo(&["undo", PROJECT, "--if-revision", "4"]);
+    assert!(
+        photo(&["photos", PROJECT])["photos"][0]
+            .get("master_curve")
+            .is_some()
+    );
+}

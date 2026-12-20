@@ -3932,6 +3932,12 @@ struct PhotoDevelopmentRequest {
         skip_serializing_if = "Option::is_none"
     )]
     masks: Option<Vec<liris::PhotoLocalMask>>,
+    #[serde(
+        default,
+        deserialize_with = "present_photo_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    master_curve: Option<liris::PhotoToneCurve>,
 }
 
 impl PhotoDevelopmentRequest {

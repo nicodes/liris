@@ -137,13 +137,16 @@ fn illuminant_rgb(temperature: f64) -> Color {
 }
 
 pub(super) fn srgb_encode(value: f64) -> u8 {
+    (srgb_unit(value) * 255.0).round() as u8
+}
+
+pub(super) fn srgb_unit(value: f64) -> f64 {
     let value = value.clamp(0.0, 1.0);
-    let encoded = if value <= 0.003_130_8 {
+    if value <= 0.003_130_8 {
         12.92 * value
     } else {
         1.055 * value.powf(1.0 / 2.4) - 0.055
-    };
-    (encoded * 255.0).round() as u8
+    }
 }
 
 pub(super) fn srgb_decode(value: u8) -> f64 {

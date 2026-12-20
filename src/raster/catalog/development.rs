@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Document, JPEG_DEFAULT_QUALITY, JPEG_MAX_BYTES, jpeg_render::encode_jpeg, present};
 
 use super::{
-    Photo, digest,
+    Photo, PhotoToneCurve, digest,
     local_masks::{LocalExposure, PhotoLocalMask, optional_masks, validate_masks},
 };
 use crate::raster::{Image, MAX_RASTER_EDIT_PIXELS, decode_rgba, dng, encode_image};
@@ -72,26 +72,40 @@ pub struct PhotoDevelopmentEdit {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) masks: Option<Vec<PhotoLocalMask>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) master_curve: Option<PhotoToneCurve>,
 }
 
 impl PhotoDevelopmentEdit {
     fn settings<'a>(
         &'a self,
         photo: &'a Photo,
-    ) -> Result<(Development, &'a [PhotoLocalMask]), String> {
+    ) -> Result<
+        (
+            Development,
+            &'a [PhotoLocalMask],
+            Option<&'a PhotoToneCurve>,
+        ),
+        String,
+    > {
         let has_controls = self.exposure.is_some()
             || self.temperature.is_some()
             || self.tint.is_some()
-            || self.masks.is_some();
+            || self.masks.is_some()
+            || self.master_curve.is_some();
         if let Some(reset) = self.reset {
             if !reset || has_controls {
                 return Err("photo development reset must be true and supplied by itself".into());
             }
-            return Ok((Development::NEUTRAL, &[]));
+            return Ok((Development::NEUTRAL, &[], None));
         }
         if !has_controls {
             return Err(
-                "photo development requires an exposure, temperature, tint, masks or reset".into(),
+                "photo development requires an exposure, temperature, tint, masks, a master curve or reset".into(),
             );
         }
         let current = photo.development.unwrap_or(Development::NEUTRAL);
@@ -103,7 +117,12 @@ impl PhotoDevelopmentEdit {
         next.validate()?;
         let masks = self.masks.as_deref().unwrap_or(&photo.local_masks);
         validate_masks(masks)?;
-        Ok((next, masks))
+        let curve = self
+            .master_curve
+            .as_ref()
+            .or(photo.master_curve.as_ref())
+            .filter(|curve| !curve.is_empty());
+        Ok((next, masks, curve))
     }
 }
 
@@ -121,6 +140,7 @@ impl Document {
         photo: &Photo,
         settings: Development,
         masks: &[PhotoLocalMask],
+        curve: Option<&PhotoToneCurve>,
         work: &mut u64,
         mask_work: &mut u64,
     ) -> Result<Image, String> {
@@ -136,11 +156,15 @@ impl Document {
             .assets
             .image(photo.source_digest())
             .ok_or("missing original photo PNG")?;
-        if settings == Development::NEUTRAL && local.is_empty() {
+        if settings == Development::NEUTRAL
+            && local.is_empty()
+            && curve.is_none_or(PhotoToneCurve::is_identity)
+        {
             return Ok(base.clone());
         }
         if photo.development.unwrap_or(Development::NEUTRAL) == settings
             && photo.local_masks == masks
+            && photo.master_curve.as_ref() == curve
         {
             return self
                 .assets
@@ -148,6 +172,9 @@ impl Document {
                 .cloned()
                 .ok_or_else(|| "missing developed photo PNG".into());
         }
+        let tone = curve
+            .filter(|curve| !curve.is_identity())
+            .map(PhotoToneCurve::prepare);
         let rgba = if let Some(raw) = &photo.raw_asset {
             dng::develop_local(
                 self.raw_assets.bytes(raw)?,
@@ -155,6 +182,7 @@ impl Document {
                 settings.temperature,
                 settings.tint,
                 &local,
+                tone.as_ref(),
             )?
         } else {
             let (_, _, mut rgba) = decode_rgba(&base.png, true)?;
@@ -165,6 +193,7 @@ impl Document {
                 settings.temperature,
                 settings.tint,
                 &local,
+                tone.as_ref(),
             )?;
             rgba
         };
@@ -179,9 +208,11 @@ impl Document {
     ) -> Result<(), String> {
         let index = self.photo_library.photo_index(&edit.id)?;
         let photo = &self.photo_library.photos[index];
-        let (settings, masks) = edit.settings(photo)?;
-        let image = self.render_photo_development(photo, settings, masks, work, mask_work)?;
+        let (settings, masks, curve) = edit.settings(photo)?;
+        let image =
+            self.render_photo_development(photo, settings, masks, curve, work, mask_work)?;
         let masks = masks.to_vec();
+        let curve = curve.cloned();
         let asset = digest(&image.png);
         let source = photo.source_digest().to_owned();
         self.assets.insert(asset.clone(), image);
@@ -189,6 +220,7 @@ impl Document {
         photo.source_asset = (source != asset).then_some(source);
         photo.asset = asset;
         photo.local_masks = masks;
+        photo.master_curve = curve;
         photo.development = (settings != Development::NEUTRAL).then_some(settings);
         Ok(())
     }
@@ -196,8 +228,8 @@ impl Document {
     /// Previews an adjustment from the photo's original pixels without editing the document.
     pub fn preview_development(&self, edit: PhotoDevelopmentEdit) -> Result<Vec<u8>, String> {
         let photo = &self.photo_library.photos[self.photo_library.photo_index(&edit.id)?];
-        let (settings, masks) = edit.settings(photo)?;
-        let image = self.render_photo_development(photo, settings, masks, &mut 0, &mut 0)?;
+        let (settings, masks, curve) = edit.settings(photo)?;
+        let image = self.render_photo_development(photo, settings, masks, curve, &mut 0, &mut 0)?;
         Ok(image.png.as_ref().clone())
     }
 
@@ -327,6 +359,60 @@ mod tests {
 
     fn photo(doc: &Document) -> Value {
         doc.inspect()["photo_library"]["photos"][0].clone()
+    }
+
+    #[test]
+    fn tone_curve_and_mask_color_are_nondestructive_patches_with_exact_preview() {
+        let mut doc = Document::new(20, 16).unwrap();
+        let source = encode_png(12, 8, [72, 40, 36, 127].repeat(96)).unwrap();
+        doc.edit(&[add("shot", &source)]).unwrap();
+        let original = photo(&doc);
+        let mask = json!([{"id":"ring","name":"Ring","saturation":-100,"shadows":28,"components":[
+            {"kind":"radial","center":[0.5,0.5],"rx":0.45,"ry":0.45},
+            {"kind":"radial","op":"subtract","center":[0.5,0.5],"rx":0.12,"ry":0.12}
+        ]}]);
+        let controls = json!({"masks":mask});
+        let preview = doc.preview_development(patch(controls.clone())).unwrap();
+        let (_, _, rgba) = decode_rgba(&preview, true).unwrap();
+        let pixel = |x: usize, y: usize| {
+            let offset = (y * 12 + x) * 4;
+            &rgba[offset..offset + 4]
+        };
+        assert_eq!(pixel(5, 3), [72, 40, 36, 127]);
+        assert_eq!(pixel(0, 0), [72, 40, 36, 127]);
+        assert_eq!(pixel(8, 3)[0], pixel(8, 3)[1]);
+        assert_eq!(pixel(8, 3)[1], pixel(8, 3)[2]);
+        assert!(pixel(8, 3)[0] > 46);
+        doc.edit(&[edit(controls)]).unwrap();
+        assert_eq!(
+            doc.export_photo("shot", PhotoExportFormat::Png, None)
+                .unwrap(),
+            preview
+        );
+        let points = json!([[0., 0.], [0.2, 0.35], [0.8, 0.72], [1., 1.]]);
+        let with_curve = json!({"master_curve":points});
+        let both = doc.preview_development(patch(with_curve.clone())).unwrap();
+        doc.edit(&[edit(with_curve)]).unwrap();
+        assert_eq!(
+            doc.export_photo("shot", PhotoExportFormat::Png, None)
+                .unwrap(),
+            both
+        );
+        assert_eq!(photo(&doc)["master_curve"], points);
+        assert_eq!(photo(&doc)["source_asset"], original["asset"]);
+        let mut reopened: Document =
+            serde_json::from_slice(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert_eq!(photo(&reopened)["master_curve"], points);
+        reopened.edit(&[edit(json!({"master_curve":[]}))]).unwrap();
+        assert_eq!(
+            reopened
+                .export_photo("shot", PhotoExportFormat::Png, None)
+                .unwrap(),
+            preview
+        );
+        assert_eq!(photo(&reopened)["local_masks"][0]["saturation"], -100.0);
+        reopened.edit(&[edit(json!({"reset":true}))]).unwrap();
+        assert_eq!(photo(&reopened), original);
     }
 
     #[test]

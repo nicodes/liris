@@ -1,11 +1,12 @@
 use std::path::Path;
 
-use liris::{PhotoDevelopmentEdit, PhotoExportFormat, PhotoLocalMask, Snapshot};
+use liris::{PhotoDevelopmentEdit, PhotoExportFormat, PhotoLocalMask, PhotoToneCurve, Snapshot};
 use serde_json::{Value, json};
 
 use crate::{Result, finite_number, jpeg_cli};
 
 pub(crate) const MASK_INPUT_MAX_BYTES: usize = 64 * 1024;
+const CURVE_INPUT_MAX_BYTES: usize = 4096;
 
 pub(crate) fn help() -> Value {
     json!({
@@ -19,6 +20,14 @@ pub(crate) fn help() -> Value {
         "dng":"Classic TIFF DNG with a single full-image directory, uncompressed stripped 16-bit unsigned RGB LinearRaw or one of four Bayer layouts, standard orientation, black and white levels, ColorMatrix1 and AsShotNeutral. Dimensions 2–16,384 per axis and at most 9 million pixels. Other RAW formats are outside scope.",
         "privacy":"DNG imports embed the original file, including its metadata, in the saved project. Photo queries, inspect and Studio assets expose only normalized PNGs or digests.",
         "limits":{"maximum_batch_import_bytes":liris::PHOTO_IMPORT_MAX_BATCH_BYTES,"maximum_project_bytes":liris::MAX_FILE_BYTES},
+        "master_curve":{
+            "input":"--master-curve FILE|- reads ordered [input,output] pairs in 0–1. Use [] or --clear-master-curve to clear only the curve.",
+            "limits":{"max_points":liris::PHOTO_MAX_TONE_POINTS,"minimum_input_spacing":1.0/1024.0,"maximum_input_bytes":CURVE_INPUT_MAX_BYTES},
+            "endpoints":[[0,0],[1,1]],
+            "interpolation":"Monotone cubic on rendered sRGB Rec.709-weighted code luma. Outputs are nondecreasing. Chroma is preserved within gamut.",
+            "example":[[0,0],[0.22,0.32],[0.75,0.70],[1,1]],
+            "revision":"Supply --if-revision when saving a master curve or local saturation/shadows."
+        },
         "local_masks":{
             "input":"--masks FILE|- reads a UTF-8 JSON array. It replaces all masks. Use [] or --clear-masks to clear masks while retaining global settings.",
             "max_input_bytes":MASK_INPUT_MAX_BYTES,
@@ -26,7 +35,7 @@ pub(crate) fn help() -> Value {
             "max_components_per_mask":liris::PHOTO_MAX_MASK_COMPONENTS,
             "max_total_components":liris::PHOTO_MAX_LOCAL_COMPONENTS,
             "max_pixel_component_work":liris::PHOTO_MAX_MASK_WORK,
-            "mask":"Unique id, printable name (1–80 characters), exposure (-5..5 EV), optional visible and invert, and components.",
+            "mask":"Unique id, printable name (1–80 characters), optional exposure (-5..5 EV), shadows and saturation (-100..100), visible, invert, and components. Shadows affect dark tones most, taper toward highlights, and leave black/white fixed.",
             "geometry":"Linear: start and end normalized pairs, full at start and fading to zero at end. Radial: center normalized pair, rx and ry in (0,2] relative to longer side, optional angle (-360..360 clockwise) and feather (0..100).",
             "component_ops":"add (default), subtract, intersect. First component must add. Optional invert applies before combining."
         },
@@ -36,6 +45,7 @@ pub(crate) fn help() -> Value {
         "batch_examples":{
             "develop":{"op":"develop_photo","id":"frame","exposure":1.25,"temperature":7200,"tint":-12},
             "masks":{"op":"develop_photo","id":"frame","masks":[{"id":"sky","name":"Sky","exposure":-1,"components":[{"kind":"linear","start":[0,0],"end":[0,0.6]}]}]},
+            "curve":{"op":"develop_photo","id":"frame","master_curve":[[0,0],[0.25,0.35],[1,1]]},
             "reset":{"op":"develop_photo","id":"frame","reset":true}
         }
     })
@@ -48,6 +58,8 @@ pub(crate) fn options() -> Vec<Value> {
         json!({"name":"--tint","type":"number","minimum":-150,"maximum":150,"required":false}),
         json!({"name":"--masks","type":"file-or-stdin","required":false,"maximum_bytes":MASK_INPUT_MAX_BYTES,"conflicts_with":["--reset","--clear-masks"]}),
         json!({"name":"--clear-masks","type":"switch","required":false,"conflicts_with":["--reset","--masks"]}),
+        json!({"name":"--master-curve","type":"file-or-stdin","required":false,"maximum_bytes":CURVE_INPUT_MAX_BYTES,"conflicts_with":["--reset","--clear-master-curve"]}),
+        json!({"name":"--clear-master-curve","type":"switch","required":false,"conflicts_with":["--reset","--master-curve"]}),
         json!({"name":"--reset","type":"switch","required":false,"exclusive":true}),
     ]
 }
@@ -56,7 +68,7 @@ pub(crate) fn revision_index(args: &[String], mut index: usize) -> Option<usize>
     while let Some(option) = args.get(index).map(String::as_str) {
         match option {
             "--if-revision" => return Some(index),
-            "--reset" | "--clear-masks" => index += 1,
+            "--reset" | "--clear-masks" | "--clear-master-curve" => index += 1,
             _ => index += 2,
         }
     }
@@ -69,7 +81,7 @@ fn patch(id: &str, flags: &[String]) -> Result<PhotoDevelopmentEdit> {
         patch["reset"] = json!(true);
     } else {
         if flags.is_empty() {
-            return Err("Supply development settings, --clear-masks, or --reset alone".into());
+            return Err("Supply development settings, a selective clear, or --reset alone".into());
         }
         let mut flags = flags.iter();
         while let Some(flag) = flags.next().map(String::as_str) {
@@ -78,13 +90,14 @@ fn patch(id: &str, flags: &[String]) -> Result<PhotoDevelopmentEdit> {
                 "--tint" => "tint",
                 "--temperature" => "temperature",
                 "--masks" | "--clear-masks" => "masks",
+                "--master-curve" | "--clear-master-curve" => "master_curve",
                 "--reset" => return Err("--reset must be used alone".into()),
                 _ => return Err(format!("Unknown development option {flag}")),
             };
             if patch.get(field).is_some() {
                 return Err(format!("Repeated or conflicting development option {flag}"));
             }
-            if flag == "--clear-masks" {
+            if matches!(flag, "--clear-masks" | "--clear-master-curve") {
                 patch[field] = json!([]);
                 continue;
             }
@@ -100,6 +113,16 @@ fn patch(id: &str, flags: &[String]) -> Result<PhotoDevelopmentEdit> {
                         .filter(|_| value.bytes().all(|byte| byte.is_ascii_digit()))
                         .ok_or("--temperature requires an integer in kelvin")?
                 ),
+                "--master-curve" => {
+                    let bytes = crate::read_source(
+                        value,
+                        CURVE_INPUT_MAX_BYTES,
+                        "Photo master curve JSON",
+                    )?;
+                    let curve: PhotoToneCurve = serde_json::from_slice(&bytes)
+                        .map_err(|error| format!("Invalid photo master curve JSON: {error}"))?;
+                    json!(curve)
+                }
                 "--masks" => {
                     let bytes =
                         crate::read_source(value, MASK_INPUT_MAX_BYTES, "Photo masks JSON")?;
@@ -112,6 +135,16 @@ fn patch(id: &str, flags: &[String]) -> Result<PhotoDevelopmentEdit> {
         }
     }
     serde_json::from_value(patch).map_err(|error| error.to_string())
+}
+
+pub(crate) fn requires_revision(change: &Value) -> bool {
+    change["op"] == "develop_photo"
+        && (change.get("master_curve").is_some()
+            || change["masks"].as_array().is_some_and(|masks| {
+                masks
+                    .iter()
+                    .any(|mask| mask.get("saturation").is_some() || mask.get("shadows").is_some())
+            }))
 }
 
 pub(crate) fn change(args: &[String]) -> Result<Value> {

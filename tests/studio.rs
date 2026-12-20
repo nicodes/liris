@@ -18259,3 +18259,40 @@ fn studio_pdf_placed_text_uses_the_shared_revision_guard_and_is_searchable() {
     let marker = b"4465736B20726576696577";
     assert!(pdf.body.windows(marker.len()).any(|part| part == marker));
 }
+
+#[test]
+fn studio_photo_master_curve_and_local_color_preview_is_revision_guarded() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"add_photo","id":"frame",
+        "name":"Frame","image_data":STANDARD.encode(support::photo_png([72,48,32,255]))}]}),
+        )
+        .assert_status(200);
+    let before = fs::read(&studio.project).unwrap();
+    let curve = json!([[0, 0], [0.25, 0.4], [1, 1]]);
+    let mask = json!([{"id":"color","name":"color","saturation":-90,"shadows":27,
+        "components":[{"kind":"radial","center":[0.5,0.5],"rx":1,"ry":1}]}]);
+    let mut request = json!({"revision":0,"id":"frame","master_curve":curve,"masks":mask});
+    studio
+        .post("/preview-development", request.clone())
+        .assert_status(409);
+    request["revision"] = json!(1);
+    let preview = studio.post("/preview-development", request);
+    preview.assert_status(200);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"develop_photo","id":"frame",
+        "master_curve":curve,"masks":mask}]}),
+        )
+        .assert_status(200);
+    let saved = studio.post("/export-photo", json!({"revision":2,"id":"frame"}));
+    saved.assert_status(200);
+    assert_eq!(saved.body, preview.body);
+}

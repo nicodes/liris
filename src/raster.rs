@@ -33,10 +33,10 @@ mod adjust;
 mod brush;
 mod catalog;
 mod heal_solver;
-pub(crate) use catalog::LocalExposure;
 pub(crate) use catalog::{
     AddPhoto, Photo, PhotoImportWork, PhotoLibrary, PlacePhoto, SavePhotoFilter, SetPhoto,
 };
+pub(crate) use catalog::{LocalExposure, ToneLut};
 pub use catalog::{
     PHOTO_IMPORT_MAX_BATCH_BYTES, PHOTO_MAX_ALBUMS, PHOTO_MAX_FILTERS, PHOTO_MAX_NAME_CHARS,
     PHOTO_MAX_PHOTOS, PHOTO_PRINT_MAX_CELLS, PHOTO_PRINT_MAX_PAGES, PHOTO_PRINT_MAX_TEMPLATES,
@@ -48,6 +48,7 @@ pub use catalog::{
     PHOTO_MAX_LOCAL_COMPONENTS, PHOTO_MAX_LOCAL_MASKS, PHOTO_MAX_MASK_COMPONENTS,
     PHOTO_MAX_MASK_WORK, PhotoDevelopmentEdit, PhotoExportFormat, PhotoLocalMask,
 };
+pub use catalog::{PHOTO_MAX_TONE_POINTS, PhotoToneCurve};
 pub use catalog::{PHOTO_SYNC_MAX_TARGETS, PhotoCatalogSync};
 pub use catalog::{PHOTO_XMP_MAX_BYTES, PHOTO_XMP_MAX_TARGETS, PhotoXmpEdit, PhotoXmpScope};
 mod clone_stamp;

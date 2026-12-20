@@ -277,14 +277,14 @@ use raster::{
 pub use raster::{
     JPEG_IMPORT_MAX_BYTES, PHOTO_IMPORT_MAX_BATCH_BYTES, PHOTO_MAX_ALBUMS, PHOTO_MAX_FILTERS,
     PHOTO_MAX_LOCAL_COMPONENTS, PHOTO_MAX_LOCAL_MASKS, PHOTO_MAX_MASK_COMPONENTS,
-    PHOTO_MAX_MASK_WORK, PHOTO_MAX_NAME_CHARS, PHOTO_MAX_PHOTOS, PHOTO_PRINT_MAX_CELLS,
-    PHOTO_PRINT_MAX_PAGES, PHOTO_PRINT_MAX_TEMPLATES, PHOTO_PRINT_TEMPLATE_MAX_BYTES,
-    PHOTO_XMP_MAX_BYTES, PHOTO_XMP_MAX_TARGETS, PNG_IMPORT_MAX_BYTES, PNG_MAX_FOOTAGE_ASSETS,
-    PNG_MAX_STATIC_ASSETS, PhotoDevelopmentEdit, PhotoExportFormat, PhotoLocalMask, PhotoPrintCell,
-    PhotoPrintEdit, PhotoPrintFit, PhotoPrintLayout, PhotoPrintMargins, PhotoPrintPaper,
-    PhotoPrintRect, PhotoPrintSettings, PhotoPrintStack, PhotoPrintTemplate, PhotoQuery,
-    PhotoXmpEdit, PhotoXmpScope, SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS,
-    SEQUENCE_MIN_FRAMES,
+    PHOTO_MAX_MASK_WORK, PHOTO_MAX_NAME_CHARS, PHOTO_MAX_PHOTOS, PHOTO_MAX_TONE_POINTS,
+    PHOTO_PRINT_MAX_CELLS, PHOTO_PRINT_MAX_PAGES, PHOTO_PRINT_MAX_TEMPLATES,
+    PHOTO_PRINT_TEMPLATE_MAX_BYTES, PHOTO_XMP_MAX_BYTES, PHOTO_XMP_MAX_TARGETS,
+    PNG_IMPORT_MAX_BYTES, PNG_MAX_FOOTAGE_ASSETS, PNG_MAX_STATIC_ASSETS, PhotoDevelopmentEdit,
+    PhotoExportFormat, PhotoLocalMask, PhotoPrintCell, PhotoPrintEdit, PhotoPrintFit,
+    PhotoPrintLayout, PhotoPrintMargins, PhotoPrintPaper, PhotoPrintRect, PhotoPrintSettings,
+    PhotoPrintStack, PhotoPrintTemplate, PhotoQuery, PhotoToneCurve, PhotoXmpEdit, PhotoXmpScope,
+    SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
 };
 pub use raster::{PHOTO_SYNC_MAX_TARGETS, PhotoCatalogSync};
 pub use sculpt::animation as sculpt_animation;

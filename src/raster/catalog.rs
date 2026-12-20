@@ -15,6 +15,7 @@ mod development;
 mod local_masks;
 mod print_layout;
 mod sync;
+mod tone_curve;
 mod xmp;
 use super::dng;
 use development::Development;
@@ -32,6 +33,8 @@ pub use print_layout::{
     PhotoPrintStack, PhotoPrintTemplate,
 };
 pub use sync::{PHOTO_SYNC_MAX_TARGETS, PhotoCatalogSync};
+pub(crate) use tone_curve::ToneLut;
+pub use tone_curve::{PHOTO_MAX_TONE_POINTS, PhotoToneCurve};
 pub use xmp::{PHOTO_XMP_MAX_BYTES, PHOTO_XMP_MAX_TARGETS, PhotoXmpEdit, PhotoXmpScope};
 
 pub const PHOTO_MAX_PHOTOS: usize = 128;
@@ -193,6 +196,12 @@ pub(crate) struct Photo {
         skip_serializing_if = "Option::is_none"
     )]
     development: Option<Development>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    master_curve: Option<PhotoToneCurve>,
     #[serde(
         default,
         deserialize_with = "deserialize_masks",
@@ -437,12 +446,21 @@ impl PhotoLibrary {
                 || photo.source_asset.as_deref().is_some_and(|source| {
                     !valid_digest(source)
                         || source == photo.asset
-                        || (photo.development.is_none() && photo.local_masks.is_empty())
+                        || (photo.development.is_none()
+                            && photo.master_curve.is_none()
+                            && photo.local_masks.is_empty())
                 })
             {
                 return Err("invalid retained photo source metadata".into());
             }
             validate_masks(&photo.local_masks)?;
+            if photo
+                .master_curve
+                .as_ref()
+                .is_some_and(PhotoToneCurve::is_empty)
+            {
+                return Err("A neutral master tone curve must be omitted".into());
+            }
             if let Some(development) = photo.development {
                 development.validate()?;
                 if development == Development::NEUTRAL {
@@ -698,6 +716,7 @@ impl Document {
             raw_asset,
             development: None,
             local_masks: Vec::new(),
+            master_curve: None,
             width: image.width,
             height: image.height,
             rating: 0,

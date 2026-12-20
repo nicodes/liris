@@ -4949,3 +4949,15 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #photo-sync-rows li{margin-block:4px}
 #photo-sync-result pre{white-space:pre-wrap;max-height:160px;overflow:auto}
 #photo-sync-dialog button{min-height:32px}
+#photo-master-curve{min-width:0;padding:7px;border:1px solid var(--line);border-radius:6px}
+#photo-master-curve summary{cursor:pointer;font-size:12px;font-weight:650}
+#photo-master-curve[open]>:not(summary){margin-top:6px}
+#photo-master-curve-graph{display:block;width:100%;height:105px;background:var(--input);border-radius:4px}
+.photo-tone-axis,.photo-tone-line{fill:none;stroke-width:1;vector-effect:non-scaling-stroke}
+.photo-tone-axis{stroke:var(--muted);opacity:.4}
+.photo-tone-line{stroke:var(--accent);stroke-width:1.5}
+.photo-tone-knot{fill:var(--accent)}
+.photo-tone-point{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin-block:5px}
+.photo-tone-point label{display:grid;gap:3px;min-width:0;font-size:11px;color:var(--muted)}
+.photo-tone-point input{width:100%;min-width:0;padding:4px 6px;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:4px}
+.photo-tone-point button{grid-column:1/-1;justify-self:start}

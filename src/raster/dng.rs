@@ -54,6 +54,7 @@ pub(crate) fn develop(
         temperature,
         tint,
         &super::LocalExposure::default(),
+        None,
     )
 }
 
@@ -63,6 +64,7 @@ pub(crate) fn develop_local(
     temperature: u32,
     tint: f64,
     local: &super::LocalExposure,
+    tone: Option<&super::ToneLut>,
 ) -> Result<Vec<u8>, String> {
     let gains = color::controls(exposure, temperature, tint)?;
     let image = Image::read(bytes)?;
@@ -70,17 +72,10 @@ pub(crate) fn develop_local(
     for y in 0..image.height {
         for x in 0..image.width {
             let linear = color::apply(image.to_srgb, image.pixel(x, y));
-            let gain = if local.is_empty() {
-                1.0
-            } else {
-                local.gain(x, y)
-            };
-            output.extend([
-                color::srgb_encode(linear[0] * gains[0] * gain),
-                color::srgb_encode(linear[1] * gains[1] * gain),
-                color::srgb_encode(linear[2] * gains[2] * gain),
-                255,
-            ]);
+            let [gain, saturation, shadows] = local.at(x, y);
+            let channels = std::array::from_fn(|i| linear[i] * gains[i] * gain);
+            output.extend(finish_color(channels, saturation, shadows, tone));
+            output.push(255);
         }
     }
     Ok(output)
@@ -117,8 +112,9 @@ pub(crate) fn adjust_rgba_local(
     temperature: u32,
     tint: f64,
     local: &super::LocalExposure,
+    tone: Option<&super::ToneLut>,
 ) -> Result<(), String> {
-    if local.is_empty() {
+    if local.is_empty() && tone.is_none() {
         return adjust_rgba(rgba, exposure, temperature, tint);
     }
     let (width, height) = dimensions;
@@ -130,16 +126,45 @@ pub(crate) fn adjust_rgba_local(
     let lookup = std::array::from_fn::<_, 256, _>(|i| color::srgb_decode(i as u8));
     for (i, pixel) in rgba.chunks_exact_mut(4).enumerate() {
         let i = i as u32;
-        let gain = local.gain(i % width, i / width);
-        if gain == 1.0 && gains == [1.0; 3] {
+        let [gain, saturation, shadows] = local.at(i % width, i / width);
+        if gain == 1.0 && gains == [1.0; 3] && saturation == 0.0 && shadows == 0.0 && tone.is_none()
+        {
             continue;
         }
-        for channel in 0..3 {
-            pixel[channel] =
-                color::srgb_encode(lookup[usize::from(pixel[channel])] * gains[channel] * gain);
-        }
+        let channels = std::array::from_fn(|channel| {
+            lookup[usize::from(pixel[channel])] * gains[channel] * gain
+        });
+        pixel[..3].copy_from_slice(&finish_color(channels, saturation, shadows, tone));
     }
     Ok(())
+}
+
+fn finish_color(
+    linear: [f64; 3],
+    saturation: f64,
+    shadows: f64,
+    tone: Option<&super::ToneLut>,
+) -> [u8; 3] {
+    if saturation == 0.0 && shadows == 0.0 && tone.is_none() {
+        return linear.map(color::srgb_encode);
+    }
+    let rgb = linear.map(color::srgb_unit);
+    let luma = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]).clamp(0.0, 1.0);
+    // Shadows taper smoothly toward highlights and leave both endpoints fixed.
+    let shadow_luma = (luma + shadows * luma * (1.0 - luma).powi(5)).clamp(0.0, 1.0);
+    let target = tone.map_or(shadow_luma, |curve| curve.apply(shadow_luma));
+    let chroma = rgb.map(|value| value - luma);
+    // Scale the entire chroma vector to fit the output gamut without changing hue.
+    let gain = chroma.iter().fold(1.0 + saturation, |scale, &value| {
+        if value > 0.0 {
+            scale.min((1.0 - target) / value)
+        } else if value < 0.0 {
+            scale.min(-target / value)
+        } else {
+            scale
+        }
+    });
+    chroma.map(|value| ((target + gain * value).clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
 impl<'a> Image<'a> {

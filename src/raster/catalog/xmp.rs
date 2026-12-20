@@ -442,6 +442,7 @@ impl Document {
                         tint: development.tint,
                         reset: None,
                         masks: None,
+                        master_curve: None,
                     },
                     pixels,
                     &mut work.mask_work,

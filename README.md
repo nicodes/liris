@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 72fddf95664cdaa126114474451edeffca6adcfc7223868962139ad64ba3edb6 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0bff239bd81586273573aec330aaecf22fb953d009f769a354af1ebd442d9535 -->
 
 # Liris
 
@@ -304,6 +304,19 @@ liris draw set-key motion.json dot --frame 0 --easing '{"x":{"points":[[0.5,1.25
 ```
 
 Supply one outgoing and incoming control pair for every segment, including the first and last segments. Each control is a time and progress pair. Choose **Use straight segments** to remove handles or to change the number of points. Apply to save the draft, or Undo to restore the previous curve. Moving selected keys or stretching their scene keeps the normalized handles attached to the outgoing key.
+
+### Shape catalog tone and local color
+
+Open **Photo library → Develop**. Use **Master tone curve** to place input and output luma points between the fixed black and white endpoints. Keep outputs nondecreasing. In **Local development masks**, add or select a mask to adjust its saturation and shadows alongside exposure. The existing linear and radial shapes determine where each adjustment applies. Saturation and shadows range from −100 to 100. Shadow changes taper toward highlights.
+
+```text
+printf '%s\n' '[[0,0],[0.19,0.3],[0.48,0.44],[0.77,0.67],[1,1]]' > curve.json
+liris photo preview-development catalog.json ridge review.png --master-curve curve.json --if-revision 3
+liris photo develop catalog.json ridge --master-curve curve.json --if-revision 3
+liris photo develop catalog.json ridge --clear-master-curve --if-revision 4
+```
+
+The curve works on rendered sRGB code-value luma and preserves chroma within gamut. Reset just the curve or reset the whole development. The original and earlier placed layers stay unchanged. Ordinary PNG and JPEG exports include the rendered adjustments. XMP sidecars omit the native curve and local masks.
 
 ### Leave a project note
 

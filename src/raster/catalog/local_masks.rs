@@ -105,13 +105,18 @@ impl Component {
     }
 }
 
-/// An editable local exposure mask, with ordered linear and radial components.
+/// An editable local development mask, with ordered linear and radial components.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PhotoLocalMask {
     id: String,
     name: String,
+    #[serde(default)]
     exposure: f64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    saturation: f64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    shadows: f64,
     #[serde(default = "enabled", skip_serializing_if = "is_enabled")]
     visible: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -159,6 +164,10 @@ pub(super) fn validate_masks(masks: &[PhotoLocalMask]) -> Result<(), String> {
         }
         if !(-5.0..=5.0).contains(&mask.exposure) {
             return Err("photo mask exposure must be between -5 and 5 EV".into());
+        }
+        if !(-100.0..=100.0).contains(&mask.saturation) || !(-100.0..=100.0).contains(&mask.shadows)
+        {
+            return Err("Photo mask saturation and shadows must be between -100 and 100".into());
         }
         if mask.components.len() > PHOTO_MAX_MASK_COMPONENTS
             || mask
@@ -225,6 +234,8 @@ struct Part {
 
 struct Mask {
     exposure: f64,
+    saturation: f64,
+    shadows: f64,
     invert: bool,
     parts: Vec<Part>,
 }
@@ -239,9 +250,9 @@ impl LocalExposure {
         masks: &[PhotoLocalMask],
         work: &mut u64,
     ) -> Result<Self, String> {
-        let active = masks
-            .iter()
-            .filter(|mask| mask.visible && mask.exposure != 0.0);
+        let active = masks.iter().filter(|mask| {
+            mask.visible && (mask.exposure != 0.0 || mask.saturation != 0.0 || mask.shadows != 0.0)
+        });
         let count = active
             .clone()
             .map(|mask| mask.components.len() as u64)
@@ -310,6 +321,8 @@ impl LocalExposure {
                     .collect();
                 Mask {
                     exposure: mask.exposure,
+                    saturation: mask.saturation,
+                    shadows: mask.shadows,
                     invert: mask.invert,
                     parts,
                 }
@@ -322,26 +335,30 @@ impl LocalExposure {
         self.0.is_empty()
     }
 
-    pub(crate) fn gain(&self, x: u32, y: u32) -> f64 {
+    pub(crate) fn at(&self, x: u32, y: u32) -> [f64; 3] {
         let x = f64::from(x) + 0.5;
         let y = f64::from(y) + 0.5;
-        let ev = self
-            .0
-            .iter()
-            .map(|mask| {
-                let coverage = mask.parts.iter().fold(0.0, |prior, part| {
-                    let weight = part.geometry.weight(x, y);
-                    part.op
-                        .combine(prior, if part.invert { 1.0 - weight } else { weight })
-                });
-                (if mask.invert {
-                    1.0 - coverage
-                } else {
-                    coverage
-                }) * mask.exposure
-            })
-            .sum::<f64>();
-        ev.clamp(-10.0, 10.0).exp2()
+        let mut values = [0.0; 3];
+        for mask in &self.0 {
+            let coverage = mask.parts.iter().fold(0.0, |prior, part| {
+                let weight = part.geometry.weight(x, y);
+                part.op
+                    .combine(prior, if part.invert { 1.0 - weight } else { weight })
+            });
+            let weight = if mask.invert {
+                1.0 - coverage
+            } else {
+                coverage
+            };
+            values[0] += weight * mask.exposure;
+            values[1] += weight * mask.saturation;
+            values[2] += weight * mask.shadows;
+        }
+        [
+            values[0].clamp(-10.0, 10.0).exp2(),
+            values[1].clamp(-100.0, 100.0) / 100.0,
+            values[2].clamp(-100.0, 100.0) / 100.0,
+        ]
     }
 }
 
@@ -368,8 +385,8 @@ mod tests {
         let mut work = 0;
         let exposure = LocalExposure::new(20, 10, &items, &mut work).unwrap();
         assert_eq!(work, 400);
-        assert_eq!(exposure.gain(10, 8), 2.0);
-        assert_eq!(exposure.gain(13, 5), 1.0);
+        assert_eq!(exposure.at(10, 8)[0], 2.0);
+        assert_eq!(exposure.at(13, 5)[0], 1.0);
         let mut exhausted = PHOTO_MAX_MASK_WORK;
         assert!(LocalExposure::new(20, 10, &items, &mut exhausted).is_err());
     }

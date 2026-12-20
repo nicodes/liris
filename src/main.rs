@@ -1377,9 +1377,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             },
             photo::development::options(),
             if verb == "develop" {
-                "ID ([--exposure N] [--temperature K] [--tint N] [--masks FILE|- | --clear-masks] | --reset)"
+                "ID ([--exposure N] [--temperature K] [--tint N] [--masks FILE|- | --clear-masks] [--master-curve FILE|- | --clear-master-curve] | --reset)"
             } else {
-                "ID OUTPUT|- ([--exposure N] [--temperature K] [--tint N] [--masks FILE|- | --clear-masks] | --reset)"
+                "ID OUTPUT|- ([--exposure N] [--temperature K] [--tint N] [--masks FILE|- | --clear-masks] [--master-curve FILE|- | --clear-master-curve] | --reset)"
             },
             if verb == "develop" {"shoot.json frame --exposure 1.25"} else {"shoot.json frame preview.png --temperature 7200"}.into(),
         ),
@@ -6661,6 +6661,12 @@ fn run() -> Result<Option<Value>> {
         ("place-smart" | "replace-smart", _) => photo::smart_placement(&op, args)?,
         _ => {
             let changes = steps(workspace, &op, args)?;
+            if expected.is_none() && changes.iter().any(photo::development::requires_revision) {
+                return Err(
+                    "Saving a master tone curve or local color adjustment requires --if-revision"
+                        .into(),
+                );
+            }
             if expected.is_none()
                 && changes.iter().any(|change| {
                     change["op"] == "set_key"
