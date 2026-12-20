@@ -14,12 +14,13 @@ use super::{
     Artboard, Document,
     bounds::{Extent, layer_extent, parent_transform},
     groups::{Hierarchy, Node},
-    present,
+    present, valid_layer_id,
 };
 
 pub const PROTOTYPE_MAX_EVENTS: usize = 128;
 pub const PROTOTYPE_MAX_CLICKS: usize = PROTOTYPE_MAX_EVENTS;
 pub const PROTOTYPE_MAX_INTERACTIONS: usize = 4096;
+pub const PROTOTYPE_MAX_BOOLEANS: usize = 64;
 pub const PROTOTYPE_MAX_DELAY_MS: u32 = 600_000;
 
 #[derive(
@@ -94,6 +95,38 @@ pub(super) enum Action {
     OpenOverlay,
     SwapOverlay,
     CloseOverlay,
+    SetBoolean,
+    Branch,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PrototypeBoolean {
+    id: String,
+    name: String,
+    initial: bool,
+}
+
+impl PrototypeBoolean {
+    fn validate(&self) -> Result<(), String> {
+        if self.id.len() > 64 || !valid_layer_id(&self.id) {
+            return Err(format!("Invalid prototype Boolean ID {:?}", self.id));
+        }
+        if self.name.trim().is_empty()
+            || self.name.chars().count() > 80
+            || self.name.chars().any(char::is_control)
+        {
+            return Err("Prototype Boolean name must contain 1 to 80 printable characters".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BooleanAction {
+    pub(super) variable: String,
+    pub(super) value: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -113,10 +146,27 @@ pub(super) struct Interaction {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) target: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) else_target: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) state: Option<BooleanAction>,
 }
 
 impl Interaction {
-    fn validate(&self, boards: &HashSet<&str>, layers: &HashSet<&str>) -> Result<(), String> {
+    fn validate(
+        &self,
+        boards: &HashSet<&str>,
+        layers: &HashSet<&str>,
+        variables: &HashSet<&str>,
+    ) -> Result<(), String> {
         if !boards.contains(self.board.as_str()) {
             return Err(format!("unknown interaction artboard {:?}", self.board));
         }
@@ -137,20 +187,42 @@ impl Interaction {
         if self.overlay.is_some() && !matches!(self.action, Action::OpenOverlay) {
             return Err("Placement options apply only when opening an overlay".into());
         }
+        match (self.action, &self.state) {
+            (Action::SetBoolean | Action::Branch, Some(state)) => {
+                if !variables.contains(state.variable.as_str()) {
+                    return Err(format!("Unknown prototype Boolean {:?}", state.variable));
+                }
+            }
+            (Action::SetBoolean | Action::Branch, None) => {
+                return Err("This action requires a Boolean and value".into());
+            }
+            (_, Some(_)) => return Err("This action cannot specify a Boolean".into()),
+            (_, None) => {}
+        }
+        match (self.action, self.else_target.as_deref()) {
+            (Action::Branch, Some(target)) if boards.contains(target) => {}
+            (Action::Branch, Some(target)) => {
+                return Err(format!("Unknown else artboard {target:?}"));
+            }
+            (Action::Branch, None) => return Err("Branch requires an else artboard".into()),
+            (_, Some(_)) => return Err("Only a branch can specify an else artboard".into()),
+            (_, None) => {}
+        }
         match (self.action, self.target.as_deref()) {
-            (Action::Navigate | Action::OpenOverlay | Action::SwapOverlay, Some(target))
-                if boards.contains(target) =>
-            {
-                Ok(())
-            }
-            (Action::Navigate | Action::OpenOverlay | Action::SwapOverlay, Some(target)) => {
-                Err(format!("Unknown target artboard {target:?}"))
-            }
-            (Action::Navigate | Action::OpenOverlay | Action::SwapOverlay, None) => {
-                Err("This action requires a target artboard".into())
-            }
-            (Action::Back | Action::CloseOverlay, None) => Ok(()),
-            (Action::Back | Action::CloseOverlay, Some(_)) => {
+            (
+                Action::Navigate | Action::OpenOverlay | Action::SwapOverlay | Action::Branch,
+                Some(target),
+            ) if boards.contains(target) => Ok(()),
+            (
+                Action::Navigate | Action::OpenOverlay | Action::SwapOverlay | Action::Branch,
+                Some(target),
+            ) => Err(format!("Unknown target artboard {target:?}")),
+            (
+                Action::Navigate | Action::OpenOverlay | Action::SwapOverlay | Action::Branch,
+                None,
+            ) => Err("This action requires a target artboard".into()),
+            (Action::Back | Action::CloseOverlay | Action::SetBoolean, None) => Ok(()),
+            (Action::Back | Action::CloseOverlay | Action::SetBoolean, Some(_)) => {
                 Err("This action cannot specify a target artboard".into())
             }
         }
@@ -173,6 +245,10 @@ struct Hotspot<'a> {
     overlay: Option<OverlayOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    else_target: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<&'a BooleanAction>,
 }
 
 type Routes<'a> = HashMap<&'a str, Vec<Hotspot<'a>>>;
@@ -182,6 +258,7 @@ struct Replay<'a, 'r> {
     boards: &'r HashMap<&'a str, &'a Artboard>,
     board: &'a str,
     history: Vec<&'a str>,
+    variables: std::collections::BTreeMap<&'a str, bool>,
     overlays: Vec<Overlay<'a>>,
     pending: Vec<(u32, &'r Hotspot<'a>)>,
     elapsed: u32,
@@ -214,8 +291,21 @@ impl<'a, 'r> Replay<'a, 'r> {
         self.events += 1;
         let previous = (self.board, self.foreground(), self.overlays.len());
         match hit.action {
-            Action::Navigate => {
-                if let Some(target) = hit.target {
+            Action::SetBoolean => {
+                if let Some(state) = hit.state {
+                    self.variables.insert(state.variable.as_str(), state.value);
+                }
+            }
+            Action::Navigate | Action::Branch => {
+                let target = match hit.state {
+                    Some(state)
+                        if self.variables.get(state.variable.as_str()) != Some(&state.value) =>
+                    {
+                        hit.else_target
+                    }
+                    _ => hit.target,
+                };
+                if let Some(target) = target {
                     self.history.push(self.board);
                     self.board = target;
                     self.overlays.clear();
@@ -336,7 +426,63 @@ impl<'a, 'r> Replay<'a, 'r> {
 }
 
 impl Document {
+    pub(super) fn set_prototype_boolean(
+        &mut self,
+        variable: PrototypeBoolean,
+    ) -> Result<(), String> {
+        variable.validate()?;
+        if let Some(existing) = self
+            .prototype_booleans
+            .iter_mut()
+            .find(|entry| entry.id == variable.id)
+        {
+            *existing = variable;
+        } else {
+            if self.prototype_booleans.len() >= PROTOTYPE_MAX_BOOLEANS {
+                return Err(format!(
+                    "Prototype supports at most {PROTOTYPE_MAX_BOOLEANS} Booleans"
+                ));
+            }
+            self.prototype_booleans.push(variable);
+        }
+        Ok(())
+    }
+
+    pub(super) fn clear_prototype_boolean(&mut self, variable: &str) -> Result<(), String> {
+        if !self
+            .prototype_booleans
+            .iter()
+            .any(|entry| entry.id == variable)
+        {
+            return Err(format!("Unknown prototype Boolean {variable:?}"));
+        }
+        if self.interactions.iter().any(|interaction| {
+            interaction
+                .state
+                .as_ref()
+                .is_some_and(|state| state.variable == variable)
+        }) {
+            return Err(format!(
+                "Prototype Boolean {variable:?} is used by an interaction"
+            ));
+        }
+        self.prototype_booleans.retain(|entry| entry.id != variable);
+        Ok(())
+    }
+
     pub(super) fn validate_interactions(&self, layers: &HashSet<&str>) -> Result<(), String> {
+        if self.prototype_booleans.len() > PROTOTYPE_MAX_BOOLEANS {
+            return Err(format!(
+                "Prototype supports at most {PROTOTYPE_MAX_BOOLEANS} Booleans"
+            ));
+        }
+        let mut variables = HashSet::new();
+        for variable in &self.prototype_booleans {
+            variable.validate()?;
+            if !variables.insert(variable.id.as_str()) {
+                return Err(format!("Duplicate prototype Boolean {:?}", variable.id));
+            }
+        }
         if self.interactions.is_empty() {
             return Ok(());
         }
@@ -349,7 +495,7 @@ impl Document {
         let boards = artboards.iter().map(|board| board.id.as_str()).collect();
         let mut keys = HashSet::new();
         for interaction in &self.interactions {
-            interaction.validate(&boards, layers)?;
+            interaction.validate(&boards, layers, &variables)?;
             if !keys.insert((&interaction.board, &interaction.id, interaction.trigger)) {
                 return Err(format!(
                     "duplicate trigger for layer {:?} on artboard {:?}",
@@ -375,6 +521,11 @@ impl Document {
         interaction.validate(
             &artboards.iter().map(|board| board.id.as_str()).collect(),
             &HashSet::from([interaction.id.as_str()]),
+            &self
+                .prototype_booleans
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect(),
         )?;
         if let Some(old) = self.interactions.iter_mut().find(|old| {
             old.board == interaction.board
@@ -395,7 +546,9 @@ impl Document {
 
     pub(super) fn remove_board_interactions(&mut self, id: &str) {
         self.interactions.retain(|interaction| {
-            interaction.board != id && interaction.target.as_deref() != Some(id)
+            interaction.board != id
+                && interaction.target.as_deref() != Some(id)
+                && interaction.else_target.as_deref() != Some(id)
         });
     }
 
@@ -488,6 +641,11 @@ impl Document {
             boards: &boards,
             board: &initial.id,
             history: Vec::new(),
+            variables: self
+                .prototype_booleans
+                .iter()
+                .map(|entry| (entry.id.as_str(), entry.initial))
+                .collect(),
             overlays: Vec::new(),
             pending: Vec::new(),
             elapsed: 0,
@@ -522,6 +680,9 @@ impl Document {
         }
         let mut result =
             json!({"board":replay.board,"history":replay.history,"hotspots":replay.hits()});
+        if !replay.variables.is_empty() {
+            result["variables"] = json!(replay.variables);
+        }
         if timed
             || self.interactions.iter().any(|entry| {
                 matches!(
@@ -583,6 +744,8 @@ impl Document {
                         delay_ms: interaction.delay_ms,
                         overlay: interaction.overlay,
                         target: interaction.target.as_deref(),
+                        else_target: interaction.else_target.as_deref(),
+                        state: interaction.state.as_ref(),
                     },
                 ));
             }

@@ -1,5 +1,12 @@
 'use strict'
 
+function prototypeBooleanReadout(element, definitions, read) {
+  const text = [...definitions].map(entry=>[entry.name,read(entry.id)])
+    .filter(([,value])=>typeof value==='boolean')
+    .map(([name,value])=>name + ': ' + String(value)).join(' · ')
+  if (element.textContent !== text) element.textContent = text
+}
+
 function prototypeInput(parent, activate) {
   const labels = {click:'Click', hover:'Hover', press:'Press'}
   const keys = {h:'hover', p:'press'}

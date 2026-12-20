@@ -17503,6 +17503,143 @@ fn canvas_prototype_navigates_read_only_with_board_local_hotspots() {
 }
 
 #[test]
+fn canvas_prototype_booleans_branch_with_guarded_authoring_and_read_only_replay() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("canvas", args);
+    canvas(&["new", PROJECT, "--width", "100", "--height", "100"]);
+    canvas(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"add_board","id":"success","name":"Success","x":110,"y":0,"width":100,"height":100},
+        {"op":"add_board","id":"retry","name":"Retry","x":220,"y":0,"width":100,"height":100},
+        {"op":"create","id":"submit","kind":"rectangle","x":8,"y":8,"width":20,"height":20},
+        {"op":"create","id":"continue","kind":"rectangle","x":32,"y":8,"width":20,"height":20},
+        {"op":"create","id":"return","kind":"rectangle","x":118,"y":8,"width":20,"height":20},
+        {"op":"set_interaction","id":"return","board":"success","action":"back","trigger":"click"}
+    ]"#,
+    ]);
+    fails(&[
+        "set-prototype-boolean",
+        PROJECT,
+        "submitted",
+        "--name",
+        "Submitted",
+        "--initial",
+        "false",
+    ]);
+    canvas(&[
+        "set-prototype-boolean",
+        PROJECT,
+        "submitted",
+        "--name",
+        "Submitted",
+        "--initial",
+        "false",
+        "--if-revision",
+        "1",
+    ]);
+    canvas(&[
+        "set-interaction",
+        PROJECT,
+        "submit",
+        "--board",
+        "main",
+        "--set-boolean",
+        "submitted",
+        "--value",
+        "true",
+        "--if-revision",
+        "2",
+    ]);
+    let branch = [
+        "set-interaction",
+        PROJECT,
+        "continue",
+        "--board",
+        "main",
+        "--branch",
+        "submitted",
+        "--value",
+        "true",
+        "--then",
+        "success",
+        "--else",
+        "retry",
+    ];
+    fails(&branch);
+    let guarded = [&branch[..], &["--if-revision", "3"]].concat();
+    canvas(&guarded);
+    let original = fs::read(workspace.0.join(PROJECT)).unwrap();
+    fails(&["preview", PROJECT, "--if-revision", "3"]);
+    fails(&[
+        "clear-prototype-boolean",
+        PROJECT,
+        "submitted",
+        "--if-revision",
+        "4",
+    ]);
+    let default = canvas(&[
+        "preview",
+        PROJECT,
+        "--click",
+        "continue",
+        "--if-revision",
+        "4",
+    ]);
+    assert_eq!(default["board"], "retry");
+    assert_eq!(default["variables"], json!({"submitted":false}));
+    let submitted = canvas(&[
+        "preview",
+        PROJECT,
+        "--click",
+        "submit",
+        "--click",
+        "continue",
+        "--click",
+        "return",
+        "--click",
+        "continue",
+        "--if-revision",
+        "4",
+    ]);
+    assert_eq!(submitted["board"], "success");
+    assert_eq!(submitted["history"], json!(["main"]));
+    assert_eq!(submitted["variables"], json!({"submitted":true}));
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), original);
+    let saved = canvas(&["inspect", PROJECT]);
+    assert_eq!(
+        saved["prototype_booleans"],
+        json!([{"id":"submitted","name":"Submitted","initial":false}])
+    );
+    assert!(saved.get("variables").is_none());
+
+    canvas(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(
+        canvas(&["preview", PROJECT])["hotspots"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    canvas(&["redo", PROJECT, "--if-revision", "5"]);
+    canvas(&["remove-board", PROJECT, "retry", "--if-revision", "6"]);
+    assert_eq!(
+        canvas(&["preview", PROJECT])["hotspots"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    canvas(&["undo", PROJECT, "--if-revision", "7"]);
+    assert_eq!(
+        canvas(&["preview", PROJECT, "--click", "continue"])["board"],
+        "retry"
+    );
+}
+
+#[test]
 fn canvas_prototype_events_replay_independent_bindings_and_undo() {
     let workspace = Workspace::new();
     let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);

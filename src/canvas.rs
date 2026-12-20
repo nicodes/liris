@@ -42,6 +42,8 @@ pub(super) const VERBS: &[&str] = &[
     "clear-frame",
     "set-frame-item",
     "clear-frame-item",
+    "set-prototype-boolean",
+    "clear-prototype-boolean",
     "set-interaction",
     "clear-interaction",
     "preview",
@@ -609,7 +611,14 @@ pub(super) fn prototype_help() -> Value {
         "state":"interactions",
         "trigger":"click",
         "triggers":["click","hover","press","delay"],
-        "actions":["navigate","back","open_overlay","swap_overlay","close_overlay"],
+        "actions":["navigate","back","open_overlay","swap_overlay","close_overlay","set_boolean","branch"],
+        "boolean_definitions":"prototype_booleans",
+        "maximum_booleans":liris::PROTOTYPE_MAX_BOOLEANS,
+        "boolean_state":"Preview returns variables keyed by ID when Booleans are defined. Set Boolean changes the playback session only. Branch compares the stored value to the specified value and navigates to the matching or else artboard. Restart restores authored defaults; Back and overlays preserve session values.",
+        "boolean_edit":"set_prototype_boolean and clear_prototype_boolean require a revision. Links authored with set_boolean or branch also require a revision. Remove references before deleting a Boolean.",
+        "boolean_example":{"op":"set_prototype_boolean","id":"submitted","name":"Submitted","initial":false},
+        "assignment_example":{"op":"set_interaction","id":"submit","board":"main","trigger":"click","action":"set_boolean","state":{"variable":"submitted","value":true}},
+        "branch_example":{"op":"set_interaction","id":"continue","board":"main","trigger":"click","action":"branch","state":{"variable":"submitted","value":true},"target":"success","else_target":"retry"},
         "maximum_overlays":liris::PROTOTYPE_MAX_OVERLAYS,
         "overlay_state":["board","foreground","overlays","hotspots"],
         "overlay_anchor":["screen","trigger_inside","trigger_outside"],
@@ -631,6 +640,40 @@ pub(super) fn prototype_help() -> Value {
     })
 }
 
+pub(super) fn prototype_boolean(verb: &str, args: &[String]) -> Result<Value> {
+    let [id, flags @ ..] = args else {
+        return Err("Provide a prototype Boolean ID".into());
+    };
+    if verb == "clear-prototype-boolean" && flags.is_empty() {
+        return Ok(json!({"variable":id}));
+    }
+    if verb != "set-prototype-boolean" || flags.len() != 4 {
+        return Err("Expected ID --name NAME --initial true|false when setting a Boolean or just ID when clearing".into());
+    }
+    let mut name = None;
+    let mut initial = None;
+    for [flag, value] in flags.as_chunks::<2>().0 {
+        match flag.as_str() {
+            "--name" if name.is_none() => name = Some(value),
+            "--initial" if initial.is_none() => {
+                initial = Some(
+                    value
+                        .parse::<bool>()
+                        .map_err(|_| "--initial expects true or false")?,
+                );
+            }
+            _ => {
+                return Err(format!(
+                    "Unknown or repeated prototype Boolean option {flag}"
+                ));
+            }
+        }
+    }
+    Ok(
+        json!({"id":id,"name":name.ok_or("Provide --name NAME")?,"initial":initial.ok_or("Provide --initial true|false")?}),
+    )
+}
+
 pub(super) fn interaction(verb: &str, args: &[String]) -> Result<Value> {
     let [id, flags @ ..] = args else {
         return Err("Provide a layer ID and --board BOARD".into());
@@ -639,6 +682,7 @@ pub(super) fn interaction(verb: &str, args: &[String]) -> Result<Value> {
     let mut trigger = None;
     let mut action: Option<(&str, Option<&str>)> = None;
     let mut delay = None;
+    let (mut variable, mut value, mut then_target, mut else_target) = (None, None, None, None);
     let mut overlay = serde_json::Map::new();
     let mut flags = flags.iter();
     let setting = verb == "set-interaction";
@@ -681,6 +725,32 @@ pub(super) fn interaction(verb: &str, args: &[String]) -> Result<Value> {
                     None,
                 ));
             }
+            flag @ ("--set-boolean" | "--branch") if setting && action.is_none() => {
+                variable = Some(flags.next().ok_or("Missing prototype Boolean ID")?);
+                action = Some((
+                    if flag == "--branch" {
+                        "branch"
+                    } else {
+                        "set_boolean"
+                    },
+                    None,
+                ));
+            }
+            "--value" if setting && value.is_none() => {
+                value = Some(
+                    flags
+                        .next()
+                        .ok_or("Missing --value Boolean")?
+                        .parse::<bool>()
+                        .map_err(|_| "--value expects true or false")?,
+                );
+            }
+            "--then" if setting && then_target.is_none() => {
+                then_target = Some(flags.next().ok_or("Missing --then artboard")?);
+            }
+            "--else" if setting && else_target.is_none() => {
+                else_target = Some(flags.next().ok_or("Missing --else artboard")?);
+            }
             flag @ ("--anchor" | "--position" | "--dismiss-outside") if setting => {
                 let key = flag[2..].replace('-', "_");
                 let value = flags
@@ -712,11 +782,29 @@ pub(super) fn interaction(verb: &str, args: &[String]) -> Result<Value> {
     if !setting {
         return Ok(json!({"id":id,"board":board,"trigger":trigger}));
     }
-    let (action, target) =
-        action.ok_or("Provide one navigation, Back, Open, Swap or Close action")?;
+    let (action, target) = action.ok_or("Provide one navigation, overlay or Boolean action")?;
+    if action != "branch" && (then_target.is_some() || else_target.is_some()) {
+        return Err("--then and --else apply only to --branch".into());
+    }
+    let target = if action == "branch" {
+        Some(then_target.ok_or("Branch requires --then BOARD")?.as_str())
+    } else {
+        target
+    };
     let mut interaction = json!({"id":id,"board":board,"trigger":trigger,"action":action});
     if let Some(target) = target {
         interaction["target"] = json!(target);
+    }
+    match (variable, value) {
+        (Some(variable), Some(value)) => {
+            interaction["state"] = json!({"variable":variable,"value":value})
+        }
+        (Some(_), None) => return Err("Provide --value true|false for a Boolean action".into()),
+        (None, Some(_)) => return Err("--value applies only to a Boolean action".into()),
+        (None, None) => {}
+    }
+    if action == "branch" {
+        interaction["else_target"] = json!(else_target.ok_or("Branch requires --else BOARD")?);
     }
     if !overlay.is_empty() {
         interaction["overlay"] = Value::Object(overlay);

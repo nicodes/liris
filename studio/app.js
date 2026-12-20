@@ -8193,6 +8193,7 @@ function boardFitTools(board, dirty) {
 }
 
 const prototypePicks = new Map(), prototypeTriggers = new Map(), prototypeDrafts = new Map(), prototypeSections = new Map()
+const prototypeBooleans = () => doc.prototype_booleans ?? []
 const prototypeKey = (board,id,trigger) => JSON.stringify([board,id,trigger])
 const prototypeSaved = (board,id,trigger) => (doc.interactions ?? []).find(link=>link.board===board && link.id===id && link.trigger===trigger)
 let prototypeError = '', prototypeSession, prototypeDownload, prototypeDownloadMessage, prototypePreviewInput, prototypePreviewOverlay
@@ -8218,7 +8219,10 @@ function prototypeEditor(board) {
   const draft = prototypeDrafts.get(key), stale = draft && draft.revision !== doc.revision
   const values = {...(saved ?? {action:'navigate',target:''}),...draft?.fields}
   const targets = artboards()
-  const hasTarget = ['navigate','open_overlay','swap_overlay'].includes(values.action)
+  const hasTarget = ['navigate','open_overlay','swap_overlay','branch'].includes(values.action)
+  const branching = values.action==='branch', hasState = branching || values.action==='set_boolean'
+  const targetOptions = selected => '<option value="">Choose an artboard</option>' + targets.map(item=>
+    `<option value="${escape(item.id)}" ${item.id===selected?'selected':''}>${escape(item.name)}${item.id===board.id?' (current)':''}</option>`).join('')
   const overlay = values.overlay ?? {}
   const status = prototypeError || (stale ? 'The project changed. Review the latest saved link before applying.' : '')
   return `<details class="block canvas-prototype" data-prototype-board="${escape(board.id)}" ${prototypeSections.get(board.id)?'open':''}>
@@ -8227,6 +8231,7 @@ function prototypeEditor(board) {
       <button type="button" id="prototype-preview" data-action="prototype-preview" class="cta" aria-haspopup="dialog">${icon('play')}Preview artboard</button>
       <button type="button" id="prototype-download" data-action="prototype-download" ${prototypeDownload?'disabled':''}>${icon('download')}Download player</button>
     </div>
+    <div class="prototype-actions"><button type="button" id="prototype-booleans" data-action="prototype-booleans" aria-haspopup="dialog">Prototype Booleans</button></div>
     <p class="muted prototype-download-help">Offline HTML includes every artboard, even unlinked ones.</p>
     <p id="prototype-download-status" class="muted" role="status" ${prototypeDownloadMessage?.board===board.id?'':'hidden'}>${escape(prototypeDownloadMessage?.text ?? '')}</p>
     ${missingPrototypeDrafts().length ? '<p class="muted">Some draft hotspots were removed. <button type="button" data-action="prototype-discard-missing">Discard unavailable drafts</button></p>' : ''}
@@ -8245,12 +8250,23 @@ function prototypeEditor(board) {
           <option value="open_overlay" ${values.action==='open_overlay'?'selected':''}>Open overlay</option>
           <option value="swap_overlay" ${values.action==='swap_overlay'?'selected':''}>Swap overlay</option>
           <option value="close_overlay" ${values.action==='close_overlay'?'selected':''}>Close overlay</option>
+          <option value="set_boolean" ${values.action==='set_boolean'?'selected':''} ${prototypeBooleans().length?'':'disabled'}>Set Boolean</option>
+          <option value="branch" ${branching?'selected':''} ${prototypeBooleans().length?'':'disabled'}>Branch on Boolean</option>
         </select></label>
-        <label class="prototype-field" id="prototype-target-field" ${hasTarget?'':'hidden'}>Destination<select id="prototype-target" name="target"
-          ${hasTarget?'required':'disabled'}>
-          <option value="">Choose an artboard</option>
-          ${targets.map(item=>`<option value="${escape(item.id)}" ${item.id===values.target?'selected':''}>${escape(item.name)}${item.id===board.id?' (current)':''}</option>`).join('')}
+        <label class="prototype-field" id="prototype-variable-field" ${hasState?'':'hidden'}>Boolean<select name="variable" ${hasState?'required':'disabled'}>
+          <option value="">Choose a Boolean</option>
+          ${prototypeBooleans().map(item=>`<option value="${escape(item.id)}" ${item.id===values.state?.variable?'selected':''}>${escape(item.name)} (${escape(item.id)})</option>`).join('')}
         </select></label>
+        <label class="prototype-field" id="prototype-value-field" ${hasState?'':'hidden'}>Value<select name="boolean_value" ${hasState?'':'disabled'}>
+          <option value="true" ${values.state?.value===false?'':'selected'}>True</option>
+          <option value="false" ${values.state?.value===false?'selected':''}>False</option>
+        </select></label>
+        <label class="prototype-field" id="prototype-target-field" ${hasTarget?'':'hidden'}><span id="prototype-target-label">${branching?'If equal, go to':'Destination'}</span>
+          <select id="prototype-target" name="target" ${hasTarget?'required':'disabled'}>${targetOptions(values.target)}</select>
+        </label>
+        <label class="prototype-field" id="prototype-else-field" ${branching?'':'hidden'}>Otherwise, go to
+          <select name="else_target" ${branching?'required':'disabled'}>${targetOptions(values.else_target)}</select>
+        </label>
         <div id="prototype-overlay-options" ${values.action==='open_overlay'?'':'hidden'}>
           <label class="prototype-field">Overlay anchor<select name="anchor">
             ${[['screen','Artboard'],['trigger_inside','Inside hotspot'],['trigger_outside','Outside hotspot']].map(([key,label])=>`<option value="${key}" ${overlay.anchor===key?'selected':''}>${label}</option>`).join('')}
@@ -8270,7 +8286,7 @@ function prototypeEditor(board) {
         </div>
       </fieldset>
       <p class="muted" id="prototype-status" role="status" ${status?'':'hidden'}>${escape(status)}
-        ${stale ? escape(saved?.action === 'back' ? ' Saved link goes back.' : saved ? ` Saved destination ${artboards().find(item=>item.id===saved.target)?.name ?? saved.target}.` : ' No link is saved.') : ''}</p>
+        ${stale ? escape(saved ? ` Saved action: ${saved.action.replaceAll('_',' ')}.` : ' No link is saved.') : ''}</p>
     </form>` : '<p class="muted">Add a layer to create a hotspot.</p>'}
   </details>`
 }
@@ -8294,7 +8310,75 @@ function prototypeDialog() {
       </div>
     </div>
     <p id="prototype-preview-status" role="status" class="muted"></p>
+    <details id="prototype-preview-state" hidden><summary>Session Booleans</summary><p id="prototype-preview-values" role="status"></p></details>
+  </dialog>
+  <dialog id="prototype-boolean-dialog" aria-labelledby="prototype-boolean-heading">
+    <form id="prototype-boolean-form">
+      <h2 id="prototype-boolean-heading">Prototype Booleans</h2>
+      <label class="prototype-field">Definition<select name="definition"></select></label>
+      <label class="prototype-field">ID<input name="variable_id" required maxlength="64" pattern="[A-Za-z_][A-Za-z0-9_.\\-]*"></label>
+      <label class="prototype-field">Name<input name="description" required maxlength="80"></label>
+      <label class="prototype-field">Initial value<select name="initial"><option value="false">False</option><option value="true">True</option></select></label>
+      <div class="prototype-actions">
+        <button type="submit" name="save_button" class="cta">Save Boolean</button>
+        <button type="button" id="prototype-boolean-remove" hidden>Remove Boolean</button>
+        <button type="button" id="prototype-boolean-close">Close</button>
+      </div>
+      <p id="prototype-boolean-status" role="status" class="muted"></p>
+    </form>
   </dialog>`
+}
+
+function fillPrototypeBooleanForm(form) {
+  const fields = form.elements, entry = prototypeBooleans().find(item=>item.id===fields.definition.value)
+  fields.variable_id.readOnly = Boolean(entry)
+  fields.variable_id.value = entry?.id ?? ''
+  fields.description.value = entry?.name ?? ''
+  fields.initial.value = String(entry?.initial ?? false)
+  $('#prototype-boolean-remove').hidden = !entry
+  $('#prototype-boolean-status').textContent = ''
+}
+
+function openPrototypeBooleans() {
+  if (mode !== 'canvas' || busy || drag) return
+  const form = $('#prototype-boolean-form'), dialog = $('#prototype-boolean-dialog')
+  form.dataset.revision = doc.revision
+  form.elements.definition.replaceChildren(new Option('New Boolean',''),
+    ...prototypeBooleans().map(item=>new Option(item.name+' ('+item.id+')',item.id)))
+  fillPrototypeBooleanForm(form)
+  dialog.showModal()
+  form.elements.definition.focus()
+}
+
+async function savePrototypeBoolean(removing = false) {
+  const form = $('#prototype-boolean-form'), dialog = $('#prototype-boolean-dialog')
+  if (!dialog.open || mode !== 'canvas' || busy) return
+  const revision = Number(form.dataset.revision), fields = form.elements
+  const status = $('#prototype-boolean-status')
+  if (revision !== doc.revision) {
+    status.textContent = 'The project changed. Reopen Prototype Booleans to review the latest definitions.'
+    return
+  }
+  if (removing && !fields.definition.value) return
+  const change = removing ? {op:'clear_prototype_boolean',variable:fields.definition.value}
+    : {op:'set_prototype_boolean',id:fields.variable_id.value,name:fields.description.value.trim(),initial:fields.initial.value==='true'}
+  if (!removing && !fields.definition.value && prototypeBooleans().some(entry=>entry.id===change.id)) {
+    status.textContent = 'This ID already exists. Choose its definition to edit it.'
+    fields.variable_id.focus()
+    return
+  }
+  status.textContent = ''
+  if (await apply([change],revision,error=>{status.textContent=error}) && dialog.open) dialog.close()
+}
+
+function setupPrototypeBooleans() {
+  const dialog = $('#prototype-boolean-dialog'), form = $('#prototype-boolean-form')
+  form.elements.definition.addEventListener('change',()=>fillPrototypeBooleanForm(form))
+  form.addEventListener('submit',event=>{event.preventDefault();savePrototypeBoolean()})
+  $('#prototype-boolean-remove').addEventListener('click',()=>savePrototypeBoolean(true))
+  $('#prototype-boolean-close').addEventListener('click',()=>dialog.close())
+  dialog.addEventListener('keydown',event=>event.stopPropagation())
+  dialog.addEventListener('close',()=> ($('#prototype-booleans') ?? $('[data-action=panel]'))?.focus({preventScroll:true}))
 }
 
 function editPrototypeField(input) {
@@ -8313,15 +8397,21 @@ function editPrototypeField(input) {
   const {board,id,trigger,revision} = form.dataset, key = prototypeKey(board,id,trigger)
   const draft = prototypeDrafts.get(key) ?? {revision:Number(revision),fields:{}}
   draft.fields = {action:form.elements.action.value,target:form.elements.target.value,delay_ms:form.elements.delay?.valueAsNumber,
+    else_target:form.elements.else_target.value,state:{variable:form.elements.variable.value,value:form.elements.boolean_value.value==='true'},
     overlay:{anchor:form.elements.anchor.value,position:form.elements.position.value,dismiss_outside:form.elements.dismiss_outside.checked}}
   prototypeDrafts.set(key,draft)
   prototypeError = ''
   if (input.name === 'action') {
-    const navigate = ['navigate','open_overlay','swap_overlay'].includes(draft.fields.action)
-    $('#prototype-overlay-options').hidden = draft.fields.action !== 'open_overlay'
-    $('#prototype-target-field').hidden = !navigate
-    form.elements.target.disabled = !navigate
-    form.elements.target.required = navigate
+    const action = draft.fields.action, branch = action==='branch', hasState = branch || action==='set_boolean'
+    const navigate = ['navigate','open_overlay','swap_overlay','branch'].includes(action)
+    $('#prototype-target-label').textContent = branch?'If equal, go to':'Destination'
+    $('#prototype-overlay-options').hidden = action !== 'open_overlay'
+    for (const [name,field,visible] of [['target','target',navigate],['else_target','else',branch],
+      ['variable','variable',hasState],['boolean_value','value',hasState]]) {
+      $(`#prototype-${field}-field`).hidden = !visible
+      form.elements[name].disabled = !visible
+      form.elements[name].required = visible
+    }
   }
   if (draft.revision === doc.revision) {
     $('#prototype-save').disabled = false
@@ -8340,10 +8430,18 @@ async function applyPrototypeLink(form,clear = false) {
   if (clear ? !saved || draft : !draft) return
   const change = {op:clear?'clear_interaction':'set_interaction',board,id,trigger}
   if (!clear) {
-    const {action,target,delay_ms,overlay} = {action:'navigate',...saved,...draft.fields}
-    const hasTarget = ['navigate','open_overlay','swap_overlay'].includes(action)
+    const {action,target,else_target,state,delay_ms,overlay} = {action:'navigate',...saved,...draft.fields}
+    const hasTarget = ['navigate','open_overlay','swap_overlay','branch'].includes(action)
     if (hasTarget && !artboards().some(item=>item.id===target)) return
     Object.assign(change,{action},hasTarget?{target}:{})
+    if (action==='set_boolean' || action==='branch') {
+      if (!prototypeBooleans().some(item=>item.id===state?.variable)) return
+      change.state = state
+    }
+    if (action==='branch') {
+      if (!artboards().some(item=>item.id===else_target)) return
+      change.else_target = else_target
+    }
     if (action==='open_overlay') change.overlay=overlay
     if (trigger==='delay' || delay_ms>0) change.delay_ms = delay_ms
   }
@@ -8453,14 +8551,19 @@ function paintPrototypeHotspots(session, result) {
   session.overlayOpener = null
   const {active,hint} = prototypePreviewInput.render(front,result.hotspots,hit=>{
     const target = session.boards.get(hit.target)?.name ?? hit.target
-    const labels = {navigate:'Go to',back:'Go back',open_overlay:'Open overlay',swap_overlay:'Swap overlay',close_overlay:'Close overlay'}
+    const variable = session.variables.get(hit.state?.variable)
+    const labels = {navigate:'Go to',back:'Go back',open_overlay:'Open overlay',swap_overlay:'Swap overlay',close_overlay:'Close overlay',set_boolean:'Set',branch:'Branch on'}
     let available = true
     if (hit.action==='back') available = overlays.length>0 || result.history.length>0
     else if (hit.action==='close_overlay' || hit.action==='swap_overlay') available = overlays.length>0
     else if (hit.action==='open_overlay') available = overlays.length<prototypeOverlayLimit
-    return {label:[session.names.get(hit.id) ?? hit.id,labels[hit.action],target].filter(Boolean).join(' '),available}
+    const detail = hit.action==='branch' ? variable?.name
+      : variable ? variable.name + ' to ' + String(hit.state.value) : target
+    return {label:[session.names.get(hit.id) ?? hit.id,labels[hit.action],detail].filter(Boolean).join(' '),available}
   })
   $('#prototype-preview-board').textContent = front.name
+  $('#prototype-preview-state').hidden = session.variables.size === 0
+  prototypeBooleanReadout($('#prototype-preview-values'),session.variables.values(),id=>result.variables?.[id])
   $('#prototype-close-overlay').hidden = !overlays.length
   prototypePreviewStatus(active ? `${active} interactive ${active===1?'layer':'layers'}.${hint}`
     : result.next_delay_ms !== null ? 'A delayed action is pending.'
@@ -8483,6 +8586,8 @@ async function runPrototypePreview(session, events) {
   const controller = new AbortController()
   session.read = controller
   const current = () => prototypeSession===session && !controller.signal.aborted
+  const priorBoard = session.board
+  const focusedHotspot = document.activeElement?.closest('#prototype-hotspots [data-hotspot]')?.dataset.hotspot
   const sheet = $('#prototype-preview-sheet')
   let accepted = false, focusState
   prototypePreviewStatus('Loading preview…')
@@ -8551,7 +8656,12 @@ async function runPrototypePreview(session, events) {
         },session.nextDelay)
       }
       syncPrototypePreview()
-      if (accepted) prototypePreviewOverlay.focus(focusState,$('#prototype-preview-heading'))
+      if (accepted) {
+        const restored = priorBoard===session.board && !focusState.changed && focusedHotspot
+          ? $('#prototype-hotspots').querySelector(`[data-hotspot="${CSS.escape(focusedHotspot)}"]:enabled`) : null
+        if (restored) restored.focus({preventScroll:true})
+        else prototypePreviewOverlay.focus(focusState,$('#prototype-preview-heading'))
+      }
     }
   }
 }
@@ -8566,10 +8676,13 @@ function startPrototypePreview(opener, start = activeBoard().id) {
   if (!artboards().some(board=>board.id===start)) start = activeBoard().id
   const session = {start,revision:doc.revision,events:[],overlays:[],overlayUrls:new Map(),opener:opener ?? prior?.opener,
     boards:new Map(artboards().map(board=>[board.id,board])),
+    variables:new Map(prototypeBooleans().map(entry=>[entry.id,entry])),
     names:new Map(doc.layers.map(layer=>[layer.id,title(layer)]))}
   prototypeSession = session
   $('#prototype-preview-sheet').hidden = true
   $('#prototype-preview-board').textContent = ''
+  $('#prototype-preview-state').hidden = true
+  $('#prototype-preview-values').textContent = ''
   $('#prototype-board-image').removeAttribute('src')
   $('#prototype-hotspots').replaceChildren()
   $('#prototype-overlay-surfaces').replaceChildren()
@@ -8588,6 +8701,7 @@ function dismissPrototypeOverlay(kind) {
 }
 
 function setupPrototypePreview() {
+  setupPrototypeBooleans()
   const dialog = $('#prototype-dialog'), hotspots = $('#prototype-hotspots')
   prototypePreviewOverlay = prototypeOverlayView($('#prototype-preview-sheet'),$('#prototype-overlay-surfaces'),hotspots,dismissPrototypeOverlay)
   $('#prototype-close-overlay').addEventListener('click',()=>dismissPrototypeOverlay('escape'))
@@ -33411,6 +33525,7 @@ document.addEventListener('click', async event => {
   else if (action.startsWith('project-color-')) projectColorAction(action,value,control)
   else if (action === 'prototype-preview') startPrototypePreview(control)
   else if (action === 'prototype-download') downloadPrototypePlayer()
+  else if (action === 'prototype-booleans') openPrototypeBooleans()
   else if (['prototype-clear','prototype-discard','prototype-review','prototype-discard-missing'].includes(action)) prototypeAuthorAction(action)
   else if (action === 'canvas-frame-resize') showCanvasFrameSizing()
   else if (action === 'canvas-frame-discard-missing') {

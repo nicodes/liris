@@ -1195,6 +1195,8 @@ impl Build {
                     overlay: None,
                     action,
                     target,
+                    else_target: None,
+                    state: None,
                 });
                 self.report.interactions += 1;
                 break;

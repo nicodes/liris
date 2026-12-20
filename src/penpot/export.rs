@@ -849,6 +849,11 @@ impl<'a> Export<'a> {
                     interaction["preserveScroll"] = json!(false);
                 }
                 Action::Back => interaction["actionType"] = json!("prev-screen"),
+                Action::SetBoolean | Action::Branch => {
+                    self.report
+                        .warn("Penpot export omitted Canvas Boolean interactions");
+                    continue;
+                }
                 Action::OpenOverlay | Action::SwapOverlay | Action::CloseOverlay => {
                     self.report
                         .warn("Penpot export omitted Canvas overlay interactions");

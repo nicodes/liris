@@ -30,6 +30,7 @@ main{min-width:0;min-height:0;display:grid;place-items:center;overflow:hidden;pa
 .hotspot:disabled{opacity:.35}
 #hotspots:not(.show) .hotspot{border-color:transparent;background:transparent}
 #hotspots .hotspot:is(:hover,:focus-visible):enabled{outline:2px solid #8158f3;outline-offset:-2px;background:#9271ff48}
+footer details{overflow-wrap:anywhere;max-height:20vh;overflow:auto}
 footer{border-top:1px solid #34364c;color:#c7c4d9;font-size:13px}
 @media(max-height:430px){header,footer{padding-block:6px}}
 </style>
@@ -51,7 +52,10 @@ footer{border-top:1px solid #34364c;color:#c7c4d9;font-size:13px}
     <div id="hotspots" class="show" role="group" aria-label="Artboard hotspots"></div>
   </div>
 </main>
-<footer><p id="status" role="status">Loading prototype…</p></footer>
+<footer>
+  <p id="status" role="status">Loading prototype…</p>
+  <details id="variables" hidden><summary>Session Booleans</summary><p id="variable-values" role="status"></p></details>
+</footer>
 <script id="prototype-data" type="application/json">__LIRIS_DATA__</script>
 <script>
 __LIRIS_INPUT__
@@ -72,6 +76,15 @@ __LIRIS_INPUT__
     Array.isArray(board.hotspots)).map(board => [board.id, board]))
   if (!boards.has(data.start)) { status.textContent = 'The starting artboard is missing.'; return }
 
+  const definitions = new Map((Array.isArray(data.booleans) ? data.booleans : []).filter(entry =>
+    typeof entry?.id === 'string' && typeof entry.name === 'string' && typeof entry.initial === 'boolean'
+  ).map(entry => [entry.id, entry]))
+  const defaults = () => new Map([...definitions.values()].map(entry=>[entry.id,entry.initial]))
+  let variables = defaults()
+  const variableFor = hit => typeof hit.state?.value === 'boolean' && definitions.get(hit.state.variable)
+  const targetFor = hit => hit.action === 'branch'
+    ? variableFor(hit) && (variables.get(hit.state.variable) === hit.state.value ? hit.target : hit.else_target)
+    : hit.target
   const history = []
   const overlays = []
   let current, events = 0, inputs = 0, pending = [], timer
@@ -109,11 +122,18 @@ __LIRIS_INPUT__
     if (events >= limit) return
     events++
     if (hit.action === 'back') goBack()
-    else if (hit.action === 'navigate') {
+    else if (hit.action === 'set_boolean') {
+      if (variableFor(hit)) {
+        variables.set(hit.state.variable,hit.state.value)
+        showVariables()
+      }
+    } else if (hit.action === 'navigate' || hit.action === 'branch') {
+      const target = targetFor(hit)
+      if (!boards.has(target)) return
       history.push(current.id)
       const hadOverlays = overlays.length>0
       overlays.length=0
-      showBoard(hit.target,true,hadOverlays)
+      showBoard(target,true,hadOverlays)
     } else if (hit.action === 'open_overlay' && overlays.length<prototypeOverlayLimit && boards.has(hit.target)) {
       overlays.push(prototypeOverlayPlacement(current,boards.get(hit.target),hit,overlays.at(-1)))
       showBoard(current.id,true,true)
@@ -145,6 +165,11 @@ __LIRIS_INPUT__
     sheet.style.height = current.height * scale + 'px'
   }
 
+  function showVariables() {
+    get('variables').hidden = definitions.size === 0
+    prototypeBooleanReadout(get('variable-values'), definitions.values(), id=>variables.get(id))
+  }
+
   function showBoard(id, focus = true, surfaceChanged = false) {
     const board = boards.get(id)
     if (!board) return
@@ -168,14 +193,19 @@ __LIRIS_INPUT__
     const surface = overlayView.render(board,overlays,id=>boards.get(id).image)
     const {active, hint} = input.render(front, front.hotspots, hit => {
       const target = boards.get(hit.target)
-      const descriptions = {back:'Go back',navigate:'Go to',open_overlay:'Open overlay',swap_overlay:'Swap overlay',close_overlay:'Close overlay'}
+      const variable = variableFor(hit)
+      const descriptions = {back:'Go back',navigate:'Go to',open_overlay:'Open overlay',swap_overlay:'Swap overlay',close_overlay:'Close overlay',set_boolean:'Set',branch:'Branch on'}
       if (!Object.hasOwn(descriptions,hit.action)) return
       const available = hit.action==='back' ? history.length>0 || overlays.length>0
         : hit.action==='close_overlay' ? overlays.length>0
         : hit.action==='swap_overlay' ? overlays.length>0 && Boolean(target)
         : hit.action==='open_overlay' ? overlays.length<prototypeOverlayLimit && Boolean(target)
+        : hit.action==='set_boolean' ? Boolean(variable)
+        : hit.action==='branch' ? Boolean(variable && target && boards.has(hit.else_target))
         : Boolean(target)
-      return {label:[descriptions[hit.action],target?.name,'('+hit.id+')'].filter(Boolean).join(' '),available}
+      const detail = hit.action==='branch' ? variable?.name
+        : variable ? variable.name + ' to ' + String(hit.state.value) : target?.name
+      return {label:[descriptions[hit.action],detail,'('+hit.id+')'].filter(Boolean).join(' '),available}
     }, 'hotspot')
     input.disabled(capped())
     status.textContent = capped() ? '128 events reached. Restart to continue.'
@@ -204,12 +234,15 @@ __LIRIS_INPUT__
     overlays.length = 0
     events = 0
     inputs = 0
+    variables = defaults()
+    showVariables()
     current = null
     showBoard(data.start)
   })
   get('show').addEventListener('input', event => hotspots.classList.toggle('show', event.target.checked))
   art.addEventListener('error', () => { status.textContent = 'Could not open this artboard image.' })
   new ResizeObserver(fit).observe(stage)
+  showVariables()
   showBoard(data.start, false)
 })()
 </script>

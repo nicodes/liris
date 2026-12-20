@@ -2748,6 +2748,19 @@ impl ProjectFile {
                 project.commit_document(edited, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
+                if expected_revision.is_none()
+                    && changes.iter().any(|change| match change {
+                        Change::SetPrototypeBoolean(_) | Change::ClearPrototypeBoolean { .. } => {
+                            true
+                        }
+                        Change::SetInteraction(interaction) => interaction.state.is_some(),
+                        _ => false,
+                    })
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Prototype Boolean edits require an expected revision".into(),
+                    ));
+                }
                 let edited = project
                     .document
                     .edited_changes(changes.into_iter().map(Ok))

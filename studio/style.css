@@ -1828,7 +1828,11 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #prototype-preview{display:flex;margin:8px 0;width:100%;font-size:11px;justify-content:center}
 .prototype-field{display:grid;gap:3px;margin:5px 0;color:var(--muted);font-size:11px}
 .prototype-field[hidden]{display:none}
-.prototype-field select{width:100%;min-width:0;padding:5px;border:1px solid var(--line);border-radius:5px;color:var(--ink);background:var(--input);font:inherit}
+.prototype-field :is(select,input){box-sizing:border-box;width:100%;min-width:0;padding:5px;border:1px solid var(--line);border-radius:5px;color:var(--ink);background:var(--input);font:inherit}
+#prototype-boolean-dialog{width:min(420px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto}
+#prototype-boolean-heading{font-size:16px;margin:0 0 8px}
+#prototype-boolean-status{margin:6px 0 0}
+#prototype-preview-state{font-size:11px;overflow-wrap:anywhere;margin-top:5px}
 #prototype-form fieldset{border:0;padding:0;margin:0;min-width:0}
 .prototype-actions{display:flex;gap:4px;flex-wrap:wrap}
 .prototype-actions button{font-size:11px;padding:5px 7px}

@@ -1802,10 +1802,20 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             vec![argument("child", "frame-child-id-or-selection", true)],
             vec![], "CHILD_ID", "drawing.json card".into(),
         ),
+        "set-prototype-boolean" => (
+            vec![argument("id","prototype-boolean-id",true)],
+            vec![option("name","string",true),option("initial","boolean",true)],
+            "ID --name NAME --initial true|false",
+            "drawing.json submitted --name Submitted --initial false --if-revision 0".into(),
+        ),
+        "clear-prototype-boolean" => (
+            vec![argument("id","prototype-boolean-id",true)],
+            vec![], "ID", "drawing.json submitted --if-revision 1".into(),
+        ),
         "set-interaction" => (
             vec![layer()],
-            vec![option("board","board-id",true),option("trigger","click|hover|press|delay",false),option("target","board-id",false),option("delay-ms","milliseconds",false),option("open-overlay","board-id",false),option("swap-overlay","board-id",false),option("close-overlay","switch",false),option("anchor","screen|trigger-inside|trigger-outside",false),option("position","center|top-left|top-right|bottom-left|bottom-right",false),option("dismiss-outside","boolean",false),json!({"name":"--back","type":"switch","required":false})],
-            "ID --board BOARD [--trigger click|hover|press|delay] [--delay-ms MS] (--target BOARD | --back | --open-overlay BOARD | --swap-overlay BOARD | --close-overlay) [--anchor ANCHOR] [--position POSITION] [--dismiss-outside BOOL]",
+            vec![option("board","board-id",true),option("trigger","click|hover|press|delay",false),option("target","board-id",false),option("set-boolean","prototype-boolean-id",false),option("branch","prototype-boolean-id",false),option("value","boolean",false),option("then","board-id",false),option("else","board-id",false),option("delay-ms","milliseconds",false),option("open-overlay","board-id",false),option("swap-overlay","board-id",false),option("close-overlay","switch",false),option("anchor","screen|trigger-inside|trigger-outside",false),option("position","center|top-left|top-right|bottom-left|bottom-right",false),option("dismiss-outside","boolean",false),json!({"name":"--back","type":"switch","required":false})],
+            "ID --board BOARD [--trigger click|hover|press|delay] [--delay-ms MS] (--target BOARD | --back | --open-overlay BOARD | --swap-overlay BOARD | --close-overlay | --set-boolean ID --value BOOL | --branch ID --value BOOL --then BOARD --else BOARD) [--anchor ANCHOR] [--position POSITION] [--dismiss-outside BOOL]",
             "drawing.json open --board main --target detail".into(),
         ),
         "clear-interaction" => (
@@ -2293,6 +2303,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             matches!(
                 verb,
                 "preview-repair"
+                    | "set-prototype-boolean"
+                    | "clear-prototype-boolean"
                     | "show-pivot-details"
                     | "edit-scene"
                     | "edit-lighting"
@@ -2539,15 +2551,43 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "export-prototype" => {
             description["prototype_export"] = canvas::prototype_export_help();
         }
-        "set-interaction" | "clear-interaction" | "preview" => {
+        "set-interaction"
+        | "clear-interaction"
+        | "set-prototype-boolean"
+        | "clear-prototype-boolean"
+        | "preview" => {
             let help = canvas::prototype_help();
             if verb == "set-interaction" {
                 description["batch_example"] =
                     json!([help["navigate_example"], help["back_example"]]);
-                description["mutually_exclusive"] = json!(["--target", "--back"]);
+                description["mutually_exclusive"] = json!([
+                    "--target",
+                    "--back",
+                    "--open-overlay",
+                    "--swap-overlay",
+                    "--close-overlay",
+                    "--set-boolean",
+                    "--branch"
+                ]);
+                description["boolean_batch_example"] = json!([
+                    help["boolean_example"],
+                    help["assignment_example"],
+                    help["branch_example"]
+                ]);
+                description["examples"] = json!([
+                    example.trim_end(),
+                    "liris canvas set-interaction drawing.json submit --board main --set-boolean submitted --value true --if-revision 5",
+                    "liris canvas set-interaction drawing.json continue --board main --branch submitted --value true --then success --else retry --if-revision 6",
+                ]);
             } else if verb == "clear-interaction" {
                 description["batch_example"] =
                     json!([{"op":"clear_interaction","id":"open","board":"main"}]);
+            }
+            if verb == "set-prototype-boolean" {
+                description["batch_example"] = json!([help["boolean_example"]]);
+            } else if verb == "clear-prototype-boolean" {
+                description["batch_example"] =
+                    json!([{"op":"clear_prototype_boolean","variable":"submitted"}]);
             }
             description["prototype"] = help;
         }
@@ -3770,6 +3810,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "clear_frame_item",
                 "set_interaction",
                 "clear_interaction",
+                "set_prototype_boolean",
+                "clear_prototype_boolean",
                 "add_color",
                 "import_colors",
                 "set_color",
@@ -4700,6 +4742,9 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("import-colors", _) => canvas::import_colors(a)?,
         ("import-outline", _) => docs_cli::import_outline(a)?,
         ("set-interaction" | "clear-interaction", _) => canvas::interaction(op, a)?,
+        ("set-prototype-boolean" | "clear-prototype-boolean", _) => {
+            canvas::prototype_boolean(op, a)?
+        }
         (
             "add-color" | "set-color" | "remove-color" | "bind-color" | "unbind-color"
             | "add-color-mode" | "rename-color-mode" | "remove-color-mode" | "use-color-mode",

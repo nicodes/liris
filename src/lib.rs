@@ -146,11 +146,12 @@ mod penpot;
 mod prototype;
 use penpot::LibraryOrigins;
 pub use penpot::{LibraryRefreshReport, PENPOT_MAX_BYTES, PenpotReport, PreparedPenpot};
-use prototype::Interaction;
+use prototype::{Interaction, PrototypeBoolean};
 pub use prototype::{
     OverlayDismiss, PROTOTYPE_HTML_MAX_BOARDS, PROTOTYPE_HTML_MAX_BYTES, PROTOTYPE_HTML_MAX_PIXELS,
-    PROTOTYPE_MAX_CLICKS, PROTOTYPE_MAX_DELAY_MS, PROTOTYPE_MAX_EVENTS, PROTOTYPE_MAX_INTERACTIONS,
-    PROTOTYPE_MAX_OVERLAYS, PrototypeEvent, PrototypeStep, Trigger as PrototypeTrigger,
+    PROTOTYPE_MAX_BOOLEANS, PROTOTYPE_MAX_CLICKS, PROTOTYPE_MAX_DELAY_MS, PROTOTYPE_MAX_EVENTS,
+    PROTOTYPE_MAX_INTERACTIONS, PROTOTYPE_MAX_OVERLAYS, PrototypeEvent, PrototypeStep,
+    Trigger as PrototypeTrigger,
 };
 use raster::depth::{DepthEdit, DepthPhoto};
 pub use raster::depth::{DepthExport, DepthFormat, PHOTO_DEPTH_MAX_BYTES};
@@ -351,6 +352,7 @@ pub struct Document {
     patterns: std::collections::BTreeMap<String, PatternTile>,
     gradient_presets: Vec<gradient_presets::Preset>,
     artboards: Option<Vec<Artboard>>,
+    prototype_booleans: Vec<PrototypeBoolean>,
     interactions: Vec<Interaction>,
     color_tokens: Vec<ColorToken>,
     color_modes: Vec<ColorMode>,
@@ -426,6 +428,8 @@ struct DocumentData {
     gradient_presets: Vec<gradient_presets::Preset>,
     #[serde(default, deserialize_with = "present")]
     artboards: Option<Vec<Artboard>>,
+    #[serde(default)]
+    prototype_booleans: Vec<PrototypeBoolean>,
     #[serde(default)]
     interactions: Vec<Interaction>,
     #[serde(default)]
@@ -677,6 +681,7 @@ impl DocumentData {
             patterns: data.patterns,
             gradient_presets: data.gradient_presets,
             artboards: data.artboards,
+            prototype_booleans: data.prototype_booleans,
             interactions: data.interactions,
             color_tokens: data.color_tokens,
             color_modes: data.color_modes,
@@ -765,6 +770,8 @@ struct DocumentView<'a> {
     gradient_presets: &'a [gradient_presets::Preset],
     #[serde(skip_serializing_if = "Option::is_none")]
     artboards: Option<&'a [Artboard]>,
+    #[serde(skip_serializing_if = "<[PrototypeBoolean]>::is_empty")]
+    prototype_booleans: &'a [PrototypeBoolean],
     #[serde(skip_serializing_if = "<[Interaction]>::is_empty")]
     interactions: &'a [Interaction],
     #[serde(skip_serializing_if = "<[ColorToken]>::is_empty")]
@@ -1783,6 +1790,10 @@ enum Change {
     RemoveBoard {
         id: String,
     },
+    SetPrototypeBoolean(PrototypeBoolean),
+    ClearPrototypeBoolean {
+        variable: String,
+    },
     SetInteraction(Interaction),
     ClearInteraction {
         board: String,
@@ -2082,6 +2093,8 @@ impl Change {
             | Self::FitBoard { .. }
             | Self::RemoveBoard { .. }
             | Self::ReorderBoard { .. }
+            | Self::SetPrototypeBoolean(_)
+            | Self::ClearPrototypeBoolean { .. }
             | Self::AddColor { .. }
             | Self::SetColor { .. }
             | Self::RemoveColor { .. }
@@ -2160,6 +2173,7 @@ impl Document {
             patterns: Default::default(),
             gradient_presets: Vec::new(),
             artboards: None,
+            prototype_booleans: Vec::new(),
             interactions: Vec::new(),
             color_tokens: Vec::new(),
             color_modes: Vec::new(),
@@ -2518,6 +2532,7 @@ impl Document {
             patterns: &self.patterns,
             gradient_presets: &self.gradient_presets,
             artboards: self.artboards.as_deref(),
+            prototype_booleans: &self.prototype_booleans,
             interactions: &self.interactions,
             color_tokens: &self.color_tokens,
             color_modes: &self.color_modes,
@@ -3513,6 +3528,10 @@ impl Document {
             }
             Change::FitBoard { id, target } => self.fit_board(&id, target.as_deref())?,
             Change::RemoveBoard { id } => self.remove_board(&id)?,
+            Change::SetPrototypeBoolean(variable) => self.set_prototype_boolean(variable)?,
+            Change::ClearPrototypeBoolean { variable } => {
+                self.clear_prototype_boolean(&variable)?
+            }
             Change::SetInteraction(interaction) => self.set_interaction(interaction)?,
             Change::ClearInteraction { board, id, trigger } => {
                 self.clear_interaction(&board, &id, trigger)?

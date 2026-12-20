@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0c99380cc8afedb7bff5c4bff1c0a6e931765e77fb82b1bcae08c4d8e2f820e0 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 86d6c505f0c9b0540b61a0e5b64093f34836a0398ad45c37d2099e0052892412 -->
 
 # Liris
 
@@ -1363,6 +1363,18 @@ liris canvas export-prototype counter.json counter.html
 ```
 
 The first result keeps `main` as the base board. The foreground is `slip`. Its top left is at (50, 57), just below the button. Both other previews end with no overlay open. You can open up to eight layers of cards. The downloaded player includes overlays and their contents.
+
+### Branch on a prototype Boolean
+
+In Canvas, open the prototype editor. Define a Boolean and its initial value, add a Set Boolean interaction, then add a branch with matching and else artboards.
+
+```text
+liris canvas set-prototype-boolean flow.json submitted --name Submitted --initial false --if-revision 1
+liris canvas set-interaction flow.json submit --board main --set-boolean submitted --value true --if-revision 2
+liris canvas set-interaction flow.json continue --board main --branch submitted --value true --then ready --else retry --if-revision 3
+```
+
+The authoring project stores the initial value. Playing a preview changes only that session, and restarting restores the initial values. Offline HTML uses the same rules.
 
 ### Download an offline prototype
 

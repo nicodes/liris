@@ -96,6 +96,10 @@ impl Document {
         output.write_all(prefix.as_bytes()).map_err(output_error)?;
         output.write_all(br#"{"start":"#).map_err(output_error)?;
         json(&mut output, &start.id)?;
+        if !self.prototype_booleans.is_empty() {
+            output.write_all(br#","booleans":"#).map_err(output_error)?;
+            json(&mut output, &self.prototype_booleans)?;
+        }
         output.write_all(br#","boards":["#).map_err(output_error)?;
         let mut svg_budget = MAX_SVG_WORK_BYTES;
         for (index, (board, plan)) in plans.into_iter().enumerate() {
