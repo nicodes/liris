@@ -10,7 +10,8 @@ use liris::{
     recordings::{
         RecordingEdit, RecordingRoot,
         transcript::{
-            LocalTranscription, MAX_TRANSCRIPT_INPUT, Transcript, transcribe_with_report,
+            ALIGNMENT_MAX_WINDOW_US, ALIGNMENT_PRESETS, LocalAlignmentPreview, LocalTranscription,
+            MAX_TRANSCRIPT_INPUT, Transcript, preview_alignment, transcribe_with_report,
         },
     },
 };
@@ -26,6 +27,7 @@ pub(crate) const VERBS: &[&str] = &[
     "export-transcript",
     "remove-transcript",
     "transcribe-recording",
+    "preview-transcript-alignment",
 ];
 
 #[derive(Deserialize)]
@@ -106,6 +108,22 @@ fn saved<'a>(
 }
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
+    if verb == "preview-transcript-alignment" {
+        return Some(json!({
+            "verb":verb,
+            "syntax":"liris video preview-transcript-alignment PROJECT ID --if-revision N --whisper EXE --model MODEL --dtw-preset PRESET --start-us N --end-us N [--media-root DIR]",
+            "arguments":[argument("project","project-file",true),argument("id","recording-id",true)],
+            "options":[option("if-revision","nonnegative-integer",true),
+                option("whisper","absolute-local-path",true),option("model","absolute-local-path",true),
+                option("dtw-preset","whisper-model-preset",true),option("start-us","integer-microseconds",true),
+                option("end-us","integer-microseconds",true),option("media-root","local-directory",false)],
+            "examples":[r#"liris video preview-transcript-alignment interview.json take --if-revision 3 --whisper "$PWD/whisper-cli" --model "$PWD/ggml-tiny.en.bin" --dtw-preset tiny.en --start-us 60000000 --end-us 85000000 --media-root recordings > alignment-review.json"#],
+            "behavior":"Review reported speech timings and optional DTW start estimates from one verified audio window without saving a transcript. CPU decoding uses the chosen preset with flash attention disabled. Text may differ from an ordinary decode.",
+            "presets":ALIGNMENT_PRESETS,
+            "limits":{"audio_window_us":ALIGNMENT_MAX_WINDOW_US,"engine_json_bytes":MAX_TRANSCRIPT_INPUT},
+            "timebase":"Integer microseconds from the recording origin. Start is inclusive and end is exclusive."
+        }));
+    }
     let (file, edit, behavior, example) = match verb {
         "preview-transcript" => (
             Some("INPUT.json"),
@@ -222,10 +240,28 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                     return Err(invalid());
                 }
             }
-            "--whisper" | "--model" | "--cache-dir" | "--media-root" | "--start-us"
-            | "--end-us"
-                if verb == "transcribe-recording" =>
+            "--whisper" | "--model" | "--media-root" | "--start-us" | "--end-us"
+                if matches!(
+                    verb,
+                    "transcribe-recording" | "preview-transcript-alignment"
+                ) =>
             {
+                if flags
+                    .insert(key, remaining.next().ok_or_else(invalid)?)
+                    .is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+            "--cache-dir" if verb == "transcribe-recording" => {
+                if flags
+                    .insert(key, remaining.next().ok_or_else(invalid)?)
+                    .is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+            "--dtw-preset" if verb == "preview-transcript-alignment" => {
                 if flags
                     .insert(key, remaining.next().ok_or_else(invalid)?)
                     .is_some()
@@ -294,6 +330,29 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                 transcript,
                 replace,
             }
+        }
+        "preview-transcript-alignment" => {
+            let expected =
+                revision.ok_or_else(|| "Alignment preview requires --if-revision".to_owned())?;
+            let required = |key| flags.get(key).copied().ok_or_else(invalid);
+            let root = match flags.get("--media-root") {
+                Some(path) => RecordingRoot::new(Path::new(path)),
+                None => RecordingRoot::from_env(),
+            }?;
+            let mut report = preview_alignment(
+                &root,
+                source,
+                &LocalAlignmentPreview {
+                    executable: PathBuf::from(required("--whisper")?),
+                    model: PathBuf::from(required("--model")?),
+                    dtw_preset: required("--dtw-preset")?.to_owned(),
+                    start_us: numeric("--start-us")?.ok_or_else(invalid)?,
+                    end_us: numeric("--end-us")?.ok_or_else(invalid)?,
+                },
+            )?;
+            guarded(&project, Some(expected)).map_err(|error| error.to_string())?;
+            report["revision"] = json!(expected);
+            return Ok(Some(report));
         }
         "transcribe-recording" => {
             if revision.is_none() || source.transcript.is_some() && !replace {

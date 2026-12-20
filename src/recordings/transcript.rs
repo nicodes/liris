@@ -8,7 +8,10 @@ use super::RecordingSource;
 
 mod local;
 mod storage;
-pub use local::{LocalTranscription, TranscriptionAdjustments, transcribe, transcribe_with_report};
+pub use local::{
+    ALIGNMENT_MAX_WINDOW_US, ALIGNMENT_PRESETS, LocalAlignmentPreview, LocalTranscription,
+    TranscriptionAdjustments, preview_alignment, transcribe, transcribe_with_report,
+};
 pub(crate) use storage::{MAX_POOL_INFLATED, MAX_POOL_RECORDS, StoredTranscript};
 
 pub const MAX_TRANSCRIPT_BYTES: usize = 4 * 1024 * 1024;
@@ -503,6 +506,16 @@ fn cpp_words(
     vocabulary: Option<u64>,
     segment_bounds: Option<(u64, u64)>,
 ) -> Result<Vec<Word>, String> {
+    cpp_words_with_onsets(segment, segment_text, vocabulary, segment_bounds, |_| {})
+}
+
+fn cpp_words_with_onsets(
+    segment: &Value,
+    segment_text: &str,
+    vocabulary: Option<u64>,
+    segment_bounds: Option<(u64, u64)>,
+    mut onset: impl FnMut(Option<&Value>),
+) -> Result<Vec<Word>, String> {
     let Some(tokens) = segment.get("tokens").filter(|value| !value.is_null()) else {
         return Ok(Vec::new());
     };
@@ -536,6 +549,7 @@ fn cpp_words(
             word.end_us = word.end_us.max(end_us);
             word.confidence = word.confidence.zip(confidence).map(|(a, b)| a.min(b));
         } else {
+            onset(token.get("t_dtw"));
             words.push(Word {
                 id: WordId(0),
                 start_us,

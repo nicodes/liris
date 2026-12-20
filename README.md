@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: dbf287d90d9d5e8cf676ce05067e02b361c7930f1f9493758f598e13960ad56f -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ded9f1c877a3f7eb24bd0ed7665d5f8314b7fa7e70d565b32e85777dc7c13db8 -->
 
 # Liris
 
@@ -3271,6 +3271,16 @@ liris video edit-episode-choice cut.json --if-revision 7 --spec '{"action":"set_
 ```
 
 Choose **Clear picture hold** and approve the edit to restore motion. **Discard picture hold edit** restores the approved hold before reapproval. Clear a hold before changing the shot trim, replacing its source, or using the shot in a centered dissolve. Choose a hold interval outside protected picture moments.
+
+### Preview estimated word starts
+
+Run an optional local Whisper alignment preview for an explicit range of up to thirty seconds. Choose the preset matching the family and language variant of your installed model. The preview uses CPU decoding with flash attention disabled.
+
+```text
+liris video preview-transcript-alignment interview.json main-camera --if-revision 5 --whisper "$PWD/whisper-cli" --model "$PWD/ggml-tiny.en.bin" --dtw-preset tiny.en --start-us 60000000 --end-us 85000000 --media-root recordings > alignment-review.json
+```
+
+The report includes the decoded audio window, tool and model digests, ordinary reported ranges and optional aligned word starts. Missing, collapsed, out-of-range or decreasing estimates have explicit diagnostics. The reported text and times come from the same alignment decode. A standard decode may produce different words. Aligned starts use the recognizer’s 10 ms clock and carry no end-time estimate. The saved project and transcript stay unchanged.
 
 ### Review an episode cut
 

@@ -206,14 +206,28 @@ fn four(bytes: &[u8]) -> u32 {
     u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 }
 
-fn parse_format(chunk: &[u8]) -> Result<Format, String> {
+#[derive(Clone, Copy)]
+enum WavInput {
+    Project,
+    Speech,
+}
+
+fn parse_format(chunk: &[u8], input: WavInput) -> Result<Format, String> {
     if chunk.len() < 16 {
         return Err("truncated WAV format chunk".into());
     }
     let channels = two(&chunk[2..4]);
     let sample_rate = four(&chunk[4..8]);
-    if !matches!(channels, 1 | 2) || !matches!(sample_rate, 44_100 | 48_000) {
-        return Err("WAV must use mono or stereo at 44.1 or 48 kHz".into());
+    match input {
+        WavInput::Project
+            if !matches!(channels, 1 | 2) || !matches!(sample_rate, 44_100 | 48_000) =>
+        {
+            return Err("WAV must use mono or stereo at 44.1 or 48 kHz".into());
+        }
+        WavInput::Speech if channels != 1 || sample_rate != 16_000 => {
+            return Err("Speech WAV must use mono audio at 16 kHz".into());
+        }
+        _ => {}
     }
     let bits = two(&chunk[14..16]);
     let encoding = match two(&chunk[..2]) {
@@ -242,6 +256,9 @@ fn parse_format(chunk: &[u8]) -> Result<Format, String> {
         (3, 32) => WavDepth::Float32,
         _ => return Err("WAV must use signed 16-bit or 24-bit PCM, or 32-bit IEEE float".into()),
     };
+    if matches!(input, WavInput::Speech) && depth != WavDepth::Pcm16 {
+        return Err("Speech WAV must use signed 16-bit PCM".into());
+    }
     let format = Format {
         channels,
         sample_rate,
@@ -256,6 +273,15 @@ fn parse_format(chunk: &[u8]) -> Result<Format, String> {
 }
 
 fn parse(bytes: &[u8]) -> Result<(Format, &[u8], Option<Bwf>), String> {
+    parse_input(bytes, WavInput::Project)
+}
+
+pub(crate) fn speech_wav_frames(bytes: &[u8]) -> Result<u32, String> {
+    let (format, _, _) = parse_input(bytes, WavInput::Speech)?;
+    Ok(format.frames)
+}
+
+fn parse_input(bytes: &[u8], input: WavInput) -> Result<(Format, &[u8], Option<Bwf>), String> {
     if bytes.len() > WAV_IMPORT_MAX_BYTES {
         return Err("WAV input exceeds the 16 MiB limit".into());
     }
@@ -295,7 +321,7 @@ fn parse(bytes: &[u8]) -> Result<(Format, &[u8], Option<Bwf>), String> {
                 if format.is_some() {
                     return Err("WAV contains more than one format chunk".into());
                 }
-                format = Some(parse_format(chunk)?);
+                format = Some(parse_format(chunk, input)?);
             }
             b"data" => {
                 if format.is_none() || samples.replace(chunk).is_some() {

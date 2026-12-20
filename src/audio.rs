@@ -73,6 +73,7 @@ pub(crate) use fade::{FadeShape, FadeSide};
 pub(crate) use pool::{WavePool, WaveRecord};
 use pool::{digest, valid_digest};
 pub use wav::WavDepth;
+pub(crate) use wav::speech_wav_frames;
 use wav::{Format, Wave, header};
 
 /// Maximum input or normalized size of an imported WAV.

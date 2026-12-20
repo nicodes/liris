@@ -18,6 +18,11 @@ use crate::{
     recordings::{RecordingRoot, RecordingSource},
 };
 
+mod alignment;
+pub use alignment::{
+    ALIGNMENT_MAX_WINDOW_US, ALIGNMENT_PRESETS, LocalAlignmentPreview, preview_alignment,
+};
+
 const CHUNK_US: u64 = 30_000_000;
 const MAX_CHUNKS: u64 = 720;
 // Whisper may timestamp the decoded padding at the end of a short audio window.
@@ -443,7 +448,7 @@ mod tests {
     use crate::recordings::{RecordingAudio, RecordingRational};
     use serde_json::json;
 
-    fn source(duration_us: u64) -> RecordingSource {
+    pub(super) fn source(duration_us: u64) -> RecordingSource {
         RecordingSource {
             id: "field".into(),
             path: "field.mov".into(),

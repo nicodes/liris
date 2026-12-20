@@ -68,6 +68,7 @@ pub(super) const VERBS: &[&str] = &[
     "export-transcript",
     "remove-transcript",
     "transcribe-recording",
+    "preview-transcript-alignment",
     "search-speech",
     "preview-speech-range",
     "correct-transcript-word",
