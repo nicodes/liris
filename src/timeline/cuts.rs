@@ -125,6 +125,9 @@ impl Document {
     /// Previews a supported edit without changing the document.
     pub fn preview_edit(&self, change: Value) -> Result<Value, String> {
         let change = Change::parse(&change).map_err(|error| error.to_string())?;
+        if let Change::ImportPhotoChoices(choice) = change {
+            return self.preview_photo_import(choice);
+        }
         match &change {
             Change::Component {
                 edit: crate::components::ComponentEdit::TransferOverrides(edit),

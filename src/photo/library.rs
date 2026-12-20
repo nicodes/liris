@@ -124,7 +124,7 @@ pub(crate) fn query(
     Ok(result)
 }
 
-fn import_photo(
+pub(super) fn import_photo(
     id: &str,
     source: &str,
     name: Option<&Value>,

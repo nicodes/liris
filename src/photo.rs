@@ -7,6 +7,7 @@ pub(crate) mod depth;
 pub(crate) mod develop_variants;
 pub(crate) mod development;
 pub(crate) mod dimensions;
+pub(crate) mod import_choices;
 pub(crate) mod layer_comps;
 pub(crate) mod library;
 pub(crate) mod print_layout;
@@ -82,6 +83,8 @@ pub(super) const VERBS: &[&str] = &[
     "create-virtual-copy",
     "detach-virtual-copy",
     "add-photos",
+    "preview-import-photos",
+    "import-photos",
     "set-photo",
     "remove-photo",
     "place-photo",

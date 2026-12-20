@@ -7797,6 +7797,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/photo-develop-variants.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/photo-import-choices.js" => (
+            include_bytes!("../studio/photo-import-choices.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/photo-catalog-fields.js" => (
             include_bytes!("../studio/photo-catalog-fields.js"),
             "text/javascript; charset=utf-8",

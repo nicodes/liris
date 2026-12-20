@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c28ba2bc926ef42ec6c115c72411751cb0efe7a01a79737db444b28fd16c778f -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a60661217f12743cb6c63905b0f9dfccca893a4b8046d72f517535530cb420e3 -->
 
 # Liris
 
@@ -2515,6 +2515,19 @@ liris photo edit-print-layout second-folio.json '{"action":"apply_template","id"
 ```
 
 Page numbers start at 1. Rectangles are in inches from the upper left of the paper. Read back the saved bounds to see the effect of the margins. A template carries paper settings and ordered rectangles across projects. Imported templates stay in the list until applied. Applying one replaces the active layout with empty slots. Assign photos from the receiving project before printing.
+
+### Review photo imports for duplicates
+
+In **Photo library**, choose files with **Add photos** and open **Review duplicates or apply a recipe**. Choose **Skip matches** or **Keep as separate photos**. Optionally enter exposure, white balance or tint for the new photos. **Review photos** lists each proposed import and its matches. **Import reviewed photos** applies the accepted entries and their adjustments as one undoable change. For a deliberate import without review, the ordinary **Import photos** control is still available.
+
+```sh
+printf '%s\n' '{"exposure":0.5}' > recipe.json
+liris photo preview-import-photos catalog.json dune dune.png harbor harbor.png --duplicates skip --recipe recipe.json --if-revision 6 > review.json
+receipt=$(python3 -c 'import json; print(json.load(open("review.json"))["batch_sha256"])')
+liris photo import-photos catalog.json dune dune.png harbor harbor.png --duplicates skip --recipe recipe.json --if-revision 6 --if-batch "$receipt"
+```
+
+The preview compares normalized PNG and JPEG originals by pixel content and retained DNG originals by exact bytes. It also reports reused IDs and matching files earlier in the batch. Choosing **Keep** requires distinct unused IDs. Paths and names do not establish matches. The receipt binds the ordered IDs, names, input data, policy and recipe. Changes to the inputs or project require a new review. The recipe accepts only `exposure`, `temperature` and `tint`, and affects only accepted new catalog entries.
 
 ## Develop and export a library photo
 

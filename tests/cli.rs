@@ -45414,3 +45414,176 @@ fn photo_develop_variants_restore_settings_and_pixels_for_only_one_catalog_entry
         "Window light"
     );
 }
+
+#[test]
+fn reviewed_photo_import_handles_id_content_recipe_and_input_changes_atomically() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("photo", args);
+    let read = || fs::read(workspace.0.join(PROJECT)).unwrap();
+    photo(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    fs::write(workspace.0.join("source.dng"), support::tiny_linear_dng()).unwrap();
+    workspace.ok(&["new", "art.json", "--width", "12", "--height", "8"]);
+    workspace.ok(&[
+        "create",
+        "art.json",
+        "rectangle",
+        "field",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "12",
+        "--height",
+        "8",
+        "--fill",
+        "#467392",
+    ]);
+    workspace.ok(&["render", "art.json", "proof.png"]);
+    fs::copy(workspace.0.join("proof.png"), workspace.0.join("twin.png")).unwrap();
+    fs::write(workspace.0.join("recipe.json"), br#"{"exposure":0.5}"#).unwrap();
+    fs::write(workspace.0.join("bad.json"), br#"{"crop":4}"#).unwrap();
+    photo(&[
+        "add-photo",
+        PROJECT,
+        "known",
+        "source.dng",
+        "--if-revision",
+        "0",
+    ]);
+    photo(&[
+        "develop",
+        PROJECT,
+        "known",
+        "--exposure",
+        "-0.5",
+        "--if-revision",
+        "1",
+    ]);
+    let original = read();
+    let pairs = [
+        "known",
+        "source.dng",
+        "same-raw",
+        "source.dng",
+        "proof",
+        "proof.png",
+        "twin",
+        "twin.png",
+    ];
+    let opts = [
+        "--duplicates",
+        "skip",
+        "--recipe",
+        "recipe.json",
+        "--if-revision",
+        "2",
+    ];
+    let preview = photo(&[&["preview-import-photos", PROJECT][..], &pairs, &opts].concat());
+    assert_eq!(preview["added"], json!(["proof"]));
+    assert_eq!(preview["candidates"][0]["action"], "skip_id_conflict");
+    assert_eq!(preview["candidates"][1]["action"], "skip_content_match");
+    assert_eq!(preview["candidates"][1]["source"]["kind"], "retained_dng");
+    assert_eq!(
+        preview["candidates"][1]["existing_content_ids"],
+        json!(["known"])
+    );
+    assert_eq!(preview["candidates"][3]["earlier_content"], 2);
+    assert_eq!(preview["candidates"][3]["source"]["kind"], "normalized_png");
+    assert!(preview["can_apply"].as_bool().unwrap());
+    let blocked = photo(
+        &[
+            &["preview-import-photos", PROJECT][..],
+            &pairs,
+            &["--duplicates", "keep", "--if-revision", "2"],
+        ]
+        .concat(),
+    );
+    assert_eq!(blocked["can_apply"], false);
+    fail(&[
+        "preview-import-photos",
+        PROJECT,
+        "proof",
+        "proof.png",
+        "--duplicates",
+        "skip",
+        "--recipe",
+        "bad.json",
+        "--if-revision",
+        "2",
+    ]);
+    let receipt = preview["batch_sha256"].as_str().unwrap();
+    let imported = [
+        &["import-photos", PROJECT][..],
+        &pairs,
+        &opts,
+        &["--if-batch", receipt],
+    ]
+    .concat();
+    let image = fs::read(workspace.0.join("twin.png")).unwrap();
+    fs::write(workspace.0.join("twin.png"), support::tiny_linear_dng()).unwrap();
+    fail(&imported);
+    fs::write(workspace.0.join("twin.png"), image).unwrap();
+    fail(
+        &[
+            &["import-photos", PROJECT][..],
+            &pairs,
+            &[
+                "--duplicates",
+                "skip",
+                "--recipe",
+                "recipe.json",
+                "--if-revision",
+                "0",
+                "--if-batch",
+                receipt,
+            ],
+        ]
+        .concat(),
+    );
+    assert_eq!(read(), original);
+    assert_eq!(photo(&imported)["added"], json!(["proof"]));
+    let state = photo(&["photos", PROJECT]);
+    assert_eq!(state["photos"][0]["development"]["exposure"], -0.5);
+    assert_eq!(state["photos"][1]["development"]["exposure"], 0.5);
+    assert_eq!(
+        state["photos"][1]["asset"],
+        preview["candidates"][2]["rendered_sha256"]
+    );
+    assert_eq!(
+        state["photos"][1]["source_asset"],
+        preview["candidates"][2]["source"]["sha256"]
+    );
+    photo(&["undo", PROJECT, "--if-revision", "3"]);
+    assert_eq!(
+        photo(&["photos", PROJECT])["photos"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let options = ["--duplicates", "keep", "--if-revision", "4"];
+    let input = ["alternate", "source.dng"];
+    let keep = photo(&[&["preview-import-photos", PROJECT][..], &input, &options].concat());
+    assert_eq!(
+        keep["candidates"][0]["existing_content_ids"],
+        json!(["known"])
+    );
+    photo(
+        &[
+            &["import-photos", PROJECT][..],
+            &input,
+            &options,
+            &["--if-batch", keep["batch_sha256"].as_str().unwrap()],
+        ]
+        .concat(),
+    );
+    let state = photo(&["photos", PROJECT]);
+    assert_eq!(
+        state["photos"][1]["raw_asset"],
+        state["photos"][0]["raw_asset"]
+    );
+    assert!(state["photos"][1].get("development").is_none());
+}

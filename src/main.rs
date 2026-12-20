@@ -559,6 +559,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| photo::stack_modes::describe(verb))
             .or_else(|| photo::layer_comps::describe(verb))
             .or_else(|| photo::develop_variants::describe(verb))
+            .or_else(|| photo::import_choices::describe(verb))
             .or_else(|| photo::actions::describe(verb))
     {
         return Ok(description);
@@ -6228,6 +6229,9 @@ fn run() -> Result<Option<Value>> {
     if workspace == Workspace::Photo && photo::develop_variants::VERBS.contains(&input[0].as_str())
     {
         return photo::develop_variants::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Photo && photo::import_choices::VERBS.contains(&input[0].as_str()) {
+        return photo::import_choices::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Photo && photo::actions::VERBS.contains(&input[0].as_str()) {
         return photo::actions::run(&input[0], &input[1..]);

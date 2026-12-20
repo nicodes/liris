@@ -1887,6 +1887,7 @@ enum Change {
     Heal(CloneStroke),
     Repair(RepairStroke),
     AddPhoto(raster::AddPhoto),
+    ImportPhotoChoices(raster::catalog::import_choices::Choices),
     CreateVirtualCopy {
         source: String,
         id: String,
@@ -2202,6 +2203,7 @@ impl Change {
             | Self::RemoveCaption { .. }
             | Self::ImportCaptions(_)
             | Self::AddPhoto(_)
+            | Self::ImportPhotoChoices(_)
             | Self::CreateVirtualCopy { .. }
             | Self::DetachVirtualCopy { .. }
             | Self::SetPhoto(_)
@@ -3844,6 +3846,9 @@ impl Document {
             Change::RemoveMask { id } => self.remove_raster_mask(&id)?,
             Change::ApplyMask { id } => self.apply_raster_mask(&id, processed_pixels)?,
             Change::AddPhoto(args) => self.add_photo(args, photo_work, processed_pixels)?,
+            Change::ImportPhotoChoices(choice) => {
+                self.import_photo_choices(choice, photo_work, processed_pixels)?
+            }
             Change::CreateVirtualCopy { source, id, name } => {
                 self.create_virtual_copy(&source, id, name)?
             }

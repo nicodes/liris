@@ -26,6 +26,7 @@ pub use fields::{
     PHOTO_FIELD_CAPTION_LIMIT, PHOTO_FIELD_KEYWORD_LIMIT, PHOTO_FIELD_TEXT_LIMIT,
     PHOTO_FIELDS_MAX_KEYWORDS, PHOTO_FIELDS_MAX_TARGETS, PhotoCatalogFieldEdit,
 };
+pub(crate) mod import_choices;
 mod local_masks;
 mod optics;
 mod print_layout;
@@ -753,15 +754,25 @@ impl Document {
         work: &mut PhotoImportWork,
         processed_pixels: &mut u64,
     ) -> Result<(), String> {
-        let library = &mut self.photo_library;
         check_new(
-            &library.photos,
+            &self.photo_library.photos,
             "photo",
             &args.id,
             &args.name,
             PHOTO_MAX_PHOTOS,
             |photo| &photo.id,
         )?;
+        let photo = self.prepare_photo(args, work, processed_pixels)?;
+        self.photo_library.photos.push(photo);
+        Ok(())
+    }
+
+    fn prepare_photo(
+        &mut self,
+        args: AddPhoto,
+        work: &mut PhotoImportWork,
+        processed_pixels: &mut u64,
+    ) -> Result<Photo, String> {
         let bytes = work.decode(&args.image_data)?;
         let mut account = |width, height| {
             let total = processed_pixels.saturating_add(u64::from(width) * u64::from(height));
@@ -806,7 +817,7 @@ impl Document {
             );
         };
         let asset = digest(&image.png);
-        library.photos.push(Photo {
+        let photo = Photo {
             id: args.id,
             name: args.name,
             copy_of: None,
@@ -825,9 +836,9 @@ impl Document {
             rating: 0,
             flag: Flag::None,
             label: Label::None,
-        });
+        };
         self.assets.insert(asset, image);
-        Ok(())
+        Ok(photo)
     }
 
     pub(crate) fn create_virtual_copy(

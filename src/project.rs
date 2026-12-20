@@ -3390,6 +3390,16 @@ impl ProjectFile {
                 project.commit_document(candidate, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
+                if changes
+                    .iter()
+                    .any(|change| matches!(change, Change::ImportPhotoChoices(_)))
+                    && (expected_revision.is_none() || changes.len() != 1)
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Reviewed photo imports require an expected revision and their own edit"
+                            .into(),
+                    ));
+                }
                 if expected_revision.is_none()
                     && changes
                         .iter()

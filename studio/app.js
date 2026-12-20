@@ -21683,7 +21683,7 @@ const libraryFlags={none:'Unflagged',pick:'Pick',reject:'Reject'}
 const libraryLabels={none:'No label',red:'Red',yellow:'Yellow',green:'Green',blue:'Blue',purple:'Purple'}
 const libraryRatings=Array.from({length:6},(_,value)=>[String(value),value?`${value} ${value===1?'star':'stars'}`:'Unrated'])
 const libraryBatchBytes=16*1024*1024
-let photoLibrarySession
+let photoLibrarySession, photoImportChoices
 
 const photoLibraryState=()=>doc?.photo_library ?? {photos:[],albums:[],filters:[]}
 const libraryPhoto=id=>photoLibraryState().photos.find(photo=>photo.id===id)
@@ -23453,6 +23453,7 @@ function photoLibraryDialog() {
       <p id="photo-library-upload-count"></p><button type="button" id="photo-library-import" class="cta">Import photos</button>
       <label id="photo-library-raw-warning" hidden><input type="checkbox" id="photo-library-raw-consent">
         <span>Embed the original DNG files, including any camera and location metadata. Only some DNG files are supported.</span></label>
+      ${photoImportChoicesMarkup()}
     </div>
     <div class="photo-library-query">
       <label>Search photos<input id="photo-library-search" type="search" maxlength="320" placeholder="Name or extension"></label>
@@ -23609,7 +23610,7 @@ function syncPhotoLibrary() {
   $('#photo-library-slides-open').disabled=$('#photo-library-contact-open').disabled=allBlocked || Boolean(draft) || !photos.length
   $('#photo-library-print-open').disabled=allBlocked || Boolean(draft)
   $('#photo-library-smart-open').disabled=allBlocked || Boolean(draft)
-  $('#photo-library-choose').disabled=allBlocked || Boolean(draft && draft.kind!=='files') || photos.length>=128
+  $('#photo-library-choose').disabled=allBlocked || Boolean(draft && draft.kind!=='files')
   $('#photo-library-upload').hidden=draft?.kind!=='files'
   const additionalFiles=draft?.kind==='files'?draft.files.length-1:0
   $('#photo-library-upload-count').textContent=draft?.kind==='files'
@@ -23618,7 +23619,8 @@ function syncPhotoLibrary() {
   $('#photo-library-raw-warning').hidden=!raw
   $('#photo-library-raw-consent').checked=Boolean(raw && draft.consent)
   $('#photo-library-raw-consent').disabled=blocked
-  $('#photo-library-import').disabled=blocked || Boolean(raw&&!draft.consent)
+  $('#photo-library-import').disabled=blocked || Boolean(raw&&!draft.consent) || photos.length+(draft?.files?.length ?? 0)>128
+  photoImportChoices?.sync()
   libraryOptions($('#photo-library-album'),[['','All albums'],...libraryQueryAlbums().map(item=>[item.id,item.rule?`${item.name} (smart)`:item.name])],session.query.album ?? '')
   libraryOptions($('#photo-library-filter'),[['','Custom filters'],...filters.map(item=>[item.id,item.name])],session.filter)
   for (const control of $('#photo-library-dialog').querySelectorAll('.photo-library-query:not(#photo-library-meta .photo-library-query) :is(input,select)'))
@@ -23939,6 +23941,41 @@ function setupPhotoLibrary() {
     }
   })
   const dialog=$('#photo-library-dialog'), files=$('#photo-library-files')
+  photoImportChoices=setupPhotoImportChoices({
+    current:()=>{
+      const session=photoLibrarySession, draft=session?.draft
+      if(mode!=='photo'||draft?.kind!=='files')return null
+      return {draft,revision:doc.revision,blocked:busy||session.saving||Boolean(draft.raw&&!draft.consent)}
+    },
+    prepare:async (draft,duplicates,recipe)=>{
+      const next=makeLibraryId('photo-',photoLibraryState().photos)
+      const photos=[]
+      for(const file of draft.files)photos.push({id:next(),name:file.name,image_data:await fileBase64(file)})
+      return {op:'import_photo_choices',duplicates,photos,...(Object.keys(recipe).length?{recipe}:{})}
+    },
+    preview:(change,revision,signal)=>request(projectPrefix+'/preview-edit',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({change,revision}),signal,
+    }),
+    apply:async(change,revision,count,onError)=>{
+      const session=photoLibrarySession, draft=session?.draft
+      if(!session||mode!=='photo'||busy||session.saving||draft?.kind!=='files'||
+        draft.revision!==revision||doc.revision!==revision||draft.raw&&!draft.consent)return false
+      session.saving=true
+      syncPhotoLibrary()
+      try {
+        const saved=await apply([change],revision,onError)
+        if(saved&&photoLibrarySession===session) {
+          session.draft=undefined
+          session.message=`Imported ${count} reviewed ${count===1?'photo':'photos'}.`
+          photoLibraryChanged()
+        }
+        return saved
+      } finally {
+        session.saving=false
+        syncPhotoLibrary()
+      }
+    },
+  })
   $('#photo-library-open').addEventListener('click',openPhotoLibrary)
   $('#photo-library-choose').addEventListener('click',()=>{
     photoLibrarySession.chooserRevision=doc.revision
@@ -23953,8 +23990,8 @@ function setupPhotoLibrary() {
     session.chooserRevision=undefined
     if (session.draft?.kind==='files') session.draft=undefined
     const check=session.fileCheck={}
-    if (selected.length+photoLibraryState().photos.length>128 || selected.reduce((sum,file)=>sum+file.size,0)>libraryBatchBytes) {
-      session.message='Choose at most 16 MiB per batch and keep the library within 128 photos.'
+    if (selected.length>128 || selected.reduce((sum,file)=>sum+file.size,0)>libraryBatchBytes) {
+      session.message='Choose at most 128 photos and 16 MiB for review.'
     } else if (selected.some(file=>!file.size || !validLibraryName(file.name,true))) {
       session.message='Choose nonempty files with printable names of at most 160 characters.'
     } else {
@@ -24071,6 +24108,7 @@ function setupPhotoLibrary() {
     photoLibraryDownload?.controller.abort()
     photoLibraryDownload=undefined
     photoLibrarySession=undefined
+    photoImportChoices.sync()
     if (mode==='photo') $('#photo-library-open').focus({preventScroll:true})
   })
   window.addEventListener('beforeunload',event=>{
