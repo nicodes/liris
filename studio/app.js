@@ -1131,6 +1131,10 @@ function mount() {
       return {source:current,instance:item?.id,role:item?.roles.find(role=>role.node===current)?.role}
     },
     apply:(edits,revision,onError)=>apply(edits.map(edit=>({op:'component',edit})),revision,onError),
+    preview:(edit,revision)=>request(projectPrefix+'/preview-edit',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({revision,change:{op:'component',edit}}),
+    }),
     focus:focusControl,
     beforeOpen:()=>{const menu=$('#project-menu'); if(menu.matches(':popover-open'))menu.hidePopover()},
     restoreFocus:()=>focusControl($('.project-name'))||focusControl($('#stage')),

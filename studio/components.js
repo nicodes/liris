@@ -99,6 +99,75 @@ function setupCanvasComponents(context) {
     return parts.join(' · ')
   }
 
+  function transferEditor(selected) {
+    const canPreview=selected.roles.some(role=>role.override)
+    const report=session.transfer?.report
+    const describe = values => Object.entries(values).map(([field,value])=>
+      `${field.replaceAll('_',' ')} ${typeof value==='object'?JSON.stringify(value):value}`).join(' · ')
+    return `<details id="canvas-component-transfer" ${session.transferOpen?'open':''}>
+      <summary>Reset or promote overrides</summary>
+      <fieldset class="canvas-component-fields">
+        ${select('transferScope','Roles',[['role','Selected artwork role'],['all','All roles with saved overrides']],session.transferScope ?? 'role')}
+        ${select('transferField','Fields',[['','All saved fields'],['text','Text'],['fill','Fill'],['stroke','Stroke'],
+          ['visible','Visibility'],['opacity','Opacity']],session.transferField ?? '',false)}
+        <p class="canvas-component-full">Reset restores source values on this instance. Promote writes local values to the active variant source.</p>
+        <button type="button" data-transfer-mode="reset" ${canPreview?'':'disabled'}>Preview reset</button>
+        <button type="button" data-transfer-mode="promote" ${canPreview?'':'disabled'}>Preview promotion</button>
+        ${report?`<div class="canvas-component-full canvas-component-transfer-report">
+          <p><strong>${report.mode==='reset'?'Reset':'Promotion'}</strong> · Variant ${html(report.variant)} · ${report.affected_instances.length} linked instance(s) reviewed</p>
+          ${report.roles.map(role=>`<details><summary>${html(role.role)} · ${html(role.fields.join(', '))}</summary>
+            <p>Source ${html(role.source)}: ${html(describe(role.source_before))} → ${html(describe(role.source_after))}</p>
+            <ul>${role.instances.map(item=>`<li>${html(context.nodeName(item.id) || item.id)} (${html(item.id)}):
+              ${html(describe(item.before))} → ${html(describe(item.after))}
+              ${item.retained_overrides.length?` · Kept local ${html(item.retained_overrides.join(', '))}`:''}</li>`).join('')}</ul>
+          </details>`).join('')}
+          ${report.bounds_changes.length?`<details><summary>Placement bounds change for ${report.bounds_changes.length} instance(s)</summary>
+            <ul>${report.bounds_changes.map(item=>`<li>${html(item.id)}: ${html(JSON.stringify(item.before))} → ${html(JSON.stringify(item.after))}</li>`).join('')}</ul>
+          </details>`:''}
+          <button type="button" class="cta" id="canvas-component-transfer-apply">Apply ${report.mode==='reset'?'reset':'promotion'}</button>
+        </div>`:''}
+      </fieldset>
+    </details>`
+  }
+
+  function transferDraft() {
+    return [...session.drafts.keys()].some(key=>
+      key===`canvas-component-switch/${session.instance}`||key.startsWith(`canvas-component-override/${session.instance}/`))
+  }
+
+  async function previewTransfer(mode) {
+    const current=session
+    if(!current||current.working||current.revision!==context.revision()||!context.ready())return
+    current.transferOpen=true
+    current.transfer=null
+    current.error=current.status=''
+    if(transferDraft()) {
+      current.error='Save the local draft before reviewing saved overrides.'
+      render(`[data-transfer-mode="${mode}"]`)
+      return
+    }
+    const edit={action:'transfer_overrides',id:current.instance,mode}
+    if(current.transferScope!=='all')edit.roles=[current.role]
+    if(current.transferField)edit.fields=[current.transferField]
+    current.working=true
+    sync()
+    let target=`[data-transfer-mode="${mode}"]`
+    try {
+      const report=await context.preview(edit,current.revision)
+      if(session===current&&current.revision===context.revision()) {
+        current.transfer={report,edit,revision:current.revision}
+        target='#canvas-component-transfer-apply'
+      }
+    } catch(error) {
+      current.error=error.message
+    } finally {
+      if(session===current) {
+        current.working=false
+        render(current.revision===context.revision()?target:'#canvas-components-review')
+      }
+    }
+  }
+
   function instanceEditor() {
     const model=data()
     if (!model.instances.length) return '<p>Place a component from the library to edit an instance.</p>'
@@ -131,6 +200,7 @@ function setupCanvasComponents(context) {
         <button type="submit" class="cta" id="canvas-component-override-submit">Save overrides</button>
         <button type="button" id="canvas-component-clear" ${role.override?'':'disabled'}>Clear role overrides</button>
       </fieldset></form>
+      ${transferEditor(selected)}
       <details><summary>Detach instance</summary><fieldset>
         <p>The current artwork and placement remain editable as an ordinary group.</p>
         <button type="button" id="canvas-component-detach">Detach instance</button>
@@ -267,6 +337,7 @@ function setupCanvasComponents(context) {
       const saved=await context.apply(Array.isArray(edit)?edit:[edit],current.revision,error=>{current.error=error})
       if(saved&&session===current) {
         current.revision=context.revision()
+        current.transfer=null
         current.status=message
         if(appliedDraft)current.drafts.delete(appliedDraft)
         onSaved(current)
@@ -344,7 +415,10 @@ function setupCanvasComponents(context) {
       return
     }
     const key=event.target.name
-    if(key==='component'||key==='instance'||key==='role') {
+    if(['component','instance','role','transferScope','transferField'].includes(key)) {
+      if(key.startsWith('transfer'))session.transferOpen=true
+      else if(key==='instance'||key==='role')session.transferOpen=false
+      session.transfer=null
       session[key]=event.target.value
       if(key==='instance')session.role=''
       session.error=session.status=''
@@ -352,9 +426,21 @@ function setupCanvasComponents(context) {
     }
   })
   dialog.addEventListener('click',event=>{
+    if(event.target.dataset.transferMode)previewTransfer(event.target.dataset.transferMode)
+    if(event.target.id==='canvas-component-transfer-apply'&&session?.transfer) {
+      const {edit,revision}=session.transfer
+      if(transferDraft()) {
+        session.error='Save the local draft before applying changes to saved overrides.'
+        sync()
+      } else if(revision===session.revision&&revision===context.revision()) {
+        save(edit,edit.mode==='reset'?'Saved overrides reset.':'Saved overrides promoted to the source.',
+          `[data-transfer-mode="${edit.mode}"]`)
+      }
+    }
     const tab=event.target.closest('[data-component-tab]')
     if(tab&&session) {
       session.tab=tab.dataset.componentTab
+      session.transfer=null
       session.error=session.status=''
       render(`[data-component-tab="${session.tab}"]`)
     }
@@ -371,6 +457,7 @@ function setupCanvasComponents(context) {
     for(const draft of session.drafts.values())session.pending.push({...draft,number:++session.draftNumber})
     session.drafts.clear()
     session.revision=context.revision()
+    session.transfer=null
     session.error=session.status=''
     render(session.pending.length?'#canvas-components-draft':'[aria-pressed=true]')
   })

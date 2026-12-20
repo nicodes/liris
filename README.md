@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e261d9c64dbf6551635499015c413a0e54ed6d8d95fa693ca9ceb5dc174ec4f2 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 05be3015578f867cec5dfa7699f86a8062d76d206a122cbd84b17fe320a85da3 -->
 
 # Liris
 
@@ -1977,6 +1977,20 @@ liris draw render tickets.json tickets.png
 Use `read-components` to see source values, local overrides and effective values. The role ID comes from the first source, so it stays the same across variants. Apply local text, fill, stroke, visibility or opacity with `set-component-override`. Clear one field with `clear-component-override` and `--field`, or omit the field to inherit everything for that role. In Studio, **Review** lets you inspect saved changes before restoring a local draft to the same target.
 
 Keep the project file for editable links. SVG and raster exports preserve the current appearance. Use static vector shapes, point text or embedded raster artwork. A project can hold 32 definitions, 12 variants per definition, 64 roles per definition and 96 instances, subject to the total layer limit.
+
+### Reset and promote component overrides
+
+Open **Components → Instances → Reset or promote overrides**. Choose the selected role or all saved roles, then choose all fields or one field. Preview reset or promotion to review the source, effective instance values, and any changes to placement bounds. Apply the preview to save one undoable edit.
+
+```text
+liris canvas preview-component-overrides design.json reserve --mode promote --roles button-caption --fields text --if-revision 10
+liris canvas promote-component-overrides design.json reserve --roles button-caption --fields text --if-revision 10
+liris canvas reset-component-overrides design.json reserve --if-revision 11
+```
+
+Reset restores source values for the requested fields on one instance. Promotion updates the active named variant and clears the promoted fields on the originating instance. Siblings keep their local overrides and inherit promoted values for fields they have left linked. Other variant sources remain unchanged. The CLI accepts comma-separated role IDs and fields. Omit both filters to transfer all saved overrides in scope. Use the revision from the corresponding preview.
+
+Promoting fill or stroke requires an editable, compatible source. Linked color bindings, gradient and pattern fills, and tracked Penpot library sources are protected from promotion. A reset can still restore inherited paint. Review up to 2,048 selected field-instance pairs at a time.
 
 ### Share a design or a component library
 

@@ -45014,3 +45014,188 @@ fn grouped_audio_arpeggiation_keeps_staggered_notes_and_reviews_one_atomic_edit(
     ]);
     assert_eq!(notes(&inspect()), after);
 }
+
+#[test]
+fn canvas_component_override_transfer_is_scoped_and_revision_guarded() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let rejects = |args: &[&str]| workspace.workspace_fails("canvas", args);
+    let inspect = || canvas(&["read-components", PROJECT]);
+    workspace.ok(&["new", PROJECT, "--width", "320", "--height", "160"]);
+    for (id, fill) in [("paper", "#334455"), ("quiet-paper", "#665544")] {
+        workspace.ok(&[
+            "create",
+            PROJECT,
+            "rectangle",
+            id,
+            "--x",
+            "12",
+            "--y",
+            "12",
+            "--width",
+            "48",
+            "--height",
+            "24",
+            "--fill",
+            fill,
+        ]);
+    }
+    canvas(&["create-component", PROJECT, "card", "paper"]);
+    canvas(&[
+        "add-component-variant",
+        PROJECT,
+        "card",
+        "quiet",
+        "quiet-paper",
+    ]);
+    for (id, variant, x) in [
+        ("author", "default", "75"),
+        ("competing", "default", "130"),
+        ("linked", "default", "185"),
+        ("other-variant", "quiet", "240"),
+    ] {
+        canvas(&[
+            "place-component",
+            PROJECT,
+            "card",
+            id,
+            "--variant",
+            variant,
+            "--x",
+            x,
+            "--y",
+            "60",
+        ]);
+    }
+    canvas(&[
+        "set-component-override",
+        PROJECT,
+        "author",
+        "paper",
+        "--fill",
+        "#d07722",
+        "--opacity",
+        "0.5",
+    ]);
+    canvas(&[
+        "set-component-override",
+        PROJECT,
+        "competing",
+        "paper",
+        "--fill",
+        "#3575c2",
+    ]);
+    let revision = inspect()["revision"].as_u64().unwrap();
+    let rev = revision.to_string();
+    let before_bytes = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let preview = canvas(&[
+        "preview-component-overrides",
+        PROJECT,
+        "author",
+        "--mode",
+        "promote",
+        "--roles",
+        "paper",
+        "--fields",
+        "fill",
+        "--if-revision",
+        &rev,
+    ]);
+    assert_eq!(
+        preview["affected_instances"],
+        json!(["author", "competing", "linked"])
+    );
+    assert_eq!(preview["roles"][0]["source_before"]["fill"], "#334455");
+    assert_eq!(preview["roles"][0]["source_after"]["fill"], "#d07722");
+    assert_eq!(
+        preview["roles"][0]["instances"][0]["retained_overrides"],
+        json!(["opacity"])
+    );
+    assert_eq!(
+        preview["roles"][0]["instances"][1]["after"]["fill"],
+        "#3575c2"
+    );
+    assert_eq!(
+        preview["roles"][0]["instances"][1]["retained_overrides"],
+        json!(["fill"])
+    );
+    assert_eq!(
+        preview["roles"][0]["instances"][2]["after"]["fill"],
+        "#d07722"
+    );
+    rejects(&["promote-component-overrides", PROJECT, "author"]);
+    rejects(&[
+        "promote-component-overrides",
+        PROJECT,
+        "author",
+        "--if-revision",
+        "0",
+    ]);
+    rejects(&[
+        "reset-component-overrides",
+        PROJECT,
+        "author",
+        "--fields",
+        "fill,stroke",
+        "--if-revision",
+        &rev,
+    ]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before_bytes);
+
+    canvas(&[
+        "promote-component-overrides",
+        PROJECT,
+        "author",
+        "--fields",
+        "fill",
+        "--if-revision",
+        &rev,
+    ]);
+    let after = inspect()["instances"].as_array().unwrap().clone();
+    assert_eq!(after[0]["roles"][0]["override"], json!({"opacity": 0.5}));
+    assert_eq!(after[1]["roles"][0]["effective_values"]["fill"], "#3575c2");
+    assert_eq!(after[2]["roles"][0]["effective_values"]["fill"], "#d07722");
+    assert_eq!(after[3]["roles"][0]["effective_values"]["fill"], "#665544");
+    let after_rev = (revision + 1).to_string();
+    let reset = canvas(&[
+        "preview-component-overrides",
+        PROJECT,
+        "competing",
+        "--mode",
+        "reset",
+        "--if-revision",
+        &after_rev,
+    ]);
+    assert_eq!(
+        reset["roles"][0]["instances"][0]["after"]["fill"],
+        "#d07722"
+    );
+    assert_eq!(
+        reset["roles"][0]["source_after"],
+        reset["roles"][0]["source_before"]
+    );
+    canvas(&[
+        "reset-component-overrides",
+        PROJECT,
+        "competing",
+        "--if-revision",
+        &after_rev,
+    ]);
+    canvas(&[
+        "undo",
+        PROJECT,
+        "--if-revision",
+        &(revision + 2).to_string(),
+    ]);
+    assert_eq!(inspect()["instances"], json!(after));
+    canvas(&[
+        "undo",
+        PROJECT,
+        "--if-revision",
+        &(revision + 3).to_string(),
+    ]);
+    assert_eq!(
+        inspect()["instances"][2]["roles"][0]["effective_values"]["fill"],
+        "#334455"
+    );
+}

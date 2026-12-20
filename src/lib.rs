@@ -2484,6 +2484,25 @@ impl Document {
         &self,
         changes: impl IntoIterator<Item = Result<Change, String>>,
     ) -> Result<Self, String> {
+        let mut changes = changes.into_iter();
+        let first = changes.next();
+        if let Some(Ok(Change::Component {
+            edit: components::ComponentEdit::TransferOverrides(edit),
+        })) = &first
+        {
+            if changes.next().is_some() {
+                return Err("component override transfer must be the only edit in a batch".into());
+            }
+            let plan = self.plan_role_transfer(edit)?;
+            return self.edited_ordinary_changes(plan.changes.into_iter().map(Ok));
+        }
+        self.edited_ordinary_changes(first.into_iter().chain(changes))
+    }
+
+    fn edited_ordinary_changes(
+        &self,
+        changes: impl IntoIterator<Item = Result<Change, String>>,
+    ) -> Result<Self, String> {
         let mut candidate = self.clone();
         let mut processed_pixels = 0;
         let mut photo_work = raster::PhotoImportWork::default();

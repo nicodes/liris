@@ -334,7 +334,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
                         | "place-indd-preview"
                         | "preview-publication-relink"
                         | "relink-publication-artwork"
-                ),
+                ) || super::component_cli::requires_revision(verb),
                 &[][..],
             )]
             .into_iter()

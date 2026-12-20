@@ -9,6 +9,9 @@ use crate::{
     presentation, valid_layer_id,
 };
 
+mod transfer;
+use transfer::RoleTransfer;
+
 const MAX_COMPONENTS: usize = 32;
 const MAX_VARIANTS: usize = 12;
 const MAX_ROLES: usize = 64;
@@ -83,7 +86,7 @@ pub(super) struct Fields {
     pub(super) opacity: Option<f64>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Field {
     Text,
@@ -134,6 +137,12 @@ pub(super) enum ComponentEdit {
         id: String,
         role: String,
         field: Option<Field>,
+    },
+    TransferOverrides(RoleTransfer),
+    #[serde(skip)]
+    ClearTransfer {
+        id: String,
+        fields: BTreeMap<String, Vec<Field>>,
     },
     Detach {
         id: String,
@@ -837,6 +846,29 @@ impl Document {
                 }
                 if field.is_none() || fields.is_empty() {
                     instance.overrides.remove(&role);
+                }
+                rebuild = Some(id);
+            }
+            ComponentEdit::TransferOverrides(_) => {
+                return Err("component override transfer must be the only edit in a batch".into());
+            }
+            ComponentEdit::ClearTransfer { id, fields } => {
+                let instance = self
+                    .components
+                    .instances
+                    .get_mut(&id)
+                    .ok_or("unknown component instance")?;
+                for (role, selected) in fields {
+                    let overrides = instance
+                        .overrides
+                        .get_mut(&role)
+                        .ok_or("no local overrides for the selected component role")?;
+                    for field in selected {
+                        overrides.clear(field);
+                    }
+                    if overrides.is_empty() {
+                        instance.overrides.remove(&role);
+                    }
                 }
                 rebuild = Some(id);
             }

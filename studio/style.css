@@ -5314,3 +5314,13 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #split-grid-dialog input{width:100%;min-width:0}
 #split-grid-dialog .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
 #split-grid-preview:not([hidden]){display:block;width:100%;height:138px;border:1px solid var(--line)}
+
+
+.canvas-component-transfer-report {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.canvas-component-transfer-report ul {
+  padding-inline-start: 1.25rem;
+}

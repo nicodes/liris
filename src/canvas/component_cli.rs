@@ -15,6 +15,16 @@ const X: Flag = ("x", "pixels", false, &[]);
 const Y: Flag = ("y", "pixels", false, &[]);
 const BOOL: &[&str] = &["true", "false"];
 
+const ROLES: Flag = ("roles", "comma-separated-role-ids", false, &[]);
+const FIELDS: Flag = ("fields", "comma-separated-fields", false, &[]);
+
+pub(super) fn requires_revision(verb: &str) -> bool {
+    matches!(
+        verb,
+        "preview-component-overrides" | "reset-component-overrides" | "promote-component-overrides"
+    )
+}
+
 pub(super) const COMMANDS: &[Command] = &[
     Command {
         verb: "read-components",
@@ -83,6 +93,27 @@ pub(super) const COMMANDS: &[Command] = &[
         example: "design.json reserve button-caption --field text --if-revision 10",
     },
     Command {
+        verb: "preview-component-overrides",
+        action: "preview_transfer",
+        arguments: &[INSTANCE],
+        flags: &[("mode", "enum", true, &["reset", "promote"]), ROLES, FIELDS],
+        example: "design.json reserve --mode promote --roles button-caption --fields text --if-revision 10",
+    },
+    Command {
+        verb: "reset-component-overrides",
+        action: "reset_transfer",
+        arguments: &[INSTANCE],
+        flags: &[ROLES, FIELDS],
+        example: "design.json reserve --fields opacity --if-revision 10",
+    },
+    Command {
+        verb: "promote-component-overrides",
+        action: "promote_transfer",
+        arguments: &[INSTANCE],
+        flags: &[ROLES, FIELDS],
+        example: "design.json reserve --roles button-caption --fields text --if-revision 10",
+    },
+    Command {
         verb: "detach-component-instance",
         action: "detach",
         arguments: &[INSTANCE],
@@ -96,6 +127,7 @@ pub(crate) fn help() -> Value {
         "commands":COMMANDS.iter().map(|command| command.verb).collect::<Vec<_>>(),
         "model":"A component references static top-level source artwork. Compatible variant trees share stable roles from the default source. Place materializes a linked group, retaining native artwork and its layout. Update the source artwork to propagate changes.",
         "overrides":"Set or clear local text, fill, stroke, visibility or opacity by instance and role ID. Inspect each role's source, local override and effective values. The selection of named variants and local overrides is independent for each instance.",
+        "role_transfer":"Preview, reset or promote saved local overrides with a required revision and optional role/field filters (text, fill, stroke, visible, opacity). Promotion updates the active variant source and retains competing overrides. Reset affects only the selected instance's local fields.",
         "limits":"Shapes, point text and embedded static raster artwork are supported, including nested ordinary groups and frames. Sources cannot include linked components, Smart Objects or time-based artwork. Component source role trees remain stable while linked.",
         "exchange":"SVG and raster outputs contain the effective artwork. The native project retains links, overrides and named variants. Prototype links attached to instance layers retain the same layer IDs after switching or detaching.",
         "batch":{"op":"component","edit":{"action":"set_override","id":"reserve","role":"button-caption","fields":{"text":"Book two seats"}}},
@@ -122,6 +154,9 @@ pub(super) fn run(
     }) {
         return Err(format!("unexpected component option {flag:?}"));
     }
+    if requires_revision(command.verb) && revision.is_none() {
+        return Err("component override transfer requires --if-revision".into());
+    }
     if command.action == "read" {
         let snapshot = source.read().map_err(|error| error.to_string())?;
         if revision.is_some_and(|revision| revision != snapshot.revision) {
@@ -144,6 +179,20 @@ pub(super) fn run(
         return Ok(Some(output));
     }
     let edit = edit(command.action, args, &mut flags)?;
+    if command.action == "preview_transfer" {
+        let snapshot = source.read().map_err(|error| error.to_string())?;
+        if revision != Some(snapshot.revision) {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }
+            .to_string());
+        }
+        let mut output = snapshot
+            .document
+            .preview_edit(json!({"op":"component","edit":edit}))?;
+        output["revision"] = json!(snapshot.revision);
+        return Ok(Some(output));
+    }
     let id = edit["id"].clone();
     let batch = EditBatch::try_from(vec![json!({"op":"component","edit":edit})])
         .map_err(|error| error.to_string())?;
@@ -218,6 +267,23 @@ fn edit(action: &str, args: &[String], flags: &mut Options<'_>) -> Result<Value>
             output["role"] = json!(args[1]);
             if let Some(field) = flags.remove("--field") {
                 output["field"] = json!(field);
+            }
+        }
+        "preview_transfer" | "reset_transfer" | "promote_transfer" => {
+            output["action"] = json!("transfer_overrides");
+            output["mode"] = json!(match action {
+                "preview_transfer" => flags.remove("--mode").ok_or("missing --mode")?,
+                "reset_transfer" => "reset",
+                _ => "promote",
+            });
+            for key in ["roles", "fields"] {
+                if let Some(csv) = flags.remove(format!("--{key}").as_str()) {
+                    let items: Vec<_> = csv.split(',').map(str::trim).collect();
+                    if items.iter().any(|item| item.is_empty()) {
+                        return Err(format!("--{key} requires comma-separated values"));
+                    }
+                    output[key] = json!(items);
+                }
             }
         }
         "detach" => {}

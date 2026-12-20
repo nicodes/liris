@@ -3426,6 +3426,20 @@ impl ProjectFile {
                         "Editing a layer mask stack requires an expected revision".into(),
                     ));
                 }
+                if changes.iter().any(|change| {
+                    matches!(
+                        change,
+                        Change::Component {
+                            edit: crate::components::ComponentEdit::TransferOverrides(_)
+                        }
+                    )
+                }) && (expected_revision.is_none() || changes.len() != 1)
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Transferring component overrides requires a revision and its own edit"
+                            .into(),
+                    ));
+                }
                 if changes
                     .iter()
                     .any(|change| matches!(change, Change::GroupSubtotals(_)))

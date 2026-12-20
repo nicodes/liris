@@ -54,6 +54,12 @@ pub struct LibraryRefreshReport {
 }
 
 impl LibraryOrigins {
+    pub(crate) fn tracks_component(&self, id: &str) -> bool {
+        self.0
+            .values()
+            .any(|library| library.components.contains_key(id))
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
