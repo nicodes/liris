@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c565fea7fd7425e672458bcf16d79231a9536eae61c153095deedf40fdc97185 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 20abe7c554eff4469aa97c7e1d46667c3411c68289bc7298d4028a4233018f68 -->
 
 # Liris
 
@@ -5117,6 +5117,17 @@ liris sculpt dry-run-stencil compass.json --sheet 2 --if-revision 1 > route.json
 Kerf is the full width of material removed, from 0 to 5 mm. Positive offsets can join nearby regions and close narrow holes. Inspect the topology report. To preserve regions and very small openings separately, use `--kerf-mode separate`. Check each sheet for open paths at the edges. The overlap must be smaller than both stock dimensions. Plans are limited to 128 sheets.
 
 The JSON dry run lists travel and cut lengths in millimetres. Coordinates start at the top left of each sheet, with positive Y down. DXF uses positive Y up. These commands produce local files only.
+
+### Print a manual stencil alignment sheet
+
+Open **Stencil → Manual registration** to review a printable sheet with the original outlines and three manual alignment marks. **Download registration SVG** saves the current review. Print at **Actual size (100%)**. On a 90 × 60 mm original, the 12 mm inset produces a 114 × 84 mm sheet.
+
+```text
+liris sculpt inspect-stencil-registration stencil.json --if-revision 3
+liris sculpt export-stencil-registration stencil.json registration.svg --if-revision 3
+```
+
+The SVG is a manual paper guide. Use **Prepare sheets** for kerf, tiling and cut layouts. The registration preview and export share the original outline geometry and keep the project unchanged. A newer revision requires a refreshed preview. The CLI requires a fresh SVG destination or a dash for stdout.
 
 ### Assign whole stencil pieces to named mats
 

@@ -459,6 +459,16 @@ impl Snapshot {
         Ok(svg.len())
     }
 
+    /// Writes a physical manual stencil registration sheet without replacing an existing file.
+    pub fn write_stencil_registration(&self, path: &Path) -> Result<usize, ProjectError> {
+        let svg = self
+            .document
+            .export_stencil_registration()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, svg.as_bytes(), false)?;
+        Ok(svg.len())
+    }
+
     /// Writes a saved stencil production sheet to a new SVG or DXF file.
     pub fn write_stencil_sheet(
         &self,

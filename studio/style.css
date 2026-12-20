@@ -5687,3 +5687,26 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #photo-collection-presets label {
   margin-block: .3rem;
 }
+
+#stencil-registration-dialog {
+  width: min(600px, calc(100vw - 20px));
+  max-height: calc(100dvh - 20px);
+  overflow: auto;
+}
+
+#stencil-registration-dialog h2 {
+  margin: 0;
+}
+
+#stencil-registration-preview {
+  display: block;
+  box-sizing: border-box;
+  max-width: 100%;
+  max-height: 48dvh;
+  margin: 0 auto 10px;
+  border: 1px solid var(--line);
+}
+
+#stencil-registration-preview[hidden] {
+  display: none;
+}

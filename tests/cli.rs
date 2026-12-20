@@ -45752,3 +45752,126 @@ fn photo_develop_bypass_preserves_values_pixels_sync_and_named_variants() {
     assert_eq!(state()[0]["development"]["light_enabled"], false);
     assert_eq!(raster("second"), light_only);
 }
+
+#[test]
+fn stencil_manual_registration_preserves_original_geometry_and_refuses_stale_exports() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("sculpt", args);
+    let read = || fs::read(workspace.0.join(PROJECT)).unwrap();
+    fs::write(workspace.0.join("source.svg"), br##"<svg xmlns="http://www.w3.org/2000/svg" width="90mm" height="60mm" viewBox="0 0 90 60"><path fill-rule="evenodd" d="M 7 9 H 62 C 69 9 77 16 77 23 V 42 H 7 Z M 20 20 H 30 V 28 H 20 Z"/></svg>"##).unwrap();
+    sculpt(&["import-stencil", PROJECT, "source.svg"]);
+    let original = read();
+    let review = sculpt(&[
+        "inspect-stencil-registration",
+        PROJECT,
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(review["paper_size_mm"], json!([114.0, 84.0]));
+    let source_size = review["source_size_mm"].as_array().unwrap();
+    assert_eq!(source_size.len(), 2);
+    for (observed, expected) in source_size.iter().zip([90.0, 60.0]) {
+        assert!((observed.as_f64().unwrap() - expected).abs() < 1e-9);
+    }
+    assert_eq!(review["source_origin_mm"], json!([12.0, 12.0]));
+    assert_eq!(
+        review["registration_marks_mm"],
+        json!([[6.0, 6.0], [108.0, 6.0], [6.0, 78.0]])
+    );
+    assert_eq!(review["purpose"], "manual_alignment");
+    sculpt(&["export-stencil", PROJECT, "art.svg", "--if-revision", "0"]);
+    sculpt(&[
+        "export-stencil-registration",
+        PROJECT,
+        "review.svg",
+        "--if-revision",
+        "0",
+    ]);
+    let art = fs::read_to_string(workspace.0.join("art.svg")).unwrap();
+    let proof = fs::read_to_string(workspace.0.join("review.svg")).unwrap();
+    let art = roxmltree::Document::parse(&art).unwrap();
+    let doc = roxmltree::Document::parse(&proof).unwrap();
+    assert_eq!(doc.root_element().attribute("width"), Some("114mm"));
+    assert_eq!(doc.root_element().attribute("height"), Some("84mm"));
+    let orig = doc
+        .descendants()
+        .find(|node| node.attribute("id") == Some("original-outlines"))
+        .unwrap();
+    assert_eq!(orig.attribute("transform"), Some("translate(12 12)"));
+    let paths = orig
+        .children()
+        .filter(|node| node.has_tag_name("path"))
+        .collect::<Vec<_>>();
+    let source = art
+        .descendants()
+        .filter(|node| node.has_tag_name("path"))
+        .collect::<Vec<_>>();
+    assert_eq!(paths.len(), source.len());
+    for (before, after) in source.iter().zip(&paths) {
+        assert_eq!(before.attribute("d"), after.attribute("d"));
+        assert_eq!(before.attribute("fill-rule"), after.attribute("fill-rule"));
+    }
+    let marks = doc
+        .descendants()
+        .find(|node| node.attribute("id") == Some("manual-registration-marks"))
+        .unwrap();
+    assert_eq!(
+        marks.children().filter(roxmltree::Node::is_element).count(),
+        3
+    );
+    assert_eq!(read(), original);
+    reject(&[
+        "export-stencil-registration",
+        PROJECT,
+        "review.svg",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(
+        fs::read_to_string(workspace.0.join("review.svg")).unwrap(),
+        proof
+    );
+    reject(&[
+        "export-stencil-registration",
+        PROJECT,
+        "wrong.png",
+        "--if-revision",
+        "0",
+    ]);
+    assert!(!workspace.0.join("wrong.png").exists());
+
+    sculpt(&[
+        "set-stencil-production",
+        PROJECT,
+        "--kerf",
+        "0.8",
+        "--registration",
+        "true",
+        "--if-revision",
+        "0",
+    ]);
+    reject(&[
+        "export-stencil-registration",
+        PROJECT,
+        "stale.svg",
+        "--if-revision",
+        "0",
+    ]);
+    assert!(!workspace.0.join("stale.svg").exists());
+    let output = workspace
+        .workspace_command(
+            "sculpt",
+            &[
+                "export-stencil-registration",
+                PROJECT,
+                "-",
+                "--if-revision",
+                "1",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, proof.as_bytes());
+}

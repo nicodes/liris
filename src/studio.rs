@@ -629,6 +629,9 @@ pub(super) fn help() -> Value {
         "inspection":"GET [PROJECT_PREFIX]/stencil?revision=N",
         "svg":"GET [PROJECT_PREFIX]/stencil.svg?revision=N",
         "scope":crate::stencil_cli::help(),
+        "manual_registration":{"inspection":"GET [PROJECT_PREFIX]/stencil-registration?revision=N",
+           "svg":"GET [PROJECT_PREFIX]/stencil-registration.svg?revision=N",
+           "purpose":"Original artwork, three manual alignment marks and a 12 mm print inset. Print at 100%."},
         "production":{
             "inspection":"GET [PROJECT_PREFIX]/stencil-production?revision=N[&sheet=N]",
             "svg":"GET [PROJECT_PREFIX]/stencil-sheet.svg?revision=N&sheet=N",
@@ -1746,6 +1749,8 @@ impl Studio {
                 | "stencil"
                 | "stencil.svg"
                 | "stencil-production"
+                | "stencil-registration"
+                | "stencil-registration.svg"
                 | "stencil-sheet.svg"
                 | "stencil-sheet.dxf"
                 | "stencil-dry-run"
@@ -2142,7 +2147,7 @@ impl Studio {
                     &export_filename(&info.filename, None, &format!("-sheet-{sheet}.{suffix}")),
                 )
             }
-            "stencil" | "stencil.svg" => {
+            "stencil" | "stencil.svg" | "stencil-registration" | "stencil-registration.svg" => {
                 let revision = required_revision(query, "Stencil")?;
                 let snapshot = ProjectFile::new(path)
                     .read()
@@ -2151,6 +2156,24 @@ impl Studio {
                     return Err(ApiError::edit(ProjectError::Conflict {
                         current_revision: snapshot.revision,
                     }));
+                }
+                if endpoint == "stencil-registration" {
+                    let mut proof = snapshot
+                        .document
+                        .inspect_stencil_registration()
+                        .map_err(render_error)?;
+                    proof["revision"] = json!(revision);
+                    return Ok(json_reply(StatusCode::OK, proof));
+                }
+                if endpoint == "stencil-registration.svg" {
+                    return attachment(
+                        SVG,
+                        snapshot
+                            .document
+                            .export_stencil_registration()
+                            .map_err(render_error)?,
+                        &export_filename(&info.filename, None, "-manual-registration.svg"),
+                    );
                 }
                 if endpoint == "stencil" {
                     let mut stencil = snapshot.document.read_stencil().map_err(render_error)?;
@@ -8113,6 +8136,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/photo-depth.js" => (
             include_bytes!("../studio/photo-depth.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/stencil-registration.js" => (
+            include_bytes!("../studio/stencil-registration.js"),
             "text/javascript; charset=utf-8",
         ),
         "/stencil-production.js" => (

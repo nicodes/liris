@@ -8,6 +8,7 @@ use crate::{Document, FillRule, PathData};
 
 mod production;
 mod raster;
+mod registration;
 pub use production::{
     MAX_STENCIL_KERF_MM, MAX_STENCIL_KERF_VERTICES, MAX_STENCIL_SHEETS, STENCIL_FLATTEN_MM,
     StencilKerfMode, StencilProduction, StencilTiles,
@@ -478,27 +479,31 @@ impl Document {
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}mm\" height=\"{height}mm\" viewBox=\"0 0 {width} {height}\">\n"
         );
         svg.push_str("<g fill=\"none\" stroke=\"#000000\" stroke-width=\"0.1\">\n");
-        for (index, shape) in stencil.shapes.iter().enumerate() {
-            let rule = match shape.rule {
-                FillRule::Evenodd => "evenodd",
-                FillRule::Nonzero => "nonzero",
-            };
-            write!(
-                svg,
-                "<path id=\"silhouette-{}\" fill-rule=\"{rule}\" d=\"",
-                index + 1
-            )
-            .expect("writes to String cannot fail");
-            for (part, contour) in shape.contours.iter().enumerate() {
-                if part != 0 {
-                    svg.push(' ');
-                }
-                svg.push_str(contour.path.as_str());
-            }
-            svg.push_str("\"/>\n");
-        }
+        write_stencil_paths(stencil, &mut svg);
         svg.push_str("</g>\n</svg>\n");
         Ok(svg)
+    }
+}
+
+fn write_stencil_paths(stencil: &Stencil, svg: &mut String) {
+    for (index, shape) in stencil.shapes.iter().enumerate() {
+        let rule = match shape.rule {
+            FillRule::Evenodd => "evenodd",
+            FillRule::Nonzero => "nonzero",
+        };
+        write!(
+            svg,
+            "<path id=\"silhouette-{}\" fill-rule=\"{rule}\" d=\"",
+            index + 1
+        )
+        .expect("writes to String cannot fail");
+        for (part, contour) in shape.contours.iter().enumerate() {
+            if part != 0 {
+                svg.push(' ');
+            }
+            svg.push_str(contour.path.as_str());
+        }
+        svg.push_str("\"/>\n");
     }
 }
 
