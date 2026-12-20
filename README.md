@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 47663596aae0dd5e4981c79053fba181657d51914a7900a8fc42685df663f184 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0117209c5c9099e2e0348bf459eb6091dd4f04c760c274727fd51ea76372dd96 -->
 
 # Liris
 
@@ -3724,6 +3724,18 @@ liris sculpt export-sketch offset-ring.json offset-ring.svg --if-revision 3
 ```
 
 The point inside the rim gives a second circle of radius 17. The new geometry is independent. Distances and side coordinates use the saved sketch unit. Preview coordinates use millimeters. Leave out `layer` to use the source layer. Both layers must be visible and unlocked. A point on the boundary or an offset that would collapse a shape is refused.
+
+### Keep sketch lines parallel
+
+In Sculpt drafting, select a follower line and open **Parallel constraint**. Pick the driver and the follower endpoint that should stay in place. Choose which direction the line should point, then save. Edits to the driver update the follower while keeping its length. Removing the constraint keeps the evaluated line at its current endpoints.
+
+With a driver named `guide` and a free line named `rail` at revision 2, link the rail’s starting endpoint.
+
+```text
+liris sculpt set-sketch-parallel bracket.json rail --driver guide --anchor start --if-revision 2
+```
+
+The sketch keeps the editable constraint. DXF export uses evaluated lines and requires acknowledging that loss.
 
 ### Round or bevel a sketch corner
 

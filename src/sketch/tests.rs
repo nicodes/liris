@@ -401,3 +401,178 @@ fn sketch_array_polar_endpoints_rotation_and_invalid_patterns() {
         near(&shape[0]["to"], [25.0, 0.0]);
     }
 }
+
+#[test]
+fn parallel_lines_keep_authored_length_orientation_anchor_and_dependent_snaps() {
+    let mut doc = Document::new_sketch(SketchUnit::Millimetres).unwrap();
+    let guide = |to: Value| {
+        edit(json!({"action":"set_entity","id":"guide",
+        "geometry":{"kind":"line","from":[1,2],"to":to}}))
+    };
+    doc.edit(&[
+        add_entity(
+            "guide",
+            "drawing",
+            json!({"kind":"line","from":[1,2],"to":[4,6]}),
+        ),
+        add_entity(
+            "edge",
+            "drawing",
+            json!({"kind":"line","from":[10,8],"to":[18,14]}),
+        ),
+        add_entity(
+            "return",
+            "drawing",
+            json!({"kind":"line","from":[24,17],"to":[24,7]}),
+        ),
+        add_entity(
+            "mark",
+            "drawing",
+            json!({"kind":"circle","center":{"entity":"edge","feature":"end"},"radius":1}),
+        ),
+        edit(json!({"action":"set_parallel","follower":"edge","driver":"guide","anchor":"start"})),
+        edit(json!({"action":"set_parallel","follower":"return","driver":"edge","anchor":"end"})),
+    ])
+    .unwrap();
+    assert_eq!(
+        geometry(&doc, "guide"),
+        json!({"kind":"line","from":[1.0,2.0],"to":[4.0,6.0]})
+    );
+    assert_eq!(
+        geometry(&doc, "edge"),
+        json!({"kind":"line","from":[10.0,8.0],"to":[16.0,16.0]})
+    );
+    assert_eq!(
+        geometry(&doc, "return"),
+        json!({"kind":"line","from":[30.0,15.0],"to":[24.0,7.0]})
+    );
+    assert_eq!(geometry(&doc, "mark")["center"], json!([16.0, 16.0]));
+    assert_eq!(
+        doc.sketch_state().unwrap()["parallel_constraints"][1]["direction"],
+        "opposite"
+    );
+
+    for _ in 0..4 {
+        doc.edit(&[guide(json!([-3, 5]))]).unwrap();
+        assert_eq!(geometry(&doc, "edge")["to"], json!([2.0, 14.0]));
+        assert_eq!(geometry(&doc, "mark")["center"], json!([2.0, 14.0]));
+        assert_eq!(geometry(&doc, "return")["from"], json!([16.0, 13.0]));
+        doc.edit(&[guide(json!([4, 6]))]).unwrap();
+        assert_eq!(geometry(&doc, "edge")["to"], json!([16.0, 16.0]));
+    }
+    let bytes = serde_json::to_vec(&doc).unwrap();
+    let mut reopened: Document = serde_json::from_slice(&bytes).unwrap();
+    let before = geometry(&reopened, "edge");
+    reopened
+        .edit(&[edit(json!({"action":"clear_parallel","follower":"edge"}))])
+        .unwrap();
+    assert_eq!(geometry(&reopened, "edge"), before);
+    assert_eq!(
+        reopened.sketch_state().unwrap()["parallel_constraints"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    reopened.edit(&[guide(json!([-3, 5]))]).unwrap();
+    assert_eq!(geometry(&reopened, "edge"), before);
+    assert!(
+        reopened
+            .export_sketch_dxf(false)
+            .unwrap_err()
+            .contains("parallel constraints")
+    );
+    let drawing = reopened.export_sketch_dxf(true).unwrap();
+    let external = dxf::SketchDxfImport::read(&drawing)
+        .unwrap()
+        .into_document(true)
+        .unwrap();
+    let state = external.sketch_state().unwrap();
+    assert!(state.get("parallel_constraints").is_none());
+    assert!(
+        state["resolved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["geometry"] == before)
+    );
+}
+
+#[test]
+fn parallel_edits_reject_locked_dependents_conflicts_and_cycles_atomically() {
+    let mut doc = Document::new_sketch(SketchUnit::Millimetres).unwrap();
+    let guide = |to: Value| {
+        edit(json!({"action":"set_entity","id":"guide",
+        "geometry":{"kind":"line","from":[1,2],"to":to}}))
+    };
+    doc.edit(&[
+        edit(json!({"action":"add_layer","id":"parts","name":"Parts"})),
+        add_entity(
+            "guide",
+            "drawing",
+            json!({"kind":"line","from":[1,2],"to":[4,6]}),
+        ),
+        add_entity(
+            "edge",
+            "parts",
+            json!({"kind":"line","from":[10,8],"to":[18,14]}),
+        ),
+        edit(json!({"action":"set_layer","id":"drawing","locked":true})),
+        edit(json!({"action":"set_parallel","follower":"edge","driver":"guide","anchor":"start"})),
+    ])
+    .unwrap();
+    assert_eq!(geometry(&doc, "guide")["to"], json!([4.0, 6.0]));
+    for (change, expected) in [
+        (guide(json!([-3, 5])), "locked"),
+        (
+            edit(
+                json!({"action":"set_entity","id":"edge","geometry":{"kind":"line","from":[10,8],
+            "to":{"entity":"guide","feature":"end"}}}),
+            ),
+            "free endpoint",
+        ),
+        (
+            edit(
+                json!({"action":"set_entity","id":"edge","geometry":{"kind":"circle","center":[10,8],"radius":2}}),
+            ),
+            "must be a line",
+        ),
+        (
+            edit(
+                json!({"action":"set_parallel","follower":"edge","driver":"edge","anchor":"start"}),
+            ),
+            "different",
+        ),
+    ] {
+        let before = serde_json::to_vec(&doc).unwrap();
+        assert!(doc.edit(&[change]).unwrap_err().contains(expected));
+        assert_eq!(serde_json::to_vec(&doc).unwrap(), before);
+    }
+    doc.edit(&[edit(
+        json!({"action":"set_layer","id":"drawing","locked":false}),
+    )])
+    .unwrap();
+    let before = serde_json::to_vec(&doc).unwrap();
+    let cycle =
+        edit(json!({"action":"set_parallel","follower":"guide","driver":"edge","anchor":"end"}));
+    assert!(doc.edit(&[cycle]).unwrap_err().contains("circular"));
+    assert_eq!(serde_json::to_vec(&doc).unwrap(), before);
+    let snap_cycle = edit(
+        json!({"action":"set_entity","id":"guide","geometry":{"kind":"line",
+        "from":{"entity":"edge","feature":"start"},"to":[11,5]}}),
+    );
+    assert!(doc.edit(&[snap_cycle]).unwrap_err().contains("circular"));
+    assert_eq!(serde_json::to_vec(&doc).unwrap(), before);
+
+    doc.edit(&[edit(
+        json!({"action":"set_layer","id":"parts","locked":true}),
+    )])
+    .unwrap();
+    let before = serde_json::to_vec(&doc).unwrap();
+    assert!(
+        doc.edit(&[guide(json!([-3, 5]))])
+            .unwrap_err()
+            .contains("locked layer")
+    );
+    assert_eq!(serde_json::to_vec(&doc).unwrap(), before);
+}

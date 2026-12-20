@@ -144,6 +144,11 @@ impl Sketch {
         if self.entities.iter().any(|entity| entity.id == request.id) {
             return Err(format!("Sketch entity {:?} already exists", request.id));
         }
+        if self.parallel_constraints.iter().any(|constraint| {
+            constraint.follower == request.first || constraint.follower == request.second
+        }) {
+            return Err("Remove the parallel constraint before treating this corner".into());
+        }
         let a = Leg::new(self, &request.first)?;
         let b = Leg::new(self, &request.second)?;
         let references =

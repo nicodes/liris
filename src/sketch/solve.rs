@@ -43,6 +43,13 @@ pub(super) struct Snap {
 }
 
 impl ResolvedGeometry {
+    pub(super) fn line_vector(self) -> Option<Point> {
+        match self {
+            Self::Line { from, to } => Some([to[0] - from[0], to[1] - from[1]]),
+            _ => None,
+        }
+    }
+
     pub(super) fn point(self, feature: Feature) -> Option<Point> {
         use Feature::*;
         match self {
@@ -175,8 +182,10 @@ pub(super) fn resolve(sketch: &Sketch) -> Result<Vec<ResolvedEntity>, String> {
             return Err(format!("duplicate sketch entity {:?}", entity.id));
         }
     }
+    let parallels = super::parallel::ParallelConstraint::index(sketch, &entities)?;
     let mut solver = Solver {
         sketch,
+        parallels,
         dimensions,
         entities,
         memo: vec![None; sketch.entities.len()],
@@ -204,6 +213,7 @@ pub(super) fn resolve(sketch: &Sketch) -> Result<Vec<ResolvedEntity>, String> {
 struct Solver<'a> {
     sketch: &'a Sketch,
     dimensions: HashMap<&'a str, f64>,
+    parallels: HashMap<usize, (usize, &'a super::parallel::ParallelConstraint)>,
     entities: HashMap<&'a str, usize>,
     memo: Vec<Option<Solved>>,
     visiting: Vec<bool>,
@@ -219,14 +229,14 @@ impl Solver<'_> {
     fn resolve(&mut self, index: usize, depth: usize) -> Result<Solved, String> {
         if self.visiting[index] {
             return Err(format!(
-                "circular snap reference to {:?}",
+                "circular snap or parallel reference to {:?}",
                 self.sketch.entities[index].id
             ));
         }
         let cached = self.memo[index];
         if depth + cached.map_or(0, |solved| solved.dependencies) >= MAX_DEPENDENCY_DEPTH {
             return Err(format!(
-                "sketch snap dependency depth exceeds {MAX_DEPENDENCY_DEPTH}"
+                "sketch dependency depth exceeds {MAX_DEPENDENCY_DEPTH}"
             ));
         }
         if let Some(solved) = cached {
@@ -239,10 +249,21 @@ impl Solver<'_> {
             Geometry::Line { from, to } => {
                 let from = self.position(from, depth, &mut dependencies)?;
                 let to = self.position(to, depth, &mut dependencies)?;
-                if distance(from, to) < MIN_LENGTH_MM {
+                let length = distance(from, to);
+                if length < MIN_LENGTH_MM {
                     return Err("line endpoints must be distinct".into());
                 }
-                ResolvedGeometry::Line { from, to }
+                if let Some(&(driver, relation)) = self.parallels.get(&index) {
+                    let solved = self.resolve(driver, depth + 1)?;
+                    dependencies = dependencies.max(solved.dependencies + 1);
+                    let vector = solved
+                        .geometry
+                        .line_vector()
+                        .ok_or("Parallel driver must be a line")?;
+                    relation.align(from, to, length, vector)
+                } else {
+                    ResolvedGeometry::Line { from, to }
+                }
             }
             Geometry::Rectangle {
                 origin,

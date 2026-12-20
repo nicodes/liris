@@ -14,6 +14,7 @@ mod detail;
 pub(crate) mod dxf;
 mod edit;
 mod offset;
+mod parallel;
 pub use offset::SketchOffsetRequest;
 mod solve;
 mod svg;
@@ -65,6 +66,8 @@ pub(crate) struct Sketch {
     entities: Vec<Entity>,
     #[serde(default, skip_serializing_if = "Details::is_empty")]
     details: Details,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parallel_constraints: Vec<parallel::ParallelConstraint>,
     #[serde(skip)]
     detail_scene: OnceLock<Result<Arc<Scene>, String>>,
     #[serde(skip)]
@@ -287,6 +290,7 @@ impl Sketch {
             dimensions: Vec::new(),
             entities: Vec::new(),
             details: Details::default(),
+            parallel_constraints: Vec::new(),
             detail_scene: OnceLock::new(),
             solved: OnceLock::new(),
         }
@@ -331,6 +335,9 @@ impl Sketch {
             "resolved":resolved,
             "view_box_mm":viewport
         });
+        if !self.parallel_constraints.is_empty() {
+            state["parallel_constraints"] = json!(self.parallel_constraints);
+        }
         if !self.details.is_empty() {
             state["details"] = json!(self.details);
             state["resolved_details"] = json!(marks);

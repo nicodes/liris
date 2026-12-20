@@ -110,6 +110,8 @@
 .cad-panel details { margin-top: 8px; }
 .cad-panel summary { font-size: 12px; cursor: pointer; }
 .cad-form { margin-top: 7px; }
+.cad-parallel-form { border-top: 1px solid var(--line); padding-top: 8px; }
+.cad-parallel-form legend { font-size: 12px; font-weight: 650; margin-bottom: 5px; }
 .cad-form > fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .cad-form label, .cad-dimension label, .cad-field, .cad-project-bar label { display: grid; gap: 3px; min-width: 0; color: var(--muted); font-size: 11px; }
 .cad-form label.cad-check { display: flex; }

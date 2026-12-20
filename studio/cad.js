@@ -195,6 +195,34 @@ const Drafting = (() => {
     </div>`
   }
 
+  function parallelForm(entity, locked) {
+    if (entity?.geometry.kind !== 'line') return ''
+    const lines = sketch().entities.filter(item=>item.geometry.kind==='line' && item.id!==entity.id)
+    const relation = sketch().parallel_constraints?.find(item=>item.follower===entity.id)
+    if (!lines.length) return ''
+    return `<form class="cad-form cad-parallel-form" data-cad-form="set-parallel" data-id="${entity.id}" data-revision="${state().revision}">
+      <fieldset ${locked?'disabled':''}>
+        <legend>Parallel constraint</legend>
+        <label>Driver line<select name="driver" required><option value="">Choose a line</option>
+          ${lines.map(item=>`<option value="${item.id}" ${relation?.driver===item.id?'selected':''}>${item.id}</option>`).join('')}
+        </select></label>
+        <label>Anchored endpoint<select name="anchor">
+          <option value="start" ${relation?.anchor==='end'?'':'selected'}>Start</option>
+          <option value="end" ${relation?.anchor==='end'?'selected':''}>End</option>
+        </select></label>
+        <label>Direction<select name="direction">
+          <option value="">Choose from current geometry</option>
+          <option value="same" ${relation?.direction==='same'?'selected':''}>Same as driver</option>
+          <option value="opposite" ${relation?.direction==='opposite'?'selected':''}>Opposite to driver</option>
+        </select></label>
+        <div class="cad-form-actions">
+          <button type="submit">Save parallel constraint</button>
+          ${relation?'<button type="button" data-cad-action="clear-parallel">Remove parallel constraint</button>':''}
+        </div>
+      </fieldset>
+    </form>`
+  }
+
   function entities() {
     const entity = sketch().entities.find(item => item.id === entityId)
     const resolved = sketch().resolved.find(item => item.id === entityId)
@@ -220,6 +248,7 @@ const Drafting = (() => {
           </div>
         </fieldset>
       </form><datalist id="cad-snap-list">${snaps.map(snap => `<option value="${snap}"></option>`).join('')}</datalist>` : ''}
+      ${parallelForm(entity,locked)}
     </section>`
   }
 
@@ -357,6 +386,10 @@ const Drafting = (() => {
           const name = fields.get('name').trim()
           edit = operation('add_dimension', {id: idFor(name, sketch().dimensions), name, value})
         } else edit = operation('set_dimension', {id, value})
+      } else if (action === 'set-parallel') {
+        const direction = fields.get('direction')
+        edit = operation('set_parallel', {follower:id,driver:fields.get('driver'),anchor:fields.get('anchor'),
+          ...(direction ? {direction} : {})})
       } else if (action === 'add-entity' || action === 'set-entity') {
         const kind = action === 'add-entity' ? newKind : sketch().entities.find(item => item.id === id)?.geometry.kind
         const geometry = readGeometry(kind, fields)
@@ -701,6 +734,9 @@ const Drafting = (() => {
     else if (action === 'visibility') {
       const layer = sketch().layers.find(item => item.id === id)
       if (layer) await commit(operation('set_layer', {id, visible: !layer.visible}))
+    } else if (action === 'clear-parallel') {
+      const form = control.closest('form')
+      await commit(operation('clear_parallel',{follower:form.dataset.id}),Number(form.dataset.revision))
     } else if (action === 'remove') {
       await commit(operation('remove', {id, kind: control.dataset.kind}))
     } else if (action === 'discard') pending = null

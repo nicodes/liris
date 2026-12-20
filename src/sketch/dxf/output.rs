@@ -13,6 +13,9 @@ mod annotation;
 
 pub(super) fn diagnostics(sketch: &Sketch, format: &str) -> Result<Diagnostics, String> {
     let mut diagnostics = Diagnostics::default();
+    if !sketch.parallel_constraints.is_empty() {
+        diagnostics.loss("Native parallel constraints are exported as evaluated lines");
+    }
     if !sketch.dimensions.is_empty() {
         diagnostics.loss("Named driving dimensions are exported as evaluated values");
     }

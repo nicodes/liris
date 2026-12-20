@@ -2761,6 +2761,21 @@ impl ProjectFile {
                         "Prototype Boolean edits require an expected revision".into(),
                     ));
                 }
+                if expected_revision.is_none()
+                    && changes.iter().any(|change| {
+                        matches!(
+                            change,
+                            Change::EditSketch {
+                                edit: crate::sketch::SketchEdit::SetParallel { .. }
+                                    | crate::sketch::SketchEdit::ClearParallel { .. },
+                            }
+                        )
+                    })
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Sketch parallel edits require an expected revision".into(),
+                    ));
+                }
                 let edited = project
                     .document
                     .edited_changes(changes.into_iter().map(Ok))

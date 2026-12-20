@@ -83,6 +83,8 @@ pub(super) const VERBS: &[&str] = &[
     "set-dimension",
     "add-sketch-entity",
     "set-sketch-entity",
+    "set-sketch-parallel",
+    "clear-sketch-parallel",
     "remove-sketch-item",
     "snap-sketch",
     "export-sketch",

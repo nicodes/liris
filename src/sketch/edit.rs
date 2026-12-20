@@ -57,6 +57,16 @@ pub(crate) enum SketchEdit {
         #[serde(default, deserialize_with = "present")]
         geometry: Option<Geometry>,
     },
+    SetParallel {
+        follower: String,
+        driver: String,
+        anchor: super::parallel::Anchor,
+        #[serde(default, deserialize_with = "present")]
+        direction: Option<super::parallel::Direction>,
+    },
+    ClearParallel {
+        follower: String,
+    },
     Remove {
         kind: ItemKind,
         id: String,
@@ -240,6 +250,15 @@ impl Sketch {
                     self.entities[index].geometry = geometry;
                 }
             }
+            SetParallel {
+                follower,
+                driver,
+                anchor,
+                direction,
+            } => {
+                self.set_parallel(follower, driver, anchor, direction)?;
+            }
+            ClearParallel { follower } => self.clear_parallel(&follower)?,
             Remove { kind, id } => self.remove(kind, &id)?,
         }
         self.solved.take();
@@ -267,6 +286,8 @@ impl Sketch {
             ItemKind::Entity => {
                 let index = self.entity_index(id)?;
                 self.require_unlocked(&self.entities[index].layer)?;
+                self.parallel_constraints
+                    .retain(|constraint| constraint.follower != id);
                 self.entities.remove(index);
             }
         }
@@ -287,14 +308,14 @@ impl Sketch {
             .ok_or_else(|| format!("unknown sketch dimension {id:?}"))
     }
 
-    fn entity_index(&self, id: &str) -> Result<usize, String> {
+    pub(super) fn entity_index(&self, id: &str) -> Result<usize, String> {
         self.entities
             .iter()
             .position(|entity| entity.id == id)
             .ok_or_else(|| format!("unknown sketch entity {id:?}"))
     }
 
-    fn require_unlocked(&self, id: &str) -> Result<(), String> {
+    pub(super) fn require_unlocked(&self, id: &str) -> Result<(), String> {
         if self.layer(id)?.locked {
             return Err(format!("sketch layer {id:?} is locked"));
         }

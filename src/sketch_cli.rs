@@ -10,6 +10,8 @@ use crate::{Result, argument, finite_number, option, write_binary_stdout};
 
 const UNIT: &str = "mm|cm|in";
 const GEOMETRY: &str = "geometry-json";
+const PARALLEL_ANCHOR: &str = "start|end";
+const PARALLEL_DIRECTION: &str = "same|opposite";
 const OPTIONS_UNIT: &[(&str, &str, bool)] = &[("unit", UNIT, true)];
 const OPTIONAL_UNIT: &[(&str, &str, bool)] = &[("unit", UNIT, false)];
 
@@ -190,6 +192,24 @@ fn command(verb: &str) -> Option<Command> {
             "Replace editable geometry or move an entity to another sketch layer.",
             r#"hole --geometry '{"kind":"circle","center":{"entity":"body","feature":"top-right","offset":[-8,-8]},"radius":3}'"#,
         ),
+        "set-sketch-parallel" => (
+            &["follower"][..],
+            &[
+                ("driver", "line-id", true),
+                ("anchor", PARALLEL_ANCHOR, true),
+                ("direction", PARALLEL_DIRECTION, false),
+            ][..],
+            Some("set_parallel"),
+            "Keep the follower parallel to the driver. The selected anchor and authored follower length are preserved. Omit direction to choose the closer orientation from current geometry.",
+            "edge --driver guide --anchor start --if-revision 2",
+        ),
+        "clear-sketch-parallel" => (
+            &["follower"][..],
+            &[][..],
+            Some("clear_parallel"),
+            "Remove the relation while keeping the current solved coordinates and the anchor's existing dependencies.",
+            "edge --if-revision 3",
+        ),
         "remove-sketch-item" => (
             &["kind", "id"][..],
             &[][..],
@@ -228,10 +248,11 @@ fn command(verb: &str) -> Option<Command> {
 
 pub(super) fn help() -> Value {
     json!({
-        "workflow":["new-sketch","add-sketch-layer","add-dimension","add-sketch-entity","snap-sketch","set-dimension","read-sketch","preview-sketch-corner","apply-sketch-corner","preview-sketch-offset","apply-sketch-offset","export-sketch","set-measurement","set-sketch-plot","read-sketch-plot","plot-sketch"],
+        "workflow":["new-sketch","add-sketch-layer","add-dimension","add-sketch-entity","snap-sketch","set-dimension","read-sketch","set-sketch-parallel","clear-sketch-parallel","preview-sketch-corner","apply-sketch-corner","preview-sketch-offset","apply-sketch-offset","export-sketch","set-measurement","set-sketch-plot","read-sketch-plot","plot-sketch"],
         "units":["mm","cm","in"],
         "geometry_coordinates":"Positive x runs right and positive y runs up. Enter numeric literals in the current sketch unit. Stored dimensions, resolved geometry and the SVG viewBox use millimetres.",
         "constraints":"Dimensions and object snaps direct changes from a named value or source entity to its dependents. This solver supports explicit dependencies. Freeform, simultaneous and nonlinear constraints are outside its scope.",
+        "parallel":{"state":"parallel_constraints","anchor":["start","end"],"direction":["same","opposite"],"scope":"One driver per follower. Directed chains are supported. The free endpoint requires literal coordinates. The anchor may use a dimension or snap. Both lines must have distinct endpoints. DXF and DWG carry the solved geometry.","batch_example":{"op":"edit_sketch","edit":{"action":"set_parallel","follower":"edge","driver":"guide","anchor":"start"}}},
         "measure":{"literal":8,"driven":{"dimension":"inset","scale":-1}},
         "position":{"coordinates":[8,8],"snap":{"entity":"body","feature":"top-right","offset":[-8,-8]}},
         "geometry_examples":[
@@ -275,7 +296,9 @@ fn syntax(command: &Command, verb: &str) -> String {
         let value = match kind {
             UNIT => UNIT,
             GEOMETRY => "JSON",
-            "layer-id" => "ID",
+            "layer-id" | "line-id" => "ID",
+            PARALLEL_ANCHOR => PARALLEL_ANCHOR,
+            PARALLEL_DIRECTION => PARALLEL_DIRECTION,
             "integer" | "number" | "positive-number" => "N",
             "boolean" => "true|false",
             "svg|pdf|png" => "svg|pdf|png",
@@ -288,6 +311,8 @@ fn syntax(command: &Command, verb: &str) -> String {
     if matches!(
         verb,
         "set-sketch-array"
+            | "set-sketch-parallel"
+            | "clear-sketch-parallel"
             | "preview-sketch-corner"
             | "apply-sketch-corner"
             | "preview-sketch-offset"
@@ -313,6 +338,7 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
                     "measurement|block|instance|array|hatch"
                 }
                 "kind" => "entity|layer|dimension",
+                "follower" => "line-id",
                 _ => "sketch-id",
             },
             true,
@@ -326,6 +352,8 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
                 json!({"name":"--format","type":"enum","values":["svg","pdf","png"],"required":required})
             } else if kind == UNIT {
                 json!({"name":"--unit","type":"enum","values":["mm","cm","in"],"required":required})
+            } else if matches!(kind, PARALLEL_ANCHOR | PARALLEL_DIRECTION) {
+                json!({"name":format!("--{name}"),"type":"enum","values":kind.split('|').collect::<Vec<_>>(),"required":required})
             } else {
                 option(name, kind, required)
             }
@@ -338,6 +366,8 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             matches!(
                 verb,
                 "set-sketch-array"
+                    | "set-sketch-parallel"
+                    | "clear-sketch-parallel"
                     | "preview-sketch-corner"
                     | "apply-sketch-corner"
                     | "preview-sketch-offset"
@@ -463,6 +493,9 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
         return Ok(Some(json!({"action":verb,"revision":saved.revision})));
     }
     if let Some(action) = command.action {
+        if matches!(action, "set_parallel" | "clear_parallel") && revision.is_none() {
+            return Err("Sketch parallel edits require --if-revision".into());
+        }
         if (action == "set_array" || action == "remove_detail" && values["kind"] == "array")
             && revision.is_none()
         {

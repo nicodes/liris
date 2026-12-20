@@ -38585,6 +38585,75 @@ fn sculpt_sketch_corners_keep_exact_native_geometry_and_guard_edits() {
 }
 
 #[test]
+fn sculpt_sketch_parallel_discovery_and_edits_require_revision_guards() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("sculpt", args);
+    let spec = sculpt(&["describe", "set-sketch-parallel"]);
+    let options = spec["options"].as_array().unwrap();
+    assert!(
+        options
+            .iter()
+            .any(|option| option["name"] == "--if-revision" && option["required"] == true)
+    );
+    assert!(
+        options
+            .iter()
+            .any(|option| option["name"] == "--anchor"
+                && option["values"] == json!(["start", "end"]))
+    );
+    sculpt(&["new-sketch", PROJECT, "--unit", "mm"]);
+    sculpt(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"edit_sketch","edit":{"action":"add_entity","id":"guide","layer":"drawing","geometry":{"kind":"line","from":[0,0],"to":[4,3]}}},
+        {"op":"edit_sketch","edit":{"action":"add_entity","id":"edge","layer":"drawing","geometry":{"kind":"line","from":[6,7],"to":[12,15]}}}
+    ]"#,
+    ]);
+    let base = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let command = [
+        "set-sketch-parallel",
+        PROJECT,
+        "edge",
+        "--driver",
+        "guide",
+        "--anchor",
+        "end",
+    ];
+    fails(&command);
+    fails(&[&command[..], &["--if-revision", "0"]].concat());
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), base);
+    sculpt(&[&command[..], &["--if-revision", "1"]].concat());
+    let state = sculpt(&["read-sketch", PROJECT, "--if-revision", "2"]);
+    assert_eq!(
+        state["parallel_constraints"],
+        json!([{
+            "driver":"guide","follower":"edge","anchor":"end","direction":"same"
+        }])
+    );
+    assert_eq!(
+        state["resolved"][1]["geometry"],
+        json!({"kind":"line","from":[4.0,9.0],"to":[12.0,15.0]})
+    );
+    sculpt(&[
+        "clear-sketch-parallel",
+        PROJECT,
+        "edge",
+        "--if-revision",
+        "2",
+    ]);
+    let cleared = sculpt(&["read-sketch", PROJECT]);
+    assert!(cleared.get("parallel_constraints").is_none());
+    assert_eq!(cleared["resolved"], state["resolved"]);
+    sculpt(&["undo", PROJECT, "--if-revision", "3"]);
+    assert_eq!(
+        sculpt(&["read-sketch", PROJECT])["parallel_constraints"],
+        state["parallel_constraints"]
+    );
+}
+
+#[test]
 fn sculpt_sketch_offsets_keep_sources_editable_and_round_trip_exact_geometry() {
     let workspace = Workspace::new();
     let cad = |args: &[&str]| workspace.workspace_ok("sculpt", args);
