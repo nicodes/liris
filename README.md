@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: cf4f822839fe456f5e800fc0d9343c8080f99015b48a1cded1610f4e67713acc -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: afd2224d228060b252a6964912256455fcaea2b3e98ff8d7f35973fd4203fcfb -->
 
 # Liris
 
@@ -371,6 +371,20 @@ liris photo develop catalog.json ridge --reset-optics --if-revision 4
 ```
 
 Existing mask positions refer to the original photo, so the interactive placement handles are hidden while distortion is active. Numeric positions remain editable. Resetting optics retains exposure, white balance, curves and local adjustments. Normal image exports include the rendered result. XMP omits the catalog lens settings.
+
+### Reuse saved local mask settings
+
+Open **Photo library → Mask effects…**. Choose a saved mask and capture exposure, saturation, shadows or a subset. Select an effect and add one or more existing masks. **Preview effect** shows the exact slider changes and offers a before and after comparison of the first changed photo. **Apply effect** saves the reviewed changes in one edit.
+
+```text
+capture='{"id":"shaft","name":"Light shaft","source":{"photo":"cedar","mask":"west"},"fields":["exposure","saturation"]}'
+apply='{"effect":"shaft","targets":[{"photo":"dune","mask":"reflect"}],"fields":["exposure"]}'
+liris photo save-mask-effect library.json --spec "$capture" --if-revision 3
+liris photo preview-mask-effect library.json --spec "$apply" --if-revision 4
+liris photo apply-mask-effect library.json --spec "$apply" --if-revision 4
+```
+
+Effects are project-local. Each target keeps its mask geometry, its global development and unselected adjustments. You can rename or delete a preset through the dialog. Deleting it keeps adjustments already applied. The commands require a saved revision. Use one Undo to recover all masks changed in that application.
 
 ### Export a numbered collection of developed photos
 

@@ -3400,6 +3400,18 @@ impl ProjectFile {
                             .into(),
                     ));
                 }
+                if changes.iter().any(|change| {
+                    matches!(
+                        change,
+                        Change::EditPhotoMaskEffect { .. } | Change::ApplyPhotoMaskEffect { .. }
+                    )
+                }) && (expected_revision.is_none() || changes.len() != 1)
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Photo mask effects require the reviewed revision and their own edit"
+                            .into(),
+                    ));
+                }
                 if expected_revision.is_none()
                     && changes
                         .iter()

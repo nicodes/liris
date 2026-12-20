@@ -109,14 +109,14 @@ impl Component {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PhotoLocalMask {
-    id: String,
-    name: String,
+    pub(super) id: String,
+    pub(super) name: String,
     #[serde(default)]
-    exposure: f64,
+    pub(super) exposure: f64,
     #[serde(default, skip_serializing_if = "is_zero")]
-    saturation: f64,
+    pub(super) saturation: f64,
     #[serde(default, skip_serializing_if = "is_zero")]
-    shadows: f64,
+    pub(super) shadows: f64,
     #[serde(default = "enabled", skip_serializing_if = "is_enabled")]
     visible: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

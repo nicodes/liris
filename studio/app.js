@@ -865,7 +865,7 @@ function mount() {
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
       <button type="button" data-action="artwork-views-open" aria-haspopup="dialog"><span>Saved views…</span></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${DrawSelectionSets.markup()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationPackageStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCollectionExport.markup()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${DrawSelectionSets.markup()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationPackageStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCollectionExport.markup()}${PhotoMaskEffects.markup()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   ${pathEndpointsDialog()}
   ${pathAnchorsDialog()}
   ${DrawSplitGrid.markup()}
@@ -23444,6 +23444,7 @@ function photoLibraryDialog() {
       <div><h2 id="photo-library-heading">Photo library</h2><p id="photo-library-count" class="muted"></p></div>
       <div class="photo-library-actions"><button type="button" id="photo-library-choose" class="cta">Add photos…</button>
         <button type="button" id="photo-library-slides-open" aria-haspopup="dialog">Photo slides…</button>
+        <button type="button" id="photo-library-mask-effects" aria-haspopup="dialog">Mask effects…</button>
         <button type="button" id="photo-library-collection-export" aria-haspopup="dialog">Export collection…</button>
         <button type="button" id="photo-library-contact-open" aria-haspopup="dialog">Contact sheet…</button>
         <button type="button" id="photo-library-print-open" aria-haspopup="dialog">Print layout…</button>
@@ -23915,6 +23916,20 @@ async function commitPhotoLibrary(action) {
 }
 
 function setupPhotoLibrary() {
+  PhotoMaskEffects.setup({
+    opener:$('#photo-library-mask-effects'),
+    context:()=>({allowed:mode==='photo'&&!!doc,busy,project:projectPrefix,revision:doc?.revision,
+      effects:doc?.photo_library?.mask_effects||[],photos:photoLibraryState().photos,selected:photoLibrarySession?.photo}),
+    focus:()=>focusControl($('#photo-library-mask-effects')),
+    request:async (project,value,signal)=>{
+      const response=await fetch(project+'/preview-mask-effect',{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value),signal,
+      })
+      if(!value.image || !response.ok) return jsonReply(response)
+      return response.blob()
+    },
+    apply:(change,revision,reportError)=>apply([change],revision,reportError),
+  })
   PhotoCollectionExport.setup({
     opener:$('#photo-library-collection-export'),
     context:()=>({allowed:mode==='photo'&&!!doc, project:projectPrefix, revision:doc?.revision,
@@ -37158,6 +37173,7 @@ function update(next) {
   PhotoSmartAlbums.sync()
   PhotoCatalogFields.sync()
   PhotoCollectionExport.sync()
+  PhotoMaskEffects.sync()
   syncPhotoSlides()
   syncPhotoContact()
   PhotoPrint.sync()

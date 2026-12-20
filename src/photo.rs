@@ -10,6 +10,7 @@ pub(crate) mod dimensions;
 pub(crate) mod import_choices;
 pub(crate) mod layer_comps;
 pub(crate) mod library;
+pub(crate) mod mask_effects;
 pub(crate) mod print_layout;
 pub(crate) mod sidecar;
 pub(crate) mod slides;
@@ -34,6 +35,12 @@ use serde_json::{Value, json};
 use crate::{Result, finite_number, numbers, props};
 
 pub(super) const VERBS: &[&str] = &[
+    "list-mask-effects",
+    "save-mask-effect",
+    "rename-mask-effect",
+    "delete-mask-effect",
+    "preview-mask-effect",
+    "apply-mask-effect",
     "preview-collection-export",
     "export-collection",
     "list-actions",

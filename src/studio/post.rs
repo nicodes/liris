@@ -148,6 +148,7 @@ impl Studio {
             | Post::PlaceSmartStack(..)
             | Post::SmartObject { .. }
             | Post::PreviewDevelopment(..)
+            | Post::PreviewPhotoMaskEffect(..)
             | Post::PreviewCatalogSync(..)
             | Post::PreviewCatalogFields(..)
             | Post::ExportPhoto(..)
@@ -2020,6 +2021,43 @@ impl Studio {
                     .map_err(render_error)?;
                 let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
                 Ok(response(StatusCode::OK, PNG, body))
+            }
+            Post::PreviewPhotoMaskEffect(project) => {
+                let request: PhotoMaskEffectRequest =
+                    decode(&body, "Invalid Photo mask effect review")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != request.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                if let Some(id) = request.image {
+                    let slot = Arc::clone(&self.png_exports)
+                        .try_acquire_owned()
+                        .map_err(|_| {
+                            ApiError::unavailable("Studio is rendering another export. Try again.")
+                        })?;
+                    let bytes = snapshot
+                        .document
+                        .render_photo_mask_effect_preview(&request.request, &id, request.before)
+                        .map_err(render_error)?;
+                    let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                    return Ok(response(StatusCode::OK, PNG, body));
+                }
+                if request.before {
+                    return Err(ApiError::invalid(
+                        "Choose a target photo for the saved image preview",
+                    ));
+                }
+                let mut review = snapshot
+                    .document
+                    .preview_photo_mask_effect(&request.request)
+                    .map_err(render_error)?;
+                review["revision"] = json!(snapshot.revision);
+                Ok(json_reply(StatusCode::OK, review))
             }
             Post::PhotoCollection { project, export } => {
                 let request: PhotoCollectionRequest =

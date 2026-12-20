@@ -28,6 +28,12 @@ pub use fields::{
 };
 pub(crate) mod import_choices;
 mod local_masks;
+mod mask_effects;
+pub(crate) use mask_effects::Edit as PhotoMaskEffectEdit;
+pub use mask_effects::{
+    PHOTO_MASK_EFFECT_MAX_PRESETS, PHOTO_MASK_EFFECT_MAX_TARGETS, PhotoMaskEffectApply,
+};
+
 mod optics;
 mod print_layout;
 mod smart_album;
@@ -318,6 +324,12 @@ pub(crate) struct PhotoLibrary {
     stacks: Vec<stacks::Stack>,
     #[serde(default, skip_serializing_if = "print_layout::PhotoPrints::is_empty")]
     print: print_layout::PhotoPrints,
+    #[serde(
+        default,
+        deserialize_with = "mask_effects::deserialize",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    mask_effects: Vec<mask_effects::Effect>,
 }
 
 fn photos<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Photo>, D::Error> {
@@ -477,6 +489,7 @@ impl PhotoLibrary {
             && self.smart_albums.is_empty()
             && self.stacks.is_empty()
             && self.print.is_empty()
+            && self.mask_effects.is_empty()
     }
 
     pub(super) fn validate(&self) -> Result<(), String> {
@@ -490,6 +503,7 @@ impl PhotoLibrary {
         )?;
         self.validate_smart_albums(&album_ids)?;
         self.validate_stacks(&photo_ids)?;
+        mask_effects::validate(&self.mask_effects)?;
         check_records(
             self.filters
                 .iter()

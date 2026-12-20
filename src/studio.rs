@@ -4411,6 +4411,16 @@ impl PhotoSlidesRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PhotoMaskEffectRequest {
+    revision: u64,
+    request: liris::PhotoMaskEffectApply,
+    image: Option<String>,
+    #[serde(default)]
+    before: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PhotoCollectionRequest {
     revision: u64,
     spec: liris::PhotoCollectionSpec,
@@ -4683,6 +4693,7 @@ enum Post {
     Prototype(Option<String>),
     Photos(Option<String>),
     PreviewDevelopment(Option<String>),
+    PreviewPhotoMaskEffect(Option<String>),
     PhotoCollection {
         project: Option<String>,
         export: bool,
@@ -5771,6 +5782,12 @@ impl Post {
                         ));
                     }
                     return Ok(Self::PreviewOutline(id.map(str::to_owned)));
+                }
+                if operation == "preview-mask-effect" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Mask effect review takes JSON options"));
+                    }
+                    return Ok(Self::PreviewPhotoMaskEffect(id.map(str::to_owned)));
                 }
                 if matches!(operation, "preview-collection-export" | "export-collection") {
                     if query.is_some() {
@@ -7797,6 +7814,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/photo-smart-albums.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/photo-mask-effects.js" => (
+            include_bytes!("../studio/photo-mask-effects.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/photo-develop-variants.js" => (
             include_bytes!("../studio/photo-develop-variants.js"),
             "text/javascript; charset=utf-8",
@@ -8725,7 +8746,8 @@ where
             PHOTO_XMP_PREVIEW_LIMIT,
             "Expected photo XMP preview JSON within the request byte limit",
         ),
-        Post::PhotoCollection { .. }
+        Post::PreviewPhotoMaskEffect(..)
+        | Post::PhotoCollection { .. }
         | Post::Photos(..)
         | Post::PreviewCatalogSync(..)
         | Post::ExportPhoto(..)

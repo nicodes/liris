@@ -40,7 +40,7 @@ mod heal_solver;
 pub(crate) use catalog::{
     AddPhoto, Photo, PhotoImportWork, PhotoLibrary, PlacePhoto, SavePhotoFilter, SetPhoto,
 };
-pub(crate) use catalog::{LocalExposure, ToneLut};
+pub(crate) use catalog::{LocalExposure, PhotoMaskEffectEdit, ToneLut};
 pub use catalog::{
     PHOTO_COLLECTION_MAX_BYTES, PHOTO_COLLECTION_MAX_EDGE, PHOTO_COLLECTION_MAX_OUTPUT_PIXELS,
     PHOTO_COLLECTION_MAX_PHOTOS, PHOTO_COLLECTION_MAX_SOURCE_PIXELS, PhotoCollectionReview,
@@ -56,6 +56,9 @@ pub use catalog::{
     PHOTO_PRINT_TEMPLATE_MAX_BYTES, PhotoPrintCell, PhotoPrintEdit, PhotoPrintFit,
     PhotoPrintLayout, PhotoPrintMargins, PhotoPrintPaper, PhotoPrintRect, PhotoPrintSettings,
     PhotoPrintStack, PhotoPrintTemplate, PhotoQuery,
+};
+pub use catalog::{
+    PHOTO_MASK_EFFECT_MAX_PRESETS, PHOTO_MASK_EFFECT_MAX_TARGETS, PhotoMaskEffectApply,
 };
 pub use catalog::{
     PHOTO_MAX_DEVELOP_VARIANTS, PHOTO_MAX_LIBRARY_DEVELOP_VARIANTS, PHOTO_MAX_LOCAL_COMPONENTS,

@@ -64,7 +64,7 @@ pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Variant
 }
 
 impl Settings {
-    fn saved(photo: &Photo) -> Self {
+    pub(super) fn saved(photo: &Photo) -> Self {
         Self {
             global: photo.development.unwrap_or(Development::NEUTRAL),
             masks: photo.local_masks.clone(),

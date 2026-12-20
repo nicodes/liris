@@ -5583,3 +5583,66 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   display: block;
   margin-bottom: 0.25rem;
 }
+
+#photo-mask-effects {
+  width: min(40rem, calc(100vw - 1rem));
+  max-height: calc(100dvh - 1rem);
+  overflow: auto;
+}
+
+#photo-mask-effect-form {
+  display: grid;
+  gap: .65rem;
+}
+
+#photo-mask-effect-form :is(fieldset,label) {
+  min-width: 0;
+}
+
+#photo-mask-effect-form label:has(select, input:not([type="checkbox"])) {
+  display: grid;
+  gap: .25rem;
+}
+
+#photo-mask-effect-form :is(select,input:not([type="checkbox"])) {
+  width: 100%;
+  min-width: 0;
+}
+
+.photo-mask-effect-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(10rem,100%),1fr));
+  gap: .55rem;
+}
+
+#photo-mask-effect-targets li,
+#photo-mask-effect-review li {
+  margin-block: .25rem;
+  overflow-wrap: anywhere;
+}
+
+#photo-mask-effect-targets button {
+  margin-inline-start: .4rem;
+}
+
+#photo-mask-effect-images figure {
+  margin: .25rem 0;
+}
+
+#photo-mask-effect-images img {
+  width: 100%;
+  height: min(28dvh,12rem);
+  display: block;
+  object-fit: contain;
+}
+
+#photo-mask-effect-settings {
+  margin: 0;
+  display: grid;
+  grid-template-columns: max-content auto;
+  gap: .2rem .75rem;
+}
+
+#photo-mask-effect-settings dd {
+  margin: 0;
+}
