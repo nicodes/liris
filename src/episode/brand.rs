@@ -358,6 +358,23 @@ impl Document {
             .and_then(|brand| brand.kit.encode())
     }
 
+    pub(crate) fn copy_brand_style_to(&self, target: &mut Document) -> Result<(), String> {
+        let Some(brand) = self
+            .episode
+            .as_deref()
+            .and_then(|episode| episode.brand.as_ref())
+        else {
+            return Ok(());
+        };
+        target
+            .font_assets
+            .retain_required(&self.font_assets, brand.font_ids())?;
+        let mut episode = target.episode.as_deref().cloned().unwrap_or_default();
+        episode.brand = Some(brand.clone());
+        target.episode = Some(Arc::new(episode));
+        Ok(())
+    }
+
     /// Writes the installed portable kit, excluding this project's local overrides.
     pub fn write_brand_kit(&self, path: &std::path::Path) -> Result<(), crate::ProjectError> {
         let bytes = self

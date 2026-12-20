@@ -4,6 +4,7 @@ pub mod brand;
 pub mod graphics;
 mod publication;
 mod speech;
+pub mod thumbnail;
 pub use publication::{
     EpisodeCue, MetadataField, PublicationChapter, PublicationCue, PublicationEdit,
     PublicationFrame, PublicationPreview, PublicationText,
@@ -137,6 +138,8 @@ pub(crate) struct Episode {
     graphics: Vec<graphics::EpisodeGraphic>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     brand: Option<brand::InstalledBrand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thumbnail: Option<thumbnail::ThumbnailProvenance>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -219,6 +222,7 @@ impl Episode {
             && self.publication.is_none()
             && self.brand.is_none()
             && self.graphics.is_empty()
+            && self.thumbnail.is_none()
     }
 
     pub(crate) fn brand_fonts(&self) -> impl Iterator<Item = &str> {
@@ -304,6 +308,9 @@ impl Document {
 
     pub(crate) fn validate_episode(&self) -> Result<(), String> {
         self.validate_episode_graphics()?;
+        if let Some(thumbnail) = self.thumbnail_provenance() {
+            thumbnail.validate()?;
+        }
         if let Some(brand) = self
             .episode
             .as_deref()

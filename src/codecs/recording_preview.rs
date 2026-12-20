@@ -61,6 +61,31 @@ impl CodecTools {
         stop: i64,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<Option<RecordingPicture>, String> {
+        self.recording_picture_range(file, source, seek_us, (None, stop), cancelled)
+    }
+
+    pub(crate) fn recording_native_picture(
+        &self,
+        file: &mut File,
+        source: &RecordingSource,
+        seek_us: Option<i64>,
+        timestamp: i64,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Option<RecordingPicture>, String> {
+        let stop = timestamp
+            .checked_add(1)
+            .ok_or("Recording timestamp exceeds the picture range")?;
+        self.recording_picture_range(file, source, seek_us, (Some(timestamp), stop), cancelled)
+    }
+
+    fn recording_picture_range(
+        &self,
+        file: &mut File,
+        source: &RecordingSource,
+        seek_us: Option<i64>,
+        (native_timestamp, stop): (Option<i64>, i64),
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Option<RecordingPicture>, String> {
         let scratch = Scratch::new()?;
         let png = scratch.path("picture.png");
         let timestamps = scratch.path("timestamps.txt");
@@ -68,11 +93,21 @@ impl CodecTools {
         command
             .arg("-map")
             .arg(format!("0:{}", source.video_stream_index));
-        // Overwrite the same private output for each eligible frame, retaining
-        // only the last one. trim closes the stream at the first later frame.
-        command.arg("-vf").arg(format!(
-            "trim=end_pts={stop},scale=w=min({WIDTH}\\,iw):h=min({HEIGHT}\\,ih):force_original_aspect_ratio=decrease:reset_sar=1"
-        ));
+        let output_limit = if let Some(start) = native_timestamp {
+            // Decode the exact picture already located on the stream clock.
+            // Compress only that picture at native resolution.
+            command
+                .arg("-vf")
+                .arg(format!("trim=start_pts={start}:end_pts={stop}"));
+            command.args(["-frames:v", "1"]);
+            crate::PNG_IMPORT_MAX_BYTES as u64
+        } else {
+            // Retain only the last eligible image in the bounded preview.
+            command.arg("-vf").arg(format!(
+                "trim=end_pts={stop},scale=w=min({WIDTH}\\,iw):h=min({HEIGHT}\\,ih):force_original_aspect_ratio=decrease:reset_sar=1"
+            ));
+            PICTURE_LIMIT
+        };
         command
             .args([
                 "-enc_time_base",
@@ -99,7 +134,7 @@ impl CodecTools {
         scratch.run_with_input(
             &mut command,
             Some((&timestamps, TIMESTAMP_LIMIT)),
-            Some((&png, PICTURE_LIMIT)),
+            Some((&png, output_limit)),
             Stdio::from(file.try_clone().map_err(io_error)?),
             cancelled,
         )?;
@@ -116,7 +151,11 @@ impl CodecTools {
             let pts = pts
                 .parse::<i64>()
                 .map_err(|_| "Invalid preview frame timestamp")?;
-            if base != clock || pts >= stop || presented.is_some_and(|last| pts < last) {
+            if base != clock
+                || pts >= stop
+                || native_timestamp.is_some_and(|target| pts != target)
+                || presented.is_some_and(|last| pts < last)
+            {
                 return Err("Recording picture timestamps differ from the source clock".into());
             }
             presented = Some(pts);
@@ -125,7 +164,8 @@ impl CodecTools {
             return Ok(None);
         };
         let png = fs::read(png).map_err(io_error)?;
-        let (width, height) = image_size(&png).ok_or("Invalid recording preview PNG")?;
+        let (width, height) =
+            image_size(&png, native_timestamp.is_some()).ok_or("Invalid recording preview PNG")?;
         Ok(Some(RecordingPicture {
             png,
             timestamp,
@@ -187,11 +227,41 @@ impl CodecTools {
     }
 }
 
-fn image_size(png: &[u8]) -> Option<(u32, u32)> {
+fn image_size(png: &[u8], native: bool) -> Option<(u32, u32)> {
     if png.get(..16)? != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" {
         return None;
     }
     let width = u32::from_be_bytes(png.get(16..20)?.try_into().ok()?);
     let height = u32::from_be_bytes(png.get(20..24)?.try_into().ok()?);
-    (width > 0 && width <= WIDTH && height > 0 && height <= HEIGHT).then_some((width, height))
+    let valid = if native {
+        width <= crate::PNG_MAX_DIMENSION
+            && height <= crate::PNG_MAX_DIMENSION
+            && u64::from(width) * u64::from(height) <= crate::PNG_MAX_PIXELS
+    } else {
+        width <= WIDTH && height <= HEIGHT
+    };
+    (valid && width > 0 && height > 0).then_some((width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::image_size;
+
+    fn header(width: u32, height: u32) -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec();
+        png.extend_from_slice(&width.to_be_bytes());
+        png.extend_from_slice(&height.to_be_bytes());
+        png
+    }
+
+    #[test]
+    fn regular_and_native_picture_headers_have_independent_limits() {
+        assert_eq!(image_size(&header(640, 360), false), Some((640, 360)));
+        assert_eq!(image_size(&header(1280, 720), false), None);
+        assert_eq!(image_size(&header(1280, 720), true), Some((1280, 720)));
+        assert_eq!(image_size(&header(3840, 2160), true), Some((3840, 2160)));
+        assert_eq!(image_size(&header(640, 0), true), None);
+        assert_eq!(image_size(&header(9000, 9000), true), None);
+        assert_eq!(image_size(&header(10, 10)[..20], true), None);
+    }
 }

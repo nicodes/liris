@@ -1714,6 +1714,7 @@ pub enum ProjectEdit {
     Recording(crate::recordings::RecordingEdit),
     Episode(Box<crate::episode::EpisodeEdit>),
     EpisodeBrand(crate::episode::brand::BrandEdit),
+    ThumbnailCrop(crate::episode::thumbnail::ThumbnailCrop),
     EpisodeAudio(Option<Box<crate::episode::audio::EpisodeAudioSettings>>),
     EpisodePublication(crate::episode::PublicationEdit),
     EpisodeGraphics(crate::episode::graphics::GraphicEdit),
@@ -2836,6 +2837,18 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .edit_episode_audio(settings.map(|settings| *settings))
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::ThumbnailCrop(crop) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Thumbnail crop edits require an expected revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .edit_thumbnail_crop(crop)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }

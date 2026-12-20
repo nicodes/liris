@@ -634,6 +634,12 @@ pub(super) fn help() -> Value {
         "preview":{"action":"preview","first_sample":0,"duration_ms":1000},
         "time":"Program samples use the approved 48 kHz audio clock.",
     });
+    help["episode_thumbnail"] = json!({
+        "endpoint":"POST [PROJECT_PREFIX]/episode-thumbnail?revision=N",
+        "actions":["preview","create","read","crop"],
+        "preview":{"action":"preview","frame":0},
+        "media_root":"The local Studio process uses LIRIS_MEDIA_ROOT for original media.",
+    });
     help["brand_kit"] = json!({
         "endpoint":"POST [PROJECT_PREFIX]/brand-kit?revision=N",
         "actions":["read","pack","preview","apply","overrides","clear","export"],
@@ -3763,6 +3769,7 @@ enum Post {
     Transcripts(Option<String>, u64),
     Episode(Option<String>, u64),
     EpisodeBrand(Option<String>, u64),
+    EpisodeThumbnail(Option<String>, u64),
     EpisodeAudio(Option<String>, u64),
     EpisodePublication(Option<String>, u64),
     EpisodeGraphics(Option<String>, u64),
@@ -4003,6 +4010,12 @@ impl Post {
             return Ok(Self::EpisodeAudio(
                 project.map(str::to_owned),
                 required_revision(query, "Episode audio")?,
+            ));
+        }
+        if endpoint == "episode-thumbnail" {
+            return Ok(Self::EpisodeThumbnail(
+                project.map(str::to_owned),
+                required_revision(query, "Episode thumbnail")?,
             ));
         }
         if endpoint == "brand-kit" {
@@ -6632,6 +6645,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/video-episode-graphics.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/episode-thumbnail.js" => (
+            include_bytes!("../studio/episode-thumbnail.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/brand-kit.js" => (
             include_bytes!("../studio/brand-kit.js"),
             "text/javascript; charset=utf-8",
@@ -6937,6 +6954,7 @@ where
             crate::video::episode_audio::MAX_BODY as usize,
             "Expected bounded episode audio settings or preview options",
         ),
+        Post::EpisodeThumbnail(..) => (JSON, 4096, "Expected bounded thumbnail options"),
         Post::EpisodeBrand(..) => (
             JSON,
             liris::episode::brand::BRAND_KIT_MAX_BYTES + 128 * 1024,

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c6ebd0d224ff574bf85e0196d24a27e0c2e7c955ab540dddbd6284687ca71485 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f78599b7d5dd5344a1e06a43d3c3a7fba6fbbd52aed76e8b71a41b1d82ff86f0 -->
 
 # Liris
 
@@ -3089,6 +3089,20 @@ liris video place-product-insert episode.json ferry.json --source-revision 7 --i
 ```
 
 The episode stores the approved image. A camera or material change in Sculpt leaves that picture intact. To refresh it, preview the new revision first. Use `refresh-product-insert` with the new approval and `id` in place of `placement`. The existing interval, placement and animation stay with the shot.
+
+### Make an editable thumbnail from a cut
+
+Open **Episode thumbnail** in the project menu. Pick an approved output frame, choose a focal point and preview the crop. Check the full-resolution source and the small preview before creating a Photo project. Compare variants using the same frame, then render the one you want.
+
+```text
+liris photo preview-thumbnail episode.json --if-revision 8 --frame 49 --output original.png
+liris photo create-thumbnail episode.json cover.json --if-revision 8 --frame 49 --spec '{"variant":"close","title":"Last boat home","crop":{"focus_x_bp":7400,"focus_y_bp":4200,"zoom_bp":17500}}'
+liris photo check-thumbnail cover.json episode.json
+liris photo set-thumbnail-crop cover.json --if-revision 0 --spec '{"focus_x_bp":6300,"focus_y_bp":4600,"zoom_bp":14500}'
+liris photo render cover.json cover.png
+```
+
+The default canvas is 1280 × 720. Focal positions run from 0 to 10000. A zoom of 10000 fits the crop and 20000 doubles it. The new project retains its own native frame, separate title and logo layers when supplied, and the source timestamp, digest and episode revision. The original recording is required for a fresh capture. You can keep working with a saved capture after moving the recording. Use `check-thumbnail` to see whether the source and episode revision still match.
 
 ### Open a short QuickTime movie
 

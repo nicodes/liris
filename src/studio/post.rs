@@ -115,6 +115,7 @@ impl Studio {
             | Post::PhotoPrint { .. }
             | Post::PhotoContactSheet { .. }
             | Post::PhotoSlides { .. }
+            | Post::EpisodeThumbnail(..)
             | Post::Photos(..)
             | Post::PreviewRepair(..)
             | Post::PhotoPerspectivePreview(..) => {
@@ -1473,6 +1474,34 @@ impl Studio {
         cancelled: &AtomicBool,
     ) -> ApiResult<Reply> {
         match action {
+            Post::EpisodeThumbnail(project, revision) => {
+                let request = serde_json::from_slice(&body).map_err(ApiError::invalid)?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let outcome = crate::photo::thumbnail::execute(
+                    &ProjectFile::new(path),
+                    Some(revision),
+                    request,
+                    None,
+                    &mut || cancelled.load(Ordering::Relaxed),
+                )
+                .map_err(ApiError::edit)?;
+                match outcome {
+                    crate::photo::thumbnail::Outcome::Json(data) => {
+                        Ok(json_reply(StatusCode::OK, data))
+                    }
+                    crate::photo::thumbnail::Outcome::New(document) => {
+                        let title = document
+                            .thumbnail_provenance()
+                            .expect("thumbnail project")
+                            .variant
+                            .clone();
+                        Ok(json_reply(
+                            StatusCode::CREATED,
+                            self.library.create(title, *document)?,
+                        ))
+                    }
+                }
+            }
             Post::ImportLayeredPhoto(format) => {
                 let document = format.document(&body).map_err(render_error)?;
                 let info = self

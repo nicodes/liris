@@ -8,6 +8,7 @@ pub(crate) mod print_layout;
 pub(crate) mod sidecar;
 pub(crate) mod slides;
 pub(crate) mod stack_modes;
+pub(crate) mod thumbnail;
 
 use std::{
     fs::File,
@@ -25,6 +26,11 @@ use serde_json::{Value, json};
 use crate::{Result, finite_number, numbers, props};
 
 pub(super) const VERBS: &[&str] = &[
+    "preview-thumbnail",
+    "create-thumbnail",
+    "read-thumbnail",
+    "set-thumbnail-crop",
+    "check-thumbnail",
     "read-dimensions",
     "set-density",
     "crop",

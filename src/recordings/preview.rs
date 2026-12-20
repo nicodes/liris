@@ -134,6 +134,50 @@ pub struct RecordingReader {
 }
 
 impl RecordingRoot {
+    /// Reads an exact original display frame at native resolution within Photo's asset limits.
+    pub fn native_picture_at(
+        &self,
+        source: &RecordingSource,
+        time: RecordingTime,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<(RecordingPicture, i64), String> {
+        if u64::from(source.width) * u64::from(source.height) > crate::PNG_MAX_PIXELS {
+            return Err("The native picture exceeds the editable Photo pixel limit".into());
+        }
+        let mut reader = self.preview_reader(source)?;
+        let selected = reader.picture_at(time, cancelled)?;
+        let scale = i128::from(selected.time_base.numerator) * MICROS;
+        let at = bounded(
+            (i128::from(selected.timestamp) * scale)
+                .div_euclid(i128::from(selected.time_base.denominator)),
+        )?;
+        let mut previous = None;
+        for preroll in [500_000, 4_000_000, 16_000_000] {
+            let seek = reader.seek_before(at, preroll);
+            if previous == Some(seek) {
+                break;
+            }
+            previous = Some(seek);
+            let picture = reader.tools.recording_native_picture(
+                &mut reader.file,
+                &reader.source,
+                seek,
+                selected.timestamp,
+                cancelled,
+            )?;
+            reader.check()?;
+            if let Some(picture) = picture {
+                if u64::from(picture.width) * u64::from(picture.height) > crate::PNG_MAX_PIXELS {
+                    return Err(
+                        "The rotated native picture exceeds the editable Photo pixel limit".into(),
+                    );
+                }
+                return Ok((picture, reader.origin));
+            }
+        }
+        Err("The exact native-resolution original picture could not be decoded".into())
+    }
+
     /// Verifies source bytes once, then holds the verified file open for bounded decoding.
     pub fn preview_reader(&self, source: &RecordingSource) -> Result<RecordingReader, String> {
         let file = self.open_verified(source)?;

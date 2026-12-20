@@ -401,6 +401,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     {
         return Ok(description);
     }
+    if workspace == Workspace::Photo
+        && let Some(description) = photo::thumbnail::describe(verb)
+    {
+        return Ok(description);
+    }
     if !workspace.verbs().contains(&verb) {
         return Err(workspace.unknown_verb(verb));
     }
@@ -5424,6 +5429,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Sculpt && material_sbs_cli::VERBS.contains(&input[0].as_str()) {
         return material_sbs_cli::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Photo && photo::thumbnail::VERBS.contains(&input[0].as_str()) {
+        return photo::thumbnail::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Photo && photo::dimensions::VERBS.contains(&input[0].as_str()) {
         return photo::dimensions::run(&input[0], &input[1..]);
