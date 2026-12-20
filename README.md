@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3e4a16d45dcc34a8efffabf19bf5b0d807f1b1a0223cac7103f752c2ae44580c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d335de66288f31d5f54198967688db02ee748e21e4912845f8a6bd465e636f1b -->
 
 # Liris
 
@@ -3475,6 +3475,17 @@ liris studio session.json --approved-plugin approved-effect.json
 Open **External plug-in bounce → Plug-in automation**, check **Approve one isolated parameter read**, then choose **Read approved parameters**. The separate approval is consumed on each attempt. Use **Cancel parameter read** to stop a pending request. Inspect parameter IDs, default values, bounds, units and read-only status. The named point editor offers only visible writable automation parameters. If the current draft is incomplete or identifies another effect, inspect the result without changing the draft. Use the discovered catalog after correcting the draft.
 
 Studio runs the single manifest-pinned CLAP or VST3 module in the existing bounded Linux isolation. It verifies the module digest and identity and returns metadata without processing audio. Discovery leaves the project and automation draft intact. CLAP parameters use plain values and VST3 parameters use normalized values. You can also load the JSON from `liris audio discover-plugin-parameters` in Studio without asking Studio to execute an effect.
+
+### Make one playlist pattern independent
+
+In **Audio → Beats → Playlist**, select a placement that shares its pattern with another placement and choose **Make pattern unique…**. Give the new pattern a name and preview the copy. The review lists the placements that stay on the original. Apply to open the independent pattern for editing.
+
+```text
+liris audio preview-make-pattern-unique song.json second verse-copy --name 'Verse variation' --if-revision 4
+liris audio make-pattern-unique song.json second verse-copy --name 'Verse variation' --if-revision 4
+```
+
+The placement keeps its start, track, mute and source range. The copy preserves note IDs within its own pattern, their timing, pitch, velocity and pan, and the exact duration of any recorded MIDI take. Other placements still use the original. Undo restores the shared pattern. Beats instrument settings are shared by voice across the project. Use an unused new ID and stay within the ordinary pattern and note limits.
 
 ### Edit a group of notes
 

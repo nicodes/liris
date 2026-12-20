@@ -5338,6 +5338,7 @@ const finderButtons = {
   'audio-samples': ['[data-action="audio-sample-browser"]','#sample-browser'],
   'audio-consolidate': ['[data-action="audio-consolidate"]','#audio-consolidate-dialog'],
   'audio-waveform-sync': ['[data-action="audio-waveform-sync"]','#audio-waveform-sync-dialog'],
+  'audio-unique-pattern': ['[data-beats="placement-unique"]','#beats-unique-pattern'],
   'audio-repeat': ['[data-action="audio-repeat"]','#audio-repeat-dialog'],
   'strip-silence': ['[data-action="strip-silence-open"]','#strip-silence-dialog'],
   'plugin-bounce': ['[data-action="plugin-bounce-open"]','#plugin-bounce-dialog'],
@@ -17311,6 +17312,7 @@ function beatPlaylist(pattern, sequence) {
   const duration = Math.max(BEATS_BAR, ...ordered.map(item => item.start + beatPlacementTicks(item, byId.get(item.pattern))))
   const placement = ordered.find(item => item.id === beatPlacementId)
   const canSplit = placement && !placement.offset && placement.length == null && byId.get(placement.pattern)?.take_ticks
+  const canMakeUnique = placement && placements.some(item => item.id !== placement.id && item.pattern === placement.pattern)
   const draft = beatDraft(placement ? 'placement' : 'place', placement?.id ?? '')
   const values = {offset:0, ...(placement ?? {pattern:pattern.id,start:roundedBeatTick(audioPosition()),track:0,muted:false,repeat:1}), track:(placement?.track ?? 0)+1, ...draft?.values}
   return `<section class="beat-card" id="beats-playlist" aria-label="Playlist">
@@ -17332,6 +17334,7 @@ function beatPlaylist(pattern, sequence) {
         : beatInput('repeat','Repeats',values.repeat,1,32)),
       (placement ? '<button type="button" data-beats="placement-seek">Seek to start</button>' +
         (canSplit ? '<button type="button" data-beats="placement-split">Split take at playhead</button>' : '') +
+        (canMakeUnique ? '<button type="button" id="beats-placement-unique" data-beats="placement-unique" aria-haspopup="dialog">Make pattern unique…</button>' : '') +
         '<button type="button" data-beats="placement-remove">Remove placement</button>'
         : '<button type="button" data-beats="placement-here">Use playhead</button>'), placement ? 'Apply placement' : 'Place pattern')}
   </section>`
@@ -17346,6 +17349,7 @@ function renderBeats() {
   for (const view of ['clips','beats']) $('#audio-view-' + view).setAttribute('aria-pressed', String(audioView === view))
   BeatSettings.sync()
   syncBeatNoteTool()
+  syncBeatUniquePattern()
   if (!visible) return
   $('#inspector').classList.remove('show')
   const active = document.activeElement, activeId = stage.contains(active) && active.id
@@ -17523,6 +17527,7 @@ function beatClick(event) {
     field.value=roundedBeatTick(audioPosition())
     rememberBeatField(field)
   } else if(action==='placement-seek'&&placement) seekAudio(beatSamples(placement.start))
+  else if (action === 'placement-unique' && placement) openBeatUniquePattern(placement)
   else if (action === 'placement-split' && placement) {
     const source = sequence.patterns.find(item => item.id === placement.pattern)
     const at = roundedBeatTick(audioPosition())
@@ -17569,6 +17574,7 @@ function beatClick(event) {
 function setupBeats() {
   BeatSettings.bind()
   setupBeatNoteTool()
+  setupBeatUniquePattern()
   for (const view of ['clips','beats']) $('#audio-view-'+view).addEventListener('click',()=>setAudioView(view))
   const stage=$('#beats-stage')
   stage.addEventListener('click',beatClick)
@@ -17597,6 +17603,147 @@ function setupBeats() {
     const {grid,row,step}=cell.dataset
     const next=$(`#beats-${grid}-${Number(row)+delta[1]}-${Number(step)+delta[0]}`)
     if(next){cell.tabIndex=-1;next.tabIndex=0;beatFocus[grid]=next.id;next.focus()}
+  })
+}
+
+let beatUniqueSession
+
+function beatUniquePatternDialog() {
+  return `<dialog id="beats-unique-pattern" aria-labelledby="beats-unique-pattern-title">
+    <form>
+      <h2 id="beats-unique-pattern-title">Make pattern unique</h2>
+      <p id="beats-unique-pattern-source"></p>
+      <fieldset>
+        <legend>Independent pattern</legend>
+        <label>New pattern name <input name="name" maxlength="256"></label>
+        <label>New pattern ID <input name="new_id" maxlength="64" required pattern="[a-zA-Z_][a-zA-Z0-9_.\\-]{0,63}"></label>
+      </fieldset>
+      <p role="status"></p>
+      <ul aria-label="Placements staying on the original" hidden></ul>
+      <div class="strip-silence-actions">
+        <button type="button" data-unique-preview>Preview copy</button>
+        <button type="submit" class="cta" disabled>Make unique</button>
+        <button type="button" data-unique-close>Close</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function beatUniquePending(placement, pattern) {
+  return beatDraft('placement',placement.id) || beatDraft('pattern',pattern.id)
+    || pattern.notes.some(note=>beatDraft('note',beatDraftKey(pattern.id,note.id)))
+}
+
+function openBeatUniquePattern(placement) {
+  const sequence=sequenceState(), source=sequence.patterns.find(pattern=>pattern.id===placement.pattern)
+  const dialog=$('#beats-unique-pattern'), fields=dialog.querySelector('form').elements
+  if (!source || dialog.open) return
+  if (beatUniquePending(placement,source)) {
+    beatMessage='Apply or discard pending edits to the source pattern or its selected placement first.'
+    renderBeats()
+    return
+  }
+  const id=beatUniqueId('pattern-copy',[...sequence.patterns,...sequence.placements])
+  const name=`${source.name} copy`
+  fields.namedItem('name').value=new TextEncoder().encode(name).length<=256 ? name : id
+  fields.namedItem('new_id').value=id
+  $('#beats-unique-pattern-source').textContent=`Copy ${source.name} for placement ${placement.id} at tick ${placement.start}.`
+  beatUniqueSession={project:projectPrefix,revision:doc.revision,placement:placement.id,pattern:source.id}
+  dialog.showModal()
+  syncBeatUniquePattern()
+}
+
+function syncBeatUniquePattern() {
+  const session=beatUniqueSession, dialog=$('#beats-unique-pattern')
+  if (!session || !dialog.open) return
+  if (mode!=='audio' || audioView!=='beats' || session.project!==projectPrefix) {
+    dialog.close()
+    return
+  }
+  const form=dialog.querySelector('form'), locked=Boolean(session.previewing || session.applying)
+  const stale=session.revision!==doc.revision || session.conflict
+  const plan=stale ? null : session.preview
+  form.querySelector('fieldset').disabled=locked
+  form.querySelector('[data-unique-preview]').disabled=locked || stale
+  form.querySelector('[type=submit]').disabled=locked || !plan
+  form.querySelector('[data-unique-close]').disabled=Boolean(session.applying)
+  form.querySelector('[role=status]').textContent=session.applying ? 'Saving the independent pattern…'
+    : stale ? 'The project changed. Reopen this review to use the latest revision.'
+    : session.previewing ? 'Checking the copy…'
+    : session.error || (plan
+      ? `${plan.note_ids.length} notes will keep their IDs. ${plan.unchanged_placements.length} placements will stay on ${plan.original_pattern.name}.`
+      : 'Preview the copy to review which placements stay on the original.')
+  const list=form.querySelector('ul')
+  list.hidden=!plan
+  list.replaceChildren(...(plan?.unchanged_placements ?? []).map(placement=>{
+    const item=document.createElement('li')
+    item.textContent=`${placement.id} · Track ${placement.track + 1} · tick ${placement.start}${placement.muted ? ' · Muted' : ''}`
+    return item
+  }))
+}
+
+function setupBeatUniquePattern(){
+  const dialog=$('#beats-unique-pattern'), form=dialog.querySelector('form')
+  form.addEventListener('input',()=>{
+    if (!beatUniqueSession) return
+    beatUniqueSession.preview=null
+    beatUniqueSession.error=''
+    syncBeatUniquePattern()
+  })
+  form.querySelector('[data-unique-preview]').addEventListener('click',async()=>{
+    const session=beatUniqueSession
+    if (!session || session.revision!==doc.revision || !form.reportValidity()) return
+    const name=form.elements.namedItem('name').value.trim()
+    const change={op:'make_pattern_unique',id:session.placement,
+      new_id:form.elements.namedItem('new_id').value,...(name ? {name} : {})}
+    session.preview=null
+    session.error=''
+    session.previewing=true
+    syncBeatUniquePattern()
+    try {
+      const plan=await request(session.project+'/preview-edit',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({revision:session.revision,change})
+      })
+      if (beatUniqueSession!==session || plan.revision!==session.revision || !dialog.open) return
+      session.preview=plan
+      session.change=change
+    } catch (error) {
+      session.error=error.message
+    } finally {
+      session.previewing=false
+      syncBeatUniquePattern()
+    }
+  })
+  form.addEventListener('submit',async event=>{
+    event.preventDefault()
+    const session=beatUniqueSession
+    if (!session?.preview || session.applying || session.revision!==doc.revision) return
+    session.applying=true
+    syncBeatUniquePattern()
+    const selected=activeBeatPattern()?.id===session.pattern ? beatNoteId : null
+    const saved=await applyBeats([session.change],session.revision,()=>{
+      beatPatternId=session.change.new_id
+      beatPlacementId=session.placement
+      beatBar=0
+      beatNoteId=selected
+      beatFocus={}
+      dialog.close()
+      say('Independent pattern saved.')
+    })
+    session.applying=false
+    if (!saved) {
+      session.preview=null
+      session.error=beatMessage
+    }
+    syncBeatUniquePattern()
+  })
+  form.querySelector('[data-unique-close]').addEventListener('click',()=>dialog.close())
+  dialog.addEventListener('cancel',event=>{ if (beatUniqueSession?.applying) event.preventDefault() })
+  dialog.addEventListener('close',()=>{
+    beatUniqueSession=null
+    const opener=$('#beats-placement-unique') ?? $('#beats-playlist [aria-pressed=true]')
+    opener?.focus()
   })
 }
 
@@ -18177,7 +18324,7 @@ function audioStage() {
         <div id="audio-playhead" aria-hidden="true"></div>
       </div>
     </div>
-  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${audioConsolidateDialog()}${audioRepeatDialog()}${audioClipGainDialog()}${audioWaveformSyncDialog()}${beatNoteToolDialog()}`
+  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${audioConsolidateDialog()}${audioRepeatDialog()}${audioClipGainDialog()}${audioWaveformSyncDialog()}${beatNoteToolDialog()}${beatUniquePatternDialog()}`
 }
 
 function audioConsolidateDialog() {

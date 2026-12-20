@@ -2019,6 +2019,7 @@ impl Change {
                     | "place_pattern"
                     | "set_placement"
                     | "split_placement"
+                    | "make_pattern_unique"
                     | "remove_placement"
             )
         ) {

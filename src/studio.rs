@@ -1086,6 +1086,11 @@ pub(super) fn help() -> Value {
         "write":"Provide revision and either a changes object or reset:true."
     });
 
+    help["audio_unique_pattern"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and make_pattern_unique change",
+        "apply":"POST the same make_pattern_unique change in a guarded edit batch",
+        "cli_describe":"liris audio describe preview-make-pattern-unique"
+    });
     help["audio_waveform_sync"] = json!({
         "preview":"GET [PROJECT_PREFIX]/preview-waveform-sync?revision=N&target=ID&reference=ID&from=SAMPLE&to=SAMPLE&length=SAMPLES[&anchor=SAMPLE]",
         "apply":"POST the guarded edit batch with op apply_waveform_sync, request object and reviewed start as at",

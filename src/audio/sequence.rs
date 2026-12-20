@@ -24,6 +24,8 @@ pub use midi_import::{
 };
 pub use recording::{MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MidiCapture, MidiRecording};
 mod synth;
+mod unique;
+use unique::MakePatternUnique;
 mod tempo;
 use synth::Event;
 pub(super) use synth::PatternMixer;
@@ -100,6 +102,18 @@ struct Pattern {
     notes: Vec<Note>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     take_ticks: Option<u32>,
+}
+
+fn validate_pattern_name(name: &str) -> Result<(), String> {
+    if name.trim().is_empty()
+        || name.len() > SEQUENCE_MAX_NAME_BYTES
+        || name.chars().any(char::is_control)
+    {
+        return Err(format!(
+            "pattern name must be nonblank, without controls, and at most {SEQUENCE_MAX_NAME_BYTES} UTF-8 bytes"
+        ));
+    }
+    Ok(())
 }
 
 impl Pattern {
@@ -321,6 +335,7 @@ pub(crate) enum SequenceEdit {
     RemovePlacement {
         id: String,
     },
+    MakePatternUnique(MakePatternUnique),
     SplitPlacement {
         id: String,
         new_id: String,
@@ -658,6 +673,7 @@ impl Sequence {
                 let index = self.placement_index(&id)?;
                 self.placements.remove(index);
             }
+            SequenceEdit::MakePatternUnique(edit) => self.make_pattern_unique(&edit)?,
             SequenceEdit::SplitPlacement { id, new_id, at } => {
                 self.split_take(&id, new_id, at)?;
             }
@@ -799,14 +815,7 @@ impl Sequence {
             if !valid_layer_id(&pattern.id) || !pattern_ids.insert(&pattern.id) {
                 return Err(format!("invalid or duplicate pattern ID {:?}", pattern.id));
             }
-            if pattern.name.trim().is_empty()
-                || pattern.name.len() > SEQUENCE_MAX_NAME_BYTES
-                || pattern.name.chars().any(char::is_control)
-            {
-                return Err(format!(
-                    "pattern name must be nonblank, without controls, and at most {SEQUENCE_MAX_NAME_BYTES} UTF-8 bytes"
-                ));
-            }
+            validate_pattern_name(&pattern.name)?;
             if !(1..=SEQUENCE_MAX_BARS).contains(&pattern.bars) {
                 return Err(format!("pattern bars must be 1 to {SEQUENCE_MAX_BARS}"));
             }

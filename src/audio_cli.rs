@@ -21,6 +21,7 @@ pub(crate) mod sample_browser;
 pub(crate) mod strip_preset;
 pub(crate) mod strip_silence;
 pub(crate) mod track_print;
+pub(crate) mod unique_pattern;
 pub(crate) mod vst3;
 
 use std::{
@@ -110,6 +111,8 @@ pub(super) const VERBS: &[&str] = &[
     "place-pattern",
     "set-placement",
     "split-placement",
+    "preview-make-pattern-unique",
+    "make-pattern-unique",
     "remove-placement",
     "bounce",
     "export-midi",
@@ -933,6 +936,7 @@ pub(super) fn sequence_help() -> Value {
             "synth":"Set sine, triangle, saw or square with gain, attack and release. All voices share playlist mixer and stem routing.",
             "midi":"MIDI stores written pitches and stepped tempo. It cannot encode embedded samples, custom oscillator sounds, gain envelopes or one-shot tails."},
         "swing":"Pattern-local ticks at 24 modulo 48 delay by round(8 × swing) ticks. Swing can carry the end of a note past a placement boundary, up to the end of the arrangement.",
+        "unique_pattern":"Make one playlist placement independent while preserving timings, takes, and note IDs. Preview lists siblings that stay on the original.",
         "split_take":"split-placement cuts a recorded phrase at an absolute tick into two editable patterns. A note crossing the split ends on the left and retriggers on the right.",
         "bounce":"Without placements, bounce auditions the first pattern. With placements, bounce mixes all unmuted placements plus sample clips, retaining the duration of muted placements.",
         "batch_example":[

@@ -3332,6 +3332,18 @@ impl ProjectFile {
                 project.commit_document(candidate, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
+                if expected_revision.is_none()
+                    && changes.iter().any(|change| {
+                        matches!(
+                            change,
+                            Change::Sequence(crate::audio::SequenceEdit::MakePatternUnique(_))
+                        )
+                    })
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Making a pattern independent requires the reviewed revision".into(),
+                    ));
+                }
                 if expected_revision.is_none() && changes.iter().any(|change| {
                     matches!(change, Change::Sequence(crate::audio::SequenceEdit::NoteTool { tool, .. }) if tool.groups_by_onset())
                 }) {

@@ -319,6 +319,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if workspace == Workspace::Audio && verb == audio::monitor::VERB {
         return Ok(audio::monitor::describe());
     }
+    if workspace == Workspace::Audio && audio::unique_pattern::VERBS.contains(&verb) {
+        return Ok(audio::unique_pattern::describe(verb));
+    }
     if workspace == Workspace::Audio && audio::waveform_sync::VERBS.contains(&verb) {
         return Ok(audio::waveform_sync::describe(verb));
     }
@@ -6024,6 +6027,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Audio && input[0] == audio::monitor::VERB {
         return audio::monitor::run(&input[1..]);
+    }
+    if workspace == Workspace::Audio && audio::unique_pattern::VERBS.contains(&input[0].as_str()) {
+        return audio::unique_pattern::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Audio && audio::waveform_sync::VERBS.contains(&input[0].as_str()) {
         return audio::waveform_sync::run(&input[0], &input[1..]);

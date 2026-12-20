@@ -91,6 +91,12 @@ const STUDIO_LINKS: &[StudioLink] = &[
     ),
     StudioLink::new(
         &[Audio],
+        &["preview-make-pattern-unique", "make-pattern-unique"],
+        "audio-unique-pattern",
+        "Make pattern unique",
+    ),
+    StudioLink::new(
+        &[Audio],
         &["preview-waveform-sync", "apply-waveform-sync"],
         "audio-waveform-sync",
         "Synchronize waveform",
