@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0523479e9ecf036ca59ddb73014f663183688cf8725546e99d48a30f938d99f5 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4623fabe7ac5d7f60fc2a707e484bd58e08c95718d5ac044efd70e4b1467dfe5 -->
 
 # Liris
 
@@ -3753,6 +3753,20 @@ liris sculpt read-components block.json --kind edges --limit 8
 ```
 
 Read the selection again after a geometry edit. Face IDs belong to the reviewed mesh, and an edge ID is a pair of vertex IDs. Complete extrusion and beveling before painting or baking. Both operations reject a textured mesh to protect its surface mapping.
+
+### Light the scene
+
+Choose **Lighting** in Sculpt, create a named setup and add a lamp. Point lights radiate from a position. Directional lights and spots also use an aim point. Adjust ambient red, green and blue independently in linear color space. **Preview setup** changes the view and leaves the other setups available for comparison.
+
+```sh
+liris sculpt new plinth.json
+liris sculpt edit-scene plinth.json '{"operations":[{"action":"create_primitive","id":"plinth","name":"Plinth","primitive":{"kind":"box","width":1,"height":0.6,"depth":0.8}}]}' --if-revision 0
+liris sculpt edit-lighting plinth.json '{"operations":[{"action":"create","id":"evening","name":"Evening"},{"action":"set_lamp","setup":"evening","lamp":{"id":"window","name":"Window","intensity":3,"color":[1,0.75,0.55],"shadows":true,"source":{"kind":"directional","position":[2,5,3],"target":[0,0,0]}}}]}' --if-revision 1
+liris sculpt read-lighting plinth.json
+liris sculpt render plinth.json evening.png --view material --lighting evening --width 400 --height 300 --if-revision 2
+```
+
+For a panoramic environment, use a 2:1 equirectangular PNG between 4 and 2,048 pixels wide. For example, `liris sculpt set-environment plinth.json evening room.png --if-revision 2` adds the image to the saved setup. Control the image intensity, rotation and visibility behind the objects separately. A quick material preview uses one sample per pixel and can look grainy. Increase samples in **Final render** for the finished image.
 
 ### Render a mesh preview
 

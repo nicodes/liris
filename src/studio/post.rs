@@ -124,6 +124,7 @@ impl Studio {
             }
             Post::SetMeshMap(..)
             | Post::SetTexture(..)
+            | Post::SculptEnvironment(..)
             | Post::SketchCorner(..)
             | Post::SketchOffset(..)
             | Post::SketchDxf { .. }
@@ -1912,6 +1913,18 @@ impl Studio {
                 Ok(json_reply(
                     StatusCode::OK,
                     json!({"revision":saved.revision,"action":"set-mesh-map"}),
+                ))
+            }
+            Post::SculptEnvironment(project, revision, setup) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let edit =
+                    ProjectEdit::set_sculpt_environment(&setup, &body).map_err(ApiError::edit)?;
+                let saved = ProjectFile::new(path)
+                    .update(Some(revision), edit)
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"setups":saved.document.sculpt_lighting()}),
                 ))
             }
             Post::SetTexture(project, request) => {

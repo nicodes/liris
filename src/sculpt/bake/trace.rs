@@ -107,10 +107,10 @@ impl Triangle {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Hit {
-    pub(super) distance: f64,
-    pub(super) triangle: u32,
-    pub(super) weights: Point,
+pub(in crate::sculpt) struct Hit {
+    pub(in crate::sculpt) distance: f64,
+    pub(in crate::sculpt) triangle: u32,
+    pub(in crate::sculpt) weights: Point,
 }
 
 struct Ray {
@@ -132,7 +132,7 @@ enum NodeKind {
     Branch { left: usize, right: usize },
 }
 
-pub(super) struct Bvh {
+pub(in crate::sculpt) struct Bvh {
     nodes: Vec<Node>,
     triangles: Vec<Triangle>,
     root: usize,
@@ -149,7 +149,7 @@ impl Bvh {
         Self::from_triangles(mesh.triangles, positions, cancelled)
     }
 
-    pub(super) fn from_triangles(
+    pub(in crate::sculpt) fn from_triangles(
         indices: &[[u32; 3]],
         positions: &[Point],
         cancelled: &mut impl FnMut() -> bool,
@@ -229,6 +229,27 @@ impl Bvh {
             hit.filter(|hit| hit.distance < limit)
                 .map(|hit| hit.distance)
         })
+    }
+
+    pub(in crate::sculpt) fn surface_hit(
+        &mut self,
+        origin: Point,
+        direction: Point,
+        limit: f64,
+        ignored: u32,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Option<Hit>, String> {
+        let ray = Ray {
+            origin,
+            direction,
+            inverse: direction.map(f64::recip),
+            ignored,
+            minimum: EPSILON * 0.1,
+            cull_backfaces: false,
+        };
+        self.trace(&ray, limit, cancelled)
+            .map(|hit| hit.filter(|hit| hit.distance < limit))
+            .map_err(|error| error.replace("Sculpt bake", "Sculpt path render"))
     }
 
     pub(super) fn projection_hit(

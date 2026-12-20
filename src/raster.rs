@@ -26,9 +26,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Document, FillRule, Layer, Shape, valid_layer_id};
 use crate::{
-    PNG_MAX_DIMENSION, PNG_MAX_PIXELS,
-    png_render::encode_png,
-    sculpt::{Sculpt, validate_texture_dimensions},
+    PNG_MAX_DIMENSION, PNG_MAX_PIXELS, png_render::encode_png, sculpt::validate_texture_dimensions,
 };
 
 mod adjust;
@@ -263,7 +261,7 @@ impl Assets {
     pub(super) fn referenced_by<'a>(
         &self,
         layers: impl IntoIterator<Item = &'a Layer>,
-        sculpt: impl IntoIterator<Item = &'a Sculpt>,
+        sculpt: impl IntoIterator<Item = (&'a str, u32, u32)>,
         photos: &PhotoLibrary,
     ) -> Result<Self, String> {
         let mut referenced = BTreeMap::new();
@@ -311,7 +309,7 @@ impl Assets {
                 }
             }
         }
-        for (asset, width, height) in sculpt.into_iter().flat_map(Sculpt::texture_assets) {
+        for (asset, width, height) in sculpt {
             let image = self
                 .0
                 .get(asset)
@@ -1084,7 +1082,7 @@ impl Document {
     pub(crate) fn refresh_raster_assets(&mut self) -> Result<(), String> {
         let mut referenced = self.assets.referenced_by(
             self.picture_layers(),
-            self.sculpt_states(),
+            self.sculpt_raster_references(),
             &self.photo_library,
         )?;
         if let Some(episode) = &self.episode {
@@ -1102,8 +1100,7 @@ impl Document {
             .filter_map(|layer| layer.raster.as_ref())
             .any(|raster| raster.references().any(|asset| asset == previous))
             && !self
-                .sculpt_states()
-                .flat_map(Sculpt::texture_assets)
+                .sculpt_raster_references()
                 .any(|(asset, _, _)| asset == previous)
             && !self.episode.as_ref().is_some_and(|episode| {
                 episode

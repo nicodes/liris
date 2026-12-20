@@ -6258,8 +6258,15 @@ fn sculpt_renders_png_to_new_files_and_stdout_without_editing_project() {
             "metallic"
         ])
     );
-    assert_eq!(describe["options"][2]["default"], 960);
-    assert_eq!(describe["options"][3]["default"], 720);
+    for (flag, expected) in [("--width", 960), ("--height", 720)] {
+        let option = describe["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == flag)
+            .unwrap();
+        assert_eq!(option["default"], expected);
+    }
     assert!(
         describe["options"]
             .as_array()

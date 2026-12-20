@@ -1734,6 +1734,7 @@ pub enum ProjectEdit {
     PlaceObj(ObjPlacement),
     SculptDetailSource(Option<crate::SculptDetailSource>),
     SculptComponents(Box<crate::sculpt_components::ComponentPlan>),
+    SculptEnvironment(Box<crate::sculpt_lighting::EnvironmentPlacement>),
     PlaceGlb(GlbPlacement),
     SetTexture(TexturePlacement),
     SetMeshMap(crate::MeshMapPlacement),
@@ -1814,6 +1815,12 @@ impl ProjectEdit {
     }
 
     /// Prepares a normalized PNG assignment for one Sculpt material and UDIM tile.
+    pub fn set_sculpt_environment(setup: &str, png: &[u8]) -> Result<Self, ProjectError> {
+        crate::sculpt_lighting::EnvironmentPlacement::new(setup, png)
+            .map(|placement| Self::SculptEnvironment(Box::new(placement)))
+            .map_err(ProjectError::InvalidEdit)
+    }
+
     pub fn set_texture(bytes: &[u8], material: &str, tile: u32) -> Result<Self, ProjectError> {
         TexturePlacement::new(bytes, material, tile)
             .map(Self::SetTexture)
@@ -3044,6 +3051,18 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_obj(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::SculptEnvironment(placement) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Sculpt environment requires the expected revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .set_sculpt_environment(*placement)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }

@@ -518,6 +518,11 @@ pub(super) fn help() -> Value {
         "edit":"POST [PROJECT_PREFIX]/apply",
         "example":{"revision":0,"changes":[{"op":"sculpt_scene","edit":{"operations":[{"action":"create_primitive","id":"base","name":"Base","primitive":{"kind":"plane","width":2,"depth":2}}]}}]}
     });
+    help["sculpt_routes"]["lighting"] = json!({
+        "state":"GET [PROJECT_PREFIX]/state → sculpt_lighting",
+        "environment":"POST [PROJECT_PREFIX]/sculpt-environment?revision=N&setup=ID with PNG bytes",
+        "preview":"GET [PROJECT_PREFIX]/sculpt.png?revision=N&view=material&lighting=ID"
+    });
     help["sculpt_routes"]["mesh_maps"] = crate::sculpt_cli::mesh_map_help();
     help["sculpt_routes"]["material_graph"] = material::help();
     help["sculpt_routes"]["material_sbs"] = sbs::help();
@@ -3931,6 +3936,7 @@ enum Post {
         name: Option<String>,
     },
     SetTexture(Option<String>, TextureUpload),
+    SculptEnvironment(Option<String>, u64, String),
     SetMeshMap(Option<String>, MeshMapRequest),
     PlaceAudio(AudioFormat, Option<String>, WavPlacement),
     Edit(Option<String>, Edit),
@@ -4026,6 +4032,20 @@ impl Post {
             return Ok(Self::EpisodeThumbnail(
                 project.map(str::to_owned),
                 required_revision(query, "Episode thumbnail")?,
+            ));
+        }
+        if endpoint == "sculpt-environment" {
+            let (revision, mut fields) = revision_query_fields(query, "Sculpt environment")?;
+            let setup = fields
+                .remove("setup")
+                .ok_or_else(|| ApiError::invalid("Sculpt environment requires a setup ID"))?;
+            if !fields.is_empty() {
+                return Err(ApiError::invalid("Unknown Sculpt environment query field"));
+            }
+            return Ok(Self::SculptEnvironment(
+                project.map(str::to_owned),
+                revision,
+                setup,
             ));
         }
         if endpoint == "sculpt-components" {
@@ -6675,6 +6695,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/episode-thumbnail.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/sculpt-lighting.js" => (
+            include_bytes!("../studio/sculpt-lighting.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/sculpt-components.js" => (
             include_bytes!("../studio/sculpt-components.js"),
             "text/javascript; charset=utf-8",
@@ -7194,7 +7218,8 @@ where
         ),
         Post::ImportRaster(RasterInput::Png)
         | Post::PlaceRaster(RasterInput::Png, ..)
-        | Post::SetTexture(..) => (
+        | Post::SetTexture(..)
+        | Post::SculptEnvironment(..) => (
             PNG,
             PNG_IMPORT_MAX_BYTES,
             "Choose a valid PNG upload within the input byte limit",

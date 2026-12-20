@@ -1145,6 +1145,7 @@ function mount() {
   $('#place-obj-file').addEventListener('change', event => importSculptMesh(event, true))
   setupSculptViewport()
   SculptSceneStudio.setup()
+  SculptLightingStudio.setup()
   attachFinderOpener()
   Drafting.mount({
     snapshot: () => doc,
@@ -26369,6 +26370,7 @@ function sculptStage() {
     <header class="sculpt-bar">
       <button type="button" id="sculpt-open-drafting" data-action="sculpt-drafting">Drafting</button>
       <button type="button" popovertarget="sculpt-scene-dialog" aria-haspopup="dialog">Scene</button>
+      <button type="button" popovertarget="sculpt-lighting-dialog" aria-haspopup="dialog">Lighting</button>
       <button type="button" id="sculpt-open-material" data-open-material-graph>Material graph</button>
       <button type="button" id="stencil-open" aria-haspopup="dialog">Stencil</button>
       <div class="sculpt-modes" role="group" aria-label="Viewport display">
@@ -26424,6 +26426,7 @@ function sculptStage() {
     </div>
     <p class="sculpt-error" id="sculpt-error" role="alert" hidden></p>
     ${SculptSceneStudio.markup()}
+    ${SculptLightingStudio.markup()}
     <section id="sculpt-cameras" class="sculpt-camera-panel" popover role="dialog" aria-labelledby="sculpt-cameras-title">
       <h2 id="sculpt-cameras-title">Cameras</h2>
       <div class="sculpt-camera-actions" role="group" aria-label="Quick views">
@@ -26499,9 +26502,15 @@ function validSculptPngAxis(value) {
   return Number.isInteger(value) && value >= 1 && value <= sculptPngMaxDimension
 }
 
+function sculptLightingOptions() {
+  const lighting = sculptView === 'material' && SculptLightingStudio.preview()
+  return lighting ? {lighting} : {}
+}
+
 function sculptCameraOptions() {
   const uv = sculptView === 'uv'
   return {
+    ...sculptLightingOptions(),
     view: sculptView, projection: uv ? 'ortho' : sculptProjection,
     yaw: sculptCamera.azimuth * 180 / Math.PI, pitch: sculptCamera.elevation * 180 / Math.PI,
     zoom: uv ? sculptCamera.uvZoom : sculptCamera.zoom,
@@ -26637,7 +26646,7 @@ function sculptPngOptions(useForm = false) {
   const height = useForm ? $('#sculpt-png-height').valueAsNumber : dimensions.height
   const background = $('#sculpt-png-background').value === 'solid' ? $('#sculpt-png-hex').value : 'transparent'
   const camera = sculptView==='uv' ? '' : $('#sculpt-png-saved-camera').value
-  const view = camera ? {view:sculptView,camera} : sculptCameraOptions()
+  const view = camera ? {view:sculptView,camera,...sculptLightingOptions()} : sculptCameraOptions()
   return {width, height, ...view, background: /^#[0-9a-f]{6}$/i.test(background) ? background : 'transparent'}
 }
 
@@ -28556,6 +28565,7 @@ function syncSculptStage() {
   syncSculptTextureEditor()
   syncSculptBake()
   SculptSceneStudio.sync()
+  SculptLightingStudio.sync()
   const mesh = doc.sculpt
   $('#sculpt-model-settings').disabled = !mesh
   for (const [selector, label] of [
@@ -28642,7 +28652,7 @@ function leaveSculpt() {
   sculptLoad = null
   sculptDownload?.abort()
   sculptModelMessage=''
-  for (const selector of ['#sculpt-png-export','#sculpt-model-export','#sculpt-cameras','#sculpt-scene-dialog']) {
+  for (const selector of ['#sculpt-png-export','#sculpt-model-export','#sculpt-cameras','#sculpt-scene-dialog','#sculpt-lighting-dialog']) {
     const popover=$(selector)
     if (popover.matches(':popover-open')) popover.hidePopover()
   }

@@ -1,9 +1,13 @@
+use serde::{Deserialize, Serialize};
+
 use crate::png_render::encode_png;
 
 use super::camera::{self, Pose, Projection};
 use super::{Bounds, Document, EvaluatedMesh, Point, dot};
 
 mod material;
+mod path;
+pub use path::{SculptPathOptions, SculptPathReport, ToneMapping};
 mod raster;
 pub(super) mod texture;
 
@@ -17,7 +21,8 @@ pub const SCULPT_PNG_MAX_DIMENSION: u32 = 4096;
 pub const SCULPT_PNG_MAX_PIXELS: u64 = 4_194_304;
 
 /// Camera and output settings for a Sculpt PNG render.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct SculptRenderOptions {
     pub width: u32,
     pub height: u32,
@@ -34,6 +39,8 @@ pub struct SculptRenderOptions {
     pub distance: f64,
     pub camera: Option<String>,
     pub background: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lighting: Option<String>,
 }
 
 impl Default for SculptRenderOptions {
@@ -51,6 +58,7 @@ impl Default for SculptRenderOptions {
             distance: pose.distance,
             camera: None,
             background: "transparent".into(),
+            lighting: None,
         }
     }
 }
@@ -87,6 +95,9 @@ impl SculptRenderOptions {
                     .into(),
             ),
         };
+        if self.lighting.is_some() && view != View::Material {
+            return Err("Sculpt named lighting requires the material view".into());
+        }
         let pose = Pose {
             projection: Projection::from_str(&self.projection)?,
             yaw: self.yaw,
@@ -180,6 +191,16 @@ impl Document {
         &self,
         options: &SculptRenderOptions,
     ) -> Result<(Vec<u8>, &'static str), String> {
+        if options.lighting.is_some() {
+            let settings = SculptPathOptions {
+                camera: options.clone(),
+                samples: 1,
+                bounces: 1,
+                ..SculptPathOptions::default()
+            };
+            let (png, report) = self.render_sculpt_path(&settings, |_, _| {}, || false)?;
+            return Ok((png, report.projection));
+        }
         let saved = options
             .camera
             .as_deref()

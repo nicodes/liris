@@ -9,7 +9,7 @@ use super::{
 
 mod detail;
 pub use detail::{SCULPT_BAKE_DETAIL_DEFAULT_DISTANCE, SculptBakeCoverage, SculptBakeProjection};
-mod trace;
+pub(super) mod trace;
 use trace::Bvh;
 
 pub const SCULPT_BAKE_MIN_SIZE: u32 = 16;

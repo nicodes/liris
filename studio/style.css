@@ -4523,3 +4523,10 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 .sculpt-component-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; margin-block:.55rem; }
 .sculpt-component-actions p { margin:0; }
 #sculpt-components-proof { display:block; max-inline-size:100%; margin-block:.6rem; border:1px solid var(--border,#596471); }
+
+#sculpt-lighting-dialog fieldset{margin:8px 0 0;padding:5px 8px 8px;border:1px solid #454e5a}
+#sculpt-lighting-dialog .sculpt-scene-check{display:flex;align-items:center;gap:6px}
+#sculpt-lighting-dialog .sculpt-scene-check input{width:auto}
+#sculpt-lighting-dialog h3{margin:14px 0 2px;font-size:14px}
+#sculpt-lighting-dialog .sculpt-scene-heading h2{margin:0}
+#sculpt-lighting-status{overflow-wrap:anywhere}

@@ -268,6 +268,7 @@ pub use raster::{
     SEQUENCE_MIN_FRAMES,
 };
 pub use sculpt::components as sculpt_components;
+pub use sculpt::lighting as sculpt_lighting;
 pub use sculpt::scene as sculpt_scene;
 pub use sculpt::{
     GLB_MAX_BYTES, GlbPlacement, MeshMapPlacement, OBJ_IMPORT_MAX_BYTES, ObjPlacement,
@@ -375,6 +376,7 @@ pub struct Document {
     pdf_assets: PdfPool,
     sculpt: Option<Sculpt>,
     sculpt_scene: Option<Arc<sculpt_scene::Scene>>,
+    sculpt_lighting: Option<Arc<sculpt_lighting::Lighting>>,
     sculpt_cameras: Vec<sculpt::camera::NamedCamera>,
     sketch: Option<Arc<Sketch>>,
     stencil: Option<Arc<Stencil>>,
@@ -471,6 +473,8 @@ struct DocumentData {
     sculpt: Option<Sculpt>,
     #[serde(default, deserialize_with = "present")]
     sculpt_scene: Option<sculpt_scene::Scene>,
+    #[serde(default, deserialize_with = "present")]
+    sculpt_lighting: Option<sculpt_lighting::Lighting>,
     #[serde(default)]
     sculpt_cameras: Vec<sculpt::camera::NamedCamera>,
     #[serde(default, deserialize_with = "present")]
@@ -577,11 +581,19 @@ impl DocumentData {
             data.layers
                 .iter()
                 .chain(data.symbols.iter().flat_map(SymbolLibrary::layers)),
-            data.sculpt.iter().chain(
-                data.sculpt_scene
-                    .iter()
-                    .flat_map(sculpt_scene::Scene::parked),
-            ),
+            data.sculpt
+                .iter()
+                .chain(
+                    data.sculpt_scene
+                        .iter()
+                        .flat_map(sculpt_scene::Scene::parked),
+                )
+                .flat_map(Sculpt::texture_assets)
+                .chain(
+                    data.sculpt_lighting
+                        .iter()
+                        .flat_map(sculpt_lighting::Lighting::references),
+                ),
             &data.photo_library,
         )?;
         if let Some(episode) = &data.episode {
@@ -675,6 +687,7 @@ impl DocumentData {
             pdf_assets,
             sculpt: data.sculpt,
             sculpt_scene: data.sculpt_scene.map(Arc::new),
+            sculpt_lighting: data.sculpt_lighting.map(Arc::new),
             sculpt_cameras: data.sculpt_cameras,
             sketch: data.sketch.map(Arc::new),
             stencil: data.stencil.map(Arc::new),
@@ -784,6 +797,8 @@ struct DocumentView<'a> {
     sculpt: Option<&'a Sculpt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sculpt_scene: Option<&'a sculpt_scene::Scene>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sculpt_lighting: Option<&'a sculpt_lighting::Lighting>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     sculpt_cameras: &'a Vec<sculpt::camera::NamedCamera>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1406,6 +1421,9 @@ enum Change {
     SculptScene {
         edit: sculpt_scene::SceneEdit,
     },
+    SculptLighting {
+        edit: sculpt_lighting::LightingEdit,
+    },
     RemoveMesh {},
     SculptCamera {
         edit: sculpt::camera::CameraEdit,
@@ -1975,6 +1993,7 @@ impl Change {
             | Self::SetSlideTheme { .. }
             | Self::SetMesh(..)
             | Self::SculptScene { .. }
+            | Self::SculptLighting { .. }
             | Self::RemoveMesh {}
             | Self::SculptCamera { .. }
             | Self::CreateTexture(_)
@@ -2122,6 +2141,7 @@ impl Document {
             pdf_assets: Vec::new(),
             sculpt: None,
             sculpt_scene: None,
+            sculpt_lighting: None,
             sculpt_cameras: Vec::new(),
             sketch: None,
             stencil: None,
@@ -2416,6 +2436,7 @@ impl Document {
         candidate.font_assets = font_assets;
         candidate.validate_publication_wrap_flow()?;
         candidate.validate_sculpt_scene()?;
+        candidate.validate_sculpt_lighting()?;
         if !candidate.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
         }
@@ -2475,6 +2496,7 @@ impl Document {
             pdf_assets: (include_assets && !self.pdf_assets.is_empty()).then_some(&self.pdf_assets),
             sculpt: self.sculpt.as_ref(),
             sculpt_scene: self.sculpt_scene.as_deref(),
+            sculpt_lighting: self.sculpt_lighting.as_deref(),
             sculpt_cameras: &self.sculpt_cameras,
             sketch: self.sketch.as_deref(),
             stencil: self.stencil.as_deref(),
@@ -3169,6 +3191,7 @@ impl Document {
 
             Change::SetMesh(patch) => self.set_mesh(patch)?,
             Change::SculptScene { edit } => self.edit_sculpt_scene(edit)?,
+            Change::SculptLighting { edit } => self.edit_sculpt_lighting(edit)?,
             Change::RemoveMesh {} => self.remove_mesh()?,
             Change::SculptCamera { edit } => self.edit_sculpt_camera(edit)?,
             Change::CreateTexture(args) => self.create_texture(args, processed_pixels)?,
@@ -3583,6 +3606,7 @@ impl Document {
         self.audio_assets.referenced_by(self.audio.as_ref())?;
         self.mesh_assets.referenced_by(self.sculpt_states())?;
         self.validate_sculpt_scene()?;
+        self.validate_sculpt_lighting()?;
         self.validate_typography_budget()?;
         self.font_assets.referenced_by(
             &self.layers,
@@ -3591,7 +3615,7 @@ impl Document {
         )?;
         self.assets.referenced_by(
             self.picture_layers(),
-            self.sculpt_states(),
+            self.sculpt_raster_references(),
             &self.photo_library,
         )?;
         self.raw_assets.referenced_by(

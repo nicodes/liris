@@ -637,6 +637,15 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 example.into(),
             )
         }
+        "read-lighting" if workspace == Workspace::Sculpt => (vec![], vec![], "", "scene.json".into()),
+        "edit-lighting" if workspace == Workspace::Sculpt => (
+            vec![argument("edit","lighting-edit-json-or-stdin",true)], vec![],
+            "EDIT_JSON_OR_DASH --if-revision N", "scene.json - --if-revision 1".into(),
+        ),
+        "set-environment" if workspace == Workspace::Sculpt => (
+            vec![argument("setup","sculpt-lighting-setup-id",true), argument("png","equirectangular-png-or-stdin",true)], vec![],
+            "SETUP PNG|- --if-revision N", "scene.json studio room.png --if-revision 2".into(),
+        ),
         "new" | "read-scene" if workspace == Workspace::Sculpt => {
             (vec![], vec![], "", "scene.json".into())
         }
@@ -2229,7 +2238,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         options.push(option(
             "if-revision",
             "nonnegative-integer",
-            matches!(verb, "preview-repair" | "show-pivot-details" | "edit-scene"),
+            matches!(
+                verb,
+                "preview-repair"
+                    | "show-pivot-details"
+                    | "edit-scene"
+                    | "edit-lighting"
+                    | "set-environment"
+            ),
         ));
     }
     let example = format!("liris {namespace} {verb} {example}");
@@ -2763,6 +2779,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             );
             description["file_response"] =
                 json!(["revision", "output", "bytes", "material", "tile"]);
+        }
+        "read-lighting" | "edit-lighting" | "set-environment" if workspace == Workspace::Sculpt => {
+            description["lighting"] = sculpt_cli::lighting::help();
         }
         "read-scene" | "edit-scene" | "object-mesh" if workspace == Workspace::Sculpt => {
             description["scene"] = json!({
@@ -5808,6 +5827,9 @@ fn run() -> Result<Option<Value>> {
         input.drain(i..i + 2);
     }
     let args = &input[..];
+    if workspace == Workspace::Sculpt && sculpt_cli::lighting::VERBS.contains(&op.as_str()) {
+        return sculpt_cli::lighting::run(&project, &op, args, expected).map(Some);
+    }
     if workspace == Workspace::Audio && matches!(op.as_str(), "note-tool" | "preview-note-tool") {
         return audio::run_note_tool(&project, &op, args, expected);
     }

@@ -20,6 +20,7 @@ pub use bake::{
 pub use bake_source::SculptDetailSource;
 mod atlas;
 mod glb;
+pub mod lighting;
 mod mesh_map;
 pub use mesh_map::{
     MeshMapPlacement, SCULPT_MESH_MAP_MAX_BYTES, SCULPT_MESH_MAP_MAX_COUNT,

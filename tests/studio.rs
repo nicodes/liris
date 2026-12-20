@@ -2875,6 +2875,11 @@ fn studio_obj_routes_share_revisioned_meshes_with_cli() {
         "POST [PROJECT_PREFIX]/apply"
     );
     assert!(help["docs_routes"].get("sculpt_routes").is_none());
+    assert!(
+        help["sculpt_routes"]["lighting"]["environment"]
+            .as_str()
+            .is_some_and(|route| route.contains("/sculpt-environment?revision="))
+    );
     assert_eq!(
         help["sculpt_routes"]["maximum_upload_bytes"],
         8 * 1024 * 1024
