@@ -7,7 +7,7 @@ use super::{Bounds, Document, EvaluatedMesh, Point, dot};
 
 mod material;
 mod path;
-pub use path::{SculptPathOptions, SculptPathReport, ToneMapping};
+pub use path::{SculptOfflineWork, SculptPathOptions, SculptPathReport, ToneMapping};
 mod raster;
 pub(super) mod texture;
 

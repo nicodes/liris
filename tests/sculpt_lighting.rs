@@ -188,6 +188,54 @@ fn named_sculpt_lighting_casts_shadows_and_path_frames_resume() {
         .render_sculpt_path(&settings, |_, _| {}, || false)
         .unwrap();
     assert_eq!(one, again);
+    let offline = SculptPathOptions {
+        offline: true,
+        ..settings.clone()
+    };
+    let checkpoint = work.0.join("tiles");
+    let paused = Cell::new(false);
+    assert!(
+        snapshot
+            .resume_sculpt_path_png(
+                &checkpoint,
+                &offline,
+                |done, _| paused.set(done == 1),
+                || paused.get()
+            )
+            .unwrap_err()
+            .contains("cancelled")
+    );
+    let status = liris::sculpt_lighting::inspect_sculpt_path_tiles(&checkpoint)
+        .unwrap()
+        .unwrap();
+    assert_eq!((status.completed, status.total), (1, 2));
+    let (resumed, report) = snapshot
+        .resume_sculpt_path_png(&checkpoint, &offline, |_, _| {}, || false)
+        .unwrap();
+    assert_eq!(resumed, one);
+    assert_eq!(report.offline_work.unwrap().reused_tiles, 1);
+    let (_, repeated) = snapshot
+        .resume_sculpt_path_png(&checkpoint, &offline, |_, _| {}, || false)
+        .unwrap();
+    assert_eq!(repeated.offline_work.unwrap().reused_tiles, 2);
+    let tile = checkpoint.join("tile-0000.rgba");
+    let mut damaged = fs::read(&tile).unwrap();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(tile, damaged).unwrap();
+    assert!(
+        snapshot
+            .resume_sculpt_path_png(&checkpoint, &offline, |_, _| {}, || false)
+            .unwrap_err()
+            .contains("checksum")
+    );
+    let mut preview_720p = SculptPathOptions::default();
+    preview_720p.camera.width = 1280;
+    preview_720p.camera.height = 720;
+    preview_720p.samples = 8;
+    assert!(preview_720p.validate().is_err());
+    preview_720p.offline = true;
+    preview_720p.validate().unwrap();
+
     assert_eq!(result.settings.camera.view, "material");
     assert_eq!(result.settings.camera.camera.as_deref(), Some("Overhead"));
     assert_eq!(result.effective_camera.camera, None);

@@ -76,6 +76,10 @@ const SculptLightingStudio = (() => {
           </div>
           <label>Tone mapping<select name="tone_mapping"><option value="reinhard">Reinhard</option><option value="filmic">Filmic</option></select></label>
           <label>Frame output<select name="output"><option value="still">PNG still</option><option value="sequence">PNG frame range</option></select></label>
+          <label class="sculpt-scene-check"><input name="offline" type="checkbox"> Offline tiles</label>
+          <div id="sculpt-lighting-tile-fields" hidden>
+            <label>Tile checkpoint directory<input name="checkpoint" value="sculpt-tiles" maxlength="80"></label>
+          </div>
           <div id="sculpt-lighting-frame-fields" hidden>
             <div class="sculpt-scene-coordinates">
               <label>First frame<input name="start" type="number" min="0" step="1" value="0" required></label>
@@ -186,11 +190,14 @@ const SculptLightingStudio = (() => {
     if(preset) camera.lighting = preset
     const settings={camera,samples:fields.samples.valueAsNumber,bounces:fields.bounces.valueAsNumber,
       seed:fields.seed.valueAsNumber,exposure:fields.exposure.valueAsNumber,tone_mapping:fields.tone_mapping.value}
+    if(fields.offline.checked) settings.offline=true
     const action=fields.output.value
     if(action==='still') Object.assign(camera,SculptAnimationStudio.frameOptions())
     const range={start:fields.start.valueAsNumber,end:fields.end.valueAsNumber}
     const directory=fields.directory.value
+    const tiledStill=action==='still' && settings.offline
     const request=action==='still'?{action,settings}:{action,settings,range,directory}
+    if(tiledStill) request.checkpoint=fields.checkpoint.value
     const url=projectPrefix+'/sculpt-path?revision='+doc.revision
     const post=payload=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
       signal:controller.signal,body:JSON.stringify(payload)})
@@ -204,17 +211,19 @@ const SculptLightingStudio = (() => {
     finalRequest=controller
     let timer
     let polling=false
-    if(action==='sequence') {
-      indicator.max=Math.max(1,range.end-range.start)
+    if(action==='sequence' || tiledStill) {
+      const statusRequest=tiledStill?{action:'inspect_tiles',directory:request.checkpoint}:{action:'inspect',directory}
+      const unit=tiledStill?'tiles':'frames'
+      indicator.max=tiledStill?Math.ceil(camera.width/64)*Math.ceil(camera.height/32):Math.max(1,range.end-range.start)
       indicator.value=0
       timer=setInterval(async()=>{
         if(polling || controller.signal.aborted) return
         polling=true
         try {
-          const {job}=await jsonReply(await post({action:'inspect',directory}))
+          const {job}=await jsonReply(await post(statusRequest))
           if(job && finalRequest===controller) {
             indicator.value=job.completed
-            status.textContent=`${job.completed} of ${indicator.max} frames saved.`
+            status.textContent=`${job.completed} of ${indicator.max} ${unit} saved.`
           }
         } catch {} finally { polling=false }
       },800)
@@ -232,7 +241,7 @@ const SculptLightingStudio = (() => {
         status.textContent=`Saved ${report.completed} frames in ${directory}.`
       }
     } catch(error) {
-      status.textContent=controller.signal.aborted ? (action==='sequence'?'Cancelled. Saved frames can be resumed.':'Render cancelled.') : error.message
+      status.textContent=controller.signal.aborted ? (action==='sequence' || tiledStill?'Cancelled. Saved work can be resumed.':'Render cancelled.') : error.message
     } finally {
       clearInterval(timer)
       if(action==='still') indicator.hidden=true
@@ -245,8 +254,16 @@ const SculptLightingStudio = (() => {
   function setupControls() {
     get('render').addEventListener('submit',render)
     get('cancel').addEventListener('click',()=>finalRequest?.abort())
-    const frameOutput=get('render').elements.output
-    frameOutput.addEventListener('change',()=>{get('frame-fields').hidden=frameOutput.value!=='sequence'})
+    const fields=get('render').elements
+    const syncOutput=()=>{
+      const sequence=fields.output.value==='sequence'
+      const tiledStill=fields.offline.checked && !sequence
+      get('frame-fields').hidden=!sequence
+      get('tile-fields').hidden=!tiledStill
+      fields.checkpoint.required=tiledStill
+    }
+    fields.output.addEventListener('change',syncOutput)
+    fields.offline.addEventListener('change',syncOutput)
     get('dialog').addEventListener('toggle',event=>{ if(event.newState==='open') refresh() })
     get('setups').addEventListener('change',event=>{ preset=event.target.value; lamp=''; refresh() })
     get('create').addEventListener('submit',async event=>{

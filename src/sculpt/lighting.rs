@@ -2,12 +2,15 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
-pub use super::render::{SculptPathOptions, SculptPathReport, ToneMapping};
+pub use super::render::{SculptOfflineWork, SculptPathOptions, SculptPathReport, ToneMapping};
 use super::{Document, Point, bounded, dot, sub};
 use crate::raster::{Assets, Image, digest, normalize_texture_png_checked, valid_digest};
 
 mod sequence;
+mod tiles;
 pub use sequence::{SculptFrameRange, SculptSequenceReport, inspect_sculpt_path_sequence};
+pub use tiles::{SculptTileProgress, inspect_sculpt_path_tiles};
+pub(crate) use tiles::{TILE_HEIGHT, TILE_WIDTH, TileCheckpoint, TileWork};
 
 const MAX_SETUPS: usize = 16;
 const MAX_LAMPS: usize = 8;

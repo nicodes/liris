@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 88f1489ea1e58471c1408d7d4b96c7954f1af25912b6d73e3ffdb2ce69079204 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ce5e7b76b50435016c2dced03b767a5e8765f61db4e90477cd47bd7b0bda1900 -->
 
 # Liris
 
@@ -4016,6 +4016,17 @@ liris sculpt render model.json layout.png --view uv --width 1024 --height 1024
 ```
 
 Use `-` for PNG on standard output. The CLI defaults to a transparent 960 × 720 shaded image. The 3D views take `--projection ortho` or `--projection perspective`. Yaw and pitch are in degrees. At zero the camera looks toward the mesh from positive Z. UV view uses the texture coordinates. All views accept `--zoom` from 0.25 through 12. Each side can be 1 to 4,096 pixels, with up to 4,194,304 pixels total. If overlapping faces exceed the rendering work limit, try a smaller output size or lower zoom.
+
+### Resume an offline Sculpt still
+
+Set `offline` to true for a tiled path render. Use a checkpoint directory for progress and recovery. Repeat with the same project revision, dimensions, camera, sample count and seed to reuse verified tiles.
+
+```text
+liris sculpt path-render scene.json still.png '{"offline":true,"samples":4,"camera":{"width":640,"height":360}}' --checkpoint-dir tiles --cancel-file stop --if-revision 4
+liris sculpt inspect-path scene.json tiles --tiles --if-revision 4
+```
+
+Create the named cancellation file to stop. Remove it before resuming, and give the final PNG a new filename if the previous output already exists. In Studio, open Sculpt export and select offline tiles for a path-traced PNG.
 
 ### Save a camera view
 

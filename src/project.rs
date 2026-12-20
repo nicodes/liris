@@ -3327,6 +3327,17 @@ impl ProjectFile {
     }
 
     pub(crate) fn lock(&self) -> Result<File, ProjectError> {
+        self.lock_with(File::lock)
+    }
+
+    pub(crate) fn try_lock(&self) -> Result<File, ProjectError> {
+        self.lock_with(|file| file.try_lock().map_err(Into::into))
+    }
+
+    fn lock_with(
+        &self,
+        acquire: impl FnOnce(&File) -> io::Result<()>,
+    ) -> Result<File, ProjectError> {
         project_metadata(&self.path)?;
         let path = sibling(&self.path, ".liris-lock")?;
         lock_metadata(&path)?;
@@ -3340,7 +3351,7 @@ impl ProjectFile {
         // Check the opened entry before locking it. Cooperating writers never
         // remove this sibling, so replacing the project leaves the lock stable.
         verify_lock_path(&file, &path)?;
-        file.lock().map_err(storage("lock", &path))?;
+        acquire(&file).map_err(storage("lock", &path))?;
         verify_lock_path(&file, &path)?;
         Ok(file)
     }

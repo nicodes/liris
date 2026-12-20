@@ -665,16 +665,17 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             vec![argument("frame","zero-based-frame",true)],vec![],"FRAME","scene.json 12".into(),
         ),
         "path-render" if workspace == Workspace::Sculpt => (
-            vec![argument("output","png-or-stdout",true),argument("settings","path-settings-json-or-stdin",true)], vec![],
-            "OUTPUT.png|- SETTINGS_JSON_OR_DASH --if-revision N", "scene.json final.png - --if-revision 3".into(),
+            vec![argument("output","png-or-stdout",true),argument("settings","path-settings-json-or-stdin",true)],
+            vec![option("checkpoint-dir","offline-tile-checkpoint-directory",false),option("cancel-file","cancellation-file",false)],
+            "OUTPUT.png|- SETTINGS_JSON_OR_DASH [--checkpoint-dir DIR] [--cancel-file FILE] --if-revision N", "scene.json final.png - --if-revision 3".into(),
         ),
         "path-sequence" if workspace == Workspace::Sculpt => (
-            vec![argument("directory","output-directory",true),argument("start","zero-based-frame",true),argument("end","exclusive-end-frame",true),argument("settings","path-settings-json-or-stdin",true)], vec![],
-            "DIRECTORY START END SETTINGS_JSON_OR_DASH --if-revision N", "scene.json frames 0 12 - --if-revision 3".into(),
+            vec![argument("directory","output-directory",true),argument("start","zero-based-frame",true),argument("end","exclusive-end-frame",true),argument("settings","path-settings-json-or-stdin",true)], vec![option("cancel-file","cancellation-file",false)],
+            "DIRECTORY START END SETTINGS_JSON_OR_DASH [--cancel-file FILE] --if-revision N", "scene.json frames 0 12 - --if-revision 3".into(),
         ),
         "inspect-path" if workspace == Workspace::Sculpt => (
-            vec![argument("directory","output-directory",true)], vec![],
-            "DIRECTORY --if-revision N", "scene.json frames --if-revision 3".into(),
+            vec![argument("directory","output-directory",true)], vec![option("tiles","flag",false)],
+            "DIRECTORY [--tiles] --if-revision N", "scene.json frames --if-revision 3".into(),
         ),
         "read-lighting" if workspace == Workspace::Sculpt => (vec![], vec![], "", "scene.json".into()),
         "edit-lighting" if workspace == Workspace::Sculpt => (
@@ -2850,6 +2851,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "path-render" | "path-sequence" | "inspect-path" if workspace == Workspace::Sculpt => {
             description["settings"] = json!(liris::sculpt_lighting::SculptPathOptions::default());
+            description["offline"] = json!({"set":{"offline":true},"camera_samples":8388608,
+                "tiles":[64,32],"subtiles":[32,16],"subtile_work_limit":16000000,"total_work_limit":3072000000_u64,
+                "recovery":"Use --checkpoint-dir for an offline still. Repeat with the same revision, camera and settings.",
+                "inspect":"Use inspect-path DIRECTORY --tiles --if-revision N.",
+                "cancellation":"Create the file supplied to --cancel-file. Saved tiles can be resumed."});
             description["range"] = json!({"exclusive_end":true,"maximum_frames":240,"color_profile":"sRGB","resume":"Run the same command with the same revision, range and settings to verify and reuse existing frames."});
         }
         "read-lighting" | "edit-lighting" | "set-environment" if workspace == Workspace::Sculpt => {

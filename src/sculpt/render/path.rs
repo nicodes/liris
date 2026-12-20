@@ -12,12 +12,20 @@ use crate::{
         bake::{TangentFrame, trace::Bvh},
         cross, dot,
         glb::{linear_to_srgb, srgb_to_linear},
-        lighting::{Lamp, LampSource, LightSetup, environment_uv},
+        lighting::{
+            Lamp, LampSource, LightSetup, TILE_HEIGHT, TILE_WIDTH, TileCheckpoint, TileWork,
+            environment_uv,
+        },
         normalize, sub,
     },
 };
 
 const MAX_CAMERA_SAMPLES: u64 = 4_194_304;
+const OFFLINE_CAMERA_SAMPLES: u64 = 8_388_608;
+const SUBTILE_WIDTH: u32 = TILE_WIDTH / 2;
+const SUBTILE_HEIGHT: u32 = TILE_HEIGHT / 2;
+const OFFLINE_SUBTILE_WORK: u64 = 16_000_000;
+const OFFLINE_RENDER_WORK: u64 = 3_072_000_000;
 const MAX_BOUNCES: u8 = 4;
 const EPSILON: f64 = 1.0e-7;
 
@@ -30,6 +38,13 @@ pub struct SculptPathOptions {
     pub seed: u64,
     pub exposure: f64,
     pub tone_mapping: ToneMapping,
+    /// Explicitly request the bounded offline tile scheduler.
+    #[serde(skip_serializing_if = "is_interactive")]
+    pub offline: bool,
+}
+
+fn is_interactive(offline: &bool) -> bool {
+    !*offline
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
@@ -52,6 +67,7 @@ impl Default for SculptPathOptions {
             seed: 0,
             exposure: 0.0,
             tone_mapping: ToneMapping::default(),
+            offline: false,
         }
     }
 }
@@ -66,6 +82,15 @@ pub struct SculptPathReport {
     pub frame_height: u32,
     pub triangles: usize,
     pub color_profile: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offline_work: Option<SculptOfflineWork>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SculptOfflineWork {
+    pub traversal_units: u64,
+    pub tiles: u32,
+    pub reused_tiles: u32,
 }
 
 impl SculptPathOptions {
@@ -81,13 +106,18 @@ impl SculptPathOptions {
             return Err("Sculpt path renders require the material view".into());
         }
         self.material_camera().validate()?;
+        let budget = if self.offline {
+            OFFLINE_CAMERA_SAMPLES
+        } else {
+            MAX_CAMERA_SAMPLES
+        };
         if !(1..=64).contains(&self.samples)
             || self.bounces > MAX_BOUNCES
             || !(-8.0..=8.0).contains(&self.exposure)
             || u64::from(self.camera.width)
                 * u64::from(self.camera.height)
                 * u64::from(self.samples)
-                > MAX_CAMERA_SAMPLES
+                > budget
         {
             return Err("Sculpt path render exceeds its sample, bounce, exposure or total pixel-sample limit".into());
         }
@@ -545,10 +575,13 @@ impl<'a> Tracer<'a> {
                     continue;
                 }
                 if light.shadows
-                    && self
-                        .bvh
-                        .surface_hit(shadow_origin, direction, distance, hit.triangle, cancelled)?
-                        .is_some()
+                    && self.bvh.occluded(
+                        shadow_origin,
+                        direction,
+                        distance,
+                        hit.triangle,
+                        cancelled,
+                    )?
                 {
                     continue;
                 }
@@ -594,6 +627,16 @@ impl Document {
     pub fn render_sculpt_path(
         &self,
         options: &SculptPathOptions,
+        progress: impl FnMut(u32, u32),
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<(Vec<u8>, SculptPathReport), String> {
+        self.render_sculpt_path_with_checkpoint(options, None, progress, cancelled)
+    }
+
+    pub(crate) fn render_sculpt_path_with_checkpoint(
+        &self,
+        options: &SculptPathOptions,
+        checkpoint: Option<&TileCheckpoint>,
         mut progress: impl FnMut(u32, u32),
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<(Vec<u8>, SculptPathReport), String> {
@@ -607,13 +650,14 @@ impl Document {
             self
         };
         document.with_sculpt_evaluation(|document| {
-            document.render_sculpt_path_frame(options, &mut progress, &mut cancelled)
+            document.render_sculpt_path_frame(options, checkpoint, &mut progress, &mut cancelled)
         })
     }
 
     fn render_sculpt_path_frame(
         &self,
         options: &SculptPathOptions,
+        checkpoint: Option<&TileCheckpoint>,
         progress: &mut impl FnMut(u32, u32),
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<(Vec<u8>, SculptPathReport), String> {
@@ -638,52 +682,38 @@ impl Document {
         tracer.geometry.materials.lighting =
             Some(Box::new(super::material::Lighting::new(&camera.config)));
         let [width, height] = [camera.config.width, camera.config.height];
-        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
-        for y in 0..height {
-            if cancelled() {
-                return Err("Sculpt path render cancelled".into());
-            }
-            for x in 0..width {
-                let mut color = [0.0; 3];
-                let mut hits = 0;
-                let mut random = SampleSequence(
-                    options.seed
-                        ^ (u64::from(y) * u64::from(width) + u64::from(x))
-                            .wrapping_mul(0xd1342543de82ef95),
-                );
-                for _ in 0..options.samples {
-                    let [dx, dy] = if options.samples == 1 {
-                        [0.5; 2]
-                    } else {
-                        [random.next(), random.next()]
-                    };
-                    let (origin, direction) = camera.ray(f64::from(x) + dx, f64::from(y) + dy);
-                    if let Some(sample) =
-                        tracer.trace(origin, direction, options.bounces, &mut random, cancelled)?
-                    {
-                        for i in 0..3 {
-                            color[i] += sample[i];
-                        }
-                        hits += 1;
-                    }
+        let (pixels, offline_work) = if options.offline {
+            let (pixels, report) = render_offline_tiles(
+                &mut tracer,
+                &camera,
+                options,
+                checkpoint,
+                progress,
+                cancelled,
+            )?;
+            (pixels, Some(report))
+        } else {
+            let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+            for y in 0..height {
+                if cancelled() {
+                    return Err("Sculpt path render cancelled".into());
                 }
-                let alpha = f64::from(hits) / f64::from(options.samples);
-                let background = camera.config.background;
-                let bg_alpha = f64::from(background[3]) / 255.0;
-                let total_alpha = alpha + (1.0 - alpha) * bg_alpha;
-                let rgb = display(color.map(|n| n / f64::from(hits.max(1))), options);
-                for i in 0..3 {
-                    let sum = rgb[i] * alpha
-                        + (1.0 - alpha) * f64::from(background[i]) / 255.0 * bg_alpha;
-                    pixels.push(if total_alpha > 0.0 {
-                        (255.0 * sum / total_alpha).round() as u8
-                    } else {
-                        0
-                    });
+                for x in 0..width {
+                    pixels.extend_from_slice(&render_pixel(
+                        &mut tracer,
+                        &camera,
+                        options,
+                        x,
+                        y,
+                        cancelled,
+                    )?);
                 }
-                pixels.push((255.0 * total_alpha).round() as u8);
+                progress(y + 1, height);
             }
-            progress(y + 1, height);
+            (pixels, None)
+        };
+        if options.offline && cancelled() {
+            return Err("Sculpt offline render cancelled".into());
         }
         let effective_camera = pose.map_or_else(
             || settings.clone(),
@@ -709,7 +739,291 @@ impl Document {
             frame_height: height,
             triangles: tracer.geometry.triangles.len(),
             color_profile: "sRGB",
+            offline_work,
         };
         Ok((encode_png(width, height, pixels)?, report))
+    }
+}
+
+fn render_pixel(
+    tracer: &mut Tracer<'_>,
+    camera: &Camera,
+    options: &SculptPathOptions,
+    x: u32,
+    y: u32,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<[u8; 4], String> {
+    let width = camera.config.width;
+    let mut color = [0.0; 3];
+    let mut hits = 0;
+    let mut random = SampleSequence(
+        options.seed
+            ^ (u64::from(y) * u64::from(width) + u64::from(x)).wrapping_mul(0xd1342543de82ef95),
+    );
+    for _ in 0..options.samples {
+        let [dx, dy] = if options.samples == 1 {
+            [0.5; 2]
+        } else {
+            [random.next(), random.next()]
+        };
+        let (origin, direction) = camera.ray(f64::from(x) + dx, f64::from(y) + dy);
+        if let Some(sample) =
+            tracer.trace(origin, direction, options.bounces, &mut random, cancelled)?
+        {
+            for i in 0..3 {
+                color[i] += sample[i];
+            }
+            hits += 1;
+        }
+    }
+    let alpha = f64::from(hits) / f64::from(options.samples);
+    let background = camera.config.background;
+    let bg_alpha = f64::from(background[3]) / 255.0;
+    let total_alpha = alpha + (1.0 - alpha) * bg_alpha;
+    let rgb = display(color.map(|n| n / f64::from(hits.max(1))), options);
+    let mut pixel = [0; 4];
+    for (i, channel) in pixel[..3].iter_mut().enumerate() {
+        let sum = rgb[i] * alpha + (1.0 - alpha) * f64::from(background[i]) / 255.0 * bg_alpha;
+        *channel = if total_alpha > 0.0 {
+            (255.0 * sum / total_alpha).round() as u8
+        } else {
+            0
+        };
+    }
+    pixel[3] = (255.0 * total_alpha).round() as u8;
+    Ok(pixel)
+}
+
+fn render_offline_tiles(
+    tracer: &mut Tracer<'_>,
+    camera: &Camera,
+    options: &SculptPathOptions,
+    checkpoint: Option<&TileCheckpoint>,
+    progress: &mut impl FnMut(u32, u32),
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(Vec<u8>, SculptOfflineWork), String> {
+    let [width, height] = [camera.config.width, camera.config.height];
+    let columns = width.div_ceil(TILE_WIDTH);
+    let tiles = columns * height.div_ceil(TILE_HEIGHT);
+    let mut pixels = vec![0; width as usize * height as usize * 4];
+    let mut traversal_units = 0;
+    let mut reused_tiles = 0;
+    for id in 0..tiles {
+        if cancelled() {
+            return Err("Sculpt offline render cancelled".into());
+        }
+        let x = id % columns * TILE_WIDTH;
+        let y = id / columns * TILE_HEIGHT;
+        let tile_width = TILE_WIDTH.min(width - x);
+        let tile_height = TILE_HEIGHT.min(height - y);
+        let len = (tile_width * tile_height * 4) as usize;
+        let regions = subtile_regions(tile_width, tile_height);
+        let allowance = OFFLINE_RENDER_WORK - traversal_units;
+        let saved = checkpoint
+            .map(|checkpoint| checkpoint.load(id, len))
+            .transpose()?
+            .flatten();
+        let (rgba, work) = if let Some((rgba, counts)) = saved {
+            let work = checkpoint_work(id, regions, counts, allowance)?;
+            reused_tiles += 1;
+            (rgba, work)
+        } else {
+            let mut rgba = vec![0; len];
+            let counts = render_subtiles(id, regions, allowance, |region, budget| {
+                tracer.bvh.reset_traversal_budget(budget);
+                for row in region.y..region.y + region.height {
+                    if cancelled() {
+                        return Err("Sculpt offline render cancelled".into());
+                    }
+                    for col in region.x..region.x + region.width {
+                        let pixel = render_pixel(tracer, camera, options, x + col, y + row, cancelled)
+                            .map_err(|error| {
+                                if error.contains("ray traversal work budget") {
+                                    if budget < OFFLINE_SUBTILE_WORK {
+                                        "Sculpt offline render exhausted its total traversal budget".into()
+                                    } else {
+                                        format!("Sculpt offline tile {id} exceeded its subtile traversal budget")
+                                    }
+                                } else { error }
+                            })?;
+                        let offset = ((row * tile_width + col) * 4) as usize;
+                        rgba[offset..offset + 4].copy_from_slice(&pixel);
+                    }
+                }
+                Ok(budget - tracer.bvh.remaining_traversal_budget())
+            })?;
+            if let Some(checkpoint) = checkpoint {
+                checkpoint.save(id, counts, &rgba)?;
+            }
+            (rgba, counts.into_iter().sum())
+        };
+        traversal_units += work;
+        for (row, rgba) in rgba.chunks_exact(tile_width as usize * 4).enumerate() {
+            let start = ((y as usize + row) * width as usize + x as usize) * 4;
+            pixels[start..start + rgba.len()].copy_from_slice(rgba);
+        }
+        progress(id + 1, tiles);
+    }
+    Ok((
+        pixels,
+        SculptOfflineWork {
+            traversal_units,
+            tiles,
+            reused_tiles,
+        },
+    ))
+}
+
+#[derive(Clone, Copy)]
+struct Subtile {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+impl Subtile {
+    fn empty(self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+}
+
+fn subtile_regions(width: u32, height: u32) -> [Subtile; 4] {
+    std::array::from_fn(|index| {
+        let x = index as u32 % 2 * SUBTILE_WIDTH;
+        let y = index as u32 / 2 * SUBTILE_HEIGHT;
+        Subtile {
+            x,
+            y,
+            width: width.saturating_sub(x).min(SUBTILE_WIDTH),
+            height: height.saturating_sub(y).min(SUBTILE_HEIGHT),
+        }
+    })
+}
+
+fn checkpoint_work(
+    id: u32,
+    regions: [Subtile; 4],
+    counts: TileWork,
+    allowance: u64,
+) -> Result<u64, String> {
+    let invalid = || format!("Sculpt offline checkpoint tile {id} has invalid traversal work");
+    let total = match counts {
+        TileWork::Legacy(work) if (1..=OFFLINE_SUBTILE_WORK).contains(&work) => work,
+        TileWork::Legacy(_) => return Err(invalid()),
+        TileWork::Subtiles(work) => {
+            for (region, units) in regions.into_iter().zip(work) {
+                if region.empty() != (units == 0) || units > OFFLINE_SUBTILE_WORK {
+                    return Err(invalid());
+                }
+            }
+            work.into_iter().sum()
+        }
+    };
+    if total > allowance {
+        return Err("Sculpt offline render exhausted its total traversal budget".into());
+    }
+    Ok(total)
+}
+
+fn render_subtiles(
+    id: u32,
+    regions: [Subtile; 4],
+    allowance: u64,
+    mut render: impl FnMut(Subtile, u64) -> Result<u64, String>,
+) -> Result<[u64; 4], String> {
+    let mut work = [0; 4];
+    let mut remaining = allowance;
+    for (region, units) in regions.into_iter().zip(&mut work) {
+        if region.empty() {
+            continue;
+        }
+        if remaining == 0 {
+            return Err("Sculpt offline render exhausted its total traversal budget".into());
+        }
+        let budget = remaining.min(OFFLINE_SUBTILE_WORK);
+        *units = render(region, budget)?;
+        if !(1..=budget).contains(units) {
+            return Err(format!(
+                "Sculpt offline tile {id} recorded invalid subtile work"
+            ));
+        }
+        remaining -= *units;
+    }
+    Ok(work)
+}
+
+#[cfg(test)]
+mod offline_tests {
+    use super::*;
+
+    #[test]
+    fn dense_tile_accounts_for_each_complete_subtile_under_the_cumulative_limit() {
+        let regions = subtile_regions(64, 32);
+        let work = render_subtiles(248, regions, OFFLINE_RENDER_WORK, |_, allowance| {
+            assert_eq!(allowance, OFFLINE_SUBTILE_WORK);
+            Ok(12_000_000)
+        })
+        .unwrap();
+        assert_eq!(work, [12_000_000; 4]);
+        assert_eq!(
+            checkpoint_work(248, regions, TileWork::Subtiles(work), OFFLINE_RENDER_WORK).unwrap(),
+            48_000_000
+        );
+
+        let mut allowances = Vec::new();
+        assert!(
+            render_subtiles(248, regions, 30_000_000, |_, allowance| {
+                allowances.push(allowance);
+                Ok(allowance.min(12_000_000))
+            })
+            .unwrap_err()
+            .contains("total traversal budget")
+        );
+        assert_eq!(allowances, [16_000_000, 16_000_000, 6_000_000]);
+        assert!(checkpoint_work(248, regions, TileWork::Subtiles(work), 47_999_999).is_err());
+    }
+
+    #[test]
+    fn legacy_and_clipped_tile_counters_preserve_their_bounds() {
+        let regions = subtile_regions(48, 12);
+        assert_eq!(
+            checkpoint_work(
+                9,
+                regions,
+                TileWork::Legacy(16_000_000),
+                OFFLINE_RENDER_WORK
+            )
+            .unwrap(),
+            16_000_000
+        );
+        assert!(
+            checkpoint_work(
+                9,
+                regions,
+                TileWork::Legacy(16_000_001),
+                OFFLINE_RENDER_WORK
+            )
+            .is_err()
+        );
+        let clipped = render_subtiles(9, regions, 20_000_000, |region, _| {
+            Ok(u64::from(region.width * region.height))
+        })
+        .unwrap();
+        assert_eq!(clipped, [384, 192, 0, 0]);
+        assert_eq!(
+            checkpoint_work(9, regions, TileWork::Subtiles(clipped), 576).unwrap(),
+            576
+        );
+        assert!(checkpoint_work(9, regions, TileWork::Subtiles([384, 192, 1, 0]), 577).is_err());
+        assert!(
+            checkpoint_work(
+                9,
+                regions,
+                TileWork::Subtiles([16_000_001, 192, 0, 0]),
+                OFFLINE_RENDER_WORK
+            )
+            .is_err()
+        );
     }
 }

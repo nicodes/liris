@@ -6,6 +6,7 @@ use liris::{
     EditBatch, ProjectEdit, ProjectError, ProjectFile,
     sculpt_lighting::{
         LightingEdit, SculptFrameRange, SculptPathOptions, inspect_sculpt_path_sequence,
+        inspect_sculpt_path_tiles,
     },
 };
 
@@ -94,26 +95,65 @@ pub(crate) fn render(
         serde_json::from_slice(&bytes).map_err(|error| error.to_string())
     };
     match (verb, args) {
-        ("path-render", [output, source]) => {
+        ("path-render", [output, source, flags @ ..]) => {
             let options = settings(source)?;
+            let mut checkpoint = None;
+            let mut cancel_file = None;
+            for flag in flags.chunks(2) {
+                match flag {
+                    [flag, directory] if flag == "--checkpoint-dir" && checkpoint.is_none() => {
+                        checkpoint = Some(Path::new(directory));
+                    }
+                    [flag, path] if flag == "--cancel-file" && cancel_file.is_none() => {
+                        cancel_file = Some(Path::new(path));
+                    }
+                    _ => return Err("Invalid Sculpt path render flags".into()),
+                }
+            }
+            if checkpoint.is_some() && !options.offline {
+                return Err("Sculpt tile checkpoints require offline rendering".into());
+            }
+            let cancelled = || cancel_file.is_some_and(Path::exists);
             let progress = |done, total| {
-                if done % 64 == 0 || done == total {
+                if options.offline {
+                    if done % 8 == 0 || done == total {
+                        crate::diagnostic(json!({"tiles":done,"total_tiles":total}));
+                    }
+                } else if done % 64 == 0 || done == total {
                     crate::diagnostic(json!({"rows":done,"total_rows":total}));
                 }
             };
             if output == "-" {
-                let (png, _) = snapshot
-                    .document
-                    .render_sculpt_path(&options, progress, || false)?;
+                let (png, _) = if let Some(directory) = checkpoint {
+                    snapshot.resume_sculpt_path_png(directory, &options, progress, cancelled)?
+                } else {
+                    snapshot
+                        .document
+                        .render_sculpt_path(&options, progress, cancelled)?
+                };
                 return crate::write_binary_stdout(&png);
             }
-            let render =
-                snapshot.write_sculpt_path_png(Path::new(output), &options, progress, || false)?;
+            let render = if let Some(directory) = checkpoint {
+                snapshot.write_sculpt_path_png_resumed(
+                    Path::new(output),
+                    directory,
+                    &options,
+                    progress,
+                    cancelled,
+                )?
+            } else {
+                snapshot.write_sculpt_path_png(Path::new(output), &options, progress, cancelled)?
+            };
             Ok(Some(
                 json!({"revision":revision,"output":output,"render":render}),
             ))
         }
-        ("path-sequence", [directory, start, end, source]) => {
+        ("path-sequence", [directory, start, end, source, flags @ ..]) => {
+            let cancel_file = match flags {
+                [] => None,
+                [flag, path] if flag == "--cancel-file" => Some(Path::new(path)),
+                _ => return Err("Invalid Sculpt path sequence flags".into()),
+            };
             let options = settings(source)?;
             let range = SculptFrameRange {
                 start: start.parse().map_err(|_| "Invalid start frame")?,
@@ -124,9 +164,16 @@ pub(crate) fn render(
                 range,
                 &options,
                 |done, total| crate::diagnostic(json!({"frames":done,"total_frames":total})),
-                || false,
+                || cancel_file.is_some_and(Path::exists),
             )?;
             Ok(Some(json!(report)))
+        }
+        ("inspect-path", [directory, flag]) if flag == "--tiles" => {
+            let job = inspect_sculpt_path_tiles(Path::new(directory))?;
+            if job.as_ref().is_some_and(|job| job.revision != revision) {
+                return Err("Sculpt tile checkpoint belongs to another revision".into());
+            }
+            Ok(Some(json!({"revision":revision,"job":job})))
         }
         ("inspect-path", [directory]) => {
             let report = inspect_sculpt_path_sequence(Path::new(directory))?;

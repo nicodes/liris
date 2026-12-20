@@ -1945,6 +1945,7 @@ impl Studio {
             Post::SculptPath(project, revision) => {
                 use liris::sculpt_lighting::{
                     SculptFrameRange, SculptPathOptions, inspect_sculpt_path_sequence,
+                    inspect_sculpt_path_tiles,
                 };
 
                 #[derive(Deserialize)]
@@ -1952,6 +1953,8 @@ impl Studio {
                 enum Input {
                     Still {
                         settings: SculptPathOptions,
+                        #[serde(default)]
+                        checkpoint: Option<String>,
                     },
                     Sequence {
                         settings: SculptPathOptions,
@@ -1959,6 +1962,9 @@ impl Studio {
                         directory: String,
                     },
                     Inspect {
+                        directory: String,
+                    },
+                    InspectTiles {
                         directory: String,
                     },
                 }
@@ -1980,7 +1986,7 @@ impl Studio {
                             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
                     {
                         return Err(ApiError::invalid(
-                            "Choose a local frame directory name containing letters, digits, hyphens or underscores",
+                            "Choose a local render directory name containing letters, digits, hyphens or underscores",
                         ));
                     }
                     Ok(path.with_file_name(name))
@@ -1999,6 +2005,19 @@ impl Studio {
                         json!({"revision":revision,"job":job}),
                     ));
                 }
+                if let Input::InspectTiles { directory } = &input {
+                    let job =
+                        inspect_sculpt_path_tiles(&target(directory)?).map_err(render_error)?;
+                    if job.as_ref().is_some_and(|job| job.revision != revision) {
+                        return Err(ApiError::invalid(
+                            "Sculpt tile checkpoint belongs to another revision",
+                        ));
+                    }
+                    return Ok(json_reply(
+                        StatusCode::OK,
+                        json!({"revision":revision,"job":job}),
+                    ));
+                }
                 let slot = Arc::clone(&self.docs_exports)
                     .try_acquire_owned()
                     .map_err(|_| {
@@ -2008,11 +2027,23 @@ impl Studio {
                     })?;
                 let stopped = || cancelled.load(Ordering::Relaxed);
                 match input {
-                    Input::Still { settings } => {
-                        let (bytes, _) = snapshot
-                            .document
-                            .render_sculpt_path(&settings, |_, _| {}, stopped)
-                            .map_err(render_error)?;
+                    Input::Still {
+                        settings,
+                        checkpoint,
+                    } => {
+                        let (bytes, _) = if let Some(directory) = checkpoint {
+                            snapshot.resume_sculpt_path_png(
+                                &target(&directory)?,
+                                &settings,
+                                |_, _| {},
+                                stopped,
+                            )
+                        } else {
+                            snapshot
+                                .document
+                                .render_sculpt_path(&settings, |_, _| {}, stopped)
+                        }
+                        .map_err(render_error)?;
                         let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
                         attachment(
                             PNG,
@@ -2036,7 +2067,9 @@ impl Studio {
                             .map_err(render_error)?;
                         Ok(json_reply(StatusCode::OK, json!(report)))
                     }
-                    Input::Inspect { .. } => unreachable!("handled before acquiring a render slot"),
+                    Input::Inspect { .. } | Input::InspectTiles { .. } => {
+                        unreachable!("handled before acquiring a render slot")
+                    }
                 }
             }
             Post::SculptEnvironment(project, revision, setup) => {

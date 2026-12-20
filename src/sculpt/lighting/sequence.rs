@@ -71,7 +71,7 @@ impl Write for DigestWriter {
     }
 }
 
-fn digest_document(snapshot: &Snapshot) -> Result<String, String> {
+pub(super) fn digest_document(snapshot: &Snapshot) -> Result<String, String> {
     let mut digest = DigestWriter(Sha256::new());
     serde_json::to_writer(&mut digest, &snapshot.document).map_err(|error| error.to_string())?;
     Ok(format!("{:x}", digest.0.finalize()))
@@ -294,9 +294,13 @@ impl Snapshot {
             } else {
                 let mut timed = options.clone();
                 timed.camera.frame = clock.map(|_| frame);
-                let (png, render) =
+                let (png, render) = if options.offline {
+                    let tiles = directory.join(format!("frame-{frame:06}-tiles"));
+                    self.resume_sculpt_path_png(&tiles, &timed, |_, _| {}, &mut cancelled)?
+                } else {
                     self.document
-                        .render_sculpt_path(&timed, |_, _| {}, &mut cancelled)?;
+                        .render_sculpt_path(&timed, |_, _| {}, &mut cancelled)?
+                };
                 let digest = format!("{:x}", Sha256::digest(&png));
                 if expected.is_some_and(|previous| *previous != digest) {
                     return Err(format!(
