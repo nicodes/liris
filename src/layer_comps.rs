@@ -193,6 +193,10 @@ impl LayerComps {
         self.comps.is_empty() && self.working.is_empty()
     }
 
+    pub(crate) fn mentions_layer(&self, id: &str) -> bool {
+        self.comps.iter().any(|comp| comp.layers.contains_key(id)) || self.working.contains_key(id)
+    }
+
     fn index(&self, id: &str) -> Result<usize, String> {
         self.comps
             .iter()

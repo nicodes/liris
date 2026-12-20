@@ -532,6 +532,12 @@ impl Document {
         Ok(())
     }
 
+    pub(crate) fn has_saved_video_track_placement(&self, id: &str) -> bool {
+        self.tracks
+            .as_ref()
+            .is_some_and(|tracks| tracks.locate_clip(TrackKind::Video, id).is_some())
+    }
+
     pub(crate) fn inherit_saved_track(&mut self, kind: TrackKind, prior: &str, next: &str) {
         if let Some(tracks) = &mut self.tracks
             && let Some(index) = tracks.locate_clip(kind, prior)

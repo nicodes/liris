@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 46d86b08193eb8ba2be6fd6a89689d19784f88bea66d1722d5778dfbdf6063ed -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e261d9c64dbf6551635499015c413a0e54ed6d8d95fa693ca9ceb5dc174ec4f2 -->
 
 # Liris
 
@@ -773,6 +773,19 @@ liris draw insert-path-anchors badge.json @selection --segment 1 --parameter 0.5
 Segment numbers match the zero-based path commands returned by **Points**, including each move command in the numbering. Omit the segment to subdivide all usable lines, quadratics, cubics and closing edges. Use a parameter strictly between zero and one. The default 0.5 is a parametric midpoint, so it can differ from halfway by distance. Bulk insertion skips zero edges and stationary split points. Closing edges retain their close command. Subdivision preserves the curve. Antialiasing can change at some stroke edges.
 
 Use clean, visible path artwork with a solid stroke or no stroke. The preview refuses a locked path, dashed stroke, shape tween geometry, live effect, envelope, guide, mask, or other protected artwork. Regular position animation can continue using the same path.
+
+### Split a rectangle into a grid
+
+In Draw, select a plain rectangle and choose **Split into grid**. Enter the row and column counts, independent gutters, and an optional cell ID prefix. Preview the dimensions and placement. Apply replaces the original rectangle at the same stacking position and selects the first cell. Undo restores the original.
+
+```text
+liris draw preview-split-grid poster.json panel --rows 2 --columns 3 --row-gutter 6 --column-gutter 4 --prefix label --if-revision 4
+liris draw split-grid poster.json panel --rows 2 --columns 3 --row-gutter 6 --column-gutter 4 --prefix label --if-revision 4
+```
+
+The six IDs in this example run from label-r1-c1 to label-r2-c3. The default prefix appends -grid to the source ID. Use a different prefix if a cell ID is already in use. Cells occupy the original geometry bounds and retain the solid fill, stroke and opacity. A stroke can extend into a gutter, which is measured between rectangle edges.
+
+Use a visible, unlocked, untransformed rectangle without rounded corners or protected references. Use nonnegative gutters and cells at least one pixel wide and high. The grid supports up to 64 rows or columns and up to 256 cells in one edit.
 
 ### Leave a project note
 

@@ -7758,6 +7758,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/extensions.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/draw-grid-split.js" => (
+            include_bytes!("../studio/draw-grid-split.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/app.js" => (
             include_bytes!("../studio/app.js"),
             "text/javascript; charset=utf-8",

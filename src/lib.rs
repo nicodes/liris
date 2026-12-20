@@ -95,7 +95,9 @@ pub use docs::report::{
 mod gradient;
 mod gradient_presets;
 pub use gradient_presets::{GRADIENT_PRESET_MAX_BYTES, GradientPresetEdit, MAX_GRADIENT_PRESETS};
+mod grid_split;
 mod groups;
+pub use grid_split::{DrawGridSplit, DrawGridSplitPlan, MAX_DRAW_GRID_AXIS, MAX_DRAW_GRID_CELLS};
 mod object_blend;
 use gradient::{Gradient, SvgPaintIds};
 pub use gradient::{MAX_GRADIENT_REPEATS, MAX_GRADIENT_STOPS};
@@ -1256,6 +1258,9 @@ enum Change {
     InsertPathAnchors {
         edit: PathAnchorInsertion,
     },
+    SplitDrawGrid {
+        edit: DrawGridSplit,
+    },
     OutlineStroke {
         id: String,
     },
@@ -2078,6 +2083,7 @@ impl Change {
         match self {
             Self::Envelope { edit } => Some(edit.id_mut()),
             Self::InsertPathAnchors { edit } => Some(edit.id_mut()),
+            Self::SplitDrawGrid { edit } => Some(edit.id_mut()),
             Self::Create { id, .. }
             | Self::SetText(SetText { id, .. })
             | Self::TextOnPath(TextOnPath { id, .. })
@@ -3218,6 +3224,7 @@ impl Document {
             Change::OutlineText { id } => self.outline_text(&id)?,
             Change::EditPathEndpoints { edit } => self.edit_path_endpoints(&edit)?,
             Change::InsertPathAnchors { edit } => self.insert_path_anchors(&edit)?,
+            Change::SplitDrawGrid { edit } => self.split_draw_grid(&edit)?,
             Change::OutlineStroke { id } => self.outline_stroke(&id)?,
             Change::SetAdjustment { id, patch } => self.set_video_adjustment(&id, patch)?,
             Change::Create {

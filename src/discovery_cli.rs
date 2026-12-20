@@ -203,6 +203,12 @@ const STUDIO_LINKS: &[StudioLink] = &[
     ),
     StudioLink::new(
         &[Draw],
+        &["preview-split-grid", "split-grid"],
+        "split-grid",
+        "Split into grid",
+    ),
+    StudioLink::new(
+        &[Draw],
         &["preview-outline-stroke"],
         "outline-stroke",
         "Outline stroke",

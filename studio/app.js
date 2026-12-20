@@ -868,6 +868,7 @@ function mount() {
   </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${DrawSelectionSets.markup()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationPackageStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   ${pathEndpointsDialog()}
   ${pathAnchorsDialog()}
+  ${DrawSplitGrid.markup()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -1361,6 +1362,7 @@ function mount() {
   setupPathSimplify()
   setupPathEndpoints()
   setupPathAnchors()
+  DrawSplitGrid.bind()
   setupStrokeOutline()
   setupCanvasFrames()
   setupLayoutSuggestion()
@@ -5411,6 +5413,7 @@ const finderButtons = {
   'simplify-path': ['#path-simplify-open','#path-simplify-dialog'],
   'outline-stroke': ['#stroke-outline-open','#stroke-outline-dialog'],
   'path-anchors': ['#path-anchors-open','#path-anchors-dialog'],
+  'split-grid': ['#split-grid-open','#split-grid-dialog'],
   'sheet-tables': ['#sheet-tables-open','#sheet-table-dialog'],
   'sheet-pivots': ['#sheet-pivots-open','#sheet-pivot-dialog'],
   'sheet-charts': ['#sheet-charts-open','#sheet-chart-dialog'],
@@ -6105,6 +6108,8 @@ function properties(layer) {
   const raster = layer.kind === 'raster'
   return `<div class="block obj line"><div class="thumb">${icon(glyph(layer))}</div><div><strong>${escape(title(layer))}</strong><small>${raster ? (layer.raster.smart ? 'Smart Object · ' : 'Image · ') + layer.raster.width + ' × ' + layer.raster.height : layer.typography ? 'Editable text' : layer.kind}</small></div><span class="spacer"></span>
     ${toggle(layer, 'locked')}${toggle(layer, 'visible')}</div>
+    ${mode==='draw' && layer.kind==='rectangle' && !parents.has(layer.id) ? `<div class="block">
+      <button type="button" id="split-grid-open" data-action="split-grid" aria-haspopup="dialog" ${itemLocked(layer)||!layer.visible?'disabled':''}>Split into grid…</button></div>`:''}
     ${mode==='draw' && layer.kind==='path' && !layer.typography && !parents.has(layer.id)
       ? `<div class="block"><button type="button" id="draw-motion-guide-toggle" data-action="draw-motion-guide:${escape(layer.id)}" aria-pressed="${Boolean(layer.guide)}" ${itemLocked(layer)?'disabled':''}>
         ${layer.guide?'Use as artwork':'Use as motion guide'}</button>
@@ -36965,6 +36970,7 @@ function update(next) {
   syncPathSimplify()
   syncPathEndpoints()
   syncPathAnchors()
+  DrawSplitGrid.sync()
   syncStrokeOutline()
   if (midiImport) syncMidiImport()
   if (!doc.sculpt && !sculptDraft) sculptFrameAsset = null
@@ -38612,6 +38618,10 @@ document.addEventListener('click', async event => {
   }
   if (event.target.closest('[data-action="path-anchors"]')) {
     openPathAnchors()
+    return
+  }
+  if (event.target.closest('[data-action="split-grid"]')) {
+    DrawSplitGrid.open()
     return
   }
   if (event.target.closest('[data-action="path-endpoints"]')) {
