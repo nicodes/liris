@@ -866,6 +866,7 @@ pub(super) fn help() -> Value {
     help["draw_compounds"] = crate::compound_cli::help();
     help["draw_appearance"] = crate::appearance_cli::help();
     help["sketch_corners"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-sketch-corner","apply":"POST [PROJECT_PREFIX]/apply-sketch-corner","payload":"{revision,request}"});
+    help["command_finder"] = json!({"search":"GET /commands?workspace=NAME&query=TEXT&offset=N","cli":"liris commands --workspace NAME --query TEXT","behavior":"Searches registered commands. Studio can open specific existing controls; searches and usage examples make no edits."});
     help["artwork_guides"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-guide-snap","edit":"POST [PROJECT_PREFIX]/edit-layout-guides","payload":{"preview":"{revision,request}","edit":"{revision,edit}"},"cli_describe":"liris canvas describe edit-layout-guides"});
     help["draw_perspective"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-draw-perspective","edit":"POST [PROJECT_PREFIX]/edit-draw-perspective","payload":"{revision,edit}","cli_describe":"liris draw describe edit-perspective"});
     help["draw_envelopes"] = crate::envelope_cli::help();
@@ -1158,6 +1159,9 @@ impl Studio {
         if_none_match: Option<&str>,
         docx_slot: Option<OwnedSemaphorePermit>,
     ) -> ApiResult<Reply> {
+        if path == "/commands" {
+            return command_search(query);
+        }
         if path == "/project-sync" {
             return project_sync::discovery(self, query);
         }
@@ -5683,6 +5687,32 @@ fn parse_import_sheet_query(query: Option<&str>) -> ApiResult<SheetImport> {
         name,
         as_text: as_text.unwrap_or(false),
     })
+}
+
+fn command_search(query: Option<&str>) -> ApiResult<Reply> {
+    let query = query.unwrap_or_default();
+    if query.len() > 1024 {
+        return Err(ApiError::invalid("Command search query is too long"));
+    }
+    let mut fields = std::collections::BTreeMap::new();
+    for field in query.split('&').filter(|field| !field.is_empty()) {
+        let (key, value) = field
+            .split_once('=')
+            .ok_or_else(|| ApiError::invalid("Expected command search query fields"))?;
+        if !matches!(key, "workspace" | "query" | "offset")
+            || fields
+                .insert(key, decode_form_query_field(value, "command search")?)
+                .is_some()
+        {
+            return Err(ApiError::invalid(
+                "Unexpected or duplicate command search field",
+            ));
+        }
+    }
+    let get = |key| fields.get(key).map(String::as_str);
+    let rows = crate::discovery_cli::studio_search(get("workspace"), get("query"), get("offset"))
+        .map_err(ApiError::invalid)?;
+    Ok(json_reply(StatusCode::OK, rows))
 }
 
 fn decode_form_query_field(field: &str, context: &str) -> ApiResult<String> {

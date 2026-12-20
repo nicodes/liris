@@ -478,6 +478,8 @@ function mount() {
     <input id="open-doc-file" type="file" accept=".txt,.docx,.odt,.rtf,.doc,text/plain,${docxMime}" hidden>
     <input id="open-delimited-file" type="file" accept=".csv,.tsv,.xlsx,.xlsm,.ods,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
     <div class="spacer"></div>
+    <button type="button" id="command-finder-open" aria-haspopup="dialog" aria-label="Find command" aria-keyshortcuts="Control+Shift+k Meta+Shift+k"
+      title="Find command (Ctrl or Command+Shift+K)">${icon('search')}<span>Find command</span></button>
     <div class="chip"><i></i><span id="connection">Saved locally</span></div>${separator}
     <div class="ctrl">${button('undo', 'undo-2', 'Undo (Ctrl or Command+Z)').replace('<button ', '<button aria-keyshortcuts="Control+z Meta+z" ')}${button('redo', 'redo-2', 'Redo (Ctrl or Command+Shift+Z)').replace('<button ', '<button aria-keyshortcuts="Control+Shift+z Meta+Shift+z Control+y" ')}</div>
     ${button('panel', 'panel-right', 'Show inspector', 'mobile').replace('<button ', '<button aria-controls="inspector" aria-expanded="false" ')}
@@ -790,7 +792,7 @@ function mount() {
       <button type="button" data-action="view-fit:artboard"><span>Fit artboard</span><kbd>0</kbd></button>
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
     </div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -1128,6 +1130,7 @@ function mount() {
   $('#open-obj-file').addEventListener('change', event => importSculptMesh(event, false))
   $('#place-obj-file').addEventListener('change', event => importSculptMesh(event, true))
   setupSculptViewport()
+  $('#command-finder-open').addEventListener('click',event=>openCommandFinder(event.currentTarget))
   Drafting.mount({
     snapshot: () => doc,
     visible: () => mode === 'sculpt' && Drafting.active(doc),
@@ -4682,6 +4685,218 @@ async function applyEnvelope(edit, revision) {
   panels()
   draw()
   return saved
+}
+
+function commandFinderMarkup() {
+  return `<dialog id="command-finder" aria-labelledby="command-finder-title">
+    <header class="line between"><h2 id="command-finder-title">Find command</h2><button type="button" data-finder-close>Close</button></header>
+    <div class="command-finder-fields">
+      <label>Search commands<input type="search" data-finder-query maxlength="160" autocomplete="off"
+        role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="command-finder-results"></label>
+      <label>Workspace<select data-finder-workspace>
+        <option value="">All workspaces</option>
+        ${['canvas','draw','photo','video','audio','sculpt','docs'].map(name=>
+          `<option value="${name}">${name[0].toUpperCase()+name.slice(1)}</option>`).join('')}
+      </select></label>
+    </div>
+    <p data-finder-results-status role="status"></p>
+    <ul id="command-finder-results" role="listbox" aria-label="Matching commands"></ul>
+    <button type="button" data-finder-more hidden>More results</button>
+    <section data-finder-detail hidden aria-labelledby="command-finder-selection">
+      <h3 id="command-finder-selection"></h3>
+      <p data-finder-destination></p>
+      <pre><code data-finder-syntax></code></pre>
+      <div data-finder-example-block hidden><p>Example</p><pre><code data-finder-example tabindex="0"></code></pre></div>
+      <div class="command-finder-actions">
+        <button type="button" data-finder-view hidden></button>
+        <button type="button" data-finder-copy-example hidden>Copy example</button>
+        <button type="button" data-finder-copy-usage>Copy usage command</button>
+      </div>
+      <pre><code data-finder-usage tabindex="0"></code></pre>
+      <p data-finder-copy-status role="status"></p>
+    </section>
+  </dialog>`
+}
+
+function openCommandFinder(opener = $('#command-finder-open')) {
+  const dialog = $('#command-finder')
+  if (dialog.open || document.querySelector('dialog[open]')) return
+  const find = name => dialog.querySelector('[data-finder-'+name+']')
+  const search = find('query'), workspace = find('workspace'), results = $('#command-finder-results')
+  const status = find('results-status'), detail = find('detail'), copyStatus = find('copy-status')
+  const more = find('more'), openControl = find('view')
+  let commands = [], selected = -1, nextOffset = null, origin = opener, timer, controller, serial = 0
+  const option = index => results.children[index]
+  function choose(index, scroll = false) {
+    option(selected)?.setAttribute('aria-selected','false')
+    selected = index
+    const row = commands[index]
+    detail.hidden = !row
+    copyStatus.textContent = ''
+    if (!row) {
+      search.removeAttribute('aria-activedescendant')
+      return
+    }
+    const item = option(index)
+    item.setAttribute('aria-selected','true')
+    search.setAttribute('aria-activedescendant',item.id)
+    if (scroll) item.scrollIntoView({block:'nearest'})
+    const {workspace,verb} = row
+    const invocation = 'liris '+workspace+' '+verb
+    const usage = 'liris '+workspace+' describe '+verb
+    const example = row.example.trim()
+    const complete = example === invocation || example.startsWith(invocation+' ')
+    $('#command-finder-selection').textContent = invocation
+    find('syntax').textContent = row.syntax
+    find('example').textContent = complete ? example : ''
+    find('example-block').hidden = !complete
+    find('copy-example').hidden = !complete
+    find('usage').textContent = usage
+    const action = finderDestination(row)
+    find('destination').textContent = action ? 'Studio control'
+      : row.studio && row.workspace!==mode ? 'Use CLI or open the '+workspace+' workspace'
+      : 'Use CLI'
+    openControl.hidden = !action
+    openControl.textContent = action ? 'Open '+row.studio.label : ''
+  }
+  function drawRows(start) {
+    for (let index=start;index<commands.length;index++) {
+      const row = commands[index]
+      const item = document.createElement('li')
+      item.id = 'command-finder-result-'+index
+      item.dataset.index = String(index)
+      item.setAttribute('role','option')
+      item.setAttribute('aria-selected','false')
+      const text = document.createElement('span')
+      text.textContent = row.verb
+      const kind = document.createElement('small')
+      kind.textContent = row.workspace+' · '+(row.studio?.label ?? 'Use CLI')
+      item.append(text,kind)
+      results.append(item)
+    }
+    search.setAttribute('aria-expanded',String(commands.length>0))
+  }
+  async function load(offset, ticket) {
+    const request = new AbortController()
+    controller = request
+    const params = new URLSearchParams({offset:String(offset)})
+    if (workspace.value) params.set('workspace',workspace.value)
+    if (search.value.trim()) params.set('query',search.value.trim())
+    status.textContent = 'Searching…'
+    try {
+      const data = await jsonReply(await fetch('/commands?'+params,{signal:request.signal}))
+      if (!dialog.open || ticket!==serial) return
+      const start = commands.length
+      commands = commands.concat(data.commands)
+      drawRows(start)
+      nextOffset = data.next_offset
+      more.hidden = nextOffset === null
+      more.disabled = false
+      status.textContent = data.total===0 ? 'No matching commands.' : `${commands.length} of ${data.total} commands.`
+      if (selected < 0 && commands.length) choose(0)
+    } catch (error) {
+      if (error.name==='AbortError' || ticket!==serial || !dialog.open) return
+      status.textContent=error.message
+      more.disabled=false
+    }
+  }
+  function schedule(delay = 100) {
+    clearTimeout(timer)
+    controller?.abort()
+    const ticket = ++serial
+    commands=[]
+    results.replaceChildren()
+    choose(-1)
+    search.setAttribute('aria-expanded','false')
+    nextOffset=null
+    more.hidden=true
+    status.textContent='Searching…'
+    timer = setTimeout(()=>load(0,ticket),delay)
+  }
+  search.oninput=()=>schedule()
+  workspace.onchange=()=>schedule(0)
+  more.onclick=()=>{
+    if (nextOffset===null) return
+    more.disabled=true
+    load(nextOffset,serial)
+  }
+  results.onclick=event=>{
+    const item = event.target.closest('[data-index]')
+    if (item) { choose(Number(item.dataset.index)); search.focus({preventScroll:true}) }
+  }
+  dialog.onkeydown=event=>{
+    if (event.key==='Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      dialog.close()
+      return
+    }
+    if (event.target!==search || !commands.length || event.isComposing) return
+    if (event.key==='ArrowDown' || event.key==='ArrowUp') {
+      event.preventDefault()
+      choose(Math.max(0,Math.min(commands.length-1,selected+(event.key==='ArrowDown'?1:-1))),true)
+    } else if (event.key==='Enter') {
+      event.preventDefault()
+      const action = openControl.hidden ? find('copy-usage') : openControl
+      action.focus()
+    }
+  }
+  async function copy(code) {
+    try {
+      await navigator.clipboard.writeText(code.textContent)
+      if (dialog.open) copyStatus.textContent='Copied.'
+    } catch {
+      if (!dialog.open) return
+      const range=document.createRange()
+      range.selectNodeContents(code)
+      const selection=getSelection()
+      selection.removeAllRanges()
+      selection.addRange(range)
+      code.focus()
+      copyStatus.textContent='Command selected. Press Ctrl+C or Command+C to copy.'
+    }
+  }
+  find('copy-example').onclick=()=>copy(find('example'))
+  find('copy-usage').onclick=()=>copy(find('usage'))
+  find('close').onclick=()=>dialog.close()
+  openControl.onclick=()=>{
+    const action = finderDestination(commands[selected])
+    if (!action) { choose(selected); return }
+    origin=null
+    dialog.close()
+    action()
+  }
+  dialog.onclose=()=>{
+    serial++
+    clearTimeout(timer)
+    controller?.abort()
+    if (origin?.isConnected) origin.focus({preventScroll:true})
+  }
+  workspace.value=mode
+  search.value=''
+  dialog.showModal()
+  search.focus()
+  schedule(0)
+}
+
+function finderDestination(row) {
+  if (!row?.studio || row.workspace!==mode || busy || drag) return null
+  switch (row.studio.control) {
+    case 'audio-samples': return openSampleBrowser
+    case 'layout-guides': return openArtworkGuides
+    case 'draw-perspective': return openDrawPerspective
+    case 'sheet-tables': return docsView==='sheets' && currentSheet() ? openSheetTables : null
+    case 'photo-library': return openPhotoLibrary
+    case 'video-audio-keys': {
+      const layer=videoLayer()
+      return layer && doc.timeline && doc.audio && !lockedNodes.has(layer.id) && !itemLocked(layer) ? openAudioKeys : null
+    }
+    case 'sketch-corner': {
+      const trigger=$('#cad-stage:not([hidden]) [data-cad-action="corner"]:enabled')
+      return trigger && Drafting.active(doc) ? ()=>trigger.click() : null
+    }
+    default: return null
+  }
 }
 
 function artworkGuideDialog() {
@@ -19406,15 +19621,22 @@ function photoSmartDialog() {
       <div class="photo-smart-edit">
         <div class="photo-smart-stack" id="photo-smart-stack" hidden>
           <label for="photo-smart-stack-mode">Stack mode</label>
-          <select id="photo-smart-stack-mode">
-            <option value="none">None (normal layers)</option>
-            <option value="mean">Mean</option>
-            <option value="median">Median</option>
-            <option value="minimum">Minimum</option>
-            <option value="maximum">Maximum</option>
-            <option value="range">Range</option>
-            <option value="summation">Summation</option>
+          <select id="photo-smart-stack-mode" aria-describedby="photo-smart-stack-description">
+            <option value="none" data-description="Composite the editable source layers normally.">None (normal layers)</option>
+            <option value="mean" data-description="Average aligned exposures to reduce random noise.">Mean</option>
+            <option value="median" data-description="Remove transient objects that appear in a minority of exposures.">Median</option>
+            <option value="minimum" data-description="Keep the lowest value in each color channel.">Minimum</option>
+            <option value="maximum" data-description="Keep the highest value in each color channel.">Maximum</option>
+            <option value="range" data-description="Show the difference between the lightest and darkest samples in each channel.">Range</option>
+            <option value="summation" data-description="Add the sample values in each channel, clipping at white.">Summation</option>
+            <option value="standard_deviation" data-description="Show how much sampled values vary across exposures.">Standard deviation</option>
+            <option value="variance" data-description="Emphasize larger differences by showing squared spread.">Variance</option>
+            <option value="entropy" data-description="Highlight pixels with many different values across exposures.">Entropy</option>
+            <option value="skewness" data-description="Mid-gray marks a balanced distribution. Lighter values indicate a brighter tail and darker values a darker tail.">Skewness</option>
+            <option value="kurtosis" data-description="Highlight pixels with occasional extreme sample values.">Kurtosis</option>
           </select>
+          <p id="photo-smart-stack-description" class="muted"></p>
+          <p id="photo-smart-stack-current" class="muted"></p>
           <div class="line">
             <button type="button" id="photo-smart-stack-preview">Preview mode</button>
             <button type="button" id="photo-smart-stack-apply" class="cta">Apply stack mode</button>
@@ -19537,6 +19759,11 @@ async function placeSmartStack(event) {
   } catch (error) {
     say(error.message, true)
   }
+}
+
+function describeSmartStackSelection() {
+  const mode = $('#photo-smart-stack-mode').selectedOptions[0]
+  $('#photo-smart-stack-description').textContent = mode?.dataset.description ?? ''
 }
 
 function resetSmartStackPreview(session) {
@@ -19669,7 +19896,11 @@ async function inspectSmartContents(sourceId) {
     const preferred = [sourceId, data.document.selection].find(id => layers.some(layer => layer.id === id))
     if (preferred) select.value = preferred
     resetSmartStackPreview(session)
-    $('#photo-smart-stack-mode').value = data.stack_mode ?? 'none'
+    const mode = $('#photo-smart-stack-mode')
+    mode.value = data.stack_mode ?? 'none'
+    describeSmartStackSelection()
+    const label = mode.selectedOptions[0]?.textContent
+    $('#photo-smart-stack-current').textContent = label ? `Saved mode is ${label}.` : ''
     $('#photo-smart-summary').textContent = `${data.width} × ${data.height} px · ${layers.length} source ${layers.length === 1 ? 'layer' : 'layers'} · ${data.instances} linked ${data.instances === 1 ? 'instance' : 'instances'}`
     $('#photo-smart-actions').hidden = $('#photo-smart-workbench').hidden = false
     setSmartLayerFields()
@@ -19791,6 +20022,7 @@ function setupPhotoSmartObjects() {
   $('#photo-smart-stack-mode').addEventListener('change', () => {
     if (!smartSession) return
     resetSmartStackPreview(smartSession)
+    describeSmartStackSelection()
     smartStatus()
     smartFormState()
   })
@@ -32261,6 +32493,11 @@ document.addEventListener('keydown', event => {
   }
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || !doc
     || document.querySelector('dialog[open], [popover]:popover-open') || event.target.isContentEditable) return
+  if (key==='k' && event.shiftKey && !event.altKey && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault()
+    if (!event.repeat) openCommandFinder(document.activeElement)
+    return
+  }
   if (mode === 'docs' && (event.target.id === 'docs-text' && (event.isComposing || docsComposing || event.keyCode === 229))) return
   if (mode === 'docs' && docsView === 'document' && !event.isComposing && !docsComposing) {
     const primary = event.ctrlKey || event.metaKey

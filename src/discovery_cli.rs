@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::OnceLock};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -27,6 +27,34 @@ struct Command {
     example: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rank: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    studio: Option<StudioDestination>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct StudioDestination {
+    control: &'static str,
+    label: &'static str,
+}
+
+fn studio_destination(workspace: Workspace, verb: &str) -> Option<StudioDestination> {
+    let (control, label) = match (workspace, verb) {
+        (Workspace::Audio, "browse-samples") => ("audio-samples", "Sample browser"),
+        (Workspace::Canvas | Workspace::Draw, "list-layout-guides" | "edit-layout-guides") => {
+            ("layout-guides", "Layout guides")
+        }
+        (Workspace::Draw, "read-perspective" | "preview-perspective" | "edit-perspective") => {
+            ("draw-perspective", "Perspective grid")
+        }
+        (Workspace::Docs, "read-table" | "set-table") => ("sheet-tables", "Sheet tables"),
+        (Workspace::Photo, "photos") => ("photo-library", "Photo library"),
+        (Workspace::Sculpt, "preview-sketch-corner") => ("sketch-corner", "Treat corner"),
+        (Workspace::Video, "preview-audio-keys") => ("video-audio-keys", "Audio to keyframes"),
+        _ => return None,
+    };
+    Some(StudioDestination { control, label })
 }
 
 fn help() -> Value {
@@ -92,6 +120,26 @@ fn parse_number(flag: &str, value: &str) -> Result<u64> {
         .map_err(|_| format!("{flag} exceeds the supported integer range"))
 }
 
+fn parse_workspace(value: &str) -> Result<Workspace> {
+    let name = if value == "vector" { "draw" } else { value };
+    WORKSPACES
+        .into_iter()
+        .find(|workspace| workspace.name() == name)
+        .ok_or_else(|| format!("Unknown workspace {value:?}. Run liris commands --help"))
+}
+
+fn validate_query(value: &str) -> Result<()> {
+    if value.len() > MAX_QUERY_BYTES
+        || value.chars().any(|c| c.is_control() && !c.is_whitespace())
+        || terms(value).next().is_none()
+    {
+        return Err(format!(
+            "--query requires search text up to {MAX_QUERY_BYTES} bytes"
+        ));
+    }
+    Ok(())
+}
+
 fn parse_options(args: &[String]) -> Result<Options<'_>> {
     let mut options = Options::default();
     let mut seen = BTreeSet::new();
@@ -117,26 +165,9 @@ fn parse_options(args: &[String]) -> Result<Options<'_>> {
             .filter(|value| !value.starts_with("--"))
             .ok_or_else(|| format!("{flag} requires a value"))?;
         match flag {
-            "--workspace" => {
-                let name = if value == "vector" { "draw" } else { value };
-                options.workspace = Some(
-                    WORKSPACES
-                        .into_iter()
-                        .find(|workspace| workspace.name() == name)
-                        .ok_or_else(|| {
-                            format!("Unknown workspace {value:?}. Run liris commands --help")
-                        })?,
-                );
-            }
+            "--workspace" => options.workspace = Some(parse_workspace(value)?),
             "--query" => {
-                if value.len() > MAX_QUERY_BYTES
-                    || value.chars().any(|c| c.is_control() && !c.is_whitespace())
-                    || terms(value).next().is_none()
-                {
-                    return Err(format!(
-                        "--query requires search text up to {MAX_QUERY_BYTES} bytes"
-                    ));
-                }
+                validate_query(value)?;
                 options.query = Some(value);
             }
             "--limit" => {
@@ -157,27 +188,96 @@ pub(crate) fn run(args: &[String]) -> Result<Value> {
     if matches!(args, [flag] if matches!(flag.as_str(), "help" | "--help" | "-h")) {
         return Ok(help());
     }
-    let options = parse_options(args)?;
-    let terms: Vec<_> = terms(options.query.unwrap_or(""))
+    page(parse_options(args)?, false)
+}
+
+pub(crate) fn studio_search(
+    workspace: Option<&str>,
+    query: Option<&str>,
+    offset: Option<&str>,
+) -> Result<Value> {
+    let workspace = workspace.map(parse_workspace).transpose()?;
+    let query = query.filter(|query| !query.trim().is_empty());
+    if let Some(query) = query {
+        validate_query(query)?;
+    }
+    let offset = offset
+        .map(|offset| parse_number("offset", offset))
+        .transpose()?
+        .unwrap_or(0);
+    page(
+        Options {
+            workspace,
+            query,
+            offset,
+            ..Options::default()
+        },
+        true,
+    )
+}
+
+type Catalog = Vec<(Workspace, &'static str)>;
+fn catalog() -> &'static Catalog {
+    static CATALOG: OnceLock<Catalog> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        WORKSPACES
+            .into_iter()
+            .flat_map(|workspace| {
+                let verbs: BTreeSet<_> = command_verbs(workspace).collect();
+                verbs.into_iter().map(move |verb| (workspace, verb))
+            })
+            .collect()
+    })
+}
+
+fn page(options: Options<'_>, studio: bool) -> Result<Value> {
+    let words: Vec<_> = terms(options.query.unwrap_or(""))
         .map(str::to_ascii_lowercase)
         .collect();
-    let matching: Vec<_> = WORKSPACES
-        .into_iter()
-        .filter(|workspace| {
+    let mut matching: Vec<_> = catalog()
+        .iter()
+        .copied()
+        .filter(|(workspace, _)| {
             options
                 .workspace
                 .is_none_or(|requested| requested == *workspace)
         })
-        .flat_map(|workspace| {
-            let verbs: BTreeSet<_> = command_verbs(workspace).collect();
-            verbs.into_iter().map(move |verb| (workspace, verb))
-        })
-        .filter(|(workspace, verb)| {
-            terms.iter().all(|term| {
-                workspace.name().contains(term.as_str()) || verb.contains(term.as_str())
-            })
+        .filter_map(|(workspace, verb)| {
+            let destination = studio
+                .then(|| studio_destination(workspace, verb))
+                .flatten();
+            let label = destination.map_or(String::new(), |item| item.label.to_ascii_lowercase());
+            if !words.iter().all(|word| {
+                workspace.name().contains(word.as_str())
+                    || verb.contains(word.as_str())
+                    || label.contains(word.as_str())
+            }) {
+                return None;
+            }
+            let exact = terms(verb).eq(words.iter().map(String::as_str))
+                || terms(&label).eq(words.iter().map(String::as_str));
+            let starts = words
+                .iter()
+                .filter(|word| {
+                    terms(verb)
+                        .chain(terms(&label))
+                        .any(|part| part.starts_with(word.as_str()))
+                })
+                .count();
+            Some((workspace, verb, destination, exact, starts))
         })
         .collect();
+    if studio {
+        matching.sort_by_key(|(workspace, verb, destination, exact, starts)| {
+            (
+                !exact,
+                std::cmp::Reverse(*starts),
+                destination.is_none(),
+                workspace.name(),
+                *verb,
+            )
+        });
+    }
     let total = matching.len();
     let start = usize::try_from(options.offset)
         .unwrap_or(usize::MAX)
@@ -185,7 +285,8 @@ pub(crate) fn run(args: &[String]) -> Result<Value> {
     let end = (start + options.limit).min(total);
     let commands = matching[start..end]
         .iter()
-        .map(|&(workspace, verb)| {
+        .enumerate()
+        .map(|(index, &(workspace, verb, destination, _, _))| {
             let description = describe(workspace, verb)?;
             let syntax = description["syntax"]
                 .as_str()
@@ -201,6 +302,8 @@ pub(crate) fn run(args: &[String]) -> Result<Value> {
                 syntax,
                 example,
                 description: options.details.then_some(description),
+                rank: studio.then_some(start + index + 1),
+                studio: destination,
             })
         })
         .collect::<Result<Vec<_>>>()?;

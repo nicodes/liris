@@ -36,7 +36,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         argument("id", "layer-id", true),
     ];
     let mut options = vec![
-        json!({"name":"--mode","type":"enum","required":true,"values":["none","mean","median","minimum","maximum","range","summation"]}),
+        json!({"name":"--mode","type":"enum","required":true,"values":SmartStackMode::ALL}),
         option("if-revision", "nonnegative-integer", true),
     ];
     if verb == PLACE {
@@ -59,6 +59,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "verb":verb,
         "syntax":format!("liris photo {verb} PROJECT ID{files} --mode MODE --if-revision N{extra}"),
         "arguments":arguments, "options":options, "examples":[example], "behavior":behavior,
+        "statistics":{"standard_deviation":"Color spread in original channel units","variance":"Squared spread in normalized channel units","entropy":"Diversity of values relative to the contributor count","skewness":"Asymmetry shown around mid-gray, with brighter values indicating a bright tail","kurtosis":"Strength of occasional extreme samples"},
         "sampling":"Visible ungrouped Normal-blend raster sources contribute independently through their transforms and masks. Nonzero-alpha samples count equally. The statistical modes make covered pixels opaque and leave uncovered pixels transparent."
     }))
 }

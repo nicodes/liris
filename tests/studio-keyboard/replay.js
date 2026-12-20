@@ -84,6 +84,29 @@ async page => {
     docs: {value: w => 'Keyboard document ' + w, read: d => d.docs.paragraphs[0].text, export: ['txt', '#docs-export', '[data-action="docs-download:txt"]']},
   }
   const origin = new URL(page.url()).origin
+  // Keep the project menu usable at both edges of the single-row header.
+  for (const width of [601, 641, 856]) {
+    await page.setViewportSize({width, height: 840})
+    await page.goto(origin + '/#workspace=draw')
+    await page.locator('#editor[data-workspace="draw"] .progress').waitFor()
+    await page.evaluate(() => document.fonts.ready)
+    const project = page.locator('.bar .project-name')
+    const finder = page.getByRole('button', {name: 'Find command', exact: true})
+    const nameBox = await project.boundingBox()
+    const findBox = await finder.boundingBox()
+    check(nameBox.width >= 35 && nameBox.x + nameBox.width <= findBox.x + 1, width + ' project name beside finder')
+    await project.focus()
+    await showFocus(width + ' project menu')
+    await enter()
+    await page.locator('#project-menu').waitFor()
+    await key('Escape')
+    await finder.focus()
+    await showFocus(width + ' command finder')
+    await enter()
+    await page.locator('#command-finder').waitFor()
+    await key('Escape')
+    await page.locator('#command-finder').waitFor({state: 'hidden'})
+  }
   const results = []
   for (const width of [1240, 320]) {
     await page.setViewportSize({width, height: width === 320 ? 650 : 860})

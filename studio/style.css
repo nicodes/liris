@@ -2742,6 +2742,7 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 .photo-smart-edit{display:grid;gap:6px;min-width:0}
 .photo-smart-stack{display:grid;gap:6px;padding-bottom:8px;border-bottom:1px solid var(--line)}
 .photo-smart-stack .line{flex-wrap:wrap;gap:6px}
+.photo-smart-stack p.muted{font-size:11px;margin:0;line-height:1.4}
 #photo-smart-fields{min-width:0;border:0;padding:0;margin:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
 #photo-smart-fields label{display:grid;gap:3px;min-width:0}
 #photo-smart-fields :is(label:first-child,button){grid-column:1/-1}
@@ -4045,3 +4046,19 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #cad-corner-dialog :is(label,svg)[hidden]{display:none}
 #cad-corner-dialog svg{width:100%;height:100px;margin-top:6px}
 #cad-corner-dialog [role=status]{overflow-wrap:anywhere}
+
+#command-finder-open{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;flex:none}
+#command-finder{width:min(560px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto}
+#command-finder .command-finder-fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(108px,auto);gap:8px}
+#command-finder label{display:grid;gap:4px;min-width:0}
+#command-finder :is(input,select){width:100%;min-width:0}
+#command-finder-results{list-style:none;padding:0;margin:6px 0;max-height:clamp(106px,30dvh,280px);overflow:auto;border:1px solid var(--line);border-radius:6px}
+#command-finder-results:empty{display:none}
+#command-finder-results li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px;padding:7px 9px;cursor:pointer;overflow-wrap:anywhere}
+#command-finder-results li[aria-selected=true]{background:var(--tint);outline:1px solid var(--accent);outline-offset:-1px}
+#command-finder-results small,#command-finder [data-finder-destination]{color:var(--muted)}
+#command-finder section{border-top:1px solid var(--line);margin-top:8px}
+#command-finder :is(h3,p,pre){margin:8px 0;overflow-wrap:anywhere}
+#command-finder pre{white-space:pre-wrap;background:var(--surface);padding:6px}
+.command-finder-actions{display:flex;flex-wrap:wrap;gap:5px}
+@container (max-width:1020px){#command-finder-open span{display:none}#command-finder-open{padding:6px}}

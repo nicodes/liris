@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c9d60e90eaa30bc8911020d105e3fa509804af7b1ca1cada2c6f80013b086146 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d6cbce029774e421e93f7369e7f8937102b22528a2f8e554615333fa7cc2ff92 -->
 
 # Liris
 
@@ -18,6 +18,8 @@ liris commands --limit 10 --offset 10
 ```
 
 Each command includes its workspace, verb, syntax and an example. The results are ordered by workspace and verb. All query terms must match. Whitespace, hyphens, underscores and dots separate terms. `total` counts all matches before paging and `count` tells you how many are on this page. Pass `next_offset` as `--offset` until it is null. Page size can range from 1 to 100.
+
+In Studio, choose **Find command** or press **Ctrl+Shift+K** (**Command+Shift+K** on Mac). Type a few words such as `stack mode`, then use the arrow keys to inspect a match. Choose **Copy usage command** to get its `describe` command, or **Copy example** when available. Replace the sample paths and revision before running it. Linked results can take you to a control in the current workspace. Searching and copying leave the project unchanged.
 
 ## Getting started
 
@@ -1634,11 +1636,15 @@ liris draw render exposure.json boat-three.png
 liris photo new water.json --width 176 --height 96
 liris photo place-smart-stack water.json crossing boat-one.png boat-two.png boat-three.png --mode mean --if-revision 0
 liris photo preview-smart-stack water.json crossing --mode median --output still.png --if-revision 1
+liris photo preview-smart-stack water.json crossing --mode entropy --output changes.png --if-revision 1
+liris photo preview-smart-stack water.json crossing --mode standard-deviation --output spread.png --if-revision 1
 liris photo set-smart-stack-mode water.json crossing --mode median --if-revision 1
 liris photo read-smart water.json crossing
 ```
 
-The boat visits each position just once. **Mean** shows three faint boats. **Median** keeps the water. **Minimum**, **Maximum**, **Range** and **Summation** operate on each channel. Choose **None** to return to ordinary compositing. The statistical modes skip transparent samples and give all remaining samples equal weight. A pixel with at least one contributor becomes opaque.
+The boat visits each position just once. **Mean** shows three faint boats. **Median** keeps the water. **Entropy** marks the three places where the samples differ. **Standard deviation** shows the spread in each channel. **Variance** emphasizes larger differences. Use **Skewness** to see which side of the average has the longer tail. Values lighter than middle gray indicate a brighter tail. **Kurtosis** highlights occasional extreme values.
+
+**Minimum**, **Maximum**, **Range** and **Summation** operate on each channel. Choose **None** to return to ordinary compositing. The statistical modes skip transparent samples and give all remaining samples equal weight. A pixel with at least one contributor becomes opaque.
 
 Source files can total up to 8 MiB. Place the images with matching framing. They start at the top left. A change to the shared source updates its linked copies.
 

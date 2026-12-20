@@ -410,6 +410,7 @@ pub(super) fn smart_help() -> Value {
         "behavior":"A bounded still project is embedded with editable source layers and a rendered preview. Duplicate creates a linked instance. Editing or replacing contents updates all linked instances in one revision. Each instance keeps its transform and mask. A masked instance requires replacement contents with the same native dimensions. Rasterize detaches only that instance. Nested objects and external links are unsupported.",
         "edits":["edit_smart","rasterize_smart","set_smart_stack_mode"],
         "stack_commands":["place-smart-stack","preview-smart-stack","set-smart-stack-mode"],
+        "stack_modes":liris::SmartStackMode::ALL,
         "edit_example":{"op":"edit_smart","id":"art","changes":[{"op":"set","id":"source","opacity":0.75}]},
         "editability":"Native projects retain embedded editability. SVG, ORA, PSD and PSB export require explicit rasterization. PNG/JPEG render the composite."
     })

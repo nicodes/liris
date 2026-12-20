@@ -35445,21 +35445,22 @@ fn photo_smart_stack_modes_preview_and_keep_editable_linked_exposures() {
         rgba
     };
     let unchanged = fs::read(workspace.0.join(PROJECT)).unwrap();
-    for (mode, channel) in [
-        ("mean", 81),
-        ("median", 24),
-        ("minimum", 20),
-        ("maximum", 200),
-        ("range", 180),
-        ("summation", 244),
+    for (mode, channel, single) in [
+        ("mean", 81, [37, 63, 101]),
+        ("median", 24, [37, 63, 101]),
+        ("minimum", 20, [37, 63, 101]),
+        ("maximum", 200, [37, 63, 101]),
+        ("range", 180, [0; 3]),
+        ("summation", 244, [37, 63, 101]),
+        ("standard-deviation", 84, [0; 3]),
+        ("variance", 28, [0; 3]),
+        ("entropy", 255, [0; 3]),
+        ("skewness", 173, [128; 3]),
+        ("kurtosis", 38, [0; 3]),
     ] {
         let rgba = preview(mode, "1");
         assert_eq!(&rgba[..4], &[channel, channel, channel, 255]);
-        if mode != "range" {
-            assert_eq!(&rgba[4..8], &[37, 63, 101, 255]);
-        } else {
-            assert_eq!(&rgba[4..8], &[0, 0, 0, 255]);
-        }
+        assert_eq!(&rgba[4..8], &[single[0], single[1], single[2], 255]);
         assert_eq!(&rgba[12..16], &[0; 4]);
     }
     assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), unchanged);

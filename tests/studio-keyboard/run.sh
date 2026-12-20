@@ -23,7 +23,7 @@ python3 "$script_dir/seed.py" "$binary" "$output"
 port=${LIRIS_KEYBOARD_PORT:-4508}
 origin="http://127.0.0.1:$port"
 session="liris-keyboard-${output##*.}"
-"$binary" studio "$output/project.json" --port "$port" --library "$output/library" > "$output/studio.log" &
+"$binary" studio "$output/project.json" --port "$port" --progress-port 4390 --library "$output/library" > "$output/studio.log" &
 server=$!
 cleanup() {
   playwright-cli -s="$session" close >/dev/null 2>&1 || true

@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use serde::{Deserialize, Serialize};
 
 use super::{Document, Image, Layer, canvas_size};
@@ -25,9 +27,35 @@ pub enum SmartStackMode {
     Range,
     /// Sum the values of each channel, clipping to the channel range.
     Summation,
+    /// Show the spread of sample values in their original channel units.
+    StandardDeviation,
+    /// Show the squared spread in normalized channel units.
+    Variance,
+    /// Show the diversity of channel values relative to the contributor count.
+    Entropy,
+    /// Show the direction and strength of asymmetry around mid-gray.
+    Skewness,
+    /// Show how strongly extreme values dominate the spread.
+    Kurtosis,
 }
 
 impl SmartStackMode {
+    /// All available modes in their display order.
+    pub const ALL: [Self; 12] = [
+        Self::None,
+        Self::Mean,
+        Self::Median,
+        Self::Minimum,
+        Self::Maximum,
+        Self::Range,
+        Self::Summation,
+        Self::StandardDeviation,
+        Self::Variance,
+        Self::Entropy,
+        Self::Skewness,
+        Self::Kurtosis,
+    ];
+
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::None => "none",
@@ -37,6 +65,11 @@ impl SmartStackMode {
             Self::Maximum => "maximum",
             Self::Range => "range",
             Self::Summation => "summation",
+            Self::StandardDeviation => "standard_deviation",
+            Self::Variance => "variance",
+            Self::Entropy => "entropy",
+            Self::Skewness => "skewness",
+            Self::Kurtosis => "kurtosis",
         }
     }
 
@@ -50,10 +83,19 @@ impl SmartStackMode {
             "maximum" | "max" => Ok(Self::Maximum),
             "range" => Ok(Self::Range),
             "summation" => Ok(Self::Summation),
-            _ => Err(
-                "expected stack mode none, mean, median, minimum, maximum, range or summation"
-                    .into(),
-            ),
+            "standard_deviation" | "standard-deviation" => Ok(Self::StandardDeviation),
+            "variance" => Ok(Self::Variance),
+            "entropy" => Ok(Self::Entropy),
+            "skewness" => Ok(Self::Skewness),
+            "kurtosis" => Ok(Self::Kurtosis),
+            _ => Err(format!(
+                "expected stack mode {}",
+                Self::ALL
+                    .iter()
+                    .map(|mode| mode.name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
         }
     }
 
@@ -81,8 +123,65 @@ impl SmartStackMode {
                 max - min
             }
             Self::Summation => sum().min(255) as u8,
+            Self::Entropy => entropy(values),
+            Self::StandardDeviation | Self::Variance | Self::Skewness | Self::Kurtosis => {
+                self.moment(values)
+            }
         }
     }
+
+    fn moment(self, values: &[u8]) -> u8 {
+        let count = values.len() as i64;
+        let sum: i64 = values.iter().map(|&value| i64::from(value)).sum();
+        // Integer residuals avoid subtracting a rounded mean. They also make
+        // reversing the exposure order leave exact ties unchanged.
+        let residuals = values.iter().map(|&value| count * i64::from(value) - sum);
+        let squares = residuals.clone().map(|x| x * x).sum::<i64>();
+        let round_channel = |num, den| -> u8 {
+            let rounded: i64 = (num + den / 2) / den;
+            rounded.min(255) as u8
+        };
+        let n = count as f64;
+        let m2 = squares as f64;
+        match self {
+            Self::StandardDeviation => (m2 / (n * n * n)).sqrt().round() as u8,
+            Self::Variance => round_channel(squares, count * count * count * 255),
+            Self::Skewness if squares == 0 => 128,
+            Self::Skewness => {
+                let cubes = residuals.map(|x| x * x * x).sum::<i64>() as f64;
+                let skew = cubes * n.sqrt() / (m2 * m2.sqrt());
+                (127.5 + 63.75 * skew).round() as u8
+            }
+            Self::Kurtosis if squares == 0 => 0,
+            Self::Kurtosis => {
+                let fourth = residuals.map(|x| (x * x) * (x * x)).sum::<i64>();
+                // With at most twelve u8 values both products fit in i64.
+                round_channel(255 * count * fourth, 10 * squares * squares)
+            }
+            _ => unreachable!("only moment-based modes use this calculation"),
+        }
+    }
+}
+
+fn entropy(values: &mut [u8]) -> u8 {
+    static TERMS: LazyLock<[[f64; MAX_EXPOSURES + 1]; MAX_EXPOSURES + 1]> = LazyLock::new(|| {
+        let mut terms = [[0.0; MAX_EXPOSURES + 1]; MAX_EXPOSURES + 1];
+        for (n, row) in terms.iter_mut().enumerate().skip(2) {
+            let scale = 255.0 / (n as f64).log2();
+            for (count, value) in row.iter_mut().enumerate().take(n + 1).skip(1) {
+                let probability = count as f64 / n as f64;
+                *value = -probability * probability.log2() * scale;
+            }
+        }
+        terms
+    });
+    let row = &TERMS[values.len()];
+    values.sort_unstable();
+    values
+        .chunk_by(|a, b| a == b)
+        .map(|run| row[run.len()])
+        .sum::<f64>()
+        .round() as u8
 }
 
 pub(super) fn validate(document: &Document, mode: SmartStackMode) -> Result<u64, String> {

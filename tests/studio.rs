@@ -16578,3 +16578,73 @@ fn frame_rate_studio_guards_fraction_input_and_persists_numeric_timeline() {
         json!({"numerator":2997,"denominator":100})
     );
 }
+
+#[test]
+fn studio_command_finder_shares_canonical_metadata_and_is_read_only() {
+    let workspace = Workspace::new();
+    workspace.new_project("finder.json");
+    let studio = workspace.serve(&["finder.json"]);
+    let original = fs::read(&studio.project).unwrap();
+    let search = |path: &str| studio.get(path).json();
+
+    for name in [
+        "audio", "canvas", "docs", "draw", "photo", "sculpt", "video",
+    ] {
+        let page = search(&format!("/commands?workspace={name}"));
+        assert_eq!(page["workspace"], name);
+        let rows = page["commands"].as_array().unwrap();
+        assert!(!rows.is_empty());
+        assert!(rows.iter().all(|row| row["workspace"] == name));
+        assert_eq!(rows[0]["rank"], 1);
+        let offset = page["next_offset"].as_u64().unwrap();
+        let next = search(&format!("/commands?workspace={name}&offset={offset}"));
+        assert_eq!(next["commands"][0]["rank"], offset + 1);
+        assert_ne!(rows[0]["verb"], next["commands"][0]["verb"]);
+    }
+
+    let exact = search("/commands?workspace=docs&query=read%20table");
+    assert_eq!(exact["commands"][0]["verb"], "read-table");
+    let photo = search("/commands?query=Photo+library");
+    let row = &photo["commands"][0];
+    assert_eq!(row["workspace"], "photo");
+    assert_eq!(row["verb"], "photos");
+    assert_eq!(row["studio"]["control"], "photo-library");
+    let cli = workspace
+        .liris()
+        .args(["commands", "--workspace", "photo", "--query", "photos"])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    let cli: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    let metadata = cli["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["verb"] == "photos")
+        .unwrap();
+    assert_eq!(row["syntax"], metadata["syntax"]);
+    assert_eq!(row["example"], metadata["example"]);
+    assert!(metadata.get("studio").is_none());
+    assert!(metadata.get("rank").is_none());
+
+    let deletion = search("/commands?workspace=photo&query=remove%20photo");
+    assert_eq!(deletion["commands"][0]["verb"], "remove-photo");
+    assert!(deletion["commands"][0].get("studio").is_none());
+    assert_eq!(search("/commands?query=utterly-nonexistent")["count"], 0);
+    for invalid in [
+        "/commands?workspace=secret",
+        "/commands?workspace=docs&workspace=draw",
+        "/commands?query=%zz",
+        "/commands?offset=-1",
+        "/commands?execute=draw",
+    ] {
+        assert_eq!(studio.get(invalid).status, 400, "{invalid}");
+    }
+    assert_ne!(
+        studio
+            .post("/commands", json!({"verb":"remove-photo"}))
+            .status,
+        200
+    );
+    assert_eq!(fs::read(&studio.project).unwrap(), original);
+}
