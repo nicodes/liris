@@ -541,3 +541,51 @@ fn bypassed_nodes_alias_their_input_in_map_preview_application_and_sbs() {
     assert_ne!(read(&doc, MaterialOutput::Roughness), enabled);
     assert_ne!(read(&doc, MaterialOutput::Roughness), height);
 }
+
+#[test]
+fn sbs_normal_png_uses_lower_code_only_for_neutral_xy() {
+    let mut doc = Document::new(120, 120).unwrap();
+    doc.edit(&[
+        operation(json!({"action":"new","preset":"sbs","name":"Flat swatch"})),
+        operation(
+            json!({"action":"set_node","id":"gradient","spec":{"kind":"value","value":0.375}}),
+        ),
+    ])
+    .unwrap();
+    for (depth, expected) in [
+        (8, vec![127, 127, 255]),
+        (16, vec![127, 255, 127, 255, 255, 255]),
+    ] {
+        let assigned = doc
+            .material_map_png(MaterialOutput::Normal, 4, 3, depth)
+            .unwrap();
+        let node = doc.material_node_png("normal", 4, 3, depth).unwrap();
+        assert_eq!(assigned, node);
+        let (format, pixels) = decode(&assigned);
+        assert_eq!(format.color_type, png::ColorType::Rgb);
+        assert_eq!(pixels, expected.repeat(12));
+    }
+
+    doc.edit(&[operation(json!({"action":"set_node","id":"gradient",
+        "spec":{"kind":"gradient","axis":"horizontal"}}))])
+        .unwrap();
+    let normals = decode(
+        &doc.material_map_png(MaterialOutput::Normal, 16, 16, 16)
+            .unwrap(),
+    )
+    .1;
+    let code = |index: usize| u16::from_be_bytes([normals[index * 2], normals[index * 2 + 1]]);
+    assert!(code(0) > 32768 && code(3) < 32767);
+    assert_eq!((code(1), code(4)), (32767, 32767));
+    assert!(code(2) < code(5));
+
+    doc.edit(&[operation(json!({"action":"set_node","id":"normal",
+        "spec":{"kind":"normal","strength":0.0,"method":"central"}}))])
+        .unwrap();
+    let central = decode(
+        &doc.material_map_png(MaterialOutput::Normal, 4, 3, 16)
+            .unwrap(),
+    )
+    .1;
+    assert_eq!(central, [128, 0, 128, 0, 255, 255].repeat(12));
+}

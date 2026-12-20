@@ -24,6 +24,7 @@ impl Size {
 pub(super) struct Raster {
     pub(super) kind: Signal,
     pub(super) values: Vec<f32>,
+    pub(super) sbs_normal: bool,
 }
 
 pub(super) struct Baked<'a> {
@@ -234,6 +235,13 @@ fn evaluate(spec: &MaterialNode, seed: u32, size: Size, inputs: [Option<&Raster>
     Raster {
         kind: spec.signal(),
         values,
+        sbs_normal: matches!(
+            spec,
+            Normal {
+                method: NormalMethod::Sbs,
+                ..
+            }
+        ),
     }
 }
 
@@ -344,6 +352,16 @@ pub(super) fn sample16(value: f32) -> u16 {
     (value.clamp(0.0, 1.0) * 65_535.0).round() as u16
 }
 
+fn png_sample(map: &Raster, index: usize, value: f32, maximum: u16) -> u16 {
+    // For encoded SBS normals, an exactly neutral tangential component
+    // lands halfway between code values. Use the lower half of that tie.
+    if map.sbs_normal && index % 3 != 2 && value == 0.5 {
+        maximum / 2
+    } else {
+        (stored_value(map.kind, value) * f32::from(maximum)).round() as u16
+    }
+}
+
 pub(super) fn png(map: &Raster, size: Size, depth: u8) -> Result<Vec<u8>, String> {
     let type_ = if map.kind == Signal::Scalar {
         png::ColorType::Grayscale
@@ -355,14 +373,16 @@ pub(super) fn png(map: &Raster, size: Size, depth: u8) -> Result<Vec<u8>, String
             png::BitDepth::Eight,
             map.values
                 .iter()
-                .map(|&value| (stored_value(map.kind, value) * 255.0).round() as u8)
+                .enumerate()
+                .map(|(index, &value)| png_sample(map, index, value, u16::from(u8::MAX)) as u8)
                 .collect::<Vec<_>>(),
         ),
         16 => (
             png::BitDepth::Sixteen,
             map.values
                 .iter()
-                .flat_map(|&value| sample16(stored_value(map.kind, value)).to_be_bytes())
+                .enumerate()
+                .flat_map(|(index, &value)| png_sample(map, index, value, u16::MAX).to_be_bytes())
                 .collect(),
         ),
         _ => return Err("material PNG depth must be 8 or 16 bits".into()),

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: cc337ca2bc529ddad9f0f98f378cbb5190db4bd2bdeb70ebfb85a6a6cc6463d2 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b6faecae40e3e735e5da225fbb07f23b9c35a4250c2a7759576e8c3a93abee2d -->
 
 # Liris
 
@@ -934,6 +934,16 @@ liris sculpt layout-material-nodes glaze.json hdistribute --nodes gradient,color
 Use `left`, `right`, `top`, `bottom`, `hcenter`, `vcenter`, `hdistribute` or `vdistribute`. Alignment uses two or more nodes and moves their selected axis to its minimum, maximum or midpoint. Distribution uses three or more nodes, keeps the endpoints and spaces the interior anchors evenly. Coordinate ties sort by stable node ID. Fractional positions round to the nearest integer, with half ties away from zero. Distribution requires enough room for distinct integer positions.
 
 These operations use saved node anchors. Node card sizes can vary in Studio. Links, output assignments, parameters and rendered maps stay intact. Applying a layout makes one Undo step.
+
+### Export SBS normal maps
+
+Choose the **SBS** method on a **Height to normal** node and assign its output to **Normal**. In **Material graph → 2D map**, choose **Normal**, set the export depth and download PNG.
+
+```text
+liris sculpt export-material-map surface.json normal surface-normal.png --width 256 --height 256 --depth 16 --if-revision 2
+```
+
+SBS mode encodes exactly neutral X and Y at code 127 in an 8-bit PNG or 32767 in a 16-bit PNG. These codes match the tested SBS exchange path. Slopes and OpenGL direction use the existing calculations. The **Central** method keeps its prior quantization. Saved graph parameters and previously baked maps stay as saved. Export or bake again to generate a PNG with this encoding.
 
 ### Leave a project note
 

@@ -225,7 +225,7 @@ pub(super) fn help() -> Value {
         },
         "limits":{"nodes":64,"links":128,"dependency_depth":32,"maximum_map_side":1024,"minimum_preview_size":32,"maximum_preview_size":512},
         "random":"The graph seed controls independent random pixels between zero and the chosen limit. Random sequences can differ between applications.",
-        "map_encoding":"Base color is sRGB RGB. Surface normals are RGB in tangent-space OpenGL orientation (+Y up). Height, roughness and metallic are linear grayscale. Map export supports 8 or 16 bits per channel.",
+        "map_encoding":"Base color is sRGB RGB. Surface normals are RGB in tangent-space OpenGL orientation (+Y up). Height, roughness and metallic are linear grayscale. Map export supports 8 or 16 bits per channel. The SBS normal method encodes exactly neutral X/Y at the lower midpoint code. The Central method retains its existing nearest-value encoding.",
         "preview":"Use read-only PNG requests. An assigned height map can shade the built-in preview if no normal is assigned. The preview uses surface normals and does not displace the mesh.",
         "application":"Bake base color and linear roughness/metallic into editable texture layers. The normal output uses the Sculpt normal-map slot. For an occupied slot use --replace true to replace all texture layers, masks and the normal map on this tile in one undoable edit. Height is exported separately."
     })

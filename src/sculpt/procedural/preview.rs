@@ -166,6 +166,7 @@ fn set_surface(
         let normals = Raster {
             kind: Signal::Normal,
             values: evaluate::normals(size, &height.values, 0.12),
+            sbs_normal: false,
         };
         Some(evaluate::png(&normals, size, 16)?)
     } else {
