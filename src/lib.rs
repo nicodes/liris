@@ -118,6 +118,12 @@ pub use publication::{
     PublicationProofOptions, inspect_indesign, is_indesign_binary,
 };
 use publication::{Publication, PublicationEdit, StoryEdit};
+mod draw_perspective;
+use draw_perspective::DrawPerspective;
+pub use draw_perspective::{
+    DrawPerspectiveEdit, DrawPerspectiveGrid, DrawPlane, DrawProjection,
+    MAX_PERSPECTIVE_PATH_COMMANDS,
+};
 mod design_sketch;
 pub use design_sketch::{PreparedSketchDesign, SKETCH_DESIGN_MAX_BYTES, SketchDesignReport};
 mod penpot;
@@ -326,6 +332,7 @@ pub struct Document {
     motion_frame: Option<timeline::motion_scene::MotionFrame>,
     expressions: Arc<std::collections::BTreeMap<String, timeline::expression::LayerExpressions>>,
     level_controls: Arc<std::collections::BTreeMap<String, LevelControl>>,
+    draw_perspective: Option<DrawPerspective>,
     expression_blur: std::collections::BTreeMap<String, f64>,
     selection: Option<String>,
     assets: Assets,
@@ -400,6 +407,8 @@ struct DocumentData {
     expressions: std::collections::BTreeMap<String, timeline::expression::LayerExpressions>,
     #[serde(default)]
     level_controls: std::collections::BTreeMap<String, LevelControl>,
+    #[serde(default, deserialize_with = "present")]
+    draw_perspective: Option<DrawPerspective>,
     selection: Option<String>,
     #[serde(default)]
     assets: Vec<AssetRecord>,
@@ -567,6 +576,7 @@ impl DocumentData {
             motion_frame: None,
             expressions: Arc::new(data.expressions),
             level_controls: Arc::new(data.level_controls),
+            draw_perspective: data.draw_perspective,
             expression_blur: Default::default(),
             selection: data.selection,
             assets,
@@ -653,6 +663,8 @@ struct DocumentView<'a> {
     expressions: &'a std::collections::BTreeMap<String, timeline::expression::LayerExpressions>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     level_controls: &'a std::collections::BTreeMap<String, LevelControl>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    draw_perspective: Option<&'a DrawPerspective>,
     selection: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assets: Option<&'a Assets>,
@@ -1977,6 +1989,7 @@ impl Document {
             motion_scene: None,
             expressions: Default::default(),
             level_controls: Default::default(),
+            draw_perspective: None,
             selection: None,
             assets: Vec::new(),
             audio: None,
@@ -2215,6 +2228,7 @@ impl Document {
         candidate.validate_multicam()?;
         candidate.validate_motion()?;
         candidate.validate_level_controls()?;
+        candidate.validate_draw_perspective()?;
         candidate.validate_expressions()?;
         candidate.refresh_multicam_base()?;
         candidate.validate_symbols()?;
@@ -2308,6 +2322,7 @@ impl Document {
             motion_scene: self.motion_scene.as_deref(),
             expressions: &self.expressions,
             level_controls: &self.level_controls,
+            draw_perspective: self.draw_perspective.as_ref(),
             selection: self.selection.as_deref(),
             assets: (include_assets && !self.assets.is_empty()).then_some(&self.assets),
             audio: self.audio.as_ref(),
@@ -3295,6 +3310,7 @@ impl Document {
         {
             Arc::make_mut(&mut self.expressions).remove(id);
         }
+        self.remove_draw_attachment(id);
         self.layers.remove(index);
         self.interactions.retain(|interaction| interaction.id != id);
         if self.selection.as_deref() == Some(id) {
@@ -3358,6 +3374,7 @@ impl Document {
         }
         self.validate_motion_guides()?;
         self.validate_level_controls()?;
+        self.validate_draw_perspective()?;
         self.validate_timeline()?;
         if let Some(audio) = &self.audio {
             audio.validate()?;

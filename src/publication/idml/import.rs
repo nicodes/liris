@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use roxmltree::Node;
 
-use crate::publication::story::{MAX_FIXED_LEADING, MAX_STORY_CHARS, MAX_STYLES, runs};
+use crate::publication::story::{
+    DEFAULT_COLUMN_GUTTER_MM, MAX_FIXED_LEADING, MAX_FRAME_COLUMNS, MAX_STORY_CHARS, MAX_STYLES,
+    runs,
+};
 
 use super::{
     Artwork, BASE_STYLE, BaselineMode, FirstBaseline, Frame, LIRIS_BODY, Layout, Margins, NONE, NS,
@@ -841,19 +844,37 @@ fn read_frame(
     }
     let mut padding = 0.0;
     let mut first_baseline = None;
+    let mut column_count = 1;
+    let default_gutter = DEFAULT_COLUMN_GUTTER_MM * super::PT_PER_MM;
+    let mut column_gutter = default_gutter;
     if let Some(set) = child(node, "TextFramePreference") {
-        if number(set, "TextColumnCount", 1.0)? != 1.0
-            || set
-                .attribute("VerticalJustification")
-                .is_some_and(|value| value != "TopAlign")
+        let columns = number(set, "TextColumnCount", 1.0)?;
+        if !(1.0..=MAX_FRAME_COLUMNS as f64).contains(&columns) || columns.fract() != 0.0 {
+            return Err(format!(
+                "IDML text frames require 1 to {MAX_FRAME_COLUMNS} whole columns"
+            ));
+        }
+        column_count = columns as usize;
+        if flag(set, "UseFixedColumnWidth", false)? || flag(set, "UseFlexibleColumnWidth", false)? {
+            return Err("IDML fixed-width and flexible-width text columns are unsupported".into());
+        }
+        if column_count > 1 {
+            if flag(set, "VerticalBalanceColumns", false)? {
+                return Err("Balanced IDML text columns are unsupported".into());
+            }
+            if flag(set, "ColumnRuleOverride", false)? {
+                return Err("IDML text column rules are unsupported".into());
+            }
+        }
+        column_gutter = number(set, "TextColumnGutter", default_gutter)?;
+        if set
+            .attribute("VerticalJustification")
+            .is_some_and(|value| value != "TopAlign")
             || set
                 .attribute("AutoSizingType")
                 .is_some_and(|value| value != "Off")
         {
-            return Err(
-                "multicolumn, auto-sized, and non-top-aligned IDML text frames are unsupported"
-                    .into(),
-            );
+            return Err("Auto-sized and non-top-aligned IDML text frames are unsupported".into());
         }
         let minimum = number(set, "MinimumFirstBaselineOffset", 0.0)?;
         if !(0.0..=8640.0).contains(&minimum) {
@@ -895,6 +916,9 @@ fn read_frame(
             padding = *top;
         }
     }
+    if column_gutter < 0.0 || column_gutter * (column_count - 1) as f64 >= rect.w - 2.0 * padding {
+        return Err("IDML text column gutters must leave room for every column".into());
+    }
     let reference = |name| {
         node.attribute(name)
             .filter(|value| *value != NONE)
@@ -908,6 +932,8 @@ fn read_frame(
             rect,
             padding,
             first_baseline,
+            column_count,
+            column_gutter,
         },
         Link {
             story: reference("ParentStory"),

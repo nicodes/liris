@@ -10,6 +10,7 @@ mod compound_cli;
 mod discovery_cli;
 mod docs_cli;
 mod draw_animation_import_cli;
+mod draw_perspective_cli;
 mod envelope_cli;
 mod extensions_cli;
 mod fonts_cli;
@@ -121,6 +122,9 @@ const DRAW_VERBS: &[&str] = &[
     "points",
     "move-point",
     "preview-simplify-path",
+    "read-perspective",
+    "preview-perspective",
+    "edit-perspective",
     "simplify-path",
     "set",
     "duplicate",
@@ -270,6 +274,11 @@ fn stroke_style_help() -> Value {
 }
 
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
+    if workspace == Workspace::Draw
+        && let Some(description) = draw_perspective_cli::describe(verb)
+    {
+        return Ok(description);
+    }
     if workspace == Workspace::Draw
         && let Some(description) = path_cli::describe(verb)
     {
@@ -5244,6 +5253,9 @@ fn run() -> Result<Option<Value>> {
         && aaf_cli::VERBS.contains(&input[0].as_str())
     {
         return aaf_cli::run(workspace.name(), &input[0], &input[1..]);
+    }
+    if workspace == Workspace::Draw && draw_perspective_cli::VERBS.contains(&input[0].as_str()) {
+        return draw_perspective_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Video && level_controls_cli::VERBS.contains(&input[0].as_str()) {
         return level_controls_cli::run(&input[0], &input[1..]);

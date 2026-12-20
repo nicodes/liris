@@ -21843,6 +21843,186 @@ fn sculpt_dxf_preflights_attaches_and_undoes_inch_model_geometry() {
 }
 
 #[test]
+fn canvas_story_fixed_columns_flow_across_frames_and_round_trip_idml() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("canvas", args);
+    canvas(&["new", PROJECT, "--width", "288", "--height", "288"]);
+    canvas(&[
+        "start-publication",
+        PROJECT,
+        "--width-mm",
+        "76.2",
+        "--height-mm",
+        "76.2",
+        "--layout",
+        "single",
+    ]);
+    canvas(&["add-page", PROJECT, "page-2", "--name", "Continuation"]);
+    canvas(&["set-parent", PROJECT, "parent-a", "--folios", "false"]);
+    canvas(&[
+        "set-story-style",
+        PROJECT,
+        "body",
+        "--size",
+        "16",
+        "--fixed-leading",
+        "21.333333",
+    ]);
+    canvas(&[
+        "add-story",
+        PROJECT,
+        "article",
+        "--name",
+        "Article",
+        "--text",
+        "Aé\nB\nC\nD\nE\nF",
+    ]);
+    canvas(&[
+        "add-story-frame",
+        PROJECT,
+        "first",
+        "--name",
+        "First",
+        "--page",
+        "page-1",
+        "--rect-mm",
+        "10,5,54,14",
+        "--columns",
+        "2",
+        "--column-gutter-mm",
+        "5",
+        "--story",
+        "article",
+        "--first-baseline",
+        "ascent",
+        "--line-spacing",
+        "leading",
+    ]);
+    canvas(&[
+        "add-story-frame",
+        PROJECT,
+        "next",
+        "--name",
+        "Next",
+        "--page",
+        "page-2",
+        "--rect-mm",
+        "10,5,54,55",
+        "--story",
+        "article",
+        "--first-baseline",
+        "ascent",
+        "--line-spacing",
+        "leading",
+    ]);
+    let original = canvas(&["read-stories", PROJECT]);
+    let first = &original["frames"][0];
+    assert_eq!(first["column_count"], 2);
+    assert_eq!(first["column_gutter_mm"], 5.0);
+    assert_eq!(
+        first["column_flows"][0]["range"],
+        json!({"start":0,"end":5})
+    );
+    assert_eq!(first["column_flows"][0]["visible_text"], "Aé\nB\n");
+    assert_eq!(first["column_flows"][1]["visible_text"], "C\nD\n");
+    assert_eq!(first["lines"], 4);
+    assert_eq!(original["frames"][1]["visible_text"], "E\nF");
+    assert_eq!(original["stories"][0]["overset"]["characters"], 0);
+    let revision = original["revision"].as_u64().unwrap().to_string();
+
+    let saved = fs::read(workspace.0.join(PROJECT)).unwrap();
+    for args in [
+        vec!["set-story-frame", PROJECT, "first", "--columns", "41"],
+        vec![
+            "set-story-frame",
+            PROJECT,
+            "first",
+            "--column-gutter-mm",
+            "54",
+        ],
+        vec![
+            "set-story-frame",
+            PROJECT,
+            "first",
+            "--columns",
+            "3",
+            "--if-revision",
+            "0",
+        ],
+        vec![
+            "set-story-frame",
+            PROJECT,
+            "first",
+            "--rect-mm",
+            "10,5,5,14",
+        ],
+    ] {
+        fails(&args);
+    }
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), saved);
+    canvas(&[
+        "export-proof",
+        PROJECT,
+        "columns.pdf",
+        "--if-revision",
+        &revision,
+        "--scale",
+        "3",
+    ]);
+    assert!(
+        fs::read(workspace.0.join("columns.pdf"))
+            .unwrap()
+            .starts_with(b"%PDF-")
+    );
+    canvas(&[
+        "export-idml",
+        PROJECT,
+        "columns.idml",
+        "--if-revision",
+        &revision,
+    ]);
+    canvas(&["import-idml", "reopened.json", "columns.idml"]);
+    let reordered = canvas(&["read-stories", "reopened.json"]);
+    assert_eq!(
+        reordered["frames"][0]["column_flows"],
+        first["column_flows"]
+    );
+    assert_eq!(reordered["frames"][0]["column_count"], 2);
+    assert!((reordered["frames"][0]["column_gutter_mm"].as_f64().unwrap() - 5.0).abs() < 1e-7);
+    assert_eq!(reordered["frames"][1]["visible_text"], "E\nF");
+
+    canvas(&[
+        "set-story-frame",
+        PROJECT,
+        "first",
+        "--columns",
+        "1",
+        "--if-revision",
+        &revision,
+    ]);
+    let single = canvas(&["read-stories", PROJECT]);
+    assert!(single["frames"][0].get("column_flows").is_none());
+    assert_eq!(single["frames"][0]["visible_text"], "Aé\nB\n");
+    canvas(&["export-idml", PROJECT, "single-column.idml"]);
+    canvas(&["import-idml", "single-column.json", "single-column.idml"]);
+    let single_reopened = canvas(&["read-stories", "single-column.json"]);
+    assert!(
+        (single_reopened["frames"][0]["column_gutter_mm"]
+            .as_f64()
+            .unwrap()
+            - 5.0)
+            .abs()
+            < 1e-7
+    );
+    canvas(&["undo", PROJECT]);
+    assert_eq!(
+        canvas(&["read-stories", PROJECT])["frames"],
+        original["frames"]
+    );
+}
+
+#[test]
 fn canvas_story_threads_reflow_and_preserve_exact_overset_manuscripts() {
     let workspace = Workspace::new();
     let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
@@ -34890,4 +35070,133 @@ fn canvas_prototype_overlays_track_foreground_stack_and_preserve_navigation() {
     nested.extend(["--press", "swap"]);
     workspace.workspace_fails("canvas", &nested);
     assert_eq!(fs::read(file).unwrap(), original);
+}
+
+#[test]
+fn draw_perspective_projects_moves_and_releases_editable_straight_paths() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    draw(&["new", PROJECT, "--width", "320", "--height", "220"]);
+    draw(&[
+        "create",
+        PROJECT,
+        "path",
+        "sign",
+        "--x",
+        "151",
+        "--y",
+        "121",
+        "--width",
+        "24",
+        "--height",
+        "18",
+        "--d",
+        "M 0 0 L 24 0 L 24 18 L 0 18 Z",
+    ]);
+    let revision = || workspace.inspect()["revision"].to_string();
+    let edit = |args: Value| {
+        draw(&[
+            "edit-perspective",
+            PROJECT,
+            &args.to_string(),
+            "--if-revision",
+            &revision(),
+        ])
+    };
+    let preview = |args: Value| {
+        draw(&[
+            "preview-perspective",
+            PROJECT,
+            &args.to_string(),
+            "--if-revision",
+            &revision(),
+        ])
+    };
+    let file = workspace.0.join(PROJECT);
+    assert_eq!(
+        draw(&["read-perspective", PROJECT, "--if-revision", &revision()])["perspective"],
+        Value::Null
+    );
+    let original = fs::read(&file).unwrap();
+    workspace.workspace_fails(
+        "draw",
+        &[
+            "read-perspective",
+            PROJECT,
+            r#"{"action":"normal"}"#,
+            "--if-revision",
+            &revision(),
+        ],
+    );
+    assert_eq!(fs::read(&file).unwrap(), original);
+    let preset = edit(json!({"action":"normal"}));
+    let grid = &preset["perspective"]["grid"];
+    assert_eq!(grid["origin"], json!([160.0, 171.6]));
+    assert!((grid["horizon"].as_f64().unwrap() - 92.4).abs() < 1e-10);
+    let attach = json!({"action":"attach","id":"sign","plane":"right"});
+    let unchanged = fs::read(&file).unwrap();
+    let shape = preview(attach.clone());
+    assert_eq!(fs::read(&file).unwrap(), unchanged);
+    let vertices = |plan: &Value, expected: [[f64; 2]; 4]| {
+        let values = plan["projection"]["points"].as_array().unwrap();
+        assert_eq!(values.len(), expected.len());
+        for (p, goal) in values.iter().zip(expected) {
+            for (value, expected) in p.as_array().unwrap().iter().zip(goal) {
+                assert!(
+                    (value.as_f64().unwrap() - expected).abs() < 0.001,
+                    "{value} differs from {expected}"
+                );
+            }
+        }
+    };
+    vertices(
+        &shape,
+        [
+            [151.0, 121.0],
+            [175.0, 116.779],
+            [175.0, 139.0],
+            [151.0, 147.069],
+        ],
+    );
+    workspace.workspace_fails(
+        "draw",
+        &[
+            "edit-perspective",
+            PROJECT,
+            &attach.to_string(),
+            "--if-revision",
+            "0",
+        ],
+    );
+    edit(attach);
+    assert_eq!(
+        workspace.inspect()["draw_perspective"]["attachments"]["sign"]["plane"],
+        "right"
+    );
+    let move_ = json!({"action":"move","id":"sign","from":[151,121],"to":[163,128]});
+    vertices(
+        &preview(move_.clone()),
+        [
+            [163.0, 128.0],
+            [183.815, 123.08],
+            [183.815, 143.888],
+            [163.0, 152.145],
+        ],
+    );
+    edit(move_);
+    let moved = draw(&["inspect", PROJECT, "sign"]);
+    draw(&["export", PROJECT, "attached.svg"]);
+    edit(json!({"action":"release","id":"sign"}));
+    assert_eq!(draw(&["inspect", PROJECT, "sign"]), moved);
+    draw(&["export", PROJECT, "released.svg"]);
+    assert_eq!(
+        fs::read(workspace.0.join("attached.svg")).unwrap(),
+        fs::read(workspace.0.join("released.svg")).unwrap()
+    );
+    draw(&["undo", PROJECT, "--if-revision", &revision()]);
+    assert_eq!(
+        workspace.inspect()["draw_perspective"]["attachments"]["sign"]["plane"],
+        "right"
+    );
+    assert_eq!(draw(&["inspect", PROJECT, "sign"]), moved);
 }

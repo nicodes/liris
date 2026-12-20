@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b65a4452a0c187f817a97d49516f8d7bc7fd4c069f89aa561de2836a0cd3925a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 030d68255a75e6417860c1c507f8e8411a0cd4e9c525579115ff57e61100013c -->
 
 # Liris
 
@@ -420,6 +420,28 @@ liris draw set-text lettering.json headline --axes '{}'
 ```
 
 Use `--axes` on `canvas preview-font` and on the Canvas and Draw commands `add-text`, `set-text` and `text-on-path`. Pass `axes` as an object in a batch edit. Axis tags are case sensitive. Each value must be a finite number within the axis range. The object replaces the previous settings, so omitted tags use the font’s defaults. Omit the option to preserve the current settings when editing the same font. Selecting a different font clears the previous overrides. Each text layer can use its own settings while sharing an embedded font.
+
+### Project a path in perspective
+
+In Draw, select a straight-sided path and open **Perspective grid**. Choose **Use normal grid**, pick a side, and preview before applying the projection. To move the artwork along that plane, give the start and end positions of the drag.
+
+```sh
+liris draw new panel.json --width 320 --height 220
+liris draw create panel.json path sign --x 151 --y 121 --width 24 --height 18 --d 'M 0 0 L 24 0 L 24 18 L 0 18 Z' --fill '#d8542e'
+liris draw edit-perspective panel.json '{"action":"normal"}' --if-revision 1
+liris draw read-perspective panel.json --if-revision 2
+liris draw preview-perspective panel.json '{"action":"attach","id":"sign","plane":"right"}' --if-revision 2
+liris draw edit-perspective panel.json '{"action":"attach","id":"sign","plane":"right"}' --if-revision 2
+liris draw preview-perspective panel.json '{"action":"move","id":"sign","from":[151,121],"to":[163,128]}' --if-revision 3
+liris draw edit-perspective panel.json '{"action":"move","id":"sign","from":[151,121],"to":[163,128]}' --if-revision 3
+liris draw export panel.json attached.svg
+liris draw edit-perspective panel.json '{"action":"release","id":"sign"}' --if-revision 4
+liris draw export panel.json released.svg
+```
+
+The grid has two vanishing points. Choose `left` or `right`. A linked path retains its own plane when the visible grid changes. **Release path** keeps the projected outline. SVG contains the geometry. Keep the native file to edit the grid and attachments.
+
+Use an unlocked top-level path at its original scale, with straight segments and a solid fill or stroke. Curves, groups, live effects, text, transformed paths and animated artwork require separate preparation.
 
 ### Put text on a path
 
@@ -846,6 +868,26 @@ liris canvas export-proof harbour-book.json harbour-spread.pdf --layout spreads 
 The first report shows exactly which text has yet to fit. The second shows the visible range in each frame, counted in Unicode characters. Frame rectangles use x, y, width, height and optional inset in millimetres. Text size is in CSS pixels. The story uses a single style and wraps at whitespace or explicit line breaks.
 
 Choose **Proof** to preview spreads. PDF output uses lossless RGB page images with the physical dimensions of the page or spread. Use `--scale 1`, `2` or `3` for 96, 192 or 288 pixels per inch. Proofs stop if text is overset. Increase the frame size, link another frame or explicitly pass `--allow-overset true` to print the visible portion. The proof is a raster preview and does not contain selectable text or press color separations.
+
+### Flow a story through columns
+
+In Canvas, open the publication’s **Text frames**. Set **Columns** and **Column gutter (mm)** on a frame. The story fills one column from top to bottom before continuing in the next. Leftover text flows to a linked frame or appears in the overset report.
+
+```sh
+liris canvas new column-news.json --width 600 --height 360
+liris canvas start-publication column-news.json --width-mm 150 --height-mm 90 --layout single
+liris canvas set-parent column-news.json parent-a --folios false
+liris canvas add-story-style column-news.json news-body --name "News body" --size 14 --fixed-leading 19 --fill '#164038'
+liris canvas add-story column-news.json walk --name 'The coast path' --style news-body --text 'Begin on the timber path at the edge of the salt marsh. Look for sandpipers on the shore. The path turns under the bridge and climbs to a bench. On a clear morning the island is visible from here.'
+liris canvas add-story-frame column-news.json guide --name Guide --page page-1 --rect-mm 10,12,130,62,2 --story walk --columns 2 --column-gutter-mm 6 --if-revision 4
+liris canvas read-stories column-news.json
+liris canvas set-story-frame column-news.json guide --columns 3 --column-gutter-mm 4 --if-revision 5
+liris canvas export-idml column-news.json column-news.idml
+liris canvas import-idml column-copy.json column-news.idml
+liris canvas read-stories column-copy.json
+```
+
+`column_flows` shows the lines and text assigned to each column. Frames support 1 to 40 equal-width columns with room for the gutters and insets. The default gap is 12 points, about 4.23 mm. Set zero for touching columns. Check the layout after IDML exchange. Balanced columns, fixed or flexible column widths and rules between columns can prevent import.
 
 ### Position the first line in a text frame
 

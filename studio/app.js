@@ -415,6 +415,7 @@ function mount() {
         <button type="button" id="local-extension-open" aria-haspopup="dialog" hidden>${icon('book-open')}Local extensions…</button>
         <button type="button" id="font-collections-open" aria-haspopup="dialog" hidden>${icon('art-text')}Project fonts…</button>
         <button type="button" data-action="draw-appearance-open" aria-haspopup="dialog" hidden>${icon('paintbrush')}Patterns and live effects…</button>
+        <button type="button" data-action="draw-perspective-open" aria-haspopup="dialog" hidden>Perspective grid…</button>
         <button type="button" data-action="draw-compounds-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Compounds and Pathfinder…</button>
         <button type="button" data-action="canvas-components-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Components…</button>
         <button type="button" data-action="sketch-design-open" aria-haspopup="dialog" hidden>${icon('folder-open')}Open Sketch as project…</button>
@@ -786,7 +787,7 @@ function mount() {
       <button type="button" data-action="view-fit:artboard"><span>Fit artboard</span><kbd>0</kbd></button>
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
     </div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -4680,6 +4681,168 @@ async function applyEnvelope(edit, revision) {
   return saved
 }
 
+function drawPerspectiveDialog() {
+  return `<dialog id="draw-perspective-dialog" aria-labelledby="draw-perspective-heading">
+    <header class="video-track-heading"><h2 id="draw-perspective-heading">Perspective grid</h2>
+      <button type="button" data-perspective-close>Close</button></header>
+    <form data-perspective-grid>
+      <fieldset>
+        <legend>Two-point grid</legend>
+        <label>Origin X<input name="originX" type="number" step="any" required></label>
+        <label>Origin Y<input name="originY" type="number" step="any" required></label>
+        <label>Horizon Y<input name="horizon" type="number" step="any" required></label>
+        <label>Grid cell<input name="cell" type="number" min="1" max="10000" step="any" required></label>
+        <label>Left vanishing X<input name="left" type="number" step="any" required></label>
+        <label>Right vanishing X<input name="right" type="number" step="any" required></label>
+        <label>Active plane<select name="plane"><option value="left">Left</option><option value="right">Right</option></select></label>
+        <label class="perspective-visible"><input name="visible" type="checkbox"> Show grid</label>
+        <button type="submit">Save grid</button>
+        <button type="button" data-perspective-normal>Use normal grid</button>
+      </fieldset>
+    </form>
+    <form data-perspective-path hidden>
+      <fieldset>
+        <legend>Project path</legend>
+        <p data-perspective-target></p>
+        <label data-perspective-plane>Plane<select name="plane"><option value="left">Left</option><option value="right">Right</option></select></label>
+        <div class="perspective-move" data-perspective-move hidden>
+          <label>From X<input name="fromX" type="number" step="any"></label>
+          <label>From Y<input name="fromY" type="number" step="any"></label>
+          <label>To X<input name="toX" type="number" step="any"></label>
+          <label>To Y<input name="toY" type="number" step="any"></label>
+        </div>
+        <button type="submit" data-perspective-preview>Preview projection</button>
+        <button type="button" data-perspective-bake disabled>Apply projection</button>
+        <button type="button" data-perspective-release hidden>Release path</button>
+      </fieldset>
+    </form>
+    <svg data-perspective-outline hidden role="img" aria-label="Projected path preview"></svg>
+    <p data-perspective-status role="status"></p>
+    <button type="button" data-perspective-reload>Reload saved grid</button>
+  </dialog>`
+}
+
+function openDrawPerspective() {
+  if (mode!=='draw' || busy) return
+  const dialog = $('#draw-perspective-dialog')
+  const field = name => dialog.querySelector('[data-perspective-'+name+']')
+  const gridForm = field('grid'), pathForm = field('path'), outline = field('outline')
+  const status = field('status'), applyProjection = field('bake')
+  const target = doc.selection
+  let revision = doc.revision, attached, reviewed, pending=false, ticket=0
+  const invalidate = () => {
+    ticket++
+    reviewed = null
+    applyProjection.disabled = true
+    outline.setAttribute('hidden','')
+  }
+  function render() {
+    revision = doc.revision
+    const board = artboards()[0]
+    const center = board.x+board.width*.5
+    const state = doc.draw_perspective
+    const grid = state?.grid ?? {origin:[center,board.y+board.height*.78],horizon:board.y+board.height*.42,
+      left_vp:center-board.width*.48,right_vp:center+board.width*.48,cell:Math.max(1,board.height*.05),visible:true,plane:'left'}
+    const {elements:f} = gridForm
+    f.originX.value = grid.origin[0]; f.originY.value = grid.origin[1]
+    f.horizon.value = grid.horizon; f.cell.value = grid.cell
+    f.left.value = grid.left_vp; f.right.value = grid.right_vp
+    f.visible.checked = grid.visible; f.plane.value = grid.plane
+    const layer = layers.get(target)
+    attached = state?.attachments?.[target]
+    pathForm.hidden = !layer || layer.kind!=='path' || !state || lockedNodes.has(layer.id) || itemLocked(layer)
+    field('target').textContent = layer ? title(layer)+(attached ? ` · ${attached.plane} plane` : '') : ''
+    field('plane').hidden = Boolean(attached)
+    field('move').hidden = !attached
+    field('release').hidden = !attached
+    field('preview').textContent = attached ? 'Preview plane move' : 'Preview projection'
+    pathForm.elements.plane.value = grid.plane
+    if (layer) {
+      pathForm.elements.fromX.value = layer.x; pathForm.elements.toX.value = layer.x
+      pathForm.elements.fromY.value = layer.y; pathForm.elements.toY.value = layer.y
+    }
+    invalidate()
+  }
+  async function run(work) {
+    if (pending) return
+    pending = true
+    status.textContent = ''
+    try { await work() } catch (error) { status.textContent=error.message }
+    finally { pending=false }
+  }
+  const send = (route,edit) => request(projectPrefix+'/'+route,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({revision,edit})})
+  async function edit(change) {
+    await send('edit-draw-perspective',change)
+    await reloadState()
+    render()
+    status.textContent = 'Saved.'
+  }
+  gridForm.onsubmit = event => {
+    event.preventDefault()
+    const f=gridForm.elements
+    run(()=>edit({action:'grid',grid:{origin:[f.originX.valueAsNumber,f.originY.valueAsNumber],horizon:f.horizon.valueAsNumber,
+      cell:f.cell.valueAsNumber,left_vp:f.left.valueAsNumber,right_vp:f.right.valueAsNumber,visible:f.visible.checked,plane:f.plane.value}}))
+  }
+  field('normal').onclick = ()=>run(()=>edit({action:'normal'}))
+  field('close').onclick = ()=>dialog.close()
+  field('reload').onclick = ()=>run(async()=>{ await reloadState(); render(); status.textContent='Grid reloaded.' })
+  field('release').onclick = ()=>run(()=>edit({action:'release',id:target}))
+  pathForm.oninput = invalidate
+  dialog.onclose = invalidate
+  pathForm.onsubmit = event => {
+    event.preventDefault()
+    invalidate()
+    const current = ticket
+    const f=pathForm.elements
+    const change = attached ? {action:'move',id:target,from:[f.fromX.valueAsNumber,f.fromY.valueAsNumber],
+      to:[f.toX.valueAsNumber,f.toY.valueAsNumber]} : {action:'attach',id:target,plane:f.plane.value}
+    run(async()=>{
+      const {projection}=await send('preview-draw-perspective',change)
+      if (!dialog.open || ticket!==current) return
+      const [, ,w,h]=projection.bounds
+      outline.setAttribute('viewBox',`-1 -1 ${w+2} ${h+2}`)
+      outline.replaceChildren(svgEl('path',{d:projection.path,fill:'#7393d422',stroke:'#93b2ff',
+        'stroke-width':1.3,'vector-effect':'non-scaling-stroke','fill-rule':layers.get(target)?.fill_rule??'nonzero'}))
+      outline.removeAttribute('hidden')
+      applyProjection.disabled=false
+      reviewed=change
+      status.textContent=`Projected bounds ${Math.round(w*100)/100} × ${Math.round(h*100)/100} px.`
+    })
+  }
+  applyProjection.onclick=()=>run(()=>reviewed && edit(reviewed))
+  render()
+  status.textContent=''
+  dialog.showModal()
+}
+
+function drawPerspectiveGuide(art,board) {
+  const grid=doc.draw_perspective?.grid
+  if (mode!=='draw' || !grid?.visible) return
+  const [originX,originY]=grid.origin
+  const anchorX=[grid.left_vp,grid.right_vp]
+  const guide=svgEl('g',{'aria-hidden':'true','pointer-events':'none','data-perspective-grid-guide':'','opacity':.55})
+  const line=(x1,y1,x2,y2,stroke)=>guide.append(svgEl('line',{x1,y1,x2,y2,stroke,'stroke-width':1,'vector-effect':'non-scaling-stroke'}))
+  line(board.x,grid.horizon,board.x+board.width,grid.horizon,'#dfd2fc')
+  for (const [index,vp] of anchorX.entries()) {
+    const color=index===0?'#718bff':'#eea16c'
+    const edge=index===0?board.x:board.x+board.width
+    const rows=Math.min(24,Math.ceil((Math.max(board.height,originY-grid.horizon))/grid.cell))
+    for(let row=-rows;row<=rows;row++) {
+      const y=originY+row*grid.cell
+      const across=grid.horizon+(y-grid.horizon)*(edge-vp)/(originX-vp)
+      line(edge,across,originX,y,color)
+    }
+    for(let column=0;column<22;column++) {
+      const amount=(column*grid.cell)/(Math.abs(originX-vp)+column*grid.cell)
+      const x=originX+(vp-originX)*amount
+      const middleY=grid.horizon+(originY-grid.horizon)*(1-amount)
+      line(x,middleY-board.height/2*(1-amount),x,middleY+board.height/3*(1-amount),color)
+    }
+  }
+  art.append(guide)
+}
+
 function drawEnvelopeGuide(art, layer) {
   if (mode !== 'draw' || !layer || envelopeGuide !== layer.id || envelopeSource === layer.id) return
   const mesh = envelopeFor(layer)
@@ -4819,6 +4982,7 @@ function syncWorkspace() {
   $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
   $('#project-menu [data-action="place-smart"]').hidden = !photo
   $('#project-menu [data-action="draw-compounds-open"]').hidden = mode !== 'draw'
+  $('#project-menu [data-action="draw-perspective-open"]').hidden = mode !== 'draw'
   $('#project-menu [data-action="draw-appearance-open"]').hidden = mode !== 'draw'
   for (const control of document.querySelectorAll('[data-vector-pdf], [data-draw-animation]')) control.hidden=mode!=='draw'
   for (const action of ['penpot-open','penpot-place','penpot-refresh','penpot-export','sketch-design-open','sketch-design-export']) {
@@ -5020,6 +5184,8 @@ function storyFrameFields(frame) {
     ${frameField('x_mm','X from trim (mm)')}${frameField('y_mm','Y from trim (mm)')}
     ${frameField('width_mm','Width (mm)',1)}${frameField('height_mm','Height (mm)',1)}
     ${frameField('padding_mm','Inset (mm)')}
+    ${storyInput('column_count','Columns',frame?.column_count ?? 1,'type="number" min="1" max="40" step="1" required')}
+    ${storyInput('column_gutter_mm','Column gutter (mm)',frame?.column_gutter_mm ?? 12*25.4/72,'type="number" min="0" max="420" step="any" required')}
     ${storySelect('first_baseline','First baseline',frame?.first_baseline?.mode ?? 'legacy',
       [['legacy','Canvas default'],['ascent','Ascent'],['cap-height','Cap height'],['x-height','x-height'],['em-box','Em box'],['fixed','Fixed'],['leading','Leading']])}
     ${storyInput('minimum_baseline','Minimum baseline offset (mm)',frame?.first_baseline?.minimum_mm ?? 0,
@@ -5190,6 +5356,7 @@ function storyFormEdit(session, form) {
   const baseline=mode==='legacy' ? (id ? {clear_first_baseline:true} : {}) :
     {first_baseline:{mode,minimum_mm:Number(values.get('minimum_baseline'))}}
   return {action:verb+'_frame',...common,page:values.get('page'),rect,line_spacing:values.get('line_spacing'),
+    column_count:Number(values.get('column_count')),column_gutter_mm:Number(values.get('column_gutter_mm')),
     ...baseline,...(story ? {story} : {})}
 }
 
@@ -29232,6 +29399,7 @@ function draw() {
     art.append(reveal)
     targets.set(layer.id,guide)
   }
+  drawPerspectiveGuide(art,board)
   drawEnvelopeGuide(art, layer)
   const target = targets.get(selectionGroup || layer?.id)
   if (mask && target) {
@@ -31645,6 +31813,7 @@ document.addEventListener('click', async event => {
   else if (action.startsWith('canvas-frame-item-')) canvasFrameItemAction(action)
   else if (['canvas-frame-clear','canvas-frame-discard','canvas-frame-review'].includes(action)) canvasFrameAction(action)
   else if (action === 'group-create') createGroup()
+  else if (action === 'draw-perspective-open') { $('#project-menu').hidePopover(); openDrawPerspective() }
   else if (action === 'draw-compounds-open') drawCompoundPanel?.open(control,value)
   else if (action === 'vector-pdf') vectorPdfPanel?.open(value,control)
   else if (action === 'draw-animation-import') drawAnimationImportPanel?.open(control)

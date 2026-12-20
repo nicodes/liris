@@ -862,6 +862,7 @@ pub(super) fn help() -> Value {
     help["publication_tables"] = crate::canvas::tables::help();
     help["draw_compounds"] = crate::compound_cli::help();
     help["draw_appearance"] = crate::appearance_cli::help();
+    help["draw_perspective"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-draw-perspective","edit":"POST [PROJECT_PREFIX]/edit-draw-perspective","payload":"{revision,edit}","cli_describe":"liris draw describe edit-perspective"});
     help["draw_envelopes"] = crate::envelope_cli::help();
     help["draw_vector_pdf"] = crate::vector_pdf_cli::help();
     help["draw_animation_import"] = crate::draw_animation_import_cli::help();
@@ -3436,6 +3437,32 @@ impl Studio {
             Post::RevisionReview(project, comment) => {
                 revisions::update(self, project.as_deref(), comment, &body)
             }
+            Post::DrawPerspective(project, preview) => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Request {
+                    revision: u64,
+                    edit: liris::DrawPerspectiveEdit,
+                }
+                let (_, path) = self.map_project(project.as_deref())?;
+                let file = ProjectFile::new(path);
+                let request: Request = decode(&body, "Invalid Draw perspective request")?;
+                let result = if preview {
+                    let projection = file
+                        .preview_draw_perspective(request.revision, &request.edit)
+                        .map_err(ApiError::edit)?;
+                    json!({"revision":request.revision,"projection":projection})
+                } else {
+                    let saved = file
+                        .update(
+                            Some(request.revision),
+                            ProjectEdit::DrawPerspective(request.edit),
+                        )
+                        .map_err(ApiError::edit)?;
+                    json!({"revision":saved.revision})
+                };
+                Ok(json_reply(StatusCode::OK, result))
+            }
             Post::LevelControls(project, preview) => {
                 let (_, path) = self.map_project(project.as_deref())?;
                 let file = ProjectFile::new(path);
@@ -5065,6 +5092,7 @@ enum Post {
     SimplifyPath(Option<String>, bool),
     AudioKeys(Option<String>, bool),
     LevelControls(Option<String>, bool),
+    DrawPerspective(Option<String>, bool),
     ActionRecipe(action_recipes::Request),
     PdfUnlock(Option<String>),
     PdfProtect(Option<String>),
@@ -5268,6 +5296,20 @@ impl Post {
                 ));
             }
             return Ok(Self::ProjectHandoff(project.map(str::to_owned)));
+        }
+        if matches!(
+            endpoint,
+            "preview-draw-perspective" | "edit-draw-perspective"
+        ) {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Draw perspective takes a guarded JSON body",
+                ));
+            }
+            return Ok(Self::DrawPerspective(
+                project.map(str::to_owned),
+                endpoint == "preview-draw-perspective",
+            ));
         }
         if matches!(endpoint, "preview-level-control" | "edit-level-controls") {
             if query.is_some() {
@@ -8175,6 +8217,7 @@ where
             liris::MAX_SELECTION_BYTES + 1024,
             "Expected an 8 MiB Liris selection",
         ),
+        Post::DrawPerspective(..) => (JSON, 4096, "Expected bounded Draw perspective options"),
         Post::LevelControls(..) => (JSON, 4096, "Expected bounded audio level control options"),
         Post::AudioKeys(..) => (JSON, 4096, "Expected bounded audio key options"),
         Post::SimplifyPath(..) => (JSON, 4096, "Expected bounded path simplification options"),

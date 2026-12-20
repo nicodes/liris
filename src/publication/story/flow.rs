@@ -233,6 +233,12 @@ pub(super) enum Reason {
 
 #[derive(Debug)]
 pub(super) struct FrameFlow {
+    pub(super) total: ColumnFlow,
+    pub(super) columns: Vec<ColumnFlow>,
+}
+
+#[derive(Debug)]
+pub(super) struct ColumnFlow {
     pub(super) start: usize,
     pub(super) end: usize,
     pub(super) lines: usize,
@@ -522,13 +528,57 @@ impl FrameWriter<'_, '_> {
             (rect.x_mm + rect.padding_mm) * CSS_PX_PER_MM,
             (rect.x_mm + rect.width_mm - rect.padding_mm) * CSS_PX_PER_MM,
         ];
-        let top = (rect.y_mm + rect.padding_mm) * CSS_PX_PER_MM;
-        let bottom = (rect.y_mm + rect.height_mm - rect.padding_mm) * CSS_PX_PER_MM;
+        let vertical = [
+            (rect.y_mm + rect.padding_mm) * CSS_PX_PER_MM,
+            (rect.y_mm + rect.height_mm - rect.padding_mm) * CSS_PX_PER_MM,
+        ];
+        if frame.column_count == 1 {
+            return Ok(FrameFlow {
+                total: self.fill_column(frame, obstacles, cursor, horizontal, vertical)?,
+                columns: Vec::new(),
+            });
+        }
+        let gutter = frame.column_gutter_mm * CSS_PX_PER_MM;
+        let width = (horizontal[1] - horizontal[0] - gutter * (frame.column_count - 1) as f64)
+            / frame.column_count as f64;
+        let mut total = ColumnFlow {
+            start: cursor.offset,
+            end: cursor.offset,
+            lines: 0,
+            fragments: 0,
+            blocked_rows: 0,
+        };
+        let mut columns = Vec::with_capacity(frame.column_count);
+        for index in 0..frame.column_count {
+            let left = horizontal[0] + index as f64 * (width + gutter);
+            let right = if index + 1 == frame.column_count {
+                horizontal[1]
+            } else {
+                left + width
+            };
+            let column = self.fill_column(frame, obstacles, cursor, [left, right], vertical)?;
+            total.end = column.end;
+            total.lines += column.lines;
+            total.fragments += column.fragments;
+            total.blocked_rows += column.blocked_rows;
+            columns.push(column);
+        }
+        Ok(FrameFlow { total, columns })
+    }
+
+    fn fill_column(
+        &mut self,
+        frame: &Frame,
+        obstacles: &[PlacedObstacle],
+        cursor: &mut StoryCursor<'_>,
+        horizontal: [f64; 2],
+        [top, bottom]: [f64; 2],
+    ) -> Result<ColumnFlow, String> {
         let mut y = top;
         let mut first_baseline = frame.first_baseline;
         let style_spacing = frame.line_spacing == LineSpacing::Leading;
         let mut previous_baseline: Option<f64> = None;
-        let mut report = FrameFlow {
+        let mut report = ColumnFlow {
             start: cursor.offset,
             end: cursor.offset,
             lines: 0,

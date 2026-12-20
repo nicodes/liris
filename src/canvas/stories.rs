@@ -42,6 +42,8 @@ const FIRST_BASELINE: (&str, &str, bool, &[&str]) = (
 );
 const LINE_SPACING: (&str, &str, bool, &[&str]) =
     ("line-spacing", "enum", false, &["legacy", "leading"]);
+const COLUMNS: (&str, &str, bool, &[&str]) = ("columns", "whole-number-1-to-40", false, &[]);
+const COLUMN_GUTTER: (&str, &str, bool, &[&str]) = ("column-gutter-mm", "millimeters", false, &[]);
 const BASELINE_MINIMUM: (&str, &str, bool, &[&str]) =
     ("baseline-minimum-mm", "millimeters", false, &[]);
 
@@ -133,6 +135,8 @@ pub(super) const COMMANDS: &[Command] = &[
             FIRST_BASELINE,
             BASELINE_MINIMUM,
             LINE_SPACING,
+            COLUMNS,
+            COLUMN_GUTTER,
         ],
         example: "document.json first --name 'Opening column' --page page-1 --rect-mm 15,20,80,110,2 --story article",
     },
@@ -147,6 +151,8 @@ pub(super) const COMMANDS: &[Command] = &[
             FIRST_BASELINE,
             BASELINE_MINIMUM,
             LINE_SPACING,
+            COLUMNS,
+            COLUMN_GUTTER,
         ],
         example: "document.json first --rect-mm 15,20,80,120,2",
     },
@@ -296,6 +302,16 @@ pub(super) fn run(
     }
     if let Some(spacing) = options.remove("--line-spacing") {
         edit["line_spacing"] = json!(spacing);
+    }
+    if let Some(count) = options.remove("--columns") {
+        edit["column_count"] = json!(
+            count
+                .parse::<usize>()
+                .map_err(|_| "--columns requires a positive whole number")?
+        );
+    }
+    if let Some(gutter) = options.remove("--column-gutter-mm") {
+        edit["column_gutter_mm"] = json!(number(gutter)?);
     }
     if let Some(font) = options.remove("--font") {
         if font == "bundled" {

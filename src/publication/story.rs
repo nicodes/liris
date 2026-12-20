@@ -71,6 +71,25 @@ pub(crate) struct StoryRect {
     pub(super) padding_mm: f64,
 }
 
+pub(crate) const MAX_FRAME_COLUMNS: usize = 40;
+pub(crate) const DEFAULT_COLUMN_GUTTER_MM: f64 = 12.0 * 25.4 / 72.0;
+
+fn one_column() -> usize {
+    1
+}
+
+fn is_one_column(count: &usize) -> bool {
+    *count == one_column()
+}
+
+fn default_column_gutter() -> f64 {
+    DEFAULT_COLUMN_GUTTER_MM
+}
+
+fn is_default_gutter(gutter: &f64) -> bool {
+    (*gutter - DEFAULT_COLUMN_GUTTER_MM).abs() < 1e-12
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Frame {
@@ -82,6 +101,13 @@ struct Frame {
     first_baseline: Option<FirstBaseline>,
     #[serde(default, skip_serializing_if = "LineSpacing::is_legacy")]
     line_spacing: LineSpacing,
+    #[serde(default = "one_column", skip_serializing_if = "is_one_column")]
+    column_count: usize,
+    #[serde(
+        default = "default_column_gutter",
+        skip_serializing_if = "is_default_gutter"
+    )]
+    column_gutter_mm: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -363,6 +389,10 @@ pub(crate) enum StoryEdit {
         first_baseline: Option<FirstBaseline>,
         #[serde(default)]
         line_spacing: LineSpacing,
+        #[serde(default = "one_column")]
+        column_count: usize,
+        #[serde(default = "default_column_gutter")]
+        column_gutter_mm: f64,
     },
     SetFrame {
         id: String,
@@ -378,6 +408,10 @@ pub(crate) enum StoryEdit {
         clear_first_baseline: bool,
         #[serde(default, deserialize_with = "crate::present")]
         line_spacing: Option<LineSpacing>,
+        #[serde(default, deserialize_with = "crate::present")]
+        column_count: Option<usize>,
+        #[serde(default, deserialize_with = "crate::present")]
+        column_gutter_mm: Option<f64>,
     },
     RemoveFrame {
         id: String,
@@ -517,6 +551,21 @@ impl StoryBook {
             {
                 return Err(
                     "story frame rectangles and padding must fit inside their publication page"
+                        .into(),
+                );
+            }
+            if !(1..=MAX_FRAME_COLUMNS).contains(&frame.column_count) {
+                return Err(format!(
+                    "story frames need 1 to {MAX_FRAME_COLUMNS} columns"
+                ));
+            }
+            let gutter = frame.column_gutter_mm;
+            if !gutter.is_finite()
+                || gutter < 0.0
+                || (frame.column_count - 1) as f64 * gutter >= r.width_mm - 2.0 * r.padding_mm
+            {
+                return Err(
+                    "column gutters must be nonnegative and leave room for every text column"
                         .into(),
                 );
             }
@@ -746,6 +795,8 @@ impl StoryBook {
                 story,
                 first_baseline,
                 line_spacing,
+                column_count,
+                column_gutter_mm,
             } => {
                 if let Some(story) = story {
                     let pos = self.story_index(&story)?;
@@ -758,6 +809,8 @@ impl StoryBook {
                     rect,
                     first_baseline,
                     line_spacing,
+                    column_count,
+                    column_gutter_mm,
                 });
             }
             StoryEdit::SetFrame {
@@ -768,6 +821,8 @@ impl StoryBook {
                 first_baseline,
                 clear_first_baseline,
                 line_spacing,
+                column_count,
+                column_gutter_mm,
             } => {
                 if clear_first_baseline && first_baseline.is_some() {
                     return Err("choose a first baseline mode or clear the frame setting".into());
@@ -788,6 +843,12 @@ impl StoryBook {
                 }
                 if let Some(spacing) = line_spacing {
                     frame.line_spacing = spacing;
+                }
+                if let Some(count) = column_count {
+                    frame.column_count = count;
+                }
+                if let Some(gutter) = column_gutter_mm {
+                    frame.column_gutter_mm = gutter;
                 }
             }
             StoryEdit::RemoveFrame { id } => {
@@ -883,9 +944,13 @@ impl StoryBook {
             .iter()
             .map(|frame| {
                 let mut view = serde_json::to_value(frame).expect("story frame is serializable");
+                if frame.column_count > 1 {
+                    view["column_gutter_mm"] = json!(frame.column_gutter_mm);
+                }
                 if let Some(owner) = self.owner(&frame.id) {
                     let story = &self.stories[owner];
-                    let composed = &flow.frames[&frame.id];
+                    let report = &flow.frames[&frame.id];
+                    let composed = &report.total;
                     view["story"] = json!(story.id);
                     view["range"] = json!({
                         "start":story.text[..composed.start].chars().count(),
@@ -895,6 +960,29 @@ impl StoryBook {
                     view["lines"] = json!(composed.lines);
                     view["fragments"] = json!(composed.fragments);
                     view["blocked_rows"] = json!(composed.blocked_rows);
+                    if !report.columns.is_empty() {
+                        let mut offset = story.text[..composed.start].chars().count();
+                        view["column_flows"] = json!(
+                            report
+                                .columns
+                                .iter()
+                                .enumerate()
+                                .map(|(index, column)| {
+                                    let text = &story.text[column.start..column.end];
+                                    let start = offset;
+                                    offset += text.chars().count();
+                                    json!({
+                                        "column":index+1,
+                                        "range":{"start":start,"end":offset},
+                                        "visible_text":text,
+                                        "lines":column.lines,
+                                        "fragments":column.fragments,
+                                        "blocked_rows":column.blocked_rows,
+                                    })
+                                })
+                                .collect::<Vec<_>>()
+                        );
+                    }
                 }
                 view
             })

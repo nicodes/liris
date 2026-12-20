@@ -115,6 +115,8 @@ struct Frame {
     rect: Rect,
     padding: f64,
     first_baseline: Option<FirstBaseline>,
+    column_count: usize,
+    column_gutter: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -292,8 +294,10 @@ impl PreparedIdml {
             let mut edit = json!({"action":"add_frame","id":id,"name":frame.name,
                 "page":board_map[&frame.page],
                 "line_spacing":LineSpacing::Leading,
+                "column_count":frame.column_count,
                 "rect":{"x_mm":r.x/PT_PER_MM,"y_mm":r.y/PT_PER_MM,"width_mm":r.w/PT_PER_MM,"height_mm":r.h/PT_PER_MM,"padding_mm":frame.padding/PT_PER_MM}
             });
+            edit["column_gutter_mm"] = json!(frame.column_gutter / PT_PER_MM);
             if let Some(baseline) = frame.first_baseline {
                 edit["first_baseline"] = json!(baseline);
             }

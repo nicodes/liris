@@ -5,7 +5,7 @@ use std::{
 
 use serde_json::Value;
 
-use crate::publication::story::runs;
+use crate::publication::story::{DEFAULT_COLUMN_GUTTER_MM, runs};
 use crate::publication::{Side, scene::PublicationScene};
 use crate::{Blend, Document, Shape};
 
@@ -141,6 +141,11 @@ pub(super) fn model(document: &Document) -> Result<Layout, String> {
                 first_baseline: frame.get("first_baseline").map(|value| {
                     serde_json::from_value(value.clone()).expect("native first baseline")
                 }),
+                column_count: frame["column_count"].as_u64().unwrap_or(1) as usize,
+                column_gutter: frame["column_gutter_mm"]
+                    .as_f64()
+                    .unwrap_or(DEFAULT_COLUMN_GUTTER_MM)
+                    * PT_PER_MM,
             }
         })
         .collect();
@@ -531,7 +536,15 @@ impl<'a> Writer<'a> {
             Some(BaselineMode::Fixed) => "FixedHeight",
             Some(BaselineMode::Leading) => "LeadingOffset",
         };
-        write!(xml, "<TextFramePreference TextColumnCount=\"1\" VerticalJustification=\"TopAlign\" FirstBaselineOffset=\"{baseline}\"").unwrap();
+        write!(xml, "<TextFramePreference TextColumnCount=\"{}\" VerticalJustification=\"TopAlign\" FirstBaselineOffset=\"{baseline}\"",frame.column_count).unwrap();
+        if frame.column_count > 1 {
+            xml.push_str(" UseFixedColumnWidth=\"false\" UseFlexibleColumnWidth=\"false\" VerticalBalanceColumns=\"false\"");
+        }
+        if frame.column_count > 1
+            || (frame.column_gutter - DEFAULT_COLUMN_GUTTER_MM * PT_PER_MM).abs() > 1e-9
+        {
+            write!(xml, " TextColumnGutter=\"{:.8}\"", frame.column_gutter).unwrap();
+        }
         if let Some(baseline) = frame.first_baseline {
             write!(
                 xml,
