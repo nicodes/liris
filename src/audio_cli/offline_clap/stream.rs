@@ -1,0 +1,97 @@
+use std::io::{self, IsTerminal};
+
+use liris::plugin_bounce::PluginAutomation;
+use serde_json::{Value, json};
+
+use super::{Format, Job, process, selection};
+use crate::{Result, option};
+
+pub(crate) const VERB: &str = "stream-approved-effect";
+
+pub(crate) fn describe() -> Value {
+    json!({
+        "verb":VERB,
+        "syntax":"liris audio stream-approved-effect --vst3 BUNDLE --class-id CID --sha256 HEX --execute true --sample-rate 44100|48000 --frames N [--automation FILE]",
+        "arguments":[],
+        "examples":["liris audio stream-approved-effect --vst3 ./Gain.vst3 --class-id 00000000000000000000000000000001 --sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --execute true --sample-rate 48000 --frames 1024 < authored.pcm > wet.pcm 2> status.ndjson"],
+        "options":[option("vst3","local-vst3-bundle",true),option("class-id","vst3-class-id",true),
+            option("sha256","sha256-hex",true),option("execute","true",true),option("sample-rate","44100|48000",true),
+            option("frames","1-to-ten-seconds-at-sample-rate",true),
+            option("automation","version-1-plugin-automation-json",false)],
+        "platform":"x86-64 GNU/Linux with the supported Bubblewrap and glibc runtime paths",
+        "protocol":{"version":1,"input":"Raw interleaved stereo f32le, exactly the declared frames, then close stdin.",
+            "output":"Raw stereo f32le in the original order. For interactive clients, send one 1024-frame block (or the final short block) and read its exact byte count before sending another. Output is provisional until the process exits successfully and stderr emits complete.",
+            "status":"Two parent-authored NDJSON status lines on standard error, ready and complete. A failed session exits nonzero and has no complete acknowledgment."},
+        "limits":{"block_frames":1024,"input_seconds":10,"startup_or_idle_ms":2000,"worker_reply_ms":250,"session_seconds":30},
+        "scope":"One explicitly selected immutable VST3 effect with one stereo input/output and no reported latency or tail, using offline DSP mode. No device, project, live rack, compensation, post-roll or output file publication."
+    })
+}
+
+pub(super) fn validate_timing(rate: u32, frames: u32) -> Result<()> {
+    if !matches!(rate, 44_100 | 48_000) || !(1..=10 * rate).contains(&frames) {
+        return Err(
+            "VST3 streaming requires 44100 or 48000 Hz and between one frame and ten seconds"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
+    let mut flags = crate::audio::plugin_bounce::flags(args)?;
+    let mut number = |name| {
+        flags
+            .remove(name)
+            .and_then(|value| value.parse::<u32>().ok())
+            .ok_or_else(|| format!("Specify an integer {name}"))
+    };
+    let rate = number("--sample-rate")?;
+    let frames = number("--frames")?;
+    validate_timing(rate, frames)?;
+    let automation = flags.remove("--automation");
+    let (format, path, effect, digest) = selection(flags)?;
+    if format != Format::Vst3 {
+        return Err("Only supported VST3 effects can stream".into());
+    }
+    if io::stdin().is_terminal() || io::stdout().is_terminal() {
+        return Err("Redirect both PCM input and output before streaming an effect".into());
+    }
+    let automation = automation
+        .map(|path| -> Result<PluginAutomation> {
+            let bytes = read_automation(path)?;
+            let automation = PluginAutomation::parse(&bytes)?;
+            automation.validate(frames)?;
+            if automation.format != format
+                || automation.effect != effect
+                || automation.plugin_sha256 != digest
+            {
+                return Err(
+                    "Stream automation does not match the selected VST3 class and SHA-256".into(),
+                );
+            }
+            Ok(automation)
+        })
+        .transpose()?;
+    process(
+        format,
+        path,
+        digest,
+        &effect,
+        Job::Stream {
+            rate,
+            frames,
+            automation: automation.as_ref(),
+        },
+    )?;
+    Ok(None)
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+fn read_automation(path: &str) -> Result<Vec<u8>> {
+    super::linux::read_stream_automation(std::path::Path::new(path))
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))]
+fn read_automation(_: &str) -> Result<Vec<u8>> {
+    Err("VST3 streaming is available only on supported x86-64 GNU/Linux hosts".into())
+}

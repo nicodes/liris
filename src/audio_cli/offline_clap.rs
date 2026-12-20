@@ -16,6 +16,7 @@ use crate::{Result, argument, option};
 pub(super) mod linux;
 
 pub(crate) mod approved;
+pub(crate) mod stream;
 
 pub(super) use liris::plugin_bounce::PluginFormat as Format;
 
@@ -26,6 +27,11 @@ pub(super) enum Job<'a> {
         automation: Option<&'a PluginAutomation>,
     },
     Parameters,
+    Stream {
+        rate: u32,
+        frames: u32,
+        automation: Option<&'a PluginAutomation>,
+    },
 }
 
 pub(super) fn describe(discover: bool) -> Value {
@@ -227,13 +233,22 @@ fn process_cancellable(
     job: Job<'_>,
     _: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>> {
-    if let Job::Bounce {
-        audio,
-        bypass,
-        automation,
-    } = job
-    {
-        let _ = (audio, bypass, automation);
+    match job {
+        Job::Bounce {
+            audio,
+            bypass,
+            automation,
+        } => {
+            let _ = (audio, bypass, automation);
+        }
+        Job::Stream {
+            rate,
+            frames,
+            automation,
+        } => {
+            let _ = (rate, frames, automation);
+        }
+        Job::Parameters => {}
     }
     Err(format!(
         "Offline {} processing and discovery are available only on supported x86-64 GNU/Linux hosts",

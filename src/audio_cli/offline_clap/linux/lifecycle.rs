@@ -55,10 +55,21 @@ impl Startup {
 
     pub(super) fn wait(
         self,
+        launcher: Child,
+        deadline: Instant,
+        label: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Completion {
+        self.run(launcher, deadline, label, cancelled, |_, _| Ok(deadline))
+    }
+
+    pub(super) fn run(
+        self,
         mut launcher: Child,
         deadline: Instant,
         label: &str,
         cancelled: &dyn Fn() -> bool,
+        exchange: impl FnOnce(&mut Child, File) -> Result<Instant, String>,
     ) -> Completion {
         let Self {
             mut info,
@@ -86,11 +97,12 @@ impl Startup {
                 format!("Cannot secure isolated {label} worker: Linux pidfd_send_signal is required ({error})")
             })?;
             check_active(deadline, label, cancelled)?;
-            gate.take()
-                .expect("admission channel")
+            let mut channel = gate.take().expect("admission channel");
+            channel
                 .write_all(&[ADMITTED])
                 .map_err(|error| format!("Cannot release isolated {label} worker: {error}"))?;
             admitted = true;
+            let deadline = exchange(&mut launcher, channel)?;
             loop {
                 check_active(deadline, label, cancelled)?;
                 match launcher

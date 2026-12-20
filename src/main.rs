@@ -303,6 +303,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if workspace == Workspace::Audio && verb == audio::range_audition::VERB {
         return Ok(audio::range_audition::describe());
     }
+    if workspace == Workspace::Audio && verb == audio::approved_stream::VERB {
+        return Ok(audio::approved_stream::describe());
+    }
     if workspace == Workspace::Audio && verb == audio::monitor::VERB {
         return Ok(audio::monitor::describe());
     }
@@ -4411,6 +4414,7 @@ fn help(workspace: Workspace) -> Value {
         help["midi_import"] = audio::midi_import::help();
         help["recording"] = audio::recording::help();
         help["monitoring"] = audio::monitor::describe();
+        help["approved_effect_stream"] = audio::approved_stream::describe();
         help["mixer"] = audio::mixer::help();
         help["midi_export"] = BeatExport::Midi.help();
         help["stem_export"] = BeatExport::Stems.help();
@@ -5787,6 +5791,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Audio && input[0] == audio::range_audition::VERB {
         return audio::range_audition::run(&input[1..]);
+    }
+    if workspace == Workspace::Audio && input[0] == audio::approved_stream::VERB {
+        return audio::approved_stream::run(&input[1..]);
     }
     if workspace == Workspace::Audio && input[0] == audio::monitor::VERB {
         return audio::monitor::run(&input[1..]);

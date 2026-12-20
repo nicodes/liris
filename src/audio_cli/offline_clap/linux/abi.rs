@@ -293,6 +293,7 @@ fn activate(
                 .collect());
         }
         Task::Render { samples, points } => (samples, points),
+        Task::Stream { .. } => return Err("CLAP streaming is unsupported".into()),
     };
     let activate = plugin.activate.ok_or("CLAP effect is missing activate")?;
     let deactivate = plugin

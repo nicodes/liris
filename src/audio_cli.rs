@@ -5,6 +5,7 @@ pub(crate) mod midi_import;
 pub(crate) mod mixer;
 pub(crate) mod monitor;
 pub(crate) mod offline_clap;
+pub(crate) use offline_clap::stream as approved_stream;
 pub(crate) mod plugin_bounce;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 pub(crate) use offline_clap::linux::{
@@ -44,6 +45,7 @@ pub(super) const VERBS: &[&str] = &[
     "place-midi",
     "record-pcm",
     monitor::VERB,
+    approved_stream::VERB,
     "record-midi",
     "midi-info",
     "place",

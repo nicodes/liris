@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: eb8b53bcaa2668b8c3253dd226bcb14a4aa55b3decf8d2f90f7d26b64cbc4444 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: dbf287d90d9d5e8cf676ce05067e02b361c7930f1f9493758f598e13960ad56f -->
 
 # Liris
 
@@ -2732,6 +2732,16 @@ liris audio monitor-pcm --sample-rate 48000 --channels 2 --format f32le --gain-d
 ```
 
 The CLI reads interleaved PCM, writes the monitored samples in the same format and reports input and monitor peaks separately. No device access is required. Omitting the cutoff keeps the dry monitor. The filter adds 16 samples of group delay, with device and browser latency separate from this delay.
+
+### Stream PCM through one approved VST3 effect
+
+On supported x86-64 GNU/Linux, choose one local stereo VST3 class and its exact module SHA-256. Pass explicit execution approval and a declared frame count. The worker keeps the same effect instance across 1,024-frame blocks and allows one shorter final block. Input and output are raw interleaved stereo float32 little-endian at 44.1 or 48 kHz.
+
+```sh
+liris audio stream-approved-effect --vst3 ./Gain.vst3 --class-id 00000000000000000000000000000001 --sha256 "$APPROVED_SHA256" --execute true --sample-rate 48000 --frames 2304 < input.pcm > provisional.pcm 2> status.ndjson
+```
+
+Close input after exactly the declared frames. An interactive client can send one block and read its exact byte count before sending the next. The CLI reports `ready` on standard error after approval and initialization. Keep the streamed PCM only after a zero exit status and the final `complete` acknowledgment. A failure can leave a prefix on stdout. This operation opens no audio devices or project, writes no output file, and refuses effects reporting latency or a tail. The input is limited to ten seconds. Pass `--automation FILE` for the same versioned, identity-matched sample offsets used by an offline VST3 bounce.
 
 ### Work with Broadcast Wave recordings
 

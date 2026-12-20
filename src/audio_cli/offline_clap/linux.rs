@@ -1,5 +1,6 @@
 mod abi;
 mod lifecycle;
+mod stream;
 mod vst3;
 
 use std::{
@@ -12,7 +13,7 @@ use std::{
         unix::{fs::OpenOptionsExt, process::CommandExt},
     },
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -52,6 +53,10 @@ pub(super) enum Task<'a> {
         points: &'a [AutomationPoint],
     },
     Parameters,
+    Stream {
+        frames: u32,
+        points: &'a [AutomationPoint],
+    },
 }
 
 fn metadata_text(chars: impl Iterator<Item = char>, maximum: usize) -> String {
@@ -76,13 +81,23 @@ pub(super) fn process(
         return Err("Offline plug-in render cancelled".into());
     }
     let label = format.name();
-    let (input, timing, bypass, automation) = match job {
+    let (input, timing, bypass, automation, streaming) = match job {
         Job::Bounce {
             audio: (input, rate, frames),
             bypass,
             automation,
-        } => (input, Some((rate, frames)), bypass, automation),
-        Job::Parameters => (&[][..], None, false, None),
+        } => (input, Some((rate, frames)), bypass, automation, false),
+        Job::Parameters => (&[][..], None, false, None, false),
+        Job::Stream {
+            rate,
+            frames,
+            automation,
+        } => {
+            if !matches!(format, Format::Vst3) {
+                return Err("Only supported VST3 effects can stream".into());
+            }
+            (&[][..], Some((rate, frames)), false, automation, true)
+        }
     };
     let (module_path, argument, installed_path) = match format {
         Format::Clap => (path.to_owned(), WORKER_ARGUMENT, c"/plugin.clap"),
@@ -92,23 +107,11 @@ pub(super) fn process(
             c"/plugin.so",
         ),
     };
-    // Inspect the named inode before opening it for reading, avoiding device
-    // opens and ensuring a concurrent rename cannot substitute a different file.
-    let identity = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-        .open(module_path)
-        .map_err(|error| format!("Cannot open local {label} plug-in: {error}"))?;
-    if !identity.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err(match format {
-            Format::Clap => "Offline CLAP requires a local regular .clap file",
-            Format::Vst3 => "Offline VST3 requires a regular module file",
-        }
-        .into());
-    }
-    let plugin = File::open(format!("/proc/self/fd/{}", identity.as_raw_fd()))
-        .map_err(|error| format!("Cannot read the selected {label} plug-in: {error}"))?;
-    let bytes = bounded_read(plugin, MAX_PLUGIN)?;
+    let description = match format {
+        Format::Clap => "Offline CLAP requires a local regular .clap file",
+        Format::Vst3 => "Offline VST3 requires a regular module file",
+    };
+    let bytes = bounded_read(open_regular(&module_path, description)?, MAX_PLUGIN)?;
     if format!("{:x}", Sha256::digest(&bytes)) != expected_digest {
         return Err(format!("{label} plug-in fails its SHA-256 integrity check"));
     }
@@ -185,10 +188,17 @@ pub(super) fn process(
             argument,
             effect,
         ])
-        .stdout(stdout.try_clone().map_err(|e| e.to_string())?)
         .stderr(stderr.try_clone().map_err(|e| e.to_string())?);
+    if streaming {
+        command.stdout(Stdio::piped());
+    } else {
+        command.stdout(stdout.try_clone().map_err(|e| e.to_string())?);
+    }
     if let Some((sample_rate, frames)) = timing {
         command.args([sample_rate.to_string(), frames.to_string()]);
+        if streaming {
+            command.arg("stream-v1");
+        }
     } else {
         command.arg("parameters");
     }
@@ -210,11 +220,20 @@ pub(super) fn process(
     if cancelled() {
         return Err("Offline plug-in render cancelled".into());
     }
-    let expires = Instant::now() + DEADLINE;
+    let started = Instant::now();
+    let expires = started + if streaming { stream::IDLE } else { DEADLINE };
     let child = command
         .spawn()
         .map_err(|error| format!("Offline {label} could not start isolated Bubblewrap: {error}"))?;
-    match startup.wait(child, expires, label, cancelled) {
+    let result = if streaming {
+        let (rate, frames) = timing.expect("stream timing");
+        startup.run(child, expires, label, cancelled, |child, input| {
+            stream::exchange(child, input, rate, frames, started)
+        })
+    } else {
+        startup.wait(child, expires, label, cancelled)
+    };
+    match result {
         lifecycle::Completion::Exited(status) if status.success() => {}
         lifecycle::Completion::Exited(status) => {
             let mut stderr = stderr;
@@ -233,7 +252,28 @@ pub(super) fn process(
                 detail.trim()
             ));
         }
-        lifecycle::Completion::Failed(error) => return Err(error),
+        lifecycle::Completion::Failed(error) => {
+            if !streaming {
+                return Err(error);
+            }
+            let mut stderr = stderr;
+            rewind(&mut stderr)?;
+            let mut detail = Vec::new();
+            stderr
+                .take(1536)
+                .read_to_end(&mut detail)
+                .map_err(|e| e.to_string())?;
+            let clean: String = String::from_utf8_lossy(&detail)
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .collect();
+            return Err(format!("{error}. {}", clean.trim()));
+        }
+    }
+    if streaming {
+        let (rate, frames) = timing.expect("stream timing");
+        stream::complete(rate, frames, started)?;
+        return Ok(Vec::new());
     }
     let mut stdout = stdout;
     rewind(&mut stdout)?;
@@ -244,6 +284,29 @@ pub(super) fn process(
     } else {
         bounded_read(stdout, PLUGIN_CATALOG_MAX_BYTES)
     }
+}
+
+pub(super) fn read_stream_automation(path: &Path) -> Result<Vec<u8>> {
+    let file = open_regular(path, "Stream automation must be a regular file")?;
+    bounded_read(file, PLUGIN_AUTOMATION_MAX_BYTES)
+}
+
+fn open_regular(path: &Path, description: &str) -> Result<File> {
+    // Verify the inode before opening it, including for device paths and races.
+    let identity = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|error| format!("{description}: {error}"))?;
+    if !identity
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
+        return Err(description.into());
+    }
+    File::open(format!("/proc/self/fd/{}", identity.as_raw_fd()))
+        .map_err(|error| format!("{description}: {error}"))
 }
 
 fn rewind(file: &mut File) -> Result<()> {
@@ -320,16 +383,15 @@ pub(crate) fn worker(args: &[String]) -> Result<()> {
         return serde_json::to_writer(io::stdout().lock(), &parameters)
             .map_err(|error| error.to_string());
     }
-    let [rate, frames] = mode else {
-        return Err("Invalid offline plug-in worker operation".into());
+    let (rate, frames, streaming) = match mode {
+        [rate, frames] => (rate, frames, false),
+        [rate, frames, mode] if mode == "stream-v1" && argument == VST3_WORKER_ARGUMENT => {
+            (rate, frames, true)
+        }
+        _ => return Err("Invalid offline plug-in worker operation".into()),
     };
     let rate = rate.parse().map_err(|_| "Invalid plug-in sample rate")?;
     let frames = frames.parse().map_err(|_| "Invalid plug-in frame count")?;
-    let mut input = bounded_read(
-        File::open("/input.wav").map_err(|error| error.to_string())?,
-        PLUGIN_BOUNCE_MAX_WAV,
-    )?;
-    let offset = validate_offline_wav(&input, rate, frames)?;
     let automation = bounded_read(
         File::open("/automation.json").map_err(|error| error.to_string())?,
         PLUGIN_AUTOMATION_MAX_BYTES,
@@ -352,6 +414,16 @@ pub(crate) fn worker(args: &[String]) -> Result<()> {
     let points = automation
         .as_ref()
         .map_or(&[][..], |document| document.points.as_slice());
+    if streaming {
+        super::stream::validate_timing(rate, frames)?;
+        vst3::render(effect, rate, Task::Stream { frames, points })?;
+        return Ok(());
+    }
+    let mut input = bounded_read(
+        File::open("/input.wav").map_err(|error| error.to_string())?,
+        PLUGIN_BOUNCE_MAX_WAV,
+    )?;
+    let offset = validate_offline_wav(&input, rate, frames)?;
     let task = Task::Render {
         samples: &mut input[offset..],
         points,

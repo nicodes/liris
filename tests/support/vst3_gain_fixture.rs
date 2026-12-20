@@ -217,8 +217,16 @@ extern "C" fn reference(_: Pointer) -> u32 {
     1
 }
 extern "C" fn class_count(_: Pointer) -> i32 {
-    3
+    4
 }
+extern "C" fn fixture_tail(_: Pointer) -> u32 {
+    if SELECTED.load(Ordering::Relaxed) == 5 {
+        256
+    } else {
+        0
+    }
+}
+
 extern "C" fn zero(_: Pointer) -> u32 {
     0
 }
@@ -287,7 +295,7 @@ static PROCESSOR: Processor = Processor {
     setup,
     processing: switch,
     process,
-    tail: zero,
+    tail: fixture_tail,
 };
 static FACTORY_OBJECT: &Factory = &FACTORY;
 static COMPONENT_OBJECT: &Component = &COMPONENT;
@@ -308,7 +316,7 @@ unsafe extern "C" fn factory_info(_: Pointer, info: *mut FactoryInfo) -> i32 {
 }
 
 unsafe extern "C" fn read_class(_: Pointer, index: i32, info: *mut ClassInfo) -> i32 {
-    if !(0..3).contains(&index) {
+    if !(0..4).contains(&index) {
         return 1;
     }
     let mut category = [0; 32];
@@ -317,7 +325,7 @@ unsafe extern "C" fn read_class(_: Pointer, index: i32, info: *mut ClassInfo) ->
     name[..12].copy_from_slice(b"Fixture Gain");
     unsafe {
         info.write(ClassInfo {
-            id: class(index as u8 + 1),
+            id: class(if index == 3 { 5 } else { index as u8 + 1 }),
             cardinality: 1,
             category,
             name,
@@ -329,7 +337,7 @@ unsafe extern "C" fn read_class(_: Pointer, index: i32, info: *mut ClassInfo) ->
 unsafe extern "C" fn create(_: Pointer, id: *const Id, _: *const Id, output: *mut Pointer) -> i32 {
     let id = unsafe { *id };
     let value = id[15];
-    if !(1..=3).contains(&value) || id != class(value) {
+    if !matches!(value, 1..=3 | 5) || id != class(value) {
         return 1;
     }
     SELECTED.store(value, Ordering::Relaxed);

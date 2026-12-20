@@ -22,7 +22,7 @@ const UNKNOWN: Id = id([0x00000000, 0x00000000, 0xc0000000, 0x00000046]);
 const STEREO: u64 = 3;
 const OFFLINE: i32 = 2;
 const SAMPLE32: i32 = 0;
-const BLOCK: usize = 1024;
+pub(super) const BLOCK: usize = 1024;
 
 const fn id(words: [u32; 4]) -> Id {
     let a = words[0].to_be_bytes();
@@ -319,9 +319,27 @@ fn process_factory(
         Task::Parameters => automation::discover(&factory, &component, host),
         Task::Render { samples, points } => {
             automation::validate(&factory, &component, host, points)
-                .and_then(|()| setup_component(&component, rate, samples, points))
+                .and_then(|()| {
+                    setup_component(&component, rate, |processor| {
+                        process_blocks(processor, samples, points)
+                    })
+                })
                 .map(|()| Vec::new())
         }
+        Task::Stream { frames, points } => automation::validate(&factory, &component, host, points)
+            .and_then(|()| {
+                setup_component(&component, rate, |processor| {
+                    check_live_shape(processor)?;
+                    super::stream::worker_blocks(frames, |start, block| {
+                        let first = points.partition_point(|point| point.sample < start);
+                        let end = start + (block.len() / 8) as u32;
+                        let last = points.partition_point(|point| point.sample < end);
+                        process_block(processor, block, start, &points[first..last])?;
+                        check_live_shape(processor)
+                    })
+                })
+            })
+            .map(|()| Vec::new()),
     };
     let terminated = check(
         unsafe { (table.terminate)(component.raw()) },
@@ -335,8 +353,7 @@ fn process_factory(
 fn setup_component(
     component: &Interface<Component>,
     rate: u32,
-    samples: &mut [u8],
-    points: &[AutomationPoint],
+    run: impl FnOnce(&Interface<Processor>) -> Result<()>,
 ) -> Result<()> {
     let table = component.table();
     let raw = component.raw();
@@ -405,7 +422,7 @@ fn setup_component(
         unsafe { (table.set_active)(raw, 1) },
         "activate offline processing",
     )?;
-    let result = process_active(&processor, samples, points);
+    let result = process_active(&processor, run);
     let deactivated = check(
         unsafe { (table.set_active)(raw, 0) },
         "deactivate offline processing",
@@ -415,19 +432,16 @@ fn setup_component(
 
 fn process_active(
     processor: &Interface<Processor>,
-    samples: &mut [u8],
-    points: &[AutomationPoint],
+    run: impl FnOnce(&Interface<Processor>) -> Result<()>,
 ) -> Result<()> {
     let dsp = processor.table();
     let raw = processor.raw();
-    if unsafe { (dsp.latency)(raw) } != 0 || unsafe { (dsp.tail)(raw) } != 0 {
-        return Err("VST3 effect must have no reported latency or tail".into());
-    }
+    check_live_shape(processor)?;
     check(
         unsafe { (dsp.set_processing)(raw, 1) },
         "start offline processing",
     )?;
-    let result = process_blocks(processor, samples, points);
+    let result = run(processor);
     let stopped = check(
         unsafe { (dsp.set_processing)(raw, 0) },
         "stop offline processing",
@@ -435,13 +449,20 @@ fn process_active(
     result.and(stopped)
 }
 
+fn check_live_shape(processor: &Interface<Processor>) -> Result<()> {
+    let dsp = processor.table();
+    let raw = processor.raw();
+    if unsafe { (dsp.latency)(raw) } != 0 || unsafe { (dsp.tail)(raw) } != 0 {
+        return Err("VST3 effect must have no reported latency or tail".into());
+    }
+    Ok(())
+}
+
 fn process_blocks(
     processor: &Interface<Processor>,
     samples: &mut [u8],
     points: &[AutomationPoint],
 ) -> Result<()> {
-    let mut dry = [[0.0_f32; BLOCK]; 2];
-    let mut wet = [[0.0_f32; BLOCK]; 2];
     let mut pending = points;
     for (index, block) in samples.chunks_mut(BLOCK * 8).enumerate() {
         let frames = block.len() / 8;
@@ -449,56 +470,69 @@ fn process_blocks(
         let count = pending.partition_point(|point| point.sample < start + frames as u32);
         let (block_points, remaining) = pending.split_at(count);
         pending = remaining;
-        let mut changes = automation::Changes::new(block_points, start);
-        for (frame, stereo) in block.chunks_exact(8).enumerate() {
-            dry[0][frame] = f32::from_le_bytes(stereo[..4].try_into().expect("float sample"));
-            dry[1][frame] = f32::from_le_bytes(stereo[4..].try_into().expect("float sample"));
-        }
-        let mut input = dry.each_mut().map(|channel| channel.as_mut_ptr());
-        let mut output = wet.each_mut().map(|channel| {
-            channel[..frames].fill(f32::NAN);
-            channel.as_mut_ptr()
-        });
-        let mut source = AudioBuffers {
-            channels: 2,
-            silence: 0,
-            planes: input.as_mut_ptr(),
-        };
-        let mut destination = AudioBuffers {
-            channels: 2,
-            silence: 0,
-            planes: output.as_mut_ptr(),
-        };
-        let mut data = ProcessData {
-            mode: OFFLINE,
-            sample_size: SAMPLE32,
-            frames: frames as i32,
-            input_count: 1,
-            output_count: 1,
-            input: &mut source,
-            output: &mut destination,
-            input_parameters: changes.raw(),
-            output_parameters: null_mut(),
-            input_events: null_mut(),
-            output_events: null_mut(),
-            context: null_mut(),
-        };
-        check(
-            unsafe { (processor.table().process)(processor.raw(), &mut data) },
-            "render an audio block",
-        )?;
-        for (frame, stereo) in block.chunks_exact_mut(8).enumerate() {
-            for (channel, bytes) in stereo.chunks_exact_mut(4).enumerate() {
-                let sample = if destination.silence & (1 << channel) != 0 {
-                    0.0
-                } else {
-                    wet[channel][frame]
-                };
-                if !sample.is_finite() {
-                    return Err("VST3 effect returned incomplete or non-finite audio".into());
-                }
-                bytes.copy_from_slice(&sample.to_le_bytes());
+        process_block(processor, block, start, block_points)?;
+    }
+    Ok(())
+}
+
+fn process_block(
+    processor: &Interface<Processor>,
+    block: &mut [u8],
+    start: u32,
+    block_points: &[AutomationPoint],
+) -> Result<()> {
+    let mut dry = [[0.0_f32; BLOCK]; 2];
+    let mut wet = [[0.0_f32; BLOCK]; 2];
+    let frames = block.len() / 8;
+    let mut changes = automation::Changes::new(block_points, start);
+    for (frame, stereo) in block.chunks_exact(8).enumerate() {
+        dry[0][frame] = f32::from_le_bytes(stereo[..4].try_into().expect("float sample"));
+        dry[1][frame] = f32::from_le_bytes(stereo[4..].try_into().expect("float sample"));
+    }
+    let mut input = dry.each_mut().map(|channel| channel.as_mut_ptr());
+    let mut output = wet.each_mut().map(|channel| {
+        channel[..frames].fill(f32::NAN);
+        channel.as_mut_ptr()
+    });
+    let mut source = AudioBuffers {
+        channels: 2,
+        silence: 0,
+        planes: input.as_mut_ptr(),
+    };
+    let mut destination = AudioBuffers {
+        channels: 2,
+        silence: 0,
+        planes: output.as_mut_ptr(),
+    };
+    let mut data = ProcessData {
+        mode: OFFLINE,
+        sample_size: SAMPLE32,
+        frames: frames as i32,
+        input_count: 1,
+        output_count: 1,
+        input: &mut source,
+        output: &mut destination,
+        input_parameters: changes.raw(),
+        output_parameters: null_mut(),
+        input_events: null_mut(),
+        output_events: null_mut(),
+        context: null_mut(),
+    };
+    check(
+        unsafe { (processor.table().process)(processor.raw(), &mut data) },
+        "render an audio block",
+    )?;
+    for (frame, stereo) in block.chunks_exact_mut(8).enumerate() {
+        for (channel, bytes) in stereo.chunks_exact_mut(4).enumerate() {
+            let sample = if destination.silence & (1 << channel) != 0 {
+                0.0
+            } else {
+                wet[channel][frame]
+            };
+            if !sample.is_finite() {
+                return Err("VST3 effect returned incomplete or non-finite audio".into());
             }
+            bytes.copy_from_slice(&sample.to_le_bytes());
         }
     }
     Ok(())

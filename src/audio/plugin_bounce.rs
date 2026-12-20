@@ -482,7 +482,16 @@ pub fn validate_offline_wav(wav: &[u8], sample_rate: u32, frames: u32) -> Result
     if wav.len() != expected.len() + frames as usize * 8 || !wav.starts_with(&expected) {
         return Err("Offline plug-in audio must be canonical stereo float WAV with the requested sample rate and length".into());
     }
-    if wav[expected.len()..].chunks_exact(4).any(|sample| {
+    validate_offline_pcm(&wav[expected.len()..])?;
+    Ok(expected.len())
+}
+
+/// Validate stereo little-endian float PCM for an isolated native effect.
+pub fn validate_offline_pcm(samples: &[u8]) -> Result<(), String> {
+    if !samples.len().is_multiple_of(8) {
+        return Err("Offline plug-in audio requires complete stereo f32le frames".into());
+    }
+    if samples.chunks_exact(4).any(|sample| {
         let sample = f32::from_le_bytes(sample.try_into().expect("32-bit sample"));
         !sample.is_finite() || sample.abs() > OFFLINE_MAX_AMPLITUDE
     }) {
@@ -491,7 +500,7 @@ pub fn validate_offline_wav(wav: &[u8], sample_rate: u32, frames: u32) -> Result
                 .into(),
         );
     }
-    Ok(expected.len())
+    Ok(())
 }
 
 impl Document {

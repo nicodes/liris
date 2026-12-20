@@ -35192,7 +35192,7 @@ fn audio_vst3_worker_processes_only_the_pinned_effect_and_keeps_failed_outputs_a
     let bundle = ws.0.join("Fixture.vst3/Contents");
     fs::create_dir_all(bundle.join("Resources")).unwrap();
     fs::create_dir_all(bundle.join("x86_64-linux")).unwrap();
-    let classes: Vec<_> = (1..=4).map(|index| json!({
+    let classes: Vec<_> = (1..=5).map(|index| json!({
         "CID":format!("{index:032X}"),"Category":"Audio Module Class","Name":"Fixture Gain","Sub Categories":["Fx"]
     })).collect();
     fs::write(
@@ -35466,6 +35466,75 @@ fn audio_vst3_worker_processes_only_the_pinned_effect_and_keeps_failed_outputs_a
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(stderr.contains(error), "{file}: {stderr}");
         assert!(!ws.0.join(file).exists(), "{file} appeared after failure");
+    }
+
+    let stream = |id: u32, execute: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_liris"))
+            .current_dir(&ws.0)
+            .args([
+                "audio",
+                "stream-approved-effect",
+                "--vst3",
+                "Fixture.vst3",
+                "--class-id",
+                &format!("{id:032X}"),
+                "--sha256",
+                &digest,
+                "--execute",
+                execute,
+                "--sample-rate",
+                "48000",
+                "--frames",
+                "1025",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let dry: Vec<_> = [0.5_f32.to_le_bytes(), (-0.25_f32).to_le_bytes()]
+            .into_iter()
+            .flatten()
+            .cycle()
+            .take(1025 * 8)
+            .collect();
+        let _ = std::io::Write::write_all(&mut input, &dry);
+        drop(input);
+        child.wait_with_output().unwrap()
+    };
+    let streamed = stream(1, "true");
+    assert!(
+        streamed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&streamed.stderr)
+    );
+    let expected: Vec<_> = [0.25_f32.to_le_bytes(), (-0.125_f32).to_le_bytes()]
+        .into_iter()
+        .flatten()
+        .cycle()
+        .take(1025 * 8)
+        .collect();
+    assert_eq!(streamed.stdout, expected);
+    let events: Vec<Value> = String::from_utf8_lossy(&streamed.stderr)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(events[0]["status"], "ready");
+    assert_eq!(events[1]["status"], "complete");
+    assert_eq!(events[1]["frames"], 1025);
+    for (id, execute, expected) in [
+        (1, "false", "execute"),
+        (2, "true", "closed"),
+        (3, "true", "timed out"),
+        (5, "true", "no reported latency or tail"),
+    ] {
+        let failed = stream(id, execute);
+        assert!(!failed.status.success());
+        assert!(failed.stdout.is_empty());
+        let diagnostic = String::from_utf8_lossy(&failed.stderr);
+        assert!(diagnostic.contains(expected), "{id}: {diagnostic}");
+        assert!(!diagnostic.contains(r#""complete""#), "{id}: {diagnostic}");
     }
 }
 
