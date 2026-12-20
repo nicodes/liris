@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 88d9f726bf5faf0bdd0fb1ce0b847d307eb6f4bbdae4f1b585edec0af41969a9 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 852c17ea2324ad16d15a30a8fcf0ace85d38d7354982dca0fad4cc36251d9813 -->
 
 # Liris
 
@@ -3117,6 +3117,20 @@ liris video preview-recording episode.json host --time 2/5 --duration-ms 500 --o
 ```
 
 The source time refers to the original recording. A clip can move to a different point in the episode without changing those source bounds. After accepting a choice, lock it to keep it in place during further editing. Use **Apply approved choices** once all the decisions are ready.
+
+### Assemble a local episode folder
+
+Open **Render episode** and choose **Package locally** on a completed job. Enter a new folder name, optionally choose a saved Photo cover, and press **Inspect package**. Review the files, omissions and blocking issues. **Export package** creates the folder beside the project. It leaves an existing destination untouched.
+
+Use `list-episode-renders` to find a completed job. Replace `JOB_ID` with its identifier. The following example uses revision 22 of the current project and revision 0 of the saved thumbnail.
+
+```text
+liris video list-episode-renders episode.json
+liris video inspect-episode-package episode.json JOB_ID Review --if-revision 22 --media-root originals --thumbnail cover.json --thumbnail-revision 0
+liris video export-episode-package episode.json JOB_ID Review --if-revision 22 --media-root originals --thumbnail cover.json --thumbnail-revision 0
+```
+
+The saved render revision determines the movie, chapters, caption text and public copy. Use a thumbnail created from that same approved episode. Omit both thumbnail flags to export without a cover. Look in `manifest.json` for byte counts, SHA-256 digests and explanations of omitted files. The package includes `master.mp4`, `metadata.json`, `chapters.txt`, and available `captions.srt`, `captions.vtt` and `thumbnail.png`. Nothing is uploaded.
 
 ### Open a short QuickTime movie
 

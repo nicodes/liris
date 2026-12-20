@@ -399,7 +399,7 @@ const EpisodeStudio = (() => {
     const requestAt = async (time, duration_ms) => {
       const response = await fetch(`${origin.prefix}/recording-preview?revision=${revision}`, {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({id, time:`${time}/1000000`, duration_ms, representation:'original'}),
+        body:JSON.stringify({id, time:`${time}/1000000`, duration_ms}),
         signal:controller.signal,
       })
       if (response.status === 409 && current()) {

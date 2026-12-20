@@ -137,6 +137,350 @@ fn episode_full_range_quicktime_round_trips_into_delivery_preset() {
 }
 
 #[test]
+fn episode_package_exports_verified_pinned_public_assets_and_refuses_changed_inputs() {
+    use sha2::{Digest, Sha256};
+    let workspace = Workspace::new();
+    let ffmpeg = std::env::var_os("LIRIS_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+    let ffprobe = std::env::var_os("LIRIS_FFPROBE").unwrap_or_else(|| "ffprobe".into());
+    if [&ffmpeg, &ffprobe].iter().any(|codec| {
+        !Command::new(codec)
+            .arg("-version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+    }) {
+        return;
+    }
+    assert!(
+        Command::new(&ffmpeg)
+            .current_dir(&workspace.0)
+            .args([
+                "-hide_banner",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=96x64:rate=24",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=413:sample_rate=48000",
+                "-t",
+                "2",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1",
+                "-c:a",
+                "aac",
+                "original.mp4"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let media_root = workspace.0.to_str().unwrap();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", PROJECT, "--width", "96", "--height", "64"]);
+    video(&["set-timeline", PROJECT, "--fps", "24", "--frames", "48"]);
+    video(&[
+        "attach-recording",
+        PROJECT,
+        "original.mp4",
+        "--media-root",
+        media_root,
+        "--id",
+        "shot",
+        "--if-revision",
+        "1",
+    ]);
+    let revision = || video(&["inspect", PROJECT])["revision"].to_string();
+    let proposal = json!({"brief":{"audience":"PRIVATE_AUDIENCE","target_duration_us":1_000_000},"clips":[
+        {"id":"shot","source":{"recording":"shot","start_us":0,"end_us":1_000_000},"reason":"PRIVATE_EDITOR_REASON"}
+    ]});
+    video(&[
+        "save-episode-draft",
+        PROJECT,
+        "--spec",
+        &proposal.to_string(),
+        "--if-revision",
+        &revision(),
+    ]);
+    video(&[
+        "edit-episode-choice",
+        PROJECT,
+        "--spec",
+        r#"{"action":"decide","id":"shot","decision":"accepted"}"#,
+        "--if-revision",
+        &revision(),
+    ]);
+    video(&["apply-episode", PROJECT, "--if-revision", &revision()]);
+    let render = |name: &str| {
+        let queued = video(&[
+            "queue-episode-render",
+            PROJECT,
+            "--filename",
+            name,
+            "--if-revision",
+            &revision(),
+        ]);
+        let id = queued["job"]["id"].as_str().unwrap().to_owned();
+        let run = video(&[
+            "run-episode-render",
+            PROJECT,
+            &id,
+            "--media-root",
+            media_root,
+        ]);
+        assert_eq!(run["job"]["status"], "done", "{run}");
+        id
+    };
+    let silent = render("silent.mp4");
+    let package = |verb: &str, id: &str, folder: &str, rev: &str, thumbnail: bool| {
+        let mut args = vec![
+            verb,
+            PROJECT,
+            id,
+            folder,
+            "--if-revision",
+            rev,
+            "--media-root",
+            media_root,
+        ];
+        if thumbnail {
+            args.extend(["--thumbnail", "cover.json", "--thumbnail-revision", "0"]);
+        }
+        video(&args)
+    };
+    let inspected = package(
+        "inspect-episode-package",
+        &silent,
+        "Silent",
+        &revision(),
+        false,
+    );
+    assert_eq!(inspected["ready"], true, "{inspected}");
+    assert!(
+        inspected["omitted"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["items"] == json!(["captions.srt", "captions.vtt"]))
+    );
+    assert!(!workspace.0.join("Silent").exists());
+
+    let transcript = |text| {
+        json!({"language":"en","segments":[
+            {"start":0.12,"end":0.75,"text":text},
+            {"start":1.22,"end":1.75,"text":"DISCARDED_PRIVATE_TAKE"},
+        ]})
+    };
+    fs::write(
+        workspace.0.join("spoken.json"),
+        transcript("A public sentence.").to_string(),
+    )
+    .unwrap();
+    video(&[
+        "import-transcript",
+        PROJECT,
+        "shot",
+        "spoken.json",
+        "--if-revision",
+        &revision(),
+    ]);
+    let pinned = revision();
+    let id = render("review.mp4");
+    workspace.workspace_ok(
+        "photo",
+        &[
+            "create-thumbnail",
+            PROJECT,
+            "cover.json",
+            "--frame",
+            "0",
+            "--if-revision",
+            &pinned,
+            "--media-root",
+            media_root,
+            "--spec",
+            r#"{"variant":"cover","width":128,"height":72,"title":"Public cover"}"#,
+        ],
+    );
+    fs::write(
+        workspace.0.join("spoken.json"),
+        transcript("LATER_UNPINNED_TRANSCRIPT").to_string(),
+    )
+    .unwrap();
+    video(&[
+        "import-transcript",
+        PROJECT,
+        "shot",
+        "spoken.json",
+        "--replace",
+        "--if-revision",
+        &revision(),
+    ]);
+    let current = revision();
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let report = package("export-episode-package", &id, "Delivery", &current, true);
+    assert_eq!(report["revision"].to_string(), pinned);
+    assert_eq!(report["project_revision"].to_string(), current);
+    assert_eq!(report["exported"], true, "{report}");
+    let output = workspace.0.join("Delivery");
+    assert_eq!(
+        fs::read(output.join("master.mp4")).unwrap(),
+        fs::read(workspace.0.join("review.mp4")).unwrap()
+    );
+    let manifest = fs::read_to_string(output.join("manifest.json")).unwrap();
+    let manifest_json: Value = serde_json::from_str(&manifest).unwrap();
+    let files = manifest_json["files"].as_array().unwrap();
+    let names: Vec<_> = files
+        .iter()
+        .map(|item| item["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "master.mp4",
+            "captions.srt",
+            "captions.vtt",
+            "metadata.json",
+            "chapters.txt",
+            "thumbnail.png"
+        ]
+    );
+    for item in files {
+        let bytes = fs::read(output.join(item["name"].as_str().unwrap())).unwrap();
+        assert_eq!(item["bytes"], bytes.len());
+        assert_eq!(item["sha256"], format!("{:x}", Sha256::digest(&bytes)));
+    }
+    assert!(
+        fs::read_to_string(output.join("chapters.txt"))
+            .unwrap()
+            .contains("00:00:00 A public sentence.")
+    );
+    assert!(
+        fs::read_to_string(output.join("captions.srt"))
+            .unwrap()
+            .contains("A public sentence.")
+    );
+    assert!(
+        fs::read(output.join("thumbnail.png"))
+            .unwrap()
+            .starts_with(b"\x89PNG\r\n\x1a\n")
+    );
+    for extension in [
+        "manifest.json",
+        "metadata.json",
+        "captions.srt",
+        "captions.vtt",
+        "chapters.txt",
+    ] {
+        let text = fs::read_to_string(output.join(extension)).unwrap();
+        for forbidden in [
+            media_root,
+            "original.mp4",
+            "PRIVATE_AUDIENCE",
+            "PRIVATE_EDITOR_REASON",
+            "DISCARDED_PRIVATE_TAKE",
+            "LATER_UNPINNED_TRANSCRIPT",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "{extension} contains {forbidden}"
+            );
+        }
+    }
+    let fail = |folder: &str, rev: &str| {
+        workspace.workspace_fails(
+            "video",
+            &[
+                "export-episode-package",
+                PROJECT,
+                &id,
+                folder,
+                "--if-revision",
+                rev,
+                "--media-root",
+                media_root,
+            ],
+        )
+    };
+    fail("Delivery", &current);
+    fail("../outside", &current);
+    fail("WrongRevision", &pinned);
+    assert_eq!(
+        fs::read_to_string(output.join("manifest.json")).unwrap(),
+        manifest
+    );
+
+    let original = workspace.0.join("original.mp4");
+    fs::rename(&original, workspace.0.join("preserved.mp4")).unwrap();
+    let report = package("inspect-episode-package", &id, "Missing", &current, false);
+    assert_eq!(report["ready"], false);
+    assert!(report["blockers"].to_string().contains("Missing"));
+    fail("Missing", &current);
+    fs::rename(workspace.0.join("preserved.mp4"), &original).unwrap();
+    fs::write(workspace.0.join("review.mp4"), b"changed master").unwrap();
+    fail("Tampered", &current);
+    assert!(!workspace.0.join("Tampered").exists());
+    assert!(!workspace.0.join("Missing").exists());
+    assert!(!fs::read_dir(&workspace.0).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".liris-package-")
+    }));
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+
+    let publication = video(&[
+        "read-episode-publication",
+        PROJECT,
+        "--if-revision",
+        &revision(),
+    ]);
+    let correction = json!({"action":"caption","id":publication["publication"]["cues"][0]["id"],"text":"Approved correction."});
+    video(&[
+        "edit-episode-publication",
+        PROJECT,
+        "--spec",
+        &correction.to_string(),
+        "--if-revision",
+        &revision(),
+    ]);
+    fs::write(
+        workspace.0.join("spoken.json"),
+        transcript("Changed timing text.").to_string(),
+    )
+    .unwrap();
+    video(&[
+        "import-transcript",
+        PROJECT,
+        "shot",
+        "spoken.json",
+        "--replace",
+        "--if-revision",
+        &revision(),
+    ]);
+    let stale = render("stale-captions.mp4");
+    let report = package(
+        "inspect-episode-package",
+        &stale,
+        "Stale",
+        &revision(),
+        false,
+    );
+    assert_eq!(report["ready"], false, "{report}");
+    assert!(
+        report["blockers"]
+            .to_string()
+            .contains("caption corrections")
+    );
+    assert!(!workspace.0.join("Stale").exists());
+}
+
+#[test]
 fn episode_product_insert_reopens_and_refreshes_only_the_approved_transparent_view() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use liris::{ProjectFile, episode::graphics::EpisodeGraphicsCompositor};

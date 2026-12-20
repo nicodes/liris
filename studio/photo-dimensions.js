@@ -159,7 +159,10 @@ const PhotoDimensions = (() => {
     sync()
     write('error','')
     try {
-      if (await apply([{op:'edit_photo_dimensions',edit}],state.revision,message=>write('error',message))) {
+      if (await apply([{op:'edit_photo_dimensions',edit}],state.revision,message=>{
+        write('status','')
+        write('error',message)
+      })) {
         await load()
         if (state) write('status',saved)
       }

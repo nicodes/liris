@@ -438,6 +438,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| video::episode_render::describe(verb))
             .or_else(|| video::episode_publication::describe(verb))
             .or_else(|| video::episode_delivery::describe(verb))
+            .or_else(|| video::episode_package::describe(verb))
             .or_else(|| video::episode_graphics::describe(verb))
             .or_else(|| video::product_insert::describe(verb))
     {
@@ -5376,6 +5377,9 @@ fn run() -> Result<Option<Value>> {
     if workspace == Workspace::Video && video::episode_delivery::VERBS.contains(&input[0].as_str())
     {
         return video::episode_delivery::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Video && video::episode_package::VERBS.contains(&input[0].as_str()) {
+        return video::episode_package::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Video && video::episode_graphics::VERBS.contains(&input[0].as_str())
     {

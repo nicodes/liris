@@ -68,11 +68,7 @@ impl EpisodeRenderQueue {
             return Err("Only a completed episode render can be verified for delivery".into());
         }
         let master = master(&folder)?;
-        let snapshot = read(&folder.join("snapshot.json"), MAX_FILE_BYTES)?;
-        if format!("{:x}", Sha256::digest(&snapshot)) != job.snapshot_sha256 {
-            return Err("The pinned delivery snapshot has changed".into());
-        }
-        let document: Document = serde_json::from_slice(&snapshot).map_err(json_error)?;
+        let document = pinned_document(&folder, &job)?;
         let program = program(&document)?;
         let project_revision = ProjectFile::new(&self.project_path)
             .read()
@@ -203,7 +199,15 @@ impl EpisodeRenderQueue {
     }
 }
 
-fn master(folder: &Path) -> Result<Master, String> {
+pub(super) fn pinned_document(folder: &Path, job: &EpisodeRenderJob) -> Result<Document, String> {
+    let snapshot = read(&folder.join("snapshot.json"), MAX_FILE_BYTES)?;
+    if format!("{:x}", Sha256::digest(&snapshot)) != job.snapshot_sha256 {
+        return Err("The pinned delivery snapshot has changed".into());
+    }
+    serde_json::from_slice(&snapshot).map_err(json_error)
+}
+
+pub(super) fn master(folder: &Path) -> Result<Master, String> {
     serde_json::from_slice(&read(&folder.join("master.json"), 8192)?).map_err(json_error)
 }
 

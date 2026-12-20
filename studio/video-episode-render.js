@@ -5,6 +5,11 @@ const EpisodeRenderStudio = (() => {
   let pending
   let timer
   let signature
+  let packageJob
+  let packageRevision
+  let thumbnailProjects = []
+  let thumbnailSelection
+  let thumbnailRead
 
   function dialog() {
     return `<dialog id="episode-render-dialog" aria-labelledby="episode-render-title">
@@ -20,6 +25,21 @@ const EpisodeRenderStudio = (() => {
       <section id="episode-render-delivery" aria-labelledby="episode-render-delivery-title" hidden>
         <h3 id="episode-render-delivery-title">Delivery verification</h3>
         <div id="episode-render-checks"></div>
+      </section>
+      <section id="episode-render-package" aria-labelledby="episode-render-package-title" hidden>
+        <h3 id="episode-render-package-title">Local delivery folder</h3>
+        <p id="episode-render-package-revision"></p>
+        <form id="episode-render-package-form" class="episode-actions">
+          <label>New folder name<input name="folder" value="episode-review" maxlength="80" pattern="[A-Za-z0-9_-]+" required></label>
+          <details id="episode-render-package-thumbnail">
+            <summary>Include an approved thumbnail</summary>
+            <label>Thumbnail project<select name="thumbnail"><option value="">No thumbnail</option></select></label>
+            <p id="episode-render-thumbnail-status" role="status"></p>
+          </details>
+          <button type="submit" value="inspect">Inspect package</button>
+          <button type="submit" value="export">Export package</button>
+        </form>
+        <div id="episode-render-package-report" role="status"></div>
       </section>
       <p id="episode-render-status" role="status"></p>
     </dialog>`
@@ -75,13 +95,91 @@ const EpisodeRenderStudio = (() => {
         const link = node('a','Download MP4')
         link.href = `${session.prefix}/episode-delivery/${encodeURIComponent(job.id)}`
         link.download = job.filename
-        actions.append(button('Verify delivery','verify'),link)
+        const packageButton = node('button','Package locally')
+        packageButton.type = 'button'
+        packageButton.dataset.episodeJobButton = job.id + '-package'
+        packageButton.addEventListener('click',()=>selectPackage(job))
+        actions.append(button('Verify delivery','verify'),link,packageButton)
       }
       card.append(actions)
       current.append(card)
     }
     if (focused) [...current.querySelectorAll('[data-episode-job-button]')]
       .find(button=>button.dataset.episodeJobButton===focused)?.focus({preventScroll:true})
+    if (packageJob && !jobs.some(job=>job.id===packageJob && job.status==='done')) {
+      packageJob = null
+      el('package').hidden = true
+    }
+  }
+
+  function selectPackage(job) {
+    packageJob = job.id
+    packageRevision = job.revision
+    thumbnailSelection = null
+    thumbnailRead = null
+    el('package-form').elements.thumbnail.value = ''
+    el('package-thumbnail').open = false
+    el('thumbnail-status').textContent = ''
+    el('package-revision').textContent = `Use render revision ${job.revision}. The folder is saved beside this project.`
+    el('package-report').replaceChildren()
+    el('package').hidden = false
+    el('package-form').elements.folder.focus()
+  }
+
+  async function listThumbnails() {
+    const origin = session
+    const select = el('package-form').elements.thumbnail
+    if (!origin || !el('package-thumbnail').open) return
+    try {
+      const projects = (await jsonReply(await fetch('/projects'))).filter(item=>item.id)
+      if (origin !== session || !el('package-thumbnail').open) return
+      const previous = select.value
+      thumbnailProjects = projects
+      select.replaceChildren(new Option('No thumbnail',''), ...projects.map(item=>new Option(item.name,item.id)))
+      if (projects.some(item=>item.id===previous)) select.value = previous
+      else thumbnailSelection = null
+    } catch (error) {
+      if (origin === session) el('thumbnail-status').textContent = error.message
+    }
+  }
+
+  async function chooseThumbnail() {
+    const project = el('package-form').elements.thumbnail.value
+    const item = thumbnailProjects.find(item=>item.id===project)
+    const status = el('thumbnail-status')
+    const ticket = Symbol()
+    thumbnailRead = ticket
+    thumbnailSelection = null
+    status.textContent = item ? 'Checking the saved thumbnail…' : ''
+    if (!item) return
+    try {
+      const data = await jsonReply(await fetch(`${item.url}state`))
+      if (thumbnailRead !== ticket || !session) return
+      if (data.episode?.thumbnail?.frame?.episode_revision !== packageRevision) {
+        status.textContent = 'Choose a saved thumbnail from this exact episode render revision.'
+        return
+      }
+      thumbnailSelection = {project, revision:data.revision}
+      status.textContent = `Selected saved thumbnail revision ${data.revision}.`
+    } catch (error) {
+      if (thumbnailRead === ticket) status.textContent = error.message
+    }
+  }
+
+  function packageReport(data) {
+    const status = data.exported ? `Package saved in ${data.folder}.`
+      : data.ready ? `Ready to export revision ${data.revision} to ${data.folder}.`
+      : 'Resolve the listed issues before exporting.'
+    const list = node('ul')
+    const entries = [
+      ...data.files.map(file=>file.name),
+      ...(data.exported ? [] : [data.manifest]),
+      ...data.blockers,
+      ...data.omitted.map(item=>`${item.items.join(', ')} · ${item.reason}`),
+      ...data.warnings,
+    ]
+    list.append(...entries.map(text=>node('li',text)))
+    el('package-report').replaceChildren(node('p',status),list)
   }
 
   function verification(data) {
@@ -96,7 +194,10 @@ const EpisodeRenderStudio = (() => {
   }
 
   async function request(input) {
-    if (!session || pending) return
+    if (!session || pending) {
+      if (session && input.package) el('package-report').textContent = 'The render panel is busy. Try the package action again.'
+      return
+    }
     if (mode!=='video' || projectPrefix!==session.prefix) {
       el('dialog').close()
       return
@@ -109,6 +210,18 @@ const EpisodeRenderStudio = (() => {
         method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),
       })
       const checking = input.action==='verify'
+      if (input.package) {
+        const revision = doc.revision
+        const report = el('package-report')
+        report.textContent = input.action === 'export' ? 'Verifying and exporting the local package…' : 'Checking the prospective package…'
+        const response = await send({
+          action:input.action,id:input.id,folder:input.folder,thumbnail:input.thumbnail,
+        },`episode-package?revision=${revision}`)
+        if (response.status === 409) await reloadState()
+        const data = await jsonReply(response)
+        if (session === origin && input.id === packageJob) packageReport(data)
+        return
+      }
       if (checking) el('status').textContent = 'Decoding the finished movie…'
       const response = await (checking ? send({id:input.id},'episode-delivery') : send(input))
       if (response.status===409) await reloadState()
@@ -123,7 +236,10 @@ const EpisodeRenderStudio = (() => {
       const list = input.action==='list' ? data : await jsonReply(await send({action:'list'}))
       if (session===origin) render(list.jobs)
     } catch (error) {
-      if (session===origin) el('status').textContent = error.message
+      if (session===origin) {
+        if (input.package && input.id === packageJob) el('package-report').textContent = error.message
+        else if (!input.package) el('status').textContent = error.message
+      }
     } finally {
       if (pending===origin) pending = null
     }
@@ -135,6 +251,9 @@ const EpisodeRenderStudio = (() => {
       signature = null
       el('status').textContent = ''
       el('delivery').hidden = true
+      el('package').hidden = true
+      el('package-form').reset()
+      packageJob = null
       el('jobs').replaceChildren()
       el('dialog').showModal()
       request({action:'list'})
@@ -145,10 +264,25 @@ const EpisodeRenderStudio = (() => {
       const fields = event.currentTarget.elements
       request({action:'queue',revision:doc.revision,filename:fields.filename.value.trim(),burn_captions:fields.burn.checked})
     })
+    el('package-thumbnail').addEventListener('toggle',listThumbnails)
+    el('package-form').elements.thumbnail.addEventListener('change',chooseThumbnail)
+    el('package-form').addEventListener('submit',event=>{
+      event.preventDefault()
+      if (!packageJob) return
+      const fields = event.currentTarget.elements
+      const project = fields.thumbnail.value
+      if (project && thumbnailSelection?.project !== project) {
+        el('package-report').textContent = 'Choose a thumbnail saved from this render revision, or select No thumbnail.'
+        return
+      }
+      request({package:true,action:event.submitter?.value ?? 'inspect',id:packageJob,
+        folder:fields.folder.value,thumbnail:project ? thumbnailSelection : null})
+    })
     el('dialog').addEventListener('close',()=>{
       clearInterval(timer)
       session = null
       pending = null
+      thumbnailRead = null
       el('open').focus()
     })
   }

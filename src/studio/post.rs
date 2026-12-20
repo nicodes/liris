@@ -83,6 +83,7 @@ impl Studio {
             | Post::RenderQueue(..)
             | Post::EpisodeRender(..)
             | Post::EpisodeDelivery(..)
+            | Post::EpisodePackage(..)
             | Post::Recordings(..)
             | Post::RecordingPreview(..)
             | Post::RecordingProxy(..)
@@ -1297,6 +1298,39 @@ impl Studio {
                 let verified = crate::video::episode_delivery::execute(&path, request, None, None)
                     .map_err(render_error)?;
                 Ok(json_reply(StatusCode::OK, verified))
+            }
+            Post::EpisodePackage(project, revision) => {
+                let request: crate::video::episode_package::Request =
+                    decode(&body, "Invalid episode package request")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let thumbnail = request
+                    .thumbnail
+                    .as_ref()
+                    .map(|thumbnail| {
+                        let (_, path) = self.library.project(&thumbnail.project)?;
+                        Ok::<_, ApiError>((path, thumbnail.revision))
+                    })
+                    .transpose()?;
+                let _slot = self.render_jobs.clone().try_acquire_owned().map_err(|_| {
+                    ApiError::unavailable("Studio is already processing a render or download")
+                })?;
+                let result = crate::video::episode_package::execute(
+                    &path,
+                    revision,
+                    &request.id,
+                    &request.folder,
+                    None,
+                    thumbnail
+                        .as_ref()
+                        .map(|(path, revision)| (path.as_path(), *revision)),
+                    matches!(
+                        request.action,
+                        crate::video::episode_package::Action::Export
+                    ),
+                    &mut || cancelled.load(Ordering::Relaxed),
+                )
+                .map_err(ApiError::edit)?;
+                Ok(json_reply(StatusCode::OK, result))
             }
             Post::EpisodeRender(project) => {
                 let request = decode(&body, "Invalid episode render request")?;

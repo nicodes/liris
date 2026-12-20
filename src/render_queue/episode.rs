@@ -1,6 +1,7 @@
 //! Checkpointed episode export. Only verified originals feed the master.
 mod delivery;
 mod overlay;
+mod package;
 use overlay::Overlays;
 use std::{
     collections::BTreeMap,
@@ -30,6 +31,9 @@ pub use crate::codecs::episode::EpisodeMediaInspection;
 pub use crate::codecs::episode_delivery::{DeliveryCheck, DeliveryDecode};
 pub use delivery::{
     DeliveryCaptionCue, DeliveryCaptionReport, DeliveryDownload, DeliveryReport, delivery_preset,
+};
+pub use package::{
+    EpisodePackage, EpisodePackageFile, EpisodePackageOmission, EpisodePackageOptions,
 };
 
 const MAX_JOBS: usize = 16;

@@ -19,6 +19,26 @@ use serde_json::{Value, json};
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[test]
+fn studio_episode_package_requires_saved_revision_and_registered_thumbnail() {
+    let workspace = Workspace::new();
+    workspace.new_project("delivery.json");
+    let studio = workspace.serve(&["delivery.json"]);
+    let body = json!({"action":"inspect","id":"render","folder":"Review","thumbnail":null});
+    studio
+        .post("/episode-package", body.clone())
+        .assert_status(400);
+    studio
+        .post("/episode-package?revision=9", body.clone())
+        .assert_status(409);
+    let mut outside = body;
+    outside["thumbnail"] = json!({"project":"../outside.json","revision":0});
+    studio
+        .post("/episode-package?revision=0", outside)
+        .assert_status(404);
+    assert!(!workspace.0.join("Review").exists());
+}
+
+#[test]
 fn studio_episode_product_insert_uses_a_library_project_at_its_saved_revision() {
     let workspace = Workspace::new();
     workspace.new_project("delivery.json");

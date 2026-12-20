@@ -4480,3 +4480,16 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   .episode-review-preview { position: static; }
   #video-episode-choices { padding-inline-start: 1.6rem; }
 }
+
+#episode-render-package {
+  border-top: 1px solid var(--line, #42444d);
+  padding-top: .75rem;
+}
+#episode-render-package-title { font-size: 1rem; }
+#episode-render-package-revision { margin-block: .35rem .65rem; }
+#episode-render-package-form { gap: .5rem; }
+#episode-render-package-form details { flex-basis: 100%; }
+#episode-render-package-form summary { cursor: pointer; }
+#episode-render-package-form label { min-width: 0; }
+#episode-render-package-form label :is(input, select) { min-height: 2.15rem; width: 16rem; max-width: 100%; }
+#episode-render-package-report { overflow-wrap: anywhere; margin-top: .65rem; }

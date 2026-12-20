@@ -4,6 +4,7 @@ use std::sync::Arc;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::{
     Document, PNG_MAX_PIXELS,
@@ -267,6 +268,42 @@ impl CapturedThumbnailFrame {
 impl Document {
     pub fn thumbnail_provenance(&self) -> Option<&ThumbnailProvenance> {
         self.episode.as_deref()?.thumbnail.as_ref()
+    }
+
+    pub(crate) fn package_thumbnail(
+        &self,
+        episode: &Document,
+        revision: u64,
+        root: &RecordingRoot,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Vec<u8>, String> {
+        let provenance = self
+            .thumbnail_provenance()
+            .ok_or("Choose a saved episode thumbnail")?;
+        let review = self.review_thumbnail(Some((episode, revision)), None)?;
+        if review.episode_revision_current != Some(true) || !review.frame_asset_current {
+            return Err(
+                "The selected thumbnail must retain the original frame from this render revision"
+                    .into(),
+            );
+        }
+        let captured = capture_thumbnail_frame(
+            episode,
+            root,
+            revision,
+            provenance.frame.program_frame,
+            cancelled,
+        )?;
+        let image = crate::raster::normalized_png(&captured.picture.png)?;
+        if captured.source != provenance.frame
+            || format!("{:x}", Sha256::digest(image.png.as_slice())) != provenance.frame_asset
+        {
+            return Err(
+                "The selected thumbnail does not match the approved frame and original bytes"
+                    .into(),
+            );
+        }
+        self.render_artwork_view_png("main", 1.0)
     }
 
     pub fn review_thumbnail(

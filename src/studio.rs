@@ -650,6 +650,9 @@ pub(super) fn help() -> Value {
     help["episode_render"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode-render","actions":["queue","list","run","cancel","inspect","remove"],"workflow":"Queue by revision and local MP4 basename. Run or resume from verified originals and checkpoints. The master is published beside the project."});
     help["episode_publication"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode-publication?revision=N","actions":["read","edit","caption_file","metadata_file","frame"],"cli_describe":"liris video describe read-episode-publication"});
     help["episode_delivery"] = json!({"verify":"POST [PROJECT_PREFIX]/episode-delivery","download":"GET [PROJECT_PREFIX]/episode-delivery/JOB_ID","preset":liris::render_queue::episode::delivery_preset()});
+    help["episode_package"] = json!({"operation":"POST [PROJECT_PREFIX]/episode-package?revision=N",
+        "actions":["inspect","export"],"output":"new local folder next to the saved project",
+        "thumbnail":"optional registered library project ID with exact saved thumbnail revision"});
     help["episode_graphics"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode-graphics?revision=N","actions":["read","edit","preview"],"cli_describe":"liris video describe edit-episode-graphics"});
     help["product_insert"] = json!({"endpoint":"POST [PROJECT_PREFIX]/product-insert?revision=N","actions":["preview","place","refresh"],"source":"Choose an existing Studio project ID and its revision.","cli_describe":"liris video describe preview-product-insert"});
     help["multicam"] = json!({
@@ -3810,6 +3813,7 @@ enum Post {
     RenderQueue(Option<String>),
     EpisodeRender(Option<String>),
     EpisodeDelivery(Option<String>),
+    EpisodePackage(Option<String>, u64),
     Aaf(aaf::Request),
     AnimationExchange(animation_exchange::Request),
     New,
@@ -4069,6 +4073,12 @@ impl Post {
                 ));
             }
             return Ok(Self::EpisodeDelivery(project.map(str::to_owned)));
+        }
+        if endpoint == "episode-package" {
+            return Ok(Self::EpisodePackage(
+                project.map(str::to_owned),
+                required_revision(query, "Episode package")?,
+            ));
         }
         if let Some(request) = asset_links::Request::parse(project, endpoint, query) {
             return request.map(Self::AssetLink);
@@ -6941,6 +6951,7 @@ where
             crate::video::episode_delivery::MAX_CAPTION_BYTES,
             "Expected bounded episode delivery options",
         ),
+        Post::EpisodePackage(..) => (JSON, 4096, "Expected bounded episode package options"),
         Post::Recordings(..) => (JSON, 8192, "Expected a recording browser operation"),
         Post::RecordingPreview(..) => (JSON, 4096, "Expected bounded recording preview options"),
         Post::RecordingProxy(..) => (JSON, 2048, "Expected a recording proxy operation"),
