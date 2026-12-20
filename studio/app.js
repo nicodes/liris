@@ -4971,9 +4971,13 @@ function finderDestination(row) {
   if (id==='prototype-preview') return {activate:startPrototypePreview, modal:'#prototype-dialog'}
   if (!Object.hasOwn(finderButtons,id)) return null
   const [selector,modal]=finderButtons[id]
-  const eligible=[...document.querySelectorAll(selector)].find(button=>
-    button.matches('button:enabled') && !button.closest('[hidden],[inert],[aria-hidden="true"],dialog:not([open])')
-    && (!button.closest('[popover]') || button.closest('[popover]').id==='project-menu'))
+  const eligible=[...document.querySelectorAll(selector)].find(button=>{
+    const panel=button.closest('[popover]')
+    const modelingOpener=mode==='sculpt' && panel?.id==='sculpt-modeling-tools'
+      && ((id==='stencil' && button.id==='stencil-open') || (id==='material-graph' && button.id==='sculpt-open-material'))
+    return button.matches('button:enabled') && !button.closest('[hidden],[inert],[aria-hidden="true"],dialog:not([open])')
+      && (!panel || panel.id==='project-menu' || modelingOpener)
+  })
   if (!eligible) return null
   if (id.startsWith('sheet-') && (docsView!=='sheets' || !currentSheet() || sheetWorking)) return null
   if (id==='slide-outline' && docsView!=='slides') return null
@@ -26383,28 +26387,38 @@ function syncDraftingDisplay() {
 function sculptStage() {
   return `<section id="sculpt-stage" aria-label="Sculpt workspace" tabindex="-1" hidden>
     <header class="sculpt-bar">
-      <button type="button" id="sculpt-open-drafting" data-action="sculpt-drafting">Drafting</button>
-      <button type="button" popovertarget="sculpt-scene-dialog" aria-haspopup="dialog">Scene</button>
-      <button type="button" popovertarget="sculpt-animation-dialog" aria-haspopup="dialog">Animation</button>
-      <button type="button" id="sculpt-rig-open" aria-haspopup="dialog">Rigging</button>
-      <button type="button" popovertarget="sculpt-physics-dialog" aria-haspopup="dialog">Physics</button>
-      <button type="button" popovertarget="sculpt-lighting-dialog" aria-haspopup="dialog">Lighting</button>
-      <button type="button" id="sculpt-geometry-open" aria-haspopup="dialog">Geometry nodes</button>
-      <button type="button" id="sculpt-open-material" data-open-material-graph>Material graph</button>
-      <button type="button" id="stencil-open" aria-haspopup="dialog">Stencil</button>
-      <div class="sculpt-modes" role="group" aria-label="Viewport display">
-        <button type="button" data-action="sculpt-view:shaded" aria-pressed="true">Shaded</button>
-        <button type="button" data-action="sculpt-view:color" aria-pressed="false">Color</button>
-        <button type="button" data-action="sculpt-view:wire" aria-pressed="false">Wireframe</button>
-        <button type="button" data-action="sculpt-view:uv" aria-pressed="false">UV</button>
+      <div class="sculpt-tools" role="group" aria-label="Scene tools">
+        <button type="button" popovertarget="sculpt-scene-dialog" aria-haspopup="dialog">Scene</button>
+        <button type="button" popovertarget="sculpt-modeling-tools">Modeling ${icon('chevron-down')}</button>
+        <button type="button" popovertarget="sculpt-motion-tools">Motion ${icon('chevron-down')}</button>
+        <button type="button" popovertarget="sculpt-lighting-dialog" aria-haspopup="dialog">Lighting</button>
       </div>
-      <select id="sculpt-material-view" aria-label="Material display">
-        <option value="">Material views</option>
-        <option value="material">Material</option>
-        <option value="roughness">Roughness</option>
-        <option value="metallic">Metallic</option>
-      </select>
-      <div class="ctrl" role="group" aria-label="Viewport controls">
+      <div id="sculpt-modeling-tools" class="sculpt-tool-panel" popover role="group" aria-label="Modeling tools">
+        <button type="button" id="sculpt-geometry-open" aria-haspopup="dialog">Geometry nodes</button>
+        <button type="button" id="sculpt-open-material" data-open-material-graph>Material graph</button>
+        <button type="button" id="sculpt-open-drafting" data-action="sculpt-drafting">Drafting</button>
+        <button type="button" id="stencil-open" aria-haspopup="dialog">Stencil</button>
+      </div>
+      <div id="sculpt-motion-tools" class="sculpt-tool-panel" popover role="group" aria-label="Motion tools">
+        <button type="button" popovertarget="sculpt-animation-dialog" aria-haspopup="dialog">Animation</button>
+        <button type="button" id="sculpt-rig-open" aria-haspopup="dialog">Rigging</button>
+        <button type="button" popovertarget="sculpt-physics-dialog" aria-haspopup="dialog">Physics</button>
+      </div>
+      <div class="sculpt-display-controls">
+        <div class="sculpt-modes" role="group" aria-label="Viewport display">
+          <button type="button" data-action="sculpt-view:shaded" aria-pressed="true">Shaded</button>
+          <button type="button" data-action="sculpt-view:color" aria-pressed="false">Color</button>
+          <button type="button" data-action="sculpt-view:wire" aria-pressed="false">Wireframe</button>
+          <button type="button" data-action="sculpt-view:uv" aria-pressed="false">UV</button>
+        </div>
+        <select id="sculpt-material-view" aria-label="Material display">
+          <option value="">Material views</option>
+          <option value="material">Material</option>
+          <option value="roughness">Roughness</option>
+          <option value="metallic">Metallic</option>
+        </select>
+      </div>
+      <div class="ctrl sculpt-camera-tools" role="group" aria-label="Viewport controls">
         <button type="button" id="sculpt-cameras-open" popovertarget="sculpt-cameras">Cameras</button>
         <button type="button" class="sculpt-projection" data-action="sculpt-projection" aria-label="Perspective projection"
           title="Toggle perspective projection" aria-pressed="false">${icon('axis-3d')}<span>Perspective</span></button>
@@ -26412,6 +26426,7 @@ function sculptStage() {
         ${button('sculpt-zoom:in', 'zoom-in', 'Zoom in')}
         ${button('sculpt-fit', 'maximize-2', 'Fit mesh')}
       </div>
+      <output id="sculpt-active-object" class="sculpt-active-object" aria-label="Scene object count and active object" hidden></output>
     </header>
     <div class="sculpt-display">
       <div id="sculpt-viewport" tabindex="0" role="group" aria-label="Mesh viewport" aria-describedby="sculpt-hint" hidden>
@@ -26817,7 +26832,7 @@ function sculptSummary(id='sculpt-summary') {
     textures.push(texture)
     byMaterial.set(texture.material,textures)
   }
-  return `<div id="${id}" class="sculpt-summary block"><div class="sculpt-mesh-title">${icon('boxes')}<strong>Mesh</strong></div>
+  return `<div id="${id}" class="sculpt-summary block"><div class="sculpt-mesh-title">${icon('boxes')}<strong>${doc.sculpt_scene ? 'Active mesh' : 'Mesh'}</strong></div>
     <dl><div><dt>Vertices</dt><dd>${meshCount.format(vertices)}</dd></div><div><dt>Triangles</dt><dd>${meshCount.format(triangles)}</dd></div>
       <div class="sculpt-dimensions"><dt>Bounds</dt><dd>${escape(dimensions)}</dd></div><div><dt>Materials</dt><dd>${meshCount.format(materials.length)}</dd></div></dl>
     ${materials.length ? `<details ${materials.length <= 5 ? 'open' : ''}><summary>Materials and maps</summary><ul class="sculpt-material-list">${materials.map((name, index) => {
@@ -28597,6 +28612,14 @@ function syncSculptStage() {
   SculptPhysicsStudio.sync()
   SculptLightingStudio.sync()
   const mesh = doc.sculpt
+  const scene = doc.sculpt_scene
+  const activeObject = scene?.objects.find(object => object.id === scene.active)
+  const activeLabel = $('#sculpt-active-object')
+  activeLabel.textContent = activeObject
+    ? `${scene.objects.length} ${scene.objects.length === 1 ? 'object' : 'objects'} · ${activeObject.name}`
+    : ''
+  activeLabel.title = activeLabel.textContent
+  activeLabel.hidden = !activeObject
   $('#sculpt-model-settings').disabled = !mesh
   for (const [selector, label] of [
     ['#sculpt-export', 'Wavefront OBJ'], ['#sculpt-export-glb', 'binary glTF'], ['#sculpt-export-usdz', 'USDZ'], ['#sculpt-export-usd', 'standalone USD'],
@@ -28682,7 +28705,7 @@ function leaveSculpt() {
   sculptLoad = null
   sculptDownload?.abort()
   sculptModelMessage=''
-  for (const selector of ['#sculpt-png-export','#sculpt-model-export','#sculpt-cameras','#sculpt-scene-dialog','#sculpt-lighting-dialog','#sculpt-animation-dialog','#sculpt-physics-dialog']) {
+  for (const selector of ['#sculpt-png-export','#sculpt-model-export','#sculpt-cameras','#sculpt-modeling-tools','#sculpt-motion-tools','#sculpt-scene-dialog','#sculpt-lighting-dialog','#sculpt-animation-dialog','#sculpt-physics-dialog']) {
     const popover=$(selector)
     if (popover.matches(':popover-open')) popover.hidePopover()
   }
@@ -29974,8 +29997,8 @@ function panels() {
       || (focused.closest('.layer-controls') ? controls?.querySelector('button:enabled') || controls : null)
     replacement?.focus({preventScroll: true})
   }
-  const count = mode === 'canvas' ? artboards().length : mode === 'audio' ? (audioView === 'beats' ? sequenceState().patterns.length : audioClips().length) : mode === 'docs' ? (docsView === 'sheets' ? workbookSheets().length : docsView==='slides' ? deckSlides().length : paragraphs().length) : mode === 'sculpt' ? (Drafting.active(doc) ? doc.sketch?.entities.length ?? 0 : Number(Boolean(doc.sculpt))) : doc.layers.length
-  const item = mode === 'canvas' ? 'artboard' : mode === 'audio' ? (audioView === 'beats' ? 'pattern' : 'clip') : mode === 'docs' ? (docsView === 'sheets' ? 'sheet' : docsView==='slides' ? 'slide' : 'paragraph') : mode === 'sculpt' ? (Drafting.active(doc) ? 'entity' : 'mesh') : 'layer'
+  const count = mode === 'canvas' ? artboards().length : mode === 'audio' ? (audioView === 'beats' ? sequenceState().patterns.length : audioClips().length) : mode === 'docs' ? (docsView === 'sheets' ? workbookSheets().length : docsView==='slides' ? deckSlides().length : paragraphs().length) : mode === 'sculpt' ? (Drafting.active(doc) ? doc.sketch?.entities.length ?? 0 : doc.sculpt_scene?.objects.length ?? Number(Boolean(doc.sculpt))) : doc.layers.length
+  const item = mode === 'canvas' ? 'artboard' : mode === 'audio' ? (audioView === 'beats' ? 'pattern' : 'clip') : mode === 'docs' ? (docsView === 'sheets' ? 'sheet' : docsView==='slides' ? 'slide' : 'paragraph') : mode === 'sculpt' ? (Drafting.active(doc) ? 'entity' : doc.sculpt_scene ? 'object' : 'mesh') : 'layer'
   for (const control of right.querySelectorAll('.tabs [data-action^="tab:"]')) {
     control.setAttribute('aria-pressed', String(control.classList.contains('active')))
   }

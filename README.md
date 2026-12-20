@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: aa94d8af26b8f91043e58489f8dfe20628b89d2d4cf8b1eaceee51c44cc5ca05 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f9a1d3e09256f2362669d73bfdbcc525fe5f91cd02378ed2938d68bb410f0303 -->
 
 # Liris
 
@@ -3915,6 +3915,24 @@ liris sculpt render drop.json landing.png --frame 12 --width 384 --height 256 --
 ```
 
 Frame 0 is the initial pose. Each bake covers up to 240 frames and 16 substeps per frame. Rigid bodies use spheres or boxes. For cloth, specify the pinned vertex indices, stiffness and damping. Supply `--cancel-file stop.txt` when baking to let another process request cancellation.
+
+### Hand a scene back and forth
+
+In Studio, the active object is named beside the scene count. **Scene** holds object selection and transforms. **Modeling** groups geometry nodes, the material graph, drafting and stencil tools. **Motion** groups animation, rigging and physics. Open **Lighting** to compare setups or render a final image.
+
+A person and an external agent can edit the same local project. The agent should read the current object IDs, parent transforms and revision before proposing a change. If another edit lands first, read the scene again and review the new state before retrying.
+
+```sh
+liris sculpt new workshop.json
+liris sculpt edit-scene workshop.json '{"operations":[{"action":"create_primitive","id":"tray","name":"Tray","primitive":{"kind":"cylinder","diameter":1,"height":0.06}},{"action":"create_primitive","id":"bead","name":"Bead","primitive":{"kind":"sphere","diameter":0.18},"local":[[1,0,0,-0.16],[0,1,0,0.12],[0,0,1,0]]},{"action":"select","id":"tray"}]}' --if-revision 0
+liris sculpt read-scene workshop.json --if-revision 1
+liris sculpt edit-scene workshop.json '{"operations":[{"action":"select","id":"bead"},{"action":"transform","id":"bead","local":[[1,0,0,0.21],[0,1,0,0.12],[0,0,1,0.04]]}]}' --if-revision 1
+liris sculpt render workshop.json placement.png --yaw 23 --pitch 29 --if-revision 2
+liris sculpt undo workshop.json --if-revision 2
+liris sculpt read-scene workshop.json --if-revision 3
+```
+
+The last three commands render the new position, undo the agent’s edit and inspect the restored scene. Undo itself advances the revision.
 
 ### Render a mesh preview
 
