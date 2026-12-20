@@ -1,5 +1,7 @@
 use super::{Color, Point, Region, Repair, Work};
 
+mod angled;
+
 const CONTEXT_MARGIN: i32 = 5;
 const MAX_STRUCTURE_SIDE: usize = 128;
 const SPATIAL_TOLERANCE: f64 = 2.0;
@@ -16,6 +18,10 @@ pub(super) enum Structure {
         orientation: Point,
         colors: [Color; 2],
     },
+    AngledCorner {
+        arms: [Line; 2],
+        colors: [Color; 2],
+    },
     Edge {
         normal: [f64; 2],
         offset: f64,
@@ -30,7 +36,9 @@ impl Structure {
                 let [x, y] = std::array::from_fn(|i| (point[i] - start[i]) as usize);
                 combined(axes[0][x], axes[1][y], *pivot)
             }
-            Self::Corner { colors, .. } | Self::Edge { colors, .. } => colors[self.side(point)],
+            Self::Corner { colors, .. }
+            | Self::AngledCorner { colors, .. }
+            | Self::Edge { colors, .. } => colors[self.side(point)],
         }
     }
     pub(super) fn side(&self, point: Point) -> usize {
@@ -41,13 +49,19 @@ impl Structure {
                 ..
             } => usize::from(in_corner(point, *corner, *orientation)),
             Self::Edge { normal, offset, .. } => usize::from(project(point, *normal) >= *offset),
+            Self::AngledCorner { arms, .. } => usize::from(
+                arms.iter()
+                    .all(|arm| project(point, arm.normal) >= arm.offset),
+            ),
             Self::Separable { .. } => 0,
         }
     }
 
     pub(super) fn accepts_tone(&self, point: Point, color: Color) -> bool {
         match self {
-            Self::Corner { colors, .. } | Self::Edge { colors, .. } => {
+            Self::Corner { colors, .. }
+            | Self::AngledCorner { colors, .. }
+            | Self::Edge { colors, .. } => {
                 error(color, self.color(point)) <= error(colors[0], colors[1]) / 3.0
             }
             Self::Separable { .. } => true,
@@ -137,7 +151,11 @@ impl Repair<'_> {
         if let Some(model) = corner(ring, &classified, colors, work)? {
             return Ok(Some(model));
         }
-        fitted_edge(ring, &classified, colors, work)
+        let transitions = clean_transitions(ring, &classified, work)?;
+        if let Some(model) = fitted_edge(&classified, colors, &transitions) {
+            return Ok(Some(model));
+        }
+        angled::fit(self, ring, &classified, colors, &transitions, work)
     }
 
     fn separable(
@@ -279,12 +297,11 @@ fn separated_tones(
     Ok(Some((labels, means)))
 }
 
-fn fitted_edge(
+fn clean_transitions(
     ring: Region,
     known: &[Classified],
-    mut colors: [Color; 2],
     work: &mut Work<'_>,
-) -> Result<Option<Structure>, String> {
+) -> Result<Vec<[f64; 2]>, String> {
     let [width, height] = span(ring);
     work.charge(width * height + known.len() * 6)?;
     let mut labels = vec![None; width * height];
@@ -306,25 +323,42 @@ fn fitted_edge(
             }
         }
     }
-    if transitions.len() < 6 {
-        return Ok(None);
-    }
+    Ok(transitions)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Line {
+    normal: [f64; 2],
+    offset: f64,
+}
+
+fn fit_line(transitions: &[[f64; 2]]) -> Option<Line> {
     let count = transitions.len() as f64;
     let center: [f64; 2] =
         std::array::from_fn(|i| transitions.iter().map(|p| p[i]).sum::<f64>() / count);
-    let [xx, yy, xy] = transitions
-        .into_iter()
-        .fold([0.0; 3], |[xx, yy, xy], [x, y]| {
-            let [dx, dy] = [x - center[0], y - center[1]];
-            [xx + dx * dx, yy + dy * dy, xy + dx * dy]
-        });
-    if (xx - yy).hypot(2.0 * xy) < 0.75 * (xx + yy) {
-        return Ok(None);
+    let [xx, yy, xy] = transitions.iter().fold([0.0; 3], |[xx, yy, xy], &[x, y]| {
+        let [dx, dy] = [x - center[0], y - center[1]];
+        [xx + dx * dx, yy + dy * dy, xy + dx * dy]
+    });
+    if xx + yy == 0.0 || (xx - yy).hypot(2.0 * xy) < 0.75 * (xx + yy) {
+        return None;
     }
     let angle = 0.5 * (2.0 * xy).atan2(xx - yy);
     let (sin, cos) = angle.sin_cos();
     let normal = [-sin, cos];
     let offset = center[0] * normal[0] + center[1] * normal[1];
+    Some(Line { normal, offset })
+}
+
+fn fitted_edge(
+    known: &[Classified],
+    mut colors: [Color; 2],
+    transitions: &[[f64; 2]],
+) -> Option<Structure> {
+    if transitions.len() < 6 {
+        return None;
+    }
+    let Line { normal, offset } = fit_line(transitions)?;
     let support = known.iter().fold([0.0_f64; 2], |mut total, &(p, side)| {
         total[side] += project(p, normal) - offset;
         total
@@ -338,14 +372,14 @@ fn fitted_edge(
     for &(point, side) in known {
         let distance = project(point, normal) - offset;
         if distance.abs() > 1.0 && (distance >= 0.0) != ((side == 1) ^ reverse) {
-            return Ok(None);
+            return None;
         }
     }
-    Ok(Some(Structure::Edge {
+    Some(Structure::Edge {
         normal,
         offset,
         colors,
-    }))
+    })
 }
 
 fn project(point: Point, normal: [f64; 2]) -> f64 {

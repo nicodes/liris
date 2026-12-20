@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ddc12f965dfe76ad0f4f18824f5519d883da67c10608d608ebb7e6a4cef17c56 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 30df0bfc012c7cf04d27c86ad3612754f9543be74e07d9a1c3872a1328b29b05 -->
 
 # Liris
 
@@ -1888,6 +1888,10 @@ The earlier spot-repair example leaves `patch.json` at revision 2. This read-onl
 ```sh
 liris photo preview-repair patch.json image repeat-preview.png --points '[[71,48]]' --size 14 --method texture --preserve-edges true --if-revision 2
 ```
+
+### Repair a mark at a corner
+
+Use **Create texture** with **Preserve edges** where a blemish covers the meeting point of two visible edges. Center a short stroke on the mark and keep clean portions of both edge directions beside it. In the preview, check where the two edges meet and compare the grain on each side. Use a smaller stroke when nearby detail changes.
 
 ### Blend a sampled repair into an image
 

@@ -438,3 +438,65 @@ fn texture_preserve_edges_continues_noisy_repeating_stripes() {
         }
     }
 }
+
+#[test]
+fn texture_preserve_edges_reconnects_two_oblique_corner_arms() {
+    let center = [37.0, 36.0];
+    let delta = |x: usize, y: usize| [x as f64 + 0.5 - 37.32, y as f64 + 0.5 - 35.82];
+    let defect = |x, y| {
+        let [dx, dy] = delta(x, y);
+        dx.hypot(dy) < 3.5 || (dx - 2.3).hypot(dy + 1.5) < 1.25
+    };
+    let (mut doc, clean) = surface(
+        |x, y| {
+            let [dx, dy] = delta(x, y);
+            let inside = [53.0_f64, 108.0].into_iter().all(|angle| {
+                let (sin, cos) = angle.to_radians().sin_cos();
+                dx * cos + dy * sin >= 0.0
+            });
+            let mixed = ((y * WIDTH + x) as u32).wrapping_mul(0x9e37_79b9);
+            let grain = ((mixed ^ (mixed >> 16)) % 17) as i16 - 8;
+            let [r, g, b] = if inside {
+                [180, 152, 118]
+            } else {
+                [76, 92, 108]
+            };
+            [(r + grain) as u8, (g + grain) as u8, (b + grain) as u8, 255]
+        },
+        defect,
+        [227, 219, 202, 255],
+    );
+    doc.edit(&[json!({
+        "op":"repair", "id":"image", "points":[center], "size":22,
+        "method":"texture", "preserve_edges":true
+    })])
+    .unwrap();
+    let pixels = read(&doc);
+    let mut error = 0;
+    let mut count = 0;
+    for (i, (pixel, expected)) in pixels
+        .chunks_exact(4)
+        .zip(clean.chunks_exact(4))
+        .enumerate()
+    {
+        let (x, y) = (i % WIDTH, i / WIDTH);
+        if defect(x, y) {
+            error += pixel
+                .iter()
+                .zip(expected)
+                .map(|(&a, &b)| usize::from(a.abs_diff(b)))
+                .max()
+                .unwrap();
+            count += 1;
+        }
+        let [dx, dy] = delta(x, y);
+        if dx.hypot(dy) > 16.0 {
+            assert_eq!(pixel, expected);
+        }
+    }
+    assert!(
+        error <= count * 23,
+        "average corner error {}",
+        error as f64 / count as f64
+    );
+}
