@@ -22,7 +22,7 @@ const UNKNOWN: Id = id([0x00000000, 0x00000000, 0xc0000000, 0x00000046]);
 const STEREO: u64 = 3;
 const OFFLINE: i32 = 2;
 const SAMPLE32: i32 = 0;
-pub(super) const BLOCK: usize = 1024;
+use super::stream::BLOCK;
 
 const fn id(words: [u32; 4]) -> Id {
     let a = words[0].to_be_bytes();
@@ -330,7 +330,7 @@ fn process_factory(
             .and_then(|()| {
                 setup_component(&component, rate, |processor| {
                     check_live_shape(processor)?;
-                    super::stream::worker_blocks(frames, |start, block| {
+                    super::stream::worker_blocks("VST3", frames, |start, block| {
                         let first = points.partition_point(|point| point.sample < start);
                         let end = start + (block.len() / 8) as u32;
                         let last = points.partition_point(|point| point.sample < end);

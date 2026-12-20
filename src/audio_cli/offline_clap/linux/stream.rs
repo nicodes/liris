@@ -9,9 +9,9 @@ use std::{
 use liris::plugin_bounce::validate_offline_pcm;
 use serde_json::json;
 
-use super::vst3::BLOCK;
 use crate::Result;
 
+pub(super) const BLOCK: usize = 1024;
 const READY: u8 = 1;
 const STRIDE: usize = 8;
 pub(super) const IDLE: Duration = Duration::from_secs(2);
@@ -24,34 +24,41 @@ pub(super) fn exchange(
     rate: u32,
     total: u32,
     started: Instant,
+    label: &str,
 ) -> Result<Instant> {
     let replies = child
         .stdout
         .take()
-        .ok_or("VST3 stream has no reply channel")?;
+        .ok_or_else(|| format!("{label} stream has no reply channel"))?;
     let input = PollIo::new(io::stdin().as_raw_fd())?;
     let output = PollIo::new(io::stdout().as_raw_fd())?;
     let worker_in = PollIo::new(pipe.as_raw_fd())?;
     let worker_out = PollIo::new(replies.as_raw_fd())?;
     let end = started + SESSION;
     let mut status = [0];
-    worker_out.read_exact(&mut status, started + IDLE, "VST3 stream startup")?;
+    worker_out.read_exact(
+        &mut status,
+        started + IDLE,
+        &format!("{label} stream startup"),
+    )?;
     if status != [READY] {
-        return Err("Invalid VST3 worker startup reply".into());
+        return Err(format!("Invalid {label} worker startup reply"));
     }
     report(
         json!({"status":"ready","version":1,"sample_rate":rate,"frames":total,"block_frames":BLOCK}),
         deadline(end, IDLE),
     )?;
     let mut buffer = [0; BLOCK * STRIDE];
+    let request = format!("{label} worker request");
+    let reply = format!("{label} worker reply");
     for start in (0..total).step_by(BLOCK) {
         let length = (total - start).min(BLOCK as u32) as usize * STRIDE;
         let block = &mut buffer[..length];
         input.read_exact(block, deadline(end, IDLE), "PCM input")?;
         validate_offline_pcm(block)?;
         let expires = deadline(end, RESPONSE);
-        worker_in.write_all(block, expires, "VST3 worker request")?;
-        worker_out.read_exact(block, expires, "VST3 worker reply")?;
+        worker_in.write_all(block, expires, &request)?;
+        worker_out.read_exact(block, expires, &reply)?;
         validate_offline_pcm(block)?;
         output.write_all(block, deadline(end, IDLE), "PCM output")?;
     }
@@ -59,8 +66,10 @@ pub(super) fn exchange(
         return Err("Stream input exceeds the declared frame count".into());
     }
     let expires = deadline(end, RESPONSE);
-    if worker_out.read(&mut status, expires, "VST3 stream cleanup")? != 0 {
-        return Err("VST3 worker returned more than the declared sample count".into());
+    if worker_out.read(&mut status, expires, &format!("{label} stream cleanup"))? != 0 {
+        return Err(format!(
+            "{label} worker returned more than the declared sample count"
+        ));
     }
     Ok(expires)
 }
@@ -86,6 +95,7 @@ fn deadline(end: Instant, budget: Duration) -> Instant {
 }
 
 pub(super) fn worker_blocks(
+    label: &str,
     total: u32,
     mut process: impl FnMut(u32, &mut [u8]) -> Result<()>,
 ) -> Result<()> {
@@ -98,7 +108,7 @@ pub(super) fn worker_blocks(
         let block = &mut samples[..length];
         input
             .read_exact(block)
-            .map_err(|error| format!("Incomplete VST3 block: {error}"))?;
+            .map_err(|error| format!("Incomplete {label} block: {error}"))?;
         validate_offline_pcm(block)?;
         process(start, block)?;
         validate_offline_pcm(block)?;

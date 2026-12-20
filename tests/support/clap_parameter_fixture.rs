@@ -1,10 +1,11 @@
-//! Original freestanding CLAP fixture for parameter discovery.
+//! Original freestanding CLAP fixture for parameter discovery and bounded DSP.
 #![no_std]
 
 use core::{
     arch::asm,
     ffi::{CStr, c_char, c_void},
-    ptr::null,
+    ptr::{null, null_mut},
+    sync::atomic::{AtomicPtr, AtomicU32, Ordering},
 };
 
 #[panic_handler]
@@ -46,7 +47,7 @@ struct Plugin {
     start: Option<extern "C" fn(&Plugin) -> bool>,
     stop: Option<extern "C" fn(&Plugin)>,
     reset: Option<extern "C" fn(&Plugin)>,
-    process: Option<extern "C" fn(&Plugin, *const c_void) -> i32>,
+    process: Option<unsafe extern "C" fn(&Plugin, *const Process) -> i32>,
     extension: Option<unsafe extern "C" fn(&Plugin, *const c_char) -> *const c_void>,
     on_main_thread: Option<extern "C" fn(&Plugin)>,
 }
@@ -141,33 +142,59 @@ static PARAMS: Params = Params {
     info: parameter_info,
 };
 static FEATURES: Features = Features([c"audio-effect".as_ptr(), null()]);
-static DESCRIPTOR: Descriptor = Descriptor {
-    version: Version(1, 2, 0),
-    id: c"org.liris.fixture.gain".as_ptr(),
-    name: c"Fixture Gain".as_ptr(),
-    vendor: null(),
-    url: null(),
-    manual: null(),
-    support: null(),
-    release: null(),
-    description: null(),
-    features: &FEATURES,
-};
+const fn descriptor(id: &'static CStr) -> Descriptor {
+    Descriptor {
+        version: Version(1, 2, 0),
+        id: id.as_ptr(),
+        name: c"Fixture Gain".as_ptr(),
+        vendor: null(),
+        url: null(),
+        manual: null(),
+        support: null(),
+        release: null(),
+        description: null(),
+        features: &FEATURES,
+    }
+}
 
-static PLUGIN: Plugin = Plugin {
-    descriptor: &DESCRIPTOR,
-    data: 0,
-    init: Some(init),
-    destroy: Some(destroy),
-    activate: None,
-    deactivate: None,
-    start: None,
-    stop: None,
-    reset: None,
-    process: None,
-    extension: Some(extension),
-    on_main_thread: None,
-};
+static DESCRIPTORS: [Descriptor; 8] = [
+    descriptor(c"org.liris.fixture.gain"),
+    descriptor(c"org.liris.fixture.latency"),
+    descriptor(c"org.liris.fixture.tail"),
+    descriptor(c"org.liris.fixture.unreported-latency"),
+    descriptor(c"org.liris.fixture.unreported-tail"),
+    descriptor(c"org.liris.fixture.crash"),
+    descriptor(c"org.liris.fixture.stall"),
+    descriptor(c"org.liris.fixture.restart"),
+];
+
+static PLUGINS: [Plugin; 8] = [
+    plugin(0),
+    plugin(1),
+    plugin(2),
+    plugin(3),
+    plugin(4),
+    plugin(5),
+    plugin(6),
+    plugin(7),
+];
+
+const fn plugin(index: usize) -> Plugin {
+    Plugin {
+        descriptor: &DESCRIPTORS[index],
+        data: index,
+        init: Some(init),
+        destroy: Some(destroy),
+        activate: Some(activate),
+        deactivate: Some(stop),
+        start: Some(start),
+        stop: Some(stop),
+        reset: None,
+        process: Some(process),
+        extension: Some(extension),
+        on_main_thread: None,
+    }
+}
 
 extern "C" fn init(_: &Plugin) -> bool {
     true
@@ -186,14 +213,159 @@ fn matches(pointer: *const c_char, expected: &CStr) -> bool {
             })
 }
 
-unsafe extern "C" fn extension(_: &Plugin, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn extension(plugin: &Plugin, id: *const c_char) -> *const c_void {
     if matches(id, c"clap.audio-ports") {
         (&raw const PORTS).cast()
     } else if matches(id, c"clap.params") {
         (&raw const PARAMS).cast()
+    } else if plugin.data != 3 && matches(id, c"clap.latency") {
+        (&raw const LATENCY).cast()
+    } else if plugin.data != 4 && matches(id, c"clap.tail") {
+        (&raw const TAIL).cast()
     } else {
         null()
     }
+}
+
+#[repr(C)]
+struct Host {
+    version: Version,
+    data: *const c_void,
+    name: *const c_char,
+    vendor: *const c_char,
+    url: *const c_char,
+    host_version: *const c_char,
+    extension: extern "C" fn(*const Host, *const c_char) -> *const c_void,
+    request_restart: extern "C" fn(*const Host),
+}
+
+#[repr(C)]
+struct AudioBuffer {
+    samples: *const *mut f32,
+    data64: *const *mut f64,
+    channels: u32,
+    latency: u32,
+    constant_mask: u64,
+}
+
+#[repr(C)]
+struct Process {
+    steady_time: i64,
+    frames: u32,
+    transport: *const c_void,
+    input: *const AudioBuffer,
+    output: *mut AudioBuffer,
+    inputs: u32,
+    outputs: u32,
+    events: *const InputEvents,
+    output_events: *const c_void,
+}
+
+#[repr(C)]
+struct InputEvents {
+    context: *const c_void,
+    size: extern "C" fn(*const InputEvents) -> u32,
+    get: extern "C" fn(*const InputEvents, u32) -> *const ParameterValue,
+}
+
+#[repr(C)]
+struct ParameterValue {
+    size: u32,
+    time: u32,
+    space: u16,
+    kind: u16,
+    flags: u32,
+    id: u32,
+    cookie: *const c_void,
+    note: i32,
+    port: i16,
+    channel: i16,
+    key: i16,
+    value: f64,
+}
+
+#[repr(C)]
+struct DelayReport {
+    get: extern "C" fn(&Plugin) -> u32,
+}
+
+static GAIN: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+static NEXT: AtomicU32 = AtomicU32::new(0);
+static HOST: AtomicPtr<Host> = AtomicPtr::new(null_mut());
+static LATENCY: DelayReport = DelayReport { get: latency };
+static TAIL: DelayReport = DelayReport { get: tail };
+
+extern "C" fn latency(plugin: &Plugin) -> u32 {
+    u32::from(plugin.data == 1)
+}
+extern "C" fn tail(plugin: &Plugin) -> u32 {
+    u32::from(plugin.data == 2)
+}
+
+extern "C" fn activate(_: &Plugin, rate: f64, minimum: u32, maximum: u32) -> bool {
+    GAIN.store(1.0_f32.to_bits(), Ordering::Relaxed);
+    NEXT.store(0, Ordering::Relaxed);
+    matches!(rate, 44100.0 | 48000.0) && minimum == 1 && maximum == 1024
+}
+extern "C" fn start(_: &Plugin) -> bool {
+    true
+}
+extern "C" fn stop(_: &Plugin) {}
+
+unsafe extern "C" fn process(plugin: &Plugin, call: *const Process) -> i32 {
+    match plugin.data {
+        5 => unsafe { asm!("ud2", options(noreturn)) },
+        6 => loop {
+            // pause(2), with no I/O or input access. The worker deadline must interrupt this.
+            unsafe {
+                asm!("syscall", inlateout("rax") 34_usize => _, lateout("rcx") _, lateout("r11") _)
+            };
+        },
+        7 => {
+            let host = HOST.load(Ordering::Relaxed);
+            if !host.is_null() {
+                unsafe { ((*host).request_restart)(host) };
+            }
+        }
+        _ => {}
+    }
+    let call = unsafe { &*call };
+    if call.inputs != 1
+        || call.outputs != 1
+        || call.frames == 0
+        || call.frames > 1024
+        || call.steady_time != i64::from(NEXT.load(Ordering::Relaxed))
+    {
+        return 0;
+    }
+    let (input, output, events) = unsafe { (&*call.input, &*call.output, &*call.events) };
+    if input.channels != 2 || output.channels != 2 {
+        return 0;
+    }
+    let count = (events.size)(events);
+    let mut next = 0;
+    let mut gain = f32::from_bits(GAIN.load(Ordering::Relaxed));
+    for frame in 0..call.frames {
+        while next < count {
+            let event = unsafe { &*(events.get)(events, next) };
+            if event.time < frame || event.time >= call.frames || event.id != 7 || event.kind != 5 {
+                return 0;
+            }
+            if event.time != frame {
+                break;
+            }
+            gain = event.value as f32;
+            next += 1;
+        }
+        for channel in 0..2 {
+            let source = unsafe { *input.samples.add(channel) };
+            let target = unsafe { *output.samples.add(channel) };
+            unsafe { *target.add(frame as usize) = *source.add(frame as usize) * gain };
+        }
+    }
+    GAIN.store(gain.to_bits(), Ordering::Relaxed);
+    NEXT.fetch_add(call.frames, Ordering::Relaxed);
+    1
 }
 
 #[repr(C)]
@@ -208,12 +380,14 @@ static FACTORY: Factory = Factory {
     create,
 };
 
-unsafe extern "C" fn create(_: &Factory, _: *const c_void, id: *const c_char) -> *const Plugin {
-    if matches(id, c"org.liris.fixture.gain") {
-        &raw const PLUGIN
-    } else {
-        null()
+unsafe extern "C" fn create(_: &Factory, host: *const c_void, id: *const c_char) -> *const Plugin {
+    for plugin in &PLUGINS {
+        if matches(id, unsafe { CStr::from_ptr(plugin.descriptor.id) }) {
+            HOST.store(host.cast_mut().cast(), Ordering::Relaxed);
+            return plugin;
+        }
     }
+    null()
 }
 
 #[repr(C)]

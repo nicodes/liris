@@ -35183,6 +35183,180 @@ fn audio_clap_worker_discovers_approved_parameter_metadata() {
         ])
     );
     assert!(!ws.0.join(PROJECT).exists());
+    check_isolated_clap_stream(&ws, &digest);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+fn check_isolated_clap_stream(ws: &Workspace, digest: &str) {
+    use std::{io::Read, process::Stdio};
+
+    const EFFECT: &str = "org.liris.fixture.gain";
+    const FRAMES: u32 = 2304;
+    let invoke = |rate: &str, id: &str, hash: &str, execute: &str, automation: bool| {
+        let mut cmd = ws.workspace_command(
+            "audio",
+            &[
+                "stream-approved-effect",
+                "--clap",
+                "fixture.clap",
+                "--effect",
+                id,
+                "--sha256",
+                hash,
+                "--execute",
+                execute,
+                "--sample-rate",
+                rate,
+                "--frames",
+                "2304",
+            ],
+        );
+        if automation {
+            cmd.args(["--automation", "automation.json"]);
+        }
+        cmd.stdin(Stdio::from(
+            fs::File::open(ws.0.join("stream.pcm")).unwrap(),
+        ))
+        .output()
+        .unwrap()
+    };
+    for rate in [44_100, 48_000] {
+        let project = format!("clap-{rate}.json");
+        let request = format!("clap-{rate}.zip");
+        let programmed = format!("clap-{rate}-programmed.zip");
+        let output = format!("clap-{rate}-wet.wav");
+        let rate_text = rate.to_string();
+        fs::write(ws.0.join("stream-source.wav"), support::pulse_wav(2, rate)).unwrap();
+        ws.workspace_ok("audio", &["import", &project, "stream-source.wav"]);
+        let tracks = ws.workspace_ok(
+            "audio",
+            &["plugin-bounce-tracks", &project, "--if-revision", "0"],
+        );
+        let track = tracks["tracks"][0]["id"].as_str().unwrap();
+        ws.workspace_ok(
+            "audio",
+            &[
+                "export-plugin-bounce",
+                &project,
+                &request,
+                "--track",
+                track,
+                "--from",
+                "0",
+                "--to",
+                "2304",
+                "--if-revision",
+                "0",
+            ],
+        );
+        let mut zip = zip::ZipArchive::new(fs::File::open(ws.0.join(&request)).unwrap()).unwrap();
+        let mut dry = Vec::new();
+        zip.by_name("input.wav")
+            .unwrap()
+            .read_to_end(&mut dry)
+            .unwrap();
+        let offset = liris::plugin_bounce::validate_offline_wav(&dry, rate, FRAMES).unwrap();
+        fs::write(ws.0.join("stream.pcm"), &dry[offset..]).unwrap();
+        fs::write(
+            ws.0.join("automation.json"),
+            serde_json::to_vec(&json!({
+                "version":1,"format":"clap","effect":EFFECT,"plugin_sha256":digest,
+                "points":[{"sample":17,"parameter":7,"value":0.25},
+                    {"sample":1023,"parameter":7,"value":0.75},
+                    {"sample":1024,"parameter":7,"value":1.25},
+                    {"sample":2049,"parameter":7,"value":0.5}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        ws.workspace_ok(
+            "audio",
+            &[
+                "edit-plugin-automation",
+                &project,
+                &request,
+                &programmed,
+                "--automation",
+                "automation.json",
+                "--if-revision",
+                "0",
+            ],
+        );
+        ws.workspace_ok(
+            "audio",
+            &[
+                "process-plugin-bounce",
+                &project,
+                &programmed,
+                &output,
+                "--clap",
+                "fixture.clap",
+                "--effect",
+                EFFECT,
+                "--sha256",
+                digest,
+                "--execute",
+                "true",
+                "--if-revision",
+                "0",
+            ],
+        );
+        let wet = invoke(&rate_text, EFFECT, digest, "true", true);
+        assert!(
+            wet.status.success(),
+            "{}",
+            String::from_utf8_lossy(&wet.stderr)
+        );
+        let whole = fs::read(ws.0.join(output)).unwrap();
+        assert_eq!(wet.stdout.as_slice(), &whole[offset..]);
+        let stages: Vec<Value> = String::from_utf8_lossy(&wet.stderr)
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(stages[0]["status"], "ready");
+        assert_eq!(stages[1]["status"], "complete");
+        assert_eq!(stages[1]["frames"], FRAMES);
+        for (at, samples) in dry[offset..].chunks_exact(8).enumerate() {
+            let gain = match at {
+                0..17 => 1.0,
+                17..1023 => 0.25,
+                1023 => 0.75,
+                1024..2049 => 1.25,
+                _ => 0.5,
+            };
+            for (channel, bytes) in samples.chunks_exact(4).enumerate() {
+                let start = at * 8 + channel * 4;
+                let expected = f32::from_le_bytes(bytes.try_into().unwrap()) * gain;
+                assert_eq!(wet.stdout[start..start + 4], expected.to_le_bytes());
+            }
+        }
+    }
+    for (suffix, expected) in [
+        ("latency", "nonzero latency"),
+        ("tail", "nonzero tail"),
+        ("unreported-latency", "explicit clap.latency"),
+        ("unreported-tail", "explicit clap.tail"),
+        ("crash", "closed"),
+        ("stall", "timed out"),
+        ("restart", "restart or host callback"),
+    ] {
+        let effect = format!("org.liris.fixture.{suffix}");
+        let failed = invoke("48000", &effect, digest, "true", false);
+        assert!(!failed.status.success());
+        assert!(failed.stdout.is_empty());
+        let error = String::from_utf8_lossy(&failed.stderr);
+        assert!(error.contains(expected), "{suffix}: {error}");
+        assert!(!error.contains(r#""complete""#), "{suffix}: {error}");
+    }
+    for (hash, execute, why) in [
+        (digest, "false", "execute"),
+        (&"0".repeat(64), "true", "SHA-256"),
+    ] {
+        let failed = invoke("48000", EFFECT, hash, execute, false);
+        assert!(!failed.status.success());
+        assert!(failed.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&failed.stderr).contains(why));
+    }
 }
 
 #[test]

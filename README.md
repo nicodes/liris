@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 926918944f3169c1c678fecd5db6831011de200cd50c1404062fe9998cb44eea -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 935a82e135ffa98880e5cb83ee9b196bf1201296565340bd0b43d2a56553c920 -->
 
 # Liris
 
@@ -2801,6 +2801,16 @@ liris audio stream-approved-effect --vst3 ./Gain.vst3 --class-id 000000000000000
 ```
 
 Close input after exactly the declared frames. An interactive client can send one block and read its exact byte count before sending the next. The CLI reports `ready` on standard error after approval and initialization. Keep the streamed PCM only after a zero exit status and the final `complete` acknowledgment. A failure can leave a prefix on stdout. This operation opens no audio devices or project, writes no output file, and refuses effects reporting latency or a tail. The input is limited to ten seconds. Pass `--automation FILE` for the same versioned, identity-matched sample offsets used by an offline VST3 bounce.
+
+### Stream PCM through one approved CLAP effect
+
+Use the same bounded PCM protocol with an explicitly approved local CLAP module. Pass its effect ID and exact SHA-256. The effect must have one stereo input and output, explicitly report zero latency and zero tail, and complete processing without host callbacks or restart requests.
+
+```sh
+liris audio stream-approved-effect --clap ./Gain.clap --effect org.example.gain --sha256 "$APPROVED_SHA256" --execute true --sample-rate 44100 --frames 2304 < input.pcm > provisional.pcm 2> status.ndjson
+```
+
+The worker keeps the effect active across two 1,024-frame blocks and a 256-frame final block in this example. Use the optional versioned automation document to supply native CLAP parameter values at absolute stream sample offsets. Keep the PCM only after a successful exit and the `complete` acknowledgment. This local agent protocol opens no audio device and makes no real-time or hardware latency guarantee.
 
 ### Work with Broadcast Wave recordings
 

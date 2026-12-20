@@ -3,15 +3,17 @@ use std::{
     collections::BTreeMap,
     ffi::{CStr, c_char, c_void},
     ptr::{NonNull, null, null_mut},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use liris::plugin_bounce::{AutomationPoint, PLUGIN_PARAM_MAX_COUNT, PluginParameter};
 
-use super::{Task, metadata_text};
+use super::{
+    Task, metadata_text,
+    stream::{self, BLOCK},
+};
 
 use crate::Result;
-
-const BLOCK: usize = 1024;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -98,7 +100,7 @@ struct PortInfo {
 }
 
 #[repr(C)]
-struct Latency {
+struct DelayReport {
     get: Option<unsafe extern "C" fn(*const Plugin) -> u32>,
 }
 
@@ -226,6 +228,17 @@ fn render_effect(
         null()
     }
     extern "C" fn noop(_: *const Host) {}
+    extern "C" fn unsupported_request(host: *const Host) {
+        // The worker-owned host data stays alive for the plugin's entire lifetime.
+        if let Some(requested) = unsafe {
+            host.as_ref()
+                .and_then(|host| host.data.cast::<AtomicBool>().as_ref())
+        } {
+            requested.store(true, Ordering::Relaxed);
+        }
+    }
+    let stream_request = AtomicBool::new(false);
+    let streaming = matches!(task, Task::Stream { .. });
 
     let factory = unsafe {
         get_factory(c"clap.plugin-factory".as_ptr())
@@ -239,15 +252,19 @@ fn render_effect(
             minor: 2,
             revision: 0,
         },
-        data: null_mut(),
+        data: if streaming {
+            std::ptr::from_ref(&stream_request).cast_mut().cast()
+        } else {
+            null_mut()
+        },
         name: c"Liris Offline".as_ptr(),
         vendor: c"Liris".as_ptr(),
         url: c"".as_ptr(),
         host_version: c"0.1".as_ptr(),
         extension,
-        request_restart: noop,
+        request_restart: unsupported_request,
         request_process: noop,
-        request_callback: noop,
+        request_callback: unsupported_request,
     };
     let create = factory
         .create
@@ -255,7 +272,7 @@ fn render_effect(
     let plug_in = unsafe { create(factory, &host, effect.as_ptr()).as_ref() }
         .ok_or("CLAP factory could not create the selected effect ID")?;
     let destroy = plug_in.destroy.ok_or("CLAP effect is missing destroy")?;
-    let result = activate(plug_in, effect, rate, task);
+    let result = activate(plug_in, effect, rate, task, &stream_request);
     unsafe { destroy(plug_in) };
     result
 }
@@ -265,6 +282,7 @@ fn activate(
     effect: &CStr,
     rate: u32,
     task: Task<'_>,
+    stream_request: &AtomicBool,
 ) -> Result<Vec<PluginParameter>> {
     let descriptor =
         unsafe { plugin.descriptor.as_ref() }.ok_or("CLAP effect has no descriptor")?;
@@ -285,15 +303,14 @@ fn activate(
     }
     .ok_or("CLAP effect must declare audio ports")?;
     check_ports(plugin, ports)?;
-    let (samples, points) = match task {
+    let points = match &task {
         Task::Parameters => {
             return Ok(parameter_info_map(plugin, extension)?
                 .values()
                 .map(parameter_report)
                 .collect());
         }
-        Task::Render { samples, points } => (samples, points),
-        Task::Stream { .. } => return Err("CLAP streaming is unsupported".into()),
+        Task::Render { points, .. } | Task::Stream { points, .. } => *points,
     };
     let activate = plugin.activate.ok_or("CLAP effect is missing activate")?;
     let deactivate = plugin
@@ -306,12 +323,55 @@ fn activate(
     let result = (|| {
         let latency = unsafe {
             extension(plugin, c"clap.latency".as_ptr())
-                .cast::<Latency>()
+                .cast::<DelayReport>()
                 .as_ref()
         };
-        check_latency(plugin, latency)?;
-        render(plugin, samples, &events)?;
-        check_latency(plugin, latency)
+        match task {
+            Task::Render { samples, .. } => {
+                check_latency(plugin, latency)?;
+                with_processing(plugin, |process| {
+                    render_blocks(plugin, process, samples, &events)
+                })?;
+                check_latency(plugin, latency)
+            }
+            Task::Stream { frames, .. } => {
+                let latency =
+                    latency.ok_or("CLAP streaming requires an explicit clap.latency report")?;
+                let tail = unsafe {
+                    extension(plugin, c"clap.tail".as_ptr())
+                        .cast::<DelayReport>()
+                        .as_ref()
+                }
+                .ok_or("CLAP streaming requires an explicit clap.tail report")?;
+                let check = || -> Result<()> {
+                    check_latency(plugin, Some(latency))?;
+                    let get = tail.get.ok_or("CLAP tail extension is missing get")?;
+                    if unsafe { get(plugin) } != 0 {
+                        return Err("CLAP effects reporting a nonzero tail cannot stream".into());
+                    }
+                    if stream_request.load(Ordering::Relaxed) {
+                        return Err(
+                            "CLAP streaming does not support restart or host callback requests"
+                                .into(),
+                        );
+                    }
+                    Ok(())
+                };
+                check()?;
+                with_processing(plugin, |process| {
+                    check()?;
+                    let mut pending = events.as_slice();
+                    stream::worker_blocks("CLAP", frames, |start, block| {
+                        let (current, remaining) = events_for_block(pending, start, block);
+                        pending = remaining;
+                        render_block(plugin, process, block, current, start)?;
+                        check()
+                    })
+                })?;
+                check()
+            }
+            Task::Parameters => unreachable!("parameter discovery returns before activation"),
+        }
     })();
     unsafe { deactivate(plugin) };
     result.map(|()| Vec::new())
@@ -355,7 +415,7 @@ fn check_ports(plugin: &Plugin, ports: &Ports) -> Result<()> {
     Ok(())
 }
 
-fn check_latency(plugin: &Plugin, latency: Option<&Latency>) -> Result<()> {
+fn check_latency(plugin: &Plugin, latency: Option<&DelayReport>) -> Result<()> {
     if let Some(latency) = latency {
         let get = latency.get.ok_or("CLAP latency extension is missing get")?;
         if unsafe { get(plugin) } != 0 {
@@ -472,7 +532,9 @@ fn automation_events(
         .collect()
 }
 
-fn render(plugin: &Plugin, samples: &mut [u8], events: &[ParamValue]) -> Result<()> {
+type ProcessFn = unsafe extern "C" fn(*const Plugin, *const Process) -> i32;
+
+fn with_processing(plugin: &Plugin, run: impl FnOnce(ProcessFn) -> Result<()>) -> Result<()> {
     let process = plugin.process.ok_or("CLAP effect is missing process")?;
     let start = plugin
         .start
@@ -483,16 +545,41 @@ fn render(plugin: &Plugin, samples: &mut [u8], events: &[ParamValue]) -> Result<
     if !unsafe { start(plugin) } {
         return Err("CLAP effect could not start offline processing".into());
     }
-    let result = render_blocks(plugin, process, samples, events);
+    let result = run(process);
     unsafe { stop(plugin) };
     result
 }
 
 fn render_blocks(
     plugin: &Plugin,
-    process: unsafe extern "C" fn(*const Plugin, *const Process) -> i32,
+    process: ProcessFn,
     samples: &mut [u8],
     mut events: &[ParamValue],
+) -> Result<()> {
+    for (index, block) in samples.chunks_mut(BLOCK * 8).enumerate() {
+        let start = (index * BLOCK) as u32;
+        let (current, remaining) = events_for_block(events, start, block);
+        events = remaining;
+        render_block(plugin, process, block, current, start)?;
+    }
+    Ok(())
+}
+
+fn events_for_block<'a>(
+    events: &'a [ParamValue],
+    start: u32,
+    pcm: &[u8],
+) -> (&'a [ParamValue], &'a [ParamValue]) {
+    let end = start + (pcm.len() / 8) as u32;
+    events.split_at(events.partition_point(|event| event.header.time < end))
+}
+
+fn render_block(
+    plugin: &Plugin,
+    process: ProcessFn,
+    block: &mut [u8],
+    events: &[ParamValue],
+    start: u32,
 ) -> Result<()> {
     extern "C" fn event_count(list: *const InputEvents) -> u32 {
         let block = unsafe { &*(*list).context.cast::<&[ParamValue]>() };
@@ -513,61 +600,55 @@ fn render_blocks(
     };
     let mut dry = [[0.0_f32; BLOCK]; 2];
     let mut wet = [[0.0_f32; BLOCK]; 2];
-    for (index, block) in samples.chunks_mut(BLOCK * 8).enumerate() {
-        let frames = block.len() / 8;
-        let end = (index * BLOCK + frames) as u32;
-        let count = events.partition_point(|event| event.header.time < end);
-        let (pending, remaining) = events.split_at(count);
-        events = remaining;
-        let block_events: Vec<_> = pending
-            .iter()
-            .map(|event| ParamValue {
-                header: EventHeader {
-                    time: event.header.time - (index * BLOCK) as u32,
-                    ..event.header
-                },
-                ..*event
-            })
-            .collect();
-        let block_events = block_events.as_slice();
-        let input_events = InputEvents {
-            context: std::ptr::from_ref(&block_events).cast_mut().cast(),
-            size: event_count,
-            get: get_event,
-        };
-        for (frame, stereo) in block.chunks_exact(8).enumerate() {
-            dry[0][frame] = f32::from_le_bytes(stereo[..4].try_into().expect("float sample"));
-            dry[1][frame] = f32::from_le_bytes(stereo[4..].try_into().expect("float sample"));
+    let frames = block.len() / 8;
+    let block_events: Vec<_> = events
+        .iter()
+        .map(|event| ParamValue {
+            header: EventHeader {
+                time: event.header.time - start,
+                ..event.header
+            },
+            ..*event
+        })
+        .collect();
+    let block_events = block_events.as_slice();
+    let input_events = InputEvents {
+        context: std::ptr::from_ref(&block_events).cast_mut().cast(),
+        size: event_count,
+        get: get_event,
+    };
+    for (frame, stereo) in block.chunks_exact(8).enumerate() {
+        dry[0][frame] = f32::from_le_bytes(stereo[..4].try_into().expect("float sample"));
+        dry[1][frame] = f32::from_le_bytes(stereo[4..].try_into().expect("float sample"));
+    }
+    let mut input_buffers = dry.each_mut().map(|channel| channel.as_mut_ptr());
+    let mut output_buffers = wet.each_mut().map(|channel| {
+        channel[..frames].fill(f32::NAN);
+        channel.as_mut_ptr()
+    });
+    let input = stereo_buffer(&mut input_buffers);
+    let mut output = stereo_buffer(&mut output_buffers);
+    let job = Process {
+        steady_time: i64::from(start),
+        frames: frames as u32,
+        transport: null(),
+        input: &input,
+        output: &mut output,
+        inputs: 1,
+        outputs: 1,
+        input_events: &input_events,
+        output_events: &output_events,
+    };
+    if !matches!(unsafe { process(plugin, &job) }, 1..=4) {
+        return Err("CLAP effect returned a processing error".into());
+    }
+    for (frame, stereo) in block.chunks_exact_mut(8).enumerate() {
+        let [left, right] = [wet[0][frame], wet[1][frame]];
+        if !left.is_finite() || !right.is_finite() {
+            return Err("CLAP effect returned incomplete or non-finite audio".into());
         }
-        let mut input_buffers = dry.each_mut().map(|channel| channel.as_mut_ptr());
-        let mut output_buffers = wet.each_mut().map(|channel| {
-            channel[..frames].fill(f32::NAN);
-            channel.as_mut_ptr()
-        });
-        let input = stereo_buffer(&mut input_buffers);
-        let mut output = stereo_buffer(&mut output_buffers);
-        let job = Process {
-            steady_time: (index * BLOCK) as i64,
-            frames: frames as u32,
-            transport: null(),
-            input: &input,
-            output: &mut output,
-            inputs: 1,
-            outputs: 1,
-            input_events: &input_events,
-            output_events: &output_events,
-        };
-        if !matches!(unsafe { process(plugin, &job) }, 1..=4) {
-            return Err("CLAP effect returned a processing error".into());
-        }
-        for (frame, stereo) in block.chunks_exact_mut(8).enumerate() {
-            let [left, right] = [wet[0][frame], wet[1][frame]];
-            if !left.is_finite() || !right.is_finite() {
-                return Err("CLAP effect returned incomplete or non-finite audio".into());
-            }
-            stereo[..4].copy_from_slice(&left.to_le_bytes());
-            stereo[4..].copy_from_slice(&right.to_le_bytes());
-        }
+        stereo[..4].copy_from_slice(&left.to_le_bytes());
+        stereo[4..].copy_from_slice(&right.to_le_bytes());
     }
     Ok(())
 }

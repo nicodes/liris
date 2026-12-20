@@ -92,12 +92,7 @@ pub(super) fn process(
             rate,
             frames,
             automation,
-        } => {
-            if !matches!(format, Format::Vst3) {
-                return Err("Only supported VST3 effects can stream".into());
-            }
-            (&[][..], Some((rate, frames)), false, automation, true)
-        }
+        } => (&[][..], Some((rate, frames)), false, automation, true),
     };
     let (module_path, argument, installed_path) = match format {
         Format::Clap => (path.to_owned(), WORKER_ARGUMENT, c"/plugin.clap"),
@@ -228,7 +223,7 @@ pub(super) fn process(
     let result = if streaming {
         let (rate, frames) = timing.expect("stream timing");
         startup.run(child, expires, label, cancelled, |child, input| {
-            stream::exchange(child, input, rate, frames, started)
+            stream::exchange(child, input, rate, frames, started, label)
         })
     } else {
         startup.wait(child, expires, label, cancelled)
@@ -385,9 +380,7 @@ pub(crate) fn worker(args: &[String]) -> Result<()> {
     }
     let (rate, frames, streaming) = match mode {
         [rate, frames] => (rate, frames, false),
-        [rate, frames, mode] if mode == "stream-v1" && argument == VST3_WORKER_ARGUMENT => {
-            (rate, frames, true)
-        }
+        [rate, frames, mode] if mode == "stream-v1" => (rate, frames, true),
         _ => return Err("Invalid offline plug-in worker operation".into()),
     };
     let rate = rate.parse().map_err(|_| "Invalid plug-in sample rate")?;
@@ -416,7 +409,7 @@ pub(crate) fn worker(args: &[String]) -> Result<()> {
         .map_or(&[][..], |document| document.points.as_slice());
     if streaming {
         super::stream::validate_timing(rate, frames)?;
-        vst3::render(effect, rate, Task::Stream { frames, points })?;
+        run_native(argument, effect, rate, Task::Stream { frames, points })?;
         return Ok(());
     }
     let mut input = bounded_read(
@@ -424,21 +417,34 @@ pub(crate) fn worker(args: &[String]) -> Result<()> {
         PLUGIN_BOUNCE_MAX_WAV,
     )?;
     let offset = validate_offline_wav(&input, rate, frames)?;
-    let task = Task::Render {
-        samples: &mut input[offset..],
-        points,
-    };
-    if argument == WORKER_ARGUMENT {
-        let effect = CString::new(effect.as_bytes()).map_err(|_| "Invalid CLAP ID")?;
-        abi::process(&effect, rate, task)?;
-    } else {
-        vst3::render(effect, rate, task)?;
-    }
+    run_native(
+        argument,
+        effect,
+        rate,
+        Task::Render {
+            samples: &mut input[offset..],
+            points,
+        },
+    )?;
     validate_offline_wav(&input, rate, frames)?;
     io::stdout()
         .lock()
         .write_all(&input)
         .map_err(|e| e.to_string())
+}
+
+fn run_native(
+    argument: &str,
+    effect: &str,
+    rate: u32,
+    task: Task<'_>,
+) -> Result<Vec<liris::plugin_bounce::PluginParameter>> {
+    if argument == WORKER_ARGUMENT {
+        let effect = CString::new(effect.as_bytes()).map_err(|_| "Invalid CLAP ID")?;
+        abi::process(&effect, rate, task)
+    } else {
+        vst3::render(effect, rate, task)
+    }
 }
 
 fn ensure_worker_environment(module: &CStr) -> Result<()> {
