@@ -15,6 +15,8 @@ use crate::{Result, argument, option};
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 pub(super) mod linux;
 
+pub(crate) mod approved;
+
 pub(super) use liris::plugin_bounce::PluginFormat as Format;
 
 pub(super) enum Job<'a> {
@@ -203,11 +205,28 @@ fn selection<'a>(
     Ok((format, path, effect, digest))
 }
 
+fn process(
+    format: Format,
+    path: &Path,
+    digest: &str,
+    effect: &str,
+    job: Job<'_>,
+) -> Result<Vec<u8>> {
+    process_cancellable(format, path, digest, effect, job, &|| false)
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
-use linux::process;
+use linux::process as process_cancellable;
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))]
-fn process(format: Format, _: &Path, _: &str, _: &str, job: Job<'_>) -> Result<Vec<u8>> {
+fn process_cancellable(
+    format: Format,
+    _: &Path,
+    _: &str,
+    _: &str,
+    job: Job<'_>,
+    _: &dyn Fn() -> bool,
+) -> Result<Vec<u8>> {
     if let Job::Bounce {
         audio,
         bypass,

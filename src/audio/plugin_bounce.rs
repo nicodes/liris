@@ -329,6 +329,11 @@ impl ReviewedPluginBounce {
         Ok(Self { request, input })
     }
 
+    /// Rechecks the saved source before releasing an offline result.
+    pub fn check_source(&self, document: &Document, revision: u64) -> Result<(), String> {
+        self.request.check(document, revision)
+    }
+
     pub fn audio(&self) -> (&[u8], u32, u32) {
         (&self.input, self.request.sample_rate, self.request.frames())
     }
@@ -339,6 +344,11 @@ impl ReviewedPluginBounce {
 
     pub fn automation(&self) -> Option<&PluginAutomation> {
         self.request.automation.as_ref()
+    }
+
+    pub fn check_audition_window(&self, from: u32, to: Option<u32>) -> Result<(), String> {
+        let (_, rate, frames) = self.audio();
+        audition_end(rate, frames, from, to).map(|_| ())
     }
 
     /// Takes a listening window after full-length offline processing.
@@ -406,6 +416,22 @@ impl PluginBounceAudition {
     }
 }
 
+fn audition_end(
+    sample_rate: u32,
+    request_frames: u32,
+    from: u32,
+    to: Option<u32>,
+) -> Result<u32, String> {
+    let max_to = from.saturating_add(sample_rate * 4).min(request_frames);
+    let to = to.unwrap_or(max_to);
+    if to <= from || to > max_to {
+        return Err(
+            "Audition needs a nonempty window within the request and at most four seconds".into(),
+        );
+    }
+    Ok(to)
+}
+
 fn audition_window(
     dry: &[u8],
     full_return: &[u8],
@@ -415,13 +441,7 @@ fn audition_window(
     from: u32,
     to: Option<u32>,
 ) -> Result<PluginBounceAudition, String> {
-    let max_to = from.saturating_add(sample_rate * 4).min(request_frames);
-    let to = to.unwrap_or(max_to);
-    if to <= from || to > max_to {
-        return Err(
-            "Audition needs a nonempty window within the request and at most four seconds".into(),
-        );
-    }
+    let to = audition_end(sample_rate, request_frames, from, to)?;
     // Validate the entire return, including samples beyond the listening window.
     let offset = validate_offline_wav(full_return, sample_rate, request_frames)?;
     let output_header = header(Format {

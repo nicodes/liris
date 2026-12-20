@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1832454a7dc0c64c316fb3a1156a6cad73a3e036535fd0627c040fd952b2a648 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d7664581934e5e4110d35fb54456b8e272f33cadc9075896714eae2b34444981 -->
 
 # Liris
 
@@ -2745,6 +2745,17 @@ liris audio audition-plugin-bounce original.json processing.zip return.wav --if-
 ```
 
 The default output reports both request and project sample positions. WAV output preserves the selected samples from either side. The complete return must match the request's sample rate, stereo format and frame count. Audition leaves project audio and revision unchanged.
+
+### Audition one explicitly approved local effect
+
+On supported x86-64 GNU/Linux, an operator can start a loopback Studio server with one reviewed local effect. Use an approval JSON with `version` set to `1`, a visible `label`, `format` set to `clap` or `vst3`, the local absolute `path`, the exact `effect` ID or class ID, and the module's lowercase `sha256`. The approval file stays local to the server.
+
+```text
+liris studio original.json --approved-plugin approved-effect.json
+liris audio render-plugin-audition original.json processing.zip --approved-plugin approved-effect.json --execute true --if-revision 0 --from 1024 --to 4096
+```
+
+In **External plug-in bounce → Compare dry and processed audio**, select the request ZIP, review the effect, and check the one-use consent before choosing **Render and load audition**. Cancel can stop an outstanding render. Choose **Play** after it finishes to compare the result. A changed or replaced project invalidates the workflow. With no startup approval, Studio offers only audition of existing returns. This bounded offline job uses one effect and leaves the saved project unchanged.
 
 ### Read a VST3 bundle without loading the plug-in
 

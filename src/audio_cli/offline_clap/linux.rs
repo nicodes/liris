@@ -70,7 +70,11 @@ pub(super) fn process(
     expected_digest: &str,
     effect: &str,
     job: Job<'_>,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>> {
+    if cancelled() {
+        return Err("Offline plug-in render cancelled".into());
+    }
     let label = format.name();
     let (input, timing, bypass, automation) = match job {
         Job::Bounce {
@@ -203,11 +207,14 @@ pub(super) fn process(
         });
     }
 
+    if cancelled() {
+        return Err("Offline plug-in render cancelled".into());
+    }
     let expires = Instant::now() + DEADLINE;
     let child = command
         .spawn()
         .map_err(|error| format!("Offline {label} could not start isolated Bubblewrap: {error}"))?;
-    match startup.wait(child, expires, label) {
+    match startup.wait(child, expires, label, cancelled) {
         lifecycle::Completion::Exited(status) if status.success() => {}
         lifecycle::Completion::Exited(status) => {
             let mut stderr = stderr;

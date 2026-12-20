@@ -23,6 +23,7 @@ mod organizations;
 mod photo_depth;
 mod photo_print;
 mod plugin_bounce;
+mod plugin_render;
 mod post;
 mod preferences;
 mod project_sync;
@@ -129,6 +130,7 @@ struct Options {
     sync_root: Option<PathBuf>,
     org_socket: Option<PathBuf>,
     org_service_uid: Option<u32>,
+    approved_plugin: Option<String>,
 }
 
 struct Studio {
@@ -148,6 +150,8 @@ struct Studio {
     asset_reads: Arc<Semaphore>,
     png_asset_cache: Mutex<liris::ProjectPngCache>,
     wav_bounces: Arc<Semaphore>,
+    approved_plugin: Option<crate::audio::offline_clap::approved::ApprovedEffect>,
+    plugin_render: plugin_render::Slot,
     docs_exports: Arc<Semaphore>,
     mesh_reads: Arc<Semaphore>,
 }
@@ -352,14 +356,15 @@ pub(super) fn help() -> Value {
         "maximum_upload_bytes":PNG_IMPORT_MAX_BYTES
     });
     let mut help = json!({
-        "usage":"liris studio PROJECT [--port N] [--library DIR] [--title NAME] [--progress-port N] [--sync-root DIR]",
+        "usage":"liris studio PROJECT [--port N] [--library DIR] [--title NAME] [--progress-port N] [--sync-root DIR] [--approved-plugin FILE.json]",
         "arguments":[{"name":"project","type":"existing-project-file","required":true}],
         "options":[
             {"name":"--port","type":"port","default":0,"description":"Port 0 selects a free local port."},
             {"name":"--library","type":"directory","description":"Local project library. Defaults to PROJECT.studio-projects."},
             {"name":"--title","type":"string","description":"Display title. Defaults to the project filename stem."},
             {"name":"--sync-root","type":"directory","description":"Enable explicit project sync in an existing trusted local folder. Off by default."},
-            {"name":"--progress-port","type":"nonzero-port","description":"Show a link to the progress board on localhost. Off by default."}
+            {"name":"--progress-port","type":"nonzero-port","description":"Show a link to the progress board on localhost. Off by default."},
+            {"name":"--approved-plugin","type":"local-approved-effect-json","description":"Opt this loopback Studio into one operator-reviewed offline effect. Off by default."}
         ],
         "startup_output":{"url":"http://127.0.0.1:PORT/","project":"ABSOLUTE_PATH","library":"ABSOLUTE_PATH"},
         "licenses":"/licenses",
@@ -1015,7 +1020,8 @@ pub(super) fn help() -> Value {
         "import":"POST [PROJECT_PREFIX]/plugin-bounce-import",
         "audition":"POST [PROJECT_PREFIX]/plugin-bounce-audition with revision, packet_base64, take_base64, optional from and to request-relative sample offsets. Returns paired stereo float WAV windows from the completed offline return (maximum four seconds).",
         "body":"Provide revision, id, plugin, packet_base64 and take_base64. Import also requires approved:true.",
-        "scope":"Process the request WAV in a trusted external plug-in host. Studio embeds the approved returned WAV as a muted alternate."
+        "scope":"Process the request WAV in a trusted external plug-in host. Studio embeds the approved returned WAV as a muted alternate.",
+        "approved_render":"With --approved-plugin, GET /approved-plugin-audition reports the configured effect label and format. POST [PROJECT_PREFIX]/reserve-plugin-audition requires revision and execute:true and returns an expiring job. POST [PROJECT_PREFIX]/render-plugin-audition takes revision, job, packet_base64, optional from and to. POST [PROJECT_PREFIX]/cancel-plugin-audition takes revision and job."
     });
     help["canvas_penpot_routes"] = json!({
         "inspect_input":"POST /inspect-penpot",
@@ -1100,6 +1106,9 @@ pub(super) fn run(args: &[String]) -> Result<Option<Value>, String> {
         return Err("The Studio desktop bridge does not accept network ports".into());
     }
     let options = parse_options(args)?;
+    if native && options.approved_plugin.is_some() {
+        return Err("Approved offline plug-in audition requires loopback Studio".into());
+    }
     if !native && (options.org_socket.is_some() || options.org_service_uid.is_some()) {
         return Err("Organization access requires the Studio desktop bridge (--stdio)".into());
     }
@@ -1135,6 +1144,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         sync_root: None,
         org_socket: None,
         org_service_uid: None,
+        approved_plugin: None,
     };
     let mut port_set = false;
     for pair in flags.chunks_exact(2) {
@@ -1159,6 +1169,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                         .map_err(|_| "Expected a numeric organization service UID")?,
                 );
             }
+            "--approved-plugin" if options.approved_plugin.is_none() => {
+                options.approved_plugin = Some(value.clone())
+            }
             "--title" if options.title.is_none() => options.title = Some(value.clone()),
             "--progress-port" if options.progress_port.is_none() => {
                 options.progress_port = Some(
@@ -1168,7 +1181,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 );
             }
             "--port" | "--library" | "--title" | "--progress-port" | "--sync-root"
-            | "--org-socket" | "--org-service-uid" => {
+            | "--org-socket" | "--org-service-uid" | "--approved-plugin" => {
                 return Err(format!("Repeated {flag}"));
             }
             _ => {
@@ -1183,6 +1196,19 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
 
 impl Studio {
     fn open(options: Options) -> ApiResult<(Self, u16)> {
+        let approved_plugin = options
+            .approved_plugin
+            .as_deref()
+            .map(|path| {
+                if !crate::audio::offline_clap::approved::supported() {
+                    return Err(ApiError::invalid(
+                        "Approved offline plug-in audition requires x86-64 GNU/Linux",
+                    ));
+                }
+                crate::audio::offline_clap::approved::ApprovedEffect::read(path)
+                    .map_err(ApiError::invalid)
+            })
+            .transpose()?;
         let organizations = match (&options.org_socket, options.org_service_uid) {
             (None, None) => None,
             (Some(path), Some(uid)) => Some(organizations::Connection::open(path, uid)?),
@@ -1240,6 +1266,8 @@ impl Studio {
                 asset_reads: Arc::new(Semaphore::new(4)),
                 png_asset_cache: Mutex::default(),
                 wav_bounces: Arc::new(Semaphore::new(1)),
+                approved_plugin,
+                plugin_render: plugin_render::Slot::default(),
                 docs_exports: Arc::new(Semaphore::new(1)),
                 mesh_reads: Arc::new(Semaphore::new(1)),
             },
@@ -3860,6 +3888,7 @@ enum Post {
     Preferences(preferences::Request),
     Extension(extensions::Request),
     PluginBounce(plugin_bounce::Import),
+    PluginRender(plugin_render::Request),
     PluginAutomation(plugin_bounce::Automation),
     StripSilence(strip_silence::Request),
     ProjectSync(project_sync::Request),
@@ -4056,6 +4085,9 @@ impl Post {
         ) {
             return plugin_bounce::Automation::parse(project, endpoint, query)
                 .map(Self::PluginAutomation);
+        }
+        if let Some(request) = plugin_render::Request::parse(project, endpoint, query) {
+            return request.map(Self::PluginRender);
         }
         if matches!(
             endpoint,
@@ -7191,6 +7223,11 @@ where
             request.body_limit(),
             "Expected a bounded plug-in automation request",
         ),
+        Post::PluginRender(request) => (
+            JSON,
+            request.body_limit(),
+            "Expected a bounded offline plug-in audition request",
+        ),
         Post::PluginBounce(_) => (
             JSON,
             plugin_bounce::MAX_BODY,
@@ -7681,6 +7718,14 @@ where
         return Err(ApiError::invalid("Invalid request target"));
     }
     let (_, endpoint) = project_route(path);
+    if parts.method == Method::GET && path == plugin_render::STATUS {
+        if matches!(transport, Transport::Desktop) || parts.uri.query().is_some() {
+            return Err(ApiError::not_found(
+                "The local offline plug-in status is unavailable.",
+            ));
+        }
+        return Ok(plugin_render::status(&studio));
+    }
     if organizations::matches(endpoint) {
         if matches!(transport, Transport::Loopback) || studio.organizations.is_none() {
             return Err(ApiError::not_found(
@@ -8634,6 +8679,17 @@ where
         }
         Method::POST => {
             let mut action = Post::from_path(path, parts.uri.query())?;
+            if let Post::PluginRender(request) = &action {
+                if matches!(transport, Transport::Desktop) || studio.approved_plugin.is_none() {
+                    return Err(ApiError::not_found(
+                        "This local Studio instance has no approved offline effect.",
+                    ));
+                }
+                if request.is_cancel() {
+                    let bytes = bounded_body(&action, &parts.headers, body).await?;
+                    return request.cancel(&studio, &bytes);
+                }
+            }
             if let Post::Font {
                 preview,
                 sample,

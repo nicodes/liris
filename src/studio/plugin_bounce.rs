@@ -195,7 +195,7 @@ fn pinned(project: &ProjectFile, revision: u64) -> ApiResult<liris::Snapshot> {
     }
     Ok(saved)
 }
-fn decode(value: &str, limit: usize) -> ApiResult<Vec<u8>> {
+pub(super) fn decode(value: &str, limit: usize) -> ApiResult<Vec<u8>> {
     if value.len() > limit.div_ceil(3) * 4 {
         return Err(ApiError::invalid(
             "External bounce upload exceeds its size limit",

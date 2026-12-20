@@ -53,7 +53,13 @@ impl Startup {
         self.info_writer.as_raw_fd()
     }
 
-    pub(super) fn wait(self, mut launcher: Child, deadline: Instant, label: &str) -> Completion {
+    pub(super) fn wait(
+        self,
+        mut launcher: Child,
+        deadline: Instant,
+        label: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Completion {
         let Self {
             mut info,
             info_writer,
@@ -64,7 +70,8 @@ impl Startup {
         let mut admitted = false;
         let mut worker = None;
         let outcome = (|| {
-            let Some(pid) = read_startup(&mut info, &mut launcher, deadline, label)? else {
+            let Some(pid) = read_startup(&mut info, &mut launcher, deadline, label, cancelled)?
+            else {
                 // A launcher that exits without a startup record never released
                 // the worker. Preserve its diagnostic through the normal path.
                 return launcher
@@ -78,14 +85,14 @@ impl Startup {
             handle.signal(0).map_err(|error| {
                 format!("Cannot secure isolated {label} worker: Linux pidfd_send_signal is required ({error})")
             })?;
-            check_deadline(deadline, label)?;
+            check_active(deadline, label, cancelled)?;
             gate.take()
                 .expect("admission channel")
                 .write_all(&[ADMITTED])
                 .map_err(|error| format!("Cannot release isolated {label} worker: {error}"))?;
             admitted = true;
             loop {
-                check_deadline(deadline, label)?;
+                check_active(deadline, label, cancelled)?;
                 match launcher
                     .try_wait()
                     .map_err(|error| wait_error(label, error))?
@@ -98,7 +105,7 @@ impl Startup {
                             "Isolated {label} launcher exited before its worker"
                         ));
                     }
-                    None => pause(deadline, label)?,
+                    None => pause(deadline, label, cancelled)?,
                 }
             }
         })();
@@ -129,11 +136,12 @@ fn read_startup(
     launcher: &mut Child,
     deadline: Instant,
     label: &str,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<libc::pid_t>, String> {
     let mut buffer = [0; MAX_INFO];
     let mut size = 0;
     loop {
-        check_deadline(deadline, label)?;
+        check_active(deadline, label, cancelled)?;
         match info.read(&mut buffer[size..]) {
             Ok(0) => {
                 if size != 0 {
@@ -146,7 +154,7 @@ fn read_startup(
                 {
                     return Ok(None);
                 }
-                pause(deadline, label)?;
+                pause(deadline, label, cancelled)?;
             }
             Ok(count) => {
                 size += count;
@@ -157,14 +165,22 @@ fn read_startup(
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => pause(deadline, label)?,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                pause(deadline, label, cancelled)?
+            }
             Err(error) => return Err(format!("Cannot read isolated {label} startup: {error}")),
         }
     }
 }
 
-fn check_deadline(deadline: Instant, label: &str) -> Result<(), String> {
-    if Instant::now() >= deadline {
+fn check_active(
+    deadline: Instant,
+    label: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    if cancelled() {
+        Err(format!("Isolated {label} worker cancelled"))
+    } else if Instant::now() >= deadline {
         Err(format!(
             "Isolated {label} worker reached its 12-second deadline"
         ))
@@ -173,8 +189,8 @@ fn check_deadline(deadline: Instant, label: &str) -> Result<(), String> {
     }
 }
 
-fn pause(deadline: Instant, label: &str) -> Result<(), String> {
-    check_deadline(deadline, label)?;
+fn pause(deadline: Instant, label: &str, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    check_active(deadline, label, cancelled)?;
     thread::sleep(
         deadline
             .saturating_duration_since(Instant::now())

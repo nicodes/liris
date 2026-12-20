@@ -18,6 +18,7 @@ pub(crate) const VERBS: &[&str] = &[
     "edit-plugin-automation",
     "inspect-plugin-bounce",
     "audition-plugin-bounce",
+    "render-plugin-audition",
     "import-plugin-bounce",
     "process-plugin-bounce",
     "discover-plugin-parameters",
@@ -77,6 +78,18 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
                 json!({"name":"--clear","type":"boolean","required":false,"values":[true]}),
             ],
         ),
+        "render-plugin-audition" => (
+            "PROJECT REQUEST.zip --approved-plugin FILE.json --execute true --if-revision N [--from OFFSET] [--to OFFSET] [--output json|dry|processed]",
+            "session.json request.zip --approved-plugin approved-effect.json --execute true --if-revision 2 --from 1024 --to 4096",
+            vec![argument("request", "external-bounce-request-zip", true)],
+            vec![
+                option("approved-plugin", "local-approved-effect-json", true),
+                json!({"name":"--execute","type":"boolean","required":true,"values":[true]}),
+                option("from", "inclusive-sample-offset-in-request", false),
+                option("to", "exclusive-sample-offset-in-request", false),
+                json!({"name":"--output","type":"string","required":false,"values":["json","dry","processed"]}),
+            ],
+        ),
         "audition-plugin-bounce" => (
             "PROJECT REQUEST.zip TAKE.wav --if-revision N [--from OFFSET] [--to OFFSET] [--output json|dry|processed]",
             "session.json request.zip wet.wav --if-revision 2 --from 1024 --to 4096",
@@ -129,6 +142,20 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             "output":"JSON reports sample rate, channels and timing. dry and processed write a canonical stereo float32 WAV to stdout. The command reads the completed return WAV without launching a plug-in.",
         });
     }
+    if verb == "render-plugin-audition" {
+        report["external_host"] = json!(
+            "Executes one explicitly approved effect in the existing isolated offline worker, then returns a window from the completed render."
+        );
+        report["platform"] =
+            json!("x86-64 GNU/Linux with the supported Bubblewrap and glibc runtime paths");
+        report["approval"] = json!({
+            "version":1,"label":"Local gain","format":"clap","path":"/absolute/path/gain.clap",
+            "effect":"org.example.gain","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        });
+        report["window"] = json!(
+            "Request-relative sample offsets; end is exclusive. Defaults to up to four seconds from --from. Use --output dry or processed for stereo float WAV on stdout. JSON reports rate, channels and offsets."
+        );
+    }
     Some(report)
 }
 
@@ -143,7 +170,7 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
     };
     let file_count = match verb.as_str() {
         "plugin-bounce-tracks" => 0,
-        "export-plugin-bounce" | "read-plugin-automation" => 1,
+        "export-plugin-bounce" | "read-plugin-automation" | "render-plugin-audition" => 1,
         _ => 2,
     };
     if args.len() < file_count {
@@ -204,13 +231,20 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
         "process-plugin-bounce" => {
             super::offline_clap::run(project, snapshot, files, flags).map(Some)
         }
-        "audition-plugin-bounce" => {
-            let from = optional_frame(&mut flags, "--from")?.unwrap_or(0);
-            let to = optional_frame(&mut flags, "--to")?;
-            let output = flags.remove("--output").unwrap_or("json");
-            if !matches!(output, "json" | "dry" | "processed") {
-                return Err("Choose --output json, dry or processed".into());
+        "render-plugin-audition" => {
+            if flags.remove("--execute") != Some("true") {
+                return Err("Offline plug-in audition requires explicit --execute true".into());
             }
+            let approval = required(&mut flags, "--approved-plugin")?;
+            let (from, to, output) = audition_options(&mut flags)?;
+            no_leftover(flags)?;
+            let approved = super::offline_clap::approved::ApprovedEffect::read(approval)?;
+            let packet = read(&files[0], PLUGIN_BOUNCE_MAX_PACKAGE)?;
+            let audition = approved.audition(&project, &packet, revision, from, to, &|| false)?;
+            audition_output(audition, revision, output)
+        }
+        "audition-plugin-bounce" => {
+            let (from, to, output) = audition_options(&mut flags)?;
             no_leftover(flags)?;
             let reviewed = ReviewedPluginBounce::read(
                 &read(&files[0], PLUGIN_BOUNCE_MAX_PACKAGE)?,
@@ -226,11 +260,7 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
                 }
                 .to_string());
             }
-            match output {
-                "dry" => crate::write_binary_stdout(&audition.dry),
-                "processed" => crate::write_binary_stdout(&audition.processed),
-                _ => Ok(Some(audition.report(revision))),
-            }
+            audition_output(audition, revision, output)
         }
         "inspect-plugin-bounce" | "import-plugin-bounce" => {
             let import = verb == "import-plugin-bounce";
@@ -259,6 +289,30 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
             Ok(Some(json!({"revision":saved.revision,"imported":report})))
         }
         _ => Err("Unknown external plug-in bounce verb".into()),
+    }
+}
+
+fn audition_options<'a>(
+    flags: &mut BTreeMap<&str, &'a str>,
+) -> Result<(u32, Option<u32>, &'a str)> {
+    let from = optional_frame(flags, "--from")?.unwrap_or(0);
+    let to = optional_frame(flags, "--to")?;
+    let output = flags.remove("--output").unwrap_or("json");
+    if !matches!(output, "json" | "dry" | "processed") {
+        return Err("Choose --output json, dry or processed".into());
+    }
+    Ok((from, to, output))
+}
+
+fn audition_output(
+    audition: liris::plugin_bounce::PluginBounceAudition,
+    revision: u64,
+    format: &str,
+) -> Result<Option<Value>> {
+    match format {
+        "dry" => crate::write_binary_stdout(&audition.dry),
+        "processed" => crate::write_binary_stdout(&audition.processed),
+        _ => Ok(Some(audition.report(revision))),
     }
 }
 

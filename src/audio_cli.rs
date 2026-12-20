@@ -2,7 +2,7 @@ pub(crate) mod beat_export;
 pub(crate) mod instruments;
 pub(crate) mod midi_import;
 pub(crate) mod mixer;
-mod offline_clap;
+pub(crate) mod offline_clap;
 pub(crate) mod plugin_bounce;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 pub(crate) use offline_clap::linux::{
@@ -94,6 +94,7 @@ pub(super) const VERBS: &[&str] = &[
     "edit-plugin-automation",
     "inspect-plugin-bounce",
     "audition-plugin-bounce",
+    "render-plugin-audition",
     "import-plugin-bounce",
     "process-plugin-bounce",
     "discover-plugin-parameters",

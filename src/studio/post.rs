@@ -12,6 +12,7 @@ impl Studio {
     ) -> ApiResult<Reply> {
         match action {
             Post::PluginBounce(..)
+            | Post::PluginRender(..)
             | Post::PluginAutomation(..)
             | Post::StripSilence(..)
             | Post::LevelControls(..)
@@ -156,6 +157,7 @@ impl Studio {
     ) -> ApiResult<Reply> {
         match action {
             Post::PluginBounce(request) => request.execute(self, &body),
+            Post::PluginRender(request) => request.execute(self, &body, cancelled),
             Post::PluginAutomation(request) => request.execute(self, &body),
             Post::StripSilence(request) => request.execute(self, &body),
             Post::LevelControls(project, preview) => {

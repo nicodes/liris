@@ -56,6 +56,12 @@ function pluginBounceMarkup() {
             <label>To sample, exclusive <input id="plugin-bounce-audition-to" type="number" min="1" step="1" placeholder="Automatic"></label>
           </div>
           <button type="button" id="plugin-bounce-audition-load">Load audition</button>
+          <div id="plugin-bounce-approved" hidden>
+            <p id="plugin-bounce-approved-label"></p>
+            <label><input id="plugin-bounce-approved-consent" type="checkbox"> Approve one isolated offline render</label>
+            <button type="button" id="plugin-bounce-approved-render">Render and load audition</button>
+            <button type="button" id="plugin-bounce-approved-cancel" hidden>Cancel render</button>
+          </div>
           <p id="plugin-bounce-audition-info" role="status"></p>
           <div id="plugin-bounce-audition-controls" hidden>
             <fieldset>
@@ -154,7 +160,7 @@ function setupPluginBounce(context) {
   const get = id => document.querySelector('#plugin-bounce-'+id)
   const dialog=get('dialog')
   let pin, sourceTag, working=false, stale=false, trackInfo, checked, catalog, editableParameters=new Map()
-  let audition=null, animationFrame=0
+  let audition=null, animationFrame=0, approvedEffect=null, renderJob=null
   const listen = suffix => get('audition-'+suffix)
   const packetLimit=8*1024*1024+128*1024, wavLimit=8*1024*1024
 
@@ -170,6 +176,11 @@ function setupPluginBounce(context) {
     listen('load').disabled=blocked || !get('packet').files.length || !get('wav').files.length
     listen('from').disabled=listen('to').disabled=working || stale
     listen('play').disabled=blocked || !!audition?.starting
+    get('approved').hidden=!approvedEffect
+    get('approved-consent').disabled=blocked
+    get('approved-render').disabled=blocked || !get('packet').files.length || !get('approved-consent').checked
+    get('approved-cancel').hidden=!renderJob
+    get('approved-cancel').disabled=!!renderJob?.cancelled
     get('import').disabled=blocked || !checked || !get('consent').checked
     get('consent').disabled=working || !checked
     get('latest').hidden=!stale
@@ -226,7 +237,8 @@ function setupPluginBounce(context) {
 
   function invalidateSource() {
     stale=true
-    const loaded=!!audition
+    const loaded=!!audition || !!renderJob
+    cancelRender()
     clearAudition()
     clearReview()
     if (loaded) listen('info').textContent='The project changed. Load a request for the current revision.'
@@ -254,8 +266,7 @@ function setupPluginBounce(context) {
     return wav
   }
 
-  listen('load').addEventListener('click',()=>perform(async()=>{
-    clearAudition()
+  function auditionWindow() {
     const from=listen('from').valueAsNumber
     const to=listen('to').valueAsNumber
     if (!listen('from').validity.valid || !Number.isInteger(from)
@@ -263,12 +274,10 @@ function setupPluginBounce(context) {
       || (listen('to').value && (!Number.isInteger(to) || to<=from))) {
       throw Error('Enter whole sample offsets with an end after the start.')
     }
-    const revision=pin
-    const [packet_base64,take_base64]=await Promise.all([
-      encoded(get('packet').files[0],packetLimit),encoded(get('wav').files[0],wavLimit),
-    ])
-    const report=await context.reply(await send('plugin-bounce-audition',
-      upload({revision,packet_base64,take_base64,from,to:Number.isNaN(to) ? null : to})))
+    return {from,to:Number.isNaN(to) ? null : to}
+  }
+
+  function showAudition(report,revision) {
     if (!dialog.open || stale || !sourceStillCurrent() || report.revision!==revision) return
     if (report.kind!=='offline-plugin-bounce-audition' || report.channels!==2
       || ![44100,48000].includes(report.sample_rate) || !Number.isInteger(report.frames)
@@ -287,7 +296,96 @@ function setupPluginBounce(context) {
     listen('head').max=String(report.frames)
     listen('controls').hidden=false
     showHead()
+  }
+
+  listen('load').addEventListener('click',()=>perform(async()=>{
+    clearAudition()
+    const {from,to}=auditionWindow()
+    const revision=pin
+    const [packet_base64,take_base64]=await Promise.all([
+      encoded(get('packet').files[0],packetLimit),encoded(get('wav').files[0],wavLimit),
+    ])
+    const report=await context.reply(await send('plugin-bounce-audition',
+      upload({revision,packet_base64,take_base64,from,to})))
+    showAudition(report,revision)
   }))
+
+  async function readApprovedEffect() {
+    try {
+      const effect=(await context.reply(await fetch('/approved-plugin-audition',{cache:'no-store'}))).effect
+      approvedEffect=effect
+      get('approved-label').textContent=effect ? `Approved local effect: ${effect.label} (${effect.format}). Renders offline before playback.` : ''
+    } catch {
+      approvedEffect=null
+    }
+    sync()
+  }
+
+  function sendCancellation(job) {
+    if (!job.id) return
+    job.cancellation ||= (async()=>{
+      try {
+        const response=await fetch(`${context.prefix}/cancel-plugin-audition`,
+          upload({revision:job.revision,job:job.id}))
+        if (response.status===404) return
+        const reply=await context.reply(response)
+        if (reply.job!==job.id || reply.revision!==job.revision || reply.cancelled!==true) throw Error()
+      } catch {
+        if (dialog.open && !stale) error('Studio could not confirm cancellation. The offline worker has a 12-second limit.')
+      }
+    })()
+    return job.cancellation
+  }
+
+  function cancelRender() {
+    const job=renderJob
+    if (!job || job.cancelled) return
+    job.cancelled=true
+    job.controller.abort()
+    void sendCancellation(job)
+    sync()
+  }
+
+  get('approved-consent').addEventListener('input',sync)
+  get('approved-cancel').addEventListener('click',cancelRender)
+  get('approved-render').addEventListener('click',()=>perform(async()=>{
+    if (!approvedEffect || !get('approved-consent').checked || stale || !sourceStillCurrent()) return
+    clearAudition()
+    const window=auditionWindow()
+    const job={revision:pin,id:null,cancelled:false,cancellation:null,controller:new AbortController()}
+    renderJob=job
+    let complete=false
+    get('approved-consent').checked=false
+    get('status').textContent='Preparing the approved offline render…'
+    sync()
+    try {
+      const packet_base64=await encoded(get('packet').files[0],packetLimit)
+      if (job.cancelled) return
+      const reserved=await context.reply(await send('reserve-plugin-audition',
+        upload({revision:job.revision,execute:true})))
+      if (!/^[0-9a-f]{32}$/.test(reserved.job) || reserved.revision!==job.revision) {
+        throw Error('Studio returned an invalid offline job.')
+      }
+      job.id=reserved.job
+      if (job.cancelled || stale || !sourceStillCurrent()) return
+      const report=await context.reply(await send('render-plugin-audition',
+        {...upload({revision:job.revision,job:job.id,packet_base64,...window}),signal:job.controller.signal}))
+      if (job.cancelled || stale) return
+      if (report.job!==job.id || report.revision!==job.revision) {
+        throw Error('Studio returned a result for a different offline job or revision.')
+      }
+      showAudition(report,job.revision)
+      complete=true
+      get('status').textContent='Offline render ready to audition.'
+    } catch (failure) {
+      if (!job.cancelled) throw failure
+    } finally {
+      if (!complete) await sendCancellation(job)
+      if (job.cancelled && !stale && dialog.open) get('status').textContent='Offline render cancelled.'
+      renderJob=null
+    }
+  }))
+
   listen('play').addEventListener('click',async()=>{
     const current=audition
     if (!current || current.starting || stale || !sourceStillCurrent()) return
@@ -332,17 +430,21 @@ function setupPluginBounce(context) {
     audition?.transport?.seek(Number(event.target.value))
     showHead()
   })
-  for (const id of ['packet','wav','audition-from','audition-to']) get(id).addEventListener('input',clearAudition)
+  for (const id of ['packet','wav','audition-from','audition-to']) get(id).addEventListener('input',()=>{
+    clearAudition()
+    get('approved-consent').checked=false
+    sync()
+  })
   function pauseAudition() {
     audition?.transport?.stop()
     showHead()
   }
 
   get('audition').addEventListener('toggle',()=>{
-    if (!get('audition').open) pauseAudition()
+    if (!get('audition').open) { pauseAudition();cancelRender() }
   })
   document.addEventListener('visibilitychange',()=>{
-    if (document.hidden) pauseAudition()
+    if (document.hidden) { pauseAudition();cancelRender() }
   })
 
   async function readTracks(resetRange) {
@@ -657,6 +759,7 @@ function setupPluginBounce(context) {
     if (dialog.open) return
     pin=context.revision();sourceTag=context.sourceTag();trackInfo=null;stale=false
     dialog.querySelector('form').reset()
+    approvedEffect=null
     clearCatalog()
     refreshPoints()
     get('automation-details').open=false
@@ -666,6 +769,7 @@ function setupPluginBounce(context) {
     get('vst3-report').textContent=''
     clearReview()
     dialog.showModal()
+    void readApprovedEffect()
     return perform(()=>readTracks(true))
   }
   open.checkSource=()=>{
