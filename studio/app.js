@@ -26902,6 +26902,196 @@ function setupSheetHighlight() {
   })
 }
 
+let syncSheetFill = () => {}
+
+function sheetFillDialog() {
+  return `<dialog id="sheet-fill-dialog" aria-labelledby="sheet-fill-title">
+    <form id="sheet-fill-form">
+      <h2 id="sheet-fill-title">Fill Down</h2>
+      <label>Worksheet range<input name="range" required maxlength="20" spellcheck="false" placeholder="D2:E8"></label>
+      <p>Copy the first row down each column, including formulas and direct formatting.</p>
+      <label class="sheet-fill-overwrite"><input type="checkbox" name="overwrite"> Allow overwriting occupied cells</label>
+      <p id="sheet-fill-message" role="status"></p>
+      <section id="sheet-fill-review" aria-label="Fill Down preview" hidden>
+        <div id="sheet-fill-items"></div>
+        <nav class="sheet-fill-paging" aria-label="Preview pages" hidden>
+          <button type="button" id="sheet-fill-back">Previous</button>
+          <span id="sheet-fill-page" role="status"></span>
+          <button type="button" id="sheet-fill-next">Next</button>
+        </nav>
+      </section>
+      <div class="sheet-dialog-actions">
+        <button id="sheet-fill-preview" type="submit">Preview fill</button>
+        <button id="sheet-fill-apply" type="button" class="cta" disabled>Apply fill</button>
+        <button id="sheet-fill-close" type="button">Close</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function setupSheetFill() {
+  const open = $('#sheet-fill-open'), dialog = $('#sheet-fill-dialog')
+  const form = $('#sheet-fill-form'), range = form.elements.range
+  const overwrite = form.elements.overwrite, message = $('#sheet-fill-message')
+  const review = $('#sheet-fill-review'), items = $('#sheet-fill-items')
+  const preview = $('#sheet-fill-preview'), applyFill = $('#sheet-fill-apply')
+  const back = $('#sheet-fill-back'), next = $('#sheet-fill-next')
+  const close = $('#sheet-fill-close'), pageSize = 12
+  let session
+
+  const sameSheet = current => current?.prefix === projectPrefix && current.sheet === currentSheet()?.id &&
+    mode === 'docs' && docsView === 'sheets'
+  const hasDraft = current => [...sheetDrafts.values()].some(draft => draft.sheet === current.sheet)
+
+  function updateButtons() {
+    const stale = session && session.revision !== doc.revision
+    const pending = Boolean(session?.request || session?.saving)
+    preview.disabled = !session || pending || stale
+    applyFill.disabled = !session?.plan?.can_apply || pending || stale
+    close.disabled = Boolean(session?.saving)
+    range.disabled = overwrite.disabled = Boolean(session?.saving)
+  }
+  function clearPreview() {
+    session?.request?.abort()
+    if (session) {
+      session.request = null
+      session.plan = null
+      session.page = 0
+    }
+    review.hidden = true
+    items.replaceChildren()
+    updateButtons()
+  }
+
+  syncSheetFill = () => {
+    open.disabled = !currentSheet() || sheetWorking
+    if (!session || session.saving) return
+    if (!sameSheet(session)) {
+      dialog.close()
+      return
+    }
+    if (session.revision !== doc.revision) {
+      clearPreview()
+      message.textContent = 'The workbook changed. Close and reopen Fill Down to review the current cells.'
+    }
+  }
+
+  open.addEventListener('click', () => {
+    const sheet = currentSheet()
+    if (!sheet || sheetWorking || busy) return
+    session = {prefix:projectPrefix,sheet:sheet.id,revision:doc.revision,page:0}
+    form.reset()
+    range.value = selectedSheetRange()
+    message.textContent = ''
+    clearPreview()
+    dialog.showModal()
+    range.focus()
+  })
+  close.addEventListener('click', () => dialog.close())
+  dialog.addEventListener('cancel', event => { if (session?.saving) event.preventDefault() })
+  dialog.addEventListener('close', () => {
+    clearPreview()
+    session = undefined
+    focusControl(open) || focusControl($('#sheet-grid'))
+  })
+  form.addEventListener('input', () => {
+    if (!session) return
+    clearPreview()
+    if (session.revision === doc.revision) message.textContent = ''
+  })
+
+  function cardContent(cell) {
+    if (!cell) return 'Empty'
+    const value = cell.error || cell.value
+    if (cell.input?.startsWith('=')) return `${cell.input} → ${value ?? 'Empty'}`
+    if (cell.input?.startsWith("'")) return `Text: ${value ?? ''}`
+    return String(value ?? cell.input ?? 'Empty')
+  }
+
+  function summarizeStyle(style) {
+    if (!style) return 'default'
+    return Object.entries(style).map(([name,value])=>
+      value === true ? name : `${name.replaceAll('_',' ')} ${value}`).join(', ') || 'default'
+  }
+
+  function showPage() {
+    const {changes} = session.plan
+    const first = session.page * pageSize
+    items.innerHTML = changes.slice(first, first + pageSize).map(change => {
+      const format = JSON.stringify(change.before_style) !== JSON.stringify(change.after_style)
+        ? `<small>Formatting: ${escape(summarizeStyle(change.before_style))} → ${escape(summarizeStyle(change.after_style))}</small>` : ''
+      return `<article><strong>${escape(change.cell)} <small>from ${escape(change.source)}</small></strong>
+        <div><b>Before</b> <span>${escape(cardContent(change.before))}</span></div>
+        <div><b>After</b> <span>${escape(cardContent(change.after))}</span></div>${format}</article>`
+    }).join('')
+    const pages = Math.max(1, Math.ceil(changes.length / pageSize))
+    back.parentElement.hidden = pages === 1
+    back.disabled = !session.page
+    next.disabled = session.page + 1 >= pages
+    $('#sheet-fill-page').textContent = `Page ${session.page + 1} of ${pages}`
+    review.hidden = !changes.length
+  }
+  back.addEventListener('click', () => { session.page--; showPage() })
+  next.addEventListener('click', () => { session.page++; showPage() })
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault()
+    const current = session
+    if (!sameSheet(current) || preview.disabled) return
+    clearPreview()
+    if (hasDraft(current)) {
+      message.textContent = 'Save or discard pending cell edits before previewing.'
+      return
+    }
+    const request = new AbortController()
+    const spec = {sheet:current.sheet,range:range.value.trim(),overwrite:overwrite.checked}
+    const query = new URLSearchParams({revision:current.revision,...spec})
+    current.request = request
+    message.textContent = 'Preparing Fill Down preview…'
+    updateButtons()
+    try {
+      const response = await fetch(current.prefix + '/preview-fill-down?' + query,{signal:request.signal,cache:'no-store'})
+      if (response.status === 409) await reloadState()
+      const plan = await jsonReply(response)
+      if (session !== current || request.signal.aborted || plan.revision !== doc.revision) return
+      current.plan = plan
+      current.spec = spec
+      const occupied = plan.occupied.length
+      message.textContent = plan.changes.length
+        ? `${plan.changes.length} changed cells · ${occupied} occupied.` +
+          (occupied && !plan.overwrite ? ' Allow overwrite and preview again to apply.' : '')
+        : 'The selected cells already match Fill Down.'
+      showPage()
+    } catch (error) {
+      if (session === current && !request.signal.aborted) message.textContent = error.message
+    } finally {
+      if (current.request === request) current.request = null
+      if (session === current) updateButtons()
+    }
+  })
+
+  applyFill.addEventListener('click', async () => {
+    const current = session
+    if (!sameSheet(current) || applyFill.disabled || !current.plan) return
+    if (hasDraft(current) || current.revision !== doc.revision) {
+      clearPreview()
+      message.textContent = 'The worksheet changed. Review the saved worksheet before applying.'
+      return
+    }
+    current.saving = true
+    message.textContent = 'Applying Fill Down…'
+    updateButtons()
+    const ok = await sheetEdit([{op:'fill_down',...current.spec}],current.revision)
+    if (session !== current) return
+    current.saving = false
+    if (ok) dialog.close()
+    else {
+      clearPreview()
+      message.textContent = sheetMessage || 'Preview Fill Down again before applying.'
+    }
+  })
+}
+
 function sheetSplitDialog() {
   return `<dialog id="sheet-split-dialog" aria-labelledby="sheet-split-heading">
     <form id="sheet-split-form">
@@ -27062,6 +27252,7 @@ function sheetStage() {
       <button type="button" id="sheet-pivots-open" aria-label="Pivot reports" aria-haspopup="dialog"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 9h16m-11 0v11m4-7h4m-2-2v4"/></svg><span>Pivot</span></button>
       <button type="button" id="sheet-highlight-open" aria-label="Conditional colors" aria-haspopup="dialog"><span>Highlight</span></button>
       <button type="button" id="sheet-validation-open" aria-label="List validation" aria-haspopup="dialog"><span>Validation</span></button>
+      <button type="button" id="sheet-fill-open" aria-haspopup="dialog">Fill Down…</button>
       <button type="button" id="sheet-split-open" aria-haspopup="dialog">Split column…</button>
       <button type="button" id="sheet-filter-open" aria-haspopup="dialog">Filter rows…</button>
       <button type="button" id="sheet-freeze-open" aria-haspopup="dialog" aria-label="Freeze panes">Freeze panes…</button>
@@ -27116,6 +27307,7 @@ function sheetStage() {
   ${sheetFreezeDialog()}
   ${sheetFilterDialog()}
   ${sheetSplitDialog()}
+  ${sheetFillDialog()}
   ${sheetValidationDialog()}
   ${sheetHighlightDialog()}
   <dialog id="sheet-dialog" aria-labelledby="sheet-dialog-heading">
@@ -27712,6 +27904,7 @@ function renderSheets() {
   syncSheetHighlight()
   syncSheetFreezeDialog(sheet)
   syncSheetFilter(sheet)
+  syncSheetFill()
   paintSheetFormatDialog()
 }
 
@@ -28102,6 +28295,7 @@ function setupSheets() {
   setupSheetFilter()
   setupSheetFormat()
   setupSheetSplit()
+  setupSheetFill()
   setupSheetCharts()
   setupSheetTables()
   setupSheetPivots()

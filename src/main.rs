@@ -400,6 +400,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| docs_cli::find::describe(verb))
             .or_else(|| docs_cli::freeze::describe(verb))
             .or_else(|| docs_cli::filter::describe(verb))
+            .or_else(|| docs_cli::fill::describe(verb))
             .or_else(|| pdf_cli::describe(verb))
             .or_else(|| report_cli::describe(verb))
             .or_else(|| workbook_cli::describe(verb))
@@ -5851,6 +5852,9 @@ fn run() -> Result<Option<Value>> {
     ) && asset_links_cli::VERBS.contains(&input[0].as_str())
     {
         return asset_links_cli::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Docs && docs_cli::fill::VERBS.contains(&input[0].as_str()) {
+        return docs_cli::fill::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Docs && docs_cli::filter::VERBS.contains(&input[0].as_str()) {
         return docs_cli::filter::run(&input[0], &input[1..]);

@@ -3381,6 +3381,15 @@ impl ProjectFile {
                         "Draw object blend editing requires an expected revision".into(),
                     ));
                 }
+                if changes
+                    .iter()
+                    .any(|change| matches!(change, Change::FillDown(_)))
+                    && (expected_revision.is_none() || changes.len() != 1)
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Fill Down requires a revision and its own edit".into(),
+                    ));
+                }
                 if expected_revision.is_none()
                     && changes
                         .iter()

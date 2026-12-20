@@ -217,6 +217,7 @@ fn spreadsheet_edits_help() -> Value {
         "add_example":{"op":"add_sheet","id":"budget","name":"Trip budget"},
         "set_example":{"op":"set_cell","sheet":"budget","cell":"D2","input":"=B2*C2"},
         "formatting":crate::docs_cli::sheet_format_help(),
+        "fill_down_preview":"GET [PROJECT_PREFIX]/preview-fill-down?revision=N&sheet=ID&range=A1:A2&overwrite=false",
         "split_preview":"GET [PROJECT_PREFIX]/preview-split-column?revision=N&sheet=ID&range=A1:A2&separator=%2C",
         "split_example":{"op":"split_column","sheet":"budget","range":"A1:A2","separator":","},
         "range_example":{"op":"set_range","sheet":"budget","start":"A1","values":[["Item","Qty"],["Pass",3]]}
@@ -8968,6 +8969,45 @@ where
                     })?;
                 return blocking(move || studio.mesh(project.as_deref(), revision, output, slot))
                     .await;
+            }
+            if endpoint == "preview-fill-down" {
+                let (revision, mut fields) =
+                    revision_query_fields(parts.uri.query(), "Fill Down preview")?;
+                let invalid = || {
+                    ApiError::invalid(
+                        "Fill Down preview requires revision=N, sheet=ID, range=A1:A2 and overwrite=true or false",
+                    )
+                };
+                let sheet = fields.remove("sheet").ok_or_else(invalid)?;
+                let range = fields.remove("range").ok_or_else(invalid)?;
+                let overwrite = fields
+                    .remove("overwrite")
+                    .map(|value| value.parse::<bool>())
+                    .transpose()
+                    .map_err(|_| invalid())?
+                    .unwrap_or(false);
+                if !fields.is_empty() {
+                    return Err(invalid());
+                }
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    let (_, path) = studio.map_project(project.as_deref())?;
+                    let snapshot = ProjectFile::new(path)
+                        .read()
+                        .map_err(ApiError::unavailable)?;
+                    if snapshot.revision != revision {
+                        return Err(ApiError::edit(ProjectError::Conflict {
+                            current_revision: snapshot.revision,
+                        }));
+                    }
+                    let mut preview = snapshot
+                        .document
+                        .preview_fill_down(&sheet, &range, overwrite)
+                        .map_err(render_error)?;
+                    preview["revision"] = json!(revision);
+                    Ok(json_reply(StatusCode::OK, preview))
+                })
+                .await;
             }
             if endpoint == "preview-split-column" {
                 let (revision, mut fields) =

@@ -13,7 +13,7 @@ impl SharedFormula {
             return Err("shared formula master lies outside its declared range".into());
         }
         let (input, expr) = checked_formula(formula_text(node)?)?;
-        if can_spill(&expr) {
+        if formula::can_spill(&expr) {
             return Err("dynamic arrays cannot use an XLSX shared formula record".into());
         }
         Ok(Self {
@@ -175,7 +175,7 @@ pub(super) fn parse_sheet(
         } else if kind == Some("array") {
             let text = formula_text(formula)?;
             let (_, expr) = checked_formula(text)?;
-            if !can_spill(&expr) {
+            if !formula::can_spill(&expr) {
                 return Err(format!("unsupported array formula at {address}"));
             }
             let range_text = formula
@@ -453,17 +453,6 @@ fn validate_functions(expr: &Expr) -> Result<(), String> {
         }
         Expr::Unary(_, inner) | Expr::Qualified(_, inner) => validate_functions(inner),
         _ => Ok(()),
-    }
-}
-
-fn can_spill(expr: &Expr) -> bool {
-    match expr {
-        Expr::Spill(_) => true,
-        Expr::Qualified(_, inner) => can_spill(inner),
-        Expr::Call(name, _) if name == "SEQUENCE" => true,
-        Expr::Call(name, args) if name == "IF" => args.iter().skip(1).any(can_spill),
-        Expr::Call(name, args) if name == "IFERROR" => args.iter().any(can_spill),
-        _ => false,
     }
 }
 

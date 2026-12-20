@@ -53,6 +53,17 @@ pub(super) fn parse(source: &str) -> Result<Expr, String> {
     Parser::new(source)?.parse()
 }
 
+pub(super) fn can_spill(expr: &Expr) -> bool {
+    match expr {
+        Expr::Spill(_) => true,
+        Expr::Qualified(_, inner) => can_spill(inner),
+        Expr::Call(name, _) if name == "SEQUENCE" => true,
+        Expr::Call(name, args) if name == "IF" => args.iter().skip(1).any(can_spill),
+        Expr::Call(name, args) if name == "IFERROR" => args.iter().any(can_spill),
+        _ => false,
+    }
+}
+
 pub(super) fn translate_references(input: &str, rows: i32, cols: i32) -> Result<String, String> {
     let source = input
         .strip_prefix('=')

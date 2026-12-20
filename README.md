@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 35aed6f2cc239a9174f438d667e730b35a78131c823f9c53b893e29e5e75a22c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7b7345d6842627f04d03e521cef0cf1925665734889bbb66a6cbae9b51fbd300 -->
 
 # Liris
 
@@ -455,6 +455,18 @@ liris draw jump-revision trail.json 3 --if-revision 4
 ```
 
 Replace the numbers with the retained saved IDs and the current write revision from list-revisions. A jump updates the write revision once. It preserves saved IDs, named versions, notes and retained content on both sides of the cursor. Unidentified legacy entries can remain in the path but cannot be selected by ID. Use the same verbs in any workspace. If another editor saves, refresh and preview again.
+
+### Fill a range down a worksheet
+
+Select two or more rows in Docs Sheets, open **Fill Down**, and preview the changes. Each column takes its first cell’s value or formula and direct formatting. The preview shows the original and proposed cell values. Relative row references move with the destination. Locked rows, columns, sheet qualifiers and literal values keep their definitions.
+
+```text
+liris docs preview-fill-down inventory.json sheet-1 D2:E6 --if-revision 4
+liris docs preview-fill-down inventory.json sheet-1 D2:E6 --if-revision 4 --overwrite
+liris docs fill-down inventory.json sheet-1 D2:E6 --if-revision 4 --overwrite
+```
+
+Check **Allow overwriting occupied cells** only after reviewing the destinations. A blank first-row cell can clear values below it. Hidden rows, array spills, table headers and pivot outputs block the operation. Use one Undo to restore the earlier contents and formatting.
 
 ### Filter a worksheet range
 

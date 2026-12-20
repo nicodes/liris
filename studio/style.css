@@ -5202,3 +5202,17 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 :is(#beats-unique-pattern,#beats-split-pattern) :is(p,h2){margin:0;overflow-wrap:anywhere}
 :is(#beats-unique-pattern,#beats-split-pattern) input{inline-size:100%;min-inline-size:0}
 #beats-unique-pattern ul{max-block-size:8rem;overflow:auto;padding-inline-start:1.35rem;overflow-wrap:anywhere}
+
+#sheet-fill-dialog{width:min(514px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:15px}
+#sheet-fill-form,#sheet-fill-items{display:grid;gap:8px;min-width:0}
+#sheet-fill-form :is(h2,p){margin:0}
+#sheet-fill-form label{display:grid;gap:3px;font-size:12px}
+#sheet-fill-form input[name=range]{width:100%;min-width:0;padding:6px;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:5px;font:inherit}
+#sheet-fill-form .sheet-fill-overwrite,.sheet-fill-paging{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.sheet-fill-paging[hidden]{display:none}
+#sheet-fill-form :is(p,small,span){font-size:12px;overflow-wrap:anywhere}
+#sheet-fill-items article{display:grid;gap:4px;padding:7px;border:1px solid var(--line);border-radius:6px;overflow-wrap:anywhere}
+#sheet-fill-items article :is(small,b){color:var(--muted)}
+#sheet-fill-form button{min-height:34px}
+#sheet-fill-form .sheet-dialog-actions{flex-wrap:wrap;margin-top:0}
+#sheet-fill-message:empty{display:none}
