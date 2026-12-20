@@ -289,6 +289,10 @@ pub use timeline::markers::{
 pub use timeline::motion_scene::{MOTION_MAX_KEYS, MOTION_MAX_LAYERS, MOTION_MAX_PIXELS};
 pub use timeline::multicam::{MULTICAM_MAX_ANGLES, MULTICAM_MAX_CUTS, MULTICAM_MAX_PIXELS};
 use timeline::saved_tracks::{AddTrack, SavedTracks, SetTrack};
+pub use timeline::scene_detection::{
+    MAX_SCENE_CUTS, SceneCut, SceneDetectionEdit, SceneDetectionOptions, SceneDetectionPlan,
+    SceneOutput, SceneSegment,
+};
 use timeline::symbols::{Instance, SymbolLibrary};
 pub use timeline::symbols::{
     MAX_COMPOSITION_PIXELS, MAX_SYMBOL_DEPTH, MAX_SYMBOL_FRAMES, MAX_SYMBOL_NODES, MAX_SYMBOLS,

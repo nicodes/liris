@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -407,6 +407,35 @@ impl Document {
         }
     }
 
+    pub(crate) fn collect_scene_audio_ids(&self, ids: &mut BTreeSet<String>) {
+        if let Some(audio) = &self.audio {
+            ids.extend(audio.clips.iter().map(|clip| clip.id.clone()));
+        }
+    }
+
+    pub(crate) fn check_scene_audio_split(
+        &self,
+        layer_index: usize,
+        frame: u32,
+    ) -> Result<(), String> {
+        let layer = &self.layers[layer_index];
+        let Some(audio) = &self.audio else {
+            return Ok(());
+        };
+        let Some(index) = audio.linked_index(&layer.id) else {
+            return Ok(());
+        };
+        let clip = &audio.clips[index];
+        clip.require_unlocked()?;
+        let (left, right) = self.linked_split_timing(clip, layer, frame, audio.sample_rate)?;
+        if clip.fade_in.is_some_and(|fade| fade.length > left.length)
+            || clip.fade_out.is_some_and(|fade| fade.length > right.length)
+        {
+            return Err("The cut crosses a linked audio fade. Leave this cut unchecked to preserve the mix.".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn split_linked_audio(
         &mut self,
         layer_index: usize,
@@ -429,40 +458,7 @@ impl Document {
         if audio.clips.len() >= AUDIO_MAX_CLIPS {
             return Err(format!("document exceeds the {AUDIO_MAX_CLIPS} clip limit"));
         }
-        let span = layer
-            .span
-            .ok_or("linked picture requires a timed image sequence")?;
-        let fps = self.require_timeline()?.fps;
-        let left = project(
-            clip,
-            layer,
-            LayerSpan {
-                start: span.start,
-                end: frame,
-            },
-            None,
-            fps,
-            audio.sample_rate,
-        )?;
-        let right = project(
-            clip,
-            layer,
-            LayerSpan {
-                start: frame,
-                end: span.end,
-            },
-            None,
-            fps,
-            audio.sample_rate,
-        )?;
-        if left.start != clip.start
-            || left.offset != clip.offset
-            || left.start + left.length != right.start
-            || left.offset + left.length != right.offset
-            || left.length + right.length != clip.length
-        {
-            return Err("linked split cannot preserve the original sample coverage".into());
-        }
+        let (left, right) = self.linked_split_timing(clip, layer, frame, audio.sample_rate)?;
         let mut right_clip = clip.clone();
         let prior_id = clip.id.clone();
         right_clip.id = new_id.to_owned();
@@ -479,6 +475,50 @@ impl Document {
             new_id,
         );
         Ok(())
+    }
+
+    fn linked_split_timing(
+        &self,
+        clip: &Clip,
+        layer: &Layer,
+        frame: u32,
+        sample_rate: u32,
+    ) -> Result<(Timing, Timing), String> {
+        let span = layer
+            .span
+            .ok_or("linked picture requires a timed image sequence")?;
+        let fps = self.require_timeline()?.fps;
+        let left = project(
+            clip,
+            layer,
+            LayerSpan {
+                start: span.start,
+                end: frame,
+            },
+            None,
+            fps,
+            sample_rate,
+        )?;
+        let right = project(
+            clip,
+            layer,
+            LayerSpan {
+                start: frame,
+                end: span.end,
+            },
+            None,
+            fps,
+            sample_rate,
+        )?;
+        if left.start != clip.start
+            || left.offset != clip.offset
+            || left.start + left.length != right.start
+            || left.offset + left.length != right.offset
+            || left.length + right.length != clip.length
+        {
+            return Err("linked split cannot preserve the original sample coverage".into());
+        }
+        Ok((left, right))
     }
 }
 

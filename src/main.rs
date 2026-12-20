@@ -33,6 +33,7 @@ mod point_track_cli;
 mod preferences_cli;
 mod report_cli;
 mod revision_cli;
+mod scene_detection_cli;
 mod sculpt_cli;
 mod selection_cli;
 mod sketch_cli;
@@ -314,6 +315,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         && let Some(description) = audio_keys_cli::describe(verb)
             .or_else(|| level_controls_cli::describe(verb))
             .or_else(|| point_track_cli::describe(verb))
+            .or_else(|| scene_detection_cli::describe(verb))
     {
         return Ok(description);
     }
@@ -5300,6 +5302,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Video && level_controls_cli::VERBS.contains(&input[0].as_str()) {
         return level_controls_cli::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Video && scene_detection_cli::VERBS.contains(&input[0].as_str()) {
+        return scene_detection_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Video && point_track_cli::VERBS.contains(&input[0].as_str()) {
         return point_track_cli::run(&input[0], &input[1..]);

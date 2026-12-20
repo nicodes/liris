@@ -542,8 +542,8 @@ pub(super) fn render(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
     if target == "-" {
         return crate::write_binary_stdout(&snapshot.document.render_mesh_png(&options)?);
     }
-    let bytes = snapshot
-        .write_mesh_png(Path::new(target), &options)
+    let (bytes, projection) = snapshot
+        .write_mesh_png_with_projection(Path::new(target), &options)
         .map_err(|error| error.to_string())?;
     Ok(Some(json!({
         "revision":snapshot.revision,
@@ -552,7 +552,7 @@ pub(super) fn render(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
         "width":options.width,
         "height":options.height,
         "view":options.view,
-        "projection":options.projection,
+        "projection":projection,
     })))
 }
 

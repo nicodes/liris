@@ -961,6 +961,7 @@ pub(super) fn help() -> Value {
         "cli_describe":"liris photo describe heal"
     });
     help["audio_recording"] = audio_recording::help();
+    help["scene_detection"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-scene-detection","apply":"POST [PROJECT_PREFIX]/apply-scene-detection","payload":{"preview":"{revision,options}","apply":"{revision,edit}"},"cli_describe":"liris video describe preview-scene-detection"});
     help["point_track"] = json!({
         "frame":"GET [PROJECT_PREFIX]/point-track.png?revision=N&source=ID&board=ID&frame=N",
         "preview":"POST [PROJECT_PREFIX]/preview-point-track",
@@ -3726,6 +3727,7 @@ enum Post {
     SimplifyPath(Option<String>, bool),
     AudioKeys(Option<String>, bool),
     PointTrack(Option<String>, bool),
+    SceneDetection(Option<String>, bool),
     LevelControls(Option<String>, bool),
     DrawPerspective(Option<String>, bool),
     ArtworkGuides(Option<String>, bool),
@@ -3998,6 +4000,20 @@ impl Post {
             return Ok(Self::LevelControls(
                 project.map(str::to_owned),
                 endpoint == "preview-level-control",
+            ));
+        }
+        if matches!(
+            endpoint,
+            "preview-scene-detection" | "apply-scene-detection"
+        ) {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Scene detection takes a guarded JSON body",
+                ));
+            }
+            return Ok(Self::SceneDetection(
+                project.map(str::to_owned),
+                endpoint == "preview-scene-detection",
             ));
         }
         if matches!(endpoint, "preview-point-track" | "apply-point-track") {
@@ -5478,6 +5494,13 @@ fn dxf_query(query: Option<&str>, accepts_loss: bool, label: &str) -> ApiResult<
         }
     }
     Ok((revision.ok_or_else(invalid)?, allow_loss.unwrap_or(false)))
+}
+
+fn scene_detection_worker() -> ApiResult<std::sync::MutexGuard<'static, ()>> {
+    static WORKER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    WORKER
+        .try_lock()
+        .map_err(|_| ApiError::unavailable("Studio is already analysing scene cuts. Try again."))
 }
 
 fn point_track_worker() -> ApiResult<std::sync::MutexGuard<'static, ()>> {
@@ -7010,6 +7033,7 @@ where
         Post::SketchCorner(..) => (JSON, 4096, "Expected bounded sketch corner specification"),
         Post::LevelControls(..) => (JSON, 4096, "Expected bounded audio level control options"),
         Post::AudioKeys(..) => (JSON, 4096, "Expected bounded audio key options"),
+        Post::SceneDetection(..) => (JSON, 4096, "Expected bounded scene detection options"),
         Post::PointTrack(..) => (JSON, 4096, "Expected bounded point tracking options"),
         Post::SimplifyPath(..) => (JSON, 4096, "Expected bounded path simplification options"),
         Post::RevisionReview(..) | Post::NamedVersion(..) => (

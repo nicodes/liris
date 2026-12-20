@@ -37,7 +37,7 @@ impl Lighting {
             f64::from(config.width) * 0.5,
             f64::from(config.height) * 0.5,
         ];
-        let inverse_focal_length = if config.perspective {
+        let inverse_focal_length = if config.projection == super::Projection::Perspective {
             20.0_f64.to_radians().tan() / (center[1] * config.zoom)
         } else {
             0.0

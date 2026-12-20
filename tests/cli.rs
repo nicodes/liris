@@ -5007,25 +5007,43 @@ fn sculpt_named_cameras_render_exact_poses_and_survive_mesh_replacement() {
     ]);
     let read = || sculpt(&["read-cameras", PROJECT]);
     let named = render(&["--camera", "Wing + view"]);
-    assert_eq!(
-        named,
-        render(&[
-            "--projection",
-            "perspective",
-            "--yaw",
-            "28",
-            "--pitch",
-            "17",
-            "--target",
-            "0.15,-0.27,0.15",
-            "--distance",
-            "2.5",
-            "--zoom",
-            "1.15"
-        ])
-    );
+    let pose = [
+        "--yaw",
+        "28",
+        "--pitch",
+        "17",
+        "--target",
+        "0.15,-0.27,0.15",
+        "--distance",
+        "2.5",
+        "--zoom",
+        "1.15",
+    ];
+    let perspective = [&["--projection", "perspective"][..], &pose].concat();
+    let ortho = [&["--projection", "ortho"][..], &pose].concat();
+    assert_eq!(named, render(&perspective));
+    let explicit_ortho = render(&ortho);
     assert_ne!(named, original);
+    assert_ne!(named, explicit_ortho);
     assert_eq!(render(&[]), original);
+    for (path, flags, projection, expected) in [
+        ("default.png", &[][..], "ortho", &original),
+        (
+            "named.png",
+            &["--camera", "Wing + view"][..],
+            "perspective",
+            &named,
+        ),
+        ("perspective.png", &perspective, "perspective", &named),
+        ("ortho.png", &ortho, "ortho", &explicit_ortho),
+    ] {
+        let mut args = vec!["render", PROJECT, path, "--width", "240", "--height", "180"];
+        args.extend_from_slice(flags);
+        let receipt = sculpt(&args);
+        assert_eq!(receipt["projection"], projection);
+        assert_eq!(receipt["bytes"], expected.len());
+        assert_eq!(&fs::read(workspace.0.join(path)).unwrap(), expected);
+    }
     assert_eq!(
         read()["cameras"][0]["pose"]["target"],
         json!([0.15, -0.27, 0.15])
@@ -36956,4 +36974,231 @@ fn canvas_idml_tables_round_trip_with_spans_text_and_exact_dimensions() {
         );
         assert!(!workspace.0.join("refused.json").exists());
     }
+}
+
+#[test]
+fn video_scene_detection_splits_fractional_movies_and_keeps_the_mixed_audio_exact() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    video(&["new", "source.json", "--width", "32", "--height", "24"]);
+    video(&["apply", "source.json", &json!([
+        {"op":"set_timeline","fps":"30000/1001","frames":48},
+        {"op":"create","id":"cool","kind":"rectangle","x":0,"y":0,"width":32,"height":24,"fill":"#1938af"},
+        {"op":"create","id":"warm","kind":"rectangle","x":0,"y":0,"width":32,"height":24,"fill":"#be2a14"},
+        {"op":"set_span","id":"warm","start":12,"end":30},
+        {"op":"create","id":"grass","kind":"rectangle","x":0,"y":0,"width":32,"height":24,"fill":"#20ac3e"},
+        {"op":"set_span","id":"grass","start":30,"end":48}
+    ]).to_string()]);
+    fs::write(workspace.0.join("tone.wav"), video_sound_wave(48_000)).unwrap();
+    audio(&["place", "source.json", "tone", "tone.wav", "--start", "0"]);
+    video(&["render", "source.json", "source.mov"]);
+    video(&["import", PROJECT, "source.mov", "--id", "footage"]);
+    let file = workspace.0.join(PROJECT);
+    let rev = || video(&["inspect", PROJECT])["revision"].to_string();
+    let options = json!({"layer":"footage"});
+    let preview = |input: &Value| {
+        video(&[
+            "preview-scene-detection",
+            PROJECT,
+            &input.to_string(),
+            "--if-revision",
+            &rev(),
+        ])
+    };
+    let frames = |result: &Value| {
+        result["plan"]["cuts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|cut| cut["frame"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let original = fs::read(&file).unwrap();
+    let detected = preview(&options);
+    assert_eq!(frames(&detected), [12, 30]);
+    assert_eq!(
+        detected["plan"]["clock"],
+        json!({"numerator":30000,"denominator":1001})
+    );
+    assert_eq!(detected["plan"]["cuts"][0]["source_frame"], 12);
+    assert_eq!(
+        detected["plan"]["segments"],
+        json!([
+            {"timeline_start":0,"timeline_end":12,"source_start":0,"source_end":12},
+            {"timeline_start":12,"timeline_end":30,"source_start":12,"source_end":30},
+            {"timeline_start":30,"timeline_end":48,"source_start":30,"source_end":48}
+        ])
+    );
+    assert_eq!(fs::read(&file).unwrap(), original);
+
+    audio(&[
+        "fade-clip",
+        PROJECT,
+        "soundtrack",
+        "--side",
+        "in",
+        "--length",
+        "22000",
+        "--shape",
+        "equal-power",
+    ]);
+    let protected = preview(&options);
+    assert!(
+        protected["plan"]["cuts"][0]["split_error"]
+            .as_str()
+            .unwrap()
+            .contains("audio fade")
+    );
+    assert!(protected["plan"]["cuts"][1]["split_error"].is_null());
+    let action = json!({"options":options,"cuts":[12,30],"output":"split-and-markers"});
+    let protected_project = fs::read(&file).unwrap();
+    workspace.workspace_fails(
+        "video",
+        &[
+            "apply-scene-detection",
+            PROJECT,
+            &action.to_string(),
+            "--if-revision",
+            &rev(),
+        ],
+    );
+    assert_eq!(fs::read(&file).unwrap(), protected_project);
+
+    audio(&[
+        "fade-clip",
+        PROJECT,
+        "soundtrack",
+        "--side",
+        "in",
+        "--length",
+        "2000",
+        "--shape",
+        "equal-power",
+    ]);
+    audio(&[
+        "fade-clip",
+        PROJECT,
+        "soundtrack",
+        "--side",
+        "out",
+        "--length",
+        "3000",
+        "--shape",
+        "s-curve",
+    ]);
+    audio(&["bounce", PROJECT, "before.wav"]);
+    video(&["render", PROJECT, "before.mov"]);
+    let pre = video(&["inspect", PROJECT]);
+    for bad in [
+        json!({"options":options,"cuts":[],"output":"split"}),
+        json!({"options":options,"cuts":[30,12],"output":"split"}),
+        json!({"options":options,"cuts":[13],"output":"split"}),
+    ] {
+        workspace.workspace_fails(
+            "video",
+            &[
+                "apply-scene-detection",
+                PROJECT,
+                &bad.to_string(),
+                "--if-revision",
+                &rev(),
+            ],
+        );
+    }
+    workspace.workspace_fails(
+        "video",
+        &[
+            "apply-scene-detection",
+            PROJECT,
+            &action.to_string(),
+            "--if-revision",
+            "0",
+        ],
+    );
+    video(&[
+        "apply-scene-detection",
+        PROJECT,
+        &action.to_string(),
+        "--if-revision",
+        &rev(),
+    ]);
+    let after = video(&["inspect", PROJECT]);
+    assert_eq!(after["timeline"], pre["timeline"]);
+    let layers = after["layers"].as_array().unwrap();
+    let clips = after["audio"]["clips"].as_array().unwrap();
+    for (index, (start, end)) in [(0, 12), (12, 30), (30, 48)].into_iter().enumerate() {
+        assert_eq!(layers[index]["span"], json!({"start":start,"end":end}));
+        assert_eq!(clips[index]["linked_layer"], layers[index]["id"]);
+    }
+    assert_eq!(clips[0]["fade_in"]["length"], 2000);
+    assert!(clips[1].get("fade_in").is_none());
+    assert!(clips[1].get("fade_out").is_none());
+    assert_eq!(clips[2]["fade_out"]["length"], 3000);
+    let marks = video(&["list-markers", PROJECT]);
+    assert_eq!(
+        marks["markers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["start"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [12, 30]
+    );
+    audio(&["bounce", PROJECT, "after.wav"]);
+    video(&["render", PROJECT, "after.mov"]);
+    for (before, after) in [("before.wav", "after.wav"), ("before.mov", "after.mov")] {
+        assert!(
+            fs::read(workspace.0.join(before)).unwrap()
+                == fs::read(workspace.0.join(after)).unwrap(),
+            "{before} differs after split"
+        );
+    }
+    video(&["undo", PROJECT, "--if-revision", &rev()]);
+    let restored = video(&["inspect", PROJECT]);
+    assert_eq!(restored["layers"], pre["layers"]);
+    assert_eq!(restored["audio"], pre["audio"]);
+    assert_eq!(video(&["list-markers", PROJECT])["markers"], json!([]));
+    video(&["redo", PROJECT, "--if-revision", &rev()]);
+    assert_eq!(video(&["inspect", PROJECT])["layers"], after["layers"]);
+
+    fs::write(&file, original).unwrap();
+    video(&[
+        "apply",
+        PROJECT,
+        &json!([
+            {"op":"set_timeline","fps":"30000/1001","frames":64},
+            {"op":"set_span","id":"footage","start":8,"end":34},
+            {"op":"move_span","id":"footage","start":21}
+        ])
+        .to_string(),
+    ]);
+    let trimmed = preview(&options);
+    assert_eq!(frames(&trimmed), [43]);
+    assert_eq!(trimmed["plan"]["cuts"][0]["source_frame"], 30);
+    assert_eq!(trimmed["plan"]["frames_checked"], 26);
+    assert_eq!(
+        trimmed["plan"]["segments"],
+        json!([
+            {"timeline_start":21,"timeline_end":43,"source_start":8,"source_end":30},
+            {"timeline_start":43,"timeline_end":47,"source_start":30,"source_end":34}
+        ])
+    );
+    assert_eq!(
+        frames(&preview(
+            &json!({"layer":"footage","from":40,"through":46,"min_shot_frames":1})
+        )),
+        [43]
+    );
+    video(&["retime-clip", PROJECT, "footage", "--rate", "200"]);
+    workspace.workspace_fails(
+        "video",
+        &[
+            "preview-scene-detection",
+            PROJECT,
+            &options.to_string(),
+            "--if-revision",
+            &rev(),
+        ],
+    );
 }

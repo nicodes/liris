@@ -31,6 +31,8 @@ pub(super) const VERBS: &[&str] = &[
     "import-animation",
     "read-aaf",
     "read-timeline",
+    "preview-scene-detection",
+    "apply-scene-detection",
     "point-track-frame",
     "preview-point-track",
     "apply-point-track",

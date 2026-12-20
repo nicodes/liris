@@ -417,6 +417,7 @@ function mount() {
         <button type="button" data-action="draw-appearance-open" aria-haspopup="dialog" hidden>${icon('paintbrush')}Patterns and live effects…</button>
         <button type="button" data-action="artwork-views-open" aria-haspopup="dialog" hidden>Saved views…</button>
         <button type="button" data-action="artwork-guides-open" aria-haspopup="dialog" hidden>Layout guides…</button>
+        <button type="button" data-action="scene-detection-open" aria-haspopup="dialog" hidden>Detect scene cuts…</button>
         <button type="button" data-action="point-track-open" aria-haspopup="dialog" hidden>Track point…</button>
         <button type="button" data-action="draw-perspective-open" aria-haspopup="dialog" hidden>Perspective grid…</button>
         <button type="button" data-action="draw-compounds-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Compounds and Pathfinder…</button>
@@ -796,7 +797,7 @@ function mount() {
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
       <button type="button" data-action="artwork-views-open" aria-haspopup="dialog"><span>Saved views…</span></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -5674,6 +5675,7 @@ function syncWorkspace() {
   $('#project-menu [data-action="draw-compounds-open"]').hidden = mode !== 'draw'
   $('#project-menu [data-action="artwork-views-open"]').hidden = !hasArtworkViewport()
   $('#project-menu [data-action="artwork-guides-open"]').hidden = !['draw','canvas'].includes(mode)
+  $('#project-menu [data-action="scene-detection-open"]').hidden = mode !== 'video'
   $('#project-menu [data-action="point-track-open"]').hidden = mode !== 'video'
   $('#project-menu [data-action="draw-perspective-open"]').hidden = mode !== 'draw'
   $('#project-menu [data-action="draw-appearance-open"]').hidden = mode !== 'draw'
@@ -10144,6 +10146,199 @@ function audioKeysDialog() {
       <button type="button" class="cta" data-audio-keys-bake disabled>Bake keys</button>
     </div>
   </dialog>`
+}
+
+function sceneDetectionDialog() {
+  return `<dialog id="scene-detection-dialog" aria-labelledby="scene-detection-title">
+    <header class="line between"><h2 id="scene-detection-title">Detect scene cuts</h2><button type="button" data-scene-close>Close</button></header>
+    <form data-scene-form>
+      <div class="scene-fields">
+        <label class="scene-wide">Footage<select name="source" required></select></label>
+        <label>First frame<input type="number" name="from" min="0" step="1" required></label>
+        <label>Last frame<input type="number" name="through" min="0" step="1" required></label>
+        <label>Sensitivity<input type="number" name="sensitivity" min="0" max="100" value="50" step="1" required></label>
+        <label>Minimum shot (frames)<input type="number" name="minimum" min="1" max="1024" value="6" step="1" required></label>
+      </div>
+      <button type="submit" data-scene-preview>Preview cuts</button>
+      <div data-scene-results hidden>
+        <label>Apply as<select name="output"><option value="split">Split picture and linked audio</option>
+          <option value="markers">Add timeline markers</option><option value="split-and-markers">Split and add timeline markers</option></select></label>
+        <p data-scene-warning hidden></p>
+        <ul data-scene-cuts aria-label="Proposed cuts"></ul>
+        <div class="scene-proof" data-scene-images hidden>
+          <figure><img alt="Original footage before the cut"><figcaption>Before</figcaption></figure>
+          <figure><img alt="Original footage after the cut"><figcaption>After</figcaption></figure>
+        </div>
+        <button type="button" data-scene-apply disabled>Apply selected cuts</button>
+      </div>
+    </form>
+    <p data-scene-status role="status"></p>
+    <button type="button" data-scene-reload>Reload project</button>
+  </dialog>`
+}
+
+let sceneDetectionSession = 0
+
+function openSceneDetection() {
+  if (mode!=='video' || !doc.timeline || busy) return
+  stopVideo()
+  const dialog=$('#scene-detection-dialog')
+  const field=name=>dialog.querySelector('[data-scene-'+name+']')
+  const form=field('form'), f=form.elements, status=field('status')
+  const list=field('cuts'), images=field('images')
+  const session=++sceneDetectionSession
+  let revision=doc.revision, request, plan, reviewed
+  let pending=false
+  const active=()=>dialog.open && mode==='video' && session===sceneDetectionSession
+  const stale=()=>revision!==doc.revision
+  const splitting=()=>f.output.value!=='markers'
+  const selected=()=>[...list.querySelectorAll('input:checked:not(:disabled)')].map(input=>Number(input.value))
+  function updateControls() {
+    field('preview').disabled=pending || !f.source.value
+    field('apply').disabled=pending || !plan || !selected().length
+    field('reload').disabled=pending
+  }
+  function invalidate() {
+    request?.abort()
+    request=undefined
+    plan=reviewed=null
+    list.replaceChildren()
+    images.hidden=field('results').hidden=true
+    for (const image of images.querySelectorAll('img')) image.removeAttribute('src')
+    updateControls()
+  }
+  function setRange() {
+    const item=layers.get(f.source.value)
+    f.from.value=item?.span?.start ?? ''
+    f.through.value=item?.span ? item.span.end-1 : ''
+  }
+  function sources(prior) {
+    const eligible=doc.layers.filter(item=>item.span && item.raster?.sequence && !parents.has(item.id))
+    f.source.replaceChildren(...eligible.map(item=>new Option(title(item),item.id)))
+    if (eligible.some(item=>item.id===prior)) f.source.value=prior
+    if (!f.source.value) status.textContent='Place a MOV or image sequence on the timeline first.'
+    setRange()
+    updateControls()
+  }
+  function review(cut) {
+    if (stale()) { status.textContent='The project changed. Reload and preview again.'; return }
+    const [before,after]=images.querySelectorAll('img')
+    before.src=pngAssetPath(cut.before_asset)
+    after.src=pngAssetPath(cut.after_asset)
+    images.hidden=false
+    seekVideo(cut.frame)
+    status.textContent=`Timeline frame ${cut.frame} · source frame ${cut.source_frame}`
+  }
+  function updateOutputs() {
+    const warning=field('warning')
+    warning.textContent=splitting() ? plan?.split_error ?? '' : ''
+    warning.hidden=!warning.textContent
+    for (const input of list.querySelectorAll('input')) {
+      const cut=plan.cuts.find(cut=>cut.frame===Number(input.value))
+      input.disabled=splitting() && Boolean(plan.split_error || cut.split_error)
+    }
+    updateControls()
+  }
+  function showPlan() {
+    field('results').hidden=!plan.cuts.length
+    for (const cut of plan.cuts) {
+      const row=document.createElement('li'), label=document.createElement('label')
+      const pick=document.createElement('input'), inspect=document.createElement('button')
+      pick.type='checkbox'
+      pick.value=cut.frame
+      pick.checked=true
+      pick.onchange=updateControls
+      label.append(pick,` Frame ${cut.frame}`)
+      inspect.type='button'
+      inspect.textContent='Review'
+      inspect.setAttribute('aria-label',`Review cut at frame ${cut.frame}`)
+      inspect.onclick=()=>review(cut)
+      row.append(label,inspect)
+      if (cut.split_error) {
+        const note=document.createElement('small')
+        note.textContent=cut.split_error
+        row.append(note)
+      }
+      list.append(row)
+    }
+    updateOutputs()
+    status.textContent=plan.cuts.length
+      ? `Found ${plan.cuts.length} ${plan.cuts.length===1?'cut':'cuts'} in ${plan.frames_checked} frames.`
+      : `No cuts found in ${plan.frames_checked} frames.`
+  }
+  function post(route,payload,signal) {
+    return window.fetch(projectPrefix+'/'+route,{method:'POST',signal,
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,...payload})}).then(jsonReply)
+  }
+  async function run(work) {
+    if (pending || !active()) return
+    pending=true
+    updateControls()
+    try { await work() } catch(error) {
+      if (active() && error.name!=='AbortError') status.textContent=error.message
+    } finally {
+      pending=false
+      if (active()) updateControls()
+    }
+  }
+  form.onsubmit=event=>{
+    event.preventDefault()
+    if (pending) return
+    invalidate()
+    run(async()=>{
+      if (stale()) throw Error('The project changed. Reload and preview again.')
+      const options={layer:f.source.value,from:f.from.valueAsNumber,through:f.through.valueAsNumber,
+        sensitivity:f.sensitivity.valueAsNumber,min_shot_frames:f.minimum.valueAsNumber}
+      const controller=new AbortController()
+      request=controller
+      status.textContent='Analyzing saved footage…'
+      const result=await post('preview-scene-detection',{options},controller.signal)
+      if (!active() || request!==controller) return
+      if (stale()) throw Error('The project changed. Reload and preview again.')
+      reviewed=options
+      plan=result.plan
+      showPlan()
+    })
+  }
+  form.oninput=event=>{
+    if (![f.source,f.from,f.through,f.sensitivity,f.minimum].includes(event.target)) return
+    invalidate()
+    if (event.target===f.source) setRange()
+    status.textContent=''
+  }
+  f.output.onchange=updateOutputs
+  field('apply').onclick=()=>run(async()=>{
+    if (!reviewed || stale()) throw Error('The project changed. Reload and preview again.')
+    const cuts=selected(), output=f.output.value, source=reviewed.layer
+    if (!cuts.length) return
+    await post('apply-scene-detection',{edit:{options:reviewed,cuts,output}})
+    await reloadState()
+    if (!active()) return
+    revision=doc.revision
+    invalidate()
+    sources(output==='markers' ? source : doc.selection)
+    status.textContent=`Applied ${cuts.length} ${cuts.length===1?'cut':'cuts'} in one edit.`
+  })
+  field('reload').onclick=()=>run(async()=>{
+    const prior=f.source.value
+    await reloadState()
+    if (!active()) return
+    revision=doc.revision
+    invalidate()
+    sources(prior)
+    status.textContent='Project reloaded. Preview cuts again.'
+  })
+  field('close').onclick=()=>dialog.close()
+  dialog.onclose=()=>{
+    invalidate()
+    focusControl($('[popovertarget=project-menu]'))
+  }
+  f.output.value='split'
+  invalidate()
+  status.textContent=''
+  sources(doc.selection)
+  dialog.showModal()
+  f.source.focus()
 }
 
 function pointTrackDialog() {
@@ -32960,6 +33155,7 @@ document.addEventListener('click', async event => {
     openArtworkViews(fromViewport ? $('#viewport-zoom') : $('[popovertarget=project-menu]'))
   }
   else if (action === 'artwork-guides-open') { $('#project-menu').hidePopover(); openArtworkGuides() }
+  else if (action === 'scene-detection-open') { $('#project-menu').hidePopover(); openSceneDetection() }
   else if (action === 'point-track-open') { $('#project-menu').hidePopover(); openPointTrack() }
   else if (action === 'draw-perspective-open') { $('#project-menu').hidePopover(); openDrawPerspective() }
   else if (action === 'draw-compounds-open') drawCompoundPanel?.open(control,value)

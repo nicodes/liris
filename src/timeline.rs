@@ -9,6 +9,7 @@ use super::{AUDIO_MAX_END, Document, Layer, Matrix, Shape, present};
 
 mod audio_keys;
 mod point_track;
+pub(crate) mod scene_detection;
 pub use point_track::{
     POINT_TRACK_MAX_FRAMES, PointTrackApplication, PointTrackOptions, PointTrackPlan,
     PointTrackRequest,

@@ -16,6 +16,7 @@ impl Studio {
             | Post::LevelControls(..)
             | Post::AudioKeys(..)
             | Post::PointTrack(..)
+            | Post::SceneDetection(..)
             | Post::RecordAudio(..)
             | Post::ImportMidi(..)
             | Post::MidiInfo(..)
@@ -160,6 +161,41 @@ impl Studio {
                         )
                         .map_err(ApiError::edit)?;
                     json!({"revision":saved.revision})
+                };
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::SceneDetection(project, preview) => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Preview {
+                    revision: u64,
+                    options: liris::SceneDetectionOptions,
+                }
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Edit {
+                    revision: u64,
+                    edit: liris::SceneDetectionEdit,
+                }
+                let (_, path) = self.map_project(project.as_deref())?;
+                let file = ProjectFile::new(path);
+                let _worker = scene_detection_worker()?;
+                let result = if preview {
+                    let input: Preview = decode(&body, "Invalid scene detection options")?;
+                    let plan = file
+                        .preview_scene_detection(input.revision, &input.options)
+                        .map_err(ApiError::edit)?;
+                    json!({"revision":input.revision,"plan":plan})
+                } else {
+                    let input: Edit = decode(&body, "Invalid scene detection edit")?;
+                    let applied = json!({"cuts":input.edit.cuts,"output":input.edit.output});
+                    let saved = file
+                        .update(
+                            Some(input.revision),
+                            ProjectEdit::SceneDetection(input.edit),
+                        )
+                        .map_err(ApiError::edit)?;
+                    json!({"revision":saved.revision,"applied":applied})
                 };
                 Ok(json_reply(StatusCode::OK, result))
             }

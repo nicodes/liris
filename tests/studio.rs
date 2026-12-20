@@ -17048,3 +17048,93 @@ fn studio_idml_tables_share_guarded_preflight_and_round_trip() {
         .assert_status(200);
     assert!(studio.get("/state").json()["publication"].is_null());
 }
+
+#[test]
+fn studio_scene_detection_preview_checks_revision_and_serves_original_cut_images() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"set_timeline","fps":24,"frames":18}]}),
+        )
+        .assert_status(200);
+    let before = support::photo_png([25, 56, 175, 255]);
+    let after = support::photo_png([190, 42, 20, 255]);
+    let third = support::photo_png([32, 172, 62, 255]);
+    let images: Vec<_> = (0..18)
+        .map(|index| {
+            let png = if index < 8 {
+                &before
+            } else if index < 14 {
+                &after
+            } else {
+                &third
+            };
+            json!({"name":format!("take-{index:02}.png"),
+                "png":STANDARD.encode(png)})
+        })
+        .collect();
+    studio
+        .post(
+            "/place-sequence",
+            json!({"revision":1,"id":"take","frames":images}),
+        )
+        .assert_status(200);
+    let file = fs::read(&studio.project).unwrap();
+    let options = json!({"layer":"take"});
+    let request = json!({"revision":2,"options":options});
+    let response = studio.post("/preview-scene-detection", request);
+    response.assert_status(200);
+    let result = response.json();
+    assert_eq!(result["plan"]["cuts"][0]["frame"], 8);
+    assert_eq!(result["plan"]["cuts"][1]["frame"], 14);
+    for (side, pixels) in [
+        ("before_asset", [25, 56, 175, 255]),
+        ("after_asset", [190, 42, 20, 255]),
+    ] {
+        let id = result["plan"]["cuts"][0][side].as_str().unwrap();
+        let raw = studio.get(&format!("/assets/{id}.png"));
+        raw.assert_status(200);
+        let decoded = resvg::tiny_skia::Pixmap::decode_png(&raw.body).unwrap();
+        assert_eq!(&decoded.data()[..4], &pixels);
+    }
+    assert_eq!(
+        workspace
+            .liris()
+            .args([
+                "video",
+                "preview-scene-detection",
+                "main.json",
+                &options.to_string(),
+                "--if-revision",
+                "2"
+            ])
+            .output()
+            .map(|output| serde_json::from_slice::<Value>(&output.stdout).unwrap())
+            .unwrap(),
+        result
+    );
+    assert_eq!(fs::read(&studio.project).unwrap(), file);
+    studio
+        .post(
+            "/preview-scene-detection",
+            json!({"revision":1,"options":options}),
+        )
+        .assert_status(409);
+    let edit = json!({"options":options,"cuts":[8],"output":"markers"});
+    studio
+        .post("/apply-scene-detection", json!({"revision":1,"edit":edit}))
+        .assert_status(409);
+    studio
+        .post("/apply-scene-detection", json!({"revision":2,"edit":edit}))
+        .assert_status(200);
+    let state = studio.get("/state").json();
+    assert_eq!(state["timeline_markers"][0]["start"], 8);
+    assert_eq!(state["timeline_markers"][0]["comment"], "Source frame 8");
+    assert_eq!(state["timeline_markers"].as_array().unwrap().len(), 1);
+    assert_eq!(state["layers"].as_array().unwrap().len(), 1);
+}

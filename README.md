@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: edd43bee7339c2b2bcf84045b3fc31b95370f401e414260d3a8e4f975475f6f4 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8469912b21ed69ca157346f968783e98c24fc95a46fa3f5061d878335b81b09b -->
 
 # Liris
 
@@ -2365,6 +2365,30 @@ The project embeds its frames, so moving the source directory is safe after plac
 
 Trimming keeps the hidden source frames. Clearing a range restores the available footage within the timeline. A split shares the source and keeps two independent ranges. To edit a single image in Photo, render the frame and import that PNG. Painting directly on a sequence, adjusting its pixels and exporting it as OpenRaster are unsupported.
 
+### Review and split scene cuts
+
+In Video, choose **Detect scene cuts** from the project menu. Select an ordinary forward clip with an embedded MOV or a PNG sequence. Preview the changes and compare neighboring source pictures. Select the cuts to keep. Choose splits, timeline markers or both, then apply in one edit.
+
+```sh
+liris video new lighting.json --width 144 --height 96
+liris video set-timeline lighting.json --fps 12 --frames 16
+liris draw create lighting.json rectangle backdrop --x 0 --y 0 --width 144 --height 96 --fill '#10213b'
+liris draw create lighting.json rectangle daylight --x 0 --y 0 --width 144 --height 96 --fill '#ffd197'
+liris video set-key lighting.json daylight --frame 0 --x 144
+liris video set-key lighting.json daylight --frame 7 --x 144
+liris video set-key lighting.json daylight --frame 8 --x 0
+liris video render lighting.json lighting-frames --format sequence
+liris video new scene-review.json --width 144 --height 96
+liris video set-timeline scene-review.json --fps 12 --frames 16
+liris video place-sequence scene-review.json take lighting-frames --if-revision 1
+liris video preview-scene-detection scene-review.json '{"layer":"take","from":0,"through":15,"sensitivity":50,"min_shot_frames":6}' --if-revision 2
+liris video apply-scene-detection scene-review.json '{"options":{"layer":"take","from":0,"through":15,"sensitivity":50,"min_shot_frames":6},"cuts":[8],"output":"split-and-markers"}' --if-revision 2
+```
+
+The example switches from night to day at frame 8. The preview reports adjacent asset IDs, cut scores, the frame rate and suggested shot ranges. Both search endpoints are included. Each proposed shot excludes its end frame. Markers record the original source frame in their comments. Splits keep linked sound together with the picture and refuse cuts through linked fades. If another edit changes the revision, preview again before applying.
+
+Use a sensitivity of 0 to 100 and a minimum shot length of 1 to 1,024 frames. At most 128 candidate cuts can be reviewed at once. Choose a shorter interval if necessary.
+
 ### Follow a moving point or steady a shot
 
 In Video, choose **Track point**, pick a footage layer and mark a distinct corner on the isolated image. Choose a short frame range. Check the trajectory and scrub the frames before applying it. **Follow** writes horizontal and vertical keys on another layer. **Stabilize** moves the source in the opposite direction.
@@ -3412,7 +3436,7 @@ liris sculpt rename-camera exhibit.json 'Corner view' 'Gallery view' --if-revisi
 liris sculpt remove-camera exhibit.json 'Gallery view' --if-revision 3
 ```
 
-Up to 32 names can be saved. Angles are degrees. Targets are relative to the center of the current mesh bounds, measured in units of half the diagonal. Perspective distance uses the same units. Orthographic views ignore distance. A render accepts a named camera or explicit pose settings. Omitting both keeps the default view.
+The file render response reports the effective projection of the saved view. Use `-` as the output for raw PNG bytes. Up to 32 names can be saved. Angles are degrees. Targets are relative to the center of the current mesh bounds, measured in units of half the diagonal. Perspective distance uses the same units. Orthographic views ignore distance. A render accepts a named camera or explicit pose settings. Omitting both keeps the default view.
 
 ### Bake maps from the mesh
 

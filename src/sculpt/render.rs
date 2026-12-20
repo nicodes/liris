@@ -110,7 +110,7 @@ impl SculptRenderOptions {
             width: self.width,
             height: self.height,
             view,
-            perspective: pose.projection == Projection::Perspective,
+            projection: pose.projection,
             yaw: pose.yaw.rem_euclid(360.0).to_radians(),
             pitch: pose.pitch.to_radians(),
             zoom: pose.zoom,
@@ -151,7 +151,7 @@ struct Config {
     width: u32,
     height: u32,
     view: View,
-    perspective: bool,
+    projection: Projection,
     yaw: f64,
     pitch: f64,
     zoom: f64,
@@ -172,6 +172,14 @@ pub(super) const COLORS: [Point; 5] = [
 impl Document {
     /// Renders the evaluated Sculpt mesh as a PNG without browser or GPU dependencies.
     pub fn render_mesh_png(&self, options: &SculptRenderOptions) -> Result<Vec<u8>, String> {
+        self.render_mesh_png_with_projection(options)
+            .map(|(png, _)| png)
+    }
+
+    pub(crate) fn render_mesh_png_with_projection(
+        &self,
+        options: &SculptRenderOptions,
+    ) -> Result<(Vec<u8>, &'static str), String> {
         let saved = options
             .camera
             .as_deref()
@@ -190,7 +198,8 @@ impl Document {
         } else {
             rasterize(&surface_triangles(&mesh, &config), &config)?
         };
-        encode_png(config.width, config.height, pixels)
+        let png = encode_png(config.width, config.height, pixels)?;
+        Ok((png, config.projection.as_str()))
     }
 }
 
@@ -220,7 +229,7 @@ fn surface_triangles(mesh: &EvaluatedMesh<'_>, config: &Config) -> Vec<Triangle>
                 (position[axis] - center[axis]) / radius - config.target[axis]
             });
             let toward = dot(normalized, toward_camera);
-            let (scale, depth, inverse_distance) = if config.perspective {
+            let (scale, depth, inverse_distance) = if config.projection == Projection::Perspective {
                 // The fitted bounding sphere is wholly in front of the eye at every orbit angle.
                 let inverse_distance = (config.distance - toward).recip();
                 (focal * inverse_distance, inverse_distance, inverse_distance)

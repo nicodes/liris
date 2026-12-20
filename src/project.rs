@@ -527,15 +527,25 @@ impl Snapshot {
         path: &Path,
         options: &SculptRenderOptions,
     ) -> Result<usize, ProjectError> {
+        self.write_mesh_png_with_projection(path, options)
+            .map(|(size, _)| size)
+    }
+
+    /// Writes a new Sculpt PNG and returns its byte length and effective camera projection.
+    pub fn write_mesh_png_with_projection(
+        &self,
+        path: &Path,
+        options: &SculptRenderOptions,
+    ) -> Result<(usize, &'static str), ProjectError> {
         if optional_metadata(path)?.is_some() {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
-        let bytes = self
+        let (bytes, projection) = self
             .document
-            .render_mesh_png(options)
+            .render_mesh_png_with_projection(options)
             .map_err(ProjectError::InvalidDocument)?;
         store(path, &bytes, false)?;
-        Ok(bytes.len())
+        Ok((bytes.len(), projection))
     }
 
     /// Writes one baked Sculpt UV map without replacing an existing file.
@@ -1688,6 +1698,7 @@ pub enum ProjectEdit {
     SimplifyPath(String, crate::SimplifyPathOptions),
     AudioKeys(crate::AudioKeyOptions, bool),
     PointTrack(crate::PointTrackRequest),
+    SceneDetection(crate::SceneDetectionEdit),
     LevelControls(crate::LevelControlEdit),
     DrawPerspective(crate::DrawPerspectiveEdit),
     ArtworkGuides(crate::ArtworkGuideEdit),
@@ -2655,6 +2666,18 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .edit_level_controls(edit)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::SceneDetection(edit) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Scene detection edits require an expected revision".into(),
+                    ));
+                }
+                let edited = project
+                    .document
+                    .apply_scene_detection(edit)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }
