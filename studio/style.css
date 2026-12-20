@@ -4866,6 +4866,11 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #draw-scenes form,#draw-scenes-selected{display:grid;gap:8px;margin-block:9px}
 #draw-scenes label{display:grid;gap:3px;min-width:0}
 #draw-scenes :is(input,select){width:100%;min-width:0}
+#draw-scenes .draw-scene-stretch-option{display:flex;align-items:center;gap:.45rem}
+#draw-scenes .draw-scene-stretch-option input{width:auto}
+#draw-scenes-stretch-review{overflow-wrap:anywhere}
+#draw-scenes-stretch-review h3,#draw-scenes-stretch-review p{margin:.35rem 0}
+#draw-scenes-stretch-image{display:block;width:100%;height:min(23vh,12rem);object-fit:contain;background:#f3eff7;border-radius:6px}
 #draw-scenes-preview{display:block;width:100%;height:min(23vh,12rem);object-fit:contain;background:#f3eff7;border-radius:6px}
 #draw-scenes [hidden],#symbols-library-actions[hidden],#symbols-placement-details[hidden]{display:none}
 

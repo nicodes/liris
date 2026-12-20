@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use super::{AddSymbol, EditSymbol, Instance, LayerSpan, Playback, valid_id};
 use crate::{Document, timeline::Timeline};
 
+mod stretch;
+
 /// Maximum number of scenes in one editable Draw sequence.
 pub const MAX_DRAW_SCENES: usize = 32;
 
@@ -33,6 +35,10 @@ pub(crate) enum SceneEdit {
     Resize {
         id: String,
         frames: u32,
+        #[serde(default)]
+        scale_keys: bool,
+        #[serde(default, deserialize_with = "crate::present")]
+        plan: Option<String>,
     },
     Duplicate {
         id: String,
@@ -232,6 +238,19 @@ impl Document {
             || library.layers().any(used))
     }
 
+    fn has_external_scene_time(&self, ids: &HashSet<&str>) -> bool {
+        self.layers
+            .iter()
+            .any(|layer| !ids.contains(layer.id.as_str()))
+            || self.audio.is_some()
+            || self.captions.is_some()
+            || self.multicam.is_some()
+            || self.motion_scene.is_some()
+            || self.episode.is_some()
+            || !self.timeline_markers.is_empty()
+            || self.sculpt_animation.is_some()
+    }
+
     fn layout_draw_scenes(
         &mut self,
         old_scene_frames: u32,
@@ -244,17 +263,7 @@ impl Document {
             .map(|row| (row.instance, row.start, row.end))
             .collect();
         let ids: HashSet<_> = layout.iter().map(|(id, _, _)| id.as_str()).collect();
-        let has_external_time = self
-            .layers
-            .iter()
-            .any(|layer| !ids.contains(layer.id.as_str()))
-            || self.audio.is_some()
-            || self.captions.is_some()
-            || self.multicam.is_some()
-            || self.motion_scene.is_some()
-            || self.episode.is_some()
-            || !self.timeline_markers.is_empty()
-            || self.sculpt_animation.is_some();
+        let has_external_time = self.has_external_scene_time(&ids);
         let retained = if has_external_time || old_timeline_frames > old_scene_frames {
             old_timeline_frames
         } else {
@@ -287,6 +296,29 @@ impl Document {
         self.symbols_library()?.find(id)?.scope(self.symbol_fps())
     }
 
+    fn apply_draw_stretch(
+        &mut self,
+        id: &str,
+        frames: u32,
+        plan: stretch::Stretch,
+    ) -> Result<(), String> {
+        let old_frames = self.timeline.map_or(0, |timeline| timeline.frames);
+        let old_scene_frames = self.scene_rows()?.last().map_or(0, |row| row.end);
+        let floor = self
+            .draw_scenes
+            .as_ref()
+            .ok_or("Document has no Draw scenes")?
+            .initial_timeline_frames;
+        let definition = self
+            .symbols_mut()
+            .definitions
+            .get_mut(id)
+            .ok_or("Missing Draw scene definition")?;
+        plan.apply(definition, frames);
+        self.layout_draw_scenes(old_scene_frames, old_frames, floor)?;
+        self.validate_symbols()
+    }
+
     pub(crate) fn edit_draw_scene(&mut self, edit: SceneEdit) -> Result<(), String> {
         if let SceneEdit::Edit { id, changes } = edit {
             self.draw_scenes
@@ -294,6 +326,26 @@ impl Document {
                 .ok_or("Document has no Draw scenes")?
                 .find(&id)?;
             return self.edit_composition(EditSymbol { id, changes });
+        }
+        if let SceneEdit::Resize {
+            ref id,
+            frames,
+            scale_keys,
+            ref plan,
+        } = edit
+        {
+            if scale_keys {
+                let retime = self.plan_draw_stretch(id, frames)?;
+                if plan.as_deref() != Some(retime.digest.as_str()) {
+                    return Err(
+                        "Review the current scene stretch preview before applying it.".into(),
+                    );
+                }
+                return self.apply_draw_stretch(id, frames, retime);
+            }
+            if plan.is_some() {
+                return Err("A stretch plan requires scale_keys: true".into());
+            }
         }
         let old_frames = self.timeline.map_or(0, |timeline| timeline.frames);
         let old_scene_frames = self.scene_rows()?.last().map_or(0, |row| row.end);
@@ -350,7 +402,7 @@ impl Document {
                     .ok_or("Missing Draw scene definition")?
                     .name = name;
             }
-            SceneEdit::Resize { id, frames } => {
+            SceneEdit::Resize { id, frames, .. } => {
                 sequence.find(&id)?;
                 if self.scene_in_use(&id)? {
                     return Err(format!(

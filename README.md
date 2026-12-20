@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b27748c14f3168ca528505ca254ff0ee788ce6629119d017a7c4a3d03d3ba371 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6316643af46ffb756eeabe6deb98a8552373c842a1b66dcb6cc0ae4489cb662b -->
 
 # Liris
 
@@ -2434,6 +2434,18 @@ liris video edit-level-controls meter.json '{"action":"unlink","layer":"glow","p
 Both layers reach 37% opacity at frame 3. Each link maps levels from 0 through 100 to the chosen `silence` and `full` values. Supported properties are `x`, `y` and `opacity`. Any existing formula receives that mapped value as its input. Removing a link restores the previous property input, including its keyframes.
 
 The capture runs from `from` up to but excluding `until`. Outside that range, links hold the nearest end sample. Captures stay at their original frame numbers across later audio or timing edits. A set can hold up to 1,024 frames. Each project can hold 16 sets and up to 8,192 rows in total. Unlink every property before removing a set. Use a native project or render frames to retain the effect.
+
+### Stretch the animation inside a Draw scene
+
+Open **Scenes**, change the scene frame count and select **Stretch local keys and visibility cuts**. Preview the mapped keys, the new cut and the scene at a proposed local frame. Save the reviewed change in one Undo step. Ordinary scene resize keeps the saved key frames.
+
+```text
+liris draw preview-scene-stretch signal.json dial --frames 13 --if-revision 5 > stretch.json
+edit=$(python3 -c 'import json; r=json.load(open("stretch.json")); print(json.dumps(dict(action="resize",id=r["id"],frames=13,scale_keys=True,plan=r["plan"])))')
+liris draw edit-draw-scene signal.json "$edit" --if-revision 5
+```
+
+Frame zero and the last scene frame anchor the key map. Visibility cuts use the scene’s start and exclusive end. Whole-frame rounding moves exact halves toward the end. If keys would collide or a visibility cut would collapse, choose a duration that keeps them distinct. Stretch preserves key values and easing. Independent nested playback, image sequences and motion paths with their own timing require the ordinary resize.
 
 ### Control timing between keyframes
 

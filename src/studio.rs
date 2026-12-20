@@ -405,7 +405,7 @@ pub(super) fn help() -> Value {
             "cli_describe":["liris draw describe align","liris canvas describe distribute"]
         },
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N[&revision=N][&burn_captions=TRACK]",
-        "draw_scenes":{"read":"GET [PROJECT_PREFIX]/draw-scenes?revision=N[&id=ID][&step=previous|next]","preview":"GET [PROJECT_PREFIX]/symbols.svg?revision=N&frame=N","edits":"POST [PROJECT_PREFIX]/apply","example":{"op":"edit_draw_scene","edit":{"action":"create","id":"intro","name":"Intro","frames":12}}},
+        "draw_scenes":{"stretch_preview":"GET [PROJECT_PREFIX]/draw-scene-stretch?revision=N&id=ID&frames=N[&frame=LOCAL]","read":"GET [PROJECT_PREFIX]/draw-scenes?revision=N[&id=ID][&step=previous|next]","preview":"GET [PROJECT_PREFIX]/symbols.svg?revision=N&frame=N","edits":"POST [PROJECT_PREFIX]/apply","example":{"op":"edit_draw_scene","edit":{"action":"create","id":"intro","name":"Intro","frames":12}}},
         "compositions":{"read":"GET [PROJECT_PREFIX]/compositions?revision=N","scope":"GET [PROJECT_PREFIX]/composition?revision=N&id=ID","preview":"GET [PROJECT_PREFIX]/symbols.svg?revision=N&symbol=ID&frame=N","edits":"POST [PROJECT_PREFIX]/apply","supports":crate::video::compositions::help()},
         "symbols":{"read":"GET [PROJECT_PREFIX]/symbols?revision=N","scope":"GET [PROJECT_PREFIX]/symbol?revision=N&id=ID","preview":"GET [PROJECT_PREFIX]/symbols.svg?revision=N[&symbol=ID][&frame=N][&board=ID]","edits":"POST [PROJECT_PREFIX]/apply","supports":crate::video::symbols::help()},
         "captions":{"read":"GET [PROJECT_PREFIX]/captions?revision=N","preview":"GET [PROJECT_PREFIX]/caption-overlay?revision=N&track=ID&frame=N[&board=ID]","export":"GET [PROJECT_PREFIX]/export.srt or /export.vtt?revision=N&track=ID","edits":"POST [PROJECT_PREFIX]/apply","supports":crate::video::captions::help()},
@@ -1517,6 +1517,7 @@ impl Studio {
                 | "video-seek"
                 | "symbols"
                 | "draw-scenes"
+                | "draw-scene-stretch"
                 | "compositions"
                 | "composition"
                 | "symbol"
@@ -2004,6 +2005,49 @@ impl Studio {
                 let mut mixer = snapshot.document.read_mixer().map_err(render_error)?;
                 mixer["revision"] = json!(revision);
                 Ok(json_reply(StatusCode::OK, mixer))
+            }
+            "draw-scene-stretch" => {
+                let (revision, mut fields) =
+                    revision_query_fields(query, "Draw scene stretch request")?;
+                let id = fields
+                    .remove("id")
+                    .ok_or_else(|| ApiError::invalid("Provide a Draw scene ID"))?;
+                let frames = fields
+                    .remove("frames")
+                    .ok_or_else(|| ApiError::invalid("Provide a proposed frame count"))?
+                    .parse::<u32>()
+                    .map_err(|_| ApiError::invalid("Invalid proposed frame count"))?;
+                let frame = fields
+                    .remove("frame")
+                    .map(|value| value.parse::<u32>())
+                    .transpose()
+                    .map_err(|_| ApiError::invalid("Invalid proposed local frame"))?;
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid(
+                        "Unexpected Draw scene stretch query arguments",
+                    ));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                if let Some(frame) = frame {
+                    let svg = snapshot
+                        .document
+                        .preview_draw_scene_stretch_svg(&id, frames, frame)
+                        .map_err(render_error)?;
+                    return Ok(response(StatusCode::OK, SVG, svg));
+                }
+                let mut result = snapshot
+                    .document
+                    .preview_draw_scene_stretch(&id, frames)
+                    .map_err(render_error)?;
+                result["revision"] = json!(revision);
+                Ok(json_reply(StatusCode::OK, result))
             }
             "draw-scenes" => {
                 let (revision, mut fields) = revision_query_fields(query, "Draw scene request")?;

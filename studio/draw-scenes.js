@@ -30,8 +30,19 @@ function drawScenesMarkup() {
           <label>Scene name<input name="name" required maxlength="80"></label>
           <label>Scene frames<input name="frames" type="number" min="1" max="10000" step="1" required></label>
         </div>
-        <button type="submit">Save scene</button>
+        <label class="draw-scene-stretch-option"><input name="scaleKeys" type="checkbox"> Stretch local keys and visibility cuts</label>
+        <div class="symbol-actions">
+          <button id="draw-scenes-stretch" type="button" hidden>Preview stretch</button>
+          <button type="submit">Save scene</button>
+        </div>
       </form>
+      <section id="draw-scenes-stretch-review" aria-labelledby="draw-scenes-stretch-heading" hidden>
+        <h3 id="draw-scenes-stretch-heading" tabindex="-1">Stretch preview</h3>
+        <p id="draw-scenes-stretch-summary"></p>
+        <ul id="draw-scenes-stretch-moves"></ul>
+        <label>Proposed local frame<input id="draw-scenes-stretch-frame" type="number" min="0" max="0" step="1"></label>
+        <img id="draw-scenes-stretch-image" alt="Proposed scene at the selected local frame">
+      </section>
       <div class="symbol-actions">
         <button id="draw-scenes-earlier" type="button">Move earlier</button>
         <button id="draw-scenes-later" type="button">Move later</button>
@@ -54,7 +65,8 @@ function createDrawScenesEditor(hooks) {
   const node=key=>document.getElementById('draw-scenes-'+key)
   const dialog=document.getElementById('draw-scenes')
   const add=node('new'), edit=node('edit'), picker=node('picker'), frame=node('frame'), image=node('preview')
-  let id='', revision, boundProject, pending=false
+  const proposedFrame=node('stretch-frame'), proposedImage=node('stretch-image')
+  let id='', revision, boundProject, pending=false, reviewed
   const rows=()=>hooks.state().scene_sequence?.scenes||[]
   const current=()=>rows().find(row=>row.id===id)
   const report=text=>{node('status').textContent=text}
@@ -74,7 +86,26 @@ function createDrawScenesEditor(hooks) {
     image.src=hooks.preview(revision,absolute)
   }
 
+  function clearStretch() {
+    reviewed=null
+    node('stretch-review').hidden=true
+    proposedImage.removeAttribute('src')
+    node('stretch-moves').replaceChildren()
+  }
+
+  function stretchReady() {
+    return reviewed && reviewed.id===id && reviewed.revision===revision
+      && reviewed.frames===edit.elements.frames.valueAsNumber && edit.elements.scaleKeys.checked
+  }
+
+  function showProposedFrame() {
+    if (!stretchReady() || !proposedFrame.validity.valid || !Number.isInteger(proposedFrame.valueAsNumber)) return
+    proposedImage.src=hooks.stretchedFrame(id,reviewed.frames,revision,proposedFrame.valueAsNumber)
+  }
+
   function choose(next, resetFrame=true) {
+    clearStretch()
+    edit.elements.scaleKeys.checked=false
     id=next
     const scenes=rows()
     if (!current()) id=scenes[0]?.id||''
@@ -105,11 +136,16 @@ function createDrawScenesEditor(hooks) {
     const stale=revision!==state.revision
     const index=rows().findIndex(row=>row.id===id), count=rows().length
     const blocked=pending||stale
+    const requested=edit.elements.scaleKeys.checked && edit.elements.frames.valueAsNumber!==current()?.frames
+    if (stale && reviewed) clearStretch()
+    node('stretch').hidden=!edit.elements.scaleKeys.checked
+    node('stretch').disabled=blocked||index<0||!requested||!edit.elements.frames.validity.valid
+    proposedFrame.disabled=blocked
     add.querySelector('button[type=submit]').disabled=blocked||count>=32
-    edit.querySelector('button[type=submit]').disabled=blocked||index<0
+    edit.querySelector('button[type=submit]').disabled=blocked||index<0||requested&&!stretchReady()
     picker.disabled=blocked
     frame.disabled=blocked
-    for (const field of [add.elements.name,add.elements.frames,edit.elements.name,edit.elements.frames]) field.disabled=blocked
+    for (const field of [add.elements.name,add.elements.frames,edit.elements.name,edit.elements.frames,edit.elements.scaleKeys]) field.disabled=blocked
     for (const key of ['stage','artwork','duplicate','delete','confirm']) node(key).disabled=blocked||index<0
     node('duplicate').disabled ||= count>=32
     for (const key of ['previous','earlier']) node(key).disabled=blocked||index<=0
@@ -160,6 +196,50 @@ function createDrawScenesEditor(hooks) {
     await commit([{action:'create',id:into,name,frames}],into)
     if (id===into) add.elements.name.value=''
   })
+  for (const control of [edit.elements.scaleKeys,edit.elements.frames]) {
+    control.addEventListener('input',()=>{clearStretch();report('');sync()})
+  }
+  proposedFrame.addEventListener('change',showProposedFrame)
+  node('stretch').addEventListener('click',async()=>{
+    const scene=current(), frames=edit.elements.frames.valueAsNumber
+    if(!scene||pending||!edit.elements.frames.validity.valid||revision!==hooks.state().revision) return
+    const expected=revision, project=boundProject, selected=id
+    pending=true
+    clearStretch()
+    report('Reviewing scene stretch…')
+    sync()
+    try {
+      const result=await hooks.stretch(selected,frames,expected)
+      if (!dialog.open || project!==hooks.project() || id!==selected || expected!==hooks.state().revision) return
+      reviewed={id:selected,frames,revision:result.revision,plan:result.plan}
+      const before=result.before.scenes.find(row=>row.id===selected)
+      const after=result.after.scenes.find(row=>row.id===selected)
+      node('stretch-summary').textContent=`Local frames ${before.frames} to ${after.frames}. Cut at timeline frame ${before.end} → ${after.end}. ${result.moved_key_frame_count} key frames and ${result.retimed_visibility_count} visibility spans move.`
+      const changes=[
+        ...result.samples.keys.map(move=>`${move.layer} · frame ${move.from} → ${move.to}`),
+        ...result.samples.visibility_spans.map(move=>`${move.layer} · span ${move.from.start}–${move.from.end} → ${move.to.start}–${move.to.end}`),
+      ]
+      node('stretch-moves').replaceChildren(...changes.slice(0,8).map(text=>{
+        const item=document.createElement('li')
+        item.textContent=text
+        return item
+      }))
+      const omitted=result.moved_key_frame_count+result.retimed_visibility_count-8
+      if (omitted>0) {
+        const item=document.createElement('li')
+        item.textContent=`${omitted} more changes`
+        node('stretch-moves').append(item)
+      }
+      proposedFrame.max=frames-1
+      proposedFrame.value=Math.round((frame.valueAsNumber||0)*(frames-1)/Math.max(1,before.frames-1))
+      node('stretch-review').hidden=false
+      showProposedFrame()
+      report('Stretch preview ready.')
+      node('stretch-heading').focus()
+    } catch(error) {
+      if(dialog.open && project===hooks.project()) report(error.message)
+    } finally {pending=false;sync()}
+  })
   edit.addEventListener('submit',event=>{
     event.preventDefault()
     const scene=current()
@@ -167,8 +247,12 @@ function createDrawScenesEditor(hooks) {
     const name=edit.elements.name.value.trim(), frames=edit.elements.frames.valueAsNumber
     if (!name) {report('Enter a scene name.');return}
     const edits=[]
+    if (frames!==scene.frames && edit.elements.scaleKeys.checked) {
+      if (!stretchReady()) {report('Preview this stretch before saving.');return}
+      edits.push({action:'resize',id,frames,scale_keys:true,plan:reviewed.plan})
+    }
     if (name!==scene.name) edits.push({action:'rename',id,name})
-    if (frames!==scene.frames) edits.push({action:'resize',id,frames})
+    if (frames!==scene.frames && !edit.elements.scaleKeys.checked) edits.push({action:'resize',id,frames})
     commit(edits)
   })
   const move=(delta,reorder)=>{
