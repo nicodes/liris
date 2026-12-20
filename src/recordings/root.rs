@@ -439,10 +439,14 @@ mod platform {
     const REPARSE_POINT: u32 = 0x400;
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const SHARE_READ: u32 = 0x1;
+    const SHARE_WRITE: u32 = 0x2;
+    const SHARE_DELETE: u32 = 0x4;
 
     pub(super) struct Directory {
         path: PathBuf,
         // Denying delete sharing protects the directory chain while resolving its children.
+        // Directory writes need compatible sharing to publish entries under the pinned path.
         ancestors: Vec<Arc<File>>,
     }
 
@@ -466,7 +470,7 @@ mod platform {
 
         fn push(&mut self, name: &std::ffi::OsStr) -> io::Result<()> {
             self.path.push(name);
-            let file = open(&self.path, true)?;
+            let file = open_shared(&self.path, true, SHARE_READ | SHARE_WRITE)?;
             self.ancestors.push(Arc::new(file));
             Ok(())
         }
@@ -483,11 +487,11 @@ mod platform {
         }
 
         pub(super) fn open_file(&self, name: &str) -> io::Result<File> {
-            open(&self.path.join(name), false)
+            open_shared(&self.path.join(name), false, SHARE_READ)
         }
 
         pub(super) fn open_cache_read(&self, name: &str) -> io::Result<File> {
-            open_shared(&self.path.join(name), false, 5)
+            open_shared(&self.path.join(name), false, SHARE_READ | SHARE_DELETE)
         }
 
         pub(super) fn file_size(&self, name: &str) -> io::Result<u64> {
@@ -512,7 +516,7 @@ mod platform {
             options
                 .read(true)
                 .write(true)
-                .share_mode(3)
+                .share_mode(SHARE_READ | SHARE_WRITE)
                 .custom_flags(OPEN_REPARSE_POINT);
             if exclusive {
                 options.create_new(true);
@@ -552,10 +556,6 @@ mod platform {
             }
             Ok(entries)
         }
-    }
-
-    fn open(path: &Path, directory: bool) -> io::Result<File> {
-        open_shared(path, directory, 1)
     }
 
     fn open_shared(path: &Path, directory: bool, share_mode: u32) -> io::Result<File> {

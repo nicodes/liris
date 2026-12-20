@@ -270,6 +270,55 @@ fn recording_root_rejects_symlink_components_and_special_files() {
     assert!(root.browse("").unwrap().is_empty());
 }
 
+#[cfg(windows)]
+#[test]
+fn recording_directory_pins_allow_child_publication_and_preserve_file_sharing() {
+    use std::{io::Write, os::windows::fs::OpenOptionsExt};
+
+    const DELETE_ACCESS: u32 = 0x0001_0000;
+    let scratch = Directory::new();
+    let ancestor = scratch.0.join("ancestor");
+    let selected = ancestor.join("selected");
+    fs::create_dir_all(&selected).unwrap();
+    let root = RecordingRoot::new(&selected).unwrap();
+
+    let movie = selected.join("source.mp4");
+    fs::write(&movie, b"original").unwrap();
+    let original = root.open_movie("source.mp4").unwrap();
+    let sibling = ancestor.join("sibling.tmp");
+    fs::write(&sibling, b"project").unwrap();
+    fs::rename(&sibling, ancestor.join("sibling.json")).unwrap();
+
+    let cache = root.open_cache().unwrap();
+    let cache_path = selected.join("liris-recording-proxies-v1");
+    let manifest = cache_path.join("manifest.json");
+    fs::write(&manifest, b"old manifest").unwrap();
+    let mut temporary = cache.create("replacement.tmp").unwrap();
+    temporary.write_all(b"new manifest").unwrap();
+    drop(temporary);
+    cache.replace("replacement.tmp", "manifest.json").unwrap();
+    assert_eq!(fs::read(&manifest).unwrap(), b"new manifest");
+
+    let open_delete =
+        |path: &std::path::Path| fs::OpenOptions::new().access_mode(DELETE_ACCESS).open(path);
+    assert!(fs::OpenOptions::new().write(true).open(&movie).is_err());
+    assert!(open_delete(&movie).is_err());
+    let cached = cache.open("manifest.json").unwrap();
+    assert!(fs::OpenOptions::new().write(true).open(&manifest).is_err());
+    assert!(open_delete(&manifest).is_ok());
+
+    let renamed_ancestor = scratch.0.join("renamed");
+    assert!(fs::rename(&ancestor, &renamed_ancestor).is_err());
+    assert!(fs::rename(&selected, ancestor.join("moved")).is_err());
+    assert!(fs::rename(&cache_path, selected.join("moved-cache")).is_err());
+    drop(cached);
+    drop(original);
+    assert!(open_delete(&movie).is_ok());
+    drop(cache);
+    drop(root);
+    fs::rename(&ancestor, &renamed_ancestor).unwrap();
+}
+
 #[test]
 fn native_mov_picture_and_sound_use_exact_empty_local_aliases() {
     let scratch = Directory::new();
