@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1735175399852d8622f70b3164ab3f2f07b31811b0522fc1f5ca3c3591914804 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4b1829a60ce58283798a947073e57d631542a3936ddf3d08f18cae5635e86625 -->
 
 # Liris
 
@@ -605,6 +605,20 @@ liris docs read-range orders.json dispatch F2:F3 --if-revision 10
 ```
 
 Text matching ignores case. Use `*` for any number of characters, `?` for one character and `~` to escape a wildcard. Numeric equality can match text that represents the same number, while numeric comparisons use numeric cells. An empty string criterion matches both missing cells and cells returning empty text. A standalone `=` matches missing cells. XLSX import and export keep the formula editable.
+
+### Select and move draft geometry in a window
+
+In **Sculpt → Drafting → Window selection**, choose **Enclosed** for complete outlines or **Crossing** for outlines inside or touching the rectangle. Drag in the drawing preview or enter its opposite corners. The order of the corners can be reversed. Read the selected entity IDs, then enter a displacement and preview the move before applying it. Undo restores all moved entities together.
+
+```text
+liris sculpt read-sketch-window profile.json --spec '{"mode":"crossing","corners":[[0,-1],[20,2]]}' --if-revision 4
+liris sculpt preview-sketch-window-move profile.json --spec '{"selection":{"mode":"crossing","corners":[[0,-1],[20,2]]},"delta":[0,10]}' --if-revision 4
+liris sculpt apply-sketch-window-move profile.json --spec '{"selection":{"mode":"crossing","corners":[[0,-1],[20,2]]},"delta":[0,10]}' --if-revision 4
+```
+
+Inputs use the current sketch unit. Preview geometry uses millimetres. Lines, rectangle edges, circle outlines and actual arc sweeps can be selected. A window wholly inside an outline picks nothing unless it touches the boundary. Hidden layers are excluded. Visible locked hits are reported and prevent the full move.
+
+The move preserves supported driven sizes and snaps within the selected group. External snapped positions, selected parallel constraints, and measurements, blocks, hatches or geometry that depend on the selection need review before moving. Re-read and preview after a revision conflict.
 
 ### Leave a project note
 

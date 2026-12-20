@@ -1859,6 +1859,7 @@ pub enum ProjectEdit {
     SketchCorner(crate::SketchCornerRequest),
     SketchOffset(crate::SketchOffsetRequest),
     SketchBoundary(crate::SketchBoundaryRequest),
+    SketchWindowMove(crate::SketchWindowMoveRequest),
     Preferences(crate::preferences::ProjectPreferences),
     PlacePng(Placement),
     AssetLink(Box<crate::AssetLinkEdit>),
@@ -3673,6 +3674,18 @@ impl ProjectFile {
                 let (_, edited) = project
                     .document
                     .plan_sketch_boundary(&request)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::SketchWindowMove(request) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Sketch window moves require an expected revision".into(),
+                    ));
+                }
+                let (_, edited) = project
+                    .document
+                    .plan_sketch_window_move(&request)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }

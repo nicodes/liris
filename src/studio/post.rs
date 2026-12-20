@@ -169,6 +169,7 @@ impl Studio {
             | Post::SketchCorner(..)
             | Post::SketchOffset(..)
             | Post::SketchBoundary(..)
+            | Post::SketchWindow(..)
             | Post::SketchDxf { .. }
             | Post::MaterialSbs { .. }
             | Post::ApplyMaterial(..)
@@ -2537,6 +2538,41 @@ impl Studio {
                         )
                         .map_err(ApiError::edit)?;
                     json!({"revision":saved.revision})
+                };
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::SketchWindow(project, action) => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Input<T> {
+                    revision: u64,
+                    request: T,
+                }
+                let (_, path) = self.map_project(project.as_deref())?;
+                let file = ProjectFile::new(path);
+                let result = match action {
+                    SketchWindowAction::Read => {
+                        let input: Input<liris::SketchWindowRequest> =
+                            decode(&body, "Invalid sketch window request")?;
+                        file.read_sketch_window(input.revision, &input.request)
+                            .map_err(ApiError::edit)?
+                    }
+                    SketchWindowAction::PreviewMove | SketchWindowAction::ApplyMove => {
+                        let input: Input<liris::SketchWindowMoveRequest> =
+                            decode(&body, "Invalid sketch window move request")?;
+                        if matches!(action, SketchWindowAction::PreviewMove) {
+                            file.preview_sketch_window_move(input.revision, &input.request)
+                                .map_err(ApiError::edit)?
+                        } else {
+                            let saved = file
+                                .update(
+                                    Some(input.revision),
+                                    ProjectEdit::SketchWindowMove(input.request),
+                                )
+                                .map_err(ApiError::edit)?;
+                            json!({"revision":saved.revision})
+                        }
+                    }
                 };
                 Ok(json_reply(StatusCode::OK, result))
             }

@@ -196,7 +196,8 @@ use sculpt::procedural::{MaterialEdit, MaterialGraph};
 use sketch::{Sketch, SketchEdit};
 pub use sketch::{
     SketchBoundaryKind, SketchBoundaryRequest, SketchCornerRequest, SketchCornerTreatment,
-    SketchOffsetRequest, SketchUnit,
+    SketchOffsetRequest, SketchUnit, SketchWindowMode, SketchWindowMoveRequest,
+    SketchWindowRequest,
     dxf::{MAX_DXF_BYTES, SketchDxfImport},
 };
 pub use stencil::{

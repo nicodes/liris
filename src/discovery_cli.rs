@@ -266,6 +266,16 @@ const STUDIO_LINKS: &[StudioLink] = &[
     ),
     StudioLink::new(
         &[Sculpt],
+        &[
+            "read-sketch-window",
+            "preview-sketch-window-move",
+            "apply-sketch-window-move",
+        ],
+        "sketch-window",
+        "Window selection",
+    ),
+    StudioLink::new(
+        &[Sculpt],
         &["preview-sketch-boundary", "apply-sketch-boundary"],
         "sketch-boundary",
         "Trim or extend",

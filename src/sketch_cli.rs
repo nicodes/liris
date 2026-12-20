@@ -2,7 +2,8 @@ use std::path::Path;
 
 use liris::{
     Document, EditBatch, ProjectEdit, ProjectError, ProjectFile, SketchBoundaryRequest,
-    SketchCornerRequest, SketchOffsetRequest, SketchUnit,
+    SketchCornerRequest, SketchOffsetRequest, SketchUnit, SketchWindowMoveRequest,
+    SketchWindowRequest,
 };
 use serde_json::{Value, json};
 
@@ -57,6 +58,24 @@ fn command(verb: &str) -> Option<Command> {
                 "Recompute and apply a picked Trim or Extend within one guarded Undo step."
             },
             r#"--spec '{"kind":"trim","source":"strip","boundaries":["left","right"],"pick":[10,0],"new_id":"tail"}' --if-revision 3"#,
+        ),
+        "read-sketch-window" => (
+            &[][..],
+            &[("spec", GEOMETRY, true)][..],
+            None,
+            "Read visible sketch entities inside or crossing a rectangular window. Includes stable IDs and lock state.",
+            r#"--spec '{"mode":"crossing","corners":[[0,-1],[20,2]]}' --if-revision 4"#,
+        ),
+        "preview-sketch-window-move" | "apply-sketch-window-move" => (
+            &[][..],
+            &[("spec", GEOMETRY, true)][..],
+            None,
+            if verb == "preview-sketch-window-move" {
+                "Review the exact before and after geometry of a proposed window move, without writing."
+            } else {
+                "Translate the entire window selection in one revision-guarded edit and one Undo step."
+            },
+            r#"--spec '{"selection":{"mode":"enclosed","corners":[[0,-1],[20,2]]},"delta":[0,10]}' --if-revision 4"#,
         ),
         "set-measurement" => (
             &["id"][..],
@@ -271,7 +290,7 @@ pub(super) fn help() -> Value {
             "tolerance":"Optional perpendicular pick tolerance in the current unit. Default 0.001 mm, maximum 10 mm. Intersections and midpoints have separate ambiguity guards.",
             "safety":"Refuses dependent source geometry and measures, parallel followers, collinear or unstable cuts and endpoint ambiguity. Change the selection or remove dependencies before retrying.",
             "studio":{"preview":"POST [PROJECT_PREFIX]/preview-sketch-boundary","apply":"POST [PROJECT_PREFIX]/apply-sketch-boundary"}},
-        "workflow":["new-sketch","add-sketch-layer","add-dimension","add-sketch-entity","snap-sketch","set-dimension","read-sketch","set-sketch-parallel","clear-sketch-parallel","preview-sketch-corner","apply-sketch-corner","preview-sketch-offset","apply-sketch-offset","preview-sketch-boundary","apply-sketch-boundary","export-sketch","set-measurement","set-radial-measurement","set-sketch-plot","read-sketch-plot","plot-sketch"],
+        "workflow":["new-sketch","add-sketch-layer","add-dimension","add-sketch-entity","snap-sketch","set-dimension","read-sketch","set-sketch-parallel","clear-sketch-parallel","preview-sketch-corner","apply-sketch-corner","preview-sketch-offset","apply-sketch-offset","preview-sketch-boundary","apply-sketch-boundary","read-sketch-window","preview-sketch-window-move","apply-sketch-window-move","export-sketch","set-measurement","set-radial-measurement","set-sketch-plot","read-sketch-plot","plot-sketch"],
         "units":["mm","cm","in"],
         "geometry_coordinates":"Positive x runs right and positive y runs up. Enter numeric literals in the current sketch unit. Stored dimensions, resolved geometry and the SVG viewBox use millimetres.",
         "constraints":"Dimensions and object snaps direct changes from a named value or source entity to its dependents. This solver supports explicit dependencies. Freeform, simultaneous and nonlinear constraints are outside its scope.",
@@ -284,6 +303,9 @@ pub(super) fn help() -> Value {
             {"kind":"circle","center":{"entity":"body","feature":"top-right","offset":[-8,-8]},"radius":3},
             {"kind":"arc","center":[8,8],"radius":8,"start_angle":180,"sweep_angle":90}
         ],
+        "window_selection":{"modes":["enclosed","crossing"],"scope":"Closed rectangular window in the current sketch unit. Reversed corners are normalized. Enclosed includes whole outlines. Crossing includes any outline inside or touching the window, including actual arc sweeps. Construction layers that are hidden are excluded; visible locked hits are listed.",
+            "move":"Translate all selected geometry atomically. Preserves driven sizes and snaps within the selected group. Refuses locked hits, selected parallel constraints, positions anchored to outside geometry, and dependent objects or details outside the move.",
+            "studio":{"read":"POST [PROJECT_PREFIX]/read-sketch-window","preview":"POST [PROJECT_PREFIX]/preview-sketch-window-move","apply":"POST [PROJECT_PREFIX]/apply-sketch-window-move"}},
         "radial_measurements":{"kinds":["radius","diameter"],"limit":128,
             "target":"Saved circle entity ID. The label follows the circle center and radius. Remove or retarget the label before deleting or replacing the circle with a different shape.",
             "placement":"Angle in degrees counterclockwise from positive X. Leader is the positive distance beyond the rim in the current sketch unit. Precision is 0–6. Read exact physical values as radial_values_mm.",
@@ -348,6 +370,9 @@ fn syntax(command: &Command, verb: &str) -> String {
             | "preview-sketch-boundary"
             | "apply-sketch-boundary"
             | "set-radial-measurement"
+            | "read-sketch-window"
+            | "preview-sketch-window-move"
+            | "apply-sketch-window-move"
     ) {
         parts.push("--if-revision N".into());
     } else if verb != "new-sketch" {
@@ -406,6 +431,9 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
                     | "preview-sketch-boundary"
                     | "apply-sketch-boundary"
                     | "set-radial-measurement"
+                    | "read-sketch-window"
+                    | "preview-sketch-window-move"
+                    | "apply-sketch-window-move"
             ),
         ));
     }
@@ -538,6 +566,32 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
         }
         let saved = project
             .update(Some(revision), ProjectEdit::SketchBoundary(request))
+            .map_err(|error| error.to_string())?;
+        return Ok(Some(json!({"action":verb,"revision":saved.revision})));
+    }
+    if matches!(
+        verb,
+        "read-sketch-window" | "preview-sketch-window-move" | "apply-sketch-window-move"
+    ) {
+        let revision = revision.ok_or("Sketch window selection and moves require --if-revision")?;
+        if verb == "read-sketch-window" {
+            let request: SketchWindowRequest = serde_json::from_value(values["spec"].clone())
+                .map_err(|error| format!("Invalid sketch window specification: {error}"))?;
+            return project
+                .read_sketch_window(revision, &request)
+                .map(Some)
+                .map_err(|error| error.to_string());
+        }
+        let request: SketchWindowMoveRequest = serde_json::from_value(values["spec"].clone())
+            .map_err(|error| format!("Invalid sketch window move specification: {error}"))?;
+        if verb == "preview-sketch-window-move" {
+            return project
+                .preview_sketch_window_move(revision, &request)
+                .map(Some)
+                .map_err(|error| error.to_string());
+        }
+        let saved = project
+            .update(Some(revision), ProjectEdit::SketchWindowMove(request))
             .map_err(|error| error.to_string())?;
         return Ok(Some(json!({"action":verb,"revision":saved.revision})));
     }

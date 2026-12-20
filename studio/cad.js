@@ -44,6 +44,7 @@ const Drafting = (() => {
           <label class="cad-snap-toggle"><input id="cad-object-snaps" type="checkbox" checked>Object snaps</label>
           <button type="button" data-cad-action="zoom-out" aria-label="Zoom out">−</button>
           <button type="button" data-cad-action="zoom-in" aria-label="Zoom in">+</button>
+          <button type="button" data-cad-action="window" aria-haspopup="dialog">Window selection…</button>
           <button type="button" data-cad-action="boundary" aria-haspopup="dialog">Trim or extend…</button>
           <button type="button" data-cad-action="offset" aria-haspopup="dialog">Offset…</button>
           <button type="button" data-cad-action="corner" aria-haspopup="dialog">Treat corner…</button>
@@ -74,7 +75,7 @@ const Drafting = (() => {
       <footer class="cad-status" id="cad-status" hidden>
         <span id="cad-instruction"></span><output id="cad-coordinates"></output>
       </footer>
-      ${DraftDxf.markup()}${cornerDialog()}${offsetDialog()}${boundaryDialog()}
+      ${DraftDxf.markup()}${cornerDialog()}${offsetDialog()}${boundaryDialog()}${windowDialog()}
     </section>`
   }
 
@@ -573,6 +574,209 @@ const Drafting = (() => {
     fields.source.focus()
   }
 
+  function windowDialog() {
+    return `<dialog id="cad-window-dialog" aria-labelledby="cad-window-heading">
+      <header class="cad-panel-title"><h2 id="cad-window-heading">Window selection</h2><button type="button" data-window-close>Close</button></header>
+      <form data-window-form>
+        <label>Selection mode<select name="mode"><option value="enclosed">Enclosed</option><option value="crossing">Crossing</option></select></label>
+        <fieldset class="cad-pair"><legend>Window corners <span data-window-unit></span></legend>
+          <label>First X<input name="x1" type="number" step="any" required></label>
+          <label>First Y<input name="y1" type="number" step="any" required></label>
+          <label>Second X<input name="x2" type="number" step="any" required></label>
+          <label>Second Y<input name="y2" type="number" step="any" required></label>
+        </fieldset>
+        <button type="button" data-window-read>Read selection</button>
+        <fieldset class="cad-pair"><legend>Move the selection</legend>
+          <label>Move X<input name="dx" type="number" step="any" value="0" required></label>
+          <label>Move Y<input name="dy" type="number" step="any" value="0" required></label>
+        </fieldset>
+        <div class="cad-form-actions">
+          <button type="submit">Preview move</button>
+          <button type="button" data-window-apply disabled>Apply move</button>
+          <button type="button" data-window-reload>Reload sketch</button>
+        </div>
+      </form>
+      <svg role="img" aria-label="Drafting preview. Drag here or enter window coordinates." data-window-drawing></svg>
+      <p role="status" data-window-status></p>
+      <ul aria-label="Selected entity IDs" tabindex="0" data-window-hits hidden></ul>
+    </dialog>`
+  }
+
+  function openWindow(trigger) {
+    const dialog=$('#cad-window-dialog'), form=dialog.querySelector('form'), fields=form.elements
+    const find=name=>dialog.querySelector('[data-window-'+name+']')
+    const drawing=find('drawing'), status=find('status'), apply=find('apply'), hits=find('hits')
+    const prefix=host.prefix()
+    const dimensions=[fields.x1,fields.y1,fields.x2,fields.y2,fields.dx,fields.dy]
+    let revision=state().revision, scale=unitScale(), busy=false, review=null, dragId=null
+    const selection=()=>({mode:fields.mode.value,
+      corners:[[fields.x1.valueAsNumber,fields.y1.valueAsNumber],[fields.x2.valueAsNumber,fields.y2.valueAsNumber]]})
+    function paint(result,plan) {
+      const current=sketch()
+      if(!current) {drawing.replaceChildren();return}
+      let [x,y,w,h]=current.view_box_mm
+      if(plan) {
+        const [dx,dy]=plan.delta_mm
+        x+=Math.min(0,dx);y+=Math.min(0,-dy)
+        w+=Math.abs(dx);h+=Math.abs(dy)
+      }
+      drawing.setAttribute('viewBox',`${x} ${y} ${w} ${h}`)
+      const picked=new Map((result?.entities ?? []).map(entity=>[entity.id,entity.locked]))
+      const visible=new Set(current.layers.filter(layer=>layer.visible).map(layer=>layer.id))
+      const shape=(geometry,color,style='')=>svgShape(geometry,`stroke="${color}" stroke-width="1.5" vector-effect="non-scaling-stroke" ${style}`)
+      drawing.innerHTML=`<g fill="none" transform="scale(1 -1)">
+        ${current.resolved.filter(entity=>visible.has(entity.layer)).map(entity=>{
+          const color=picked.has(entity.id) ? (picked.get(entity.id) ? '#df7546' : '#399be7') : 'currentColor'
+          return shape(entity.geometry,color)
+        }).join('')}
+        <rect data-window-rectangle fill="#399be7" fill-opacity=".13" stroke="#399be7" vector-effect="non-scaling-stroke"/>
+        ${(plan?.after ?? []).map(entity=>shape(entity.geometry_mm,'#399be7','stroke-dasharray="4 3"')).join('')}
+      </g>`
+      paintWindow()
+    }
+    function paintWindow() {
+      const rectangle=drawing.querySelector('[data-window-rectangle]')
+      const bounds=selection().corners.flat().map(number=>number*scale)
+      if(!rectangle || !bounds.every(Number.isFinite)) return
+      const [a,b,c,d]=bounds
+      rectangle.setAttribute('x',Math.min(a,c))
+      rectangle.setAttribute('y',Math.min(b,d))
+      rectangle.setAttribute('width',Math.abs(a-c))
+      rectangle.setAttribute('height',Math.abs(b-d))
+    }
+    function invalidate() {
+      review=null
+      apply.disabled=true
+      hits.hidden=true
+      status.textContent=''
+      paint()
+    }
+    function showSelection(result,plan) {
+      paint(result,plan)
+      hits.replaceChildren(...result.entities.map(entity=>{
+        const row=document.createElement('li')
+        row.textContent=entity.locked ? `${entity.id} (locked)` : entity.id
+        return row
+      }))
+      hits.hidden=!result.entities.length
+      const count=result.entities.length
+      status.textContent=plan ? `Preview ready. Move ${count} selected entities.`
+        : `${count} selected${result.entities.some(entity=>entity.locked)?'. Locked entities prevent a move.':'.'}`
+    }
+    async function work(run) {
+      if(busy) return
+      busy=true
+      const controls=[...form.querySelectorAll('input,select,button'),find('close')]
+      for(const control of controls) control.disabled=true
+      try {
+        if(host.prefix()!==prefix || !host.visible()) throw Error('Open Window selection in the current sketch.')
+        await run()
+      } catch(error) {
+        review=null
+        status.textContent=error.message
+      } finally {
+        busy=false
+        for(const control of controls) control.disabled=false
+        apply.disabled=!review
+      }
+    }
+    async function send(action,request) {
+      const response=await fetch(prefix+'/'+action,{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({revision,request})})
+      const result=await response.json()
+      if(!response.ok) throw Error(result.error ?? 'Window operation failed.')
+      return result
+    }
+    function read() {
+      if(busy || !dimensions.slice(0,4).every(field=>field.reportValidity())) return
+      invalidate()
+      work(async()=>{
+        const result=await send('read-sketch-window',selection())
+        if(dialog.open && host.prefix()===prefix) showSelection(result.selection)
+      })
+    }
+    form.oninput=invalidate
+    find('close').onclick=()=>dialog.close()
+    dialog.oncancel=event=>{if(busy) event.preventDefault()}
+    dialog.onclose=()=>{review=null;dragId=null;trigger.focus()}
+    find('read').onclick=read
+    find('reload').onclick=()=>work(async()=>{
+      const oldScale=scale
+      await host.reload()
+      if(host.prefix()!==prefix || !host.visible()) { dialog.close();return }
+      revision=state().revision
+      scale=unitScale()
+      find('unit').textContent=`(${unit()})`
+      for(const field of dimensions) {
+        if(Number.isFinite(field.valueAsNumber)) field.value=field.valueAsNumber*oldScale/scale
+      }
+      invalidate()
+      status.textContent='Sketch reloaded. Read or preview the selection again.'
+    })
+    form.onsubmit=event=>{
+      event.preventDefault()
+      if(busy) return
+      invalidate()
+      const request={selection:selection(),delta:[fields.dx.valueAsNumber,fields.dy.valueAsNumber]}
+      work(async()=>{
+        const {plan}=await send('preview-sketch-window-move',request)
+        if(!dialog.open || host.prefix()!==prefix) return
+        review=request
+        showSelection(plan.selection,plan)
+      })
+    }
+    apply.onclick=()=>work(async()=>{
+      if(!review) return
+      const request=review
+      review=null
+      await send('apply-sketch-window-move',request)
+      await host.reload()
+      if(dialog.open) dialog.close()
+      if(host.prefix()!==prefix) return
+      refreshPanels();draw()
+      host.notify('Selection moved.')
+    })
+    function point(event) {
+      const matrix=drawing.getScreenCTM()
+      if(!matrix) return null
+      const p=new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse())
+      return [p.x/scale,-p.y/scale]
+    }
+    drawing.onpointerdown=event=>{
+      if(busy || event.button!==0 || dragId!==null) return
+      invalidate()
+      const coordinates=point(event)
+      if(!coordinates) return
+      const [x,y]=coordinates
+      fields.x1.value=fields.x2.value=x
+      fields.y1.value=fields.y2.value=y
+      dragId=event.pointerId
+      drawing.setPointerCapture(dragId)
+      paintWindow()
+    }
+    drawing.onpointermove=event=>{
+      if(event.pointerId!==dragId) return
+      const coordinates=point(event)
+      if(coordinates) {
+        fields.x2.value=coordinates[0]
+        fields.y2.value=coordinates[1]
+        paintWindow()
+      }
+    }
+    drawing.onpointerup=event=>{
+      if(event.pointerId!==dragId) return
+      drawing.onpointermove(event)
+      dragId=null
+      read()
+    }
+    drawing.onpointercancel=()=>{dragId=null}
+    form.reset()
+    find('unit').textContent=`(${unit()})`
+    invalidate()
+    dialog.showModal()
+    fields.mode.focus()
+  }
+
   function boundaryDialog() {
     return `<dialog id="cad-boundary-dialog" aria-labelledby="cad-boundary-heading">
       <header class="cad-panel-title"><h2 id="cad-boundary-heading">Trim or extend</h2><button type="button" data-boundary-close>Close</button></header>
@@ -903,6 +1107,7 @@ const Drafting = (() => {
     if (action === 'corner') return openCorner(control)
     if (action === 'offset') return openOffset(control)
     if (action === 'boundary') return openBoundary(control)
+    if (action === 'window') return openWindow(control)
     if (action === 'zoom-in' || action === 'zoom-out') return zoom(action === 'zoom-in' ? 0.8 : 1.25)
     if (action === 'export') return exportSvg()
     if (action === 'layer') { layerId = id; selectedLayer = null; first = null }

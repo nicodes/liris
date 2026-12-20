@@ -215,3 +215,16 @@
 }
 #cad-boundary-dialog svg { width:100%; height:100px; margin-top:.5rem; }
 #cad-boundary-dialog p { overflow-wrap:anywhere; margin:.25rem 0; }
+
+#cad-window-dialog {
+  width:min(29rem,calc(100vw - 24px));
+  max-height:calc(100dvh - 24px);
+  overflow:auto;
+}
+#cad-window-dialog form { display:grid; gap:.5rem; }
+#cad-window-dialog :is(label,fieldset) { min-width:0; }
+#cad-window-dialog :is(select,input) { width:100%; min-width:0; }
+#cad-window-dialog [data-window-read] { justify-self:start; }
+#cad-window-dialog svg { width:100%; height:150px; margin-top:.5rem; touch-action:none; cursor:crosshair; }
+#cad-window-dialog [data-window-status] { overflow-wrap:anywhere; margin:.25rem 0; }
+#cad-window-dialog [data-window-hits] { max-height:6.5rem; overflow:auto; overflow-wrap:anywhere; }

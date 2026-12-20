@@ -5370,6 +5370,7 @@ const finderButtons = {
   'photo-lens': ['#photo-lens-open','#photo-lens-dialog'],
   'photo-layer-comps': ['#project-menu [data-action="photo-layer-comps"]','#photo-comp-dialog'],
   'sketch-corner': ['#cad-stage [data-cad-action="corner"]','#cad-corner-dialog'],
+  'sketch-window': ['#cad-stage [data-cad-action="window"]','#cad-window-dialog'],
   'sketch-boundary': ['#cad-stage [data-cad-action="boundary"]','#cad-boundary-dialog'],
   'sketch-offset': ['#cad-stage [data-cad-action="offset"]','#cad-offset-dialog'],
   'stencil': ['#stencil-open, #cad-stage [data-stencil-open]','#stencil-dialog'],

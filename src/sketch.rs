@@ -20,9 +20,11 @@ mod parallel;
 pub use offset::SketchOffsetRequest;
 mod solve;
 mod svg;
+mod window;
 use detail::{Details, Scene};
 pub(crate) use edit::SketchEdit;
 use solve::ResolvedEntity;
+pub use window::{SketchWindowMode, SketchWindowMoveRequest, SketchWindowRequest};
 
 #[cfg(test)]
 mod tests;

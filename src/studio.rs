@@ -1040,6 +1040,7 @@ pub(super) fn help() -> Value {
     help["publication_tables"] = crate::canvas::tables::help();
     help["draw_compounds"] = crate::compound_cli::help();
     help["draw_appearance"] = crate::appearance_cli::help();
+    help["sketch_windows"] = json!({"read":"POST [PROJECT_PREFIX]/read-sketch-window","preview":"POST [PROJECT_PREFIX]/preview-sketch-window-move","apply":"POST [PROJECT_PREFIX]/apply-sketch-window-move","payload":"{revision,request}"});
     help["sketch_boundaries"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-sketch-boundary","apply":"POST [PROJECT_PREFIX]/apply-sketch-boundary","payload":"{revision,request}"});
     help["sketch_offsets"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-sketch-offset","apply":"POST [PROJECT_PREFIX]/apply-sketch-offset","payload":"{revision,request}"});
     help["sketch_corners"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-sketch-corner","apply":"POST [PROJECT_PREFIX]/apply-sketch-corner","payload":"{revision,request}"});
@@ -4528,6 +4529,7 @@ enum Post {
     SketchCorner(Option<String>, bool),
     SketchOffset(Option<String>, bool),
     SketchBoundary(Option<String>, bool),
+    SketchWindow(Option<String>, SketchWindowAction),
     ActionRecipe(action_recipes::Request),
     PhotoActions(Option<String>),
     PdfUnlock(Option<String>),
@@ -4678,6 +4680,13 @@ enum Edit {
     Apply,
     Undo,
     Redo,
+}
+
+#[derive(Clone, Copy)]
+enum SketchWindowAction {
+    Read,
+    PreviewMove,
+    ApplyMove,
 }
 
 impl Post {
@@ -4992,6 +5001,19 @@ impl Post {
                 ));
             }
             return Ok(Self::ProjectHandoff(project.map(str::to_owned)));
+        }
+        if let Some(action) = match endpoint {
+            "read-sketch-window" => Some(SketchWindowAction::Read),
+            "preview-sketch-window-move" => Some(SketchWindowAction::PreviewMove),
+            "apply-sketch-window-move" => Some(SketchWindowAction::ApplyMove),
+            _ => None,
+        } {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Sketch window actions take a guarded JSON body",
+                ));
+            }
+            return Ok(Self::SketchWindow(project.map(str::to_owned), action));
         }
         if matches!(
             endpoint,
@@ -8591,6 +8613,7 @@ where
         Post::DrawPerspective(..) => (JSON, 4096, "Expected bounded Draw perspective options"),
         Post::ArtworkView(..) => (JSON, 4096, "Expected a bounded saved artwork view edit"),
         Post::ArtworkGuides(..) => (JSON, 4096, "Expected bounded layout guide options"),
+        Post::SketchWindow(..) => (JSON, 4096, "Expected bounded sketch window specification"),
         Post::SketchBoundary(..) => (JSON, 4096, "Expected bounded sketch boundary specification"),
         Post::SketchOffset(..) => (JSON, 4096, "Expected bounded sketch offset specification"),
         Post::SketchCorner(..) => (JSON, 4096, "Expected bounded sketch corner specification"),

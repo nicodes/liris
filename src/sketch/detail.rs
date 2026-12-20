@@ -72,6 +72,14 @@ impl Details {
                 .any(|item| outline(&item.spec.boundary) || item.spec.cutouts.iter().any(outline))
     }
 
+    pub(super) fn references_move_source(&self, id: &str) -> bool {
+        self.references_corner_lines([id; 2])
+            || self
+                .radial_measurements
+                .iter()
+                .any(|record| record.spec.circle == id)
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.measurements.is_empty()
             && self.radial_measurements.is_empty()
