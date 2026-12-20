@@ -16889,3 +16889,47 @@ fn studio_layer_comp_exports_match_guarded_cli_and_reject_unsafe_collisions() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("locked"));
     assert!(!workspace.0.join("locked").exists());
 }
+
+#[test]
+fn studio_saved_artwork_views_share_revision_guards_and_png_proof() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.get("/artwork-views?revision=0").assert_status(200);
+    let edit = json!({"action":"add","name":"Proof + edge","board":"main",
+        "area":{"kind":"rect","bounds":{"x":-10,"y":-5,"width":80,"height":40}}});
+    studio
+        .post("/edit-artwork-view", json!({"revision":0,"edit":edit}))
+        .assert_status(200);
+    let before = fs::read(workspace.0.join("main.json")).unwrap();
+    assert_eq!(
+        studio.get("/artwork-views?revision=1").json()["views"][0]["center"],
+        json!({"x":30.0,"y":15.0})
+    );
+    let png = studio.get("/artwork-view.png?revision=1&name=Proof+%2B+edge");
+    png.assert_status(200);
+    assert_eq!(&png.body[16..24], &[0, 0, 0, 80, 0, 0, 0, 40]);
+    workspace.draw(&[
+        "proof-artwork-view",
+        "main.json",
+        "Proof + edge",
+        "proof.png",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(png.body, fs::read(workspace.0.join("proof.png")).unwrap());
+    studio.get("/artwork-views?revision=0").assert_status(409);
+    studio
+        .get("/artwork-view.png?revision=0&name=Proof+%2B+edge")
+        .assert_status(409);
+    studio
+        .get("/artwork-view.png?revision=1&name=missing")
+        .assert_status(400);
+    studio
+        .post(
+            "/edit-artwork-view",
+            json!({"revision":0,"edit":{"action":"remove","name":"Proof + edge"}}),
+        )
+        .assert_status(409);
+    assert_eq!(fs::read(workspace.0.join("main.json")).unwrap(), before);
+}

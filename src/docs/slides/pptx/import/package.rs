@@ -325,8 +325,11 @@ impl<'a> Package<'a> {
                 )
             }) || xml
                 .descendants()
-                .filter(|node| super::is_p(*node, "sp"))
-                .any(|node| !node.descendants().any(|child| super::is_p(child, "ph")))
+                .any(|node| super::is_p(node, "graphicFrame"))
+                || xml
+                    .descendants()
+                    .filter(|node| super::is_p(*node, "sp"))
+                    .any(|node| !node.descendants().any(|child| super::is_p(child, "ph")))
             {
                 return Ok(true);
             }

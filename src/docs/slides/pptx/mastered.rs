@@ -338,6 +338,9 @@ pub(super) fn encode(
         presentation,
         "</p:sldIdLst><p:sldSz cx=\"{WIDTH}\" cy=\"{HEIGHT}\"/><p:notesSz cx=\"{NOTES_WIDTH}\" cy=\"{NOTES_HEIGHT}\"/></p:presentation>"
     );
+    if media.tables {
+        super::table::write_styles(&mut main_rels, &mut types, &mut write)?;
+    }
     main_rels.push_str("</Relationships>");
     types.push_str("</Types>");
     write("ppt/presentation.xml", &presentation)?;

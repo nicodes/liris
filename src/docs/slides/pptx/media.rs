@@ -21,6 +21,7 @@ pub(super) struct Parts {
     images: usize,
     charts: usize,
     clips: usize,
+    pub(super) tables: bool,
 }
 
 impl Parts {
@@ -44,10 +45,18 @@ impl Parts {
                 .map(|v| (f64::from(v) * 12700.0).round() as u32);
             let click = super::links::shape(&source.links, id)?;
             match &object.content {
-                Content::Table { .. } => {
-                    return Err("PowerPoint export cannot preserve editable slide tables yet. Export PDF or slide images, or remove the table from the export selection.".into());
+                Content::Table { table } => {
+                    self.tables = true;
+                    super::table::write_table(
+                        &mut markup,
+                        table,
+                        id,
+                        shape,
+                        &name,
+                        &click,
+                        [x, y, w, h],
+                    )?;
                 }
-
                 Content::Rectangle { fill } => {
                     let rgb = &fill[1..];
                     let _ = write!(

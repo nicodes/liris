@@ -43,6 +43,7 @@ impl Studio {
             | Post::New => self.post_project(action, body),
             Post::GradientPresets(..)
             | Post::ArtworkGuides(..)
+            | Post::ArtworkView(..)
             | Post::DrawPerspective(..)
             | Post::SimplifyPath(..)
             | Post::SelectionTransfer(..)
@@ -577,6 +578,23 @@ impl Studio {
         match action {
             Post::GradientPresets(project) => {
                 gradient_presets::post(self, project.as_deref(), &body)
+            }
+            Post::ArtworkView(project) => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Request {
+                    revision: u64,
+                    edit: liris::ArtworkViewEdit,
+                }
+                let input: Request = decode(&body, "Invalid saved artwork view edit")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let saved = ProjectFile::new(path)
+                    .update(Some(input.revision), ProjectEdit::ArtworkView(input.edit))
+                    .map_err(ApiError::edit)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":saved.revision,"views":saved.document.inspect_artwork_views()}),
+                ))
             }
             Post::ArtworkGuides(project, preview) => {
                 #[derive(Deserialize)]

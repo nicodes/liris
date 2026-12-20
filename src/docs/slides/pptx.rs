@@ -15,6 +15,7 @@ mod mastered;
 mod media;
 mod photo;
 mod playback;
+mod table;
 pub use photo::{PhotoSlideLayout, PhotoSlidesOptions};
 
 pub const PPTX_MAX_BYTES: usize = 32 * 1024 * 1024;

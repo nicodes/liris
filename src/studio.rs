@@ -876,6 +876,7 @@ pub(super) fn help() -> Value {
     help["draw_appearance"] = crate::appearance_cli::help();
     help["sketch_corners"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-sketch-corner","apply":"POST [PROJECT_PREFIX]/apply-sketch-corner","payload":"{revision,request}"});
     help["command_finder"] = json!({"search":"GET /commands?workspace=NAME&query=TEXT&offset=N","cli":"liris commands --workspace NAME --query TEXT","behavior":"Searches registered commands. Studio can open specific existing controls; searches and usage examples make no edits."});
+    help["artwork_views"] = json!({"list":"GET [PROJECT_PREFIX]/artwork-views?revision=N","proof":"GET [PROJECT_PREFIX]/artwork-view.png?revision=N&name=NAME","edit":"POST [PROJECT_PREFIX]/edit-artwork-view","payload":{"edit":"{revision,edit}"},"cli_describe":"liris draw describe edit-artwork-view"});
     help["artwork_guides"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-guide-snap","edit":"POST [PROJECT_PREFIX]/edit-layout-guides","payload":{"preview":"{revision,request}","edit":"{revision,edit}"},"cli_describe":"liris canvas describe edit-layout-guides"});
     help["draw_perspective"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-draw-perspective","edit":"POST [PROJECT_PREFIX]/edit-draw-perspective","payload":"{revision,edit}","cli_describe":"liris draw describe edit-perspective"});
     help["draw_envelopes"] = crate::envelope_cli::help();
@@ -1224,6 +1225,42 @@ impl Studio {
                 data,
                 &export_filename(&info.filename, None, "-markers.csv"),
             );
+        }
+        if matches!(endpoint, "artwork-views" | "artwork-view.png") {
+            let (revision, mut fields) = revision_query_fields(query, "Saved artwork views")?;
+            let name = if endpoint == "artwork-view.png" {
+                Some(
+                    fields
+                        .remove("name")
+                        .ok_or_else(|| ApiError::invalid("Choose a saved artwork view"))?,
+                )
+            } else {
+                None
+            };
+            if !fields.is_empty() {
+                return Err(ApiError::invalid("Unexpected saved artwork view options"));
+            }
+            let (_, path) = self.map_project(id)?;
+            let snapshot = ProjectFile::new(path).read().map_err(ApiError::edit)?;
+            if snapshot.revision != revision {
+                return Err(ApiError::edit(ProjectError::Conflict {
+                    current_revision: snapshot.revision,
+                }));
+            }
+            if let Some(name) = name {
+                let _slot = self.png_exports.try_acquire().map_err(|_| {
+                    ApiError::unavailable("Studio is rendering another export. Try again.")
+                })?;
+                let bytes = snapshot
+                    .document
+                    .render_artwork_view(&name)
+                    .map_err(ApiError::invalid)?;
+                return Ok(response(StatusCode::OK, PNG, bytes));
+            }
+            return Ok(json_reply(
+                StatusCode::OK,
+                json!({"revision":revision,"views":snapshot.document.inspect_artwork_views()}),
+            ));
         }
         if endpoint == "view-bounds" {
             let (revision, mut fields) = revision_query_fields(query, "Viewport bounds")?;
@@ -3690,6 +3727,7 @@ enum Post {
     LevelControls(Option<String>, bool),
     DrawPerspective(Option<String>, bool),
     ArtworkGuides(Option<String>, bool),
+    ArtworkView(Option<String>),
     SketchCorner(Option<String>, bool),
     ActionRecipe(action_recipes::Request),
     PdfUnlock(Option<String>),
@@ -3907,6 +3945,14 @@ impl Post {
                 project.map(str::to_owned),
                 endpoint == "preview-sketch-corner",
             ));
+        }
+        if endpoint == "edit-artwork-view" {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Saved artwork view edits take a guarded JSON body",
+                ));
+            }
+            return Ok(Self::ArtworkView(project.map(str::to_owned)));
         }
         if matches!(endpoint, "preview-guide-snap" | "edit-layout-guides") {
             if query.is_some() {
@@ -6942,6 +6988,7 @@ where
             "Expected an 8 MiB Liris selection",
         ),
         Post::DrawPerspective(..) => (JSON, 4096, "Expected bounded Draw perspective options"),
+        Post::ArtworkView(..) => (JSON, 4096, "Expected a bounded saved artwork view edit"),
         Post::ArtworkGuides(..) => (JSON, 4096, "Expected bounded layout guide options"),
         Post::SketchCorner(..) => (JSON, 4096, "Expected bounded sketch corner specification"),
         Post::LevelControls(..) => (JSON, 4096, "Expected bounded audio level control options"),

@@ -1009,6 +1009,19 @@ impl Snapshot {
         Ok(html.len())
     }
 
+    /// Exports a saved view from this snapshot without overwriting an existing file.
+    pub fn write_artwork_view(&self, path: &Path, name: &str) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let bytes = self
+            .document
+            .render_artwork_view(name)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes a raster export without replacing an existing file.
     pub fn write_png(
         &self,
@@ -1678,6 +1691,7 @@ pub enum ProjectEdit {
     LevelControls(crate::LevelControlEdit),
     DrawPerspective(crate::DrawPerspectiveEdit),
     ArtworkGuides(crate::ArtworkGuideEdit),
+    ArtworkView(crate::ArtworkViewEdit),
     SketchCorner(crate::SketchCornerRequest),
     Preferences(crate::preferences::ProjectPreferences),
     PlacePng(Placement),
@@ -2580,6 +2594,18 @@ impl ProjectFile {
                 let (_, edited) = project
                     .document
                     .plan_sketch_corner(&request)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::ArtworkView(edit) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Saved artwork view edits require an expected revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .edit_artwork_view(edit)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }

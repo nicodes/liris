@@ -415,6 +415,7 @@ function mount() {
         <button type="button" id="local-extension-open" aria-haspopup="dialog" hidden>${icon('book-open')}Local extensions…</button>
         <button type="button" id="font-collections-open" aria-haspopup="dialog" hidden>${icon('art-text')}Project fonts…</button>
         <button type="button" data-action="draw-appearance-open" aria-haspopup="dialog" hidden>${icon('paintbrush')}Patterns and live effects…</button>
+        <button type="button" data-action="artwork-views-open" aria-haspopup="dialog" hidden>Saved views…</button>
         <button type="button" data-action="artwork-guides-open" aria-haspopup="dialog" hidden>Layout guides…</button>
         <button type="button" data-action="point-track-open" aria-haspopup="dialog" hidden>Track point…</button>
         <button type="button" data-action="draw-perspective-open" aria-haspopup="dialog" hidden>Perspective grid…</button>
@@ -793,8 +794,9 @@ function mount() {
       <button type="button" data-action="view-fit:selection"><span>Fit selection</span><kbd>Shift+2</kbd></button>
       <button type="button" data-action="view-fit:artboard"><span>Fit artboard</span><kbd>0</kbd></button>
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
+      <button type="button" data-action="artwork-views-open" aria-haspopup="dialog"><span>Saved views…</span></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -4988,6 +4990,201 @@ function attachFinderOpener() {
 }
 
 
+function artworkViewDialog() {
+  return `<dialog id="artwork-view-dialog" aria-labelledby="artwork-view-title">
+    <header class="video-track-heading"><h2 id="artwork-view-title">Saved views</h2>
+      <button type="button" data-saved-view-close>Close</button></header>
+    <form data-saved-view-form>
+      <label class="saved-view-wide">View<select name="view" autofocus></select></label>
+      <p class="saved-view-wide" data-saved-view-board></p>
+      <div class="saved-view-wide saved-view-actions" data-saved-view-existing hidden>
+        <button type="button" data-saved-view-recall>Go to view</button>
+        <button type="button" data-saved-view-proof>Preview PNG</button>
+        <button type="button" data-saved-view-remove>Remove view</button>
+      </div>
+      <label class="saved-view-wide">Name<input name="name" required maxlength="255"></label>
+      <label class="saved-view-wide">Area<select name="source">
+        <option value="rect">Document coordinates</option>
+        <option value="artboard">Artboard bounds</option>
+        <option value="selection">Selection bounds</option>
+        <option value="all">All artwork bounds</option>
+      </select></label>
+      <label data-saved-view-coordinate>X (px)<input name="x" type="number" step="any" required></label>
+      <label data-saved-view-coordinate>Y (px)<input name="y" type="number" step="any" required></label>
+      <label data-saved-view-coordinate>Width (px)<input name="width" type="number" step="any" min="1" required></label>
+      <label data-saved-view-coordinate>Height (px)<input name="height" type="number" step="any" min="1" required></label>
+      <div class="saved-view-wide saved-view-actions">
+        <button type="button" data-saved-view-capture>Use current viewport</button>
+        <button type="submit" data-saved-view-save>Save view</button>
+        <button type="button" data-saved-view-rename hidden>Rename view</button>
+      </div>
+    </form>
+    <figure data-saved-view-image hidden><img alt="PNG proof of the saved view"><figcaption></figcaption></figure>
+    <p data-saved-view-status role="status"></p>
+    <button type="button" data-saved-view-reload>Reload saved views</button>
+  </dialog>`
+}
+
+let artworkViewSession = 0
+
+function openArtworkViews(origin) {
+  if (!hasArtworkViewport() || busy || pen || drag || viewportGesture || canvasFrameGesture || envelopeDrag) return false
+  const dialog = $('#artwork-view-dialog')
+  if (dialog.open) return false
+  const element = name => dialog.querySelector('[data-saved-view-' + name + ']')
+  const form = element('form'), fields = form.elements
+  const status = element('status'), picture = element('image'), image = picture.querySelector('img')
+  const session = ++artworkViewSession
+  const project = projectPrefix, workspace = mode, active = activeBoard().id
+  const picks = grouping ? [...groupPicks] : [activeDrawGroup() || doc.selection].filter(Boolean)
+  const coords = ['x','y','width','height']
+  let revision = doc.revision, board = active, entries = doc.artwork_views ?? []
+  let imageUrl, pending = false
+  const get = (path, extra = {}) => project + '/' + path + '?' + new URLSearchParams({revision,...extra})
+  const selected = () => entries.find(view=>view.name===fields.view.value)
+  const context = () => session===artworkViewSession && dialog.open
+    && projectPrefix===project && mode===workspace && activeBoard().id===active
+  const clearImage = () => {
+    if (imageUrl) URL.revokeObjectURL(imageUrl)
+    imageUrl = undefined
+    image.removeAttribute('src')
+    picture.hidden = true
+  }
+  function syncFields() {
+    const rect = fields.source.value==='rect'
+    for (const name of coords) {
+      fields[name].disabled = !rect
+      fields[name].closest('label').hidden = !rect
+    }
+    const item = artboards().find(item=>item.id===board)
+    element('board').textContent = item?.name ?? board
+    fields.source.querySelector('[value="selection"]').disabled = !picks.length || board!==active
+  }
+  function useBounds(bounds, contextBoard) {
+    board = contextBoard
+    fields.source.value = 'rect'
+    for (const name of coords) fields[name].value = bounds[name]
+    syncFields()
+  }
+  function capture() {
+    const camera = cameraView(), plot = $('#plot').getBoundingClientRect()
+    const width = plot.width / camera.scale, height = plot.height / camera.scale
+    useBounds({x: camera.x-width/2,y: camera.y-height/2,width,height},active)
+  }
+  function show() {
+    clearImage()
+    const view = selected()
+    fields.name.value = view?.name ?? ''
+    element('existing').hidden = element('rename').hidden = !view
+    element('save').textContent = view ? 'Update area' : 'Save view'
+    if (view) useBounds(view.bounds,view.board)
+    else capture()
+  }
+  function list(name = '') {
+    fields.view.replaceChildren(new Option('New view',''),...entries.map(view=>new Option(view.name,view.name)))
+    fields.view.value = entries.some(view=>view.name===name) ? name : ''
+    show()
+  }
+  async function run(work) {
+    if (pending || !context()) return
+    pending = true
+    status.textContent = ''
+    try { await work() }
+    catch(error) { if (context()) status.textContent = error.message }
+    finally { pending = false }
+  }
+  async function edit(change, name) {
+    const result = await request(project + '/edit-artwork-view',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,edit:change})})
+    await reloadState()
+    if (!context()) return
+    revision = result.revision
+    entries = result.views
+    list(name)
+    status.textContent = change.action==='remove' ? 'View removed. Undo restores it.' : 'View saved.'
+  }
+  fields.view.onchange = show
+  fields.source.onchange = syncFields
+  element('capture').onclick = capture
+  form.onsubmit = event=>{
+    event.preventDefault()
+    const view = selected(), name = fields.name.value.trim()
+    if (view && name!==view.name) { status.textContent = 'Use Rename view to change the name.'; return }
+    const source = fields.source.value
+    const area = source==='rect'
+      ? {kind:'rect',bounds:Object.fromEntries(coords.map(key=>[key,fields[key].valueAsNumber]))}
+      : {kind:'bounds',target:source==='selection' ? 'selection:'+picks.join(',') : source}
+    run(()=>edit({action:view ? 'update' : 'add',name,board,area},name))
+  }
+  element('rename').onclick = ()=>{
+    const view = selected(), name = fields.name.value.trim()
+    if (view && fields.name.reportValidity()) run(()=>edit({action:'rename',name:view.name,new_name:name},name))
+  }
+  element('remove').onclick = ()=>{
+    const view = selected()
+    if (view) run(()=>edit({action:'remove',name:view.name},''))
+  }
+  element('recall').onclick = ()=>{
+    const choice = selected()?.name
+    if (!choice) return
+    run(async()=>{
+      const {views} = await request(get('artwork-views'))
+      const view = views.find(item=>item.name===choice)
+      if (!context() || selected()?.name!==choice) return
+      if (!view) throw new Error('The saved view no longer exists.')
+      if (doc.revision!==revision) throw new Error('The project changed. Reload saved views.')
+      const target = artboards().find(item=>item.id===view.board)
+      if (!target) throw new Error('The artboard no longer exists.')
+      const plot = $('#plot').getBoundingClientRect()
+      const scale = Math.min(64,plot.width/view.bounds.width,plot.height/view.bounds.height)
+      const {x,y} = view.center
+      if (Math.abs((target.x + target.width/2 - x)*scale)>8_000_000
+        || Math.abs((target.y + target.height/2 - y)*scale)>8_000_000) {
+        throw new Error('These bounds exceed the interactive viewport range.')
+      }
+      dialog.close()
+      if (target.id!==active) changeView(workspace,target.id,'pushState')
+      viewportRequest++
+      setViewport({x,y,scale})
+      say('View opened: ' + choice)
+    })
+  }
+  element('proof').onclick = ()=>{
+    const name = selected()?.name
+    if (!name) return
+    clearImage()
+    run(async()=>{
+      const response = await fetch(get('artwork-view.png',{name}),{cache:'no-store'})
+      if (!response.ok) await jsonReply(response)
+      const png = await response.blob()
+      if (!context() || selected()?.name!==name) return
+      imageUrl = URL.createObjectURL(png)
+      image.src = imageUrl
+      picture.querySelector('figcaption').textContent = 'PNG of ' + name
+      picture.hidden = false
+    })
+  }
+  element('reload').onclick = ()=>run(async()=>{
+    const name = selected()?.name
+    await reloadState()
+    if (!context()) return
+    revision = doc.revision
+    entries = doc.artwork_views ?? []
+    list(name)
+    status.textContent = 'Saved views reloaded.'
+  })
+  element('close').onclick = ()=>dialog.close()
+  dialog.onclose = ()=>{
+    clearImage()
+    focusControl(origin)
+  }
+  list()
+  status.textContent = ''
+  dialog.showModal()
+  fields.view.focus()
+  return true
+}
+
 function artworkGuideDialog() {
   return `<dialog id="artwork-guide-dialog" aria-labelledby="artwork-guide-title">
     <header class="video-track-heading"><h2 id="artwork-guide-title">Layout guides</h2>
@@ -5474,6 +5671,7 @@ function syncWorkspace() {
   $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
   for (const action of ['place-smart', 'place-smart-stack', 'photo-layer-comps']) $('#project-menu [data-action="' + action + '"]').hidden = !photo
   $('#project-menu [data-action="draw-compounds-open"]').hidden = mode !== 'draw'
+  $('#project-menu [data-action="artwork-views-open"]').hidden = !hasArtworkViewport()
   $('#project-menu [data-action="artwork-guides-open"]').hidden = !['draw','canvas'].includes(mode)
   $('#project-menu [data-action="point-track-open"]').hidden = mode !== 'video'
   $('#project-menu [data-action="draw-perspective-open"]').hidden = mode !== 'draw'
@@ -8930,7 +9128,9 @@ function boardInspector(board) {
         ${ordinal('later-board', 'chevron-down', 'Move artboard later', board.locked || index < 0 || index === last)}</div>
       <button data-action="remove-board" class="remove-board" type="button" ${board.locked || last === 0 ? 'disabled' : ''}>
         ${icon('trash-2')}Remove artboard</button>
-      ${last === 0 ? '<p class="muted">Keep at least one artboard.</p>' : ''}
+      ${last === 0 ? '<p class="muted">Keep at least one artboard.</p>' :
+        (doc.artwork_views ?? []).some(view=>view.board===board.id)
+          ? '<p class="muted">Removing this artboard also removes its saved views. Undo restores both.</p>' : ''}
     </section>`
 }
 
@@ -25154,8 +25354,8 @@ function slidesImportDialog() {
     <h2 id="slides-import-title">Open PowerPoint</h2>
     <div class="slides-import-body">
       <p>Open a .pptx, .potx or .ppsx file as a new editable Slides project. Up to 32 MiB.</p>
-      <p>Supported widescreen decks include text, themes, masters, notes, pictures, charts and manually played PCM WAV or VP8/VP9 WebM clips.</p>
-      <p>Imported fonts use the bundled sans and serif families. Media trim, fades and automatic playback cause import to stop.</p>
+      <p>Supported widescreen decks include text, themes, masters, notes, pictures, charts, basic editable tables and manually played PCM WAV or VP8/VP9 WebM clips.</p>
+      <p>Table support includes rectangular grids, header and row bands, solid colors and uniform text style per cell. Opening reports unsupported formatting such as merged cells or custom borders.</p>
       <p id="slides-import-status" role="status" hidden></p>
     </div>
     <footer class="slides-import-footer">
@@ -32686,6 +32886,12 @@ document.addEventListener('click', async event => {
   else if (action.startsWith('canvas-frame-item-')) canvasFrameItemAction(action)
   else if (['canvas-frame-clear','canvas-frame-discard','canvas-frame-review'].includes(action)) canvasFrameAction(action)
   else if (action === 'group-create') createGroup()
+  else if (action === 'artwork-views-open') {
+    const fromViewport = $('#viewport-options').matches(':popover-open')
+    const popover = fromViewport ? $('#viewport-options') : $('#project-menu')
+    if (popover.matches(':popover-open')) popover.hidePopover()
+    openArtworkViews(fromViewport ? $('#viewport-zoom') : $('[popovertarget=project-menu]'))
+  }
   else if (action === 'artwork-guides-open') { $('#project-menu').hidePopover(); openArtworkGuides() }
   else if (action === 'point-track-open') { $('#project-menu').hidePopover(); openPointTrack() }
   else if (action === 'draw-perspective-open') { $('#project-menu').hidePopover(); openDrawPerspective() }

@@ -27,6 +27,7 @@ const SlideMedia=(()=>{
       </form>
       <div id="slide-media-table-settings" hidden>
         <form id="slide-media-table-style">
+          <label>Table style<select id="slide-media-table-preset"><option value="accent1">Accent 1</option><option value="grid">Grid</option><option value="none">No style</option></select></label>
           <label><input id="slide-media-table-header" type="checkbox"> Header row</label>
           <label><input id="slide-media-table-bands" type="checkbox"> Band rows</label>
           <button type="submit">Save table style</button>
@@ -43,6 +44,16 @@ const SlideMedia=(()=>{
           </div>
           <label><input id="slide-media-cell-custom-fill" type="checkbox"> Custom fill</label>
           <label>Cell fill<input id="slide-media-cell-fill" type="color"></label>
+          <details>
+            <summary>Cell text style</summary>
+            <div class="master-editor-fields">
+              <label>Font size (pt)<input id="slide-media-cell-size" type="number" min="6" max="72" step=".01" placeholder="Inherit"></label>
+              <label>Weight<select id="slide-media-cell-bold"><option value="">Inherit</option><option value="true">Bold</option><option value="false">Regular</option></select></label>
+              <label>Slant<select id="slide-media-cell-italic"><option value="">Inherit</option><option value="true">Italic</option><option value="false">Upright</option></select></label>
+            </div>
+            <label><input id="slide-media-cell-custom-text-color" type="checkbox"> Custom text color</label>
+            <label>Text color<input id="slide-media-cell-text-color" type="color"></label>
+          </details>
           <button type="submit" class="cta">Save cell</button>
         </form>
         <details><summary>Rows and columns</summary>
@@ -140,6 +151,13 @@ const SlideMedia=(()=>{
       q('cell-custom-fill').checked=Boolean(cell.fill)
       put('cell-fill',cell.fill||'#ffffff')
       q('cell-fill').disabled=!cell.fill
+      const style=cell.text_style || {}
+      put('cell-size',style.size)
+      put('cell-bold',style.bold==null?'':String(style.bold))
+      put('cell-italic',style.italic==null?'':String(style.italic))
+      q('cell-custom-text-color').checked=Boolean(style.color)
+      put('cell-text-color',style.color||'#000000')
+      q('cell-text-color').disabled=!style.color
     }
     function tableFields() {
       const table=tableObject()
@@ -150,6 +168,7 @@ const SlideMedia=(()=>{
         q('table-'+axis).replaceChildren(...items.map((_,index)=>new Option(String(index+1),String(index))))
         put('table-'+axis,tableCell[i])
       }
+      put('table-preset',table.style.preset||'accent1')
       q('table-header').checked=table.style.header_row
       q('table-bands').checked=table.style.banded_rows
       cellFields()
@@ -244,14 +263,21 @@ const SlideMedia=(()=>{
       update(()=>({kind:'add-table',id,name:'Table',bounds:[160,110,640,300],
         rows:Number(value('table-rows')),columns:Number(value('table-columns'))}),id)
     })
-    submit('table-style',()=>tableEdit([{op:'set-style',header_row:q('table-header').checked,banded_rows:q('table-bands').checked}]))
+    submit('table-style',()=>tableEdit([{op:'set-style',preset:value('table-preset'),header_row:q('table-header').checked,banded_rows:q('table-bands').checked}]))
     for(const [axis,i] of [['row',0],['column',1]]) {
       el('table-'+axis,'change',()=>{tableCell[i]=Number(value('table-'+axis));cellFields()})
     }
     el('cell-custom-fill','change',()=>{q('cell-fill').disabled=!q('cell-custom-fill').checked})
+    el('cell-custom-text-color','change',()=>{q('cell-text-color').disabled=!q('cell-custom-text-color').checked})
     submit('table-cell',()=>tableEdit([{op:'set-cells',cells:[{
       row:tableCell[0],column:tableCell[1],text:value('cell-text'),
       align:value('cell-align'),vertical:value('cell-vertical'),
+      text_style:{
+        ...(value('cell-size')?{size:Number(value('cell-size'))}:{}),
+        ...(value('cell-bold')?{bold:value('cell-bold')==='true'}:{}),
+        ...(value('cell-italic')?{italic:value('cell-italic')==='true'}:{}),
+        ...(q('cell-custom-text-color').checked?{color:value('cell-text-color')}:{})
+      },
       ...(q('cell-custom-fill').checked?{fill:value('cell-fill')}:{clear_fill:true})
     }]}]))
     el('track-axis','change',()=>{trackIndex=0;trackFields()})

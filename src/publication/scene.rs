@@ -244,6 +244,7 @@ impl<'a> PublicationScene<'a> {
         result.groups.clear();
         result.interactions.clear();
         result.artwork_guides = Default::default();
+        result.artwork_views.clear();
         result.selection = None;
         result.publication = None;
         result.components = Default::default();

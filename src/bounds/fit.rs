@@ -1,12 +1,13 @@
 use crate::stroke_style::Join;
 use kurbo::{ParamCurve, PathEl, PathSeg, Shape as _, StrokeOpts};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{Document, Extent, Hierarchy, Layer, Matrix, Node, Point, Shape, layer_extent, point};
 use crate::Artboard;
 
 /// World-space rectangle used by the editor camera.
-#[derive(Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ViewBounds {
     pub x: f64,
     pub y: f64,

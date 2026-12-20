@@ -149,6 +149,7 @@ impl Renderer {
         isolated.assets = document.assets.clone();
         isolated.timeline = document.timeline;
         isolated.artboards = Some(vec![board.clone()]);
+        isolated.artwork_views.clear();
         let png = PngPlan::new(&isolated, Some(&board.id), 1, None)?;
         if png.pixels > MAX_AREA {
             return Err(format!(

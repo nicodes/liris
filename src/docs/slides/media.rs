@@ -11,7 +11,7 @@ use super::{
 };
 
 mod chart;
-mod table;
+pub(super) mod table;
 use super::render::Ink;
 use resvg::tiny_skia::{Color, Path};
 use table::Table;

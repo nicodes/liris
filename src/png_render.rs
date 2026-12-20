@@ -17,7 +17,7 @@ pub(super) use thin_rect::RasterGrid;
 
 pub(super) struct NativeSvg<'a> {
     pub(super) assets: &'a mut NativeRasterAssets,
-    pub(super) scale: u32,
+    pub(super) scale: f64,
     pub(super) width: u32,
     pub(super) height: u32,
 }
@@ -33,7 +33,7 @@ pub const PNG_MAX_SURFACE_BYTES: u64 = 128 * 1024 * 1024;
 
 pub(super) struct PngPlan<'a> {
     board: Option<&'a str>,
-    scale: u32,
+    scale: f64,
     background: Option<Color>,
     pub(super) width: u32,
     pub(super) height: u32,
@@ -56,6 +56,15 @@ impl<'a> PngPlan<'a> {
                 "PNG scale must be an integer from 1 to {PNG_MAX_SCALE}"
             ));
         }
+        Self::with_scale(document, board, f64::from(scale), background)
+    }
+
+    fn with_scale(
+        document: &Document,
+        board: Option<&'a str>,
+        scale: f64,
+        background: Option<&str>,
+    ) -> Result<Self, String> {
         let background = background.map(parse_background).transpose()?;
 
         let boards = document.artboards();
@@ -75,7 +84,7 @@ impl<'a> PngPlan<'a> {
 
         let (mut source_pixels, mut source_peak) = document.nested_raster_work()?;
         let hidden = document.nonrendering_group_members();
-        let appearance_peak = document.png_appearance_budget(scale, &hidden)?;
+        let appearance_peak = document.png_appearance_budget(scale.ceil() as u32, &hidden)?;
         for raster in document
             .layers
             .iter()
@@ -190,6 +199,15 @@ impl<'a> PngPlan<'a> {
 }
 
 impl Document {
+    pub(super) fn render_artwork_view_png(
+        &self,
+        board: &str,
+        scale: f64,
+    ) -> Result<Vec<u8>, String> {
+        let plan = PngPlan::with_scale(self, Some(board), scale, None)?;
+        encode_png(plan.width, plan.height, plan.render_pixels(self, None)?)
+    }
+
     /// Renders the named artboard, or the first artboard, as an RGBA8 PNG.
     /// Scale must be from 1 through 8. An opaque `#RRGGBB` background is optional.
     pub fn render_png(
@@ -215,8 +233,8 @@ impl Document {
     }
 }
 
-fn scaled_dimension(value: f64, scale: u32) -> Result<u32, String> {
-    let pixels = (value * f64::from(scale)).round();
+fn scaled_dimension(value: f64, scale: f64) -> Result<u32, String> {
+    let pixels = (value * scale).round().max(1.0);
     if (1.0..=f64::from(PNG_MAX_DIMENSION)).contains(&pixels) {
         Ok(pixels as u32)
     } else {
@@ -382,7 +400,7 @@ mod tests {
                     None,
                     Some(NativeSvg {
                         assets: &mut assets,
-                        scale,
+                        scale: f64::from(scale),
                         width: plan.width,
                         height: plan.height,
                     }),
@@ -412,9 +430,9 @@ mod tests {
         assert_eq!(png[16..24], expected);
         assert_eq!(apng[16..24], expected);
         assert_eq!(sequence, png);
-        assert_eq!(scaled_dimension(16383.49, 1).unwrap(), 16383);
-        assert_eq!(scaled_dimension(16384.49, 1).unwrap(), 16384);
-        assert!(scaled_dimension(16384.5, 1).is_err());
+        assert_eq!(scaled_dimension(16383.49, 1.0).unwrap(), 16383);
+        assert_eq!(scaled_dimension(16384.49, 1.0).unwrap(), 16384);
+        assert!(scaled_dimension(16384.5, 1.0).is_err());
     }
 
     #[test]

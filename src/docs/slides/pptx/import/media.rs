@@ -11,7 +11,7 @@ use crate::docs::slides::{
         Chart, ChartKind, Content, DECK_FRAME_COUNT, DECK_PIXELS, FRAME_COUNT, Legend, Object,
         Picture, SLIDE_PIXELS, Series, image_info, image_pixels,
     },
-    pptx::media::CHART_NS,
+    pptx::{media::CHART_NS, table},
 };
 
 pub(super) fn slide_shapes<'a, 'b>(
@@ -52,6 +52,7 @@ pub(super) struct ReadBudget {
     slide_pixels: u64,
     av_count: usize,
     av_bytes: usize,
+    table_default: Option<Option<String>>,
 }
 
 impl ReadBudget {
@@ -210,24 +211,28 @@ pub(super) fn read_object(
             .children()
             .find(|n| is_a(*n, "graphicData"))
             .ok_or("PowerPoint chart lacks graphic data")?;
-        if graphic.attribute("uri")
-            == Some("http://schemas.openxmlformats.org/drawingml/2006/table")
-        {
-            return Err("editable PowerPoint slide table import is unsupported. Use the original presentation or export its PDF for visual interchange.".into());
+        if graphic.attribute("uri") == Some(table::URI) {
+            check_links(object, "shape")?;
+            let fallback = table_default(package, budget)?;
+            let table = table::read_table(graphic, scale, fallback)?;
+            (required_child(object, "xfrm")?, Content::Table { table })
+        } else {
+            if graphic.attribute("uri") != Some(CHART_NS) {
+                return Err(
+                    "PowerPoint slide graphic frame is not a supported chart or table".into(),
+                );
+            }
+            let node = chart_child(graphic, "chart")
+                .ok_or("PowerPoint graphic frame lacks a chart reference")?;
+            check_relations(object, node, "id")?;
+            let target = package
+                .relations(slide)?
+                .get(rel_id(node)?, "chart")?
+                .to_owned();
+            let xml = package.read(&target)?;
+            let chart = read_chart(package, &target, &xml)?;
+            (required_child(object, "xfrm")?, Content::Chart { chart })
         }
-        if graphic.attribute("uri") != Some(CHART_NS) {
-            return Err("PowerPoint slide graphic frame is not a supported chart".into());
-        }
-        let node = chart_child(graphic, "chart")
-            .ok_or("PowerPoint graphic frame lacks a chart reference")?;
-        check_relations(object, node, "id")?;
-        let target = package
-            .relations(slide)?
-            .get(rel_id(node)?, "chart")?
-            .to_owned();
-        let xml = package.read(&target)?;
-        let chart = read_chart(package, &target, &xml)?;
-        (required_child(object, "xfrm")?, Content::Chart { chart })
     };
     let bounds = read_frame(transform, scale)?;
     let item = Object {
@@ -237,7 +242,34 @@ pub(super) fn read_object(
         content,
     };
     item.validate()?;
+    if let Content::Table { table } = &item.content {
+        table.art(item.bounds)?;
+    }
     Ok(item)
+}
+
+fn table_default<'a>(
+    package: &mut Package<'_>,
+    budget: &'a mut ReadBudget,
+) -> Result<Option<&'a str>, String> {
+    if budget.table_default.is_none() {
+        let target = package
+            .relations(&package.main)?
+            .one("tableStyles")?
+            .map(str::to_owned);
+        budget.table_default = Some(if let Some(target) = target {
+            let xml = package.read(&target)?;
+            let sheet = parse_xml(&xml)?;
+            let root = sheet.root_element();
+            if !is_a(root, "tblStyleLst") || root.children().any(|item| item.is_element()) {
+                return Err("custom PowerPoint table style definitions are unsupported".into());
+            }
+            root.attribute("def").map(str::to_owned)
+        } else {
+            None
+        });
+    }
+    Ok(budget.table_default.as_ref().and_then(Option::as_deref))
 }
 
 fn check_relations(root: Node<'_, '_>, allowed: Node<'_, '_>, key: &str) -> Result<(), String> {

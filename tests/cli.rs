@@ -16962,7 +16962,7 @@ fn docs_slide_table_edits_keep_track_geometry_and_guard_history() {
     let spec = json!({
         "name":"Survey table","bounds":[80,110,600,180],"rows":2,"columns":3,
         "changes":[{"op":"set-cells","cells":[{"row":0,"column":0,"text":"Café trail"},
-            {"row":1,"column":2,"text":"High\nridge","fill":"#F6C55B","align":"right","vertical":"bottom"}]},
+            {"row":1,"column":2,"text":"High\nridge","fill":"#f6c55b","align":"right","vertical":"bottom","text_style":{"size":18,"bold":true,"italic":true,"color":"#132a72"}}]},
             {"op":"set-style","header_row":true,"banded_rows":true}]
     });
     fs::write(workspace.0.join("create-table.json"), spec.to_string()).unwrap();
@@ -17066,8 +17066,16 @@ fn docs_slide_table_edits_keep_track_geometry_and_guard_history() {
             .unwrap()
             .starts_with(b"%PDF-")
     );
-    fail(&["export-slides", PROJECT, "table.pptx"]);
-    assert!(!workspace.0.join("table.pptx").exists());
+    docs(&["export-slides", PROJECT, "table.pptx", "--slides", "1"]);
+    docs(&["import", "reopened-table.json", "table.pptx"]);
+    let reopened = docs(&[
+        "read-slide-table",
+        "reopened-table.json",
+        "slide-1",
+        "survey",
+    ]);
+    assert_eq!(reopened["object"]["bounds"], edited["object"]["bounds"]);
+    assert_eq!(reopened["object"]["content"]["table"], *table);
     docs(&["undo", PROJECT]);
     assert_eq!(
         docs(&["read-slide-table", PROJECT, "brief", "survey"])["object"],
@@ -36351,4 +36359,161 @@ fn video_point_tracking_follows_and_stabilizes_imported_motion_and_stops_on_loss
         ]);
         assert_eq!(fs::read(&path).unwrap(), unchanged);
     }
+}
+
+#[test]
+fn artwork_views_keep_world_bounds_across_moves_and_prove_off_board_artwork() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    let revision = || workspace.inspect()["revision"].to_string();
+    let edit = |data: Value| {
+        workspace.workspace_ok(
+            "canvas",
+            &[
+                "edit-artwork-view",
+                PROJECT,
+                &data.to_string(),
+                "--if-revision",
+                &revision(),
+            ],
+        )
+    };
+    let list = || workspace.ok(&["list-artwork-views", PROJECT, "--if-revision", &revision()]);
+    let proof = |name, output| {
+        workspace.ok(&[
+            "proof-artwork-view",
+            PROJECT,
+            name,
+            output,
+            "--if-revision",
+            &revision(),
+        ]);
+        fs::read(workspace.0.join(output)).unwrap()
+    };
+    workspace.workspace_ok(
+        "canvas",
+        &[
+            "add-board",
+            PROJECT,
+            "west",
+            "--name",
+            "West",
+            "--x",
+            "-80",
+            "--y",
+            "-50",
+            "--width",
+            "80",
+            "--height",
+            "50",
+        ],
+    );
+    workspace.ok(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "card",
+        "--x",
+        "-100",
+        "--y",
+        "-30",
+        "--width",
+        "40",
+        "--height",
+        "20",
+        "--fill",
+        "#ff2400",
+    ]);
+    let saved = edit(json!({"action":"add","name":"Edge + detail","board":"west",
+        "area":{"kind":"bounds","target":"selection:card"}}));
+    let expected = json!({"name":"Edge + detail","board":"west",
+        "bounds":{"x":-100.0,"y":-30.0,"width":40.0,"height":20.0},
+        "center":{"x":-80.0,"y":-20.0},"proof":{"width":40,"height":20,"scale":1.0}});
+    assert_eq!(saved["views"][0], expected);
+    let original = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let png = proof("Edge + detail", "first.png");
+    let decoder = png::Decoder::new(std::io::Cursor::new(&png));
+    let mut reader = decoder.read_info().unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let frame = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!((frame.width, frame.height), (40, 20));
+    assert_eq!(
+        &pixels[(10 * 40 + 5) * 4..(10 * 40 + 5) * 4 + 4],
+        &[255, 36, 0, 255]
+    );
+    workspace.fails(&[
+        "proof-artwork-view",
+        PROJECT,
+        "Edge + detail",
+        "first.png",
+        "--if-revision",
+        &revision(),
+    ]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), original);
+
+    workspace.workspace_ok("canvas", &["set-board", PROJECT, "west", "--x", "-400"]);
+    assert_eq!(list()["views"][0], expected);
+    assert_eq!(proof("Edge + detail", "moved.png"), png);
+    workspace.ok(&["undo", PROJECT]);
+    assert_eq!(list()["views"][0], expected);
+    workspace.workspace_ok("canvas", &["remove-board", PROJECT, "west"]);
+    assert_eq!(list()["views"], json!([]));
+    workspace.ok(&["undo", PROJECT]);
+    assert_eq!(list()["views"][0], expected);
+
+    let large = edit(
+        json!({"action":"update","name":"Edge + detail","board":"west",
+        "area":{"kind":"rect","bounds":{"x":-104,"y":-32,"width":3072,"height":24}}}),
+    );
+    assert_eq!(
+        large["views"][0]["proof"],
+        json!({"width":1536,"height":12,"scale":0.5})
+    );
+    let scaled = proof("Edge + detail", "scaled.png");
+    assert_eq!(&scaled[16..24], &[0, 0, 6, 0, 0, 0, 0, 12]);
+    let decoder = png::Decoder::new(std::io::Cursor::new(&scaled));
+    let mut reader = decoder.read_info().unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut pixels).unwrap();
+    assert_eq!(
+        &pixels[(5 * 1536 + 4) * 4..(5 * 1536 + 4) * 4 + 4],
+        &[255, 36, 0, 255]
+    );
+
+    let before = revision();
+    for area in [
+        json!({"kind":"rect","bounds":{"x":1000000,"y":-32,"width":10,"height":24}}),
+        json!({"kind":"rect","bounds":{"x":0,"y":0,"width":0,"height":10}}),
+        json!({"kind":"bounds","target":"selection:missing"}),
+    ] {
+        workspace.fails(&[
+            "edit-artwork-view",
+            PROJECT,
+            &json!({"action":"update","name":"Edge + detail","board":"west","area":area})
+                .to_string(),
+            "--if-revision",
+            &before,
+        ]);
+    }
+    workspace.fails(&["edit-artwork-view", PROJECT, r#"{"action":"add","name":"Edge + detail","board":"main","area":{"kind":"bounds","target":"artboard"}}"#, "--if-revision", &before]);
+    workspace.fails(&["list-artwork-views", PROJECT, "--if-revision", "0"]);
+    workspace.fails(&[
+        "proof-artwork-view",
+        PROJECT,
+        "Edge + detail",
+        "stale.png",
+        "--if-revision",
+        "0",
+    ]);
+    assert!(!workspace.0.join("stale.png").exists());
+    assert_eq!(revision(), before);
+    assert_eq!(
+        edit(json!({"action":"rename","name":"Edge + detail","new_name":"Detail"}))["views"][0]["name"],
+        "Detail"
+    );
+    assert_eq!(
+        edit(json!({"action":"remove","name":"Detail"}))["views"],
+        json!([])
+    );
+    assert!(workspace.inspect().get("artwork_views").is_none());
 }

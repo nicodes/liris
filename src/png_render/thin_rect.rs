@@ -13,8 +13,7 @@ pub(crate) struct RasterGrid {
 }
 
 impl RasterGrid {
-    pub(crate) fn new(x: f64, y: f64, scale: u32, width: u32, height: u32) -> Self {
-        let scale = f64::from(scale);
+    pub(crate) fn new(x: f64, y: f64, scale: f64, width: u32, height: u32) -> Self {
         Self {
             document_to_pixel: Affine::new([scale, 0.0, 0.0, scale, -x * scale, -y * scale]),
             width: f64::from(width),

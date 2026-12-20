@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7c796d863e8bc10de57758688bcebd8d979d8c69e5b2322a616d59241e60bbcb -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e59ff6e4d600773346b7e5f0fa98f16cd174daf0f6e8543b3b8967f2b6e5edec -->
 
 # Liris
 
@@ -849,6 +849,18 @@ liris canvas view-bounds panorama.json artboard --board main --if-revision 2
 ```
 
 `view-bounds` reports document coordinates. It leaves the file unchanged. The moon is beyond the right edge and will be left out of a main artboard export. To edit the artboard itself, use `fit-board`.
+
+### Save a view in Draw or Canvas
+
+Open **Saved views** in the project menu. Pan to a detail and choose **Use current viewport**, or pick the bounds of the selection, the artboard or all artwork. Give the view a name and select **Save view**. Choose **Go to view** to fit the area in the current window or **Preview PNG** to check the crop.
+
+```sh
+liris draw edit-artwork-view panorama.json '{"action":"add","name":"Moon","board":"main","area":{"kind":"bounds","target":"selection:moon"}}' --if-revision 2
+liris canvas list-artwork-views panorama.json --if-revision 3
+liris draw proof-artwork-view panorama.json Moon moon-detail.png --if-revision 3
+```
+
+The crop uses fixed document coordinates and can extend outside the artboard. Moving the moon or its artboard leaves the saved rectangle in place. **Update area** changes it. Removing the artboard also removes its views. Undo restores both. A project can hold 25 named views. Each transparent PNG fits within 1,536 pixels per edge.
 
 ### Fit an artboard to artwork
 
@@ -4324,9 +4336,14 @@ liris docs set-slide-table stops.json route schedule morning.json --if-revision 
 liris docs read-slide-table stops.json route schedule --if-revision 3
 liris docs render-slide stops.json route departures.png
 liris docs export-slides stops.json departures.pdf
+liris docs export-slides stops.json departures.pptx --if-revision 3
+liris docs import reopened-stops.json departures.pptx
+liris docs read-slide-media reopened-stops.json slide-1
 ```
 
-The first column grows to 450 points and the next shrinks to 310. Each batch saves as one edit. If text would be clipped or the table would extend past the slide, resize it first. Keep the native project for edits and use PDF or slide images for sharing. Editable PowerPoint table exchange is unavailable.
+The first column grows to 450 points and the next shrinks to 310. Each batch saves as one edit. If text would be clipped or the table would extend past the slide, resize it first. Use PowerPoint for editable tables or PDF for a fixed layout. Open the presentation in Studio and return to **Slide objects → Slide tables** to continue editing.
+
+Supported widescreen PPTX, POTX and PPSX files can carry rectangular grids, cell text, alignment, solid RGB fills and one text style per cell. Supported table presets include Accent 1, Grid and No Style. Fonts and theme colors can look different after import. Merged cells, custom table styles, rotated tables and text that does not fit can prevent import.
 
 ### Add a web link to a slide
 

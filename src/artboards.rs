@@ -219,6 +219,7 @@ impl Document {
         boards.remove(index);
         self.remove_board_interactions(id);
         self.remove_artwork_guides(id);
+        self.artwork_views.retain(|view| view.board != id);
         Ok(())
     }
 

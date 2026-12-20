@@ -3,6 +3,7 @@ mod action_cli;
 mod appearance_cli;
 mod arrange_cli;
 mod artwork_guides_cli;
+mod artwork_views_cli;
 mod asset_links_cli;
 mod audio_cli;
 mod audio_keys_cli;
@@ -276,6 +277,11 @@ fn stroke_style_help() -> Value {
 }
 
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
+    if matches!(workspace, Workspace::Draw | Workspace::Canvas)
+        && let Some(description) = artwork_views_cli::describe(workspace.name(), verb)
+    {
+        return Ok(description);
+    }
     if matches!(workspace, Workspace::Draw | Workspace::Canvas)
         && let Some(description) = artwork_guides_cli::describe(workspace.name(), verb)
     {
@@ -3852,6 +3858,12 @@ fn command_verbs(workspace: Workspace) -> impl Iterator<Item = &'static str> {
         .chain(versions_cli::VERBS.iter().copied())
         .chain(sync_cli::VERBS.iter().copied())
         .chain(
+            artwork_views_cli::VERBS
+                .iter()
+                .copied()
+                .filter(move |_| matches!(workspace, Workspace::Draw | Workspace::Canvas)),
+        )
+        .chain(
             artwork_guides_cli::VERBS
                 .iter()
                 .copied()
@@ -5180,7 +5192,8 @@ fn run() -> Result<Option<Value>> {
                 || versions_cli::VERBS.contains(&verb.as_str())
                 || sync_cli::VERBS.contains(&verb.as_str())
                 || matches!(workspace, Workspace::Draw | Workspace::Canvas)
-                    && artwork_guides_cli::VERBS.contains(&verb.as_str())
+                    && (artwork_guides_cli::VERBS.contains(&verb.as_str())
+                        || artwork_views_cli::VERBS.contains(&verb.as_str()))
                 || matches!(workspace, Workspace::Draw | Workspace::Canvas)
                     && extensions_cli::VERBS.contains(&verb.as_str())
                 || matches!(workspace, Workspace::Draw | Workspace::Canvas)
@@ -5204,6 +5217,11 @@ fn run() -> Result<Option<Value>> {
             return Err(workspace.unknown_verb(verb));
         }
         _ => {}
+    }
+    if matches!(workspace, Workspace::Draw | Workspace::Canvas)
+        && artwork_views_cli::VERBS.contains(&input[0].as_str())
+    {
+        return artwork_views_cli::run(workspace.name(), &input[0], &input[1..]);
     }
     if matches!(workspace, Workspace::Draw | Workspace::Canvas)
         && artwork_guides_cli::VERBS.contains(&input[0].as_str())

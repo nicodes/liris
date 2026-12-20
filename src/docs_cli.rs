@@ -1001,7 +1001,7 @@ pub(super) fn slide_import_help() -> Value {
         "additional_routes":["POST /import-potx","POST /import-ppsx"],
         "media_type":PPTX_MEDIA_TYPE,
         "maximum_input_bytes":liris::PPTX_IMPORT_MAX_BYTES,
-        "scope":"Opens a fresh Docs deck with editable horizontal text placeholders, supported master and layout geometry, theme colors, speaker notes and hidden flags. Supported rectangular PNG/JPEG pictures and column, bar, line or area charts remain editable. Typeface, rich text and chart formatting are simplified. Unsupported objects on used layouts, external resources, animations and other media are refused.",
+        "scope":"Opens a fresh Docs deck with editable horizontal text placeholders, supported master and layout geometry, theme colors, speaker notes and hidden flags. Supported rectangular PNG/JPEG pictures, column, bar, line or area charts, and basic rectangular tables remain editable. Tables support Accent 1, Grid or No Style, header and row bands, cell alignment, RGB fill and uniform cell text formatting. Typeface, rich text and chart formatting are simplified. Unsupported objects on used layouts, external resources, animations and other media are refused.",
         "stdin":"Use docs import PROJECT - --format pptx, potx, or ppsx for stdin."
     })
 }
@@ -1028,7 +1028,7 @@ pub(super) fn slide_export_help() -> Value {
         "additional_routes":["GET [PROJECT_PREFIX]/slides.potx","GET [PROJECT_PREFIX]/slides.ppsx"],
         "media_type":PPTX_MEDIA_TYPE,
         "maximum_output_bytes":liris::PPTX_MAX_BYTES,
-        "scope":"Exports editable text and slide links. Use --slides for one-based slide numbers or ranges and --visible to omit hidden slides and speaker notes. Jumps to excluded destinations are omitted and counted.",
+        "scope":"Exports editable text, supported objects, basic tables and slide links. Use --slides for one-based slide numbers or ranges and --visible to omit hidden slides and speaker notes. Jumps to excluded destinations are omitted and counted.",
         "output":"Use .pptx, .potx, .ppsx, .gif, .pdf or .zip to infer format. Stdout defaults to PPTX. File export refuses existing destinations.",
         "file_response":["revision","output","bytes","format","visible"],
         "omitted_slide_links":"Reported when a retained slide links to a destination excluded from the exported PowerPoint deck.",

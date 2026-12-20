@@ -1,12 +1,12 @@
 use std::collections::BTreeSet;
 
-use resvg::tiny_skia::{Color, PathBuilder, Rect};
+use resvg::tiny_skia::{Color, PathBuilder, Rect, Stroke, Transform};
 use serde::{Deserialize, Serialize};
 
 use super::{ObjectArt, rectangle_color, validate_bounds};
 use crate::docs::slides::{
     masters::{Align, Vertical},
-    render::{Ink, Typeface, align_text, prepare_text},
+    render::{Ink, Text, Typeface, align_text, prepare_text},
 };
 
 const MAX_ROWS: usize = 24;
@@ -16,31 +16,69 @@ const MAX_CELL_BYTES: usize = 1024;
 const MAX_TEXT_BYTES: usize = 16 * 1024;
 const MIN_TRACK: f32 = 12.0;
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub(in crate::docs::slides) struct TableStyle {
-    header_row: bool,
-    banded_rows: bool,
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum TablePreset {
+    #[default]
+    Accent1,
+    Grid,
+    None,
+}
+
+impl TablePreset {
+    fn is_accent(preset: &Self) -> bool {
+        *preset == Self::Accent1
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-struct Cell {
-    text: String,
+pub(in crate::docs::slides) struct TableStyle {
+    pub(in crate::docs::slides) header_row: bool,
+    pub(in crate::docs::slides) banded_rows: bool,
+    #[serde(skip_serializing_if = "TablePreset::is_accent")]
+    pub(in crate::docs::slides) preset: TablePreset,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct CellTextStyle {
     #[serde(skip_serializing_if = "Option::is_none")]
-    fill: Option<String>,
-    align: Align,
-    vertical: Vertical,
+    pub(in crate::docs::slides) size: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(in crate::docs::slides) bold: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(in crate::docs::slides) italic: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(in crate::docs::slides) color: Option<String>,
+}
+
+impl CellTextStyle {
+    fn is_inherited(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(in crate::docs::slides) struct Cell {
+    pub(in crate::docs::slides) text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(in crate::docs::slides) fill: Option<String>,
+    pub(in crate::docs::slides) align: Align,
+    pub(in crate::docs::slides) vertical: Vertical,
+    #[serde(skip_serializing_if = "CellTextStyle::is_inherited")]
+    pub(in crate::docs::slides) text_style: CellTextStyle,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::docs::slides) struct Table {
-    columns: Vec<f32>,
-    rows: Vec<f32>,
-    cells: Vec<Vec<Cell>>,
+    pub(in crate::docs::slides) columns: Vec<f32>,
+    pub(in crate::docs::slides) rows: Vec<f32>,
+    pub(in crate::docs::slides) cells: Vec<Vec<Cell>>,
     #[serde(default)]
-    style: TableStyle,
+    pub(in crate::docs::slides) style: TableStyle,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +99,7 @@ pub(crate) struct CellPatch {
     clear_fill: bool,
     align: Option<Align>,
     vertical: Option<Vertical>,
+    text_style: Option<CellTextStyle>,
 }
 
 #[derive(Deserialize)]
@@ -89,6 +128,7 @@ pub(crate) enum TableChange {
     SetStyle {
         header_row: Option<bool>,
         banded_rows: Option<bool>,
+        preset: Option<TablePreset>,
     },
 }
 
@@ -151,6 +191,17 @@ impl Table {
                 return Err(
                     "slide table cell text needs printable UTF-8 and at most 1024 bytes".into(),
                 );
+            }
+            if cell
+                .text_style
+                .size
+                .is_some_and(|size| !(6.0..=72.0).contains(&size))
+            {
+                return Err("slide table cell font size must be 6–72 points".into());
+            }
+            if let Some(color) = &cell.text_style.color {
+                checked_fill(color)
+                    .map_err(|_| "slide table text color requires six RGB hex digits")?;
             }
             bytes += cell.text.len();
             if let Some(fill) = &cell.fill {
@@ -254,9 +305,13 @@ impl Table {
                 TableChange::SetStyle {
                     header_row,
                     banded_rows,
+                    preset,
                 } => {
-                    if header_row.is_none() && banded_rows.is_none() {
-                        return Err("set-style requires header_row or banded_rows".into());
+                    if header_row.is_none() && banded_rows.is_none() && preset.is_none() {
+                        return Err("set-style requires header_row, banded_rows or preset".into());
+                    }
+                    if let Some(preset) = preset {
+                        self.style.preset = preset;
                     }
                     if let Some(header_row) = header_row {
                         self.style.header_row = header_row;
@@ -293,6 +348,7 @@ impl Table {
                 && !edit.clear_fill
                 && edit.align.is_none()
                 && edit.vertical.is_none()
+                && edit.text_style.is_none()
             {
                 return Err("a slide table cell edit needs a value or style change".into());
             }
@@ -314,11 +370,14 @@ impl Table {
             if let Some(vertical) = edit.vertical {
                 cell.vertical = vertical;
             }
+            if let Some(text_style) = edit.text_style {
+                cell.text_style = text_style;
+            }
         }
         Ok(())
     }
 
-    pub(super) fn art(&self, bounds: [f32; 4]) -> Result<ObjectArt, String> {
+    pub(in crate::docs::slides) fn art(&self, bounds: [f32; 4]) -> Result<ObjectArt, String> {
         let mut shapes = Vec::new();
         let mut text = Vec::new();
         let mut geometry = 500_000;
@@ -336,6 +395,8 @@ impl Table {
                     && (r.saturating_sub(usize::from(self.style.header_row))) % 2 == 1;
                 let fill = match &cell.fill {
                     Some(fill) => checked_fill(fill)?,
+                    None if self.style.preset == TablePreset::None => Color::TRANSPARENT,
+                    None if self.style.preset == TablePreset::Grid => Color::WHITE,
                     None if header => Color::from_rgba8(38, 74, 112, 255),
                     None if band => Color::from_rgba8(236, 242, 247, 255),
                     None => Color::WHITE,
@@ -357,8 +418,8 @@ impl Table {
                         None
                     } else {
                         face.fit(
-                            &prepare_text(&cell.text),
-                            14.0,
+                            &prepare_text(&cell.text).replace(crate::docs::SOFT_LINE_BREAK, "\n"),
+                            f64::from(cell.text_style.size.unwrap_or(14.0)),
                             1.2,
                             f64::from(content_width),
                             f64::from(content_height),
@@ -368,8 +429,16 @@ impl Table {
                         })?
                     }
                     .ok_or_else(description)?;
-                    let ink =
-                        align_text(&mut face, layout, cell.align, content_width, &mut geometry)?;
+                    let ink = cell_text(&mut face, layout, cell, content_width, &mut geometry)?;
+                    if ink.path.as_ref().is_some_and(|path| {
+                        let bounds = path.bounds();
+                        bounds.left() < -5.0
+                            || bounds.right() > content_width + 5.0
+                            || bounds.top() < -3.0
+                            || bounds.bottom() > content_height + 3.0
+                    }) {
+                        return Err(description());
+                    }
                     let free = (content_height - ink.height as f32).max(0.0);
                     let inset = match cell.vertical {
                         Vertical::Top => 0.0,
@@ -382,7 +451,9 @@ impl Table {
                         text: ink,
                         x: x + 6.0,
                         y: y + 4.0 + inset,
-                        color: if dark {
+                        color: if let Some(color) = &cell.text_style.color {
+                            checked_fill(color)?
+                        } else if dark && self.style.preset != TablePreset::None {
                             Color::WHITE
                         } else {
                             Color::from_rgba8(31, 42, 53, 255)
@@ -418,9 +489,59 @@ impl Table {
                     .expect("valid table outer edge"),
             );
         }
-        shapes.push((edges.finish().expect("table edges"), border));
+        if self.style.preset != TablePreset::None {
+            shapes.push((edges.finish().expect("table edges"), border));
+        }
         Ok(ObjectArt { shapes, text })
     }
+}
+
+fn cell_text(
+    face: &mut Typeface,
+    mut text: Text,
+    cell: &Cell,
+    width: f32,
+    geometry: &mut usize,
+) -> Result<Text, String> {
+    let bold = cell.text_style.bold == Some(true);
+    let italic = cell.text_style.italic == Some(true);
+    if !bold && !italic {
+        return align_text(face, text, cell.align, width, geometry);
+    }
+    let mut paths = PathBuilder::new();
+    for line in &mut text.lines {
+        let free = (f64::from(width) - line.width).max(0.0);
+        line.x = match cell.align {
+            Align::Left => 0.0,
+            Align::Center => free / 2.0,
+            Align::Right => free,
+        };
+        let (_, path) = face.glyph_run(&line.source, text.size as f32, italic, geometry)?;
+        let Some(path) = path else { continue };
+        let path = path
+            .transform(Transform::from_translate(
+                line.x as f32,
+                line.baseline as f32,
+            ))
+            .ok_or("invalid slide table glyph position")?;
+        if bold
+            && let Some(stroke) = path.stroke(
+                &Stroke {
+                    width: text.size as f32 * 0.045,
+                    ..Stroke::default()
+                },
+                1.0,
+            )
+        {
+            *geometry = geometry
+                .checked_sub(stroke.points().len())
+                .ok_or("slide table text exceeds its glyph budget")?;
+            paths.push_path(&stroke);
+        }
+        paths.push_path(&path);
+    }
+    text.path = paths.finish();
+    Ok(text)
 }
 
 fn track(tracks: &[f32], index: usize) -> Result<f32, String> {

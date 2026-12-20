@@ -26,6 +26,8 @@ pub use layer_comps::{
     LAYER_COMP_EXPORT_MAX_BYTES, LAYER_COMP_EXPORT_MAX_PIXELS, LayerCompExportEntry,
     LayerCompExportOptions, LayerCompImageFormat, LayerCompReport,
 };
+mod artwork_views;
+pub use artwork_views::{ArtworkView, ArtworkViewArea, ArtworkViewEdit};
 mod artwork_guides;
 use artwork_guides::ArtworkGuides;
 pub use artwork_guides::{
@@ -350,6 +352,7 @@ pub struct Document {
     expressions: Arc<std::collections::BTreeMap<String, timeline::expression::LayerExpressions>>,
     level_controls: Arc<std::collections::BTreeMap<String, LevelControl>>,
     draw_perspective: Option<DrawPerspective>,
+    artwork_views: Vec<ArtworkView>,
     artwork_guides: Arc<ArtworkGuides>,
     layer_comps: Arc<LayerComps>,
     expression_blur: std::collections::BTreeMap<String, f64>,
@@ -428,6 +431,8 @@ struct DocumentData {
     level_controls: std::collections::BTreeMap<String, LevelControl>,
     #[serde(default, deserialize_with = "present")]
     draw_perspective: Option<DrawPerspective>,
+    #[serde(default)]
+    artwork_views: Vec<ArtworkView>,
     #[serde(default)]
     artwork_guides: ArtworkGuides,
     #[serde(default)]
@@ -600,6 +605,7 @@ impl DocumentData {
             expressions: Arc::new(data.expressions),
             level_controls: Arc::new(data.level_controls),
             draw_perspective: data.draw_perspective,
+            artwork_views: data.artwork_views,
             artwork_guides: Arc::new(data.artwork_guides),
             layer_comps: Arc::new(data.layer_comps),
             expression_blur: Default::default(),
@@ -691,6 +697,8 @@ struct DocumentView<'a> {
     level_controls: &'a std::collections::BTreeMap<String, LevelControl>,
     #[serde(skip_serializing_if = "Option::is_none")]
     draw_perspective: Option<&'a DrawPerspective>,
+    #[serde(skip_serializing_if = "<[ArtworkView]>::is_empty")]
+    artwork_views: &'a [ArtworkView],
     #[serde(skip_serializing_if = "ArtworkGuides::is_empty")]
     artwork_guides: &'a ArtworkGuides,
     #[serde(skip_serializing_if = "LayerComps::is_empty")]
@@ -2029,6 +2037,7 @@ impl Document {
             expressions: Default::default(),
             level_controls: Default::default(),
             draw_perspective: None,
+            artwork_views: Vec::new(),
             artwork_guides: Default::default(),
             layer_comps: Default::default(),
             selection: None,
@@ -2280,6 +2289,7 @@ impl Document {
         candidate.validate_level_controls()?;
         candidate.validate_draw_perspective()?;
         candidate.validate_artwork_guides()?;
+        candidate.validate_artwork_views()?;
         candidate.validate_expressions()?;
         candidate.refresh_multicam_base()?;
         candidate.validate_symbols()?;
@@ -2374,6 +2384,7 @@ impl Document {
             expressions: &self.expressions,
             level_controls: &self.level_controls,
             draw_perspective: self.draw_perspective.as_ref(),
+            artwork_views: &self.artwork_views,
             artwork_guides: &self.artwork_guides,
             layer_comps: &self.layer_comps,
             selection: self.selection.as_deref(),
@@ -3433,6 +3444,7 @@ impl Document {
         self.validate_level_controls()?;
         self.validate_draw_perspective()?;
         self.validate_artwork_guides()?;
+        self.validate_artwork_views()?;
         self.layer_comps.validate()?;
         self.validate_timeline()?;
         if let Some(audio) = &self.audio {
