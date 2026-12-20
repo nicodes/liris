@@ -13,7 +13,7 @@ use crate::{
     bounded_output::LimitedOutput,
     docs::slides::{
         pdf::{Search, draw_path},
-        render::TextLine,
+        render::{TextLine, Typeface},
     },
     pdf_file::File,
 };
@@ -22,6 +22,7 @@ const CELL_BACKGROUND: [u8; 3] = [239, 246, 247];
 const CELL_LINE: [u8; 3] = [144, 163, 170];
 
 pub(super) fn svg(report: &Report, page: &Page) -> Result<String, String> {
+    let watermark = WatermarkInk::new(report)?;
     let render = || -> io::Result<String> {
         let mut out = LimitedOutput::new(MAX_OUTPUT_BYTES as u64, "report page SVG");
         let (width, height) = (report.paper.width, report.paper.height);
@@ -33,6 +34,17 @@ pub(super) fn svg(report: &Report, page: &Page) -> Result<String, String> {
             out,
             r##"<rect width="{width}" height="{height}" fill="#fff"/>"##
         )?;
+        if let Some(ink) = &watermark {
+            let [a, b, c, d, e, f] = ink.matrix;
+            write!(
+                out,
+                r#"<g aria-hidden="true"><path fill="{}" fill-opacity="{}" transform="matrix({a:.6} {b:.6} {c:.6} {d:.6} {e:.6} {f:.6})" d=""#,
+                hex(ink.color),
+                ink.opacity
+            )?;
+            svg_path(&mut out, &ink.path)?;
+            writeln!(out, "\"/></g>")?;
+        }
         for cell in &page.cells {
             let fill = if cell.header { "#eff6f7" } else { "none" };
             writeln!(
@@ -103,6 +115,7 @@ pub(super) fn svg(report: &Report, page: &Page) -> Result<String, String> {
 }
 
 pub(super) fn pdf(report: &Report, pagination: &Pagination) -> Result<Vec<u8>, String> {
+    let watermark = WatermarkInk::new(report)?;
     let render = || -> io::Result<Vec<u8>> {
         let mut file = File::new(MAX_OUTPUT_BYTES as u64, "report PDF")?;
         let pages = file.reserve();
@@ -117,6 +130,16 @@ pub(super) fn pdf(report: &Report, pagination: &Pagination) -> Result<Vec<u8>, S
                     .map(|_| file.reserve())
                     .collect::<Vec<_>>()
             });
+        let watermark_resource = if let Some(ink) = &watermark {
+            let id = file.reserve();
+            file.object(
+                id,
+                format_args!("<< /Type /ExtGState /ca {:.6} >>", ink.opacity),
+            )?;
+            format!(" /ExtGState << /WM {id} 0 R >>")
+        } else {
+            String::new()
+        };
         let mut page_ids = Vec::new();
         let mut search = Search::default();
         for (index, page) in pagination.pages.iter().enumerate() {
@@ -127,6 +150,13 @@ pub(super) fn pdf(report: &Report, pagination: &Pagination) -> Result<Vec<u8>, S
             let mut fonts = BTreeSet::new();
             let mut out = LimitedOutput::new(MAX_OUTPUT_BYTES as u64, "report PDF page");
             writeln!(out, "1 0 0 -1 0 {height:.4} cm")?;
+            if let Some(ink) = &watermark {
+                let [a, b, c, d, e, f] = ink.matrix;
+                writeln!(out, "q {a:.6} {b:.6} {c:.6} {d:.6} {e:.6} {f:.6} cm /WM gs")?;
+                rgb(&mut out, ink.color, "rg")?;
+                draw_path(&mut out, &ink.path)?;
+                writeln!(out, "f Q")?;
+            }
             for cell in &page.cells {
                 let area = format!(
                     "{:.3} {:.3} {:.3} {:.3} re",
@@ -216,7 +246,7 @@ pub(super) fn pdf(report: &Report, pagination: &Pagination) -> Result<Vec<u8>, S
             } else {
                 format!(" /Annots [{}]", links.join(" "))
             };
-            file.object(id, format_args!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 {width:.4} {height:.4}] /Contents {content} 0 R /Resources << /Font << {font_resources} >> >>{annotations} >>"))?;
+            file.object(id, format_args!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 {width:.4} {height:.4}] /Contents {content} 0 R /Resources << /Font << {font_resources} >>{watermark_resource} >>{annotations} >>"))?;
             page_ids.push(format!("{id} 0 R"));
         }
         search.finish(&mut file)?;
@@ -244,6 +274,55 @@ pub(super) fn pdf(report: &Report, pagination: &Pagination) -> Result<Vec<u8>, S
         file.finish(root)
     };
     render().map_err(|error| error.to_string())
+}
+
+struct WatermarkInk {
+    path: Path,
+    matrix: [f32; 6],
+    color: [u8; 3],
+    opacity: f32,
+}
+
+impl WatermarkInk {
+    fn new(report: &Report) -> Result<Option<Self>, String> {
+        let Some(watermark) = &report.watermark else {
+            return Ok(None);
+        };
+        if watermark.opacity == 0.0 {
+            return Ok(None);
+        }
+        let mut geometry_budget = 64_000;
+        let (_, path) =
+            Typeface::new(false)?.glyph_run(&watermark.text, 48.0, false, &mut geometry_budget)?;
+        let path = path.ok_or("report watermark has no visible glyphs")?;
+        let bounds = path.bounds();
+        if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+            return Err("report watermark has no visible glyph area".into());
+        }
+        let [width, height] = watermark.dimensions(&report.paper);
+        let sx = width / bounds.width();
+        let sy = height / bounds.height();
+        let angle = if watermark.diagonal {
+            -std::f32::consts::FRAC_PI_4
+        } else {
+            0.0
+        };
+        let (sin, cos) = angle.sin_cos();
+        let [a, b, c, d] = [sx * cos, sx * sin, -sy * sin, sy * cos];
+        let x = bounds.left() + bounds.width() / 2.0;
+        let y = bounds.top() + bounds.height() / 2.0;
+        let e = report.paper.width / 2.0 - a * x - c * y;
+        let f = report.paper.height / 2.0 - b * x - d * y;
+        let color = [1, 3, 5].map(|i| {
+            u8::from_str_radix(&watermark.color[i..i + 2], 16).expect("validated report color")
+        });
+        Ok(Some(Self {
+            path,
+            matrix: [a, b, c, d, e, f],
+            color,
+            opacity: watermark.opacity,
+        }))
+    }
 }
 
 fn hex([r, g, b]: [u8; 3]) -> String {

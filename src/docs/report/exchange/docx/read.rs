@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, HashSet};
 
 use roxmltree::Node;
 
-use super::{CAPTION, CONTENT, OFFICE, RELS, TYPES, WORD, contents, notes};
+use super::{CAPTION, CONTENT, OFFICE, RELS, TYPES, WORD, contents, notes, watermark};
 use crate::docs::{
     Docs, ParagraphStyle,
     docx::{import_run, import_run_after_leading_page_break},
     report::{
         ReportAlign, ReportFont, ReportNoteKind, ReportNumbering, ReportPaper,
-        ReportReferenceFormat, ReportSection, ReportStyle, ReportTable,
+        ReportReferenceFormat, ReportSection, ReportStyle, ReportTable, ReportWatermark,
         exchange::{
             Archive,
             import::{ImportedParagraph, ImportedReference, ImportedReport},
@@ -52,7 +52,7 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
         return Ok(None);
     }
     notes::check_custom_marks(body, ns)?;
-    let declared_notes = validate_types(&archive.part("[Content_Types].xml")?)?;
+    let (declared_notes, declared_running) = validate_types(&archive.part("[Content_Types].xml")?)?;
     validate_root(&archive.part("_rels/.rels")?)?;
     let relationships = archive.part("word/_rels/document.xml.rels")?;
     let (parts, linked_notes) = validate_story(&relationships)?;
@@ -85,7 +85,11 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
     }
     let mut running = BTreeMap::new();
     for (id, (kind, path)) in &parts {
-        running.insert(id.as_str(), read_running(&archive.part(path)?, ns, kind)?);
+        let story = read_running(&archive.part(path)?, ns, kind)?;
+        if story.watermark.is_some() && !declared_running.contains(path) {
+            return Err("DOCX watermark header needs a matching content type".into());
+        }
+        running.insert(id.as_str(), story);
     }
     let styles = if archive.contains("word/styles.xml") {
         archive.part("word/styles.xml")?
@@ -113,19 +117,56 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
         .map(|section| read_section(section, ns, &running, has_contents))
         .collect::<Result<Vec<_>, _>>()?;
     if geometries.is_empty() {
-        geometries.push((ReportPaper::default(), ReportSection::default()));
+        geometries.push(SectionLayout::default());
     }
-    let paper = geometries[0].0.clone();
-    if geometries.iter().any(|(candidate, _)| {
+    let paper = geometries[0].paper.clone();
+    if geometries.iter().any(|layout| {
+        let candidate = &layout.paper;
         (candidate.width, candidate.height, candidate.margin)
             != (paper.width, paper.height, paper.margin)
     }) {
         return Err("DOCX sections must share page dimensions and margins".into());
     }
+    let mut active_watermark = None;
+    let mut first_watermark = None;
+    let mut inherited_header = String::new();
+    for (index, layout) in geometries.iter_mut().enumerate() {
+        if layout.header_defined {
+            active_watermark = layout.watermark.take();
+            inherited_header.clone_from(&layout.section.header);
+        } else if active_watermark.is_some() {
+            if inherited_header.contains("{page}") {
+                return Err(
+                    "DOCX inherited watermark headers with page fields are unsupported".into(),
+                );
+            }
+            layout.section.header.clone_from(&inherited_header);
+        }
+        if index == 0 {
+            first_watermark.clone_from(&active_watermark);
+        } else if first_watermark != active_watermark {
+            return Err("DOCX watermark must be the same on every section".into());
+        }
+    }
+    if first_watermark.is_none() && running.values().any(|story| story.watermark.is_some()) {
+        return Err("DOCX watermark header is not used by the document".into());
+    }
+    if first_watermark.is_some() && archive.contains("word/settings.xml") {
+        let settings_source = archive.part("word/settings.xml")?;
+        let settings = xml(&settings_source)?;
+        if !settings.root_element().has_tag_name((ns, "settings"))
+            || child(settings.root_element(), ns, "evenAndOddHeaders").is_some_and(|node| {
+                !matches!(node.attribute((ns, "val")), Some("false" | "0" | "off"))
+            })
+        {
+            return Err("DOCX watermark does not support different even and odd headers".into());
+        }
+    }
     let mut report = ImportedReport::new(paper);
+    report.watermark(first_watermark);
     styles.declare_native(&mut report)?;
     let mut geometries = geometries.into_iter();
-    report.section(geometries.next().expect("main section").1, None)?;
+    report.section(geometries.next().expect("main section").section, None)?;
     let mut start_section = false;
     let mut place_contents = false;
     let mut contents_before = None;
@@ -228,7 +269,7 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
                         geometries
                             .next()
                             .ok_or("DOCX section break lacks final section properties")?
-                            .1,
+                            .section,
                         Some(id),
                     )?;
                 }
@@ -304,7 +345,7 @@ fn running_path(name: &str, kind: &str) -> bool {
         })
 }
 
-fn validate_types(source: &str) -> Result<HashSet<ReportNoteKind>, String> {
+fn validate_types(source: &str) -> Result<(HashSet<ReportNoteKind>, HashSet<String>), String> {
     let doc = xml(source)?;
     let root = doc.root_element();
     if !root.has_tag_name((CONTENT, "Types")) {
@@ -313,6 +354,7 @@ fn validate_types(source: &str) -> Result<HashSet<ReportNoteKind>, String> {
     let mut seen = HashSet::new();
     let mut main = false;
     let mut notes = HashSet::new();
+    let mut running = HashSet::new();
     for node in elements(root) {
         let mime = node
             .attribute("ContentType")
@@ -334,6 +376,13 @@ fn validate_types(source: &str) -> Result<HashSet<ReportNoteKind>, String> {
                 }
                 main = true;
             }
+            if let Some(part) = path.strip_prefix("word/") {
+                for kind in ["header", "footer"] {
+                    if running_path(part, kind) && mime == format!("{TYPES}.{kind}+xml") {
+                        running.insert(path.to_owned());
+                    }
+                }
+            }
             if let Some(kind) = note_part(path) {
                 if mime != format!("{TYPES}.{}s+xml", kind.word_tag()) {
                     return Err("unsupported DOCX note story MIME type".into());
@@ -347,7 +396,7 @@ fn validate_types(source: &str) -> Result<HashSet<ReportNoteKind>, String> {
     if !main {
         return Err("missing DOCX main story MIME type".into());
     }
-    Ok(notes)
+    Ok((notes, running))
 }
 
 fn note_part(path: &str) -> Option<ReportNoteKind> {
@@ -453,18 +502,51 @@ fn validate_story(source: &str) -> Result<(RunningParts, HashSet<ReportNoteKind>
     Ok((running, notes))
 }
 
-fn read_running(source: &str, ns: &str, kind: &str) -> Result<String, String> {
+#[derive(Default)]
+struct RunningStory {
+    kind: String,
+    text: String,
+    watermark: Option<ReportWatermark>,
+}
+
+fn read_running(source: &str, ns: &str, kind: &str) -> Result<RunningStory, String> {
     let doc = xml(source)?;
     let root = doc.root_element();
     if !root.has_tag_name((ns, if kind == "header" { "hdr" } else { "ftr" })) {
         return Err("invalid DOCX running text part".into());
     }
-    let mut value = String::new();
-    let mut content = elements(root);
-    if let Some(paragraph) = content.next() {
-        if !paragraph.has_tag_name((ns, "p")) || content.next().is_some() {
-            return Err("DOCX running text supports a single paragraph".into());
+    let is_pict = |node: &Node<'_, '_>| node.has_tag_name((ns, "pict"));
+    if root.descendants().any(|node| {
+        node.is_element()
+            && ((node.tag_name().namespace() == Some(ns)
+                && matches!(node.tag_name().name(), "drawing" | "object" | "hyperlink"))
+                || node
+                    .attributes()
+                    .any(|attribute| matches!(attribute.namespace(), Some(OFFICE | STRICT_REL)))
+                || (node.tag_name().namespace() == Some(watermark::VML)
+                    && !node.ancestors().any(|ancestor| is_pict(&ancestor))))
+    }) {
+        return Err("unsupported drawing or relationship in DOCX running text".into());
+    }
+    let picts = root.descendants().filter(is_pict).count();
+    if picts > 1 || (picts == 1 && kind != "header") {
+        return Err("DOCX supports one text watermark per default header".into());
+    }
+    let mut story = RunningStory {
+        kind: kind.into(),
+        ..RunningStory::default()
+    };
+    let mut paragraphs = 0;
+    let mut running_paragraphs = 0;
+    for paragraph in elements(root) {
+        paragraphs += 1;
+        if !paragraph.has_tag_name((ns, "p")) || paragraphs > 1 + picts {
+            return Err(
+                "DOCX running text supports one paragraph and an optional watermark paragraph"
+                    .into(),
+            );
         }
+        let mut value = String::new();
         let mut nodes = elements(paragraph);
         while let Some(node) = nodes.next() {
             if node.has_tag_name((ns, "pPr")) {
@@ -476,27 +558,57 @@ fn read_running(source: &str, ns: &str, kind: &str) -> Result<String, String> {
                 }
                 value.push_str("{page}");
             } else if node.has_tag_name((ns, "r")) {
-                let mut page_break = false;
-                import_run(node, ns, &mut value, &mut page_break)?;
-                if page_break {
-                    return Err("page breaks are unsupported in DOCX running text".into());
+                if let Some(drawing) = child(node, ns, "pict") {
+                    if story.watermark.is_some()
+                        || elements(node).any(|item| {
+                            item != drawing
+                                && (!item.has_tag_name((ns, "rPr"))
+                                    || elements(item)
+                                        .any(|property| !property.has_tag_name((ns, "noProof"))))
+                        })
+                    {
+                        return Err("unsupported DOCX watermark run".into());
+                    }
+                    story.watermark = Some(watermark::read(drawing)?);
+                } else {
+                    let mut page_break = false;
+                    import_run(node, ns, &mut value, &mut page_break)?;
+                    if page_break {
+                        return Err("page breaks are unsupported in DOCX running text".into());
+                    }
                 }
             } else {
                 return Err("unsupported DOCX running text element".into());
             }
         }
+        if !value.is_empty() {
+            running_paragraphs += 1;
+            story.text = value;
+        }
     }
-    Ok(value)
+    if running_paragraphs > 1 || usize::from(story.watermark.is_some()) != picts {
+        return Err("unsupported DOCX running text or watermark placement".into());
+    }
+    Ok(story)
+}
+
+#[derive(Default)]
+struct SectionLayout {
+    paper: ReportPaper,
+    section: ReportSection,
+    header_defined: bool,
+    watermark: Option<ReportWatermark>,
 }
 
 fn read_section(
     node: Node<'_, '_>,
     ns: &str,
-    running: &BTreeMap<&str, String>,
+    running: &BTreeMap<&str, RunningStory>,
     preserve_logical_labels: bool,
-) -> Result<(ReportPaper, ReportSection), String> {
-    let mut paper = ReportPaper::default();
-    let mut section = ReportSection::default();
+) -> Result<SectionLayout, String> {
+    let mut layout = SectionLayout::default();
+    let (paper, section) = (&mut layout.paper, &mut layout.section);
+    let mut footer_defined = false;
     for property in elements(node) {
         if property.tag_name().namespace() != Some(ns) {
             return Err("unsupported DOCX section namespace".into());
@@ -512,11 +624,20 @@ fn read_section(
                     .attribute((OFFICE, "id"))
                     .or_else(|| property.attribute((STRICT_REL, "id")))
                     .ok_or("running text lacks a DOCX relationship")?;
-                let text = running.get(id).ok_or("missing DOCX running text part")?;
+                let story = running.get(id).ok_or("missing DOCX running text part")?;
                 if property.has_tag_name((ns, "headerReference")) {
-                    section.header.clone_from(text);
+                    if layout.header_defined || story.kind != "header" {
+                        return Err("duplicate or mismatched DOCX default header reference".into());
+                    }
+                    layout.header_defined = true;
+                    layout.watermark.clone_from(&story.watermark);
+                    section.header.clone_from(&story.text);
                 } else {
-                    section.footer.clone_from(text);
+                    if footer_defined || story.kind != "footer" {
+                        return Err("duplicate or mismatched DOCX default footer reference".into());
+                    }
+                    footer_defined = true;
+                    section.footer.clone_from(&story.text);
                 }
             }
             "pgSz" => {
@@ -569,7 +690,7 @@ fn read_section(
     } else if !section.header.contains("{page}") && !section.footer.contains("{page}") {
         section.numbering = ReportNumbering::None;
     }
-    Ok((paper, section))
+    Ok(layout)
 }
 
 struct Parsed {

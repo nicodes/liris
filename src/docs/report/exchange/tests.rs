@@ -118,3 +118,120 @@ fn ordinary_odt_preserves_text_without_creating_report() {
     assert_eq!(document.export_txt().unwrap(), opened.export_txt().unwrap());
     assert!(opened.read_report(None).is_err());
 }
+
+#[test]
+fn text_watermark_prints_behind_each_section_and_round_trips_editably() {
+    let mut document = example();
+    document
+        .edit(&[
+            json!({"op":"edit_report","edit":{"kind":"set-watermark","watermark":{
+                "text":"FIELD & \"COPY\"","color":"#B2B7C1","opacity":0.5,"diagonal":true,
+                "box_points":[194.0,36.0],"typeface":"inter"
+            }}}),
+        ])
+        .unwrap();
+    let pages = document.read_report(None).unwrap().pages.len();
+    assert!(pages > 2);
+    let rendered: Vec<_> = (1..=pages)
+        .map(|page| document.render_report_page(page).unwrap())
+        .collect();
+    let ink = |svg: &str| {
+        let start = svg.find("<g aria-hidden=\"true\">").unwrap();
+        let end = svg[start..].find("</g>").unwrap() + start;
+        assert!(end < svg.find("<title>").unwrap());
+        assert!(svg[start..end].contains("fill-opacity=\"0.5\""));
+        svg[start..end].to_owned()
+    };
+    for page in &rendered {
+        assert_eq!(ink(page), ink(&rendered[0]));
+    }
+    let pdf = document.export_report_pdf().unwrap();
+    let syntax = String::from_utf8_lossy(&pdf);
+    assert!(syntax.contains("/Type /ExtGState /ca 0.500000"));
+    assert_eq!(syntax.matches("/WM gs").count(), pages);
+    assert!(document.export_odt().unwrap_err().contains("watermark"));
+
+    let docx = document.export_docx().unwrap();
+    let mut loaded = Document::from_docx(&docx).unwrap();
+    assert_eq!(loaded.report_watermark(), document.report_watermark());
+    assert_eq!(
+        ink(&loaded.render_report_page(1).unwrap()),
+        ink(&rendered[0])
+    );
+    let report = loaded.read_report(None).unwrap().report;
+    assert_eq!(report.sections["main"].header, "RIDGELINE / WINTER");
+    assert_eq!(report.sections["section-1"].header, "RIDGELINE / APPENDIX");
+    loaded
+        .edit(&[json!({"op":"edit_report","edit":{"kind":"remove-watermark"}})])
+        .unwrap();
+    assert!(
+        !loaded
+            .render_report_page(1)
+            .unwrap()
+            .contains("aria-hidden=\"true\"")
+    );
+    assert_eq!(
+        loaded.read_report(None).unwrap().report.sections["main"].header,
+        "RIDGELINE / WINTER"
+    );
+}
+
+#[test]
+fn docx_watermark_refuses_linked_drawing_and_nonuniform_section_coverage() {
+    let mut document = example();
+    document
+        .edit(&[
+            json!({"op":"edit_report","edit":{"kind":"set-watermark","watermark":{
+                "text":"FIELD COPY","color":"#B2B7C1","opacity":0.5,"diagonal":true
+            }}}),
+        ])
+        .unwrap();
+    let docx = document.export_docx().unwrap();
+    let archive = zip::ZipArchive::new(std::io::Cursor::new(&docx)).unwrap();
+    let names: Vec<_> = archive
+        .file_names()
+        .map(|name| name.unwrap().into_owned())
+        .collect();
+    for (part, before, after, error) in [
+        (
+            "word/header1.xml",
+            "stroked=\"f\"",
+            "stroked=\"f\" href=\"https://invalid.example/mark\"",
+            "unsupported DOCX watermark drawing",
+        ),
+        (
+            "word/header1.xml",
+            "rotation:315",
+            "rotation:123",
+            "unsupported DOCX watermark drawing",
+        ),
+        (
+            "word/header2.xml",
+            "FIELD COPY",
+            "DIFFERENT COPY",
+            "same on every section",
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            "Target=\"header1.xml\"",
+            "Target=\"header1.xml\" TargetMode=\"External\"",
+            "external or unsupported DOCX relationship",
+        ),
+    ] {
+        let mut archive = Archive::read(&docx, |_| true).unwrap();
+        let changed = names
+            .iter()
+            .map(|name| {
+                let mut content = archive.part(name).unwrap();
+                if name == part {
+                    assert!(content.contains(before));
+                    content = content.replace(before, after);
+                }
+                (name.clone(), content)
+            })
+            .collect::<Vec<_>>();
+        let bytes = package(changed, None).unwrap();
+        let result = Document::from_docx(&bytes);
+        assert!(result.err().unwrap().contains(error), "{part} with {after}");
+    }
+}

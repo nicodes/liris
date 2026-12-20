@@ -15,6 +15,7 @@ use crate::docs::{
 mod contents;
 mod notes;
 mod read;
+mod watermark;
 pub(in crate::docs) use read::read_docx;
 
 const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -59,10 +60,27 @@ pub(in crate::docs) fn write_docx(docs: &Docs) -> Result<Vec<u8>, String> {
                 content,
                 "<Override PartName=\"/word/{name}\" ContentType=\"{TYPES}.{kind}+xml\"/>"
             );
+            let watermark = source
+                .report
+                .watermark
+                .as_ref()
+                .filter(|_| kind == "header");
+            let namespaces = if watermark.is_some() {
+                format!(
+                    " xmlns:v=\"{}\" xmlns:o=\"{}\"",
+                    watermark::VML,
+                    watermark::OFFICE_VML
+                )
+            } else {
+                String::new()
+            };
             let mut part = format!(
-                "{XML_HEADER}<w:{tag} xmlns:w=\"{WORD}\"><w:p><w:pPr><w:pStyle w:val=\"LirisRunning\"/></w:pPr>"
+                "{XML_HEADER}<w:{tag} xmlns:w=\"{WORD}\"{namespaces}><w:p><w:pPr><w:pStyle w:val=\"LirisRunning\"/></w:pPr>"
             );
             running(&mut part, &value)?;
+            if let Some(watermark) = watermark {
+                watermark::write(&mut part, watermark, &source.report.paper)?;
+            }
             let _ = write!(part, "</w:p></w:{tag}>");
             parts.push((format!("word/{name}"), part));
         }

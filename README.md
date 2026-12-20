@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1cbf051bb59c0a4dbc254c8463a7dc1d8529eacf32cc664e037bfd4f7dae5ccb -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ddb7793178a0b055abca1c328da30fddbd7b9f0d8aac5a0accf12226fc195597 -->
 
 # Liris
 
@@ -4887,6 +4887,18 @@ liris docs export-report trip.json river.pdf
 `read-report --page` takes a one-based physical page. Check `references` for the resolved text, physical target and logical label. You can reference paragraph text, a table caption, a table number or a page. The table header can repeat on later pages. The row height is a minimum, and a whole row must fit on a page.
 
 The report uses left-to-right text and bundled fonts. Check the preview for supported glyphs. Use the PDF for the complete paginated result or `render-report-page` for an SVG of one page. The native project keeps the editable styles, paragraph anchors, sections and references.
+
+### Place an editable text watermark behind report content
+
+Open **Docs → Report → Text watermark** to enter one line of text, choose a color, set opacity and turn on **Diagonal** for a rising 45-degree mark. Select the physical pages to review the repeating result. The mark appears behind the report body and does not replace the running header. Remove and undo the watermark with the report controls.
+
+```text
+liris docs set-report-watermark field.json --text 'FIELD COPY' --color '#B2B7C1' --opacity 0.5 --diagonal true --if-revision 5
+liris docs render-report-page field.json proof.svg --page 2 --if-revision 6
+liris docs export field.json editable.docx --if-revision 6
+```
+
+Page SVG and print PDF show the watermark. Editable DOCX stores it as a simple centered text shape in the document header. Liris accepts supported text-only shapes without external links. Watermarked reports decline editable ODT export. The mark is limited to 128 visible single-line characters.
 
 ### Place a note at a word in a report
 

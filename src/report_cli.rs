@@ -1,6 +1,8 @@
 use std::{collections::BTreeMap, path::Path};
 
-use liris::{EditBatch, ProjectEdit, ProjectError, ProjectFile};
+use liris::{
+    EditBatch, ProjectEdit, ProjectError, ProjectFile, ReportWatermark, WatermarkTypeface,
+};
 use serde_json::{Value, json};
 
 use crate::{Result, argument, option, write_binary_stdout};
@@ -23,6 +25,8 @@ pub(super) const VERBS: &[&str] = &[
     "remove-report-note",
     "set-report-contents",
     "remove-report-contents",
+    "set-report-watermark",
+    "remove-report-watermark",
 ];
 
 const NUMBERING: &str = "decimal|lower-roman|upper-roman|lower-letter|upper-letter|none";
@@ -36,6 +40,7 @@ pub(super) fn help() -> Value {
         "references":"References append text to a paragraph in insertion order. Set a stable paragraph or table target. Choose text for target prose or the table caption. Choose page for the live logical label or number for the table ordinal. The target paragraph’s own references stay out of its text label. Prefix and suffix are literal and include any desired spaces. Read-report gives the resolved value and its physical destination. Studio can jump to the destination. References print as text.",
         "notes":"Notes use stable IDs and zero-based Unicode scalar offsets in the paragraph. Footnotes use continuous decimal numbering and endnotes use continuous lower-Roman numbering. Use DOCX for editable note interchange. Moving or removing a note is required before deleting its anchor.",
         "contents":"A generated table of contents uses built-in heading styles up to the chosen level. Place it at the start or before a stable paragraph ID. It recomputes after every edit. Preview and PDF use final page labels, and PDF entries link to their headings. Use the print PDF to preserve the live table.",
+        "watermark":"One document-wide text watermark centered behind each page. Edit text, RGB color, opacity, and horizontal or diagonal orientation. Native SVG and PDF use bundled sans outlines. Editable DOCX retains the supported default-header text shape. ODT export refuses marked reports.",
         "scope":"Preview and PDF share one paginator. The report uses left-to-right flow with the bundled fonts. Pagination reports unsupported glyphs. Use docs inspect to read saved settings independently of pagination. The PDF has vector typography and a selectable text layer. Review overlays remain in the native project.",
         "limits":{"pages":256,"styles_sections_tables_references_each":128,"table_cells":8192,"table_utf8_bytes":524288,"table_columns":16,"paper_points":[144,2000]},
         "batch_example":[{"op":"edit_report","edit":{"kind":"set-paper","paper":{"width":360,"height":300,"margin":30}}},{"op":"edit_report","edit":{"kind":"set-section","id":"main","section":{"header":"Winter field notes","footer":"Page {page}"}}}]
@@ -178,6 +183,20 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             "field.json --title 'Field contents' --levels 2",
         ),
         "remove-report-contents" => (vec![file], vec![], "FILE", "field.json"),
+        "set-report-watermark" => (
+            vec![file],
+            opts(&[
+                ("text", "single-line-text", false),
+                ("color", "#RRGGBB", false),
+                ("opacity", "number-0-to-1", false),
+                ("diagonal", "true|false", false),
+                ("width", "points", false),
+                ("height", "points", false),
+            ]),
+            "FILE [--text TEXT] [--color HEX] [--opacity N] [--diagonal BOOL] [--width PT --height PT]",
+            "field.json --text 'FIELD COPY' --color '#B2B7C1' --opacity 0.5 --diagonal true",
+        ),
+        "remove-report-watermark" => (vec![file], vec![], "FILE", "field.json"),
         _ => return None,
     };
     options.push(option("if-revision", "nonnegative-integer", false));
@@ -193,7 +212,12 @@ type Flags<'a> = BTreeMap<&'a str, &'a str>;
 pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let positional = if matches!(
         verb,
-        "start-report" | "read-report" | "set-report-contents" | "remove-report-contents"
+        "start-report"
+            | "read-report"
+            | "set-report-contents"
+            | "remove-report-contents"
+            | "set-report-watermark"
+            | "remove-report-watermark"
     ) {
         1
     } else {
@@ -263,7 +287,11 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             ))
         }
         _ => {
-            let edit = edit(verb, args.get(1).map_or("", String::as_str), &mut flags)?;
+            let edit = if verb == "set-report-watermark" {
+                edit_watermark(snapshot.document.report_watermark(), &mut flags)?
+            } else {
+                edit(verb, args.get(1).map_or("", String::as_str), &mut flags)?
+            };
             check(&flags)?;
             let batch = EditBatch::try_from(vec![json!({"op":"edit_report","edit":edit})])
                 .map_err(|error| error.to_string())?;
@@ -273,6 +301,40 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             Ok(Some(json!({"action":verb,"revision":saved.revision})))
         }
     }
+}
+
+fn edit_watermark(saved: Option<&ReportWatermark>, flags: &mut Flags<'_>) -> Result<Value> {
+    let mut watermark = saved.cloned().unwrap_or_else(|| ReportWatermark {
+        text: String::new(),
+        color: "#B2B7C1".into(),
+        opacity: 0.5,
+        diagonal: true,
+        typeface: WatermarkTypeface::Sans,
+        box_points: None,
+    });
+    if let Some(text) = flags.remove("--text") {
+        watermark.text = text.into();
+    } else if saved.is_none() {
+        return Err("--text is required for a new report watermark".into());
+    }
+    if let Some(color) = flags.remove("--color") {
+        watermark.color = color.into();
+    }
+    if let Some(opacity) = parse(flags, "--opacity")? {
+        watermark.opacity = opacity;
+    }
+    if let Some(diagonal) = parse(flags, "--diagonal")?
+        && watermark.diagonal != diagonal
+    {
+        watermark.diagonal = diagonal;
+        watermark.box_points = None;
+    }
+    match (parse(flags, "--width")?, parse(flags, "--height")?) {
+        (Some(width), Some(height)) => watermark.box_points = Some([width, height]),
+        (None, None) => (),
+        _ => return Err("watermark width and height must be supplied together".into()),
+    }
+    Ok(json!({"kind":"set-watermark","watermark":watermark}))
 }
 
 fn edit(verb: &str, id: &str, flags: &mut Flags<'_>) -> Result<Value> {
@@ -336,6 +398,7 @@ fn edit(verb: &str, id: &str, flags: &mut Flags<'_>) -> Result<Value> {
             "leader":flags.remove("--leader").unwrap_or("dot")
         }}),
         "remove-report-contents" => json!({"kind":"remove-contents"}),
+        "remove-report-watermark" => json!({"kind":"remove-watermark"}),
         _ => return Err(format!("Unknown report verb {verb}")),
     };
     Ok(value)

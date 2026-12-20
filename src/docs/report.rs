@@ -8,6 +8,9 @@ use crate::Document;
 pub(super) mod exchange;
 mod layout;
 mod paint;
+mod watermark;
+
+pub use watermark::{ReportWatermark, WatermarkTypeface};
 
 pub use layout::{
     ContentsEntry, ContentsRead, ReportBlock, ReportLocations, ReportPage, ReportPageInfo,
@@ -295,6 +298,8 @@ pub struct Report {
     pub notes: BTreeMap<String, ReportNote>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contents: Option<ReportContents>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watermark: Option<ReportWatermark>,
 }
 
 impl Report {
@@ -310,6 +315,7 @@ impl Report {
             table_order: Vec::new(),
             notes: BTreeMap::new(),
             contents: None,
+            watermark: None,
         }
     }
 
@@ -328,6 +334,9 @@ impl Report {
             || !within(margin, 24.0, (width.min(height) - 96.0) / 2.0)
         {
             return Err("report paper needs 144–2000 point dimensions and at least 96 points of usable width and height".into());
+        }
+        if let Some(watermark) = &self.watermark {
+            watermark.validate()?;
         }
         for length in [
             self.styles.len(),
@@ -589,6 +598,10 @@ pub(crate) enum ReportEdit {
         contents: ReportContents,
     },
     RemoveContents,
+    SetWatermark {
+        watermark: ReportWatermark,
+    },
+    RemoveWatermark,
 }
 
 impl Docs {
@@ -743,10 +756,24 @@ impl Document {
                         .take()
                         .ok_or("report has no table of contents")?;
                 }
+                ReportEdit::SetWatermark { watermark } => {
+                    report.watermark = Some(watermark);
+                }
+                ReportEdit::RemoveWatermark => {
+                    report
+                        .watermark
+                        .take()
+                        .ok_or("report has no text watermark")?;
+                }
             }
         }
         // The shared batch validates the complete candidate, allowing related edits in one revision.
         Ok(())
+    }
+
+    /// Returns the saved document-wide text watermark, when configured.
+    pub fn report_watermark(&self) -> Option<&ReportWatermark> {
+        self.docs.as_ref()?.report.as_ref()?.watermark.as_ref()
     }
 
     /// Reads report settings and live page locations. Page indexes are one-based.

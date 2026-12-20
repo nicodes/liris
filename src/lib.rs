@@ -84,7 +84,7 @@ pub use docs::report::{
     ContentsEntry, ContentsLeader, ContentsRead, Report, ReportAlign, ReportBlock, ReportContents,
     ReportFont, ReportLocations, ReportNumbering, ReportPage, ReportPageInfo, ReportPaper,
     ReportRead, ReportReference, ReportReferenceFormat, ReportResolution, ReportSection,
-    ReportStyle, ReportTable,
+    ReportStyle, ReportTable, ReportWatermark, WatermarkTypeface,
 };
 mod gradient;
 mod gradient_presets;

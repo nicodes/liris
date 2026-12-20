@@ -65,6 +65,8 @@ pub(super) const VERBS: &[&str] = &[
     "remove-report-note",
     "set-report-contents",
     "remove-report-contents",
+    "set-report-watermark",
+    "remove-report-watermark",
     "inspect",
     "add-paragraph",
     "set-paragraph",

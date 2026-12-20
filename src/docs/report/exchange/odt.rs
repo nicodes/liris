@@ -22,6 +22,15 @@ pub(super) fn write(docs: &Docs) -> Result<Vec<u8>, String> {
     if !docs.review.is_empty() {
         return Err("ODT export requires resolving review changes and comments first".into());
     }
+    if docs
+        .report
+        .as_ref()
+        .is_some_and(|report| report.watermark.is_some())
+    {
+        return Err(
+            "ODT cannot preserve report watermarks; export editable DOCX or print PDF".into(),
+        );
+    }
     let source = docs
         .report
         .as_ref()

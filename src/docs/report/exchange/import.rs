@@ -130,6 +130,10 @@ impl ImportedReport {
         self.report.contents = Some(contents);
     }
 
+    pub fn watermark(&mut self, watermark: Option<super::super::ReportWatermark>) {
+        self.report.watermark = watermark;
+    }
+
     pub fn previous(&self) -> Option<&str> {
         self.docs
             .paragraphs

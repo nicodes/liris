@@ -39,6 +39,21 @@ const DocsReport = (() => {
             </form>
           </details>
           <div id="report-config" hidden>
+            <details id="report-watermark-panel">
+              <summary>Text watermark</summary>
+              <form id="report-watermark-form">
+                <label>Watermark text <input id="report-watermark-text" maxlength="128" required></label>
+                <div class="report-fields">
+                  <label>Color <input id="report-watermark-color" type="color"></label>
+                  <label>Opacity (%) <input id="report-watermark-opacity" type="number" min="0" max="100" step="any" required></label>
+                </div>
+                <label class="report-check"><input id="report-watermark-diagonal" type="checkbox"> Diagonal</label>
+                <div class="report-actions">
+                  <button type="submit" id="report-watermark-save">Add watermark</button>
+                  <button type="button" id="report-watermark-remove">Remove watermark</button>
+                </div>
+              </form>
+            </details>
             <details id="report-contents-panel">
               <summary>Table of contents</summary>
               <form id="report-contents-form">
@@ -215,7 +230,7 @@ const DocsReport = (() => {
       el('paper-save').textContent = saved ? 'Save paper' : 'Start report'
       el('paper-panel').open = !saved
       el('download').disabled = !session.page
-      el('download-docx').hidden = !saved?.contents
+      el('download-docx').hidden = !(saved?.contents || saved?.watermark)
       el('download-docx').disabled = !session.page
       for (const field of Object.keys(paperDefaults)) set(field, (saved?.paper || paperDefaults)[field])
     }
@@ -406,6 +421,16 @@ const DocsReport = (() => {
       }))
     }
 
+    function renderWatermark() {
+      const mark = session.report.watermark
+      set('watermark-text', mark?.text ?? '')
+      set('watermark-color', (mark?.color ?? '#b2b7c1').toLowerCase())
+      set('watermark-opacity', (mark?.opacity ?? 0.5) * 100)
+      el('watermark-diagonal').checked = mark?.diagonal ?? true
+      el('watermark-save').textContent = mark ? 'Save watermark' : 'Add watermark'
+      el('watermark-remove').disabled = !mark
+    }
+
     function renderSettings(selections = {}) {
       renderHeader()
       if (!session.report) return
@@ -419,6 +444,7 @@ const DocsReport = (() => {
       options('note-picker', Object.entries(notes).map(([id, note]) =>
         [id, `${note.kind === 'footnote' ? 'Footnote' : 'Endnote'} · ${short(note.text) || id}`]), selections.note, 'New note')
       renderNote()
+      renderWatermark()
       renderContents()
       renderStyle()
       renderAssignment()
@@ -699,6 +725,18 @@ const DocsReport = (() => {
       const physical = own(session.read?.locations.notes || {}, value('note-picker'))
       if (physical) loadPage(session, physical)
     })
+    submit('watermark', () => {
+      const saved = session.report.watermark
+      const diagonal = el('watermark-diagonal').checked
+      const watermark = {
+        text: value('watermark-text'), color: value('watermark-color'),
+        opacity: number('watermark-opacity') / 100, diagonal,
+        typeface: saved?.typeface ?? 'sans',
+      }
+      if (saved?.diagonal === diagonal && saved.box_points) watermark.box_points = saved.box_points
+      commit({kind:'set-watermark', watermark})
+    })
+    click('watermark-remove', () => commit({kind:'remove-watermark'}))
     onChange('contents-page-numbers', () => {
       el('contents-leader').disabled = !el('contents-page-numbers').checked
     })
