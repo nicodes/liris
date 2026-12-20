@@ -1,0 +1,313 @@
+use std::{
+    fs,
+    io::{Read, Seek, SeekFrom},
+    path::PathBuf,
+};
+
+use serde_json::json;
+
+use super::*;
+use crate::{Document, ProjectEdit, ProjectError, ProjectFile};
+
+struct Directory(PathBuf);
+
+impl Directory {
+    fn new() -> Self {
+        let base = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let path = base.join(format!("liris-recordings-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn atom(kind: &[u8; 4], bytes: &[u8]) -> Vec<u8> {
+    [&(bytes.len() as u32 + 8).to_be_bytes()[..], kind, bytes].concat()
+}
+
+fn local_container(local: bool) -> Vec<u8> {
+    let url = atom(b"url ", &[0, 0, 0, u8::from(local)]);
+    let entry = atom(b"avc1", &[0, 0, 0, 0, 0, 0, 0, 1]);
+    let dref = atom(
+        b"dref",
+        &[&[0, 0, 0, 0, 0, 0, 0, 1], url.as_slice()].concat(),
+    );
+    let stsd = atom(
+        b"stsd",
+        &[&[0, 0, 0, 0, 0, 0, 0, 1], entry.as_slice()].concat(),
+    );
+    let media = atom(
+        b"minf",
+        &[atom(b"dinf", &dref), atom(b"stbl", &stsd)].concat(),
+    );
+    let track = atom(b"trak", &atom(b"mdia", &media));
+    [
+        atom(b"ftyp", b"isom\0\0\0\0"),
+        atom(b"moov", &track),
+        atom(b"mdat", b"footage"),
+    ]
+    .concat()
+}
+
+fn fixture_source(bytes: &[u8]) -> RecordingSource {
+    RecordingSource {
+        id: "recording-test".into(),
+        path: "take.mp4".into(),
+        sha256: format!("{:x}", Sha256::digest(bytes)),
+        byte_length: bytes.len() as u64,
+        duration_us: 10_839_000_000,
+        width: 1920,
+        height: 1080,
+        rotation: 90,
+        time_base: RecordingRational {
+            numerator: 1,
+            denominator: 24_000,
+        },
+        fps: RecordingRational {
+            numerator: 24_000,
+            denominator: 1001,
+        },
+        video_stream_index: 0,
+        audio: Some(RecordingAudio {
+            stream_index: 1,
+            sample_rate: 48_000,
+            channels: 2,
+        }),
+    }
+}
+
+#[test]
+fn recording_metadata_round_trips_without_accessing_media_and_validates_fields() {
+    let plain = Document::new(32, 32).unwrap().inspect();
+    assert!(plain.get("recordings").is_none());
+    let mut state = plain;
+    let source = fixture_source(b"media");
+    state["recordings"] = json!([source]);
+    let document: Document = serde_json::from_value(state.clone()).unwrap();
+    assert_eq!(document.recordings(), &[source]);
+    assert_eq!(document.inspect()["recordings"], state["recordings"]);
+    for (name, value) in [
+        ("id", json!("../outside")),
+        ("path", json!("../outside.mp4")),
+        ("path", json!("https://host/take.mp4")),
+        ("path", json!("folder\\take.mp4")),
+        ("path", json!("C:/take.mp4")),
+        ("path", json!("folder/../take.mp4")),
+        ("byte_length", json!(0)),
+        ("sha256", json!("not-a-digest")),
+        ("duration_us", json!(0)),
+        ("rotation", json!(360)),
+        ("fps", json!({"numerator":24000,"denominator":0})),
+        (
+            "audio",
+            json!({"stream_index":0,"sample_rate":48000,"channels":2}),
+        ),
+    ] {
+        let mut invalid = state.clone();
+        invalid["recordings"][0][name] = value;
+        assert!(
+            serde_json::from_value::<Document>(invalid).is_err(),
+            "{name}"
+        );
+    }
+    let first = state["recordings"][0].clone();
+    state["recordings"].as_array_mut().unwrap().push(first);
+    assert!(serde_json::from_value::<Document>(state).is_err());
+}
+
+#[test]
+fn recording_edits_require_guards_and_preserve_exact_history() {
+    let scratch = Directory::new();
+    let movie = local_container(true);
+    fs::write(scratch.0.join("take.mp4"), &movie).unwrap();
+    fs::write(scratch.0.join("copy.mp4"), &movie).unwrap();
+    let root = RecordingRoot::new(&scratch.0).unwrap();
+    let project = ProjectFile::new(scratch.0.join("edit.json"));
+    let initial = project.create(Document::new(32, 32).unwrap()).unwrap();
+    let source = fixture_source(&movie);
+    let attach =
+        || ProjectEdit::Recording(RecordingEdit::Attach(PreparedRecording(source.clone())));
+    assert!(project.update(None, attach()).is_err());
+    let saved = project.update(Some(initial.revision), attach()).unwrap();
+    assert!(matches!(
+        project.update(Some(initial.revision), attach()),
+        Err(ProjectError::Conflict { .. })
+    ));
+    let mut duplicate = source.clone();
+    duplicate.path = "copy.mp4".into();
+    assert!(
+        project
+            .update(
+                Some(saved.revision),
+                ProjectEdit::Recording(RecordingEdit::Attach(PreparedRecording(duplicate))),
+            )
+            .is_err()
+    );
+    assert_eq!(project.read().unwrap().revision, saved.revision);
+    assert!(
+        root.prepare_with_id("does-not-exist.mp4", "../invalid")
+            .err()
+            .unwrap()
+            .contains("Invalid recording ID")
+    );
+    fs::remove_file(scratch.0.join("take.mp4")).unwrap();
+    assert_eq!(root.status(&source), RecordingStatus::Missing);
+    assert!(root.preview_relink(&source, "copy.mp4").can_relink);
+    assert_eq!(project.read().unwrap().revision, saved.revision);
+    let next = root.prepare_relink(&source, "copy.mp4").unwrap();
+    let relinked = project
+        .update(
+            Some(saved.revision),
+            ProjectEdit::Recording(RecordingEdit::Relink(next)),
+        )
+        .unwrap();
+    let replacement = relinked.document.recording(&source.id).unwrap();
+    assert_eq!(replacement.path, "copy.mp4");
+    let mut file = root.open_verified(replacement).unwrap();
+    file.seek(SeekFrom::End(-7)).unwrap();
+    let mut tail = [0; 7];
+    file.read_exact(&mut tail).unwrap();
+    assert_eq!(&tail, b"footage");
+    drop(file);
+    let changed = root.browse("").unwrap();
+    assert!(changed.iter().any(|entry| entry.path == "copy.mp4"));
+    let removed = project
+        .update(
+            Some(relinked.revision),
+            ProjectEdit::Recording(RecordingEdit::Remove(source.id.clone())),
+        )
+        .unwrap();
+    assert!(removed.document.recordings().is_empty());
+    let undo_remove = project
+        .update(Some(removed.revision), ProjectEdit::Undo)
+        .unwrap();
+    assert_eq!(
+        undo_remove.document.recording(&source.id).unwrap().path,
+        "copy.mp4"
+    );
+    let undo_relink = project
+        .update(Some(undo_remove.revision), ProjectEdit::Undo)
+        .unwrap();
+    assert_eq!(undo_relink.document.recording(&source.id).unwrap(), &source);
+    let redo = project
+        .update(Some(undo_relink.revision), ProjectEdit::Redo)
+        .unwrap();
+    assert_eq!(
+        redo.document.recording(&source.id).unwrap().path,
+        "copy.mp4"
+    );
+    assert_eq!(
+        project.read().unwrap().document.recordings(),
+        redo.document.recordings()
+    );
+    assert!(fs::metadata(scratch.0.join("edit.json")).unwrap().len() < 10_000);
+}
+
+#[test]
+fn recording_root_rejects_external_references_and_changed_content() {
+    let scratch = Directory::new();
+    let bytes = local_container(false);
+    fs::write(scratch.0.join("take.mp4"), &bytes).unwrap();
+    let root = RecordingRoot::new(&scratch.0).unwrap();
+    let source = fixture_source(&bytes);
+    assert!(root.probe("take.mp4").unwrap_err().contains("External"));
+    assert!(
+        root.open_verified(&source)
+            .unwrap_err()
+            .contains("External")
+    );
+    let altered = local_container(true);
+    assert_eq!(bytes.len(), altered.len());
+    fs::write(scratch.0.join("take.mp4"), &altered).unwrap();
+    assert_eq!(root.status(&source), RecordingStatus::Changed);
+    assert!(!root.preview_relink(&source, "take.mp4").can_relink);
+    assert!(root.open_verified(&source).is_err());
+    for path in [
+        "/take.mp4",
+        "folder//take.mp4",
+        "../take.mp4",
+        "take.mov/.",
+        "NUL.mp4",
+    ] {
+        assert_eq!(
+            root.preview_relink(&source, path).status,
+            RecordingStatus::Unsafe
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn recording_root_rejects_symlink_components_and_special_files() {
+    use std::{
+        ffi::CString,
+        os::unix::{ffi::OsStrExt, fs::symlink},
+    };
+
+    let local = Directory::new();
+    let external = Directory::new();
+    let root = RecordingRoot::new(&local.0).unwrap();
+    let bytes = local_container(true);
+    fs::write(external.0.join("take.mp4"), &bytes).unwrap();
+    symlink(&external.0, local.0.join("escape")).unwrap();
+    symlink(external.0.join("take.mp4"), local.0.join("alias.mp4")).unwrap();
+    let fifo = CString::new(local.0.join("pipe.mp4").as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let source = fixture_source(&bytes);
+    for path in ["escape/take.mp4", "alias.mp4", "pipe.mp4"] {
+        assert_eq!(
+            root.preview_relink(&source, path).status,
+            RecordingStatus::Unsafe
+        );
+    }
+    assert!(RecordingRoot::new(local.0.join("escape")).is_err());
+    assert!(root.browse("escape").is_err());
+    assert!(root.browse("").unwrap().is_empty());
+}
+
+#[test]
+fn native_mov_picture_and_sound_use_exact_empty_local_aliases() {
+    let scratch = Directory::new();
+    let mut document = Document::new(32, 24).unwrap();
+    document.edit(&[
+        json!({"op":"set_timeline","fps":24,"frames":4}),
+        json!({"op":"create","kind":"rectangle","id":"backdrop","x":0,"y":0,"width":32,"height":24,"fill":"#225588"}),
+    ]).unwrap();
+    let pcm = vec![0; 8_000 * 4];
+    let wave = crate::audio::recording_pcm16_wav(48_000, 2, 8_000, &pcm).unwrap();
+    document
+        .apply_wav(crate::audio::WavPlacement::new(&wave, "microphone", 0).unwrap())
+        .unwrap();
+    let (bytes, _) = document
+        .mov_export(crate::AnimationOptions::default(), 90, true)
+        .unwrap();
+    let aliases: Vec<_> = bytes
+        .windows(8)
+        .enumerate()
+        .filter_map(|(index, chunk)| (chunk == b"alis\0\0\0\x01").then_some(index))
+        .collect();
+    assert_eq!(aliases.len(), 2);
+    let root = RecordingRoot::new(&scratch.0).unwrap();
+    let mut source = fixture_source(&bytes);
+    source.path = "native.mov".into();
+    let path = scratch.0.join(&source.path);
+    fs::write(&path, &bytes).unwrap();
+    assert!(root.open_verified(&source).is_ok());
+    for (offset, invalid) in [(7, 0), (0, b'x'), (usize::MAX, 1)] {
+        let mut changed = bytes.clone();
+        let alias = aliases[0];
+        if offset == usize::MAX {
+            // The data entry must declare precisely the empty 12-byte form.
+            changed[alias - 1] = 13;
+        } else {
+            changed[alias + offset] = invalid;
+        }
+        fs::write(&path, changed).unwrap();
+        assert!(root.probe("native.mov").unwrap_err().contains("External"));
+    }
+}

@@ -602,6 +602,17 @@ pub(super) fn help() -> Value {
         "maximum_aaf_bytes":liris::AAF_MAX_BYTES,
         "maximum_media_bytes":liris::AAF_MAX_MEDIA_BYTES
     });
+    help["recordings"] = json!({
+        "endpoint":"POST [PROJECT_PREFIX]/recordings?revision=N",
+        "media_root":"The local Studio process reads LIRIS_MEDIA_ROOT. Paths in requests are root-relative.",
+        "actions":{
+            "list":{},"browse":{"path":""},"probe":{"path":"take.mp4"},
+            "attach":{"path":"take.mp4","id":"optional-custom-id"},"status":{"id":"recording-id"},
+            "preview_relink":{"id":"recording-id","path":"archive/take.mp4"},
+            "relink":{"id":"recording-id","path":"archive/take.mp4"},
+            "remove":{"id":"recording-id"},
+        },
+    });
     help["multicam"] = json!({
         "read":"GET [PROJECT_PREFIX]/state",
         "preview":"GET [PROJECT_PREFIX]/multicam.png?revision=N&frame=N[&angle=SOURCE_LAYER_ID]",
@@ -3713,6 +3724,7 @@ enum Post {
     DocsCompare(Option<String>, bool),
     GradientPresets(Option<String>),
     AssetLink(asset_links::Request),
+    Recordings(Option<String>, u64),
     Preferences(preferences::Request),
     Extension(extensions::Request),
     PluginBounce(plugin_bounce::Import),
@@ -3917,6 +3929,12 @@ impl Post {
                 "pdf-signatures" => Self::PdfVerify(project),
                 _ => Self::PdfUnlock(project),
             });
+        }
+        if endpoint == "recordings" {
+            return Ok(Self::Recordings(
+                project.map(str::to_owned),
+                required_revision(query, "Linked recordings")?,
+            ));
         }
         if let Some(request) = asset_links::Request::parse(project, endpoint, query) {
             return request.map(Self::AssetLink);
@@ -6469,6 +6487,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/symbols.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/video-recordings.js" => (
+            include_bytes!("../studio/video-recordings.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/video-captions.js" => (
             include_bytes!("../studio/video-captions.js"),
             "text/javascript; charset=utf-8",
@@ -6735,6 +6757,7 @@ where
         ),
         Post::New => (JSON, NEW_LIMIT, "Expected new project details"),
         Post::RenderQueue(_) => (JSON, 4096, "Expected a render queue action"),
+        Post::Recordings(..) => (JSON, 8192, "Expected a recording browser operation"),
         Post::PdfRecognize(_) => (JSON, 4096, "Expected PDF recognition details"),
         Post::PdfProtect(_) => (JSON, 4096, "Expected PDF protection details"),
         Post::PdfSign(_) => (

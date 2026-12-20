@@ -1708,6 +1708,7 @@ pub enum ProjectEdit {
     Preferences(crate::preferences::ProjectPreferences),
     PlacePng(Placement),
     AssetLink(Box<crate::AssetLinkEdit>),
+    Recording(crate::recordings::RecordingEdit),
     PlaceSmart(PreparedSmart, String, f64, f64),
     ReplaceSmart(PreparedSmart, String),
     PlaceSequence(SequencePlacement),
@@ -2723,6 +2724,18 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .apply_raster(placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::Recording(edit) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Linked recording edits require an expected revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .edit_recording(edit)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }

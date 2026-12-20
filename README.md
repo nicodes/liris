@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8469912b21ed69ca157346f968783e98c24fc95a46fa3f5061d878335b81b09b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bcd069e02b82bef1487ee4a76b79d179cd4128400d857732c7b214670d251ecc -->
 
 # Liris
 
@@ -2816,6 +2816,35 @@ Run these examples with the animation from above after configuring the optional 
 ```
 
 Choose `proxy`, `lt`, `standard`, `hq`, `4444` or `4444xq`. The renderer supplies 8-bit RGBA in SDR. A higher output bit depth cannot restore extra source precision. When included, the soundtrack is stereo PCM24. Only export is supported.
+
+### Link a recording in place
+
+Keep long takes in a media folder. Choose a folder containing only footage you intend to make available. Set `LIRIS_MEDIA_ROOT` before starting Studio or pass `--media-root DIR` to individual CLI commands. A project stores a relative path, a stable recording ID, a SHA-256 digest and stream metadata. Moving the whole folder only requires updating the root on the machine.
+
+In Video, open **Recordings**. Choose **Browse folder**, pick a movie and select **Probe file** to review it. **Source ID** lets you provide a name that another tool can reuse. Choose **Attach** to save the link. Use **Check file** to distinguish a missing file from changed content.
+
+With a self-contained `intro.mp4` in a dedicated media folder, use a shell like Bash to link it to a new project.
+
+```text
+export LIRIS_MEDIA_ROOT="$HOME/Movies/Interview"
+liris video new interview.json --width 1920 --height 1080
+liris video browse-recordings
+liris video probe-recording intro.mp4
+liris video attach-recording interview.json intro.mp4 --id main-camera --if-revision 0
+liris video list-recordings interview.json
+liris video recording-status interview.json main-camera --if-revision 1
+```
+
+If the file moves into a subfolder, preview the new link and check `can_relink`. Apply it only when the new path contains the identical recording.
+
+```text
+liris video preview-relink-recording interview.json main-camera archive/intro.mp4 --if-revision 1
+liris video relink-recording interview.json main-camera archive/intro.mp4 --if-revision 1
+liris video remove-recording interview.json main-camera --if-revision 2
+liris video undo interview.json --if-revision 3
+```
+
+Removing a link leaves the recording on disk. Leave out `--id` to generate a new identifier. A project can hold up to 256 links. Each path must stay under the media root. Symbolic links and movies with external data references are refused. The supported inputs are local MOV and MP4 files. Probing requires local FFmpeg and FFprobe, including support for seekable `fd:` input. Listing saved metadata works offline without the original. Checking the file reads the full contents in blocks and can take time on long recordings.
 
 ### Open a short QuickTime movie
 

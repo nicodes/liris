@@ -72,6 +72,17 @@ impl Scratch {
         output: Option<(&Path, u64)>,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<(), String> {
+        self.run_with_input(command, stdout, output, Stdio::null(), cancelled)
+    }
+
+    pub(crate) fn run_with_input(
+        &self,
+        command: &mut Command,
+        stdout: Option<(&Path, u64)>,
+        output: Option<(&Path, u64)>,
+        input: Stdio,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<(), String> {
         let diagnostics = self.path("stderr.log");
         let stdout_pipe = match stdout {
             Some((path, _)) => Stdio::from(File::create(path).map_err(io_error)?),
@@ -79,7 +90,7 @@ impl Scratch {
         };
         let mut child = command
             .current_dir(&self.0)
-            .stdin(Stdio::null())
+            .stdin(input)
             .stdout(stdout_pipe)
             .stderr(File::create(&diagnostics).map_err(io_error)?)
             .spawn()

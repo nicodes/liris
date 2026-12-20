@@ -418,6 +418,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         );
     }
     if workspace == Workspace::Video
+        && let Some(description) = video::recordings::describe(verb)
+    {
+        return Ok(description);
+    }
+    if workspace == Workspace::Video
         && let Some(description) = video::multicam::describe(verb)
             .or_else(|| video::motion_scene::describe(verb))
             .or_else(|| video::expression::describe(verb))
@@ -5314,6 +5319,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Video && input[0] == "read-timeline" {
         return video::movie_import::read_timeline(&input[1..]).map(Some);
+    }
+    if workspace == Workspace::Video && video::recordings::VERBS.contains(&input[0].as_str()) {
+        return video::recordings::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Video && input[0] == "codec-status" {
         if input.len() != 1 {

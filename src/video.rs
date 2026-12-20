@@ -9,6 +9,7 @@ pub(crate) mod multicam;
 pub(crate) mod navigation;
 pub(crate) mod onion;
 pub(crate) mod quicktime;
+pub(crate) mod recordings;
 pub(crate) mod sequence;
 pub(crate) mod sprite_sheet;
 pub(crate) mod symbols;
@@ -37,6 +38,14 @@ pub(super) const VERBS: &[&str] = &[
     "preview-point-track",
     "apply-point-track",
     "codec-status",
+    "browse-recordings",
+    "probe-recording",
+    "attach-recording",
+    "list-recordings",
+    "recording-status",
+    "preview-relink-recording",
+    "relink-recording",
+    "remove-recording",
     "read-aaf-export",
     "export-aaf",
     "import-aaf",

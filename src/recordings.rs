@@ -1,0 +1,332 @@
+//! Local recording links. Loading a project only validates its saved metadata.
+mod container;
+mod root;
+
+pub use root::{RecordingFolderEntry, RecordingRoot};
+
+use std::{
+    collections::HashSet,
+    fs::File,
+    io::{Read, Seek},
+};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+pub const MAX_RECORDINGS: usize = 256;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordingRational {
+    pub numerator: u32,
+    pub denominator: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordingAudio {
+    pub stream_index: u32,
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+
+/// A seekable self-contained local MOV or MP4. The ID persists across relinks.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordingSource {
+    pub id: String,
+    pub path: String,
+    pub sha256: String,
+    pub byte_length: u64,
+    pub duration_us: u64,
+    pub width: u32,
+    pub height: u32,
+    /// Display matrix rotation in degrees, counterclockwise.
+    pub rotation: i16,
+    pub time_base: RecordingRational,
+    /// Exact average frame rate reported by the video stream.
+    pub fps: RecordingRational,
+    pub video_stream_index: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<RecordingAudio>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingStatus {
+    Available,
+    Missing,
+    Changed,
+    Unsafe,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecordingRelink {
+    pub id: String,
+    pub current_path: String,
+    pub candidate_path: String,
+    pub status: RecordingStatus,
+    pub can_relink: bool,
+}
+
+/// A validated candidate produced by probing or verifying a recording under an explicit root.
+pub struct PreparedRecording(RecordingSource);
+
+impl PreparedRecording {
+    pub fn source(&self) -> &RecordingSource {
+        &self.0
+    }
+}
+
+/// Each edit requires the expected project revision.
+pub enum RecordingEdit {
+    Attach(PreparedRecording),
+    Relink(PreparedRecording),
+    Remove(String),
+}
+
+impl RecordingSource {
+    fn validate_identity(&self) -> Result<(), String> {
+        root::parts(&self.path, false)?;
+        if !root::movie_path(&self.path)
+            || self.byte_length == 0
+            || self.sha256.len() != 64
+            || !self
+                .sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err("Invalid recording file identity".into());
+        }
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        self.validate_identity()?;
+        validate_id(&self.id)?;
+        let positive = |ratio: RecordingRational| ratio.numerator > 0 && ratio.denominator > 0;
+        if self.duration_us == 0
+            || self.width == 0
+            || self.height == 0
+            || !(-180..=180).contains(&self.rotation)
+            || !positive(self.time_base)
+            || !positive(self.fps)
+            || self.audio.as_ref().is_some_and(|audio| {
+                audio.sample_rate == 0
+                    || audio.channels == 0
+                    || audio.stream_index == self.video_stream_index
+            })
+        {
+            return Err("Invalid recording metadata".into());
+        }
+        Ok(())
+    }
+}
+
+fn validate_id(id: &str) -> Result<(), String> {
+    if id.len() > 128 || !crate::valid_layer_id(id) {
+        return Err("Invalid recording ID".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn validate(sources: &[RecordingSource]) -> Result<(), String> {
+    if sources.len() > MAX_RECORDINGS {
+        return Err(format!(
+            "A project can hold up to {MAX_RECORDINGS} linked recordings"
+        ));
+    }
+    let mut ids = HashSet::new();
+    let mut paths = HashSet::new();
+    for source in sources {
+        source.validate()?;
+        if !ids.insert(&source.id) || !paths.insert(&source.path) {
+            return Err("Linked recording IDs and paths must be unique".into());
+        }
+    }
+    Ok(())
+}
+
+fn fingerprint(file: &mut File) -> Result<(String, u64), String> {
+    let before = file.metadata().map_err(local_error)?;
+    file.rewind().map_err(local_error)?;
+    let mut data = (&mut *file).take(before.len());
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0; 256 * 1024];
+    loop {
+        let count = data.read(&mut buffer).map_err(local_error)?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    if data.limit() != 0 || !root::same_file(&before, &file.metadata().map_err(local_error)?) {
+        return Err("Recording changed while it was being read".into());
+    }
+    file.rewind().map_err(local_error)?;
+    Ok((format!("{:x}", digest.finalize()), before.len()))
+}
+
+fn local_error(error: std::io::Error) -> String {
+    format!("Recording I/O error: {error}")
+}
+
+impl RecordingRoot {
+    /// Collects metadata and a stable ID for a newly attached recording.
+    pub fn prepare(&self, path: &str) -> Result<PreparedRecording, String> {
+        self.probe(path).map(PreparedRecording)
+    }
+
+    /// Prepares a recording with a caller-supplied stable project ID.
+    pub fn prepare_with_id(&self, path: &str, id: &str) -> Result<PreparedRecording, String> {
+        validate_id(id)?;
+        let mut source = self.probe(path)?;
+        source.id = id.to_owned();
+        Ok(PreparedRecording(source))
+    }
+
+    /// Collects metadata and fingerprints the selected file in bounded memory.
+    pub fn probe(&self, path: &str) -> Result<RecordingSource, String> {
+        let mut file = self.open_movie(path).map_err(local_error)?;
+        let before = file.metadata().map_err(local_error)?;
+        container::check(&mut file)?;
+        let (sha256, byte_length) = fingerprint(&mut file)?;
+        let metadata = crate::CodecTools::discover()?.probe_recording(&file)?;
+        if !root::same_file(&before, &file.metadata().map_err(local_error)?) {
+            return Err("Recording changed while it was being probed".into());
+        }
+        let source = RecordingSource {
+            id: format!("recording-{}", uuid::Uuid::new_v4().simple()),
+            path: path.to_owned(),
+            sha256,
+            byte_length,
+            duration_us: metadata.duration_us,
+            width: metadata.width,
+            height: metadata.height,
+            rotation: metadata.rotation,
+            time_base: metadata.time_base,
+            fps: metadata.fps,
+            video_stream_index: metadata.video_stream_index,
+            audio: metadata.audio,
+        };
+        source.validate()?;
+        Ok(source)
+    }
+
+    /// Checks saved file identity under the selected root, without probing or decoding.
+    pub fn status(&self, source: &RecordingSource) -> RecordingStatus {
+        self.status_at(source, &source.path)
+    }
+
+    fn status_at(&self, source: &RecordingSource, path: &str) -> RecordingStatus {
+        if source.validate_identity().is_err() {
+            return RecordingStatus::Unsafe;
+        }
+        match self.open_movie(path) {
+            Ok(mut file) => match file.metadata() {
+                Ok(metadata) if metadata.len() != source.byte_length => RecordingStatus::Changed,
+                Ok(_) => match fingerprint(&mut file) {
+                    Ok((hash, size)) if hash == source.sha256 && size == source.byte_length => {
+                        RecordingStatus::Available
+                    }
+                    Ok(_) => RecordingStatus::Changed,
+                    Err(_) => RecordingStatus::Unsafe,
+                },
+                Err(_) => RecordingStatus::Unsafe,
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => RecordingStatus::Missing,
+            Err(_) => RecordingStatus::Unsafe,
+        }
+    }
+
+    /// Compares a candidate with the exact saved bytes. The project is unchanged.
+    pub fn preview_relink(&self, source: &RecordingSource, path: &str) -> RecordingRelink {
+        let status = self.status_at(source, path);
+        RecordingRelink {
+            id: source.id.clone(),
+            current_path: source.path.clone(),
+            candidate_path: path.to_owned(),
+            status,
+            can_relink: status == RecordingStatus::Available && path != source.path,
+        }
+    }
+
+    /// Prepares a move of the saved link without assigning a new recording identity.
+    pub fn prepare_relink(
+        &self,
+        source: &RecordingSource,
+        path: &str,
+    ) -> Result<PreparedRecording, String> {
+        if !self.preview_relink(source, path).can_relink {
+            return Err("Relink requires a different path to the identical recording".into());
+        }
+        let mut replacement = source.clone();
+        replacement.path = path.to_owned();
+        Ok(PreparedRecording(replacement))
+    }
+
+    /// Verifies the file and returns the same seekable handle, rewound and ready to read.
+    pub fn open_verified(&self, source: &RecordingSource) -> Result<File, String> {
+        source.validate()?;
+        let mut file = self.open_movie(&source.path).map_err(local_error)?;
+        let before = file.metadata().map_err(local_error)?;
+        if before.len() != source.byte_length {
+            return Err("Linked recording has changed".into());
+        }
+        let (hash, length) = fingerprint(&mut file)?;
+        if hash != source.sha256 || length != source.byte_length {
+            return Err("Linked recording has changed".into());
+        }
+        container::check(&mut file)?;
+        if !root::same_file(&before, &file.metadata().map_err(local_error)?) {
+            return Err("Linked recording changed while it was being verified".into());
+        }
+        Ok(file)
+    }
+}
+
+impl crate::Document {
+    /// Saved metadata. This method never opens media files.
+    pub fn recordings(&self) -> &[RecordingSource] {
+        &self.recordings
+    }
+
+    pub fn recording(&self, id: &str) -> Result<&RecordingSource, String> {
+        self.recordings
+            .iter()
+            .find(|source| source.id == id)
+            .ok_or_else(|| format!("Unknown recording {id}"))
+    }
+
+    pub(crate) fn edit_recording(&mut self, edit: RecordingEdit) -> Result<(), String> {
+        let mut sources = self.recordings.to_vec();
+        match edit {
+            RecordingEdit::Attach(PreparedRecording(source)) => sources.push(source),
+            RecordingEdit::Relink(PreparedRecording(source)) => {
+                let current = sources
+                    .iter_mut()
+                    .find(|current| current.id == source.id)
+                    .ok_or_else(|| format!("Unknown recording {}", source.id))?;
+                let mut expected = current.clone();
+                expected.path.clone_from(&source.path);
+                if expected != source || current.path == source.path {
+                    return Err("Relink must preserve the saved recording identity".into());
+                }
+                *current = source;
+            }
+            RecordingEdit::Remove(id) => {
+                let index = sources
+                    .iter()
+                    .position(|source| source.id == id)
+                    .ok_or_else(|| format!("Unknown recording {id}"))?;
+                sources.remove(index);
+            }
+        }
+        validate(&sources)?;
+        self.recordings = sources.into();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

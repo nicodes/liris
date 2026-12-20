@@ -163,6 +163,7 @@ pub use raster::{
     ASSET_VARIANT_MAX_BYTES, AssetLinkEdit, AssetLinkReview, AssetVariant, LinkedAsset,
     PreparedLinkedAsset, VariantPreview,
 };
+pub mod recordings;
 pub mod render_queue;
 pub use raster::{MASK_FEATHER_MAX, PHOTO_REPAIR_METHODS};
 pub use raster::{PreparedSmart, SMART_SOURCE_MAX_BYTES, SmartStackMode};
@@ -349,6 +350,7 @@ pub struct Document {
     symbol_frame: Option<u32>,
     tracks: Option<Arc<SavedTracks>>,
     captions: Option<Arc<CaptionTracks>>,
+    recordings: Arc<[recordings::RecordingSource]>,
     multicam: Option<Arc<timeline::multicam::Multicam>>,
     multicam_frame: Option<timeline::multicam::RenderedFrame>,
     motion_scene: Option<Arc<timeline::motion_scene::MotionScene>>,
@@ -425,6 +427,8 @@ struct DocumentData {
     tracks: Option<SavedTracks>,
     #[serde(default, deserialize_with = "present")]
     captions: Option<CaptionTracks>,
+    #[serde(default)]
+    recordings: Vec<recordings::RecordingSource>,
     #[serde(default, deserialize_with = "present")]
     multicam: Option<timeline::multicam::Multicam>,
     #[serde(default, deserialize_with = "present")]
@@ -602,6 +606,7 @@ impl DocumentData {
             symbol_frame: None,
             tracks: data.tracks.map(Arc::new),
             captions: data.captions.map(Arc::new),
+            recordings: data.recordings.into(),
             multicam: data.multicam.map(Arc::new),
             multicam_frame: None,
             motion_scene: data.motion_scene.map(Arc::new),
@@ -691,6 +696,8 @@ struct DocumentView<'a> {
     tracks: Option<&'a SavedTracks>,
     #[serde(skip_serializing_if = "Option::is_none")]
     captions: Option<&'a CaptionTracks>,
+    #[serde(skip_serializing_if = "<[recordings::RecordingSource]>::is_empty")]
+    recordings: &'a [recordings::RecordingSource],
     #[serde(skip_serializing_if = "Option::is_none")]
     multicam: Option<&'a timeline::multicam::Multicam>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2036,6 +2043,7 @@ impl Document {
             symbols: None,
             tracks: None,
             captions: None,
+            recordings: Vec::new(),
             multicam: None,
             motion_scene: None,
             expressions: Default::default(),
@@ -2383,6 +2391,7 @@ impl Document {
             symbols: self.symbols.as_deref(),
             tracks: self.tracks.as_deref(),
             captions: self.captions.as_deref(),
+            recordings: &self.recordings,
             multicam: self.multicam.as_deref(),
             motion_scene: self.motion_scene.as_deref(),
             expressions: &self.expressions,
@@ -3407,6 +3416,7 @@ impl Document {
     }
 
     fn validate_document(&self, check_tracks: bool) -> Result<(), String> {
+        recordings::validate(&self.recordings)?;
         if !valid_dimension(self.width) || !valid_dimension(self.height) {
             return Err(format!(
                 "document dimensions must be between 1 and {}",

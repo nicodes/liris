@@ -81,6 +81,7 @@ impl Studio {
             | Post::AnimationExchange(..)
             | Post::Aaf(..)
             | Post::RenderQueue(..)
+            | Post::Recordings(..)
             | Post::PlaceMov(..)
             | Post::PlaceSequence(..)
             | Post::InspectTimeline
@@ -1134,6 +1135,18 @@ impl Studio {
             Post::DrawAnimation(request) => request.run(self, body, filename),
             Post::AnimationExchange(request) => request.handle(self, &body),
             Post::Aaf(request) => request.handle(self, &body, filename),
+            Post::Recordings(project, revision) => {
+                let operation = serde_json::from_slice(&body).map_err(ApiError::invalid)?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let result = crate::video::recordings::execute(
+                    operation,
+                    Some(&ProjectFile::new(path)),
+                    Some(revision),
+                    None,
+                )
+                .map_err(ApiError::edit)?;
+                Ok(json_reply(StatusCode::OK, result))
+            }
             Post::RenderQueue(project) => {
                 #[derive(serde::Deserialize)]
                 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]

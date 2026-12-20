@@ -4130,3 +4130,51 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #scene-detection-dialog figure{margin:0;min-width:0;text-align:center}
 #scene-detection-dialog img{display:block;width:100%;max-height:190px;object-fit:contain}
 #scene-detection-dialog [hidden]{display:none}
+
+#video-recordings-dialog {
+  width: min(46rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+}
+.video-recordings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+.video-recordings-grid section {
+  display: grid;
+  align-content: start;
+  gap: .6rem;
+  min-width: 0;
+}
+.video-recordings-grid h3,
+.video-recordings-grid p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.video-recordings-grid select,
+.video-recordings-grid input {
+  min-width: 0;
+  width: 100%;
+}
+.video-recordings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+}
+#video-recordings-files {
+  padding: 0;
+  margin: 0;
+  max-height: 13rem;
+  overflow: auto;
+  list-style: none;
+}
+#video-recordings-files button {
+  width: 100%;
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .video-recordings-grid { grid-template-columns: 1fr; }
+}

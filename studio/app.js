@@ -1046,6 +1046,7 @@ function mount() {
   })
   setupIdml()
   AssetLinksStudio.mount()
+  VideoRecordings.mount()
   ExtensionsStudio.mount()
   ProjectSyncStudio.mount()
   OrganizationStudio.mount()
@@ -9833,6 +9834,7 @@ function videoTransport() {
         <button type="button" class="cta" id="video-empty-open-mov" data-action="video-open-mov">${icon('folder-open')}Open movie…</button>
         <button type="button" id="video-empty-open-timeline" data-action="video-open-timeline">Open timeline ZIP…</button>
         <button type="button" data-action="video-settings">Create timeline…</button>
+        <button type="button" data-open-recordings aria-haspopup="dialog">${icon('folder-open')}Recordings</button>
       </div>
     </div>
     <div id="video-import-status" class="muted" role="status" hidden></div>
@@ -9859,6 +9861,7 @@ function videoTransport() {
         <button type="button" popovertarget="video-navigation" aria-haspopup="dialog">Navigate</button>
       </div>
       <div class="video-media-actions">
+        <button type="button" data-open-recordings aria-haspopup="dialog">${icon('folder-open')}Recordings</button>
         <button type="button" id="video-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open movie…</button>
         <button type="button" id="video-open-timeline" data-action="video-open-timeline">Open timeline ZIP…</button>
         <button type="button" id="video-place-mov" data-action="video-place-mov-open" title="Place a movie on the current timeline">${icon('plus')}Place movie…</button>
@@ -9902,6 +9905,7 @@ function videoTransport() {
         </div>
       </form>
     </section>
+    ${VideoRecordings.dialog()}
     ${videoSequenceDialog()}
     ${moviePlacementDialog()}
     ${videoCutDialog()}
@@ -29706,6 +29710,7 @@ function panels() {
   AafExportStudio.sync()
   AnimationExchangeStudio.sync()
   MulticamStudio.sync()
+  VideoRecordings.sync()
   MotionStudio.sync()
   ExpressionStudio.sync()
   symbolStudio?.sync()

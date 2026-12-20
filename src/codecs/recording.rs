@@ -1,0 +1,161 @@
+use std::{
+    fs::{self, File},
+    process::Stdio,
+};
+
+use serde::Deserialize;
+
+use super::{
+    CodecTools,
+    process::{Scratch, io_error},
+};
+use crate::recordings::{RecordingAudio, RecordingRational};
+
+pub(crate) struct Metadata {
+    pub duration_us: u64,
+    pub width: u32,
+    pub height: u32,
+    pub rotation: i16,
+    pub time_base: RecordingRational,
+    pub fps: RecordingRational,
+    pub video_stream_index: u32,
+    pub audio: Option<RecordingAudio>,
+}
+
+#[derive(Deserialize)]
+struct Probe {
+    format: Format,
+    streams: Vec<Stream>,
+}
+
+#[derive(Deserialize)]
+struct Format {
+    duration: String,
+}
+
+#[derive(Deserialize)]
+struct Stream {
+    index: u32,
+    codec_type: String,
+    width: Option<u32>,
+    height: Option<u32>,
+    time_base: String,
+    avg_frame_rate: String,
+    sample_rate: Option<String>,
+    channels: Option<u16>,
+    disposition: Option<Disposition>,
+    #[serde(default)]
+    side_data_list: Vec<SideData>,
+}
+
+#[derive(Deserialize)]
+struct Disposition {
+    attached_pic: u8,
+}
+
+#[derive(Deserialize)]
+struct SideData {
+    rotation: Option<i16>,
+}
+
+impl CodecTools {
+    pub(crate) fn probe_recording(&self, file: &File) -> Result<Metadata, String> {
+        let scratch = Scratch::new()?;
+        let report = scratch.path("recording.json");
+        let mut command = self.ffprobe();
+        command.args([
+            "-protocol_whitelist", "fd",
+            "-f", "mov",
+            "-enable_drefs", "0",
+            "-use_absolute_path", "0",
+            "-threads", "1",
+            "-max_pixels", "100000000",
+            "-probesize", "5000000",
+            "-analyzeduration", "5000000",
+            "-show_format", "-show_streams",
+            "-show_entries",
+            "format=duration:stream=index,codec_type,width,height,time_base,avg_frame_rate,sample_rate,channels:stream_disposition=attached_pic:stream_side_data=rotation",
+            "-of", "json",
+            "-i", "fd:",
+        ]);
+        let input = Stdio::from(file.try_clone().map_err(io_error)?);
+        scratch
+            .run_with_input(
+                &mut command,
+                Some((&report, 128 * 1024)),
+                None,
+                input,
+                &mut || false,
+            )
+            .map_err(|error| format!("Cannot probe local recording with ffprobe: {error}"))?;
+        let parsed: Probe = serde_json::from_slice(&fs::read(report).map_err(io_error)?)
+            .map_err(|_| "Missing or invalid ffprobe recording metadata")?;
+        let video = parsed
+            .streams
+            .iter()
+            .find(|stream| {
+                stream.codec_type == "video"
+                    && stream
+                        .disposition
+                        .as_ref()
+                        .is_none_or(|flags| flags.attached_pic == 0)
+            })
+            .ok_or("Recording has no video stream")?;
+        let audio = parsed
+            .streams
+            .iter()
+            .find(|stream| stream.codec_type == "audio")
+            .map(|stream| -> Result<RecordingAudio, String> {
+                Ok(RecordingAudio {
+                    stream_index: stream.index,
+                    sample_rate: stream
+                        .sample_rate
+                        .as_deref()
+                        .and_then(|rate| rate.parse().ok())
+                        .ok_or("Missing recording audio sample rate")?,
+                    channels: stream
+                        .channels
+                        .ok_or("Missing recording audio channel count")?,
+                })
+            })
+            .transpose()?;
+        Ok(Metadata {
+            duration_us: duration_us(&parsed.format.duration)
+                .ok_or("Invalid recording duration")?,
+            width: video.width.ok_or("Missing recording width")?,
+            height: video.height.ok_or("Missing recording height")?,
+            rotation: video
+                .side_data_list
+                .iter()
+                .find_map(|data| data.rotation)
+                .unwrap_or(0),
+            time_base: rational(&video.time_base)?,
+            fps: rational(&video.avg_frame_rate)?,
+            video_stream_index: video.index,
+            audio,
+        })
+    }
+}
+
+fn duration_us(decimal: &str) -> Option<u64> {
+    let (seconds, fraction) = decimal.split_once('.').unwrap_or((decimal, ""));
+    if !fraction.bytes().all(|digit| digit.is_ascii_digit()) || fraction.len() > 6 {
+        return None;
+    }
+    let seconds = seconds.parse::<u64>().ok()?;
+    let micros = if fraction.is_empty() {
+        0
+    } else {
+        fraction.parse::<u64>().ok()? * 10u64.pow(6 - fraction.len() as u32)
+    };
+    seconds.checked_mul(1_000_000)?.checked_add(micros)
+}
+
+fn rational(ratio: &str) -> Result<RecordingRational, String> {
+    let invalid = "Missing or invalid recording frame rate or time base";
+    let (numerator, denominator) = ratio.split_once('/').ok_or(invalid)?;
+    Ok(RecordingRational {
+        numerator: numerator.parse().map_err(|_| invalid)?,
+        denominator: denominator.parse().map_err(|_| invalid)?,
+    })
+}
