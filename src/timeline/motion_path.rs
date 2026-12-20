@@ -79,8 +79,12 @@ impl MotionPath {
                 "motion path needs a positive duration within the sampled frame budget".into(),
             );
         }
+        if matches!(wire.ease.as_ref(), Some(TimingCurve::Points(_))) {
+            return Err("Intermediate easing points are only available on position keys".into());
+        }
         if wire
             .ease
+            .as_ref()
             .and_then(TimingCurve::controls)
             .is_some_and(|controls| controls.iter().any(|c| !(0.0..=1.0).contains(c)))
         {
@@ -190,10 +194,13 @@ impl MotionPath {
             for frame in previous.offset..pin.offset {
                 let time =
                     f64::from(frame - previous.offset) / f64::from(pin.offset - previous.offset);
-                let amount = if wire.ease.is_some_and(TimingCurve::is_hold) {
+                let amount = if wire.ease.as_ref().is_some_and(TimingCurve::is_hold) {
                     0.0
                 } else {
-                    wire.ease.and_then(|ease| ease.eased(time)).unwrap_or(time)
+                    wire.ease
+                        .as_ref()
+                        .and_then(|ease| ease.eased(time))
+                        .unwrap_or(time)
                 };
                 output.push(path.sample(start + (finish - start) * amount));
             }

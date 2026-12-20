@@ -42391,3 +42391,45 @@ fn docs_place_text_requires_revision_and_supports_remove_and_undo() {
     assert_eq!(found["hits"][0]["page"], "page-4");
     assert_eq!(fs::read(workspace.0.join("source.pdf")).unwrap(), original);
 }
+
+#[test]
+fn draw_position_curve_requires_current_revision_and_undo_restores_prior_easing() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    draw(&["new", PROJECT, "--width", "144", "--height", "96"]);
+    draw(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"set_timeline","fps":12,"frames":9},
+        {"op":"create","id":"block","kind":"rectangle","x":8,"y":8,"width":12,"height":10,"fill":"#c84c36"},
+        {"op":"set_key","id":"block","frame":0,"x":8,"y":8,"easing":{"x":"hold"}},
+        {"op":"set_key","id":"block","frame":8,"x":82}
+    ]"##,
+        "--if-revision",
+        "0",
+    ]);
+    let placement = [
+        "set-key",
+        PROJECT,
+        "block",
+        "--frame",
+        "0",
+        "--easing",
+        r#"{"x":{"points":[[0.5,1.25]]}}"#,
+    ];
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    workspace.workspace_fails("draw", &placement);
+    workspace.workspace_fails(
+        "draw",
+        &[placement.as_slice(), &["--if-revision", "0"]].concat(),
+    );
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    draw(&[placement.as_slice(), &["--if-revision", "1"]].concat());
+    let rendered = draw(&["sample", PROJECT, "--frame", "4", "--if-revision", "2"]);
+    assert_eq!(rendered["layers"][0]["x"], 100.5);
+    assert_eq!(rendered["layers"][0]["y"], 8.0);
+    draw(&["undo", PROJECT, "--if-revision", "2"]);
+    let held = draw(&["sample", PROJECT, "--frame", "4", "--if-revision", "3"]);
+    assert_eq!(held["layers"][0]["x"], 8.0);
+}

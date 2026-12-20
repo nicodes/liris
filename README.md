@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b6b5e7938364e824e6576bca935902727a87d64a7477244a640200c29ab19515 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b27748c14f3168ca528505ca254ff0ee788ce6629119d017a7c4a3d03d3ba371 -->
 
 # Liris
 
@@ -269,6 +269,17 @@ liris draw shift-keys motion.json '{"id":"needle","by":5,"keys":[{"frame":3,"pro
 ```
 
 Use `--scene ID` for zero-based local scene frames. A shift stops before an unselected key on the same channel. Shape keys with defined hints and position moves through a motion path require separate editing.
+
+### Shape the easing between position keys
+
+Select a Draw layer with at least two X or Y keys and choose **Edit position easing**. In the Video easing inspector choose **Curve points** and enter one to eight points. Each time must be strictly inside 0–1 and greater than the preceding time. Progress can range from −0.5 to 1.5. The curve joins the points with straight segments from the fixed start to the fixed end. A midpoint with progress 1.25 moves the object a quarter of the way beyond the destination before it returns to the end key.
+
+```text
+liris draw set-key motion.json dot --frame 0 --easing '{"x":{"points":[[0.5,1.25],[0.875,1.02]]}}' --if-revision 4
+liris draw sample motion.json --frame 4
+```
+
+The outgoing key owns the curve. X and Y are separate. Other channels keep their existing hold, cubic and preset easing. Preview before choosing **Apply easing**. Undo restores the previous curve. Native projects retain the editable points, while frame-based animation exports contain their sampled motion.
 
 ### Leave a project note
 

@@ -3735,6 +3735,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["minimum_edit_options"] = json!(1);
             description["mutually_exclusive"] = json!(["--ease", "--easing"]);
             description["easing"] = video::easing_help();
+            description["easing"]["position_points"] = json!({
+                "channels":["x","y"],"number_of_interior_points":[1,8],
+                "time":"Strictly increasing finite times inside (0, 1)",
+                "progress":[-0.5,1.5],"endpoints":[[0,0],[1,1]],
+                "interpolation":"Linear between points. Progress outside 0 to 1 overshoots.",
+                "revision":"Pass --if-revision N when saving the curve.",
+                "example":{"x":{"points":[[0.5,1.25],[0.9,1.02]]}}
+            });
+            if let Some(examples) = description["examples"].as_array_mut() {
+                examples.push(json!(format!("liris {} set-key scene.json badge --frame 3 --easing '{{\"x\":{{\"points\":[[0.5,1.25]]}}}}' --if-revision 5",workspace.name())));
+            }
+
             description["shape_key"] = video::shape_key_help();
             description["keep_area"] = video::keep_area_help();
             description["key_properties"] = json!(
@@ -6603,9 +6615,20 @@ fn run() -> Result<Option<Value>> {
         ("place", _) if workspace == Workspace::Audio => audio::place(args)?,
         ("place", _) => photo::place(args)?,
         ("place-smart" | "replace-smart", _) => photo::smart_placement(&op, args)?,
-        _ => ProjectEdit::Batch(
-            EditBatch::try_from(steps(workspace, &op, args)?).map_err(|e| e.to_string())?,
-        ),
+        _ => {
+            let changes = steps(workspace, &op, args)?;
+            if expected.is_none()
+                && changes.iter().any(|change| {
+                    change["op"] == "set_key"
+                        && change["easing"].as_object().is_some_and(|easing| {
+                            easing.values().any(|curve| curve.get("points").is_some())
+                        })
+                })
+            {
+                return Err("Saving intermediate easing points requires --if-revision".into());
+            }
+            ProjectEdit::Batch(EditBatch::try_from(changes).map_err(|e| e.to_string())?)
+        }
     };
     let saved = project.update(expected, edit).map_err(|e| e.to_string())?;
     let mut result = json!({"revision":saved.revision,"action":op});

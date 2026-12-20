@@ -480,7 +480,7 @@ impl PositionKey {
         let mut easing = KeyEasing::default();
         let curve = Some(TimingCurve::Preset(EasingPreset::Linear));
         if self.x.is_some() {
-            *KeyProperty::X.curve_mut(&mut easing) = curve;
+            *KeyProperty::X.curve_mut(&mut easing) = curve.clone();
         }
         if self.y.is_some() {
             *KeyProperty::Y.curve_mut(&mut easing) = curve;

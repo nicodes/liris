@@ -174,11 +174,12 @@ impl LayerSpan {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(untagged)]
 pub(super) enum TimingCurve {
     Preset(EasingPreset),
     Cubic([f64; 4]),
+    Points(ProgressCurve),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -191,26 +192,66 @@ pub(super) enum EasingPreset {
     EaseInOut,
 }
 
+const MAX_PROGRESS_POINTS: usize = 8;
+const PROGRESS_LIMITS: std::ops::RangeInclusive<f64> = -0.5..=1.5;
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProgressCurve {
+    points: Box<[[f64; 2]]>,
+}
+
+impl ProgressCurve {
+    fn validate(&self) -> Result<(), String> {
+        if !(1..=MAX_PROGRESS_POINTS).contains(&self.points.len()) {
+            return Err(format!(
+                "an easing curve needs 1 to {MAX_PROGRESS_POINTS} interior points"
+            ));
+        }
+        let mut previous = 0.0;
+        for &[time, progress] in &self.points {
+            if !(previous < time && time < 1.0 && PROGRESS_LIMITS.contains(&progress)) {
+                return Err("easing points need strictly increasing times inside (0, 1) and progress from -0.5 to 1.5".into());
+            }
+            previous = time;
+        }
+        Ok(())
+    }
+
+    fn at(&self, time: f64) -> f64 {
+        let index = self.points.partition_point(|point| point[0] < time);
+        let [from, start] = index.checked_sub(1).map_or([0.0, 0.0], |i| self.points[i]);
+        let [to, end] = self.points.get(index).copied().unwrap_or([1.0, 1.0]);
+        if time == to {
+            return end;
+        }
+        (end - start).mul_add((time - from) / (to - from), start)
+    }
+}
+
 impl TimingCurve {
-    fn is_linear_preset(self) -> bool {
-        self == Self::Preset(EasingPreset::Linear)
+    fn is_linear_preset(&self) -> bool {
+        matches!(self, Self::Preset(EasingPreset::Linear))
     }
 
-    pub(super) fn is_hold(self) -> bool {
-        self == Self::Preset(EasingPreset::Hold)
+    pub(super) fn is_hold(&self) -> bool {
+        matches!(self, Self::Preset(EasingPreset::Hold))
     }
 
-    fn controls(self) -> Option<[f64; 4]> {
+    fn controls(&self) -> Option<[f64; 4]> {
         match self {
-            Self::Preset(EasingPreset::Linear | EasingPreset::Hold) => None,
+            Self::Preset(EasingPreset::Linear | EasingPreset::Hold) | Self::Points(_) => None,
             Self::Preset(EasingPreset::EaseIn) => Some([1.0 / 3.0, 0.0, 5.0 / 6.0, 5.0 / 6.0]),
             Self::Preset(EasingPreset::EaseOut) => Some([1.0 / 6.0, 1.0 / 6.0, 2.0 / 3.0, 1.0]),
             Self::Preset(EasingPreset::EaseInOut) => Some([1.0 / 3.0, 0.0, 2.0 / 3.0, 1.0]),
-            Self::Cubic(controls) => Some(controls),
+            Self::Cubic(controls) => Some(*controls),
         }
     }
 
-    fn eased(self, time: f64) -> Option<f64> {
+    fn eased(&self, time: f64) -> Option<f64> {
+        if let Self::Points(curve) = self {
+            return Some(curve.at(time));
+        }
         let [x1, y1, x2, y2] = self.controls()?;
         if x1 == y1 && x2 == y2 {
             return None;
@@ -238,7 +279,7 @@ impl TimingCurve {
 }
 
 fn omit_curve(value: &Option<TimingCurve>) -> bool {
-    value.is_none_or(TimingCurve::is_linear_preset)
+    value.as_ref().is_none_or(TimingCurve::is_linear_preset)
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -459,8 +500,10 @@ impl KeyProperty {
         }
     }
 
-    pub(super) fn easing(self, key: &Keyframe) -> Option<TimingCurve> {
-        key.easing.as_deref().and_then(|easing| *self.curve(easing))
+    pub(super) fn easing(self, key: &Keyframe) -> Option<&TimingCurve> {
+        key.easing
+            .as_deref()
+            .and_then(|easing| self.curve(easing).as_ref())
     }
 
     fn name(self) -> &'static str {
@@ -531,6 +574,15 @@ impl Keyframe {
                 if missing {
                     return Err(format!("keyframe easing requires an existing {name} key"));
                 }
+                if let TimingCurve::Points(points) = curve {
+                    if !matches!(property, KeyProperty::X | KeyProperty::Y) {
+                        return Err(
+                            "Intermediate easing points are supported only for position X and Y"
+                                .into(),
+                        );
+                    }
+                    points.validate()?;
+                }
                 if curve.controls().is_some_and(|controls| {
                     controls
                         .into_iter()
@@ -560,16 +612,12 @@ impl Keyframe {
             return Err("keyframe opacity must be between 0 and 1".into());
         }
         for (property, value, length) in [("x", self.x, layer.width), ("y", self.y, layer.height)] {
-            if let Some(value) = value {
-                let end = value + length;
-                if !value.is_finite()
-                    || !end.is_finite()
-                    || (matches!(layer.kind, Shape::Raster) && end <= value)
-                {
-                    return Err(format!(
-                        "keyframe {property} exceeds the layer coordinate range"
-                    ));
-                }
+            if let Some(value) = value
+                && !position_fits(value, length, matches!(layer.kind, Shape::Raster))
+            {
+                return Err(format!(
+                    "keyframe {property} exceeds the layer coordinate range"
+                ));
             }
         }
         Ok(())
@@ -580,12 +628,12 @@ impl Keyframe {
             if let Some(value) = property.get(&incoming) {
                 *property.target(self) = Some(value);
             }
-            if let Some(curve) = property.easing(&incoming) {
+            if let Some(curve) = property.easing(&incoming).cloned() {
                 let easing = self.easing.get_or_insert_with(Default::default);
                 *property.curve_mut(easing) = Some(curve);
             }
         }
-        if let Some(curve) = KeyProperty::Shape.easing(&incoming) {
+        if let Some(curve) = KeyProperty::Shape.easing(&incoming).cloned() {
             self.easing.get_or_insert_with(Default::default).shape = Some(curve);
         }
         if incoming.shape.is_some() {
@@ -625,6 +673,54 @@ impl Keyframe {
         }
         Ok(())
     }
+}
+
+fn position_fits(value: f64, length: f64, raster: bool) -> bool {
+    let end = value + length;
+    value.is_finite() && end.is_finite() && (!raster || end > value)
+}
+
+fn interpolate_position(a: f64, b: f64, t: f64) -> f64 {
+    if a.is_sign_negative() == b.is_sign_negative() {
+        (b - a).mul_add(t, a)
+    } else {
+        a.mul_add(1.0 - t, b * t)
+    }
+}
+
+fn validate_progress_segments(layer: &Layer) -> Result<(), String> {
+    for (property, length) in [
+        (KeyProperty::X, layer.width),
+        (KeyProperty::Y, layer.height),
+    ] {
+        let mut keys = layer
+            .keyframes
+            .iter()
+            .filter_map(|key| property.get(key).map(|value| (key, value)));
+        let Some(mut from) = keys.next() else {
+            continue;
+        };
+        for to in keys {
+            if let Some(TimingCurve::Points(curve)) = property.easing(from.0) {
+                for &[_, progress] in &curve.points {
+                    if !position_fits(
+                        interpolate_position(from.1, to.1, progress),
+                        length,
+                        matches!(layer.kind, Shape::Raster),
+                    ) {
+                        return Err(format!(
+                            "keyframe {} on layer {:?}: {} easing exceeds the layer coordinate range",
+                            from.0.frame,
+                            layer.id,
+                            property.name()
+                        ));
+                    }
+                }
+            }
+            from = to;
+        }
+    }
+    Ok(())
 }
 
 impl Document {
@@ -891,6 +987,7 @@ impl Document {
                 }
                 previous = Some(key.frame);
             }
+            validate_progress_segments(layer)?;
         }
         if let Some(timeline) = self.timeline {
             motion_path::validate(&self.layers, timeline)?;
@@ -1184,6 +1281,9 @@ fn sample(
                 return Some(a);
             }
             let t = f64::from(frame - from) / f64::from(to - from);
+            if let Some(TimingCurve::Points(points)) = curve {
+                return Some(interpolate_position(a, b, points.at(t)));
+            }
             let eased = curve.and_then(|curve| curve.eased(t));
             let t = eased.unwrap_or(t);
             if keep_area
@@ -1643,6 +1743,84 @@ mod tests {
             assert_eq!(doc.sample_frame(0).unwrap()["layers"][0]["x"], 8.0);
             assert_eq!(doc.sample_frame(15).unwrap()["layers"][0]["x"], 104.0);
         }
+    }
+
+    #[test]
+    fn position_curve_keeps_points_and_samples_the_measured_overshoot() {
+        let mut doc = document();
+        let curve = json!({"points":[[0.5,1.25]]});
+        doc.edit(&[
+            timeline(),
+            json!({"op":"set_key","id":"badge","frame":0,"x":14,"y":13,"easing":{"x":curve,"y":"hold"}}),
+            json!({"op":"set_key","id":"badge","frame":2,"opacity":0.5}),
+            json!({"op":"set_key","id":"badge","frame":8,"x":88,"y":18}),
+        ]).unwrap();
+        let inspected = doc.inspect();
+        let (_, reopened) = native_roundtrip(&doc, &inspected);
+        for (frame, x, y) in [
+            (0, 14.0, 13.0),
+            (2, 60.25, 13.0),
+            (4, 106.5, 13.0),
+            (6, 97.25, 13.0),
+            (8, 88.0, 18.0),
+            (16, 88.0, 18.0),
+        ] {
+            let sampled = reopened.sample_frame(frame).unwrap();
+            assert_eq!(sampled["layers"][0]["x"], x);
+            assert_eq!(sampled["layers"][0]["y"], y);
+        }
+        assert_eq!(inspected["layers"][0]["keyframes"][0]["easing"]["x"], curve);
+        doc.edit(&[json!({"op":"set_key","id":"badge","frame":0,
+            "easing":{"x":{"points":[[0.25,-0.25],[0.5,1.25],[0.75,1.02]]}}})])
+            .unwrap();
+        for (frame, x) in [(2, -4.5), (4, 106.5), (6, 89.48)] {
+            let actual = doc.sample_frame(frame).unwrap()["layers"][0]["x"]
+                .as_f64()
+                .unwrap();
+            assert!((actual - x).abs() < 1e-9);
+        }
+        doc.edit(&[json!({"op":"set_key","id":"badge","frame":0,"easing":{"x":"linear"}})])
+            .unwrap();
+        assert_eq!(doc.sample_frame(4).unwrap()["layers"][0]["x"], 51.0);
+    }
+
+    #[test]
+    fn position_curve_rejects_invalid_points_channels_and_endpoints_atomically() {
+        let mut doc = document();
+        doc.edit(&[
+            timeline(),
+            json!({"op":"set_key","id":"badge","frame":0,"x":-1e308,"opacity":0.3}),
+            json!({"op":"set_key","id":"badge","frame":2,"x":1e308,"opacity":1}),
+        ])
+        .unwrap();
+        let initial = doc.inspect();
+        for easing in [
+            json!({"x":{"points":[[0.5,1.5]]}}),
+            json!({"x":{"points":[[0.25,1],[0.25,0.8]]}}),
+            json!({"x":{"points":[[0,0],[0.5,1]]}}),
+            json!({"x":{"points":[[1,1]]}}),
+            json!({"x":{"points":[[0.5,1.51]]}}),
+            json!({"x":{"points":[]}}),
+            json!({"x":{"points":[[0.1,0],[0.2,0],[0.3,0],[0.4,0],[0.5,0],[0.6,0],[0.7,0],[0.8,0],[0.9,0]]}}),
+            json!({"opacity":{"points":[[0.5,0.8]]}}),
+        ] {
+            assert!(
+                doc.edit(&[json!({"op":"set_key","id":"badge","frame":0,"easing":easing})])
+                    .is_err(),
+                "{easing}"
+            );
+            assert_eq!(doc.inspect(), initial);
+        }
+        doc.edit(&[
+            json!({"op":"set_key","id":"badge","frame":0,"x":0,"easing":{"x":{"points":[[0.5,1.5]]}}}),
+            json!({"op":"set_key","id":"badge","frame":2,"x":20}),
+        ]).unwrap();
+        let safe = doc.inspect();
+        assert!(
+            doc.edit(&[json!({"op":"set_key","id":"badge","frame":2,"x":1.6e308})])
+                .is_err()
+        );
+        assert_eq!(doc.inspect(), safe);
     }
 
     #[test]
