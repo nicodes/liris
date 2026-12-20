@@ -4222,3 +4222,12 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #video-proxy-progress {
   width: 100%;
 }
+#video-episode-dialog { width: min(46rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; }
+#video-episode-dialog section { margin-top: 1rem; }
+#video-episode-dialog h4 { margin: .4rem 0; overflow-wrap: anywhere; }
+#video-episode-dialog p { margin: .3rem 0; overflow-wrap: anywhere; }
+#video-episode-dialog ol { display: grid; gap: .7rem; padding-inline-start: 1.3rem; }
+#video-episode-dialog textarea { display: block; width: 100%; resize: vertical; }
+.episode-actions { display: flex; flex-wrap: wrap; gap: .35rem; align-items: end; }
+.episode-actions label { display: grid; }
+.episode-actions input { width: 9rem; max-width: 100%; }

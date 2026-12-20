@@ -386,6 +386,11 @@ impl crate::Document {
                 *current = source;
             }
             RecordingEdit::Remove(id) => {
+                if self.episode_references_recording(&id) {
+                    return Err(format!(
+                        "Recording {id:?} is used by an episode draft or program"
+                    ));
+                }
                 let index = sources
                     .iter()
                     .position(|source| source.id == id)

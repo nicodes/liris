@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 084e155cccfbd625a071468023c391292c71157aaaad1ac50cbf070cd235ee51 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e8c62e68e50b8cbac451ff46c1eaf0bdaa7617ed872f984eca956150c8a001e0 -->
 
 # Liris
 
@@ -2901,6 +2901,49 @@ liris video transcribe-recording interview.json main-camera --if-revision 4 --wh
 ```
 
 To process an excerpt, add `--start-us` and `--end-us`. Rerun the same request to reuse completed 30-second chunks after an interruption. The cache contains transcript text. Liris saves to the project once the request succeeds. To replace existing text, supply `--replace` and the latest project revision. Review recognition errors before using the words as edit points.
+
+### Review an episode cut
+
+A person and an external agent can use the same project for a proposed edit. The agent supplies a brief, the source ranges and the reasons for keeping each shot. In Video, open **Episode cut** to preview a proposal, review a saved draft, trim or reorder its clips, and accept or reject each choice. You can lock a choice to protect its position and contents. The original recordings stay on disk.
+
+This example starts a new project using at least twelve seconds of `intro.mp4` in your media root.
+
+```text
+liris video new episode.json --width 1920 --height 1080
+liris video set-timeline episode.json --fps 30 --frames 360
+liris video attach-recording episode.json intro.mp4 --id host --if-revision 1
+```
+
+Save the following proposal as `proposal.json`. Times are measured in whole microseconds from the original recording. The end of each range is exclusive.
+
+```json
+{
+  "brief": {
+    "audience": "First-time visitors",
+    "target_duration_us": 6000000,
+    "protected": [
+      {"id":"result","label":"Show the finished object","source":{"recording":"host","start_us":8500000,"end_us":9000000}}
+    ]
+  },
+  "clips": [
+    {"id":"reveal","reason":"Open on the result","source":{"recording":"host","start_us":8000000,"end_us":11000000}},
+    {"id":"setup","reason":"Explain the first step","source":{"recording":"host","start_us":2000000,"end_us":5000000}}
+  ]
+}
+```
+
+Inspect the preview for omitted ranges and any uncovered protected moments. Saving a draft keeps the last approved cut in place. Applying the accepted choices is one reversible project edit.
+
+```text
+liris video preview-episode episode.json --input proposal.json --if-revision 2
+liris video save-episode-draft episode.json --input proposal.json --if-revision 2
+liris video edit-episode-choice episode.json --spec '{"action":"decide","id":"reveal","decision":"accepted"}' --if-revision 3
+liris video edit-episode-choice episode.json --spec '{"action":"decide","id":"setup","decision":"accepted"}' --if-revision 4
+liris video apply-episode episode.json --if-revision 5
+liris video read-episode episode.json
+```
+
+If someone edits the project during review, read it again. Check that the proposed choices still make sense before running `review-episode-draft` with the latest revision. That review is itself an edit. Use the returned revision for the next command. Each approved clip has an output frame range and a stereo audio range at 48,000 sample frames per second. The project clock sets the picture rate.
 
 ### Open a short QuickTime movie
 

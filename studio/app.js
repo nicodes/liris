@@ -1047,6 +1047,7 @@ function mount() {
   setupIdml()
   AssetLinksStudio.mount()
   VideoRecordings.mount()
+  EpisodeStudio.mount()
   ExtensionsStudio.mount()
   ProjectSyncStudio.mount()
   OrganizationStudio.mount()
@@ -9863,6 +9864,7 @@ function videoTransport() {
       <div class="video-media-actions">
         <button type="button" data-open-recordings aria-haspopup="dialog">${icon('folder-open')}Recordings</button>
         <button type="button" id="video-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open movie…</button>
+        <button type="button" id="video-episode-open" aria-haspopup="dialog">Episode cut</button>
         <button type="button" id="video-open-timeline" data-action="video-open-timeline">Open timeline ZIP…</button>
         <button type="button" id="video-place-mov" data-action="video-place-mov-open" title="Place a movie on the current timeline">${icon('plus')}Place movie…</button>
         <button type="button" data-action="video-sequence-open" aria-label="Place PNG sequence">${icon('file-image')}Place PNGs</button>
@@ -9906,6 +9908,7 @@ function videoTransport() {
       </form>
     </section>
     ${VideoRecordings.dialog()}
+    ${EpisodeStudio.dialog()}
     ${videoSequenceDialog()}
     ${moviePlacementDialog()}
     ${videoCutDialog()}
@@ -29711,6 +29714,7 @@ function panels() {
   AnimationExchangeStudio.sync()
   MulticamStudio.sync()
   VideoRecordings.sync()
+  EpisodeStudio.sync()
   MotionStudio.sync()
   ExpressionStudio.sync()
   symbolStudio?.sync()

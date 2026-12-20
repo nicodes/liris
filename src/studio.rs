@@ -626,6 +626,7 @@ pub(super) fn help() -> Value {
             "import":{"id":"recording-id","data":{},"replace":false},"remove":{"id":"recording-id"}},
         "timebase":"Integer microseconds from the recording origin. End is exclusive.",
     });
+    help["episode"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode?revision=N","actions":["read","preview","edit"],"workflow":"Preview a proposal, save a draft, review its choices and apply the accepted program."});
     help["multicam"] = json!({
         "read":"GET [PROJECT_PREFIX]/state",
         "preview":"GET [PROJECT_PREFIX]/multicam.png?revision=N&frame=N[&angle=SOURCE_LAYER_ID]",
@@ -3741,6 +3742,7 @@ enum Post {
     RecordingPreview(Option<String>, u64),
     RecordingProxy(Option<String>, u64),
     Transcripts(Option<String>, u64),
+    Episode(Option<String>, u64),
     Preferences(preferences::Request),
     Extension(extensions::Request),
     PluginBounce(plugin_bounce::Import),
@@ -3968,6 +3970,12 @@ impl Post {
             return Ok(Self::Transcripts(
                 project.map(str::to_owned),
                 required_revision(query, "Recording transcripts")?,
+            ));
+        }
+        if endpoint == "episode" {
+            return Ok(Self::Episode(
+                project.map(str::to_owned),
+                required_revision(query, "Episode review")?,
             ));
         }
         if let Some(request) = asset_links::Request::parse(project, endpoint, query) {
@@ -6533,6 +6541,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/video-recording-preview.js"),
             "application/javascript; charset=utf-8",
         ),
+        "/video-episode.js" => (
+            include_bytes!("../studio/video-episode.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/video-captions.js" => (
             include_bytes!("../studio/video-captions.js"),
             "text/javascript; charset=utf-8",
@@ -6806,6 +6818,11 @@ where
             JSON,
             liris::recordings::transcript::MAX_TRANSCRIPT_INPUT + 4096,
             "Expected a bounded recording transcript operation",
+        ),
+        Post::Episode(..) => (
+            JSON,
+            crate::video::episode::MAX_BODY as usize,
+            "Expected bounded episode review JSON",
         ),
         Post::PdfRecognize(_) => (JSON, 4096, "Expected PDF recognition details"),
         Post::PdfProtect(_) => (JSON, 4096, "Expected PDF protection details"),

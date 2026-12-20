@@ -85,6 +85,7 @@ impl Studio {
             | Post::RecordingPreview(..)
             | Post::RecordingProxy(..)
             | Post::Transcripts(..)
+            | Post::Episode(..)
             | Post::PlaceMov(..)
             | Post::PlaceSequence(..)
             | Post::InspectTimeline
@@ -1187,6 +1188,17 @@ impl Studio {
                     &ProjectFile::new(path),
                     revision,
                     operation,
+                )
+                .map_err(ApiError::edit)?;
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::Episode(project, revision) => {
+                let request = decode(&body, "Invalid episode review request")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let result = crate::video::episode::execute(
+                    &ProjectFile::new(path),
+                    Some(revision),
+                    request,
                 )
                 .map_err(ApiError::edit)?;
                 Ok(json_reply(StatusCode::OK, result))

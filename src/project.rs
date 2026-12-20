@@ -1712,6 +1712,7 @@ pub enum ProjectEdit {
     PlacePng(Placement),
     AssetLink(Box<crate::AssetLinkEdit>),
     Recording(crate::recordings::RecordingEdit),
+    Episode(Box<crate::episode::EpisodeEdit>),
     PlaceSmart(PreparedSmart, String, f64, f64),
     ReplaceSmart(PreparedSmart, String),
     PlaceSequence(SequencePlacement),
@@ -2819,6 +2820,19 @@ impl ProjectFile {
                 edited
                     .edit_recording(edit)
                     .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::Episode(edit) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Episode edits require an expected revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .edit_episode(*edit, project.revision, revision)
+                    .map_err(ProjectError::InvalidEdit)?;
+                edited.validate().map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }
             ProjectEdit::AssetLink(edit) => {
