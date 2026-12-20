@@ -624,6 +624,11 @@ impl Snapshot {
         store(path, bytes, false)
     }
 
+    /// Writes a byte-verified Draw symbol detach preview to a new PNG file.
+    pub fn write_symbol_detach_preview(&self, path: &Path, png: &[u8]) -> Result<(), ProjectError> {
+        store(path, png, false)
+    }
+
     /// Writes a byte-verified composition unpack preview to a new PNG file.
     pub fn write_composition_unpack_preview(
         &self,
@@ -3354,6 +3359,15 @@ impl ProjectFile {
                 project.commit_document(candidate, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::DetachSymbol(_)))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Detaching a symbol requires the reviewed revision".into(),
+                    ));
+                }
                 if expected_revision.is_none()
                     && changes
                         .iter()

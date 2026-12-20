@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 05be3015578f867cec5dfa7699f86a8062d76d206a122cbd84b17fe320a85da3 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: dd3fe77644afd07f2c3b016dec0369e3bce51f6169965de45f88be3e8d5bd606 -->
 
 # Liris
 
@@ -431,6 +431,18 @@ liris video verify-episode-delivery episode.json JOB_ID
 ```
 
 Set 0.5–6 dB with mastering enabled. The default is 0.5 dB. With a −1 dBTP target and 3 dB of headroom, the PCM peak ceiling is −4 dBTP. A larger margin can lower loudness and the encoded peak still depends on AAC. Verify the new movie to measure the result. If a job needs more than 6 dB of headroom, review a lower saved true-peak target.
+
+### Detach one Draw symbol into editable artwork
+
+Select the linked symbol instance in Draw and choose **Detach symbol…** in Design. Review the matching stage image, generated child IDs and remaining stage links. **Detach instance** leaves an ordinary group at the original position and stack slot. Select its children in Layers to edit the independent artwork, or Undo to restore the link.
+
+```text
+liris draw preview-detach-symbol drawing.json second --if-revision 5
+liris draw preview-detach-symbol drawing.json second --if-revision 5 --png detached-preview.png
+liris draw detach-symbol drawing.json second --if-revision 5
+```
+
+Use a visible, unlocked stage instance of a static one-frame graphic with flat vector layers. Placement, affine transforms and opacity carry over. The definition and other instances stay linked. Animated or nested symbols, nested groups, protected or effected artwork, compositions and layer-only dependencies must remain linked. PNG review compares the two saved stage renders at frame 0 on stages up to 4,194,304 pixels. The editable group plan is available at larger sizes.
 
 ### Save and recall Draw selections
 

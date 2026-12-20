@@ -5324,3 +5324,28 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 .canvas-component-transfer-report ul {
   padding-inline-start: 1.25rem;
 }
+
+
+#draw-symbol-detach {
+  width: min(30rem, calc(100vw - 1rem));
+  max-height: calc(100dvh - 1rem);
+  overflow: auto;
+}
+
+#draw-symbol-detach figure {
+  margin: .75rem 0;
+}
+
+#draw-symbol-detach-preview {
+  display: block;
+  width: 100%;
+  height: min(33dvh, 16rem);
+  object-fit: contain;
+  background: var(--surface, #202027);
+  border-radius: .35rem;
+}
+
+#draw-symbol-detach-mapping {
+  margin-block: .75rem;
+  overflow-wrap: anywhere;
+}

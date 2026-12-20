@@ -457,3 +457,125 @@ function createSymbolStudio(hooks) {
 
   return {sync,draw,clear,openScene}
 }
+
+const DrawSymbolDetach = (() => {
+  const markup = () => `<dialog id="draw-symbol-detach" aria-labelledby="draw-symbol-detach-title">
+    <div class="between">
+      <h2 id="draw-symbol-detach-title">Detach symbol</h2>
+      <form method="dialog"><button type="submit" autofocus>Cancel</button></form>
+    </div>
+    <p id="draw-symbol-detach-status" role="status" aria-live="polite"></p>
+    <figure id="draw-symbol-detach-figure" hidden>
+      <img id="draw-symbol-detach-preview" alt="Matching drawing before and after detaching">
+      <figcaption>Frame 0 matched before and after detaching.</figcaption>
+    </figure>
+    <details id="draw-symbol-detach-mapping" hidden>
+      <summary>Editable child IDs</summary>
+      <ul></ul>
+    </details>
+    <button type="button" id="draw-symbol-detach-apply" disabled>Detach instance</button>
+  </dialog>`
+
+  let api, dialog, status, preview, figure, mapping, applyButton, cancel, session
+
+  function fresh(s) {
+    if (!s || s!==session || !dialog.open) return false
+    const current=api.context()
+    return current.active && current.project===s.project && current.revision===s.revision && current.id===s.id
+  }
+
+  function clearImage(s) {
+    if (s?.image) URL.revokeObjectURL(s.image)
+    preview.removeAttribute('src')
+    figure.hidden=true
+  }
+
+  async function open() {
+    const current=api.context()
+    if (!current.active || !current.ready || !current.id || dialog.open) return
+    const s=session={...current,controller:new AbortController()}
+    status.textContent='Checking the symbol and its saved placement…'
+    applyButton.disabled=true
+    mapping.hidden=true
+    mapping.open=false
+    dialog.showModal()
+    try {
+      const plan=await api.read(s,false)
+      if (!fresh(s) || plan.revision!==s.revision) return
+      if (plan.png_preview_available) {
+        const blob=await api.read(s,true)
+        if (!fresh(s)) return
+        s.image=URL.createObjectURL(blob)
+        preview.src=s.image
+        await preview.decode()
+        if (!fresh(s)) return
+        figure.hidden=false
+      }
+      const entries=plan.children.map(child=>{
+        const item=document.createElement('li')
+        item.textContent=`${child.source} → ${child.id}${child.visible?'':' · Hidden'}`
+        return item
+      })
+      mapping.querySelector('ul').replaceChildren(...entries)
+      mapping.hidden=false
+      s.plan=plan
+      status.textContent=`${entries.length} editable layer${entries.length===1?'':'s'} in one group. ${plan.other_stage_instances} other stage instance${plan.other_stage_instances===1?'':'s'} remain linked.`
+        + (plan.png_preview_available?'':' The stage exceeds the image preview limit. Review the group and its children here.')
+      applyButton.disabled=false
+    } catch(error) {
+      if(fresh(s)) status.textContent=error.message
+    }
+  }
+
+  function sync() {
+    if (!session || !dialog.open || session.saving) return
+    if (api.context().project!==session.project || !api.context().active) {
+      dialog.close()
+    } else if (!fresh(session)) {
+      session.controller.abort()
+      session.plan=null
+      applyButton.disabled=true
+      status.textContent='The project or selection changed. Reopen this preview to review the current instance.'
+    }
+  }
+
+  function setup(hooks) {
+    api=hooks
+    const node=id=>document.getElementById('draw-symbol-detach'+id)
+    dialog=node('')
+    status=node('-status')
+    preview=node('-preview')
+    figure=node('-figure')
+    mapping=node('-mapping')
+    applyButton=node('-apply')
+    cancel=dialog.querySelector('button[type=submit]')
+    dialog.addEventListener('cancel',event=>{if(session?.saving) event.preventDefault()})
+    dialog.addEventListener('close',()=>{
+      session?.controller.abort()
+      clearImage(session)
+      session=undefined
+      api.restoreFocus()
+    })
+    applyButton.addEventListener('click',async()=>{
+      const s=session
+      if (!fresh(s) || !s.plan || s.saving || !api.context().ready) return
+      s.saving=true
+      applyButton.disabled=cancel.disabled=true
+      status.textContent='Detaching the instance…'
+      let failure=''
+      const saved=await api.apply(s.id,s.revision,error=>{failure=error})
+      cancel.disabled=false
+      if (s!==session) return
+      s.saving=false
+      if (saved && api.context().project===s.project) {
+        dialog.close()
+        api.focus(s.plan.group)
+      } else {
+        s.plan=null
+        status.textContent=failure || 'Review the latest saved instance before applying.'
+      }
+    })
+  }
+
+  return {markup,setup,sync,open}
+})()

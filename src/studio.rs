@@ -412,6 +412,7 @@ pub(super) fn help() -> Value {
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N[&revision=N][&burn_captions=TRACK]",
         "freeze_panes":{"read":"GET [PROJECT_PREFIX]/state (docs.sheets[].freeze_panes)","edit":"POST [PROJECT_PREFIX]/apply with revision","example":{"op":"set_freeze_panes","sheet":"sheet-1","anchor":"B2"}},
         "video_clip_labels":{"read":"GET [PROJECT_PREFIX]/video-clip-labels?revision=N[&label=rose][&kind=video]","edit":"POST [PROJECT_PREFIX]/apply","example":{"op":"set_clip_label","clips":["video:cutaway"],"label":"rose"}},
+        "draw_detach_symbol":"GET [PROJECT_PREFIX]/draw-detach-symbol?revision=N&id=ID with optional png=true",
         "draw_selection_sets":"GET [PROJECT_PREFIX]/draw-selection-sets?revision=N with optional name",
         "draw_find_similar":"GET [PROJECT_PREFIX]/draw-find-similar?revision=N&id=ID&by=CRITERION",
         "preview_draw_object_blend":"POST [PROJECT_PREFIX]/preview-draw-object-blend with revision, edit and optional board",
@@ -1725,6 +1726,7 @@ impl Studio {
                 | "symbols"
                 | "draw-find-similar"
                 | "draw-selection-sets"
+                | "draw-detach-symbol"
                 | "draw-scenes"
                 | "draw-scene-stretch"
                 | "compositions"
@@ -2254,6 +2256,37 @@ impl Studio {
                 let mut result = snapshot
                     .document
                     .preview_draw_scene_stretch(&id, frames)
+                    .map_err(render_error)?;
+                result["revision"] = json!(revision);
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            "draw-detach-symbol" => {
+                let (revision, mut fields) = revision_query_fields(query, "Draw detach preview")?;
+                let id = fields
+                    .remove("id")
+                    .ok_or_else(|| ApiError::invalid("Choose a graphic symbol instance"))?;
+                let png = fields.remove("png");
+                if !fields.is_empty() || png.as_deref().is_some_and(|value| value != "true") {
+                    return Err(ApiError::invalid("Unexpected Draw detach preview argument"));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                if png.is_some() {
+                    let (bytes, _) = snapshot
+                        .document
+                        .render_detach_symbol_preview(&id)
+                        .map_err(render_error)?;
+                    return Ok(response(StatusCode::OK, PNG, bytes));
+                }
+                let mut result = snapshot
+                    .document
+                    .preview_detach_symbol(&id)
                     .map_err(render_error)?;
                 result["revision"] = json!(revision);
                 Ok(json_reply(StatusCode::OK, result))

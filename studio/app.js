@@ -847,7 +847,7 @@ function mount() {
     ${StencilEditor.markup()}
     <aside id="inspector" aria-label="Inspector" tabindex="-1"></aside>
   </div>
-  ${videoTransport()}${drawScenesMarkup()}${drawShiftKeysMarkup()}${symbolLibraryMarkup()}${videoCompositionDialog()}${layoutSuggestionDialog()}
+  ${videoTransport()}${drawScenesMarkup()}${drawShiftKeysMarkup()}${symbolLibraryMarkup()}${DrawSymbolDetach.markup()}${videoCompositionDialog()}${layoutSuggestionDialog()}
   <footer class="foot"><div class="cluster">${icon('hard-drive')}<span id="rev"></span></div>${separator}
     <span class="cluster location">${icon('layers')}<span id="count"></span></span>
     <label id="board-switcher" class="cluster" hidden>${icon('frame')}<select aria-label="Active artboard" id="active-board"></select></label>
@@ -1405,6 +1405,23 @@ function mount() {
   MotionStudio.bind()
   ExpressionStudio.bind()
   setupSymbolStudio()
+  DrawSymbolDetach.setup({
+    context:()=>({active:mode==='draw' && !!doc,ready:!busy&&!drag&&!pen,
+      project:projectPrefix,revision:doc?.revision,id:doc?.selection}),
+    read:async (s,png)=>{
+      const url=s.project+'/draw-detach-symbol?'+new URLSearchParams({revision:s.revision,id:s.id,...(png?{png:true}:{})})
+      if(!png) return request(url,{cache:'no-store',signal:s.controller.signal})
+      const response=await fetch(url,{cache:'no-store',signal:s.controller.signal})
+      if(!response.ok) {
+        const message=await response.json().catch(()=>null)
+        throw new Error(message?.error || 'The detach image could not be verified.')
+      }
+      return response.blob()
+    },
+    apply:(id,revision,reportError)=>apply([{op:'detach_symbol',id}],revision,reportError),
+    focus:id=>{focusGroup(id);say('Symbol detached into editable artwork.')},
+    restoreFocus:()=>focusControl($('#draw-symbol-detach-open')),
+  })
   setupDrawScenes()
   setupDrawShiftKeys()
   setupCompositionEditor()
@@ -6114,6 +6131,8 @@ function properties(layer) {
     ${toggle(layer, 'locked')}${toggle(layer, 'visible')}</div>
     ${mode==='draw' && layer.kind==='rectangle' && !parents.has(layer.id) ? `<div class="block">
       <button type="button" id="split-grid-open" data-action="split-grid" aria-haspopup="dialog" ${itemLocked(layer)||!layer.visible?'disabled':''}>Split into grid…</button></div>`:''}
+    ${mode==='draw' && layer.instance && layer.instance.source_origin==null
+      ? `<div class="block"><button type="button" id="draw-symbol-detach-open" data-action="draw-symbol-detach" aria-haspopup="dialog" ${itemLocked(layer)?'disabled':''}>Detach symbol…</button></div>` : ''}
     ${mode==='draw' && layer.kind==='path' && !layer.typography && !parents.has(layer.id)
       ? `<div class="block"><button type="button" id="draw-motion-guide-toggle" data-action="draw-motion-guide:${escape(layer.id)}" aria-pressed="${Boolean(layer.guide)}" ${itemLocked(layer)?'disabled':''}>
         ${layer.guide?'Use as artwork':'Use as motion guide'}</button>
@@ -6155,6 +6174,7 @@ function syncWorkspace() {
   const name = workspaceTitle()
   if (doc) syncDrawSimilar()
   DrawSelectionSets.sync()
+  DrawSymbolDetach.sync()
   $('#editor').dataset.workspace = mode
   $('#workspace-name').textContent = name
   $('#font-collections-open').hidden=!supportsType()
@@ -36948,6 +36968,7 @@ function update(next) {
   syncAudioClipGain()
   syncDrawSimilar()
   DrawSelectionSets.sync()
+  DrawSymbolDetach.sync()
   openPluginBounce?.checkSource()
   slideMediaPanel?.syncPreview()
   slidePlayer?.sync()
@@ -38852,6 +38873,7 @@ document.addEventListener('click', async event => {
   else if (['add-board', 'lock-board', 'earlier-board', 'later-board', 'remove-board', 'review-board', 'discard-board'].includes(action)) boardAction(action)
   else if (action === 'layer') layerChange(value)
   else if (action === 'draw-find-similar') openDrawSimilar(control)
+  else if (action === 'draw-symbol-detach') DrawSymbolDetach.open()
   else if (action === 'draw-selection-sets') DrawSelectionSets.open(control.closest('#inspector') ? '#inspector' : '#layers')
   else if (action === 'group-mode') {
     if (busy) return

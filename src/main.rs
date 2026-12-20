@@ -13,6 +13,7 @@ mod compound_cli;
 mod discovery_cli;
 mod docs_cli;
 mod draw_animation_import_cli;
+mod draw_detach_cli;
 mod draw_grid_cli;
 mod draw_perspective_cli;
 mod draw_scenes_cli;
@@ -313,6 +314,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         && let Some(description) = draw_perspective_cli::describe(verb)
     {
         return Ok(description);
+    }
+    if workspace == Workspace::Draw && draw_detach_cli::VERBS.contains(&verb) {
+        return Ok(draw_detach_cli::describe(verb));
     }
     if workspace == Workspace::Draw && draw_selection_sets_cli::VERBS.contains(&verb) {
         return Ok(draw_selection_sets_cli::describe(verb));
@@ -4475,6 +4479,7 @@ fn command_verbs(workspace: Workspace) -> impl Iterator<Item = &'static str> {
                 .chain(draw_shift_keys_cli::VERBS.iter().copied())
                 .chain(draw_similar_cli::VERBS.iter().copied())
                 .chain(draw_selection_sets_cli::VERBS.iter().copied())
+                .chain(draw_detach_cli::VERBS.iter().copied())
                 .filter(move |_| workspace == Workspace::Draw),
         )
 }
@@ -5871,6 +5876,7 @@ fn run() -> Result<Option<Value>> {
                         .chain(draw_shift_keys_cli::VERBS.iter().copied())
                         .chain(draw_similar_cli::VERBS.iter().copied())
                         .chain(draw_selection_sets_cli::VERBS.iter().copied())
+                        .chain(draw_detach_cli::VERBS.iter().copied())
                         .any(|value| value == verb)
                 || workspace == Workspace::Canvas
                     && canvas::publication::verbs().any(|value| value == verb)) =>
@@ -5926,6 +5932,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Docs && docs_cli::freeze::VERBS.contains(&input[0].as_str()) {
         return docs_cli::freeze::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Draw && draw_detach_cli::VERBS.contains(&input[0].as_str()) {
+        return draw_detach_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Draw && draw_selection_sets_cli::VERBS.contains(&input[0].as_str()) {
         return draw_selection_sets_cli::run(&input[0], &input[1..]);

@@ -14,6 +14,7 @@ use crate::{
 use super::{LayerSpan, Timeline};
 
 pub(crate) mod compositions;
+pub(crate) mod detach;
 mod expand;
 pub(crate) mod scenes;
 

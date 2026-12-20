@@ -89,17 +89,7 @@ impl Expander<'_> {
                 source.layers.push(mask);
                 members.last().expect("mask was added").clone()
             });
-            let transform = layer
-                .transform
-                .unwrap_or(Matrix::IDENTITY)
-                .compose(Matrix([
-                    layer.width / definition.width,
-                    0.0,
-                    0.0,
-                    layer.height / definition.height,
-                    layer.x,
-                    layer.y,
-                ]))?;
+            let transform = instance_transform(&layer, definition)?;
             layers.extend(source.layers);
             scene.groups.extend(source.groups);
             scene
@@ -137,6 +127,20 @@ impl Expander<'_> {
         }
         Ok(roots)
     }
+}
+
+pub(super) fn instance_transform(
+    layer: &Layer,
+    definition: &super::Definition,
+) -> Result<Matrix, String> {
+    layer.transform.unwrap_or(Matrix::IDENTITY).compose(Matrix([
+        layer.width / definition.width,
+        0.0,
+        0.0,
+        layer.height / definition.height,
+        layer.x,
+        layer.y,
+    ]))
 }
 
 pub(super) fn group_from_instance(
