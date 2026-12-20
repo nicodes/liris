@@ -8218,6 +8218,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/photo-depth.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/texture-mask-bitmap.js" => (
+            include_bytes!("../studio/texture-mask-bitmap.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/stencil-placement.js" => (
             include_bytes!("../studio/stencil-placement.js"),
             "text/javascript; charset=utf-8",

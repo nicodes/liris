@@ -682,7 +682,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             let (args, output) = if export {(vec![argument("output","png-file-or-stdout",true)]," roughness.png")} else {(vec![],"")};
             (args, options, syntax,format!("scene.json{output} --material Stone --tile 1001 --channel roughness{example}"))
         }
-        "add-texture-mask" | "set-texture-mask" | "copy-texture-mask" | "paint-texture-mask" | "invert-texture-mask"
+        "add-texture-mask" | "set-texture-mask" | "copy-texture-mask" | "import-texture-mask" | "paint-texture-mask" | "invert-texture-mask"
         | "clear-texture-mask" | "remove-texture-mask" | "export-texture-mask" => {
             let mut options = vec![option("material","exact-material-name",true),option("tile","udim-integer",true),option("layer","texture-layer-id",true)];
             let mut args = vec![];
@@ -698,6 +698,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     options.push(option("replace","true|false",false));
                     "--material NAME --tile UDIM --source-layer ID --layer ID [--replace BOOL] --if-revision N"
                 }
+                "import-texture-mask" => {
+                    args.push(argument("source","png-file-or-stdin",true));
+                    options.push(option("replace","true|false",false));
+                    "PNG|- --material NAME --tile UDIM --layer ID [--replace BOOL] --if-revision N"
+                }
                 "paint-texture-mask" => {
                     options.extend(photo::stamp_options(verb));
                     options.push(option("value","number-0-through-1",false));
@@ -712,6 +717,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             let (prefix, suffix) = match verb {
                 "add-texture-mask" | "set-texture-mask" => (""," --background white"),
                 "copy-texture-mask" => (""," --source-layer ink --if-revision 4"),
+                "import-texture-mask" => (" mask.png"," --if-revision 4"),
                 "paint-texture-mask" => (""," --points '[[4.5,4.5]]' --value 0.5"),
                 "export-texture-mask" => (" mask.png",""),
                 _ => ("",""),
@@ -2511,6 +2517,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     | "path-sequence"
                     | "inspect-path"
                     | "copy-texture-mask"
+                    | "import-texture-mask"
                     | "preview-split-placement"
             ),
         ));
@@ -3214,6 +3221,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "add-texture-mask"
         | "set-texture-mask"
         | "copy-texture-mask"
+        | "import-texture-mask"
         | "paint-texture-mask"
         | "invert-texture-mask"
         | "clear-texture-mask"
@@ -6607,6 +6615,7 @@ fn run() -> Result<Option<Value>> {
             | "detach-motion-guide"
             | "set-guide"
             | "set-texture"
+            | "import-texture-mask"
             | "export-texture"
             | "export-texture-mask"
             | "export-texture-channel"
@@ -6741,6 +6750,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Video && video::title_holds::VERBS.contains(&op.as_str()) {
         return video::title_holds::run(&project, &op, args, expected);
+    }
+    if workspace == Workspace::Sculpt && op == "import-texture-mask" {
+        return sculpt_cli::mask_bitmap::run(&project, args, expected).map(Some);
     }
     let read_only = matches!(
         op.as_str(),

@@ -21,6 +21,7 @@ pub(crate) mod decal;
 pub(crate) mod density;
 pub(crate) mod geometry;
 pub(crate) mod lighting;
+pub(crate) mod mask_bitmap;
 pub(crate) mod modifiers;
 pub(crate) mod motion_review;
 pub(crate) mod organic;
@@ -205,6 +206,7 @@ pub(super) const VERBS: &[&str] = &[
     "add-texture-mask",
     "set-texture-mask",
     "copy-texture-mask",
+    "import-texture-mask",
     "paint-texture-mask",
     "invert-texture-mask",
     "clear-texture-mask",
@@ -1055,7 +1057,7 @@ fn texture_layer_fields(verb: &str, fields: Vec<(&str, &str)>) -> Result<Value> 
                 json!(value)
             }
             ("copy-texture-mask", "--source-layer") => json!(value),
-            ("copy-texture-mask", "--replace") => json!(
+            ("copy-texture-mask" | "import-texture-mask", "--replace") => json!(
                 value
                     .parse::<bool>()
                     .map_err(|_| "--replace requires true or false")?
@@ -1214,6 +1216,7 @@ pub(super) fn texture_mask_help() -> Value {
         "limits":{"layers_per_tile":liris::SCULPT_TEXTURE_MAX_LAYERS,"mask_pixels_count_against_texture_budget":true,"texture_pixel_budget":liris::SCULPT_TEXTURE_MAX_PIXELS},
         "behavior":"A texture layer has at most one editable mask. Painting adds a scalar amount of white. Erase removes coverage and exposes the background. Disabled masks and hidden layers cannot be painted.",
         "copy":"Copy from another layer of the same material and tile. The source and destination keep independent edits. Packed 16-bit values, coverage, background and enabled state are preserved. An existing destination mask requires --replace true and every copy requires --if-revision.",
+        "bitmap_import":"Import a grayscale PNG matching the tile dimensions, up to 16 MiB. Alpha, transparency, animation and embedded color profiles are unsupported. Row order and 16-bit codes are preserved, and 8-bit codes are multiplied by 257. A replacement keeps the destination mask background and enabled state. Requires --if-revision and --replace true if occupied.",
         "inversion":"Inversion changes painted values and the background in one edit. Clear removes painted coverage while keeping the background.",
         "export":"Exports the evaluated whole tile as 16-bit grayscale PNG, including outside UV coverage. Disabled masks cannot be exported.",
         "route":"GET [PROJECT_PREFIX]/texture-mask.png?revision=N&material=NAME&tile=UDIM&layer=ID",
@@ -1295,6 +1298,7 @@ pub(super) fn texture_mask_example(verb: &str) -> Value {
         "add-texture-mask" => example["background"] = json!("white"),
         "set-texture-mask" => example["enabled"] = json!(false),
         "copy-texture-mask" => example["source_layer"] = json!("ink"),
+        "import-texture-mask" => example["image_data"] = json!("STANDARD_PADDED_BASE64_PNG"),
         "paint-texture-mask" => return texture_mask_help()["paint_example"].clone(),
         _ => {}
     }

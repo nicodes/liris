@@ -15,7 +15,8 @@ pub(crate) use layers::TextureDecalEdit;
 pub use layers::TextureLayerPoint;
 pub(crate) use layers::{
     AddTextureLayer, AddTextureMask, Channel, CopyTextureMask, DuplicateTextureLayer,
-    FillTextureChannel, MaskEdit, SetTextureLayer, SetTextureMask, validate_composites,
+    FillTextureChannel, ImportTextureMask, MaskEdit, SetTextureLayer, SetTextureMask,
+    validate_composites,
 };
 
 /// Maximum width or height of a Sculpt texture.

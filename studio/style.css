@@ -2178,6 +2178,7 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 
 #sculpt-mask-controls{border-top:1px solid var(--line);margin:8px 0 0;padding-top:8px}
 #sculpt-mask-controls h4{margin:0 0 5px;font-size:12px}
+#sculpt-mask-bitmap-file{width:100%;min-width:0}
 #sculpt-mask-copy-controls:not([hidden]){display:grid;gap:5px;margin-top:6px;min-width:0}
 #sculpt-mask-copy-controls button{justify-self:start}
 .sculpt-mask-options{display:flex;align-items:end;gap:5px}

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 13e1519dff807e4c6d18e20ec825a671643230fd61bb3cd3909644b9a6bf682c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f16d348e5099812824c4915595a5ec104d5967f39e13ad05ad1e0fb488cd1249 -->
 
 # Liris
 
@@ -5904,6 +5904,18 @@ liris sculpt remove-texture-mask reopened-model.json --material Default --tile 1
 The CLI takes a linear `--value` from 0 to 1, defaulting to 1. The other brush settings and pixel coordinates match `paint-texture`. A mask changes the layer’s contribution to the composite without changing its paint. Changing the background preserves painted areas. Inverting changes both the background and painted values. Clearing keeps the current background. Disabling bypasses the mask and keeps it for later.
 
 **Download mask** and `export-texture-mask` save the enabled mask across the entire tile as a 16-bit grayscale PNG. Use `-` for standard output. A mask counts as another tile image toward the texture pixel limit, even when disabled.
+
+### Import a texture layer bitmap mask
+
+Open **Textures → Paint texture**, choose the layer and open **Mask → Import bitmap mask**. Choose a grayscale PNG with the selected tile’s exact dimensions. For a layer that already has a mask, choose **Replace the selected layer’s mask**. The import is one undoable edit. The bitmap remains editable with the mask brush, eraser, invert and clear controls.
+
+```text
+liris sculpt import-texture-mask scene.json scan.png --material Stone --tile 1001 --layer base --if-revision 3
+liris sculpt import-texture-mask scene.json - --material Stone --tile 1001 --layer base --replace true --if-revision 4 < replacement.png
+liris sculpt export-texture-mask scene.json mask.png --material Stone --tile 1001 --layer base --if-revision 5
+```
+
+Use an 8-bit or 16-bit grayscale PNG up to 16 MiB. Liris keeps row order and exact 16-bit codes, and multiplies each 8-bit code by 257. It treats the values as scalar mask values without color conversion. Alpha, PNG transparency, animation, embedded color profiles and resizing are unsupported. A new mask is enabled with a black erase background. Replacement keeps the previous background and enabled setting. **Download mask** and the CLI exporter write the evaluated enabled mask as 16-bit grayscale, including pixels outside UV coverage. CLI export accepts a dash for stdout and refuses to overwrite an existing path.
 
 ### Copy a texture layer mask
 

@@ -1,3 +1,6 @@
+mod bitmap;
+pub(crate) use bitmap::ImportTextureMask;
+
 use serde::{Deserialize, Serialize};
 
 use super::{

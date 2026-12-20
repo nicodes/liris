@@ -655,7 +655,7 @@ fn decode_error(error: png::DecodingError) -> String {
     format!("invalid PNG: {error}")
 }
 
-fn check_chunks(bytes: &[u8], stored: bool) -> Result<(), String> {
+pub(crate) fn check_chunks(bytes: &[u8], stored: bool) -> Result<(), String> {
     if bytes.len() > PNG_IMPORT_MAX_BYTES {
         return Err("PNG exceeds the 16 MiB asset byte limit".into());
     }

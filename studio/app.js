@@ -32856,6 +32856,7 @@ function sculptMaskPanel() {
       </label>
       <button type="button" id="sculpt-mask-copy">Copy to selected layer</button>
     </div>
+    ${sculptMaskBitmapPanel()}
     <p class="muted" id="sculpt-mask-hint"></p>
     <p id="sculpt-mask-status" role="status" hidden></p>
   </section>`
@@ -32924,6 +32925,7 @@ function syncSculptMask(editor,layer,blocked) {
     !mask.enabled?'Enable the mask to view, paint or download it.':
       target?'White reveals, black hides. Erasing restores the background.':'Paint color or switch to the mask. Use Composite to view the masked texture.'
   syncSculptMaskCopy(editor,layer,blocked)
+  syncSculptMaskBitmap(editor,layer,blocked)
   const status=$('#sculpt-mask-status')
   status.textContent=editor.maskStatus ?? ''
   status.hidden=!status.textContent
@@ -33618,6 +33620,7 @@ function setupSculptTextureEditor() {
   const dialog = $('#sculpt-texture-editor'), canvas = $('#sculpt-paint-canvas')
   setupSculptLayerControls()
   setupSculptTextureMasks()
+  setupSculptMaskBitmap()
   setupSculptTextureChannels()
   SculptTexturePicks.setup({
     context:()=>({editor:textureEditor,texture:currentEditorSlot()?.texture,project:projectPrefix,revision:doc?.revision}),

@@ -1684,6 +1684,7 @@ enum Change {
     },
     AddTextureMask(sculpt::texture::AddTextureMask),
     CopyTextureMask(sculpt::texture::CopyTextureMask),
+    ImportTextureMask(sculpt::texture::ImportTextureMask),
     SetTextureMask(sculpt::texture::SetTextureMask),
     FillTextureChannel(sculpt::texture::FillTextureChannel),
     PaintTextureChannel(raster::TextureChannelStroke),
@@ -2345,6 +2346,7 @@ impl Change {
             | Self::FlattenTexture { .. }
             | Self::AddTextureMask(_)
             | Self::CopyTextureMask(_)
+            | Self::ImportTextureMask(_)
             | Self::SetTextureMask(_)
             | Self::FillTextureChannel(_)
             | Self::PaintTextureChannel(_)
@@ -3725,6 +3727,7 @@ impl Document {
             }
             Change::AddTextureMask(args) => self.add_texture_mask(args, processed_pixels)?,
             Change::CopyTextureMask(args) => self.copy_texture_mask(args, processed_pixels)?,
+            Change::ImportTextureMask(args) => self.import_texture_mask(args, processed_pixels)?,
             Change::SetTextureMask(args) => self.set_texture_mask(args, processed_pixels)?,
             Change::FillTextureChannel(args) => {
                 self.fill_texture_channel(args, processed_pixels)?

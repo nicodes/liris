@@ -3888,12 +3888,15 @@ impl ProjectFile {
                     ));
                 }
                 if expected_revision.is_none()
-                    && changes
-                        .iter()
-                        .any(|change| matches!(change, Change::CopyTextureMask(_)))
+                    && changes.iter().any(|change| {
+                        matches!(
+                            change,
+                            Change::CopyTextureMask(_) | Change::ImportTextureMask(_)
+                        )
+                    })
                 {
                     return Err(ProjectError::InvalidEdit(
-                        "Copying a texture mask requires an expected revision".into(),
+                        "Copying or importing a texture mask requires an expected revision".into(),
                     ));
                 }
                 if expected_revision.is_none()
