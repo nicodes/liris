@@ -502,6 +502,7 @@ pub(super) fn help() -> Value {
         "edit":"POST [PROJECT_PREFIX]/apply with revision and edit_slide_timing",
         "commands":crate::docs_cli::deck_timing::VERBS});
     help["slide_links"] = json!({"read":"GET [PROJECT_PREFIX]/slide-links?revision=N&slide=ID","edit":"POST [PROJECT_PREFIX]/apply with revision and edit_slide_links","commands":crate::slide_links_cli::VERBS});
+    help["slide_comments"] = json!({"read":"GET [PROJECT_PREFIX]/slide-comments?revision=N[&slide=ID]","edit":"POST [PROJECT_PREFIX]/apply with revision and edit_slide_comments","commands":crate::slide_comments_cli::VERBS});
     help["path_simplification"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-simplify-path",
         "edit":"POST [PROJECT_PREFIX]/simplify-path",
@@ -1786,6 +1787,7 @@ impl Studio {
                 | "slide-arrangement"
                 | "slide-media"
                 | "slide-links"
+                | "slide-comments"
                 | "slide-playback"
                 | "slide-layer.png"
                 | "slide-clip"
@@ -1983,6 +1985,27 @@ impl Studio {
                 .map_err(render_error)?;
                 data["revision"] = json!(revision);
                 Ok(json_reply(StatusCode::OK, data))
+            }
+            "slide-comments" => {
+                let (revision, mut fields) = revision_query_fields(query, "Slide comments")?;
+                let slide = fields.remove("slide");
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected slide comments query options"));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let mut read = snapshot
+                    .document
+                    .read_slide_comments(slide.as_deref(), None)
+                    .map_err(render_error)?;
+                read["revision"] = json!(revision);
+                Ok(json_reply(StatusCode::OK, read))
             }
             "slide-masters" => {
                 let (revision, mut fields) = revision_query_fields(query, "Slide masters")?;
@@ -8383,6 +8406,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/stencil.js" => (
             include_bytes!("../studio/stencil.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/slide-comments.js" => (
+            include_bytes!("../studio/slide-comments.js"),
             "text/javascript; charset=utf-8",
         ),
         "/slide-links.js" => (

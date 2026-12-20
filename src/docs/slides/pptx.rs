@@ -150,6 +150,13 @@ impl Document {
             .iter()
             .map(|slide| slide.id.as_str())
             .collect::<HashSet<_>>();
+        if deck
+            .comments
+            .iter()
+            .any(|thread| ids.contains(thread.slide.as_str()))
+        {
+            return Err("editable PowerPoint export cannot preserve local slide comments. Select slides without review threads or export a presentation PDF.".into());
+        }
         let mut omitted = 0;
         let included =
             |link: &super::links::Link| link.slide_id.as_deref().is_none_or(|id| ids.contains(id));

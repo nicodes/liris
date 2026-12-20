@@ -48,6 +48,7 @@ mod sculpt_cli;
 mod selection_cli;
 mod sketch_cli;
 mod sketch_dxf_cli;
+mod slide_comments_cli;
 mod slide_links_cli;
 mod slide_media_cli;
 mod stencil_cli;
@@ -456,6 +457,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| master_cli::describe(verb))
             .or_else(|| slide_media_cli::describe(verb))
             .or_else(|| slide_links_cli::describe(verb))
+            .or_else(|| slide_comments_cli::describe(verb))
     {
         return Ok(value);
     }
@@ -6141,6 +6143,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Docs && docs_cli::compare::VERBS.contains(&input[0].as_str()) {
         return docs_cli::compare::run(&input[0], &input[1..]).map(Some);
+    }
+    if workspace == Workspace::Docs && slide_comments_cli::VERBS.contains(&input[0].as_str()) {
+        return slide_comments_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Docs && slide_links_cli::VERBS.contains(&input[0].as_str()) {
         return slide_links_cli::run(&input[0], &input[1..]);

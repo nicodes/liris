@@ -46555,3 +46555,154 @@ fn report_sources_render_revisioned_citations_and_linked_bibliography() {
         preview["source_read"]
     );
 }
+
+#[test]
+fn slide_comments_preserve_anchors_and_keep_review_out_of_exports() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("docs", args);
+    let revision = || docs(&["inspect", PROJECT])["revision"].to_string();
+    let apply = |edit: &str| {
+        docs(&[
+            "edit-slide-comments",
+            PROJECT,
+            "--edit",
+            edit,
+            "--if-revision",
+            &revision(),
+        ])
+    };
+    let threads = || docs(&["read-slide-comments", PROJECT, "--if-revision", &revision()]);
+    docs(&["new", PROJECT]);
+    docs(&[
+        "add-slide",
+        PROJECT,
+        "harbor",
+        "--title",
+        "Breakwater staffing",
+    ]);
+    docs(&[
+        "add-slide",
+        PROJECT,
+        "schedule",
+        "--title",
+        "Pilot schedule",
+    ]);
+    docs(&["render-slide", PROJECT, "harbor", "plain.png"]);
+    docs(&["export-slides", PROJECT, "plain.pdf"]);
+    let initial = revision();
+
+    for verb in ["read-slide-comments", "edit-slide-comments"] {
+        assert_eq!(docs(&["describe", verb])["requires_revision"], true);
+    }
+    let first = r#"{"action":"add","id":"roster","slide":"harbor","point":[320,140],"author":"Mira","text":"Verify the staffing note."}"#;
+    let second = r#"{"action":"add","id":"tide","slide":"schedule","point":[88,70],"author":"Parker","text":"Use the tidal slot."}"#;
+    let reply = r#"{"action":"reply","id":"roster","author":"Parker","text":"The evening roster confirms it."}"#;
+    let resolve = r#"{"action":"set-resolved","id":"roster","resolved":true}"#;
+    let reopen = r#"{"action":"set-resolved","id":"roster","resolved":false}"#;
+    let remove = r#"{"action":"remove","id":"tide"}"#;
+    apply(first);
+    apply(reply);
+    apply(second);
+    apply(resolve);
+    let snapshot = fs::read(workspace.0.join(PROJECT)).unwrap();
+    reject(&[
+        "edit-slide-comments",
+        PROJECT,
+        "--edit",
+        reply,
+        "--if-revision",
+        &revision(),
+    ]);
+    reject(&[
+        "edit-slide-comments",
+        PROJECT,
+        "--edit",
+        reopen,
+        "--if-revision",
+        &initial,
+    ]);
+    reject(&[
+        "edit-slide-comments",
+        PROJECT,
+        "--edit",
+        first,
+        "--if-revision",
+        &revision(),
+    ]);
+    reject(&[
+        "edit-slide-comments",
+        PROJECT,
+        "--edit",
+        r#"{"action":"move-pin","id":"roster","point":[961,0]}"#,
+        "--if-revision",
+        &revision(),
+    ]);
+    reject(&["remove-slide", PROJECT, "harbor"]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), snapshot);
+
+    let review = threads();
+    assert_eq!(review["threads"][0]["point"], json!([320.0, 140.0]));
+    assert_eq!(review["threads"][0]["author"], "Mira");
+    assert_eq!(review["threads"][0]["resolved"], true);
+    assert_eq!(review["threads"][0]["replies"][0]["author"], "Parker");
+    assert_eq!(
+        docs(&[
+            "read-slide-comments",
+            PROJECT,
+            "--from",
+            "roster",
+            "--direction",
+            "next",
+            "--if-revision",
+            &revision()
+        ])["target"]["slide"],
+        "schedule"
+    );
+    assert!(
+        docs(&[
+            "read-slide-comments",
+            PROJECT,
+            "--from",
+            "tide",
+            "--direction",
+            "next",
+            "--if-revision",
+            &revision()
+        ])["target"]
+            .is_null()
+    );
+    apply(reopen);
+    assert_eq!(threads()["threads"][0]["resolved"], false);
+    docs(&["export-slides", PROJECT, "reviewed.pdf"]);
+    assert_eq!(
+        fs::read(workspace.0.join("plain.pdf")).unwrap(),
+        fs::read(workspace.0.join("reviewed.pdf")).unwrap()
+    );
+    docs(&["duplicate-slide", PROJECT, "harbor", "copy"]);
+    assert_eq!(threads()["threads"].as_array().unwrap().len(), 2);
+    docs(&["move-slide", PROJECT, "schedule", "0"]);
+    assert_eq!(threads()["threads"][0]["id"], "tide");
+    docs(&["undo", PROJECT]);
+    assert_eq!(threads()["threads"][0]["id"], "roster");
+
+    assert!(
+        !docs(&["slides", PROJECT, "--visible"])
+            .to_string()
+            .contains("staffing note")
+    );
+    assert!(docs(&["slides", PROJECT]).get("comments").is_none());
+    docs(&["render-slide", PROJECT, "harbor", "reviewed.png"]);
+    assert_eq!(
+        fs::read(workspace.0.join("plain.png")).unwrap(),
+        fs::read(workspace.0.join("reviewed.png")).unwrap()
+    );
+    reject(&["export-slides", PROJECT, "reviewed.pptx"]);
+    assert!(!workspace.0.join("reviewed.pptx").exists());
+    docs(&["export-slides", PROJECT, "copy.pptx", "--slides", "2"]);
+    apply(remove);
+    docs(&["remove-slide", PROJECT, "schedule"]);
+    docs(&["undo", PROJECT]);
+    docs(&["undo", PROJECT]);
+    assert_eq!(threads()["threads"][1]["id"], "tide");
+}

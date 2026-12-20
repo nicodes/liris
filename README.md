@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f27b3afdfb5005b4db5bce6b5a6e68fbf29931beba17b44d655271d00410af6f -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0e6f6c6a92a9ede49629e7f57ecef0f1b626b1bcb0c42585d013fb24b35ad47a -->
 
 # Liris
 
@@ -6719,6 +6719,21 @@ liris docs export-slides trails.json - --format gif --slides 1,3 > highlights.gi
 GIF export skips hidden slides by default and always leaves out speaker notes. Count slides from 1 in the full deck, including hidden slides. The range `3,1-2` plays slide 3 first, followed by slides 1 and 2. Reversed endpoints expand in ascending order. Repeated numbers keep their first occurrence. Select at least one slide that will be included.
 
 The default is 960 × 540, five seconds per slide, looping forever. Use `--once` for a single play. Set `--width` from 16 to 3840 pixels or choose `small`, `medium`, `large` or `extra-large` for 640, 960, 1280 or 1920 pixels. The height follows the widescreen aspect ratio. Durations from 0.1 to 600 seconds round to the nearest hundredth of a second. The total frame area is limited to 240 million pixels. Use a smaller width or fewer slides for longer decks.
+
+### Review slides with pinned comments
+
+Open **Docs → Slides → Comments**. Choose a slide and enter your display name and note. Click the preview to set the pin or edit **Pin X** and **Pin Y** with the keyboard. Coordinates are points on a 960 × 540 slide, measured from its top left.
+
+Add a pinned comment, then use the thread picker to reply, resolve, reopen or move its pin. **Previous comment** and **Next comment** follow deck order. **Go to reviewed slide** opens the active review slide in the editor. A saved comment stays with its slide when you reorder the deck. Copies start without review threads. Remove a thread before deleting the slide it reviews. Review actions can be undone.
+
+```text
+liris docs edit-slide-comments briefing.json --edit '{"action":"add","id":"roster","slide":"harbor","point":[320,140],"author":"Mira","text":"Verify the night roster."}' --if-revision 4
+liris docs edit-slide-comments briefing.json --edit '{"action":"reply","id":"roster","author":"Parker","text":"The watch is confirmed."}' --if-revision 5
+liris docs edit-slide-comments briefing.json --edit '{"action":"set-resolved","id":"roster","resolved":true}' --if-revision 6
+liris docs read-slide-comments briefing.json --slide harbor --if-revision 7
+```
+
+Both commands require the current revision. Use `--from ID --direction next` or `previous` for ordered navigation, with a null target at either end. Authors are user-supplied labels stored in the native project. Presenter and rendered PDF, image and GIF exports omit comments. Editable PowerPoint export refuses selections that include reviewed slides, including resolved threads. Export a clean slide selection or share the presentation PDF.
 
 ### Add a recurring footer and slide numbers
 

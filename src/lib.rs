@@ -1645,6 +1645,9 @@ enum Change {
         operation: SlideArrangement,
         target: SlideArrangeTarget,
     },
+    EditSlideComments {
+        edit: docs::CommentEdit,
+    },
     EditSlideMedia {
         edit: docs::MediaEdit,
     },
@@ -2356,6 +2359,7 @@ impl Change {
             | Self::EditSlideMaster { .. }
             | Self::EditSlideLinks { .. }
             | Self::ArrangeSlideObjects { .. }
+            | Self::EditSlideComments { .. }
             | Self::EditSlideMedia { .. }
             | Self::SetSlidePlayback { .. }
             | Self::EditSlideTiming { .. }
@@ -3739,6 +3743,7 @@ impl Document {
                 operation,
                 target,
             } => self.apply_slide_arrangement(&slide, &objects, operation, target)?,
+            Change::EditSlideComments { edit } => self.edit_slide_comments(edit)?,
             Change::EditSlideMedia { edit } => self.edit_slide_media(edit)?,
             Change::EditSlideAv { edit } => self.edit_slide_av(edit)?,
             Change::EditSlideTiming { edit } => self.edit_slide_timing(&edit)?,

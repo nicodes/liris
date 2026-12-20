@@ -8,6 +8,8 @@ use crate::present;
 
 pub(crate) mod arrange;
 mod artwork;
+mod comments;
+pub(crate) use comments::CommentEdit;
 pub(super) mod footer;
 pub(crate) mod links;
 mod masters;
@@ -75,6 +77,8 @@ pub(super) struct Deck {
     masters: masters::Masters,
     #[serde(default, skip_serializing_if = "footer::SlideFooter::is_default")]
     footer: footer::SlideFooter,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    comments: Vec<comments::Thread>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -257,6 +261,9 @@ impl Slide {
 }
 
 pub(crate) fn strip_media(deck: &mut Value) {
+    if let Some(deck) = deck.as_object_mut() {
+        deck.remove("comments");
+    }
     if let Some(slides) = deck["slides"].as_array_mut() {
         for slide in slides {
             if let Some(object) = slide.as_object_mut() {
@@ -308,6 +315,7 @@ impl Deck {
                 }
             }
         }
+        self.validate_comments(&ids)?;
         self.footer.validate()?;
         self.masters.validate(&self.slides)?;
         self.validate_media()?;
@@ -456,6 +464,9 @@ impl Document {
     pub(crate) fn remove_slide(&mut self, id: &str) -> Result<(), String> {
         let deck = self.deck_mut()?;
         let index = deck.index(id)?;
+        if deck.comments.iter().any(|thread| thread.slide == id) {
+            return Err("remove the slide's local review threads before deleting the slide".into());
+        }
         deck.slides.remove(index);
         for slide in &mut deck.slides {
             slide

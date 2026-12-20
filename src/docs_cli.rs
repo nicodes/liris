@@ -142,6 +142,8 @@ pub(super) const VERBS: &[&str] = &[
     "preview-slide-arrangement",
     "apply-slide-arrangement",
     "read-slide-links",
+    "read-slide-comments",
+    "edit-slide-comments",
     "set-slide-link",
     "remove-slide-link",
     "add-slide-rectangle",
@@ -1079,6 +1081,7 @@ pub(super) fn slide_help() -> Value {
         "limits":{"slides":liris::MAX_SLIDES,"title_utf8_bytes":liris::MAX_SLIDE_TITLE_BYTES,"body_utf8_bytes":liris::MAX_SLIDE_FIELD_BYTES,"secondary_utf8_bytes":liris::MAX_SLIDE_FIELD_BYTES,"notes_utf8_bytes":liris::MAX_SLIDE_FIELD_BYTES,"total_text_utf8_bytes":liris::MAX_DECK_TEXT_BYTES},
         "order":"Add appends unless --after is given. Duplicate inserts after its source. Move takes a zero-based final index.",
         "visible":"--visible excludes hidden slides and speaker notes.",
+        "review":"Local slide comments are revisioned separately from slide artwork. Presentation views and rendered PDF, images and GIF omit review content. Editable PowerPoint export refuses any selected slide with review threads.",
         "example":{"op":"add_slide","id":"opening","layout":"title","title":"Morning light"}
     })
 }

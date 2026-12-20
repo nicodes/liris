@@ -1228,6 +1228,19 @@ function mount() {
   setupType()
   setupSheets()
   setupSlides()
+  SlideComments.mount({
+    snapshot:()=>doc, prefix:()=>projectPrefix, slide:()=>slideId, request,
+    reload:reloadState, apply, history:(action,revision,report)=>edit(action,undefined,revision,report),
+    jump:id=>{
+      if (!deckSlides().some(slide=>slide.id===id)) return
+      slideId=id
+      slideMessage=''
+      panels()
+      updateSlidesPreview(true)
+      updateRoute()
+      document.querySelector('.slide-nav-item[aria-pressed=true]')?.focus({preventScroll:true})
+    },
+  })
   SlideLinks.mount({
     snapshot:()=>doc, prefix:()=>projectPrefix, slide:()=>slideId, request,
     reload:reloadState, apply, history:(action,revision,report)=>edit(action,undefined,revision,report),
@@ -30989,6 +31002,7 @@ function slidesStage() {
       <button id="slides-new" type="button">${icon('plus')}New slide</button>
       <button id="slides-footer-open" type="button" aria-haspopup="dialog">Footer</button>
       <button id="open-slide-masters" type="button" aria-haspopup="dialog">Masters</button>
+      <button id="open-slide-comments" type="button" aria-haspopup="dialog">Comments</button>
       <button id="open-slide-links" type="button" aria-haspopup="dialog">Links</button>
       <button id="open-slide-playback" type="button" aria-haspopup="dialog">Playback</button>
       <button id="open-slide-media" type="button" aria-haspopup="dialog">Slide objects</button>
@@ -31026,6 +31040,7 @@ function slidesStage() {
   ${SlideMedia.markup()}
   ${SlidePlayback.markup()}
   ${SlideLinks.markup()}
+  ${SlideComments.markup()}
   ${slidesImportDialog()}
   ${slidesOutlineDialog()}
   <dialog id="slides-present-dialog" aria-label="Slide presentation">
@@ -31136,6 +31151,7 @@ function renderSlides(left,right) {
   $('#slides-theme').value=deckTheme()
   $('#slides-theme').disabled=slideBusy || busy
   $('#slides-footer-open').disabled=slideBusy || busy
+  $('#open-slide-comments').disabled=slideBusy || busy || !current
   syncSlideFooter()
   $('#slides-new').disabled=slideBusy || busy || slides.length>=512
   $('#slides-present').disabled=!slides.some(slide=>!slide.hidden)
