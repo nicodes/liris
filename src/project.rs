@@ -2897,6 +2897,22 @@ impl ProjectFile {
                         "Copying a texture mask requires an expected revision".into(),
                     ));
                 }
+                if expected_revision.is_none()
+                    && changes.iter().any(|change| {
+                        matches!(
+                            change,
+                            Change::EditStencil {
+                                edit: crate::StencilEdit::SetMat { .. }
+                                    | crate::StencilEdit::RemoveMat { .. }
+                                    | crate::StencilEdit::AssignMat { .. }
+                            }
+                        )
+                    })
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Manual stencil mat edits require an expected revision".into(),
+                    ));
+                }
                 let edited = project
                     .document
                     .edited_changes(changes.into_iter().map(Ok))

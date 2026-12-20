@@ -3213,6 +3213,10 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
   background: #f4efdf;
   border: 1px solid #938b7a;
 }
+#stencil-production-mats{min-width:0;display:grid;gap:.45rem}
+#stencil-production-mats form{display:grid;gap:.4rem;min-width:0;margin:.4rem 0}
+#stencil-production-mat-draft{width:100%;max-height:20vh;border-radius:6px;background:#fff}
+#stencil-production-mat-status{margin:.35rem 0}
 #stencil-production-map { max-height: 25vh; }
 #stencil-production-dialog [hidden] { display: none !important; }
 #stencil-production-error { border-inline-start: .2rem solid #e27676; padding-inline-start: .5rem; }

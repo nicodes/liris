@@ -16,18 +16,30 @@ const MAX_POSSIBLE_INTERSECTIONS: usize = 65_536;
 const MITER_LIMIT: f64 = 4.0;
 
 pub(super) fn cut_paths(stencil: &Stencil) -> Result<(Vec<CutPath>, TopologyChanges), String> {
-    let mut budget = if stencil.production.kerf > 0.0 {
+    let indexes: Vec<_> = (0..stencil.shapes.len()).collect();
+    cut_paths_for(stencil, &indexes, &mut flatten_budget(stencil))
+}
+
+pub(super) fn flatten_budget(stencil: &Stencil) -> usize {
+    if stencil.production.kerf > 0.0 {
         MAX_STENCIL_KERF_VERTICES
     } else {
         MAX_STENCIL_COMMANDS
-    };
+    }
+}
 
-    let mut shapes = Vec::with_capacity(stencil.shapes.len());
-    for shape in &stencil.shapes {
+pub(super) fn cut_paths_for(
+    stencil: &Stencil,
+    indexes: &[usize],
+    budget: &mut usize,
+) -> Result<(Vec<CutPath>, TopologyChanges), String> {
+    let mut shapes = Vec::with_capacity(indexes.len());
+    for &index in indexes {
+        let shape = &stencil.shapes[index];
         let mut rings = Vec::with_capacity(shape.contours.len());
         for contour in &shape.contours {
             let path = decode_path(&contour.path)?;
-            let points = flatten(&path, &mut budget)
+            let points = flatten(&path, budget)
                 .map_err(|error| format!("stencil contour {:?}: {error}", contour.id))?;
             if points.len() < 3 || area(&points).abs() <= EPSILON * EPSILON {
                 return Err(format!(
@@ -55,6 +67,13 @@ pub(super) fn cut_paths(stencil: &Stencil) -> Result<(Vec<CutPath>, TopologyChan
             StencilKerfMode::Separate => separate(&source, radius, &mut changes)?,
         }
     };
+    for hole in changes
+        .collapsed_holes
+        .iter_mut()
+        .chain(&mut changes.retained_holes)
+    {
+        hole.source_shape = indexes[hole.source_shape - 1] + 1;
+    }
     order(&mut rings);
     changes.prepared_paths = rings.len();
     let paths = rings

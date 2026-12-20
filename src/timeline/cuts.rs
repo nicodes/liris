@@ -133,6 +133,14 @@ impl Document {
             }) => {
                 return self.preview_note_tool(pattern, notes, *tool);
             }
+            Change::EditStencil {
+                edit:
+                    edit @ (crate::StencilEdit::SetMat { .. }
+                    | crate::StencilEdit::RemoveMat { .. }
+                    | crate::StencilEdit::AssignMat { .. }),
+            } => {
+                return self.preview_stencil_mat(edit.clone());
+            }
             Change::ApplyLayoutSuggestion(args) => return self.preview_layout_suggestion(args),
             Change::EditPhotoDimensions {
                 edit: crate::PhotoDimensionEdit::PerspectiveCrop { crop },

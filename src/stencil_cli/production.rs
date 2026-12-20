@@ -12,6 +12,11 @@ use super::{apply, pinned};
 
 pub(super) const VERBS: &[&str] = &[
     "set-stencil-production",
+    "set-stencil-mat",
+    "remove-stencil-mat",
+    "assign-stencil-mat",
+    "release-stencil-mat",
+    "preview-stencil-mat",
     "read-stencil-production",
     "export-stencil-sheet",
     "dry-run-stencil",
@@ -25,6 +30,7 @@ pub(crate) fn help() -> Value {
         "tiling":"The pitch is stock size minus overlap. Last sheets shrink to the design page edge. Crossing cut paths are clipped open, with no added boundary cuts. Neighboring sheets share geometry within their overlap.",
         "registration":"Optional brackets and overlap centerlines are separate visual SVG groups and DXF layers. The overlap centerline aligns at the same page coordinate on both sheets.",
         "dry_run":"Deterministic sheet-local paths with travel, cut lengths and geometric order. Closed contours include their closing edge. The motion geometry includes only the CUT layer. It has no operations for device setup or execution.",
+        "manual_mats":"Name stock mats with independent dimensions. Assign a stable piece ID from read-stencil-production; a piece contains one imported silhouette and all of its contours. Assigned pieces retain holes and are packed in source order without rotation, leaving 1 mm between their bounding boxes. Other pieces keep their automatic sheet layout. Empty manual mats do not produce cut sheets. Use the preview to check assignment or mat size conflicts.",
         "exchange":"SVG and DXF use the same flattened design geometry, with separate cut, registration and overlap groups or layers. DXF is a millimetre LWPOLYLINE drawing.",
         "limits":{"sheet_count":MAX_STENCIL_SHEETS,"kerf_mm":[0, MAX_STENCIL_KERF_MM],
             "max_kerf_input_vertices":MAX_STENCIL_KERF_VERTICES,"flatten_tolerance_mm":STENCIL_FLATTEN_MM},
@@ -52,6 +58,48 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             "FILE [--kerf MM] [--kerf-mode merge|separate] [--tiling single|tiles] [--tile-width MM --tile-height MM] [--overlap MM] [--registration BOOL]",
             "paper.json --kerf 0.8 --tile-width 36 --tile-height 30 --overlap 5 --registration true",
         ),
+        "set-stencil-mat" => (
+            vec![file],
+            vec![
+                option("mat", "mat-id", true),
+                option("width", "millimetres", true),
+                option("height", "millimetres", true),
+            ],
+            "FILE --mat ID --width MM --height MM",
+            "paper.json --mat blue-stock --width 70 --height 45",
+        ),
+        "remove-stencil-mat" => (
+            vec![file],
+            vec![option("mat", "empty-mat-id", true)],
+            "FILE --mat ID",
+            "paper.json --mat blue-stock",
+        ),
+        "assign-stencil-mat" => (
+            vec![file],
+            vec![
+                option("piece", "piece-id", true),
+                option("mat", "mat-id", true),
+            ],
+            "FILE --piece ID --mat ID",
+            "paper.json --piece contour-2 --mat blue-stock",
+        ),
+        "release-stencil-mat" => (
+            vec![file],
+            vec![option("piece", "piece-id", true)],
+            "FILE --piece ID",
+            "paper.json --piece contour-2",
+        ),
+        "preview-stencil-mat" => (
+            vec![file],
+            vec![
+                option("piece", "piece-id", false),
+                option("mat", "mat-id", false),
+                option("width", "millimetres", false),
+                option("height", "millimetres", false),
+            ],
+            "FILE (--piece ID [--mat ID] | --mat ID --width MM --height MM)",
+            "paper.json --piece contour-2 --mat blue-stock",
+        ),
         "read-stencil-production" => (
             vec![file],
             vec![sheet()],
@@ -75,10 +123,17 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         ),
         _ => return None,
     };
-    options.push(option("if-revision", "nonnegative-integer", false));
+    let guarded = verb.ends_with("-stencil-mat");
+    options.push(option("if-revision", "nonnegative-integer", guarded));
+    let revision = if guarded {
+        "--if-revision N"
+    } else {
+        "[--if-revision N]"
+    };
+    let example_revision = if guarded { " --if-revision 4" } else { "" };
     Some(json!({
-        "verb":verb,"syntax":format!("liris sculpt {verb} {syntax} [--if-revision N]"),
-        "arguments":arguments,"options":options,"examples":[format!("liris sculpt {verb} {example}")],
+        "verb":verb,"syntax":format!("liris sculpt {verb} {syntax} {revision}"),
+        "arguments":arguments,"options":options,"examples":[format!("liris sculpt {verb} {example}{example_revision}")],
         "production":help()
     }))
 }
@@ -103,6 +158,23 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         .map_err(|_| "Invalid revision")?;
     let project = ProjectFile::new(&args[0]);
     let snapshot = pinned(&project, revision)?;
+    if verb.ends_with("-stencil-mat") {
+        let revision = revision.ok_or("Manual stencil mat commands require --if-revision")?;
+        let edit = mat_edit(verb, &mut flags)?;
+        unknown(&flags)?;
+        let change = json!({"op":"edit_stencil","edit":edit});
+        let (mut result, revision) = if verb == "preview-stencil-mat" {
+            (snapshot.document.preview_edit(change)?, revision)
+        } else {
+            let saved = apply(&project, Some(revision), vec![change])?;
+            (
+                saved.document.read_stencil_production(None)?,
+                saved.revision,
+            )
+        };
+        result["revision"] = json!(revision);
+        return Ok(Some(result));
+    }
     if verb == "set-stencil-production" {
         let mut settings = snapshot.document.stencil_production_settings()?;
         edit_settings(&mut settings, flags)?;
@@ -161,6 +233,37 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     };
     result["revision"] = json!(snapshot.revision);
     Ok(Some(result))
+}
+
+fn mat_edit(verb: &str, flags: &mut BTreeMap<&str, &str>) -> Result<Value> {
+    if verb == "set-stencil-mat"
+        || (verb == "preview-stencil-mat" && !flags.contains_key("--piece"))
+    {
+        let id = flags.remove("--mat").ok_or("Specify --mat ID")?;
+        let width = finite_number(
+            flags.remove("--width").ok_or("Specify --width MM")?,
+            "--width",
+        )?;
+        let height = finite_number(
+            flags.remove("--height").ok_or("Specify --height MM")?,
+            "--height",
+        )?;
+        return Ok(json!({"kind":"set_mat","id":id,"width":width,"height":height}));
+    }
+    if verb == "remove-stencil-mat" {
+        let id = flags.remove("--mat").ok_or("Specify --mat ID")?;
+        return Ok(json!({"kind":"remove_mat","id":id}));
+    }
+    let piece = flags.remove("--piece").ok_or("Specify --piece ID")?;
+    let mat = if verb == "release-stencil-mat" {
+        None
+    } else {
+        flags.remove("--mat")
+    };
+    if verb == "assign-stencil-mat" && mat.is_none() {
+        return Err("Specify --mat ID".into());
+    }
+    Ok(json!({"kind":"assign_mat","piece":piece,"mat":mat}))
 }
 
 fn edit_settings(settings: &mut StencilProduction, mut flags: BTreeMap<&str, &str>) -> Result<()> {

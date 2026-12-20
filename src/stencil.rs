@@ -1,4 +1,4 @@
-use std::fmt::Write;
+use std::{collections::BTreeMap, fmt::Write};
 
 use kurbo::{BezPath, PathEl, Point, Shape as KurboShape};
 use serde::{Deserialize, Serialize};
@@ -36,11 +36,17 @@ pub(crate) struct Stencil {
     shapes: Vec<Silhouette>,
     #[serde(default, skip_serializing_if = "StencilProduction::is_default")]
     production: StencilProduction,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    manual_mats: BTreeMap<String, ManualMat>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    mat_assignments: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Silhouette {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    piece: Option<String>,
     rule: FillRule,
     contours: Vec<Contour>,
 }
@@ -52,7 +58,22 @@ struct Contour {
     path: PathData,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ManualMat {
+    width: f64,
+    height: f64,
+}
+
+impl Silhouette {
+    fn piece_id(&self) -> &str {
+        self.piece
+            .as_deref()
+            .unwrap_or_else(|| self.contours.first().map_or("", |contour| &contour.id))
+    }
+}
+
+#[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum StencilEdit {
     MoveContour {
@@ -72,6 +93,18 @@ pub(crate) enum StencilEdit {
     },
     SetProduction {
         production: StencilProduction,
+    },
+    SetMat {
+        id: String,
+        width: f64,
+        height: f64,
+    },
+    RemoveMat {
+        id: String,
+    },
+    AssignMat {
+        piece: String,
+        mat: Option<String>,
     },
     SetSheet {
         width: f64,
@@ -98,6 +131,8 @@ impl Stencil {
             height,
             shapes: Vec::new(),
             production: StencilProduction::default(),
+            manual_mats: BTreeMap::new(),
+            mat_assignments: BTreeMap::new(),
         };
         for (rule, paths) in shapes {
             if paths.is_empty() {
@@ -115,7 +150,11 @@ impl Stencil {
                 };
                 contours.push(contour);
             }
-            stencil.shapes.push(Silhouette { rule, contours });
+            stencil.shapes.push(Silhouette {
+                piece: None,
+                rule,
+                contours,
+            });
         }
         stencil.validate()?;
         if count == 0 {
@@ -127,12 +166,29 @@ impl Stencil {
     pub(crate) fn validate(&self) -> Result<(), String> {
         validate_sheet(self.width, self.height)?;
         self.production.validate(self.width, self.height)?;
+        if self.manual_mats.len() > production::MAX_MANUAL_MATS {
+            return Err(format!(
+                "Stencil supports at most {} manual mats",
+                production::MAX_MANUAL_MATS
+            ));
+        }
+        for (id, mat) in &self.manual_mats {
+            if id.len() > 64 || !crate::valid_layer_id(id) {
+                return Err(format!("invalid manual mat ID {id:?}"));
+            }
+            validate_sheet(mat.width, mat.height)?;
+        }
         let mut ids = std::collections::HashSet::new();
+        let mut pieces = std::collections::HashSet::new();
         let mut commands = 0usize;
         let mut bytes = 0usize;
         for shape in &self.shapes {
             if shape.contours.is_empty() {
                 return Err("stencil silhouettes need at least one contour".into());
+            }
+            let piece = shape.piece_id();
+            if piece.len() > 80 || !crate::valid_layer_id(piece) || !pieces.insert(piece) {
+                return Err("stencil piece IDs must be valid and unique".into());
             }
             for contour in &shape.contours {
                 if contour.id.len() > 80
@@ -170,6 +226,11 @@ impl Stencil {
                 }
             }
         }
+        for (piece, mat) in &self.mat_assignments {
+            if !pieces.contains(piece.as_str()) || !self.manual_mats.contains_key(mat) {
+                return Err("stencil assignment needs a known piece and manual mat".into());
+            }
+        }
         Ok(())
     }
 
@@ -182,6 +243,12 @@ impl Stencil {
     }
 
     fn edit(&mut self, edit: StencilEdit) -> Result<(), String> {
+        let checks_production = matches!(
+            &edit,
+            StencilEdit::SetProduction { .. }
+                | StencilEdit::SetMat { .. }
+                | StencilEdit::AssignMat { .. }
+        );
         match edit {
             StencilEdit::MoveContour { id, dx, dy } => {
                 if !dx.is_finite() || !dy.is_finite() {
@@ -205,21 +272,52 @@ impl Stencil {
             StencilEdit::RemoveContour { id } => {
                 self.contour_mut(&id)?;
                 for shape in &mut self.shapes {
+                    let piece = shape.piece_id().to_owned();
                     shape.contours.retain(|contour| contour.id != id);
+                    if shape.contours.is_empty() {
+                        self.mat_assignments.remove(&piece);
+                    } else if shape.piece_id() != piece {
+                        shape.piece = Some(piece);
+                    }
                 }
                 self.shapes.retain(|shape| !shape.contours.is_empty());
             }
             StencilEdit::SetProduction { production } => {
                 production.validate(self.width, self.height)?;
                 self.production = production;
-                production::check_production(self)?;
+            }
+            StencilEdit::SetMat { id, width, height } => {
+                self.manual_mats.insert(id, ManualMat { width, height });
+            }
+            StencilEdit::RemoveMat { id } => {
+                if self.mat_assignments.values().any(|mat| *mat == id) {
+                    return Err("Release all pieces before removing a manual mat".into());
+                }
+                self.manual_mats.remove(&id).ok_or("unknown manual mat")?;
+            }
+            StencilEdit::AssignMat { piece, mat } => {
+                if !self.shapes.iter().any(|shape| shape.piece_id() == piece) {
+                    return Err(format!("unknown stencil piece {piece:?}"));
+                }
+                if let Some(mat) = mat {
+                    if !self.manual_mats.contains_key(&mat) {
+                        return Err(format!("unknown manual mat {mat:?}"));
+                    }
+                    self.mat_assignments.insert(piece, mat);
+                } else {
+                    self.mat_assignments.remove(&piece);
+                }
             }
             StencilEdit::SetSheet { width, height } => {
                 self.width = width;
                 self.height = height;
             }
         }
-        self.validate()
+        self.validate()?;
+        if checks_production || !self.mat_assignments.is_empty() {
+            production::check_production(self)?;
+        }
+        Ok(())
     }
 }
 

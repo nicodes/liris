@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 385a2b6d91a33dca5091c7ec8acc450b261253bf13ba56dd985bd840761dd034 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3a8e76908f530585577d305556940af546cee62991640be65fa9a5e8e231670a -->
 
 # Liris
 
@@ -3804,6 +3804,20 @@ liris sculpt dry-run-stencil compass.json --sheet 2 --if-revision 1 > route.json
 Kerf is the full width of material removed, from 0 to 5 mm. Positive offsets can join nearby regions and close narrow holes. Inspect the topology report. To preserve regions and very small openings separately, use `--kerf-mode separate`. Check each sheet for open paths at the edges. The overlap must be smaller than both stock dimensions. Plans are limited to 128 sheets.
 
 The JSON dry run lists travel and cut lengths in millimetres. Coordinates start at the top left of each sheet, with positive Y down. DXF uses positive Y up. These commands produce local files only.
+
+### Assign whole stencil pieces to named mats
+
+Open **Sculpt → Modeling → Stencil → Prepare sheets**, then expand **Manual mats**. Create a named mat with its stock width and height, preview it, and apply. Choose a piece and destination. Preview placement and stock fit before applying. Pick **Automatic** to release a piece. Remove a mat after releasing its pieces.
+
+```text
+liris sculpt read-stencil-production paper.json
+liris sculpt set-stencil-mat paper.json --mat blue-stock --width 70 --height 45 --if-revision 0
+liris sculpt preview-stencil-mat paper.json --piece contour-1 --mat blue-stock --if-revision 1
+liris sculpt assign-stencil-mat paper.json --piece contour-1 --mat blue-stock --if-revision 1
+liris sculpt read-stencil-production paper.json --if-revision 2
+```
+
+Piece IDs represent entire silhouettes, including their holes. Occupied manual mats appear after the automatic sheets. Use the reported sheet number at the current revision to export SVG, DXF or dry-run travel. Manual packing uses whole pieces without rotating them. A piece or assignment that exceeds stock is rejected before saving. Empty manual mats remain saved without emitting cuts. Undo restores the previous assignment or mat definition.
 
 ## Draft a dimensioned shape in Sculpt
 

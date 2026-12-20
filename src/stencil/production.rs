@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
+
 use kurbo::{Point, Rect, Vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Stencil, validate_sheet};
+use super::{ManualMat, Stencil, StencilEdit, validate_sheet};
 
 mod exchange;
 mod geometry;
@@ -10,6 +12,7 @@ mod geometry;
 pub const STENCIL_FLATTEN_MM: f64 = 0.01;
 pub const MAX_STENCIL_KERF_MM: f64 = 5.0;
 pub const MAX_STENCIL_SHEETS: usize = 128;
+pub const MAX_MANUAL_MATS: usize = 32;
 pub const MAX_STENCIL_KERF_VERTICES: usize = 1024;
 const MAX_LAYOUT_VERTICES: usize = 262_144;
 const EPSILON: f64 = 1e-7;
@@ -177,18 +180,25 @@ struct Sheet {
     paths: Vec<CutPath>,
     registration: Vec<CutPath>,
     guides: Vec<CutPath>,
+    manual_mat: Option<String>,
+    pieces: Vec<String>,
 }
 
 impl Sheet {
     fn summary(&self) -> Value {
-        json!({
+        let mut summary = json!({
             "sheet": self.number, "row": self.row, "column": self.column,
             "origin": [self.bounds.x0, self.bounds.y0],
             "width": self.bounds.width(), "height": self.bounds.height(),
             "paths": self.paths.len(),
             "closed_paths": self.paths.iter().filter(|path| path.closed).count(),
             "registration_marks": self.registration.len(), "overlap_guides": self.guides.len()
-        })
+        });
+        if let Some(id) = &self.manual_mat {
+            summary["manual_mat"] = json!(id);
+            summary["pieces"] = json!(self.pieces);
+        }
+        summary
     }
 
     fn view(&self) -> Value {
@@ -206,13 +216,48 @@ struct Production {
     settings: StencilProduction,
     sheets: Vec<Sheet>,
     topology: TopologyChanges,
+    manual_mats: BTreeMap<String, ManualMat>,
+    pieces: Vec<Piece>,
+}
+
+#[derive(Serialize)]
+struct Piece {
+    id: String,
+    contours: Vec<String>,
+    mat: Option<String>,
 }
 
 impl Production {
     fn make(stencil: &Stencil) -> Result<Self, String> {
         let settings = stencil.production;
         let grid = settings.tiles(stencil.width, stencil.height)?;
-        let (paths, topology) = geometry::cut_paths(stencil)?;
+        let mut automatic = Vec::new();
+        let mut assigned = BTreeMap::<&str, Vec<usize>>::new();
+        let mut pieces = Vec::new();
+        for (index, shape) in stencil.shapes.iter().enumerate() {
+            let id = shape.piece_id();
+            let mat = stencil.mat_assignments.get(id);
+            if let Some(mat) = mat {
+                assigned.entry(mat.as_str()).or_default().push(index);
+            } else {
+                automatic.push(index);
+            }
+            pieces.push(Piece {
+                id: id.into(),
+                contours: shape
+                    .contours
+                    .iter()
+                    .map(|contour| contour.id.clone())
+                    .collect(),
+                mat: mat.cloned(),
+            });
+        }
+        let mut budget = geometry::flatten_budget(stencil);
+        let (paths, mut topology) = if assigned.is_empty() {
+            geometry::cut_paths(stencil)?
+        } else {
+            geometry::cut_paths_for(stencil, &automatic, &mut budget)?
+        };
         let page = Rect::new(0.0, 0.0, stencil.width, stencil.height);
         if paths.iter().flat_map(|path| &path.points).any(|p| {
             p.x < -EPSILON || p.y < -EPSILON || p.x > page.x1 + EPSILON || p.y > page.y1 + EPSILON
@@ -222,7 +267,17 @@ impl Production {
 
         let mut sheets = Vec::new();
         let mut vertices = 0;
-        for row in 0..grid.rows {
+        let automatic_rows = if automatic.is_empty() && !assigned.is_empty() {
+            0
+        } else {
+            grid.rows
+        };
+        if automatic_rows * grid.columns + assigned.len() > MAX_STENCIL_SHEETS {
+            return Err(format!(
+                "automatic and manual mats exceed {MAX_STENCIL_SHEETS} sheets"
+            ));
+        }
+        for row in 0..automatic_rows {
             for column in 0..grid.columns {
                 let bounds = grid.rect(row, column, stencil.width, stencil.height);
                 let mut cut: Vec<_> = paths
@@ -258,8 +313,30 @@ impl Production {
                     paths: cut,
                     registration,
                     guides,
+                    manual_mat: None,
+                    pieces: Vec::new(),
                 });
             }
+        }
+        for (id, indexes) in assigned {
+            let mat = stencil
+                .manual_mats
+                .get(id)
+                .ok_or("unknown assigned manual mat")?;
+            let mut pack = MatPacker::new(id, *mat, settings.registration);
+            for index in indexes {
+                let (mut paths, changes) = geometry::cut_paths_for(stencil, &[index], &mut budget)?;
+                let piece = stencil.shapes[index].piece_id();
+                pack.place(piece, &mut paths)?;
+                vertices += paths.iter().map(|path| path.points.len()).sum::<usize>();
+                if vertices > MAX_LAYOUT_VERTICES {
+                    return Err("stencil mat layout exceeds the output geometry budget".into());
+                }
+                topology.append(changes);
+                pack.paths.extend(paths);
+                pack.pieces.push(piece.into());
+            }
+            sheets.push(pack.finish(sheets.len() + 1, settings.registration));
         }
         Ok(Self {
             width: stencil.width,
@@ -267,6 +344,8 @@ impl Production {
             settings,
             sheets,
             topology,
+            manual_mats: stencil.manual_mats.clone(),
+            pieces,
         })
     }
 
@@ -281,12 +360,116 @@ impl Production {
         let mut out = json!({
             "unit":"mm", "axis":"x-right_y-down", "page_width":self.width, "page_height":self.height,
             "settings": self.settings, "topology": self.topology,
+            "manual_mats": self.manual_mats, "pieces": self.pieces,
             "sheets": self.sheets.iter().map(Sheet::summary).collect::<Vec<_>>()
         });
         if let Some(number) = selected {
             out["selected"] = self.sheet(number)?.view();
         }
         Ok(out)
+    }
+}
+
+impl TopologyChanges {
+    fn append(&mut self, mut other: Self) {
+        for region in &mut other.combined_material {
+            region.prepared_path += self.prepared_paths;
+        }
+        self.source_contours += other.source_contours;
+        self.filled_boundaries += other.filled_boundaries;
+        self.prepared_paths += other.prepared_paths;
+        self.collapsed_holes.append(&mut other.collapsed_holes);
+        self.retained_holes.append(&mut other.retained_holes);
+        self.combined_material.append(&mut other.combined_material);
+    }
+}
+
+struct MatPacker<'a> {
+    id: &'a str,
+    mat: ManualMat,
+    inset: f64,
+    x: f64,
+    y: f64,
+    row_height: f64,
+    paths: Vec<CutPath>,
+    pieces: Vec<String>,
+}
+
+impl<'a> MatPacker<'a> {
+    fn new(id: &'a str, mat: ManualMat, registration: bool) -> Self {
+        let inset = if registration { 12.0 } else { 1.0 };
+        Self {
+            id,
+            mat,
+            inset,
+            x: inset,
+            y: inset,
+            row_height: 0.0,
+            paths: Vec::new(),
+            pieces: Vec::new(),
+        }
+    }
+
+    fn place(&mut self, piece: &str, paths: &mut [CutPath]) -> Result<(), String> {
+        let mut points = paths.iter().flat_map(|path| path.points.iter().copied());
+        let first = points
+            .next()
+            .ok_or_else(|| format!("Stencil piece {piece:?} has no cut paths"))?;
+        let bounds = points.fold(Rect::from_points(first, first), |rect, point| {
+            rect.union_pt(point)
+        });
+        let (width, height) = (bounds.width(), bounds.height());
+        let error = || {
+            format!(
+                "Stencil piece {piece:?} does not fit on manual mat {:?} ({} × {} mm)",
+                self.id, self.mat.width, self.mat.height
+            )
+        };
+        if width + 2.0 * self.inset > self.mat.width + EPSILON
+            || height + 2.0 * self.inset > self.mat.height + EPSILON
+        {
+            return Err(error());
+        }
+        if self.x + width + self.inset > self.mat.width + EPSILON {
+            self.x = self.inset;
+            self.y += self.row_height + 1.0;
+            self.row_height = 0.0;
+        }
+        if self.y + height + self.inset > self.mat.height + EPSILON {
+            return Err(error());
+        }
+        let offset = Vec2::new(self.x - bounds.x0, self.y - bounds.y0);
+        for path in paths {
+            path.translate(offset);
+        }
+        self.x += width + 1.0;
+        self.row_height = self.row_height.max(height);
+        Ok(())
+    }
+
+    fn finish(self, number: usize, registration: bool) -> Sheet {
+        let Self {
+            id,
+            mat,
+            paths,
+            pieces,
+            ..
+        } = self;
+        Sheet {
+            number,
+            row: 1,
+            column: 1,
+            bounds: Rect::new(0.0, 0.0, mat.width, mat.height),
+            paths,
+            registration: if registration {
+                marks(mat.width, mat.height)
+            } else {
+                Vec::new()
+            },
+            guides: Vec::new(),
+            manual_mat: Some(id.into()),
+            pieces,
+        }
     }
 }
 
@@ -344,6 +527,24 @@ pub(super) fn check_production(stencil: &Stencil) -> Result<(), String> {
 }
 
 impl crate::Document {
+    pub(crate) fn preview_stencil_mat(&self, edit: StencilEdit) -> Result<Value, String> {
+        let target = match &edit {
+            StencilEdit::AssignMat { mat, .. } => mat.clone(),
+            StencilEdit::SetMat { id, .. } => Some(id.clone()),
+            _ => None,
+        };
+        let mut stencil = (**self.stencil.as_ref().ok_or("document has no stencil")?).clone();
+        stencil.edit(edit)?;
+        let plan = Production::make(&stencil)?;
+        let selected = plan
+            .sheets
+            .iter()
+            .find(|sheet| target.is_some() && sheet.manual_mat == target)
+            .or_else(|| plan.sheets.first())
+            .map(|sheet| sheet.number);
+        plan.view(selected)
+    }
+
     pub fn stencil_production_settings(&self) -> Result<StencilProduction, String> {
         Ok(self
             .stencil
@@ -368,7 +569,12 @@ impl crate::Document {
 
     pub fn dry_run_stencil(&self, sheet: usize) -> Result<Value, String> {
         let production = Production::make(self.stencil.as_ref().ok_or("document has no stencil")?)?;
-        let mut report = exchange::dry_run(production.sheet(sheet)?);
+        let sheet = production.sheet(sheet)?;
+        let mut report = exchange::dry_run(sheet);
+        if let Some(mat) = &sheet.manual_mat {
+            report["manual_mat"] = json!(mat);
+            report["pieces"] = json!(sheet.pieces);
+        }
         report["topology"] = json!(production.topology);
         Ok(report)
     }
@@ -406,6 +612,68 @@ mod tests {
         <circle cx="66" cy="34" r="9"/>
         <path d="M8 42H26V47H20V49H8Z"/>
     </svg>"#;
+
+    #[test]
+    fn manual_mats_keep_silhouette_holes_and_do_not_move_automatic_paths() {
+        let mut document = document(VINYL);
+        let original_svg = document.export_stencil_sheet(1, false).unwrap();
+        for (mat, width, height) in [("blue", 60, 45), ("tiny", 20, 20)] {
+            document.edit(&[json!({"op":"edit_stencil","edit":{"kind":"set_mat","id":mat,"width":width,"height":height}})]).unwrap();
+        }
+        let initial = document.read_stencil_production(None).unwrap();
+        let piece = initial["pieces"][0]["id"].as_str().unwrap();
+        let assign =
+            |mat| json!({"op":"edit_stencil","edit":{"kind":"assign_mat","piece":piece,"mat":mat}});
+        let state_before = document.inspect();
+        assert!(
+            document
+                .preview_edit(assign(Some("tiny")))
+                .unwrap_err()
+                .contains("does not fit")
+        );
+        assert!(document.edit(&[assign(Some("tiny"))]).is_err());
+        assert_eq!(document.inspect(), state_before);
+        let preview = document.preview_edit(assign(Some("blue"))).unwrap();
+        assert_eq!(preview["selected"]["manual_mat"], "blue");
+        assert_eq!(preview["selected"]["pieces"], json!([piece]));
+        assert_eq!(preview["selected"]["closed_paths"], 2);
+        assert_eq!(document.inspect(), state_before);
+        document.edit(&[assign(Some("blue"))]).unwrap();
+        let saved = document.read_stencil_production(Some(2)).unwrap();
+        assert_eq!(saved, preview);
+        let automatic = document.read_stencil_production(Some(1)).unwrap();
+        assert_eq!(automatic["selected"]["closed_paths"], 2);
+        let cut = saved["selected"]["cut"].as_array().unwrap();
+        assert_eq!(cut[1]["points"][0], json!([1.0, 1.0]));
+
+        let reopened: Document =
+            serde_json::from_value(serde_json::to_value(&document).unwrap()).unwrap();
+        assert_eq!(reopened.read_stencil_production(Some(2)).unwrap(), saved);
+        let dry = reopened.dry_run_stencil(2).unwrap();
+        assert_eq!(dry["manual_mat"], "blue");
+        assert_eq!(dry["paths"][0]["cut"], cut[0]);
+        let exported = document.export_stencil_sheet(2, false).unwrap();
+        assert!(exported.contains("width=\"60mm\""));
+        assert_eq!(exported.matches("<path").count(), 2);
+        assert!(document.edit(&[json!({"op":"edit_stencil","edit":{"kind":"set_mat","id":"blue","width":20,"height":20}})]).is_err());
+        assert!(
+            document
+                .edit(&[json!({"op":"edit_stencil","edit":{"kind":"remove_mat","id":"blue"}})])
+                .is_err()
+        );
+        document.edit(&[assign(None::<&str>)]).unwrap();
+        assert_eq!(
+            document.read_stencil_production(None).unwrap()["sheets"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            document.export_stencil_sheet(1, false).unwrap(),
+            original_svg
+        );
+    }
 
     #[test]
     fn kerf_keeps_physical_page_and_adjusts_nested_contours() {

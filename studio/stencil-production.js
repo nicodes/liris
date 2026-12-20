@@ -33,7 +33,28 @@ const StencilProductionEditor = (() => {
             <label><input id="stencil-production-registration" type="checkbox"> Registration marks and overlap guides</label>
             <button id="stencil-production-save" type="submit">Save sheet settings</button>
           </form>
-          <svg id="stencil-production-map" role="img" aria-label="Sheet positions on the design page"></svg>
+          <details id="stencil-production-mats">
+            <summary>Manual mats</summary>
+            <form id="stencil-production-mat-form">
+              <label>Mat ID <input id="stencil-production-mat-id" list="stencil-production-mat-ids" maxlength="64" required></label>
+              <datalist id="stencil-production-mat-ids"></datalist>
+              <div class="stencil-fields">
+                <label>Mat width (mm)<input id="stencil-production-mat-width" type="number" min="0.01" max="10000" step="any" required></label>
+                <label>Mat height (mm)<input id="stencil-production-mat-height" type="number" min="0.01" max="10000" step="any" required></label>
+              </div>
+              <button type="submit" id="stencil-production-mat-preview">Preview mat</button>
+              <button type="button" id="stencil-production-mat-remove">Preview removal</button>
+            </form>
+            <form id="stencil-production-piece-form">
+              <label>Piece<select id="stencil-production-piece"></select></label>
+              <label>Assigned mat<select id="stencil-production-piece-mat"></select></label>
+              <button type="submit" id="stencil-production-piece-preview">Preview assignment</button>
+            </form>
+            <p id="stencil-production-mat-status" role="status"></p>
+            <svg id="stencil-production-mat-draft" role="img" aria-label="Proposed mat cut geometry" hidden></svg>
+            <button type="button" id="stencil-production-mat-apply" disabled>Apply preview</button>
+          </details>
+          <svg id="stencil-production-map" role="img" aria-label="Automatic sheet positions on the design page"></svg>
         </section>
         <section aria-label="Selected sheet">
           <label for="stencil-production-sheet">Sheet</label>
@@ -57,6 +78,8 @@ const StencilProductionEditor = (() => {
     let revision
     let selected = 1
     let moves
+    let matPreview
+    let matGeneration = 0
     let busy = false
 
     const status = text => { el('status').textContent = text }
@@ -98,7 +121,7 @@ const StencilProductionEditor = (() => {
       if (busy || !dialog.open) return
       busy = true
       dialog.setAttribute('aria-busy', 'true')
-      for (const key of ['sheet', 'travel', 'svg', 'dxf', 'dry', 'save', 'reload']) el(key).disabled = true
+      for (const key of ['sheet', 'travel', 'svg', 'dxf', 'dry', 'save', 'reload', 'mat-preview', 'piece-preview', 'mat-remove', 'mat-apply']) el(key).disabled = true
       error('')
       try {
         await action()
@@ -110,6 +133,7 @@ const StencilProductionEditor = (() => {
         for (const key of ['sheet', 'travel', 'svg', 'dxf', 'dry']) el(key).disabled = !layout
         el('save').disabled = !api.snapshot().stencil
         el('reload').disabled = false
+        syncManual()
       }
     }
 
@@ -118,7 +142,8 @@ const StencilProductionEditor = (() => {
       const sheet = layout.selected
       const map = el('map')
       setupSvg(map, layout.page_width, layout.page_height)
-      for (const tile of layout.sheets) {
+      map.hidden = !layout.sheets.some(sheet => !sheet.manual_mat)
+      for (const tile of layout.sheets.filter(sheet => !sheet.manual_mat)) {
         const rect = svg('rect', {
           x: tile.origin[0], y: tile.origin[1], width: tile.width, height: tile.height,
           'vector-effect': 'non-scaling-stroke', 'data-sheet': tile.sheet,
@@ -150,7 +175,8 @@ const StencilProductionEditor = (() => {
         el('distances').textContent = `${mm(moves.cut_length_mm)} mm cut · ${mm(moves.travel_length_mm)} mm travel`
       }
       el('measure').textContent =
-        `${mm(sheet.width)} × ${mm(sheet.height)} mm · page origin (${mm(sheet.origin[0])}, ${mm(sheet.origin[1])}) mm · ${sheet.paths} ${sheet.paths === 1 ? 'path' : 'paths'}`
+        `${mm(sheet.width)} × ${mm(sheet.height)} mm · ${sheet.manual_mat ? 'Mat '+sheet.manual_mat :
+          `page origin (${mm(sheet.origin[0])}, ${mm(sheet.origin[1])}) mm`} · ${sheet.paths} ${sheet.paths === 1 ? 'path' : 'paths'}`
     }
 
     function showTopology(changes) {
@@ -176,16 +202,78 @@ const StencilProductionEditor = (() => {
       list.hidden = !list.childElementCount
     }
 
+    function clearManualPreview() {
+      matGeneration++
+      matPreview = null
+      el('mat-status').textContent = ''
+      el('mat-draft').hidden = true
+      el('mat-apply').disabled = true
+    }
+
+    function syncManual() {
+      const mats = layout?.manual_mats ?? {}
+      const piece = layout?.pieces?.find(item => item.id === el('piece').value)
+      const id = el('mat-id').value
+      el('mat-preview').disabled = busy || !layout
+      el('mat-remove').disabled = busy || !Object.hasOwn(mats,id)
+      el('piece-preview').disabled = busy || !piece
+      el('mat-apply').disabled = busy || !matPreview || revision !== matPreview.revision
+    }
+
+    function setManualLists() {
+      const id = el('piece').value
+      const pieces = layout.pieces ?? []
+      const names = Object.keys(layout.manual_mats ?? {})
+      el('mat-ids').replaceChildren(...names.map(name => new Option(name,name)))
+      el('piece').replaceChildren(...pieces.map(piece => new Option(
+        piece.contours.length > 1 ? `${piece.id} · ${piece.contours.length} contours` : piece.id,piece.id)))
+      if (pieces.some(piece => piece.id === id)) el('piece').value = id
+      el('piece-mat').replaceChildren(new Option('Automatic',''),...names.map(name => new Option(name,name)))
+      el('piece-mat').value = pieces.find(piece=>piece.id===el('piece').value)?.mat ?? ''
+      if (!el('mat-width').value) el('mat-width').value = layout.page_width
+      if (!el('mat-height').value) el('mat-height').value = layout.page_height
+      syncManual()
+    }
+
+    async function previewManual(edit) {
+      clearManualPreview()
+      const change={op:'edit_stencil',edit}
+      const sentRevision=revision, generation=matGeneration
+      const response=await api.request(api.prefix()+'/preview-edit',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({revision:sentRevision,change}),
+      })
+      if (!dialog.open || revision!==sentRevision || generation!==matGeneration) return
+      matPreview={revision:sentRevision,change}
+      const selected=response.selected
+      const count=response.sheets.length
+      el('mat-status').textContent = `${count} proposed ${count===1?'sheet':'sheets'}${selected?.manual_mat ?
+        ` · ${selected.manual_mat}: ${selected.pieces.length} ${selected.pieces.length===1?'piece':'pieces'}` : ''}.`
+      if (selected) {
+        const draft=el('mat-draft')
+        setupSvg(draft,selected.width,selected.height)
+        for(const cut of selected.cut) {
+          const d='M '+cut.points.map(point=>point.join(' ')).join(' L ')+(cut.closed?' Z':'')
+          draft.append(svg('path',{d,class:'production-cut','vector-effect':'non-scaling-stroke'}))
+        }
+        draft.hidden=false
+      }
+    }
+
     async function showSheet(number, updateSettings) {
       const next = await api.request(url('stencil-production', number), {cache: 'no-store'})
       if (!dialog.open) return
       selected = number
       layout = next
       moves = null
-      if (updateSettings) settings(layout.settings)
+      if (updateSettings) {
+        settings(layout.settings)
+        setManualLists()
+      }
       showTopology(layout.topology)
       el('sheet').replaceChildren(...layout.sheets.map(sheet => new Option(
-        `Sheet ${sheet.sheet} · Row ${sheet.row}, column ${sheet.column}`, sheet.sheet)))
+        sheet.manual_mat ? `Sheet ${sheet.sheet} · Mat ${sheet.manual_mat}` :
+          `Sheet ${sheet.sheet} · Row ${sheet.row}, column ${sheet.column}`, sheet.sheet)))
       el('sheet').value = String(selected)
       status(`${layout.sheets.length} ${layout.sheets.length === 1 ? 'sheet' : 'sheets'} · ${mm(layout.page_width)} × ${mm(layout.page_height)} mm design`)
       if (el('travel').checked) moves = await api.request(url('stencil-dry-run'), {cache: 'no-store'})
@@ -194,6 +282,7 @@ const StencilProductionEditor = (() => {
 
     async function load() {
       revision = api.snapshot().revision
+      clearManualPreview()
       layout = null
       status('Loading saved sheet geometry…')
       for (const key of ['sheet', 'map', 'preview']) el(key).replaceChildren()
@@ -238,6 +327,38 @@ const StencilProductionEditor = (() => {
         if (await api.commit([change], revision, error) && dialog.open) await load()
       })
     })
+    el('mat-id').addEventListener('change',()=>{
+      const id=el('mat-id').value
+      const mats=layout?.manual_mats ?? {}
+      if (Object.hasOwn(mats,id)) {
+        el('mat-width').value=mats[id].width
+        el('mat-height').value=mats[id].height
+      }
+      syncManual()
+    })
+    el('piece').addEventListener('change',()=>{
+      el('piece-mat').value=layout?.pieces?.find(piece=>piece.id===el('piece').value)?.mat ?? ''
+      syncManual()
+    })
+    el('mats').addEventListener('input',clearManualPreview)
+    el('mat-form').addEventListener('submit',event=>{
+      event.preventDefault()
+      during(()=>previewManual({kind:'set_mat',id:el('mat-id').value.trim(),
+        width:el('mat-width').valueAsNumber,height:el('mat-height').valueAsNumber}))
+    })
+    el('mat-remove').addEventListener('click',()=>during(()=>previewManual({
+      kind:'remove_mat',id:el('mat-id').value,
+    })))
+    el('piece-form').addEventListener('submit',event=>{
+      event.preventDefault()
+      during(()=>previewManual({kind:'assign_mat',piece:el('piece').value,mat:el('piece-mat').value || null}))
+    })
+    el('mat-apply').addEventListener('click',()=>during(async()=>{
+      const proposed=matPreview
+      if (!proposed || proposed.revision!==revision) return
+      clearManualPreview()
+      if (await api.commit([proposed.change],proposed.revision,error) && dialog.open) await load()
+    }))
     el('sheet').addEventListener('change', event => {
       const number = Number(event.target.value)
       during(async () => {
