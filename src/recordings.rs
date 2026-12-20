@@ -98,6 +98,12 @@ pub enum RecordingEdit {
         replace: bool,
     },
     RemoveTranscript(String),
+    CorrectTranscriptWord {
+        id: String,
+        word: transcript::WordId,
+        text: String,
+        segment_text: Option<String>,
+    },
 }
 
 impl RecordingSource {
@@ -426,6 +432,22 @@ impl crate::Document {
                     .transcript
                     .take()
                     .ok_or("This recording has no transcript")?;
+            }
+            RecordingEdit::CorrectTranscriptWord {
+                id,
+                word,
+                text,
+                segment_text,
+            } => {
+                let source = sources
+                    .iter_mut()
+                    .find(|source| source.id == id)
+                    .ok_or_else(|| format!("Unknown recording {id}"))?;
+                let original = source
+                    .transcript
+                    .as_ref()
+                    .ok_or("This recording has no transcript")?;
+                source.transcript = Some(original.correct_word(word, text, segment_text)?);
             }
         }
         validate(&sources)?;

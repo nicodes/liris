@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e8c62e68e50b8cbac451ff46c1eaf0bdaa7617ed872f984eca956150c8a001e0 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1d01b8ad37f830beeb4ded031e405bc7c3a70fa32b39125284c6a76bf48ea76f -->
 
 # Liris
 
@@ -2944,6 +2944,28 @@ liris video read-episode episode.json
 ```
 
 If someone edits the project during review, read it again. Check that the proposed choices still make sense before running `review-episode-draft` with the latest revision. That review is itself an edit. Use the returned revision for the next command. Each approved clip has an output frame range and a stereo audio range at 48,000 sample frames per second. The project clock sets the picture rate.
+
+### Choose a take by its words
+
+In **Episode cut**, search for a repeated phrase or a pause. Compare the surrounding words, speaker information, available confidence values and nearby source picture and sound. The search uses transcript text and timing. A person or external agent chooses which take to use.
+
+For a transcribed recording, get the exact word or segment IDs before making a selection. Here the linked recording is `main-camera`, the project is at revision 5 and the desired words have IDs 1 through 3.
+
+```text
+liris video search-speech interview.json --spec '{"phrase":"the camera is","minimum_pause_us":1000000}' --if-revision 5
+liris video preview-speech-range interview.json --spec '{"selection":{"recording":"main-camera","first_word":1,"last_word":3},"media":"start"}' --if-revision 5
+```
+
+The first and last word are both included. For a transcript without individual words, specify a `segment` ID in place of the two word IDs. The preview returns source timestamps and context. Choose `before`, `start` or `end` for a media preview, or omit `media` for a text-only review.
+
+To add the selection to an empty draft, start with a project that has a saved timeline. Supply a brief on the first choice. Omit it for later choices. This example assumes the same source and selection are available in `speech.json` at revision 3.
+
+```text
+liris video edit-episode-choice speech.json --spec '{"action":"stage_speech","id":"first","selection":{"recording":"main-camera","first_word":1,"last_word":3},"reason":"Introduce the camera","brief":{"audience":"New operators","target_duration_us":3000000}}' --if-revision 3
+liris video read-episode speech.json
+```
+
+Use `trim_speech` to adjust an existing choice by word IDs. Ordinary decision, move and lock actions work on the same draft. If recognition got a word wrong, `correct-transcript-word` changes the text while keeping the original media, timestamps and approved clip ranges.
 
 ### Open a short QuickTime movie
 

@@ -1,5 +1,7 @@
 //! Non-destructive source choices and the independently approved episode program.
+mod speech;
 mod timing;
+pub use speech::{SpeechEvidence, SpeechPause, SpeechSearch, SpeechSearchResults, SpeechSelection};
 
 use std::{collections::HashSet, sync::Arc};
 
@@ -135,6 +137,17 @@ pub enum EpisodeEdit {
         id: String,
         start_us: u64,
         end_us: u64,
+    },
+    TrimSpeech {
+        id: String,
+        selection: SpeechSelection,
+    },
+    StageSpeech {
+        id: String,
+        selection: SpeechSelection,
+        reason: String,
+        #[serde(default)]
+        brief: Option<EpisodeBrief>,
     },
     Move {
         id: String,
@@ -349,6 +362,16 @@ impl Document {
                     reviewed_revision: next,
                 }
             }
+            EpisodeEdit::StageSpeech { brief, .. } if episode.draft.is_none() => EpisodeDraft {
+                brief: brief
+                    .clone()
+                    .ok_or("Set an episode audience and target duration for the first choice")?,
+                choices: Vec::new(),
+                reviewed_revision: current,
+            },
+            EpisodeEdit::StageSpeech { brief: Some(_), .. } => {
+                return Err("Keep the saved brief when adding a choice to a draft".into());
+            }
             _ => episode.draft.take().ok_or("Save an episode draft first")?,
         };
         if !matches!(edit, EpisodeEdit::Review | EpisodeEdit::Save { .. })
@@ -365,15 +388,38 @@ impl Document {
                 id,
                 start_us,
                 end_us,
-            } => {
-                let before = timing::coverage(&draft.brief, draft.included(), self.recordings()).2;
-                let clip = &mut draft.unlocked(&id)?.clip;
-                clip.source.start_us = start_us;
-                clip.source.end_us = end_us;
-                let after = timing::coverage(&draft.brief, draft.included(), self.recordings()).2;
-                if after.iter().any(|moment| !before.contains(moment)) {
-                    return Err("This trim would exclude a protected moment".into());
+            } => draft.trim_choice(self.recordings(), &id, start_us, end_us)?,
+            EpisodeEdit::TrimSpeech { id, selection } => {
+                let evidence = self.speech_range(&selection)?;
+                let choice = draft.unlocked(&id)?;
+                if choice.clip.source.recording != evidence.source.recording {
+                    return Err("Transcript trim must use the choice's recording".into());
                 }
+                draft.trim_choice(
+                    self.recordings(),
+                    &id,
+                    evidence.source.start_us,
+                    evidence.source.end_us,
+                )?;
+            }
+            EpisodeEdit::StageSpeech {
+                id,
+                selection,
+                reason,
+                ..
+            } => {
+                let evidence = self.speech_range(&selection)?;
+                draft.choices.push(EpisodeChoice {
+                    clip: EpisodeClip {
+                        id,
+                        source: evidence.source,
+                        reason,
+                        speed: None,
+                        transition: EpisodeTransition::Cut,
+                    },
+                    decision: EpisodeDecision::Pending,
+                    locked: false,
+                });
             }
             EpisodeEdit::Move { id, index } => draft.move_to(&id, index)?,
             EpisodeEdit::Lock { id, locked } => {
@@ -431,6 +477,23 @@ impl Document {
 }
 
 impl EpisodeDraft {
+    fn trim_choice(
+        &mut self,
+        recordings: &[RecordingSource],
+        id: &str,
+        start_us: u64,
+        end_us: u64,
+    ) -> Result<(), String> {
+        let before = timing::coverage(&self.brief, self.included(), recordings).2;
+        let clip = &mut self.unlocked(id)?.clip;
+        clip.source.start_us = start_us;
+        clip.source.end_us = end_us;
+        let after = timing::coverage(&self.brief, self.included(), recordings).2;
+        if after.iter().any(|moment| !before.contains(moment)) {
+            return Err("This trim would exclude a protected moment".into());
+        }
+        Ok(())
+    }
     fn index(&self, id: &str) -> Result<usize, String> {
         self.choices
             .iter()

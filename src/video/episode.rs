@@ -145,10 +145,12 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                 edit,
                 EpisodeEdit::Decide { .. }
                     | EpisodeEdit::Trim { .. }
+                    | EpisodeEdit::TrimSpeech { .. }
+                    | EpisodeEdit::StageSpeech { .. }
                     | EpisodeEdit::Move { .. }
                     | EpisodeEdit::Lock { .. }
             ) {
-                return Err("Expected a decide, trim, move, or lock edit".into());
+                return Err("Expected a decide, trim, speech selection, move, or lock edit".into());
             }
             Request::Edit { edit }
         }

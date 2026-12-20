@@ -197,6 +197,49 @@ impl Transcript {
         &self.data.segments
     }
 
+    /// Changes the selected word's text without altering source time or any IDs.
+    pub fn correct_word(
+        &self,
+        id: WordId,
+        text: String,
+        segment_text: Option<String>,
+    ) -> Result<Self, String> {
+        let mut data = (*self.data).clone();
+        let (segment, index) = data
+            .segments
+            .iter_mut()
+            .find_map(|segment| {
+                let index = segment.words.iter().position(|word| word.id == id)?;
+                Some((segment, index))
+            })
+            .ok_or("Unknown transcript word ID for this recording")?;
+        let changed_word = segment.words[index].text != text;
+        let changed_segment = segment_text
+            .as_ref()
+            .is_some_and(|text| text != &segment.text);
+        if let Some(segment_text) = segment_text {
+            segment.text = segment_text;
+        } else {
+            let mut cursor = 0;
+            for word in &segment.words[..=index] {
+                let offset = segment.text[cursor..].find(&word.text).ok_or(
+                    "The segment text differs from its words. Supply corrected segment text too.",
+                )?;
+                cursor += offset + word.text.len();
+            }
+            let start = cursor - segment.words[index].text.len();
+            segment.text.replace_range(start..cursor, &text);
+        }
+        segment.words[index].text = text;
+        if changed_word {
+            segment.words[index].confidence = None;
+        }
+        if changed_word || changed_segment {
+            segment.confidence = None;
+        }
+        Self::new(data)
+    }
+
     /// Writes a new portable transcript file without replacing an existing file.
     pub fn write(&self, path: &Path) -> Result<usize, crate::ProjectError> {
         let bytes = serde_json::to_vec(self)

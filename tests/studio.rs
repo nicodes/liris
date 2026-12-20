@@ -19,6 +19,44 @@ use serde_json::{Value, json};
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[test]
+fn studio_episode_speech_reviews_and_corrects_source_words_at_a_guarded_revision() {
+    let workspace = Workspace::new();
+    workspace.new_project("speech.json");
+    let path = workspace.0.join("speech.json");
+    let data = support::transcript::recording(&path);
+    let studio = workspace.serve(&["speech.json"]);
+    studio
+        .post(
+            "/transcripts?revision=0",
+            json!({"action":"import","id":"take","data":data}),
+        )
+        .assert_status(200);
+    let body = json!({"action":"search","search":{"phrase":"test the microphone"}});
+    let found = studio.post("/speech?revision=1", body);
+    found.assert_status(200);
+    let proposal = &found.json()["results"]["matches"][0];
+    assert_eq!(proposal["source"]["start_us"], 250_000);
+    let segment = studio.post(
+        "/speech?revision=1",
+        json!({"action":"search","search":{"phrase":"begin the interview"}}),
+    );
+    segment.assert_status(200);
+    assert_eq!(segment.json()["results"]["matches"][0]["segment"], 2);
+    let correction =
+        json!({"action":"correct","correction":{"recording":"take","word":1,"text":"Check"}});
+    studio
+        .post("/speech?revision=0", correction.clone())
+        .assert_status(409);
+    studio
+        .post("/speech?revision=1", correction)
+        .assert_status(200);
+    let preview = studio.post("/speech?revision=2",json!({"action":"preview","preview":{"selection":{"recording":"take","first_word":1,"last_word":2}}}));
+    preview.assert_status(200);
+    assert_eq!(preview.json()["proof"]["text"], "Check the microphone");
+    assert_eq!(preview.json()["proof"]["source"], proposal["source"]);
+}
+
+#[test]
 fn studio_recording_transcript_shares_preview_import_and_revisions_with_the_cli() {
     let workspace = Workspace::new();
     workspace.new_project("take.json");

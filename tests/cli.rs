@@ -10,6 +10,131 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const PROJECT: &str = "drawing.json";
 
 #[test]
+fn episode_speech_keeps_the_preferred_take_and_corrects_words_without_recutting() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    let project = workspace.0.join(PROJECT);
+    support::transcript::recording(&project);
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"set_timeline","fps":"30000/1001","frames":120}]"#,
+    ]);
+    let fixture = json!({"language":"en","segments":[
+        {"start":0.2,"end":0.8,"text":"Read the quote.","speaker":"Host","words":[
+            {"word":"Read","start":0.2,"end":0.4}, {"word":"the","start":0.4,"end":0.5},
+            {"word":"quote.","start":0.5,"end":0.8,"probability":0.625}
+        ]},
+        {"start":2.1,"end":2.8,"text":"Read the quote.","speaker":"Host","words":[
+            {"word":"Read","start":2.1,"end":2.3}, {"word":"the","start":2.3,"end":2.5},
+            {"word":"quote.","start":2.5,"end":2.8,"probability":0.875}
+        ]},
+        {"start":3.2,"end":3.9,"text":"Closing thought","words":[
+            {"word":"Closing","start":3.2,"end":3.55}, {"word":"thought","start":3.55,"end":3.9}
+        ]}
+    ]});
+    fs::write(workspace.0.join("takes.json"), fixture.to_string()).unwrap();
+    video(&[
+        "import-transcript",
+        PROJECT,
+        "take",
+        "takes.json",
+        "--if-revision",
+        "1",
+    ]);
+    let revision = || video(&["read-episode", PROJECT])["revision"].to_string();
+    let spec = |verb: &str, payload: Value| {
+        video(&[
+            verb,
+            PROJECT,
+            "--spec",
+            &payload.to_string(),
+            "--if-revision",
+            &revision(),
+        ])
+    };
+    let first = json!({"recording":"take","first_word":1,"last_word":3});
+    let second = json!({"recording":"take","first_word":4,"last_word":6});
+    let close = json!({"recording":"take","first_word":7,"last_word":8});
+    let before = fs::read(&project).unwrap();
+    let results = spec(
+        "search-speech",
+        json!({"phrase":"READ the quote!","minimum_pause_us":1_000_000}),
+    );
+    assert_eq!(results["results"]["matches"].as_array().unwrap().len(), 2);
+    assert_eq!(results["results"]["matches"][1]["first_word"], 4);
+    assert_eq!(
+        results["results"]["matches"][1]["minimum_confidence"],
+        0.875
+    );
+    assert_eq!(
+        results["results"]["pauses"][0]["source"]["end_us"],
+        2_100_000
+    );
+    let proof = spec("preview-speech-range", json!({"selection":second}));
+    assert_eq!(
+        proof["proof"]["source"],
+        json!({"recording":"take","start_us":2_100_000,"end_us":2_800_000})
+    );
+    assert_eq!(fs::read(&project).unwrap(), before);
+    let edit = |payload| spec("edit-episode-choice", payload);
+    edit(
+        json!({"action":"stage_speech","selection":first,"id":"first","reason":"Early alternate","brief":{"audience":"Archivists","target_duration_us":3_000_000}}),
+    );
+    edit(
+        json!({"action":"stage_speech","selection":second,"id":"preferred","reason":"Keep the host's preferred delivery"}),
+    );
+    edit(
+        json!({"action":"stage_speech","selection":close,"id":"closing","reason":"Closing remark"}),
+    );
+    let trim = json!({"recording":"take","first_word":4,"last_word":5});
+    edit(json!({"action":"trim_speech","id":"preferred","selection":trim}));
+    edit(json!({"action":"move","id":"closing","index":0}));
+    for (id, decision) in [
+        ("first", "rejected"),
+        ("preferred", "accepted"),
+        ("closing", "accepted"),
+    ] {
+        edit(json!({"action":"decide","id":id,"decision":decision}));
+    }
+    let applied = video(&["apply-episode", PROJECT, "--if-revision", &revision()]);
+    let program = &applied["program"];
+    assert_eq!(program["clips"][0]["clip"]["id"], "closing");
+    assert_eq!(program["clips"][1]["clip"]["source"]["start_us"], 2_100_000);
+    assert_eq!(program["clips"][1]["clip"]["source"]["end_us"], 2_500_000);
+    assert_eq!(program["clips"].as_array().unwrap().len(), 2);
+    let prior = revision();
+    spec(
+        "correct-transcript-word",
+        json!({"recording":"take","word":4,"text":"Hear"}),
+    );
+    assert_eq!(
+        spec("preview-speech-range", json!({"selection":trim}))["proof"]["text"],
+        "Hear the"
+    );
+    assert_eq!(video(&["read-episode", PROJECT])["program"], *program);
+    let corrected = fs::read(&project).unwrap();
+    workspace.workspace_fails(
+        "video",
+        &[
+            "correct-transcript-word",
+            PROJECT,
+            "--spec",
+            r#"{"recording":"take","word":4,"text":"Stale"}"#,
+            "--if-revision",
+            &prior,
+        ],
+    );
+    assert_eq!(fs::read(&project).unwrap(), corrected);
+    video(&["undo", PROJECT, "--if-revision", &revision()]);
+    assert_eq!(
+        spec("preview-speech-range", json!({"selection":trim}))["proof"]["text"],
+        "Read the"
+    );
+}
+
+#[test]
 fn video_recording_transcript_round_trips_and_guards_source_identity_and_revision() {
     let workspace = Workspace::new();
     workspace.create_project();

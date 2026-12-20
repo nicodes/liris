@@ -86,6 +86,7 @@ impl Studio {
             | Post::RecordingProxy(..)
             | Post::Transcripts(..)
             | Post::Episode(..)
+            | Post::Speech(..)
             | Post::PlaceMov(..)
             | Post::PlaceSequence(..)
             | Post::InspectTimeline
@@ -1188,6 +1189,19 @@ impl Studio {
                     &ProjectFile::new(path),
                     revision,
                     operation,
+                )
+                .map_err(ApiError::edit)?;
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::Speech(project, revision) => {
+                let request = decode(&body, "Invalid transcript selection request")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let result = crate::video::speech::execute(
+                    &ProjectFile::new(path),
+                    revision,
+                    request,
+                    None,
+                    &mut || cancelled.load(std::sync::atomic::Ordering::Relaxed),
                 )
                 .map_err(ApiError::edit)?;
                 Ok(json_reply(StatusCode::OK, result))

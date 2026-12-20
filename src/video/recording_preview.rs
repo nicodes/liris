@@ -193,6 +193,34 @@ pub(crate) fn studio(
     .map(Preview::json)
 }
 
+pub(crate) fn speech(
+    project: &ProjectFile,
+    revision: u64,
+    source: &liris::episode::SourceRange,
+    start_us: u64,
+    root: Option<&Path>,
+    cancelled: &mut impl FnMut() -> bool,
+) -> std::result::Result<Value, ProjectError> {
+    let duration_ms = (source.end_us.saturating_sub(start_us))
+        .div_ceil(1000)
+        .clamp(1, u64::from(RECORDING_PREVIEW_MAX_MS)) as u32;
+    execute(
+        project,
+        revision,
+        Request {
+            id: source.recording.clone(),
+            time: Some(format!("{start_us}/1000000")),
+            frame: None,
+            duration_ms: Some(duration_ms),
+            representation: None,
+        },
+        MediaLocation { root, cache: None },
+        Output::Json,
+        cancelled,
+    )
+    .map(Preview::json)
+}
+
 fn execute(
     project: &ProjectFile,
     revision: u64,

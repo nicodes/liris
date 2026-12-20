@@ -4206,6 +4206,14 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #video-recordings-transcript-lines{max-height:250px;overflow:auto;padding-left:24px}
 #video-recordings-transcript-lines li{overflow-wrap:anywhere;margin:6px 0}
 #video-recordings-transcript-lines small,#video-recordings-transcript-lines span{display:block}
+#video-episode-speech{margin-block:12px}
+#video-episode-speech form{margin-block:10px}
+#video-episode-speech input,#video-episode-speech select{display:block;max-width:100%}
+#video-episode-speech label{min-width:0;max-width:100%}
+#video-episode-speech-results{overflow:auto;max-height:230px;overflow-wrap:anywhere}
+#video-episode-speech img{display:block;max-width:100%;max-height:220px}
+#video-episode-speech audio{max-width:100%}
+#video-episode-speech [hidden]{display:none}
 @media (max-width: 600px) {
   .video-recordings-grid { grid-template-columns: 1fr; }
 }

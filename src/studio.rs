@@ -627,6 +627,7 @@ pub(super) fn help() -> Value {
         "timebase":"Integer microseconds from the recording origin. End is exclusive.",
     });
     help["episode"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode?revision=N","actions":["read","preview","edit"],"workflow":"Preview a proposal, save a draft, review its choices and apply the accepted program."});
+    help["speech"] = json!({"endpoint":"POST [PROJECT_PREFIX]/speech?revision=N","actions":["search","preview","correct"],"cli_describe":"liris video describe preview-speech-range"});
     help["multicam"] = json!({
         "read":"GET [PROJECT_PREFIX]/state",
         "preview":"GET [PROJECT_PREFIX]/multicam.png?revision=N&frame=N[&angle=SOURCE_LAYER_ID]",
@@ -3743,6 +3744,7 @@ enum Post {
     RecordingProxy(Option<String>, u64),
     Transcripts(Option<String>, u64),
     Episode(Option<String>, u64),
+    Speech(Option<String>, u64),
     Preferences(preferences::Request),
     Extension(extensions::Request),
     PluginBounce(plugin_bounce::Import),
@@ -3976,6 +3978,12 @@ impl Post {
             return Ok(Self::Episode(
                 project.map(str::to_owned),
                 required_revision(query, "Episode review")?,
+            ));
+        }
+        if endpoint == "speech" {
+            return Ok(Self::Speech(
+                project.map(str::to_owned),
+                required_revision(query, "Transcript selections")?,
             ));
         }
         if let Some(request) = asset_links::Request::parse(project, endpoint, query) {
@@ -6823,6 +6831,11 @@ where
             JSON,
             crate::video::episode::MAX_BODY as usize,
             "Expected bounded episode review JSON",
+        ),
+        Post::Speech(..) => (
+            JSON,
+            crate::video::speech::MAX_BODY,
+            "Expected a bounded transcript selection request",
         ),
         Post::PdfRecognize(_) => (JSON, 4096, "Expected PDF recognition details"),
         Post::PdfProtect(_) => (JSON, 4096, "Expected PDF protection details"),

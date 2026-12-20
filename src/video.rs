@@ -14,6 +14,7 @@ pub(crate) mod quicktime;
 pub(crate) mod recording_preview;
 pub(crate) mod recordings;
 pub(crate) mod sequence;
+pub(crate) mod speech;
 pub(crate) mod sprite_sheet;
 pub(crate) mod symbols;
 pub(crate) mod tracks;
@@ -57,6 +58,9 @@ pub(super) const VERBS: &[&str] = &[
     "export-transcript",
     "remove-transcript",
     "transcribe-recording",
+    "search-speech",
+    "preview-speech-range",
+    "correct-transcript-word",
     "list-recordings",
     "preview-recording",
     "read-episode",
