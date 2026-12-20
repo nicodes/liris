@@ -565,13 +565,16 @@ impl DocumentData {
             return Err("Unresolved recording transcript references".into());
         }
         let mut data = self;
-        let assets = stores.assets.referenced_by(
+        let mut assets = stores.assets.referenced_by(
             data.layers
                 .iter()
                 .chain(data.symbols.iter().flat_map(SymbolLibrary::layers)),
             data.sculpt.as_ref(),
             &data.photo_library,
         )?;
+        if let Some(episode) = &data.episode {
+            assets.retain_episode_images(stores.assets, episode.product_images())?;
+        }
         let audio_assets = stores.audio_assets.referenced_by(data.audio.as_ref())?;
         let mesh_assets = stores.mesh_assets.referenced_by(data.sculpt.as_ref())?;
         mesh_assets.validate_loaded_state(data.sculpt.as_mut())?;
@@ -2343,11 +2346,7 @@ impl Document {
             docs.validate()?;
             docs.calculate_grid()?;
         }
-        candidate.assets = candidate.assets.referenced_by(
-            candidate.picture_layers(),
-            candidate.sculpt.as_ref(),
-            &candidate.photo_library,
-        )?;
+        candidate.refresh_raster_assets()?;
         candidate.smart_assets = candidate.smart_assets.referenced_by(&candidate.layers)?;
         candidate.raw_assets = candidate.raw_assets.referenced_by(
             &candidate.photo_library,

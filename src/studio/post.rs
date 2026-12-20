@@ -92,6 +92,7 @@ impl Studio {
             | Post::EpisodeAudio(..)
             | Post::EpisodePublication(..)
             | Post::EpisodeGraphics(..)
+            | Post::ProductInsert(..)
             | Post::Speech(..)
             | Post::PlaceMov(..)
             | Post::PlaceSequence(..)
@@ -1220,6 +1221,23 @@ impl Studio {
                     revision,
                     request,
                     &mut || cancelled.load(Ordering::Relaxed),
+                )
+                .map_err(ApiError::edit)?;
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::ProductInsert(project, revision) => {
+                let input: crate::video::product_insert::StudioRequest =
+                    decode(&body, "Invalid product insert operation")?;
+                let (_, target) = self.map_project(project.as_deref())?;
+                let selected =
+                    (!input.source_project.is_empty()).then_some(input.source_project.as_str());
+                let (_, source) = self.map_project(selected)?;
+                let result = crate::video::product_insert::execute(
+                    &ProjectFile::new(target),
+                    revision,
+                    &ProjectFile::new(source),
+                    input.source_revision,
+                    input.operation,
                 )
                 .map_err(ApiError::edit)?;
                 Ok(json_reply(StatusCode::OK, result))

@@ -408,6 +408,26 @@ impl Assets {
         self.0.get(asset)
     }
 
+    pub(super) fn retain_episode_images<'a>(
+        &mut self,
+        source: &Self,
+        images: impl Iterator<Item = (&'a str, u32, u32)>,
+    ) -> Result<(), String> {
+        for (id, width, height) in images {
+            let image = source
+                .image(id)
+                .ok_or("Missing approved product insert PNG")?;
+            if (image.width, image.height) != (width, height) {
+                return Err("Product insert dimensions disagree with its PNG asset".into());
+            }
+            self.insert(id.to_owned(), image.clone());
+        }
+        if !self.within_limits() {
+            return Err("Product graphics exceed the embedded PNG asset budget".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn insert(&mut self, id: String, image: Image) {
         self.1.insert(id.clone());
         self.insert_footage(id, image);
@@ -783,7 +803,7 @@ pub(super) fn decode_texture_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     decode_pixels(reader).map(|(_, _, rgba)| rgba)
 }
 
-fn normalized_png(bytes: &[u8]) -> Result<Image, String> {
+pub(super) fn normalized_png(bytes: &[u8]) -> Result<Image, String> {
     normalized_png_checked(bytes, |_, _| Ok(()))
 }
 
@@ -1061,6 +1081,19 @@ impl Document {
         previous
     }
 
+    pub(crate) fn refresh_raster_assets(&mut self) -> Result<(), String> {
+        let mut referenced = self.assets.referenced_by(
+            self.picture_layers(),
+            self.sculpt.as_ref(),
+            &self.photo_library,
+        )?;
+        if let Some(episode) = &self.episode {
+            referenced.retain_episode_images(&self.assets, episode.product_images())?;
+        }
+        self.assets = referenced;
+        Ok(())
+    }
+
     fn prune_raster_asset(&mut self, previous: &str) {
         // Drop a superseded intermediate before running the next batch step.
         if !self
@@ -1073,6 +1106,11 @@ impl Document {
                 .iter()
                 .flat_map(Sculpt::texture_assets)
                 .any(|(asset, _, _)| asset == previous)
+            && !self.episode.as_ref().is_some_and(|episode| {
+                episode
+                    .product_images()
+                    .any(|(asset, _, _)| asset == previous)
+            })
         {
             self.assets.0.remove(previous);
             self.assets.1.remove(previous);

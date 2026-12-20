@@ -19,6 +19,95 @@ use serde_json::{Value, json};
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[test]
+fn studio_episode_product_insert_uses_a_library_project_at_its_saved_revision() {
+    let workspace = Workspace::new();
+    workspace.new_project("delivery.json");
+    support::transcript::recording(&workspace.0.join("delivery.json"));
+    let studio = workspace.serve(&["delivery.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"set_timeline","fps":24,"frames":96}]}),
+        )
+        .assert_status(200);
+    let proposal = json!({"brief":{"audience":"Viewers","target_duration_us":2_000_000},"clips":[
+        {"id":"shot","source":{"recording":"take","start_us":0,"end_us":2_000_000},"reason":"Product detail"}
+    ]});
+    for (revision, edit) in [
+        (1, json!({"action":"save","proposal":proposal})),
+        (
+            2,
+            json!({"action":"decide","id":"shot","decision":"accepted"}),
+        ),
+        (3, json!({"action":"apply"})),
+    ] {
+        studio
+            .post(
+                &format!("/episode?revision={revision}"),
+                json!({"action":"edit","edit":edit}),
+            )
+            .assert_status(200);
+    }
+    let id = "12345678123441238123000000000042";
+    let source = studio.library.join(id);
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("title"), "Sculpt sample").unwrap();
+    fs::write(workspace.0.join("mesh.obj"), support::TRIANGLE_OBJ).unwrap();
+    let invoke = |args: &[&str]| {
+        let output = workspace.liris().args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let source_project = source.join("project.json");
+    invoke(&[
+        "sculpt",
+        "import",
+        source_project.to_str().unwrap(),
+        "mesh.obj",
+    ]);
+    invoke(&[
+        "sculpt",
+        "add-camera",
+        source_project.to_str().unwrap(),
+        "Portrait",
+        "--projection",
+        "perspective",
+        "--if-revision",
+        "0",
+    ]);
+    let render = json!({"source_label":"Sculpt sample","camera":"Portrait","width":128,"height":96,"view":"shaded"});
+    let preview = json!({"source_project":id,"source_revision":1,"operation":{"action":"preview","render":render}});
+    studio
+        .post("/product-insert?revision=3", preview.clone())
+        .assert_status(409);
+    let mut outside = preview.clone();
+    outside["source_project"] = json!("../outside");
+    studio
+        .post("/product-insert?revision=4", outside)
+        .assert_status(404);
+    let response = studio.post("/product-insert?revision=4", preview);
+    response.assert_status(200);
+    let result = response.json();
+    assert_eq!(result["insert"]["projection"], "perspective");
+    assert!(
+        !result
+            .to_string()
+            .contains(source_project.to_str().unwrap())
+    );
+    let placed=studio.post("/product-insert?revision=4",json!({"source_project":id,"source_revision":1,
+        "operation":{"action":"place","render":render,"approval":result["approval"],"placement":{"id":"model","anchor":{"kind":"output","start_frame":2,"end_frame":16}}}}));
+    placed.assert_status(200);
+    assert_eq!(placed.json()["insert"]["asset"], result["insert"]["asset"]);
+    assert_eq!(
+        studio.get("/state").json()["episode"]["graphics"][0]["spec"]["id"],
+        "model"
+    );
+}
+
+#[test]
 fn studio_episode_publication_exposes_guarded_captions_and_public_copy() {
     let workspace = Workspace::new();
     workspace.new_project("delivery.json");

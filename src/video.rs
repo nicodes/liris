@@ -14,6 +14,7 @@ pub(crate) mod movie_import;
 pub(crate) mod multicam;
 pub(crate) mod navigation;
 pub(crate) mod onion;
+pub(crate) mod product_insert;
 pub(crate) mod proxy;
 pub(crate) mod quicktime;
 pub(crate) mod recording_preview;
@@ -82,6 +83,9 @@ pub(super) const VERBS: &[&str] = &[
     "read-episode-graphics",
     "edit-episode-graphics",
     "preview-episode-graphics",
+    "preview-product-insert",
+    "place-product-insert",
+    "refresh-product-insert",
     "edit-episode-publication",
     "export-episode-captions",
     "export-episode-metadata",

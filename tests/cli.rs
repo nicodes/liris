@@ -137,6 +137,208 @@ fn episode_full_range_quicktime_round_trips_into_delivery_preset() {
 }
 
 #[test]
+fn episode_product_insert_reopens_and_refreshes_only_the_approved_transparent_view() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use liris::{ProjectFile, episode::graphics::EpisodeGraphicsCompositor};
+    let workspace = Workspace::new();
+    workspace.create_project();
+    support::transcript::recording(&workspace.0.join(PROJECT));
+    fs::write(
+        workspace.0.join("vase.obj"),
+        "v -2 0 0\nv 1 0 0\nv -1 2 0\nv 1 1 1\nf 1 2 3\nf 2 4 3\n",
+    )
+    .unwrap();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    sculpt(&["import", "product.json", "vase.obj"]);
+    sculpt(&[
+        "add-camera",
+        "product.json",
+        "Portrait",
+        "--projection",
+        "perspective",
+        "--yaw",
+        "25",
+        "--pitch",
+        "15",
+        "--zoom",
+        "1.1",
+        "--if-revision",
+        "0",
+    ]);
+    video(&["set-timeline", PROJECT, "--fps", "24", "--frames", "96"]);
+    let revision = || video(&["inspect", PROJECT])["revision"].to_string();
+    let spec = |verb: &str, data: Value| {
+        video(&[
+            verb,
+            PROJECT,
+            "--spec",
+            &data.to_string(),
+            "--if-revision",
+            &revision(),
+        ])
+    };
+    spec(
+        "save-episode-draft",
+        json!({"brief":{"audience":"Readers","target_duration_us":2_000_000},"clips":[
+            {"id":"shot","source":{"recording":"take","start_us":0,"end_us":2_000_000},"reason":"Product detail"}
+        ]}),
+    );
+    spec(
+        "edit-episode-choice",
+        json!({"action":"decide","id":"shot","decision":"accepted"}),
+    );
+    video(&["apply-episode", PROJECT, "--if-revision", &revision()]);
+    let call = |verb: &str, source: &str, payload: Value| {
+        video(&[
+            verb,
+            PROJECT,
+            "product.json",
+            "--source-revision",
+            source,
+            "--if-revision",
+            &revision(),
+            "--spec",
+            &payload.to_string(),
+        ])
+    };
+    let recipe = json!({"source_label":"Product study","camera":"Portrait","view":"material","width":160,"height":128});
+    let preview = call("preview-product-insert", "1", json!({"render":recipe}));
+    assert_eq!(preview["insert"]["projection"], "perspective");
+    let image = STANDARD.decode(preview["png"].as_str().unwrap()).unwrap();
+    let (_, _, pixels) = decode_rgba_png(&image);
+    assert_eq!(&pixels[..4], &[0, 0, 0, 0]);
+    assert!(pixels.chunks_exact(4).any(|pixel| pixel[3] > 0));
+    call(
+        "place-product-insert",
+        "1",
+        json!({"render":recipe,"approval":preview["approval"],"placement":{
+            "id":"vase","anchor":{"kind":"output","start_frame":2,"end_frame":18},"placement":{"x":150,"y":120,"width":700,"height":650}
+        }}),
+    );
+    let read = || {
+        video(&[
+            "read-episode-graphics",
+            PROJECT,
+            "--if-revision",
+            &revision(),
+        ])
+    };
+    let original = read();
+    let path = workspace.0.join(PROJECT);
+    assert!(
+        !fs::read_to_string(&path)
+            .unwrap()
+            .contains(&workspace.0.to_string_lossy().to_string())
+    );
+    assert_eq!(
+        original["graphics"][0]["item"]["spec"]["content"]["insert"]["asset"],
+        preview["insert"]["asset"]
+    );
+
+    let snapshot = ProjectFile::new(&path).read().unwrap();
+    let program = snapshot
+        .document
+        .resolve_episode_program()
+        .unwrap()
+        .unwrap();
+    let mut compositor = EpisodeGraphicsCompositor::new(&snapshot.document, &program).unwrap();
+    let mut background = Vec::new();
+    let mut encoder = png::Encoder::new(&mut background, 160, 128);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer
+        .write_image_data(&[250, 231, 33, 255].repeat(160 * 128))
+        .unwrap();
+    writer.finish().unwrap();
+    let overlay = compositor
+        .preview_on_picture(6, 160, 128, &background)
+        .unwrap();
+    let (_, _, visible) = decode_rgba_png(&overlay);
+    assert_eq!(&visible[..4], &[250, 231, 33, 255]);
+    assert!(
+        visible
+            .chunks_exact(4)
+            .any(|pixel| pixel != [250, 231, 33, 255])
+    );
+    assert!(visible.chunks_exact(4).all(|pixel| pixel[3] == 255));
+
+    sculpt(&[
+        "set-camera",
+        "product.json",
+        "Portrait",
+        "--zoom",
+        "1.8",
+        "--if-revision",
+        "1",
+    ]);
+    let before = fs::read(&path).unwrap();
+    workspace.workspace_fails(
+        "video",
+        &[
+            "refresh-product-insert",
+            PROJECT,
+            "product.json",
+            "--source-revision",
+            "2",
+            "--if-revision",
+            &revision(),
+            "--spec",
+            &json!({"render":recipe,"approval":preview["approval"],"id":"vase"}).to_string(),
+        ],
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let changed = call("preview-product-insert", "2", json!({"render":recipe}));
+    assert_ne!(changed["insert"]["asset"], preview["insert"]["asset"]);
+    call(
+        "refresh-product-insert",
+        "2",
+        json!({"render":recipe,"approval":changed["approval"],"id":"vase"}),
+    );
+    let refreshed = read();
+    for key in ["range", "placement"] {
+        assert_eq!(refreshed["graphics"][0][key], original["graphics"][0][key]);
+    }
+    assert_eq!(
+        refreshed["graphics"][0]["item"]["spec"]["content"]["insert"]["source_revision"],
+        2
+    );
+    assert_eq!(
+        refreshed["graphics"][0]["item"]["spec"]["anchor"],
+        original["graphics"][0]["item"]["spec"]["anchor"]
+    );
+    video(&["undo", PROJECT, "--if-revision", &revision()]);
+    assert_eq!(read()["graphics"][0], original["graphics"][0]);
+
+    // A Photo source replacement must keep the independent approved picture.
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    fs::write(workspace.0.join("board.png"), background).unwrap();
+    fs::write(workspace.0.join("updated.png"), overlay).unwrap();
+    photo(&[
+        "place-smart",
+        PROJECT,
+        "board",
+        "board.png",
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--if-revision",
+        &revision(),
+    ]);
+    photo(&[
+        "replace-smart",
+        PROJECT,
+        "board",
+        "updated.png",
+        "--if-revision",
+        &revision(),
+    ]);
+    assert_eq!(read()["graphics"][0], original["graphics"][0]);
+}
+
+#[test]
 fn episode_graphics_follow_approved_speech_and_preserve_pinned_frames() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 

@@ -1,6 +1,8 @@
 mod branding;
+mod product;
 mod render;
 pub use branding::{GraphicBrandBinding, GraphicBrandReference, GraphicStyleOverrides};
+pub use product::{PreparedProduct, ProductEdit, ProductInsert, ProductPlacement, ProductRender};
 pub use render::EpisodeGraphicsCompositor;
 
 use std::{collections::BTreeSet, sync::Arc};
@@ -60,6 +62,9 @@ pub enum GraphicAnchor {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GraphicContent {
+    Product {
+        insert: ProductInsert,
+    },
     Title {
         title: String,
         subtitle: Option<String>,
@@ -210,6 +215,12 @@ impl GraphicSpec {
                 width: 440,
                 height: 130,
             },
+            GraphicContent::Product { .. } => GraphicBox {
+                x: 550,
+                y: 180,
+                width: 370,
+                height: 550,
+            },
         })
     }
 
@@ -249,6 +260,7 @@ impl GraphicSpec {
             return Err("Invalid graphic ID, placement, style or animation keys".into());
         }
         let valid = match &self.content {
+            GraphicContent::Product { insert } => insert.validate().is_ok(),
             GraphicContent::Title { title, subtitle } => {
                 text(title, 180) && subtitle.as_deref().is_none_or(|value| text(value, 240))
             }
@@ -517,6 +529,15 @@ impl Document {
         let mut ids = BTreeSet::new();
         for item in items {
             item.spec.validate()?;
+            if let GraphicContent::Product { insert } = &item.spec.content {
+                let image = self
+                    .assets
+                    .image(&insert.asset)
+                    .ok_or("Missing approved product insert PNG")?;
+                if (image.width, image.height) != (insert.width, insert.height) {
+                    return Err("Product insert dimensions disagree with its PNG asset".into());
+                }
+            }
             for font in item.spec.local_fonts() {
                 self.font_assets.require_font(font)?;
             }
@@ -542,6 +563,11 @@ impl Document {
         match edit {
             GraphicEdit::Set { spec, replace } => {
                 spec.validate()?;
+                if let GraphicContent::Product { insert } = &spec.content
+                    && self.inspect_product_insert(&spec.id).ok() != Some(insert)
+                {
+                    return Err("Preview and approve a rendered Sculpt view to create or refresh a product insert".into());
+                }
                 if let Some(item) = episode
                     .graphics
                     .iter_mut()
@@ -591,6 +617,7 @@ impl Document {
             }
         }
         self.episode = Some(Arc::new(episode));
+        self.refresh_raster_assets()?;
         self.validate_episode_graphics()
     }
 }

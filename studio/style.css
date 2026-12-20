@@ -4226,6 +4226,12 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #episode-graphics-edit textarea{display:block;width:100%;max-width:100%}
 #episode-graphics-picture{display:block;max-width:100%;max-height:300px;background:repeating-conic-gradient(#25262e 0% 25%,#31333e 0% 50%) 0 0/20px 20px}
 #episode-graphics-panel [hidden]{display:none}
+#product-insert-panel{margin-block:12px}
+#product-insert-panel form{margin-block:8px}
+#product-insert-preview{margin-inline:0}
+#product-insert-picture{display:block;max-width:100%;max-height:280px;background:repeating-conic-gradient(#141622 0% 25%,#2b3144 0% 50%) 0 0/20px 20px}
+#product-insert-preview.light img{background:#f8edb0}
+#product-insert-panel [hidden]{display:none}
 @media (max-width: 600px) {
   .video-recordings-grid { grid-template-columns: 1fr; }
 }

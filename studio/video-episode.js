@@ -1,4 +1,4 @@
-/* global $, EpisodeAudioStudio, EpisodeGraphicsStudio, EpisodePublicationStudio, doc, jsonReply, mode, projectPrefix, reloadState */
+/* global $, EpisodeAudioStudio, EpisodeGraphicsStudio, EpisodePublicationStudio, ProductInsertStudio, doc, jsonReply, mode, projectPrefix, reloadState */
 const EpisodeStudio = (() => {
   const el = name => $('#video-episode-' + name)
   let context
@@ -76,6 +76,7 @@ const EpisodeStudio = (() => {
       ${EpisodeAudioStudio.markup()}
       ${EpisodePublicationStudio.markup()}
       ${EpisodeGraphicsStudio.markup()}
+      ${ProductInsertStudio.markup()}
       <p id="video-episode-status" role="status"></p>
     </dialog>`
   }
@@ -183,6 +184,7 @@ const EpisodeStudio = (() => {
     if (!state?.program) el('program').textContent = 'No approved program.'
     EpisodePublicationStudio.sync(state?.program)
     EpisodeGraphicsStudio.sync(state?.program)
+    ProductInsertStudio.sync(state?.program)
     const sources = (doc.recordings || []).filter(item => item.transcript)
     const recording = el('speech-search').elements.recording
     const selected = recording.value
@@ -359,6 +361,7 @@ const EpisodeStudio = (() => {
     EpisodeAudioStudio.mount()
     EpisodePublicationStudio.mount()
     EpisodeGraphicsStudio.mount()
+    ProductInsertStudio.mount()
     el('open').addEventListener('click', () => {
       context = {prefix:projectPrefix}
       state = null

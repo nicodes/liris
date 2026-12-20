@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e5b0bb991c268301919ab6563b3954fc1fe8ef24b611db9a9ea48dbc6fc577e0 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c6ebd0d224ff574bf85e0196d24a27e0c2e7c955ab540dddbd6284687ca71485 -->
 
 # Liris
 
@@ -3071,6 +3071,24 @@ liris canvas export-brand-kit episode.json copy.json --if-revision 9
 ```
 
 Use `--font` and `--logo` with `pack-brand-kit` to embed a supported font and a PNG logo. In Studio open **Brand kit** from the project menu. Select **Use channel style** when adding a graphic in Video. The equivalent graphic specification includes `"brand":{"layout":"speaker"}` for a lower third. Set a project override to keep a local color when updating the kit. The portable export contains the original kit. Project overrides stay in the project.
+
+### Review a Sculpt insert before placing it
+
+Open **Episode cut → Sculpt product inserts** in Video. Pick a registered Sculpt project with a saved camera, choose a view and preview the transparent image against a light or dark background. Set the first frame and the exclusive end frame, then approve the insert.
+
+For the CLI, check the revision of both projects. Here the episode is at revision 8 and the Sculpt project is at revision 7.
+
+```text
+liris video preview-product-insert episode.json ferry.json --source-revision 7 --if-revision 8 --spec '{"render":{"source_label":"Albatross","camera":"Deck","view":"material","width":480,"height":280}}' > proof.json
+```
+
+Review the base64 PNG in `png`. Use the returned `approval` value in the placement command, keeping the render settings identical.
+
+```text
+liris video place-product-insert episode.json ferry.json --source-revision 7 --if-revision 8 --spec '{"render":{"source_label":"Albatross","camera":"Deck","view":"material","width":480,"height":280},"approval":"REVIEWED_VALUE","placement":{"id":"boat","anchor":{"kind":"output","start_frame":3,"end_frame":38}}}'
+```
+
+The episode stores the approved image. A camera or material change in Sculpt leaves that picture intact. To refresh it, preview the new revision first. Use `refresh-product-insert` with the new approval and `id` in place of `placement`. The existing interval, placement and animation stay with the shot.
 
 ### Open a short QuickTime movie
 

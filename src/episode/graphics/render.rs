@@ -74,6 +74,7 @@ struct TimedGraphic {
 struct PreparedGraphic {
     canvas: [u32; 2],
     layers: Vec<Vec<(Layer, u16)>>,
+    assets: crate::raster::Assets,
 }
 
 /// Renders saved editable graphics as packed, straight RGBA. Each output frame is independent.
@@ -151,15 +152,17 @@ impl<'a> EpisodeGraphicsCompositor<'a> {
             .as_ref()
             .is_none_or(|item| item.canvas != [width, height])
         {
-            let layers = self
-                .items
-                .iter()
-                .enumerate()
-                .map(|(index, item)| drawing(self.document, item, index, width, height))
-                .collect::<Result<_, _>>()?;
+            let mut layers = Vec::new();
+            let mut assets = crate::raster::Assets::default();
+            for (index, item) in self.items.iter().enumerate() {
+                let (drawing, images) = drawing(self.document, item, index, width, height)?;
+                assets.merge(&images);
+                layers.push(drawing);
+            }
             self.prepared = Some(PreparedGraphic {
                 canvas: [width, height],
                 layers,
+                assets,
             });
         }
         Ok(())
@@ -177,6 +180,7 @@ impl<'a> EpisodeGraphicsCompositor<'a> {
         }
         self.prepare(width, height)?;
         let prepared = self.prepared.as_ref().expect("prepared graphics canvas");
+        canvas.assets.merge(&prepared.assets);
         for (item, layers) in self.items.iter().zip(&prepared.layers) {
             let span = item.range;
             if frame < span.start_frame || frame >= span.end_frame {
@@ -345,6 +349,28 @@ impl Drawing<'_> {
             "d":d,"fill":"none","stroke":self.style.accent,"stroke_width":(self.canvas.height/220.0).max(1.0)}),reveal)
     }
 
+    fn picture(&mut self, rect: Rect, insert: &super::ProductInsert) -> Result<(), String> {
+        let png = self
+            .doc
+            .asset_png(&insert.asset)
+            .ok_or("Missing product insert PNG")?;
+        let placement = crate::raster::Placement::new(png, &self.id(), 0.0, 0.0)?;
+        self.canvas.apply_raster(placement)?;
+        let mut layer = self
+            .canvas
+            .layers
+            .pop()
+            .ok_or("Product rendering produced no raster")?;
+        let factor = (rect.width / layer.width).min(rect.height / layer.height);
+        layer.width *= factor;
+        layer.height *= factor;
+        layer.x = rect.x + (rect.width - layer.width) * 0.5;
+        layer.y = rect.y + (rect.height - layer.height) * 0.5;
+        self.canvas.selection = None;
+        self.layers.push((layer, 0));
+        Ok(())
+    }
+
     fn text(&mut self, rect: Rect, text: &str, alignment: &str, reveal: u16) -> Result<(), String> {
         let mut layer = self.doc.caption_outline(
             text,
@@ -370,13 +396,15 @@ impl Drawing<'_> {
     }
 }
 
+type GraphicLayers = (Vec<(Layer, u16)>, crate::raster::Assets);
+
 fn drawing(
     doc: &Document,
     item: &TimedGraphic,
     index: usize,
     width: u32,
     height: u32,
-) -> Result<Vec<(Layer, u16)>, String> {
+) -> Result<GraphicLayers, String> {
     let rect = Rect::placed(item.placement, width, height);
     let style = &item.spec.style;
     let mut draw = Drawing {
@@ -387,6 +415,7 @@ fn drawing(
         layers: Vec::new(),
     };
     match &item.spec.content {
+        GraphicContent::Product { insert } => draw.picture(rect, insert)?,
         GraphicContent::Title { title, subtitle }
         | GraphicContent::LowerThird {
             name: title,
@@ -451,7 +480,7 @@ fn drawing(
             }
         }
     }
-    Ok(draw.layers)
+    Ok((draw.layers, draw.canvas.assets))
 }
 
 #[cfg(test)]

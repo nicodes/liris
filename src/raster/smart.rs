@@ -607,11 +607,7 @@ impl Document {
         }
         source.install(self);
         self.smart_assets = self.smart_assets.referenced_by(&self.layers)?;
-        self.assets = self.assets.referenced_by(
-            self.picture_layers(),
-            self.sculpt.as_ref(),
-            &self.photo_library,
-        )?;
+        self.refresh_raster_assets()?;
         Ok(())
     }
 
