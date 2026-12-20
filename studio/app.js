@@ -6373,7 +6373,10 @@ function idmlDialog() {
       <section id="idml-native" aria-labelledby="idml-native-title" hidden>
         <h3 id="idml-native-title"></h3>
         <p id="idml-native-tool" hidden></p>
+        <label id="idml-native-page-label" for="idml-native-page" hidden>Preview page</label>
+        <select id="idml-native-page" hidden></select>
         <img id="idml-native-preview" alt="Embedded InDesign preview" hidden>
+        <button type="button" id="idml-native-download" hidden>Download preview PNG</button>
         <ul id="idml-native-warnings"></ul>
       </section>
       <p id="idml-status" role="status" aria-live="polite" tabindex="-1"></p>
@@ -6399,6 +6402,8 @@ function syncIdmlDialog() {
     (needsConsent && !$('#idml-consent').checked)
   $('#idml-consent').disabled = session.working || stale || placementBlocked
   $('#idml-file').disabled = session.mutating
+  $('#idml-native-page').disabled = session.mutating
+  $('#idml-native-download').disabled = session.working || session.mutating
   $('#idml-close').disabled = session.mutating
   $('#idml-preflight').hidden = !stale || placementBlocked ||
     (session.action === 'place' && !session.file)
@@ -6443,7 +6448,21 @@ function showNativeInDesign(report) {
   tool.hidden = !report.creator_tool
   const preview = $('#idml-native-preview')
   preview.hidden = report.preview?.media_type !== 'image/png'
-  if (!preview.hidden) preview.src = 'data:image/png;base64,' + report.preview.data
+  if (!preview.hidden) {
+    preview.src = 'data:image/png;base64,' + report.preview.data
+    preview.alt = report.preview_page == null ? 'Embedded InDesign document preview'
+      : 'Embedded InDesign page ' + report.preview_page + ' preview'
+  } else {
+    preview.removeAttribute('src')
+  }
+  const selector = $('#idml-native-page')
+  const choices = (report.preview_pages || []).map(({page,width,height})=>
+    new Option(`Page ${page} · ${width} × ${height} px`,String(page)))
+  if (report.document_preview) choices.unshift(new Option('Document thumbnail',''))
+  selector.replaceChildren(...choices)
+  selector.value = report.preview_page == null ? '' : String(report.preview_page)
+  selector.hidden = $('#idml-native-page-label').hidden = !report.preview_pages?.length
+  $('#idml-native-download').hidden = preview.hidden
   $('#idml-native-warnings').replaceChildren(...report.warnings.map(message => {
     const item = document.createElement('li')
     item.textContent = message
@@ -6488,7 +6507,7 @@ async function preflightIdml() {
   session.revision = doc.revision
   session.error = ''
   session.preview = null
-  showIdmlReport(null)
+  if (!session.native) showIdmlReport(null)
   $('#idml-status').textContent = ''
   const exporting = session.action === 'export', file = session.file
   if (!exporting && (!file || !/\.(idml|indd|indt)$/i.test(file.name) || !file.size || file.size > idmlLimit)) {
@@ -6504,9 +6523,10 @@ async function preflightIdml() {
   syncIdmlDialog()
   try {
     const result = exporting ? await request(`${projectPrefix}/idml-info?revision=${session.revision}`,{signal:controller.signal}) :
-      await request('/inspect-idml',idmlUpload(file,controller.signal))
+      await request(session.page ? `/inspect-idml?page=${session.page}` : '/inspect-idml',idmlUpload(file,controller.signal))
     if (idmlSession !== session || controller.signal.aborted) return
     if (result.native_indesign) {
+      session.native = result.native_indesign
       showNativeInDesign(result.native_indesign)
       const preview = result.native_indesign.preview
       if (session.action === 'open' && preview?.media_type === 'image/png') session.preview = preview
@@ -6522,7 +6542,13 @@ async function preflightIdml() {
   } finally {
     if (idmlSession === session && session.controller === controller && !controller.signal.aborted) {
       session.working = false
-      if (session.error) $('#idml-status').textContent = ''
+      if (session.error) {
+        $('#idml-status').textContent = ''
+        if (session.native) {
+          session.page = session.native.preview_page
+          showNativeInDesign(session.native)
+        }
+      }
       syncIdmlDialog()
     }
   }
@@ -6603,7 +6629,22 @@ function setupIdml() {
   $('#idml-file').addEventListener('change',event => {
     if (!idmlSession) return
     idmlSession.file = event.currentTarget.files[0]
+    idmlSession.native = null
+    idmlSession.page = null
     preflightIdml()
+  })
+  $('#idml-native-page').addEventListener('change',event=>{
+    if (!idmlSession) return
+    idmlSession.page = Number(event.currentTarget.value) || null
+    preflightIdml()
+  })
+  $('#idml-native-download').addEventListener('click',()=>{
+    const {native,file,working} = idmlSession || {}
+    if (working || !file || native?.preview?.media_type !== 'image/png') return
+    const bytes = Uint8Array.from(atob(native.preview.data), byte=>byte.charCodeAt(0))
+    const name = file.name.replace(/\.[^.]+$/,'')
+    const label = native.preview_page == null ? 'thumbnail' : `page-${native.preview_page}`
+    saveDownload(new Blob([bytes],{type:'image/png'}),`${name}-${label}.png`)
   })
   $('#idml-consent').addEventListener('change',syncIdmlDialog)
   $('#idml-preflight').addEventListener('click',async()=>{

@@ -59,7 +59,7 @@ impl Studio {
             | Post::ImportPenpot(..)
             | Post::RefreshPenpotLibrary(..)
             | Post::PlacePenpot(..)
-            | Post::InspectIdml
+            | Post::InspectIdml(_)
             | Post::ImportIdml(..)
             | Post::PlaceIdml(..)
             | Post::ImportSvg
@@ -948,7 +948,7 @@ impl Studio {
                     ))
                 }
             }
-            Post::InspectIdml => {
+            Post::InspectIdml(page) => {
                 let decoded = percent_decode_str(filename).decode_utf8_lossy();
                 let native_name = std::path::Path::new(decoded.as_ref())
                     .extension()
@@ -961,10 +961,15 @@ impl Studio {
                 if liris::is_indesign_binary(&body)
                     || native_name && !body.starts_with(b"PK\x03\x04")
                 {
-                    let report = liris::inspect_indesign(&body).map_err(render_error)?;
+                    let report = liris::inspect_indesign_page(&body, page).map_err(render_error)?;
                     return Ok(json_reply(
                         StatusCode::OK,
                         json!({"native_indesign": report}),
+                    ));
+                }
+                if page.is_some() {
+                    return Err(ApiError::invalid(
+                        "Page preview selection requires a native INDD or INDT file",
                     ));
                 }
                 let prepared = liris::PreparedIdml::read(&body).map_err(render_error)?;

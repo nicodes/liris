@@ -13042,6 +13042,18 @@ fn studio_canvas_indd_preview_is_read_only_and_idml_paragraph_edits_are_guarded(
         "Tide.indd",
     )
     .assert_status(422);
+    let native_pages = support::idml::native_page_envelope();
+    let first = post("/inspect-idml", &native_pages, "Pages.indt").json();
+    assert_eq!(first["native_indesign"]["preview_page"], 2);
+    let later = post("/inspect-idml?page=5", &native_pages, "Pages.indt").json();
+    assert_eq!(later["native_indesign"]["preview_page"], 5);
+    assert_ne!(
+        first["native_indesign"]["preview"]["data"],
+        later["native_indesign"]["preview"]["data"]
+    );
+    post("/inspect-idml?page=8", &native_pages, "Pages.indt").assert_status(422);
+    post("/inspect-idml?page=0", &native_pages, "Pages.indt").assert_status(400);
+    post("/inspect-idml?page=5&page=2", &native_pages, "Pages.indt").assert_status(400);
     assert_eq!(studio.get("/state").json(), before);
 
     let idml = support::idml::paragraph_fixture(false);

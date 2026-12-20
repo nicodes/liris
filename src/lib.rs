@@ -130,7 +130,7 @@ pub use publication::{
     IDML_MAX_BYTES, IdmlReport, InDesignInspection, PRESS_PROFILE_MAX_BYTES, PreparedIdml,
     PublicationEditionFormat, PublicationEditionOptions, PublicationEditionReport,
     PublicationOverset, PublicationPressOptions, PublicationPressReport, PublicationProof,
-    PublicationProofOptions, inspect_indesign, is_indesign_binary,
+    PublicationProofOptions, inspect_indesign, inspect_indesign_page, is_indesign_binary,
 };
 use publication::{Publication, PublicationEdit, StoryEdit};
 mod draw_perspective;

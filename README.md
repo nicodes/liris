@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bf418090bcdb6dc22346a2f6004585dd4f6202e90d8308cf41f0c6dca244a62a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 88f1489ea1e58471c1408d7d4b96c7954f1af25912b6d73e3ffdb2ce69079204 -->
 
 # Liris
 
@@ -1089,7 +1089,22 @@ Omit `--style` from `set-story-paragraph-style` to return to the manuscript defa
 
 For a paragraph with one consistent size and color override, importing IDML creates a style for its effective appearance. Read `liris canvas read-stories reflow.json` to find the style attached to a paragraph. Use `set-story-style` with the returned ID to edit it. Different overrides on the same named source style can produce different editable styles.
 
-Use `liris canvas inspect-indd document.indd` or **Open InDesign file** for a read-only look at embedded metadata and a thumbnail in an INDD or INDT file. Some files have neither. If a supported thumbnail is present, select **Place flattened preview** or run `liris canvas place-indd-preview book.json document.indd proof --x 24 --y 24 --if-revision 2` with your own project and revision. This adds one raster layer with the dimensions of the embedded preview. Its text and page objects remain flattened. To edit a binary InDesign document, export IDML from the source application. If a file with an INDD extension already contains an IDML package, Studio can open it for editing.
+### Choose an embedded page preview
+
+Open **Canvas → Projects → Open InDesign file** and select an INDD document or INDT template. Review the embedded metadata, choose a saved page, then use **Download preview PNG** or **Place flattened preview**. A file may have just one document thumbnail, a few page previews, or no saved images.
+
+Check `preview_pages` first. These are saved page numbers, which can have gaps. The following example assumes a template with a preview for page 2 and an existing Canvas project at revision 2.
+
+```text
+liris canvas inspect-indd guide.indt
+liris canvas inspect-indd guide.indt --page 2
+liris canvas export-indd-preview guide.indt proof.png --page 2
+liris canvas place-indd-preview book.json guide.indt proof --page 2 --x 24 --y 24 --if-revision 2
+```
+
+The first command reports the default preview. A missing page fails without substituting another image. Use `-` as the PNG destination for standard output. Placement adds one raster layer at the saved image dimensions and can be undone in one step.
+
+For editable pages, open an IDML export from the source application. A file with an INDD extension that already contains an IDML package can also open for editing.
 
 ### Format part of a manuscript
 

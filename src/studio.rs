@@ -967,7 +967,7 @@ pub(super) fn help() -> Value {
     help["canvas_components"] = crate::canvas::component_cli::help();
     help["publication_idml"] = crate::canvas::idml::help();
     help["publication_idml_routes"] = json!({
-        "inspect_input":"POST /inspect-idml",
+        "inspect_input":"POST /inspect-idml (optional ?page=N for embedded INDD or INDT page previews)",
         "open":"POST /import-idml[?allow_loss=true]",
         "place":"POST [PROJECT_PREFIX]/place-idml?revision=N[&allow_loss=true]",
         "inspect_export":"GET [PROJECT_PREFIX]/idml-info?revision=N",
@@ -3903,7 +3903,7 @@ enum Post {
     ImportSvg,
     VectorPdf(vector_pdf::Import),
     DrawAnimation(draw_animation::Request),
-    InspectIdml,
+    InspectIdml(Option<u32>),
     InspectPenpot,
     SketchDesign(Option<bool>),
     ImportPenpot(bool),
@@ -4482,8 +4482,17 @@ impl Post {
                 };
                 Ok(Self::ImportPenpot(allow_loss))
             }
-            "/inspect-idml" if query.is_none() => Ok(Self::InspectIdml),
-            "/inspect-idml" => Err(ApiError::invalid("IDML preflight takes no query options")),
+            "/inspect-idml" => {
+                let page = query
+                    .map(|query| {
+                        let page = query.strip_prefix("page=").ok_or_else(|| {
+                            ApiError::invalid("InDesign preview accepts a single page option")
+                        })?;
+                        crate::canvas::idml::preview_page(page).map_err(ApiError::invalid)
+                    })
+                    .transpose()?;
+                Ok(Self::InspectIdml(page))
+            }
             "/import-idml" => Ok(Self::ImportIdml(idml_loss_option(query)?)),
             "/import-ora" | "/import-psd" | "/import-psb" => {
                 let format = LayeredFormat::parse(&path["/import-".len()..])
@@ -7292,7 +7301,7 @@ where
             liris::PENPOT_MAX_BYTES,
             "Choose a Penpot package of at most 16 MiB",
         ),
-        Post::InspectIdml | Post::ImportIdml(_) | Post::PlaceIdml(..) => (
+        Post::InspectIdml(_) | Post::ImportIdml(_) | Post::PlaceIdml(..) => (
             IDML_MEDIA,
             liris::IDML_MAX_BYTES,
             "Choose an IDML package of at most 16 MiB",

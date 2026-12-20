@@ -25667,9 +25667,9 @@ fn canvas_indd_preflights_bounded_native_metadata_and_guards_existing_projects()
     let data = inspected["preview"]["data"].as_str().unwrap();
     assert!(STANDARD.decode(data).unwrap().starts_with(b"\x89PNG"));
     let discovery = canvas(&["describe", "inspect-indd"]);
-    assert_eq!(discovery["syntax"], "SOURCE");
+    assert_eq!(discovery["syntax"], "SOURCE [--page POSITIVE-INTEGER]");
     assert_eq!(discovery["arguments"].as_array().unwrap().len(), 1);
-    assert_eq!(discovery["options"], json!([]));
+    assert_eq!(discovery["options"][0]["name"], "--page");
     let mut jpeg = Vec::new();
     image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
         .encode(&[22, 61, 143], 1, 1, image::ExtendedColorType::Rgb8)
@@ -25761,6 +25761,98 @@ fn canvas_indd_preflights_bounded_native_metadata_and_guards_existing_projects()
     canvas(&["undo", PROJECT, "--if-revision", "1"]);
     assert_eq!(workspace.ok(&["inspect", PROJECT])["layers"], json!([]));
     assert_eq!(source, fs::read(workspace.0.join("native.indt")).unwrap());
+}
+
+#[test]
+fn canvas_indd_selects_active_master_and_recovers_only_the_requested_page() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("canvas", args);
+    let source = support::idml::native_page_envelope();
+    fs::write(workspace.0.join("pages.indt"), &source).unwrap();
+
+    let default = canvas(&["inspect-indd", "pages.indt"]);
+    assert_eq!(default["creator_tool"], "Active master fixture");
+    assert_eq!(default["preview_page"], 2);
+    assert_eq!(default["preview_pages"][0]["page"], 2);
+    assert_eq!(default["preview_pages"][1]["page"], 5);
+    assert_eq!(default["preview_pages"].as_array().unwrap().len(), 2);
+    assert_eq!(default["document_preview"], false);
+    assert_eq!(default["editable"], false);
+
+    let selected = canvas(&["inspect-indd", "pages.indt", "--page", "5"]);
+    assert_eq!(selected["preview_page"], 5);
+    assert_ne!(selected["preview"]["data"], default["preview"]["data"]);
+    let exported = canvas(&[
+        "export-indd-preview",
+        "pages.indt",
+        "page.png",
+        "--page",
+        "5",
+    ]);
+    let png = STANDARD
+        .decode(selected["preview"]["data"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(exported["page"], 5);
+    assert_eq!(fs::read(workspace.0.join("page.png")).unwrap(), png);
+    fails(&[
+        "export-indd-preview",
+        "pages.indt",
+        "page.png",
+        "--page",
+        "2",
+    ]);
+    assert_eq!(fs::read(workspace.0.join("page.png")).unwrap(), png);
+    fails(&["inspect-indd", "pages.indt", "--page", "9"]);
+    fails(&["inspect-indd", "pages.indt", "--page", "0"]);
+
+    let mut broken_master = source.clone();
+    broken_master[4096 + 280..4096 + 284].copy_from_slice(&u32::MAX.to_le_bytes());
+    fs::write(workspace.0.join("master.indd"), broken_master).unwrap();
+    assert_eq!(
+        canvas(&["inspect-indd", "master.indd"])["preview"],
+        Value::Null
+    );
+    let mut broken_envelope = source.clone();
+    broken_envelope[3 * 4096 + 24..3 * 4096 + 28].copy_from_slice(&u32::MAX.to_le_bytes());
+    fs::write(workspace.0.join("length.indd"), broken_envelope).unwrap();
+    fails(&[
+        "export-indd-preview",
+        "length.indd",
+        "bad.png",
+        "--page",
+        "5",
+    ]);
+    assert!(!workspace.0.join("bad.png").exists());
+
+    workspace.ok(&["new", PROJECT, "--width", "64", "--height", "32"]);
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    fails(&[
+        "place-indd-preview",
+        PROJECT,
+        "pages.indt",
+        "tile",
+        "--page",
+        "6",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    let placed = canvas(&[
+        "place-indd-preview",
+        PROJECT,
+        "pages.indt",
+        "tile",
+        "--page",
+        "5",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(placed["page"], 5);
+    assert_eq!(placed["revision"], 1);
+    assert_eq!(fs::read(workspace.0.join("pages.indt")).unwrap(), source);
 }
 
 #[test]

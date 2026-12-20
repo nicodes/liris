@@ -182,3 +182,50 @@ pub fn table_fixture(replace: Option<(&str, &str)>) -> Vec<u8> {
             .collect::<Vec<_>>(),
     )
 }
+
+/// A new two-master envelope with a stale global document packet, a non-XMP
+/// object, and two authored page previews in the active big-endian stream.
+pub fn native_page_envelope() -> Vec<u8> {
+    const PAGE: usize = 4096;
+    let mut source = vec![0; 3 * PAGE];
+    for (index, endian) in [(0_usize, 1_u8), (1, 2)] {
+        let page = &mut source[index * PAGE..(index + 1) * PAGE];
+        page[..16]
+            .copy_from_slice(b"\x06\x06\xed\xf5\xd8\x1d\x46\xe5\xbd\x31\xef\xe7\xfe\x74\xb7\x1d");
+        page[16..24].copy_from_slice(b"DOCUMENT");
+        page[24] = endian;
+        page[264..272].copy_from_slice(&(index as u64 + 41).to_le_bytes());
+        page[280..284].copy_from_slice(&(index as u32 + 2).to_le_bytes());
+    }
+    let stale = native_envelope("PNG", &super::photo_png([0, 0, 0, 255]));
+    source[2 * PAGE..2 * PAGE + stale.len()].copy_from_slice(&stale);
+    contiguous_object(&mut source, 11, b"Non-XMP object");
+    let first = STANDARD.encode(super::photo_png([23, 58, 123, 255]));
+    let second = STANDARD.encode(super::photo_png([94, 132, 36, 255]));
+    let packet = format!(
+        r##"<?xpacket begin=""?><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:page="http://ns.adobe.com/xap/1.0/t/pg/" xmlns:image="http://ns.adobe.com/xap/1.0/g/img/">
+<rdf:Description xmp:CreatorTool="Active master fixture">
+<xmp:PageInfo><rdf:Seq>
+<rdf:li><page:PageNumber>5</page:PageNumber><image:format>PNG</image:format><image:image>{second}</image:image></rdf:li>
+<rdf:li><page:PageNumber>2</page:PageNumber><image:format>PNG</image:format><image:image>{first}</image:image></rdf:li>
+<rdf:li><page:PageNumber>9</page:PageNumber><image:format>PNG</image:format><image:image>not a PNG</image:image></rdf:li>
+</rdf:Seq></xmp:PageInfo></rdf:Description></rdf:RDF><?xpacket end="w"?>"##
+    );
+    let mut body = (packet.len() as u32).to_be_bytes().to_vec();
+    body.extend_from_slice(packet.as_bytes());
+    contiguous_object(&mut source, 15, &body);
+    source.resize(source.len().next_multiple_of(PAGE), 0);
+    source
+}
+
+fn contiguous_object(source: &mut Vec<u8>, id: u32, payload: &[u8]) {
+    let mut descriptor = id.to_le_bytes().to_vec();
+    descriptor.extend_from_slice(&0xc0000000_u32.to_le_bytes());
+    descriptor.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    descriptor.extend_from_slice(&0_u32.to_le_bytes());
+    source.extend_from_slice(b"\xde\x39\x39\x79\x51\x88\x4b\x6c\x8e\x63\xee\xf8\xae\xe0\xdd\x38");
+    source.extend_from_slice(&descriptor);
+    source.extend_from_slice(payload);
+    source.extend_from_slice(b"\xfd\xce\xdb\x70\xf7\x86\x4b\x4f\xa4\xd3\xc7\x28\xb3\x41\x71\x06");
+    source.extend_from_slice(&descriptor);
+}

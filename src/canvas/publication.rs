@@ -296,7 +296,11 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         .filter(|_| {
             !matches!(
                 verb,
-                "inspect-indd" | "inspect-idml" | "inspect-penpot" | "inspect-sketch"
+                "inspect-indd"
+                    | "export-indd-preview"
+                    | "inspect-idml"
+                    | "inspect-penpot"
+                    | "inspect-sketch"
             )
         })
         .chain(command.arguments.iter().copied())
@@ -321,6 +325,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
                 !matches!(
                     verb,
                     "inspect-indd"
+                        | "export-indd-preview"
                         | "inspect-idml"
                         | "import-idml"
                         | "inspect-penpot"
