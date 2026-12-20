@@ -1,4 +1,4 @@
-//! Local, explicitly approved render-and-audition jobs.
+//! Local, explicitly approved jobs for the single pinned offline effect.
 use super::*;
 use crate::audio::offline_clap::approved::ApprovedEffect;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -10,15 +10,17 @@ const RESERVATION_TIME: Duration = Duration::from_secs(30);
 const SOURCE_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 const RENDER_BODY: usize = PLUGIN_BOUNCE_MAX_PACKAGE.div_ceil(3) * 4 + 4096;
 pub(super) const STATUS: &str = "/approved-plugin-audition";
-const RESERVE: &str = "reserve-plugin-audition";
-const RENDER: &str = "render-plugin-audition";
-const CANCEL: &str = "cancel-plugin-audition";
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Audition,
+    Parameters,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
-    Reserve,
-    Render,
-    Cancel,
+    Reserve(Purpose),
+    Run(Purpose),
+    Cancel(Purpose),
 }
 
 pub(super) struct Request {
@@ -57,6 +59,7 @@ pub(super) struct Slot(Mutex<Option<Job>>);
 struct Job {
     key: JobKey,
     project: Option<String>,
+    purpose: Purpose,
     path: PathBuf,
     identity: HeaderValue,
     expires: Instant,
@@ -65,8 +68,9 @@ struct Job {
 }
 
 impl Job {
-    fn matches(&self, project: Option<&str>, key: &JobKey) -> bool {
-        self.project.as_deref() == project
+    fn matches(&self, purpose: Purpose, project: Option<&str>, key: &JobKey) -> bool {
+        self.purpose == purpose
+            && self.project.as_deref() == project
             && self.key.revision == key.revision
             && self.key.job == key.job
     }
@@ -118,7 +122,7 @@ impl Slot {
             .is_some_and(|current| current.running || current.expires > now)
         {
             return Err(ApiError::unavailable(
-                "A plug-in audition is already reserved or rendering.",
+                "An offline plug-in job is already reserved or running.",
             ));
         }
         let id = Uuid::new_v4().simple().to_string();
@@ -128,11 +132,17 @@ impl Slot {
         Ok(id)
     }
 
-    fn begin(&self, project: Option<&str>, key: &JobKey, now: Instant) -> ApiResult<Lease<'_>> {
+    fn begin(
+        &self,
+        purpose: Purpose,
+        project: Option<&str>,
+        key: &JobKey,
+        now: Instant,
+    ) -> ApiResult<Lease<'_>> {
         let mut slot = self.lock()?;
         let job = slot
             .as_mut()
-            .filter(|job| job.matches(project, key) && !job.running && job.expires > now)
+            .filter(|job| job.matches(purpose, project, key) && !job.running && job.expires > now)
             .ok_or_else(job_unavailable)?;
         job.running = true;
         Ok(Lease {
@@ -144,11 +154,11 @@ impl Slot {
         })
     }
 
-    fn cancel(&self, project: Option<&str>, key: &JobKey) -> ApiResult<()> {
+    fn cancel(&self, purpose: Purpose, project: Option<&str>, key: &JobKey) -> ApiResult<()> {
         let mut slot = self.lock()?;
         let job = slot
             .as_ref()
-            .filter(|job| job.matches(project, key))
+            .filter(|job| job.matches(purpose, project, key))
             .ok_or_else(job_unavailable)?;
         if job.running {
             job.cancelled.store(true, Ordering::Release);
@@ -173,7 +183,7 @@ fn source_changed() -> ApiError {
 fn cancelled() -> ApiError {
     ApiError::new(
         StatusCode::CONFLICT,
-        "The offline plug-in render was cancelled.",
+        "The offline plug-in job was cancelled.",
     )
 }
 
@@ -192,15 +202,16 @@ impl Request {
         query: Option<&str>,
     ) -> Option<ApiResult<Self>> {
         let action = match endpoint {
-            RESERVE => Action::Reserve,
-            RENDER => Action::Render,
-            CANCEL => Action::Cancel,
+            "reserve-plugin-audition" => Action::Reserve(Purpose::Audition),
+            "render-plugin-audition" => Action::Run(Purpose::Audition),
+            "cancel-plugin-audition" => Action::Cancel(Purpose::Audition),
+            "reserve-plugin-parameters" => Action::Reserve(Purpose::Parameters),
+            "read-plugin-parameters" => Action::Run(Purpose::Parameters),
+            "cancel-plugin-parameters" => Action::Cancel(Purpose::Parameters),
             _ => return None,
         };
         Some(if query.is_some() {
-            Err(ApiError::invalid(
-                "Offline plug-in audition takes a JSON body",
-            ))
+            Err(ApiError::invalid("Offline plug-in jobs take a JSON body"))
         } else {
             Ok(Self {
                 project: project.map(str::to_owned),
@@ -210,7 +221,7 @@ impl Request {
     }
 
     pub(super) fn body_limit(&self) -> usize {
-        if self.action == Action::Render {
+        if self.action == Action::Run(Purpose::Audition) {
             RENDER_BODY
         } else {
             1024
@@ -218,14 +229,19 @@ impl Request {
     }
 
     pub(super) fn is_cancel(&self) -> bool {
-        self.action == Action::Cancel
+        matches!(self.action, Action::Cancel(_))
     }
 
     pub(super) fn cancel(&self, studio: &Studio, bytes: &[u8]) -> ApiResult<Reply> {
         approved(studio)?;
         let key: JobKey = serde_json::from_slice(bytes)
             .map_err(|_| ApiError::invalid("Invalid cancellation request"))?;
-        studio.plugin_render.cancel(self.project.as_deref(), &key)?;
+        let Action::Cancel(purpose) = self.action else {
+            return Err(job_unavailable());
+        };
+        studio
+            .plugin_render
+            .cancel(purpose, self.project.as_deref(), &key)?;
         Ok(json_reply(
             StatusCode::OK,
             json!({"job":key.job,"revision":key.revision,"cancelled":true}),
@@ -240,19 +256,36 @@ impl Request {
     ) -> ApiResult<Reply> {
         let effect = approved(studio)?;
         match self.action {
-            Action::Reserve => self.reserve(studio, bytes, disconnected),
-            Action::Render => self.render(studio, effect, bytes, disconnected),
-            Action::Cancel => self.cancel(studio, bytes),
+            Action::Reserve(purpose) => self.reserve(studio, purpose, bytes, disconnected),
+            Action::Run(Purpose::Audition) => self.render(studio, effect, bytes, disconnected),
+            Action::Run(Purpose::Parameters) => {
+                let key: JobKey = serde_json::from_slice(bytes)
+                    .map_err(|_| ApiError::invalid("Invalid offline parameter request"))?;
+                self.with_lease(studio, Purpose::Parameters, disconnected, key, |_, stop_worker| {
+                    let catalog = effect.parameters(stop_worker).map_err(|_| {
+                        ApiError::invalid("Could not read parameters from the approved offline effect. Check its pinned identity and local worker setup.")
+                    })?;
+                    Ok(json!({"catalog":catalog}))
+                })
+            }
+            Action::Cancel(_) => self.cancel(studio, bytes),
         }
     }
 
-    fn reserve(self, studio: &Studio, bytes: &[u8], disconnected: &AtomicBool) -> ApiResult<Reply> {
+    fn reserve(
+        self,
+        studio: &Studio,
+        purpose: Purpose,
+        bytes: &[u8],
+        disconnected: &AtomicBool,
+    ) -> ApiResult<Reply> {
         let request: Approval = serde_json::from_slice(bytes)
             .map_err(|_| ApiError::invalid("Invalid approval request"))?;
         if !request.execute {
-            return Err(ApiError::invalid(
-                "Approve this offline plug-in render before reserving it.",
-            ));
+            return Err(ApiError::invalid(match purpose {
+                Purpose::Audition => "Approve this offline plug-in render before reserving it.",
+                Purpose::Parameters => "Approve one offline parameter read before reserving it.",
+            }));
         }
         let (_, path) = studio
             .map_project(self.project.as_deref())
@@ -275,6 +308,7 @@ impl Request {
                     job: String::new(),
                 },
                 project: self.project,
+                purpose,
                 path,
                 identity,
                 expires: now,
@@ -302,9 +336,38 @@ impl Request {
             revision: request.revision,
             job: request.job,
         };
-        let lease = studio
-            .plugin_render
-            .begin(self.project.as_deref(), &key, Instant::now())?;
+        self.with_lease(studio, Purpose::Audition, disconnected, key, |lease, stop_worker| {
+            let packet = super::plugin_bounce::decode(&request.packet_base64, PLUGIN_BOUNCE_MAX_PACKAGE)
+                .map_err(|_| ApiError::invalid("The offline plug-in request package is invalid."))?;
+            let audition = effect.audition(
+                &ProjectFile::new(&lease.path),
+                &packet,
+                request.revision,
+                request.from,
+                request.to,
+                stop_worker,
+            ).map_err(|_| ApiError::invalid(
+                "Could not verify or render this request with the approved offline effect. Check the request, audition window, and local worker setup."
+            ))?;
+            let mut result = audition.report(request.revision);
+            result["dry_base64"] = json!(STANDARD.encode(&audition.dry));
+            result["processed_base64"] = json!(STANDARD.encode(&audition.processed));
+            Ok(result)
+        })
+    }
+
+    fn with_lease(
+        self,
+        studio: &Studio,
+        purpose: Purpose,
+        disconnected: &AtomicBool,
+        key: JobKey,
+        run: impl FnOnce(&Lease<'_>, &dyn Fn() -> bool) -> ApiResult<Value>,
+    ) -> ApiResult<Reply> {
+        let lease =
+            studio
+                .plugin_render
+                .begin(purpose, self.project.as_deref(), &key, Instant::now())?;
         let _slot = Arc::clone(&studio.wav_bounces)
             .try_acquire_owned()
             .map_err(|_| {
@@ -328,32 +391,16 @@ impl Request {
             }
             interrupted() || source_lost.get()
         };
-        let packet =
-            super::plugin_bounce::decode(&request.packet_base64, PLUGIN_BOUNCE_MAX_PACKAGE)
-                .map_err(|_| {
-                    ApiError::invalid("The offline plug-in request package is invalid.")
-                })?;
-        let audition = effect.audition(
-            &ProjectFile::new(&lease.path),
-            &packet,
-            key.revision,
-            request.from,
-            request.to,
-            &stop_worker,
-        );
+        let result = run(&lease, &stop_worker);
         if interrupted() {
             return Err(cancelled());
         }
         if source_lost.get() || !current() {
             return Err(source_changed());
         }
-        let audition = audition.map_err(|_| ApiError::invalid(
-            "Could not verify or render this request with the approved offline effect. Check the request, audition window, and local worker setup."
-        ))?;
-        let mut result = audition.report(key.revision);
+        let mut result = result?;
         result["job"] = json!(key.job);
-        result["dry_base64"] = json!(STANDARD.encode(&audition.dry));
-        result["processed_base64"] = json!(STANDARD.encode(&audition.processed));
+        result["revision"] = json!(key.revision);
         // Serialize before the final checks so cancellation and source replacement
         // can invalidate the result throughout preparation.
         let reply = json_reply(StatusCode::OK, result);
@@ -385,6 +432,7 @@ mod tests {
                 job: String::new(),
             },
             project: Some("first".into()),
+            purpose: Purpose::Audition,
             path: PathBuf::from("fixture.json"),
             identity: HeaderValue::from_static("fixture-tag"),
             expires: now,
@@ -404,16 +452,28 @@ mod tests {
             revision: 7,
             job: id.clone(),
         };
-        assert!(slot.begin(Some("second"), &key, now).is_err());
-        assert!(slot.cancel(None, &key).is_err());
+        assert!(
+            slot.begin(Purpose::Audition, Some("second"), &key, now)
+                .is_err()
+        );
+        assert!(slot.cancel(Purpose::Audition, None, &key).is_err());
         let wrong_revision = JobKey {
             revision: 8,
             job: id,
         };
-        assert!(slot.begin(Some("first"), &wrong_revision, now).is_err());
-        let active = slot.begin(Some("first"), &key, now).ok().unwrap();
-        assert!(slot.begin(Some("first"), &key, now).is_err());
-        assert!(slot.cancel(Some("first"), &key).is_ok());
+        assert!(
+            slot.begin(Purpose::Audition, Some("first"), &wrong_revision, now)
+                .is_err()
+        );
+        let active = slot
+            .begin(Purpose::Audition, Some("first"), &key, now)
+            .ok()
+            .unwrap();
+        assert!(
+            slot.begin(Purpose::Audition, Some("first"), &key, now)
+                .is_err()
+        );
+        assert!(slot.cancel(Purpose::Audition, Some("first"), &key).is_ok());
         assert!(active.cancelled.load(Ordering::Acquire));
         assert!(active.finish().is_err());
         assert!(slot.reserve(job(now), now + RESERVATION_TIME).is_err());
@@ -424,8 +484,11 @@ mod tests {
             revision: 7,
             job: id,
         };
-        assert!(slot.cancel(Some("first"), &key).is_ok());
-        assert!(slot.begin(Some("first"), &key, now).is_err());
+        assert!(slot.cancel(Purpose::Audition, Some("first"), &key).is_ok());
+        assert!(
+            slot.begin(Purpose::Audition, Some("first"), &key, now)
+                .is_err()
+        );
         assert!(slot.reserve(job(now), now).is_ok());
     }
 
@@ -438,20 +501,83 @@ mod tests {
             job: slot.reserve(job(now), now).ok().unwrap(),
         };
         let expired = now + RESERVATION_TIME;
-        assert!(slot.begin(Some("first"), &key, expired).is_err());
+        assert!(
+            slot.begin(Purpose::Audition, Some("first"), &key, expired)
+                .is_err()
+        );
         let next = JobKey {
             revision: 7,
             job: slot.reserve(job(expired), expired).ok().unwrap(),
         };
-        assert!(slot.cancel(Some("first"), &key).is_err());
-        let active = slot.begin(Some("first"), &next, expired).ok().unwrap();
+        assert!(slot.cancel(Purpose::Audition, Some("first"), &key).is_err());
+        let active = slot
+            .begin(Purpose::Audition, Some("first"), &next, expired)
+            .ok()
+            .unwrap();
         assert!(active.finish().is_ok());
-        assert!(slot.cancel(Some("first"), &next).is_err());
+        assert!(
+            slot.cancel(Purpose::Audition, Some("first"), &next)
+                .is_err()
+        );
         let replacement = JobKey {
             revision: 7,
             job: slot.reserve(job(expired), expired).ok().unwrap(),
         };
         drop(active);
-        assert!(slot.begin(Some("first"), &replacement, expired).is_ok());
+        assert!(
+            slot.begin(Purpose::Audition, Some("first"), &replacement, expired)
+                .is_ok()
+        );
+    }
+    #[test]
+    fn parameter_reservation_cannot_render_or_cancel_another_purpose() {
+        let now = Instant::now();
+        let slot = Slot::default();
+        let id = slot
+            .reserve(
+                Job {
+                    purpose: Purpose::Parameters,
+                    ..job(now)
+                },
+                now,
+            )
+            .ok()
+            .unwrap();
+        let key = JobKey {
+            revision: 7,
+            job: id,
+        };
+        assert!(
+            slot.begin(Purpose::Audition, Some("first"), &key, now)
+                .is_err()
+        );
+        assert!(slot.cancel(Purpose::Audition, Some("first"), &key).is_err());
+        assert!(slot.reserve(job(now), now).is_err());
+        let active = slot
+            .begin(Purpose::Parameters, Some("first"), &key, now)
+            .ok()
+            .unwrap();
+        assert!(
+            slot.cancel(Purpose::Parameters, Some("first"), &key)
+                .is_ok()
+        );
+        assert!(active.finish().is_err());
+        drop(active);
+        let id = slot.reserve(job(now), now).ok().unwrap();
+        let key = JobKey {
+            revision: 7,
+            job: id,
+        };
+        assert!(
+            slot.begin(Purpose::Parameters, Some("first"), &key, now)
+                .is_err()
+        );
+        assert!(
+            slot.begin(Purpose::Audition, Some("first"), &key, now)
+                .ok()
+                .unwrap()
+                .finish()
+                .is_ok()
+        );
     }
 }

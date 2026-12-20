@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 13a00fd78405524608f3b2ec7c15082cf2c79ecea9271860f96b30fa81e1da5e -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1640cf4e3e86298297e52ceb060b3dac6179023fd9f4a9b0274dc0be52232478 -->
 
 # Liris
 
@@ -3450,6 +3450,18 @@ liris audio apply-waveform-sync session.json recorder --reference scratch --from
 ```
 
 The search interval uses absolute project sample frames and an exclusive end. It may span up to four seconds. The comparison measures dry saved PCM from one eighth to two seconds at the project's 44.1 or 48 kHz rate. Stereo channels are averaged. Choose a unique, audible section with the same sound on both clips. Use another window or narrower search when several places match, leaving enough range for a competing match. The recorder clip must be unlocked and unlinked. The scratch sound can stay linked to picture and stays in place. Apply keeps the recorder’s source, trim, fades and gain and creates one Undo step.
+
+### Read the approved effect’s parameters in Studio
+
+Start loopback Studio with the same trusted local approval manifest used for isolated audition.
+
+```text
+liris studio session.json --approved-plugin approved-effect.json
+```
+
+Open **External plug-in bounce → Plug-in automation**, check **Approve one isolated parameter read**, then choose **Read approved parameters**. The separate approval is consumed on each attempt. Use **Cancel parameter read** to stop a pending request. Inspect parameter IDs, default values, bounds, units and read-only status. The named point editor offers only visible writable automation parameters. If the current draft is incomplete or identifies another effect, inspect the result without changing the draft. Use the discovered catalog after correcting the draft.
+
+Studio runs the single manifest-pinned CLAP or VST3 module in the existing bounded Linux isolation. It verifies the module digest and identity and returns metadata without processing audio. Discovery leaves the project and automation draft intact. CLAP parameters use plain values and VST3 parameters use normalized values. You can also load the JSON from `liris audio discover-plugin-parameters` in Studio without asking Studio to execute an effect.
 
 ### Edit a group of notes
 

@@ -3787,6 +3787,7 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #plugin-bounce-vst3-report { white-space: pre-wrap; overflow-wrap: anywhere; }
 .plugin-bounce-actions { display: flex; gap: .45rem; flex-wrap: wrap; align-items: end; }
 .plugin-bounce-actions input[type="number"] { width: 8rem; }
+#plugin-bounce-catalog-identity, #plugin-bounce-catalog-info { overflow-wrap: anywhere; }
 
 #project-sync-dialog{width:min(520px,calc(100% - 20px));max-height:calc(100dvh - 20px);overflow:auto;padding:clamp(12px,4vw,24px)}
 #project-sync-dialog :is(header,form,.project-sync-actions){display:flex;align-items:end;flex-wrap:wrap;gap:8px}

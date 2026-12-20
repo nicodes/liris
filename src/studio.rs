@@ -1106,7 +1106,8 @@ pub(super) fn help() -> Value {
         "tracks":"GET [PROJECT_PREFIX]/plugin-bounce-tracks?revision=N",
         "prepare":"GET [PROJECT_PREFIX]/plugin-bounce.zip?revision=N&track=ID&from=START&to=END",
         "read_automation":"POST [PROJECT_PREFIX]/plugin-automation-read",
-        "parameters":"Load liris audio discover-plugin-parameters JSON in Studio to choose by name.",
+        "parameters":"Load liris audio discover-plugin-parameters JSON, or use a separately approved read of the effect supplied with --approved-plugin.",
+        "approved_parameters":"POST reserve-plugin-parameters with revision and execute:true. POST read-plugin-parameters with revision and the single-use job. POST cancel-plugin-parameters with revision and job. Returns a bounded version 1 parameter catalog without rendering.",
         "export_automation":"POST [PROJECT_PREFIX]/plugin-automation-export",
         "preview":"POST [PROJECT_PREFIX]/plugin-bounce-preview",
         "import":"POST [PROJECT_PREFIX]/plugin-bounce-import",
@@ -8133,7 +8134,7 @@ where
         Post::PluginRender(request) => (
             JSON,
             request.body_limit(),
-            "Expected a bounded offline plug-in audition request",
+            "Expected a bounded offline plug-in job request",
         ),
         Post::PluginBounce(_) => (
             JSON,

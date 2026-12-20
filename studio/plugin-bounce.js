@@ -22,7 +22,23 @@ function pluginBounceMarkup() {
           <label>Existing request ZIP <input id="plugin-bounce-automation-packet" type="file" accept=".zip,application/zip"></label>
           <button type="button" id="plugin-bounce-automation-load">Load automation</button>
           <label>Parameter catalog JSON <input id="plugin-bounce-catalog" type="file" accept=".json,application/json"></label>
-          <p>Discover parameters with <code>liris audio discover-plugin-parameters</code> and load its JSON output here.</p>
+          <div id="plugin-bounce-parameters-approved" hidden>
+            <p id="plugin-bounce-parameters-label"></p>
+            <label><input id="plugin-bounce-parameters-consent" type="checkbox"> Approve one isolated parameter read</label>
+            <div class="plugin-bounce-actions">
+              <button type="button" id="plugin-bounce-parameters-read" disabled>Read approved parameters</button>
+              <button type="button" id="plugin-bounce-parameters-cancel" hidden>Cancel parameter read</button>
+            </div>
+          </div>
+          <p id="plugin-bounce-parameters-status" role="status"></p>
+          <details id="plugin-bounce-catalog-inspection" hidden>
+            <summary>Discovered parameter metadata</summary>
+            <p id="plugin-bounce-catalog-identity"></p>
+            <label>Inspect parameter <select id="plugin-bounce-catalog-parameter"></select></label>
+            <p id="plugin-bounce-catalog-info"></p>
+            <button type="button" id="plugin-bounce-catalog-use" hidden>Use this catalog in automation</button>
+          </details>
+          <p>Load a catalog here from <code>liris audio discover-plugin-parameters</code>, or read it from the approved effect when Studio was started with an approval manifest.</p>
           <output id="plugin-bounce-catalog-status" role="status"></output>
           <div id="plugin-bounce-point-editor" hidden>
             <label>Parameter <select id="plugin-bounce-parameter"></select></label>
@@ -160,7 +176,7 @@ function setupPluginBounce(context) {
   const get = id => document.querySelector('#plugin-bounce-'+id)
   const dialog=get('dialog')
   let pin, sourceTag, working=false, stale=false, trackInfo, checked, catalog, editableParameters=new Map()
-  let audition=null, animationFrame=0, approvedEffect=null, renderJob=null
+  let audition=null, animationFrame=0, approvedEffect=null, offlineJob=null, inspectedCatalog=null
   const listen = suffix => get('audition-'+suffix)
   const packetLimit=8*1024*1024+128*1024, wavLimit=8*1024*1024
 
@@ -179,8 +195,14 @@ function setupPluginBounce(context) {
     get('approved').hidden=!approvedEffect
     get('approved-consent').disabled=blocked
     get('approved-render').disabled=blocked || !get('packet').files.length || !get('approved-consent').checked
-    get('approved-cancel').hidden=!renderJob
-    get('approved-cancel').disabled=!!renderJob?.cancelled
+    get('approved-cancel').hidden=offlineJob?.kind!=='audition'
+    get('approved-cancel').disabled=!!offlineJob?.cancelled
+    get('parameters-approved').hidden=!approvedEffect
+    get('parameters-consent').disabled=working || stale
+    get('parameters-read').disabled=working || stale || !approvedEffect || !get('parameters-consent').checked
+    get('parameters-cancel').hidden=offlineJob?.kind!=='parameters'
+    get('parameters-cancel').disabled=!!offlineJob?.cancelled
+    get('catalog-use').disabled=working || stale
     get('import').disabled=blocked || !checked || !get('consent').checked
     get('consent').disabled=working || !checked
     get('latest').hidden=!stale
@@ -237,8 +259,11 @@ function setupPluginBounce(context) {
 
   function invalidateSource() {
     stale=true
-    const loaded=!!audition || !!renderJob
-    cancelRender()
+    const loaded=!!audition || offlineJob?.kind==='audition'
+    const reading=offlineJob?.kind==='parameters'
+    get('parameters-consent').checked=false
+    if (reading) get('parameters-status').textContent='The project changed. Review the latest project before reading parameters.'
+    cancelOfflineJob()
     clearAudition()
     clearReview()
     if (loaded) listen('info').textContent='The project changed. Load a request for the current revision.'
@@ -315,6 +340,7 @@ function setupPluginBounce(context) {
       const effect=(await context.reply(await fetch('/approved-plugin-audition',{cache:'no-store'}))).effect
       approvedEffect=effect
       get('approved-label').textContent=effect ? `Approved local effect: ${effect.label} (${effect.format}). Renders offline before playback.` : ''
+      get('parameters-label').textContent=effect ? `Approved local effect: ${effect.label} (${effect.format}). A parameter read runs the isolated effect without rendering audio.` : ''
     } catch {
       approvedEffect=null
     }
@@ -325,8 +351,8 @@ function setupPluginBounce(context) {
     if (!job.id) return
     job.cancellation ||= (async()=>{
       try {
-        const response=await fetch(`${context.prefix}/cancel-plugin-audition`,
-          upload({revision:job.revision,job:job.id}))
+        const route=job.kind==='parameters' ? 'cancel-plugin-parameters' : 'cancel-plugin-audition'
+        const response=await fetch(`${job.prefix}/${route}`,upload({revision:job.revision,job:job.id}))
         if (response.status===404) return
         const reply=await context.reply(response)
         if (reply.job!==job.id || reply.revision!==job.revision || reply.cancelled!==true) throw Error()
@@ -337,8 +363,8 @@ function setupPluginBounce(context) {
     return job.cancellation
   }
 
-  function cancelRender() {
-    const job=renderJob
+  function cancelOfflineJob() {
+    const job=offlineJob
     if (!job || job.cancelled) return
     job.cancelled=true
     job.controller.abort()
@@ -347,13 +373,13 @@ function setupPluginBounce(context) {
   }
 
   get('approved-consent').addEventListener('input',sync)
-  get('approved-cancel').addEventListener('click',cancelRender)
+  get('approved-cancel').addEventListener('click',cancelOfflineJob)
   get('approved-render').addEventListener('click',()=>perform(async()=>{
     if (!approvedEffect || !get('approved-consent').checked || stale || !sourceStillCurrent()) return
     clearAudition()
     const window=auditionWindow()
-    const job={revision:pin,id:null,cancelled:false,cancellation:null,controller:new AbortController()}
-    renderJob=job
+    const job={kind:'audition',prefix:context.prefix,revision:pin,id:null,cancelled:false,cancellation:null,controller:new AbortController()}
+    offlineJob=job
     let complete=false
     get('approved-consent').checked=false
     get('status').textContent='Preparing the approved offline render…'
@@ -382,7 +408,7 @@ function setupPluginBounce(context) {
     } finally {
       if (!complete) await sendCancellation(job)
       if (job.cancelled && !stale && dialog.open) get('status').textContent='Offline render cancelled.'
-      renderJob=null
+      offlineJob=null
     }
   }))
 
@@ -441,10 +467,13 @@ function setupPluginBounce(context) {
   }
 
   get('audition').addEventListener('toggle',()=>{
-    if (!get('audition').open) { pauseAudition();cancelRender() }
+    if (!get('audition').open) {
+      pauseAudition()
+      if (offlineJob?.kind==='audition') cancelOfflineJob()
+    }
   })
   document.addEventListener('visibilitychange',()=>{
-    if (document.hidden) { pauseAudition();cancelRender() }
+    if (document.hidden) { pauseAudition();cancelOfflineJob() }
   })
 
   async function readTracks(resetRange) {
@@ -615,13 +644,7 @@ function setupPluginBounce(context) {
     } catch (failure) { error(failure.message) }
   }
 
-  get('catalog').addEventListener('change',()=>perform(async()=>{
-    const file=get('catalog').files[0]
-    if (!file) { clearCatalog();return }
-    if (file.size>2*1024*1024) throw Error('Parameter catalog exceeds 2 MiB.')
-    let data
-    try { data=JSON.parse(await file.text()) }
-    catch { throw Error('Parameter catalog must be valid JSON.') }
+  function validateCatalog(data) {
     const identity=(data?.format==='clap' && /^[!-~]{1,128}$/.test(data.effect))
       || (data?.format==='vst3' && /^[0-9A-F]{32}$/.test(data.effect))
     if (!identity || typeof data.effect!=='string' || typeof data.plugin_sha256!=='string'
@@ -643,8 +666,17 @@ function setupPluginBounce(context) {
       last=parameter.id
       if (parameter.automatable && !parameter.read_only && !parameter.hidden) parameters.set(parameter.id,parameter)
     }
+    return parameters
+  }
+
+  function installCatalog(data, parameters) {
     const existing=automationDocument()
     if (existing && !sameEffect(existing,data)) throw Error('Catalog and automation identify different plug-ins.')
+    if (existing && (existing.version!==1 || !Array.isArray(existing.points))) {
+      throw Error('Use a version 1 automation document with a points array.')
+    }
+    const current=sameEffect(catalog,data) ? get('parameter').value : ''
+    const oldPoint=get('points').value
     catalog=data
     editableParameters=parameters
     const choices=[...parameters.values()].map(parameter=>{
@@ -656,8 +688,118 @@ function setupPluginBounce(context) {
     get('catalog-status').textContent=choices.length
       ? `${data.effect} · ${choices.length} editable ${choices.length===1 ? 'parameter' : 'parameters'}`
       : 'This plug-in reported no editable parameters.'
-    if (choices.length) selectParameter(choices[0].value)
-    refreshPoints()
+    if (current && parameters.has(Number(current))) get('parameter').value=current
+    else if (choices.length) selectParameter(choices[0].value)
+    refreshPoints(oldPoint)
+  }
+
+  function inspectParameter() {
+    const current=get('catalog-parameter').value
+    const parameter=inspectedCatalog?.parameters.find(item=>String(item.id)===current)
+    if (!parameter) {
+      get('catalog-info').textContent='No parameters reported.'
+      return
+    }
+    const scale=inspectedCatalog.format==='vst3' ? 'normalized' : 'plain values'
+    const flags=[parameter.automatable ? 'Automatable' : 'Not automatable',
+      parameter.read_only ? 'Read-only' : '',parameter.hidden ? 'Hidden in the effect' : ''].filter(Boolean)
+    get('catalog-info').textContent=`ID ${parameter.id} · ${parameter.minimum}–${parameter.maximum} (${scale}) · Default ${parameter.default}`
+      +(parameter.unit ? ` · Unit ${parameter.unit}` : '')
+      +(parameter.step ? ` · Step ${parameter.step}` : '')+' · '+flags.join(' · ')
+  }
+
+  function showDiscoveredCatalog(data) {
+    const previous=get('catalog-parameter').value
+    const current=sameEffect(inspectedCatalog,data)
+    inspectedCatalog=data
+    const choices=data.parameters.map(parameter=>new Option(parameter.name || `Parameter ${parameter.id}`,String(parameter.id)))
+    get('catalog-parameter').replaceChildren(...choices)
+    if (current && choices.some(option=>option.value===previous)) get('catalog-parameter').value=previous
+    get('catalog-identity').textContent=`${data.format.toUpperCase()} · ${data.effect} · SHA-256 ${data.plugin_sha256}`
+    get('catalog-use').hidden=true
+    get('catalog-inspection').hidden=false
+    get('catalog-inspection').open=true
+    inspectParameter()
+  }
+
+  get('catalog-parameter').addEventListener('change',inspectParameter)
+  get('catalog-use').addEventListener('click',()=>perform(()=>{
+    if (!inspectedCatalog || stale) return
+    installCatalog(inspectedCatalog,validateCatalog(inspectedCatalog))
+    get('catalog-use').hidden=true
+    get('parameters-status').textContent='Using the discovered catalog in the automation editor.'
+  }))
+  get('parameters-consent').addEventListener('input',sync)
+  get('parameters-cancel').addEventListener('click',cancelOfflineJob)
+  get('automation-details').addEventListener('toggle',()=>{
+    if (get('automation-details').open) return
+    get('parameters-consent').checked=false
+    if (offlineJob?.kind==='parameters') cancelOfflineJob()
+    sync()
+  })
+  get('parameters-read').addEventListener('click',()=>perform(async()=>{
+    if (!approvedEffect || !get('parameters-consent').checked || stale || !sourceStillCurrent()) return
+    const effect=approvedEffect
+    const job={kind:'parameters',prefix:context.prefix,revision:pin,id:null,cancelled:false,cancellation:null,controller:new AbortController()}
+    offlineJob=job
+    let complete=false
+    const status=get('parameters-status')
+    get('parameters-consent').checked=false
+    status.textContent='Reading the approved effect’s parameters…'
+    sync()
+    get('parameters-cancel').focus()
+    try {
+      const reserved=await context.reply(await send('reserve-plugin-parameters',upload({revision:job.revision,execute:true})))
+      if (!/^[0-9a-f]{32}$/.test(reserved.job) || reserved.revision!==job.revision) {
+        throw Error('Studio returned an invalid parameter job.')
+      }
+      job.id=reserved.job
+      if (job.cancelled || stale || !sourceStillCurrent()) return
+      const result=await context.reply(await send('read-plugin-parameters',{
+        ...upload({revision:job.revision,job:job.id}),signal:job.controller.signal
+      }))
+      if (job.cancelled || stale || !dialog.open || !sourceStillCurrent()) return
+      if (result.job!==job.id || result.revision!==job.revision || result.catalog?.format!==effect.format.toLowerCase()) {
+        throw Error('Studio returned parameters for a different job, format or revision.')
+      }
+      const parameters=validateCatalog(result.catalog)
+      showDiscoveredCatalog(result.catalog)
+      complete=true
+      const count=result.catalog.parameters.length
+      try {
+        installCatalog(result.catalog,parameters)
+        status.textContent=`Read ${count} ${count===1 ? 'parameter' : 'parameters'} from ${effect.label}.`
+      } catch {
+        get('catalog-use').hidden=false
+        status.textContent='Parameters are available to inspect. The automation draft is unchanged because it is incomplete or identifies a different effect.'
+      }
+    } catch (failure) {
+      if (!job.cancelled) {
+        if (stale) status.textContent='The project changed. Review the latest project before reading parameters.'
+        else status.textContent='Parameter read failed. The automation draft is unchanged.'
+        throw failure
+      }
+    } finally {
+      if (!complete) await sendCancellation(job)
+      if (job.cancelled && !stale && dialog.open) status.textContent='Parameter read cancelled.'
+      const restoreFocus=dialog.open && document.activeElement===get('parameters-cancel')
+      offlineJob=null
+      if (restoreFocus) requestAnimationFrame(()=>{
+        if (dialog.open && !stale && (document.activeElement===document.body || document.activeElement===get('parameters-cancel'))) {
+          get('parameters-consent').focus()
+        }
+      })
+    }
+  }))
+
+  get('catalog').addEventListener('change',()=>perform(async()=>{
+    const file=get('catalog').files[0]
+    if (!file) { clearCatalog();return }
+    if (file.size>2*1024*1024) throw Error('Parameter catalog exceeds 2 MiB.')
+    let data
+    try { data=JSON.parse(await file.text()) }
+    catch { throw Error('Parameter catalog must be valid JSON.') }
+    installCatalog(data,validateCatalog(data))
   }))
   get('parameter').addEventListener('change',()=>selectParameter(get('parameter').value))
   get('point-set').addEventListener('click',()=>changePoint(false))
@@ -748,9 +890,14 @@ function setupPluginBounce(context) {
   for (const id of ['track','start','end','consent','automation','automation-packet']) get(id).addEventListener('input',sync)
   for (const id of ['vst3-manifest','vst3-binary']) get(id).addEventListener('change',inspectVst3)
   get('close').addEventListener('click',()=>dialog.close())
-  dialog.addEventListener('cancel',event=>{if(working)event.preventDefault()})
+  dialog.addEventListener('cancel',event=>{
+    if (!working) return
+    event.preventDefault()
+    if (offlineJob?.kind==='parameters') cancelOfflineJob()
+  })
   dialog.addEventListener('close',()=>{
     clearAudition()
+    get('parameters-consent').checked=false
     context.focus()
   })
   dialog.querySelector('form').addEventListener('submit',event=>event.preventDefault())
@@ -760,6 +907,10 @@ function setupPluginBounce(context) {
     pin=context.revision();sourceTag=context.sourceTag();trackInfo=null;stale=false
     dialog.querySelector('form').reset()
     approvedEffect=null
+    inspectedCatalog=null
+    get('parameters-status').textContent=''
+    get('catalog-inspection').hidden=true
+    get('catalog-inspection').open=false
     clearCatalog()
     refreshPoints()
     get('automation-details').open=false

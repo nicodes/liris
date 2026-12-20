@@ -1,4 +1,4 @@
-//! Explicit local selection for one render using the existing offline host.
+//! Pinned local effect selection for isolated offline jobs.
 use std::{collections::BTreeMap, path::PathBuf};
 
 use liris::{
@@ -7,7 +7,7 @@ use liris::{
 };
 use serde::Deserialize;
 
-use super::{Format, Job, process_cancellable, selection};
+use super::{Format, Job, parameter_catalog, process_cancellable, selection};
 use crate::Result;
 
 #[derive(Deserialize)]
@@ -78,6 +78,16 @@ impl ApprovedEffect {
 
     pub(crate) fn format(&self) -> &'static str {
         self.format.name()
+    }
+
+    pub(crate) fn parameters(&self, cancelled: &dyn Fn() -> bool) -> Result<serde_json::Value> {
+        parameter_catalog(
+            self.format,
+            &self.path,
+            &self.digest,
+            &self.effect,
+            cancelled,
+        )
     }
 
     pub(crate) fn audition(

@@ -63,7 +63,7 @@ pub(super) fn describe(discover: bool) -> Value {
             "required_option_groups":[["--clap","--effect"],["--vst3","--class-id"]],
             "mutually_exclusive":["--clap","--vst3"],
             "platform":"x86-64 GNU/Linux with the supported Bubblewrap and glibc runtime paths",
-            "result":"Version 1 parameter catalog JSON. Save stdout to a .json file for Studio. CLAP bounds use plain values; VST3 bounds and defaults are normalized. Reads metadata from one explicitly approved effect without rendering."
+            "result":"Version 1 parameter catalog JSON. Save stdout to a .json file for Studio, or approve a separate parameter read in Studio launched with --approved-plugin. CLAP bounds use plain values; VST3 bounds and defaults are normalized. Reads metadata from one explicitly approved effect without rendering."
         });
     }
     json!({
@@ -142,13 +142,23 @@ pub(super) fn run(
 pub(super) fn discover(args: &[String]) -> Result<Value> {
     let flags = super::plugin_bounce::flags(args)?;
     let (format, path, effect, digest) = selection(flags)?;
-    let response = process(format, path, digest, &effect, Job::Parameters)?;
+    parameter_catalog(format, path, digest, &effect, &|| false)
+}
+
+fn parameter_catalog(
+    format: Format,
+    path: &Path,
+    digest: &str,
+    effect: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Value> {
+    let response = process_cancellable(format, path, digest, effect, Job::Parameters, cancelled)?;
     let parameters: Vec<PluginParameter> = serde_json::from_slice(&response)
         .map_err(|error| format!("Invalid isolated plug-in metadata: {error}"))?;
     let catalog = PluginParameterCatalog {
         version: 1,
         format,
-        effect,
+        effect: effect.to_owned(),
         plugin_sha256: digest.to_owned(),
         parameters,
     };
