@@ -1,6 +1,6 @@
 //! Versioned, self-contained channel styling for episode graphics and thumbnails.
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::Arc,
 };
 
@@ -61,21 +61,37 @@ pub struct BrandSpec {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Asset {
+pub(crate) struct BrandAsset {
     sha256: String,
     #[serde(with = "asset_bytes")]
     bytes: Arc<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct BrandKit {
+#[serde(deny_unknown_fields, bound(deserialize = "A: Deserialize<'de>"))]
+struct Kit<A> {
     format: u8,
     style: BrandSpec,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    font: Option<Asset>,
+    font: Option<A>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    logo: Option<Asset>,
+    logo: Option<A>,
+}
+
+type BrandKit = Kit<BrandAsset>;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectBrandAsset {
+    sha256: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "optional_asset_bytes"
+    )]
+    bytes: Option<Arc<Vec<u8>>>,
+    #[serde(skip)]
+    verified: bool,
 }
 
 /// A portable bundle whose assets and styles have been validated.
@@ -99,7 +115,7 @@ pub struct BrandOverrides {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InstalledBrand {
-    kit: BrandKit,
+    kit: Kit<ProjectBrandAsset>,
     overrides: BrandOverrides,
 }
 
@@ -146,8 +162,8 @@ impl PreparedBrandKit {
         Self::prepare(BrandKit {
             format: FORMAT,
             style: spec,
-            font: font.map(Asset::new).transpose()?,
-            logo: logo.map(Asset::new).transpose()?,
+            font: font.map(BrandAsset::new).transpose()?,
+            logo: logo.map(BrandAsset::new).transpose()?,
         })
     }
 
@@ -170,14 +186,15 @@ impl PreparedBrandKit {
         crate::project::store(path, &bytes, false)
     }
 
-    fn prepare(kit: BrandKit) -> Result<Self, String> {
+    fn prepare(mut kit: BrandKit) -> Result<Self, String> {
         kit.validate()?;
         let mut fonts = FontPool::default();
-        if let Some(font) = &kit.font {
+        if let Some(font) = &mut kit.font {
             let digest = fonts.add_base64(&STANDARD.encode(font.bytes.as_slice()))?;
             if digest != font.sha256 {
                 return Err("The embedded brand font digest changed".into());
             }
+            font.bytes = fonts.shared_bytes(&digest)?;
         }
         Ok(Self { kit, fonts })
     }
@@ -193,6 +210,19 @@ impl BrandKit {
     }
 
     fn validate(&self) -> Result<(), String> {
+        self.validate_style()?;
+        for asset in [&self.font, &self.logo].into_iter().flatten() {
+            asset.validate()?;
+        }
+        if let Some(logo) = &self.logo {
+            logo.validate_logo()?;
+        }
+        Ok(())
+    }
+}
+
+impl<A> Kit<A> {
+    fn validate_style(&self) -> Result<(), String> {
         if self.format != FORMAT || self.style.version == 0 || !valid_id(&self.style.id) {
             return Err("A brand kit needs format 1, an ID and a positive version".into());
         }
@@ -204,18 +234,11 @@ impl BrandKit {
         ] {
             validate_color(color)?;
         }
-        validate_layouts(&self.style.layouts)?;
-        for asset in [&self.font, &self.logo].into_iter().flatten() {
-            asset.validate()?;
-        }
-        if let Some(logo) = &self.logo {
-            logo.validate_logo()?;
-        }
-        Ok(())
+        validate_layouts(&self.style.layouts)
     }
 }
 
-impl Asset {
+impl BrandAsset {
     fn new(bytes: Vec<u8>) -> Result<Self, String> {
         if bytes.is_empty() || bytes.len() > BRAND_ASSET_MAX_BYTES {
             return Err("A brand asset can use up to 1 MiB".into());
@@ -273,6 +296,88 @@ impl BrandOverrides {
     }
 }
 
+impl From<BrandAsset> for ProjectBrandAsset {
+    fn from(asset: BrandAsset) -> Self {
+        Self {
+            sha256: asset.sha256,
+            bytes: Some(asset.bytes),
+            verified: true,
+        }
+    }
+}
+
+impl ProjectBrandAsset {
+    fn view(&self, references: bool) -> BrandAssetView<'_> {
+        BrandAssetView {
+            sha256: &self.sha256,
+            bytes: if references {
+                None
+            } else {
+                self.bytes.as_ref()
+            },
+        }
+    }
+
+    fn portable(&self) -> Result<BrandAsset, String> {
+        let bytes = self
+            .bytes
+            .as_ref()
+            .ok_or("Missing installed brand asset bytes")?;
+        Ok(BrandAsset {
+            sha256: self.sha256.clone(),
+            bytes: Arc::clone(bytes),
+        })
+    }
+}
+
+/// Validates each exact pooled logo once and shares its bytes across snapshots.
+#[derive(Default)]
+pub(crate) struct BrandAssetReader {
+    logos: BTreeMap<String, BrandAsset>,
+    used: BTreeSet<String>,
+    references_left: usize,
+}
+
+impl BrandAssetReader {
+    pub(crate) fn new(records: Vec<BrandAsset>, snapshots: usize) -> Result<Self, String> {
+        if !brand_logo_limits(&records, snapshots) {
+            return Err("Pooled brand logos exceed the project history limits".into());
+        }
+        let mut reader = Self {
+            references_left: 2 * snapshots,
+            ..Self::default()
+        };
+        for asset in records {
+            asset.validate()?;
+            asset.validate_logo()?;
+            if reader.logos.insert(asset.sha256.clone(), asset).is_some() {
+                return Err("Duplicate pooled brand logo digest".into());
+            }
+        }
+        Ok(reader)
+    }
+
+    fn charge_reference(&mut self) -> Result<(), String> {
+        self.references_left = self
+            .references_left
+            .checked_sub(1)
+            .ok_or("Too many pooled brand asset references")?;
+        Ok(())
+    }
+
+    pub(crate) fn check_used(&self) -> Result<(), String> {
+        if self.used.len() != self.logos.len() {
+            return Err("Project contains an unreferenced pooled brand logo".into());
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn brand_logo_limits(records: &[BrandAsset], snapshots: usize) -> bool {
+    records.len() <= snapshots
+        && records.iter().map(|asset| asset.bytes.len()).sum::<usize>() <= 24 * 1024 * 1024
+}
+
 impl InstalledBrand {
     pub(crate) fn font_ids(&self) -> impl Iterator<Item = &str> {
         self.kit
@@ -283,20 +388,149 @@ impl InstalledBrand {
     }
 
     pub(crate) fn validate(&self, fonts: &FontPool) -> Result<(), String> {
-        self.kit.validate()?;
+        self.kit.validate_style()?;
         if let Some(font) = &self.kit.font {
             fonts.require_font(&font.sha256)?;
+        }
+        if [&self.kit.font, &self.kit.logo]
+            .into_iter()
+            .flatten()
+            .any(|asset| !asset.verified)
+        {
+            return Err("Unresolved installed brand asset".into());
         }
         self.overrides.validate(fonts)
     }
 
+    pub(crate) fn hydrate(
+        &mut self,
+        fonts: &FontPool,
+        reader: &mut BrandAssetReader,
+    ) -> Result<(), String> {
+        if let Some(font) = &mut self.kit.font {
+            let shared = fonts.shared_bytes(&font.sha256)?;
+            if shared.is_empty() || shared.len() > BRAND_ASSET_MAX_BYTES {
+                return Err("A brand asset can use up to 1 MiB".into());
+            }
+            if let Some(inline) = &font.bytes {
+                if inline.as_slice() != shared.as_slice() {
+                    return Err("The inline brand font differs from the project font".into());
+                }
+            } else {
+                reader.charge_reference()?;
+            }
+            font.bytes = Some(shared);
+            font.verified = true;
+        }
+        if let Some(logo) = &mut self.kit.logo {
+            if logo.bytes.is_some() {
+                let inline = logo.portable()?;
+                inline.validate()?;
+                inline.validate_logo()?;
+            } else {
+                reader.charge_reference()?;
+                let pooled = reader
+                    .logos
+                    .get(&logo.sha256)
+                    .ok_or("Project references a missing pooled brand logo")?;
+                logo.bytes = Some(Arc::clone(&pooled.bytes));
+                reader.used.insert(logo.sha256.clone());
+            }
+            logo.verified = true;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn asset_count(&self) -> usize {
+        usize::from(self.kit.font.is_some()) + usize::from(self.kit.logo.is_some())
+    }
+
+    pub(crate) fn logo(&self) -> Option<BrandAsset> {
+        self.kit
+            .logo
+            .as_ref()
+            .map(|logo| logo.portable().expect("installed brand logo was hydrated"))
+    }
+
+    fn portable_kit(&self) -> Result<BrandKit, String> {
+        Ok(Kit {
+            format: self.kit.format,
+            style: self.kit.style.clone(),
+            font: self
+                .kit
+                .font
+                .as_ref()
+                .map(ProjectBrandAsset::portable)
+                .transpose()?,
+            logo: self
+                .kit
+                .logo
+                .as_ref()
+                .map(ProjectBrandAsset::portable)
+                .transpose()?,
+        })
+    }
+
     fn resolve(&self) -> ResolvedBrandStyle {
-        resolve(&self.kit, &self.overrides)
+        resolve(
+            &self.kit.style,
+            &self.overrides,
+            self.kit.font.as_ref().map(|asset| asset.sha256.as_str()),
+            self.kit.logo.as_ref().map(|asset| asset.sha256.as_str()),
+        )
+    }
+
+    pub(crate) fn view(&self, references: bool) -> InstalledBrandView<'_> {
+        InstalledBrandView {
+            kit: BrandKitView {
+                format: self.kit.format,
+                style: &self.kit.style,
+                font: self.kit.font.as_ref().map(|asset| asset.view(references)),
+                logo: self.kit.logo.as_ref().map(|asset| asset.view(references)),
+            },
+            overrides: &self.overrides,
+        }
     }
 }
 
-fn resolve(kit: &BrandKit, overrides: &BrandOverrides) -> ResolvedBrandStyle {
-    let style = &kit.style;
+#[derive(Serialize)]
+pub(crate) struct InstalledBrandView<'a> {
+    kit: BrandKitView<'a>,
+    overrides: &'a BrandOverrides,
+}
+
+#[derive(Serialize)]
+struct BrandKitView<'a> {
+    format: u8,
+    style: &'a BrandSpec,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    font: Option<BrandAssetView<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    logo: Option<BrandAssetView<'a>>,
+}
+
+#[derive(Serialize)]
+struct BrandAssetView<'a> {
+    sha256: &'a str,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "optional_asset_bytes::serialize_ref"
+    )]
+    bytes: Option<&'a Arc<Vec<u8>>>,
+}
+
+impl BrandAsset {
+    pub(crate) fn digest(&self) -> &str {
+        &self.sha256
+    }
+}
+
+fn resolve(
+    style: &BrandSpec,
+    overrides: &BrandOverrides,
+    font: Option<&str>,
+    logo: Option<&str>,
+) -> ResolvedBrandStyle {
     let palette = &style.palette;
     let mut colors = palette.colors.clone();
     colors.extend(overrides.colors.clone());
@@ -326,8 +560,8 @@ fn resolve(kit: &BrandKit, overrides: &BrandOverrides) -> ResolvedBrandStyle {
         font_asset: overrides
             .font_asset
             .clone()
-            .or_else(|| kit.font.as_ref().map(|font| font.sha256.clone())),
-        logo_asset: kit.logo.as_ref().map(|logo| logo.sha256.clone()),
+            .or_else(|| font.map(str::to_owned)),
+        logo_asset: logo.map(str::to_owned),
         layouts,
     }
 }
@@ -347,7 +581,7 @@ impl Document {
 
     pub fn brand_logo_bytes(&self, digest: &str) -> Option<&[u8]> {
         let logo = self.episode.as_deref()?.brand.as_ref()?.kit.logo.as_ref()?;
-        (logo.sha256 == digest).then_some(logo.bytes.as_slice())
+        (logo.sha256 == digest).then_some(logo.bytes.as_ref()?.as_slice())
     }
 
     pub fn export_brand_kit(&self) -> Result<Vec<u8>, String> {
@@ -355,7 +589,7 @@ impl Document {
             .as_deref()
             .and_then(|episode| episode.brand.as_ref())
             .ok_or_else(|| "Install a brand kit before exporting it".to_owned())
-            .and_then(|brand| brand.kit.encode())
+            .and_then(|brand| brand.portable_kit()?.encode())
     }
 
     pub(crate) fn copy_brand_style_to(&self, target: &mut Document) -> Result<(), String> {
@@ -395,7 +629,12 @@ impl Document {
         let same = installed.filter(|brand| brand.kit.style.id == candidate.kit.style.id);
         let overrides = same.map(|brand| &brand.overrides);
         let default = BrandOverrides::default();
-        let resolved = resolve(&candidate.kit, overrides.unwrap_or(&default));
+        let resolved = resolve(
+            &candidate.kit.style,
+            overrides.unwrap_or(&default),
+            candidate.kit.font.as_ref().map(BrandAsset::digest),
+            candidate.kit.logo.as_ref().map(BrandAsset::digest),
+        );
         let current = installed.map(InstalledBrand::resolve);
         let reason = match installed {
             Some(_) if same.is_none() && !replace => {
@@ -467,7 +706,12 @@ impl Document {
                     .unwrap_or_default();
                 self.font_assets.merge(&kit.fonts);
                 episode.brand = Some(InstalledBrand {
-                    kit: kit.kit,
+                    kit: Kit {
+                        format: kit.kit.format,
+                        style: kit.kit.style,
+                        font: kit.kit.font.map(ProjectBrandAsset::from),
+                        logo: kit.kit.logo.map(ProjectBrandAsset::from),
+                    },
                     overrides,
                 });
             }
@@ -562,6 +806,37 @@ mod asset_bytes {
             return Err(de::Error::custom("Brand asset size is invalid"));
         }
         Ok(Arc::new(bytes))
+    }
+}
+
+mod optional_asset_bytes {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::{Arc, asset_bytes};
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Arc<Vec<u8>>>, D::Error> {
+        #[derive(Deserialize)]
+        struct Bytes(#[serde(deserialize_with = "asset_bytes::deserialize")] Arc<Vec<u8>>);
+        Bytes::deserialize(deserializer).map(|bytes| Some(bytes.0))
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        bytes: &Option<Arc<Vec<u8>>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serialize_ref(&bytes.as_ref(), serializer)
+    }
+
+    pub(super) fn serialize_ref<S: Serializer>(
+        bytes: &Option<&Arc<Vec<u8>>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match bytes {
+            Some(bytes) => asset_bytes::serialize(bytes, serializer),
+            None => serializer.serialize_none(),
+        }
     }
 }
 

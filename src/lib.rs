@@ -556,6 +556,7 @@ impl TryFrom<DocumentData> for Document {
                 pdf_assets: &pdf_assets,
             },
             &mut LayoutValidation::default(),
+            &mut episode::brand::BrandAssetReader::default(),
         )?;
         assets.check_loaded_budget(&document.assets)?;
         if document.smart_assets.len() != smart_assets.len() {
@@ -576,6 +577,7 @@ impl DocumentData {
         self,
         stores: &AssetStores<'_>,
         typography: &mut LayoutValidation,
+        brand_assets: &mut episode::brand::BrandAssetReader,
     ) -> Result<Document, String> {
         if !self.assets.is_empty()
             || !self.audio_assets.is_empty()
@@ -650,6 +652,9 @@ impl DocumentData {
         if let Some(episode) = &data.episode {
             font_assets.retain_required(stores.font_assets, episode.graphic_fonts())?;
             font_assets.retain_required(stores.font_assets, episode.brand_fonts())?;
+        }
+        if let Some(episode) = data.episode.as_mut() {
+            episode.hydrate_brand(&font_assets, brand_assets)?;
         }
         typography.validate(&mut data.layers, &font_assets)?;
         let raw_assets = stores.raw_assets.referenced_by(
@@ -784,7 +789,7 @@ struct DocumentView<'a> {
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     recording_transcripts: std::collections::BTreeMap<&'a str, &'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    episode: Option<&'a episode::Episode>,
+    episode: Option<episode::EpisodeView<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     multicam: Option<&'a timeline::multicam::Multicam>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2524,7 +2529,7 @@ impl Document {
             captions: self.captions.as_deref(),
             recordings: self.recordings.to_vec(),
             recording_transcripts: Default::default(),
-            episode: self.episode.as_deref(),
+            episode: self.episode.as_deref().map(|episode| episode.view(false)),
             multicam: self.multicam.as_deref(),
             motion_scene: self.motion_scene.as_deref(),
             expressions: &self.expressions,
@@ -2570,6 +2575,7 @@ impl Document {
 
     fn project_view(&self) -> DocumentView<'_> {
         let mut view = self.view(false);
+        view.episode = self.episode.as_deref().map(|episode| episode.view(true));
         for (recording, stored) in self.recordings.iter().zip(&mut view.recordings) {
             if let Some(transcript) = &recording.transcript {
                 view.recording_transcripts

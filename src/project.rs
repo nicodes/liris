@@ -16,6 +16,7 @@ use crate::recordings::transcript::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::episode::brand::{BrandAsset, BrandAssetReader, brand_logo_limits};
 use crate::{
     AnimationExport, AnimationOptions, AssetStores, Change, Delimiter, Document, DocumentData,
     DocumentView, LottieMode, MIDI_MAX_BYTES, MergeFormat, MidiImport, MidiOptions, MidiSplitMode,
@@ -55,6 +56,7 @@ use versions::{SavedVersion, SavedVersionData, SavedVersionView, check_version_m
 /// Maximum input or persisted project size, including undo and redo history.
 pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const HISTORY: usize = 50;
+const BRAND_SNAPSHOT_LIMIT: usize = 1 + 2 * HISTORY + versions::MAX_PROJECT_VERSIONS;
 const FORMAT: u32 = 1;
 
 /// A project path. Creating a handle does not access the filesystem.
@@ -2132,6 +2134,8 @@ struct StoredProjectData {
     pdf_assets: Vec<crate::PdfRecord>,
     #[serde(default)]
     recording_transcripts: Vec<StoredTranscript>,
+    #[serde(default)]
+    brand_logos: Vec<BrandAsset>,
 }
 
 #[derive(Serialize)]
@@ -2165,6 +2169,8 @@ struct StoredProjectView<'a> {
     pdf_assets: &'a crate::PdfPool,
     #[serde(skip_serializing_if = "slice_is_empty")]
     recording_transcripts: &'a [&'a StoredTranscript],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    brand_logos: &'a [BrandAsset],
 }
 
 fn slice_is_empty<T>(value: &&[T]) -> bool {
@@ -2228,6 +2234,8 @@ impl StoredProjectData {
         let pdf_assets =
             crate::PdfPool::from_records(self.pdf_assets).map_err(ProjectError::InvalidDocument)?;
         let transcripts = load_transcripts(self.recording_transcripts)?;
+        let mut brand_assets = BrandAssetReader::new(self.brand_logos, BRAND_SNAPSHOT_LIMIT)
+            .map_err(ProjectError::InvalidDocument)?;
         let stores = AssetStores {
             assets: &assets,
             audio_assets: &audio_assets,
@@ -2259,7 +2267,7 @@ impl StoredProjectData {
                     })?);
             }
             document
-                .with_assets(&stores, &mut typography)
+                .with_assets(&stores, &mut typography, &mut brand_assets)
                 .map_err(ProjectError::InvalidDocument)
         };
         if let Some(review) = &self.review {
@@ -2293,6 +2301,9 @@ impl StoredProjectData {
                 .map(load_document)
                 .collect::<Result<_, _>>()?,
         };
+        brand_assets
+            .check_used()
+            .map_err(ProjectError::InvalidDocument)?;
         if project.collect_smart_assets().len() != smart_assets.len() {
             return Err(ProjectError::InvalidDocument(
                 "project contains unreferenced Smart Object records".into(),
@@ -3449,10 +3460,29 @@ impl StoredProject {
             .collect()
     }
 
+    fn collect_brand_assets(&self) -> (Vec<BrandAsset>, usize) {
+        let mut logos = BTreeMap::new();
+        let mut references = 0;
+        for document in std::iter::once(&self.document).chain(self.saved_documents()) {
+            if let Some(brand) = document
+                .episode
+                .as_deref()
+                .and_then(crate::episode::Episode::installed_brand)
+            {
+                references += brand.asset_count();
+                if let Some(logo) = brand.logo() {
+                    logos.entry(logo.digest().to_owned()).or_insert(logo);
+                }
+            }
+        }
+        (logos.into_values().collect(), references)
+    }
+
     fn view<'a>(
         &'a self,
         stores: &AssetStores<'a>,
         transcripts: &'a [&'a StoredTranscript],
+        brand_logos: &'a [BrandAsset],
     ) -> StoredProjectView<'a> {
         StoredProjectView {
             review: self.persisted_review(),
@@ -3479,6 +3509,7 @@ impl StoredProject {
             smart_assets: stores.smart_assets,
             pdf_assets: stores.pdf_assets,
             recording_transcripts: transcripts,
+            brand_logos,
         }
     }
 
@@ -3520,6 +3551,7 @@ impl StoredProject {
                     pdf_assets: &crate::PdfPool::default(),
                 },
                 &[],
+                &[],
             ),
         )
         .map_err(ProjectError::InvalidProject)?;
@@ -3532,13 +3564,22 @@ impl StoredProject {
             let smart_assets = self.collect_smart_assets();
             let pdf_assets = self.collect_pdf_assets();
             let transcripts = self.collect_transcripts();
+            let (brand_logos, brand_references) = self.collect_brand_assets();
+            let mut brand_size = CountBytes::default();
+            if !brand_logos.is_empty() {
+                serde_json::to_writer(&mut brand_size, &brand_logos)
+                    .map_err(ProjectError::InvalidProject)?;
+                brand_size.0 += b",\"brand_logos\":".len();
+            }
             let mut transcript_size = CountBytes::default();
             if !transcripts.is_empty() {
                 serde_json::to_writer(&mut transcript_size, &transcripts)
                     .map_err(ProjectError::InvalidProject)?;
                 transcript_size.0 += b",\"recording_transcripts\":".len();
             }
-            if assets.within_limits()
+            if brand_references <= 2 * BRAND_SNAPSHOT_LIMIT
+                && brand_logo_limits(&brand_logos, BRAND_SNAPSHOT_LIMIT)
+                && assets.within_limits()
                 && font_assets.within_limits()
                 && raw_assets.within_limits()
                 && smart_assets.within_limits()
@@ -3564,6 +3605,7 @@ impl StoredProject {
                     + smart_assets.field_bytes()
                     + pdf_assets.field_bytes()
                     + transcript_size.0
+                    + brand_size.0
                     <= limit
             {
                 // Verify the final snapshot IDs after any history compaction, before
@@ -3582,6 +3624,7 @@ impl StoredProject {
                         pdf_assets: &pdf_assets,
                     },
                     &transcripts,
+                    &brand_logos,
                 ))
                 .map_err(ProjectError::InvalidProject);
             }
@@ -3626,6 +3669,14 @@ impl StoredProject {
 
 impl Serialize for StoredProject {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (brand_logos, references) = self.collect_brand_assets();
+        if references > 2 * BRAND_SNAPSHOT_LIMIT
+            || !brand_logo_limits(&brand_logos, BRAND_SNAPSHOT_LIMIT)
+        {
+            return Err(serde::ser::Error::custom(
+                "Brand assets exceed the project history limits",
+            ));
+        }
         self.view(
             &AssetStores {
                 assets: &self.collect_assets(),
@@ -3637,6 +3688,7 @@ impl Serialize for StoredProject {
                 pdf_assets: &self.collect_pdf_assets(),
             },
             &self.collect_transcripts(),
+            &brand_logos,
         )
         .serialize(serializer)
     }
@@ -5802,6 +5854,7 @@ pub(crate) mod tests {
                 pdf_assets: &crate::PdfPool::default(),
             },
             &[],
+            &[],
         ))
         .unwrap();
         assert_eq!(
@@ -5841,6 +5894,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn pooled_brand_logo_bytes_are_included_in_the_exact_write_limit() {
+        use crate::episode::brand::{BrandEdit, BrandPalette, BrandSpec, PreparedBrandKit};
+        let workspace = TestDirectory::new();
+        let file = ProjectFile::new(workspace.0.join("brand-budget.json"));
+        let mut document = Document::new(64, 64).unwrap();
+        let kit = PreparedBrandKit::create(
+            BrandSpec {
+                id: "budget".into(),
+                version: 1,
+                palette: BrandPalette {
+                    foreground: "#ffffff".into(),
+                    background: "#000000".into(),
+                    accent: "#123456".into(),
+                    colors: BTreeMap::new(),
+                },
+                layouts: Vec::new(),
+            },
+            None,
+            Some(crate::png_render::encode_png(2, 2, [120, 55, 22, 255].repeat(4)).unwrap()),
+        )
+        .unwrap();
+        document
+            .edit_brand(BrandEdit::Apply {
+                kit: Box::new(kit),
+                replace: false,
+            })
+            .unwrap();
+        file.create(document).unwrap();
+        let mut project = file.load().unwrap();
+        let bytes = serde_json::to_vec(&project).unwrap();
+        assert!(matches!(
+            project.encode(bytes.len() - 1),
+            Err(ProjectError::OutputTooLarge)
+        ));
+        assert_eq!(project.encode(bytes.len()).unwrap(), bytes);
+    }
+
+    #[test]
     fn byte_budget_eviction_removes_assets_only_used_by_old_snapshots() {
         let workspace = TestDirectory::new();
         let path = workspace.0.join("raster-budget.json");
@@ -5859,6 +5950,7 @@ pub(crate) mod tests {
                 smart_assets: &SmartPool::default(),
                 pdf_assets: &crate::PdfPool::default(),
             },
+            &[],
             &[],
         ))
         .unwrap();

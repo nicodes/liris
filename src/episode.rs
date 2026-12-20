@@ -214,7 +214,37 @@ impl EpisodeResolution {
     }
 }
 
+#[derive(Serialize)]
+pub(crate) struct EpisodeView<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    draft: Option<&'a EpisodeDraft>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    program: Option<&'a ApprovedEpisode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio: Option<&'a audio::EpisodeAudioSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    publication: Option<&'a publication::Publication>,
+    #[serde(skip_serializing_if = "<[graphics::EpisodeGraphic]>::is_empty")]
+    graphics: &'a [graphics::EpisodeGraphic],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    brand: Option<brand::InstalledBrandView<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thumbnail: Option<&'a thumbnail::ThumbnailProvenance>,
+}
+
 impl Episode {
+    pub(crate) fn view(&self, references: bool) -> EpisodeView<'_> {
+        EpisodeView {
+            draft: self.draft.as_ref(),
+            program: self.program.as_ref(),
+            audio: self.audio.as_ref(),
+            publication: self.publication.as_ref(),
+            graphics: &self.graphics,
+            brand: self.brand.as_ref().map(|brand| brand.view(references)),
+            thumbnail: self.thumbnail.as_ref(),
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.draft.is_none()
             && self.program.is_none()
@@ -223,6 +253,21 @@ impl Episode {
             && self.brand.is_none()
             && self.graphics.is_empty()
             && self.thumbnail.is_none()
+    }
+
+    pub(crate) fn hydrate_brand(
+        &mut self,
+        fonts: &crate::FontPool,
+        assets: &mut brand::BrandAssetReader,
+    ) -> Result<(), String> {
+        if let Some(brand) = &mut self.brand {
+            brand.hydrate(fonts, assets)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn installed_brand(&self) -> Option<&brand::InstalledBrand> {
+        self.brand.as_ref()
     }
 
     pub(crate) fn brand_fonts(&self) -> impl Iterator<Item = &str> {

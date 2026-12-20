@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ce5e7b76b50435016c2dced03b767a5e8765f61db4e90477cd47bd7b0bda1900 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1dee053cd3eaba02762336b3b3d061fd2bbdc8d5a52ca1995c6e0e74e6048770 -->
 
 # Liris
 
@@ -3181,6 +3181,17 @@ liris video preview-episode-graphics episode.json --if-revision 6 --frame 7 --wi
 ```
 
 The preview returns a transparent PNG in the JSON `png` field. If another edit advances the project revision, review the latest graphic and explicitly reapply your draft.
+
+### Reuse a channel kit through episode revisions
+
+Apply a channel kit with an original PNG logo and optional editable font. Later edits share those assets across the project history. Undo can recover an earlier kit. A portable export carries the source kit and its embedded assets for sharing separately.
+
+```text
+liris canvas apply-brand-kit episode.json channel-kit.json --if-revision 5
+liris canvas export-brand-kit episode.json copied-kit.json --if-revision 6
+```
+
+Existing projects with embedded assets reopen as before. The newer pooled project format requires a build that supports it.
 
 ### Open a short QuickTime movie
 

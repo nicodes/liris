@@ -313,3 +313,215 @@ fn graphic_brand_updates_preserve_local_overrides_fonts_and_pinned_renders() {
     cleared.document.font_assets.require_font(&face).unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn small_edits_keep_one_font_and_logo_payload_across_history() {
+    let temp = crate::project::tests::TestDirectory::new();
+    let path = temp.0.join("compact-brand.json");
+    let file = ProjectFile::new(&path);
+    let initial = file.create(Document::new(64, 64).unwrap()).unwrap();
+    let font = include_bytes!("../../docs/slides/fonts/DejaVuSans.ttf").to_vec();
+    let kit =
+        PreparedBrandKit::create(spec(1, "#da9438"), Some(font.clone()), Some(logo())).unwrap();
+    let portable = kit.encode().unwrap();
+    let mut saved = file
+        .update(
+            Some(initial.revision),
+            ProjectEdit::EpisodeBrand(BrandEdit::Apply {
+                kit: Box::new(kit),
+                replace: false,
+            }),
+        )
+        .unwrap();
+    let initial_bytes = std::fs::metadata(&path).unwrap().len() as usize;
+    for index in 0..30 {
+        saved = file
+            .update(
+                Some(saved.revision),
+                ProjectEdit::EpisodeBrand(BrandEdit::Overrides(BrandOverrides {
+                    accent: Some(format!("#{index:06x}")),
+                    ..BrandOverrides::default()
+                })),
+            )
+            .unwrap();
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(manifest["brand_logos"].as_array().unwrap().len(), 1);
+    assert_eq!(manifest["font_assets"].as_array().unwrap().len(), 1);
+    assert_eq!(manifest["past"].as_array().unwrap().len(), 31);
+    assert!(
+        bytes.len() < initial_bytes + font.len(),
+        "30 edits grew the project by {} bytes",
+        bytes.len() - initial_bytes
+    );
+    for state in std::iter::once(&manifest["document"])
+        .chain(manifest["past"].as_array().unwrap().iter().skip(1))
+    {
+        let kit = &state["episode"]["brand"]["kit"];
+        assert_eq!(kit["font"]["sha256"], manifest["font_assets"][0]["asset"]);
+        assert_eq!(kit["logo"]["sha256"], manifest["brand_logos"][0]["sha256"]);
+        assert!(kit["font"].get("bytes").is_none());
+        assert!(kit["logo"].get("bytes").is_none());
+    }
+    assert_eq!(
+        file.read().unwrap().document.export_brand_kit().unwrap(),
+        portable
+    );
+    assert_eq!(saved.document.export_brand_kit().unwrap(), portable);
+}
+
+#[test]
+fn pooled_brand_replacement_and_clear_recover_exact_kits_through_undo_redo() {
+    let temp = crate::project::tests::TestDirectory::new();
+    let path = temp.0.join("brand-history.json");
+    let file = ProjectFile::new(&path);
+    let initial = file.create(Document::new(64, 64).unwrap()).unwrap();
+    let font = include_bytes!("../../docs/slides/fonts/DejaVuSans.ttf").to_vec();
+    let kit_one =
+        PreparedBrandKit::create(spec(1, "#da9438"), Some(font.clone()), Some(logo())).unwrap();
+    let mut second_spec = spec(1, "#123456");
+    second_spec.id = "other-channel".into();
+    let logo_two = crate::png_render::encode_png(2, 2, [120, 55, 22, 255].repeat(4)).unwrap();
+    let kit_two =
+        PreparedBrandKit::create(second_spec, Some(font), Some(logo_two.clone())).unwrap();
+    let bytes_one = kit_one.encode().unwrap();
+    let bytes_two = kit_two.encode().unwrap();
+    let install = |kit, replace| {
+        ProjectEdit::EpisodeBrand(BrandEdit::Apply {
+            kit: Box::new(kit),
+            replace,
+        })
+    };
+    let first = file
+        .update(Some(initial.revision), install(kit_one, false))
+        .unwrap();
+    assert!(!first.document.preview_brand_kit(&kit_two, false).can_apply);
+    let preview = first.document.preview_brand_kit(&kit_two, true);
+    let second = file
+        .update(Some(first.revision), install(kit_two, true))
+        .unwrap();
+    assert_eq!(
+        second.document.resolved_brand_style(),
+        Some(preview.resolved.clone())
+    );
+    assert_eq!(
+        second
+            .document
+            .brand_logo_bytes(preview.resolved.logo_asset.as_deref().unwrap()),
+        Some(logo_two.as_slice())
+    );
+    assert_eq!(second.document.export_brand_kit().unwrap(), bytes_two);
+    let before = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        file.update(
+            Some(first.revision),
+            ProjectEdit::EpisodeBrand(BrandEdit::Clear)
+        ),
+        Err(ProjectError::Conflict { .. })
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let clear = file
+        .update(
+            Some(second.revision),
+            ProjectEdit::EpisodeBrand(BrandEdit::Clear),
+        )
+        .unwrap();
+    assert!(clear.document.resolved_brand_style().is_none());
+    let back_two = file
+        .update(Some(clear.revision), ProjectEdit::Undo)
+        .unwrap();
+    let back_one = file
+        .update(Some(back_two.revision), ProjectEdit::Undo)
+        .unwrap();
+    assert_eq!(back_one.document.export_brand_kit().unwrap(), bytes_one);
+    assert_eq!(
+        file.read().unwrap().document.export_brand_kit().unwrap(),
+        bytes_one
+    );
+    let forward_two = file
+        .update(Some(back_one.revision), ProjectEdit::Redo)
+        .unwrap();
+    assert_eq!(forward_two.document.export_brand_kit().unwrap(), bytes_two);
+    let forward_clear = file
+        .update(Some(forward_two.revision), ProjectEdit::Redo)
+        .unwrap();
+    assert!(forward_clear.document.resolved_brand_style().is_none());
+    assert!(file.read().unwrap().document.export_brand_kit().is_err());
+}
+
+#[test]
+fn inline_brand_projects_migrate_and_invalid_project_and_portable_references_fail() {
+    let temp = crate::project::tests::TestDirectory::new();
+    let path = temp.0.join("legacy-brand.json");
+    let file = ProjectFile::new(&path);
+    let initial = file.create(Document::new(64, 64).unwrap()).unwrap();
+    let kit = PreparedBrandKit::create(
+        spec(1, "#da9438"),
+        Some(include_bytes!("../../docs/slides/fonts/DejaVuSans.ttf").to_vec()),
+        Some(logo()),
+    )
+    .unwrap();
+    let portable = kit.encode().unwrap();
+    let installed = file
+        .update(
+            Some(initial.revision),
+            ProjectEdit::EpisodeBrand(BrandEdit::Apply {
+                kit: Box::new(kit),
+                replace: false,
+            }),
+        )
+        .unwrap();
+    let packed: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+
+    let mut legacy = packed.clone();
+    legacy.as_object_mut().unwrap().remove("brand_logos");
+    legacy["document"]["episode"]["brand"]["kit"] = serde_json::from_slice(&portable).unwrap();
+    let legacy = serde_json::to_vec(&legacy).unwrap();
+    std::fs::write(&path, &legacy).unwrap();
+    assert_eq!(
+        file.read().unwrap().document.export_brand_kit().unwrap(),
+        portable
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), legacy);
+    let migrated = file
+        .update(
+            Some(installed.revision),
+            ProjectEdit::EpisodeBrand(BrandEdit::Clear),
+        )
+        .unwrap();
+    let reloaded = file
+        .update(Some(migrated.revision), ProjectEdit::Undo)
+        .unwrap();
+    assert_eq!(reloaded.document.export_brand_kit().unwrap(), portable);
+
+    let compact = &packed["document"]["episode"]["brand"]["kit"];
+    assert!(PreparedBrandKit::read(&serde_json::to_vec(compact).unwrap()).is_err());
+    let mut alias: serde_json::Value = serde_json::from_slice(&portable).unwrap();
+    alias["font"]["asset"] = alias["font"]["sha256"].clone();
+    assert!(PreparedBrandKit::read(&serde_json::to_vec(&alias).unwrap()).is_err());
+
+    let mut missing = packed.clone();
+    missing.as_object_mut().unwrap().remove("brand_logos");
+    let mut missing_font = packed.clone();
+    missing_font.as_object_mut().unwrap().remove("font_assets");
+    let mut duplicate = packed.clone();
+    duplicate["brand_logos"]
+        .as_array_mut()
+        .unwrap()
+        .push(packed["brand_logos"][0].clone());
+    let mut wrong = packed.clone();
+    wrong["brand_logos"][0]["sha256"] = serde_json::json!("0".repeat(64));
+    let mut unused = packed.clone();
+    unused["document"]["episode"]["brand"]["kit"]
+        .as_object_mut()
+        .unwrap()
+        .remove("logo");
+    let mut too_many = packed.clone();
+    too_many.as_object_mut().unwrap().remove("review");
+    too_many["past"] = serde_json::json!(vec![packed["document"].clone(); 117]);
+    for corrupt in [missing, missing_font, duplicate, wrong, unused, too_many] {
+        std::fs::write(&path, serde_json::to_vec(&corrupt).unwrap()).unwrap();
+        assert!(file.read().is_err());
+    }
+}

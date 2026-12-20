@@ -214,6 +214,10 @@ impl FontPool {
         Ok(asset)
     }
 
+    pub(crate) fn shared_bytes(&self, id: &str) -> Result<Arc<Vec<u8>>, String> {
+        self.get(id).map(|font| Arc::clone(&font.bytes))
+    }
+
     pub(crate) fn require_font(&self, id: &str) -> Result<(), String> {
         self.get(id).map(|_| ())
     }
