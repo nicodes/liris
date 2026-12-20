@@ -2757,6 +2757,14 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #audio-recording-time{color:var(--ink);font:18px var(--mono);font-variant-numeric:tabular-nums}
 #audio-recording-dialog[data-phase="recording"] #audio-recording-time{color:#ff9eae}
 #audio-recording-status{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+#audio-recording-monitor-field{margin:0 0 10px;min-width:0}
+#audio-recording-monitor-field:not([hidden]){display:grid;gap:7px}
+#audio-recording-monitor-field p{margin:0;font-size:12px}
+.audio-input-peaks > div:not([hidden]){display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px;font-size:12px}
+.audio-input-peaks meter{grid-column:1/-1;width:100%}
+.audio-monitor-controls{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
+.audio-monitor-controls label{display:grid;min-width:0;gap:3px;font-size:12px}
+.audio-monitor-controls input{width:min(130px,100%)}
 .audio-record-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:6px}
 .audio-record-actions button{min-height:32px;padding:5px 7px;font-size:11px}
 @container (max-width:360px){.audio-transport{flex-wrap:wrap}}

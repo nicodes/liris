@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2ce2aa7732c2b25a7bb90730c8ca4dffb50951644600681fe2b0298f9255dd03 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 60f2e61621185014343306c9e49f4a302fd20bba99fc496e3b083f542c5958f8 -->
 
 # Liris
 
@@ -2645,6 +2645,18 @@ liris audio bounce takes.json take-mix.wav
 Use project sample frames for the take start and relative project sample frames for MIDI timestamps. Each line contains one channel message. A stop record closes held notes, and `{"type":"cancel"}` discards a take. The CLI numbers Beats tracks from 0 through 15 and edits placements in ticks at 96 ticks per quarter note. The example runs at 48 kHz and 120 BPM. It splits the placement at the absolute tick corresponding to one second.
 
 PCM accepts mono or stereo `s16le`, `s24le` or `f32le` samples. Without `--frames` the capture ends at EOF. Use `--timeout` to set a wall-clock limit of 1 to 120 seconds. Each take can contain up to 30 seconds of audio or MIDI, with a further limit of 16 bars for MIDI. If a completed standard input take conflicts with another save, the CLI tries to retain it in a new recovery directory beside the project and prints a replay command. Review the edit before replaying and remove the private files when finished.
+
+### Monitor a microphone during recording
+
+Start a microphone take in **Audio → Record** to see live input peaks. With headphones connected, explicitly choose **Monitor input** to hear the dry microphone. The monitor starts off. Its gain defaults to −24 dB and is capped at −12 dB. Choose **Mute monitor** to disconnect it immediately. Stop, closing the dialog, capture interruption or leaving the workspace clears consent. The saved dry take keeps its original samples.
+
+The CLI form uses standard input and output with no device or project. Give it interleaved s16, s24 or float32 little-endian PCM, the sample rate, channel count and explicit gain. Standard error carries one JSON object per meter window.
+
+```text
+liris audio monitor-pcm --sample-rate 48000 --channels 2 --format f32le --gain-db -24 --frames 24000 < input.pcm > monitored.pcm 2> peaks.ndjson
+```
+
+The meter reports input peaks and post-gain peaks separately. The stream stops at EOF or the configured frame limit, up to 30 seconds. This monitor path applies gain directly and does not load effects.
 
 ### Work with Broadcast Wave recordings
 

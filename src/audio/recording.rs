@@ -1,6 +1,9 @@
 //! Bounded, normalized audio takes from an external PCM producer.
 use std::f64::consts::PI;
 
+mod monitor;
+pub use monitor::{MonitorMeter, MonitorOptions};
+
 use super::{
     Document, WavPlacement,
     wav::{Format, WavDepth, Wave},

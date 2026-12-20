@@ -34035,6 +34035,80 @@ fn audio_strip_silence_previews_exact_gaps_preserves_assets_and_is_undoable() {
 }
 
 #[test]
+fn audio_monitor_pcm_emits_binary_audio_and_meter_events_on_separate_streams() {
+    let workspace = Workspace::new();
+    let commands = workspace.workspace_ok("audio", &["help"]);
+    assert_eq!(
+        commands["commands"]["monitor-pcm"],
+        workspace.workspace_ok("audio", &["describe", "monitor-pcm"])["syntax"]
+    );
+    let mut process = workspace
+        .workspace_command(
+            "audio",
+            &[
+                "monitor-pcm",
+                "--sample-rate",
+                "8000",
+                "--channels",
+                "2",
+                "--format",
+                "s24le",
+                "--gain-db",
+                "-20",
+                "--meter-ms",
+                "20",
+                "--frames",
+                "180",
+            ],
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let step = [
+        5_000_000_i32.to_le_bytes()[..3].to_vec(),
+        (-2_500_000_i32).to_le_bytes()[..3].to_vec(),
+    ]
+    .concat();
+    process
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&step.repeat(180))
+        .unwrap();
+    let report = process.wait_with_output().unwrap();
+    assert!(
+        report.status.success(),
+        "{}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    let expected = [
+        500_000_i32.to_le_bytes()[..3].to_vec(),
+        (-250_000_i32).to_le_bytes()[..3].to_vec(),
+    ]
+    .concat();
+    assert_eq!(report.stdout, expected.repeat(180));
+    let meter: Vec<Value> = String::from_utf8(report.stderr)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        meter
+            .iter()
+            .map(|item| item["through"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [160, 180]
+    );
+    assert_eq!(meter[0]["input_peak"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        meter[0]["monitor_peak"][0].as_f64(),
+        Some(500_000.0 / 8_388_608.0)
+    );
+}
+
+#[test]
 fn audio_consolidate_replaces_one_range_keeps_the_mix_and_undoes_as_one_edit() {
     let workspace = Workspace::new();
     let audio = |args: &[&str]| workspace.workspace_ok("audio", args);

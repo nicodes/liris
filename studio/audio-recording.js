@@ -13,6 +13,22 @@ function audioRecordingDialog() {
       <output id="audio-recording-time" role="timer" aria-live="off" aria-label="Recorded duration">0:00.000</output>
       <p id="audio-recording-status" role="status">Start requests access to your selected input.</p>
     </div>
+    <fieldset id="audio-recording-monitor-field">
+      <legend>Microphone monitor</legend>
+      <div class="audio-input-peaks">
+        <div><span>Input peak</span><output id="audio-recording-peak-left-text">−∞ dBFS</output>
+          <meter id="audio-recording-peak-left" min="0" max="1" value="0" aria-label="Input peak"></meter></div>
+        <div id="audio-recording-peak-right-field" hidden><span>Right peak</span>
+          <output id="audio-recording-peak-right-text">−∞ dBFS</output>
+          <meter id="audio-recording-peak-right" min="0" max="1" value="0" aria-label="Right input peak"></meter></div>
+      </div>
+      <p class="muted">Use headphones before turning on input monitoring.</p>
+      <div class="audio-monitor-controls">
+        <button type="button" id="audio-recording-monitor" aria-pressed="false" disabled>Monitor input</button>
+        <label>Monitor gain (dB) <input id="audio-recording-monitor-gain" type="range" min="-36" max="-12" step="1" value="-24" disabled></label>
+        <output for="audio-recording-monitor-gain" id="audio-recording-monitor-gain-text">−24 dB</output>
+      </div>
+    </fieldset>
     <div class="audio-record-actions">
       <button type="button" id="audio-recording-start" class="cta">Start recording</button>
       <button type="button" id="audio-recording-stop" hidden>Stop</button>
@@ -28,7 +44,8 @@ function audioRecordingDialog() {
 function createAudioRecorder(hooks) {
   const fields = Object.fromEntries(['dialog', 'position', 'input', 'id', 'channels', 'channels-field',
     'track', 'track-field', 'port', 'port-field', 'time', 'status', 'start', 'stop', 'preview',
-    'download', 'review', 'keep', 'discard'].map(key => [key, document.getElementById('audio-recording-' + key)]))
+    'download', 'review', 'keep', 'discard', 'monitor-field', 'monitor', 'monitor-gain', 'monitor-gain-text',
+    'peak-left', 'peak-left-text', 'peak-right-field', 'peak-right', 'peak-right-text'].map(key => [key, document.getElementById('audio-recording-' + key)]))
   const maxSeconds = 30, maxMidiEvents = 8192
   let take, midiAccess, audition
   const time = (frames, rate) => {
@@ -40,11 +57,68 @@ function createAudioRecorder(hooks) {
   const isCapturing = () => ['recording', 'stopping'].includes(take?.phase)
   const Context = () => window.AudioContext || window.webkitAudioContext
 
+  function meter(peaks = []) {
+    for (const [index, side] of ['left','right'].entries()) {
+      const amount = Math.max(0, Math.min(1, Number(peaks[index]) || 0))
+      fields['peak-'+side].value = amount
+      fields['peak-'+side+'-text'].value = amount ? `${(20*Math.log10(amount)).toFixed(1)} dBFS` : '−∞ dBFS'
+    }
+  }
+
+  function muteMonitor(capture) {
+    const monitor = capture?.monitor
+    if (!monitor) return
+    capture.monitor = null
+    monitor.gain.value = 0
+    monitor.disconnect()
+    try { capture.source?.disconnect(monitor) } catch {}
+  }
+
+  function updateMonitorGain() {
+    const db = fields['monitor-gain'].valueAsNumber
+    const bounded = Number.isFinite(db) ? Math.min(-12, Math.max(-36, db)) : -24
+    fields['monitor-gain-text'].value = `${bounded} dB`
+    if (take?.monitor) take.monitor.gain.value = 10 ** (bounded / 20)
+  }
+
+  function canMonitor(capture) {
+    return fields.dialog.open && !document.hidden && capture?.kind === 'microphone'
+      && capture.phase === 'recording' && capture.context?.state === 'running'
+      && capture.stream?.getAudioTracks().some(track => !track.muted && track.readyState === 'live')
+  }
+
+  function toggleMonitor() {
+    const capture = take
+    if (!canMonitor(capture)) return
+    if (capture.monitor) {
+      muteMonitor(capture)
+    } else {
+      try {
+        const monitor = capture.monitor = capture.context.createGain()
+        monitor.gain.value = 0
+        capture.source.connect(monitor)
+        monitor.connect(capture.context.destination)
+        updateMonitorGain()
+      } catch {
+        muteMonitor(capture)
+        status('Input monitoring is unavailable.')
+      }
+    }
+    render()
+  }
+
   function render() {
     const phase = take?.phase || 'idle'
     const draft = phase === 'review' || phase === 'keeping'
     const midi = (take?.kind || fields.input.value) === 'midi'
     fields.dialog.dataset.phase = phase
+    fields['monitor-field'].hidden = midi || phase !== 'recording'
+    const monitoring = Boolean(take?.monitor)
+    fields.monitor.disabled = !canMonitor(take)
+    fields.monitor.setAttribute('aria-pressed', String(monitoring))
+    fields.monitor.textContent = monitoring ? 'Mute monitor' : 'Monitor input'
+    fields['monitor-gain'].disabled = !monitoring
+    fields['peak-right-field'].hidden = take?.channels !== 2
     fields.input.disabled = phase !== 'idle'
     fields.id.disabled = phase !== 'idle' && phase !== 'review'
     fields['channels-field'].hidden = midi
@@ -88,12 +162,16 @@ function createAudioRecorder(hooks) {
     if (!capture.stream) return
     for (const track of capture.stream.getTracks()) {
       track.removeEventListener('ended', capture.onEnded)
+      track.removeEventListener('mute', capture.onMuted)
+      track.removeEventListener('unmute', capture.onUnmuted)
       track.stop()
     }
     capture.stream = null
   }
 
   function release(capture) {
+    muteMonitor(capture)
+    meter()
     clearTimeout(capture.armTimeout)
     clearInterval(capture.timer)
     clearTimeout(capture.deadline)
@@ -113,6 +191,7 @@ function createAudioRecorder(hooks) {
     }
     capture.source?.disconnect()
     capture.source = null
+    capture.context?.removeEventListener('statechange', capture.onContextState)
     capture.context?.close().catch(() => {})
     capture.context = null
   }
@@ -131,7 +210,16 @@ function createAudioRecorder(hooks) {
     if (!navigator.mediaDevices?.getUserMedia || !Context() || !window.AudioWorkletNode) {
       throw new Error('Microphone recording is unavailable in this browser.')
     }
-    const context = capture.context = new (Context())({sampleRate: capture.clock.rate})
+    const context = capture.context = new (Context())({sampleRate: capture.clock.rate, latencyHint:'interactive'})
+    capture.onContextState = () => {
+      if (!isCurrent(capture)) return
+      if (context.state !== 'running') {
+        muteMonitor(capture)
+        meter()
+      }
+      render()
+    }
+    context.addEventListener('statechange', capture.onContextState)
     const resume = context.resume().then(() => null, error => error)
     const stream = await navigator.mediaDevices.getUserMedia({video: false, audio: {
       channelCount: {ideal: capture.channels}, echoCancellation: false, noiseSuppression: false, autoGainControl: false,
@@ -142,7 +230,17 @@ function createAudioRecorder(hooks) {
     }
     capture.stream = stream
     capture.onEnded = () => stop(capture)
-    for (const track of stream.getTracks()) track.addEventListener('ended', capture.onEnded)
+    capture.onMuted = () => {
+      muteMonitor(capture)
+      meter()
+      render()
+    }
+    capture.onUnmuted = render
+    for (const track of stream.getTracks()) {
+      track.addEventListener('ended', capture.onEnded)
+      track.addEventListener('mute', capture.onMuted)
+      track.addEventListener('unmute', capture.onUnmuted)
+    }
     const error = await resume
     if (error) throw error
     await context.audioWorklet.addModule('/audio-capture-worklet.js')
@@ -158,6 +256,10 @@ function createAudioRecorder(hooks) {
     })
     node.port.onmessage = ({data}) => {
       if (!isCurrent(capture) || !isCapturing()) return
+      if (data.type === 'peaks') {
+        if (capture.phase === 'recording') meter(data.peaks)
+        return
+      }
       if (data.type === 'stopped') {
         finish(capture)
         return
@@ -253,6 +355,8 @@ function createAudioRecorder(hooks) {
       capture.frames = Math.max(1, timestamp(capture))
       finish(capture)
     } else {
+      muteMonitor(capture)
+      meter()
       capture.phase = 'stopping'
       clearTimeout(capture.deadline)
       stopTracks(capture)
@@ -445,6 +549,12 @@ function createAudioRecorder(hooks) {
     if (fields.dialog.open) fields.dialog.close()
   }
 
+  fields.monitor.addEventListener('click', toggleMonitor)
+  fields['monitor-gain'].addEventListener('input', updateMonitorGain)
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) muteMonitor(take)
+    render()
+  })
   fields.input.addEventListener('change', render)
   fields.start.addEventListener('click', start)
   fields.stop.addEventListener('click', () => stop())
@@ -475,6 +585,9 @@ function createAudioRecorder(hooks) {
       if (!take) {
         fields.id.value = hooks.nextId()
         fields.time.value = '0:00.000'
+        fields['monitor-gain'].value = -24
+        updateMonitorGain()
+        meter()
         position(hooks.clock())
         status('Start requests access to your selected input.')
       }

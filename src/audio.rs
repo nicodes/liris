@@ -60,8 +60,8 @@ pub use stems::{STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES, StemsGroup, StemsOptions};
 mod recording;
 mod wav;
 pub use recording::{
-    PCM_CAPTURE_FORMATS, PCM_CAPTURE_MAX_BYTES, PCM_CAPTURE_MAX_RATE, PCM_CAPTURE_MIN_RATE,
-    PcmCapture, RECORDING_MAX_SECONDS,
+    MonitorMeter, MonitorOptions, PCM_CAPTURE_FORMATS, PCM_CAPTURE_MAX_BYTES, PCM_CAPTURE_MAX_RATE,
+    PCM_CAPTURE_MIN_RATE, PcmCapture, RECORDING_MAX_SECONDS,
 };
 
 use fade::Fade;

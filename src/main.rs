@@ -300,6 +300,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     {
         return Ok(description);
     }
+    if workspace == Workspace::Audio && verb == audio::monitor::VERB {
+        return Ok(audio::monitor::describe());
+    }
     if workspace == Workspace::Audio && verb == audio::consolidate::VERB {
         return Ok(audio::consolidate::describe());
     }
@@ -4332,6 +4335,7 @@ fn help(workspace: Workspace) -> Value {
         help["sequencer"] = audio::sequence_help();
         help["midi_import"] = audio::midi_import::help();
         help["recording"] = audio::recording::help();
+        help["monitoring"] = audio::monitor::describe();
         help["mixer"] = audio::mixer::help();
         help["midi_export"] = BeatExport::Midi.help();
         help["stem_export"] = BeatExport::Stems.help();
@@ -5692,6 +5696,9 @@ fn run() -> Result<Option<Value>> {
 
     if workspace == Workspace::Sculpt && sculpt_cli::DETAIL_VERBS.contains(&input[0].as_str()) {
         return sculpt_cli::run_detail(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Audio && input[0] == audio::monitor::VERB {
+        return audio::monitor::run(&input[1..]);
     }
     if workspace == Workspace::Audio && input[0] == audio::consolidate::VERB {
         return audio::consolidate::run(&input[1..]);
