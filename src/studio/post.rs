@@ -168,6 +168,7 @@ impl Studio {
             | Post::SculptPhysics(..)
             | Post::SketchCorner(..)
             | Post::SketchOffset(..)
+            | Post::SketchBoundary(..)
             | Post::SketchDxf { .. }
             | Post::MaterialSbs { .. }
             | Post::ApplyMaterial(..)
@@ -2533,6 +2534,30 @@ impl Studio {
                         .update(
                             Some(input.revision),
                             ProjectEdit::SketchOffset(input.request),
+                        )
+                        .map_err(ApiError::edit)?;
+                    json!({"revision":saved.revision})
+                };
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::SketchBoundary(project, preview) => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Input {
+                    revision: u64,
+                    request: liris::SketchBoundaryRequest,
+                }
+                let (_, path) = self.map_project(project.as_deref())?;
+                let file = ProjectFile::new(path);
+                let input: Input = decode(&body, "Invalid sketch boundary request")?;
+                let result = if preview {
+                    file.preview_sketch_boundary(input.revision, &input.request)
+                        .map_err(ApiError::edit)?
+                } else {
+                    let saved = file
+                        .update(
+                            Some(input.revision),
+                            ProjectEdit::SketchBoundary(input.request),
                         )
                         .map_err(ApiError::edit)?;
                     json!({"revision":saved.revision})

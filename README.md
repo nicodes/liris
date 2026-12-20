@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d335de66288f31d5f54198967688db02ee748e21e4912845f8a6bd465e636f1b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7930cf0f7c32e54d923fd5388b0a820e199bddf98c1e0f99d7a03e93af525cee -->
 
 # Liris
 
@@ -554,6 +554,19 @@ liris sculpt sample-animation reopened.json 0 --if-revision 0
 Import creates a new project. Liris exports retain the exact fractional clock and duration and restart at frame zero. Other files include the terminal pose as a visible frame. The command reports both source seconds and saved duration. Each animated object receives editable local TRS frame keys. Parent placement and nonuniform positive scale are composed in world space. Motion between frame samples can differ from the original.
 
 Supported files contain one self-contained triangle scene and one LINEAR or STEP transform clip, with position, normal and UV0 attributes and compatible double-sided materials. Use 32 MiB or less and up to 4,096 editable keys. Rigs, morphs, transform-only group nodes, cubic channels, and materials requiring unsupported maps or texture sampling are refused.
+
+### Trim or extend draft lines
+
+In **Sculpt → Drafting → Trim or extend**, choose a source and one or more boundary lines. Click the part you want to remove or enter its coordinates. For Extend, pick toward the start or end you want to join. Preview the affected interval and resulting entity IDs, then apply the edit. Undo restores the original line and removes any extra piece.
+
+```text
+liris sculpt preview-sketch-boundary profile.json --spec '{"kind":"trim","source":"strip","boundaries":["left","right"],"pick":[10,0],"new_id":"tail"}' --if-revision 3
+liris sculpt apply-sketch-boundary profile.json --spec '{"kind":"trim","source":"strip","boundaries":["left","right"],"pick":[10,0],"new_id":"tail"}' --if-revision 3
+```
+
+Pick coordinates use the current sketch unit. Preview reports millimetres. The first surviving piece keeps the source ID. On a split, omit `new_id` to allocate an ID automatically. Extend uses the nearest forward intersection with a selected finite edge. Each operation requires the saved revision.
+
+Use visible, unlocked, literal straight lines. An ambiguous pick, collinear or unstable intersection, already-touching extension, parallel follower, or a source with dependent snaps, dimensions or blocks requires a different selection or an explicit change to the dependencies first.
 
 ### Leave a project note
 

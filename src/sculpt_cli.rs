@@ -79,6 +79,8 @@ pub(super) const VERBS: &[&str] = &[
     "preview-sketch-corner",
     "apply-sketch-corner",
     "preview-sketch-offset",
+    "preview-sketch-boundary",
+    "apply-sketch-boundary",
     "apply-sketch-offset",
     "set-sketch-unit",
     "add-sketch-layer",

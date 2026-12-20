@@ -1039,6 +1039,7 @@ pub(super) fn help() -> Value {
     help["publication_tables"] = crate::canvas::tables::help();
     help["draw_compounds"] = crate::compound_cli::help();
     help["draw_appearance"] = crate::appearance_cli::help();
+    help["sketch_boundaries"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-sketch-boundary","apply":"POST [PROJECT_PREFIX]/apply-sketch-boundary","payload":"{revision,request}"});
     help["sketch_offsets"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-sketch-offset","apply":"POST [PROJECT_PREFIX]/apply-sketch-offset","payload":"{revision,request}"});
     help["sketch_corners"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-sketch-corner","apply":"POST [PROJECT_PREFIX]/apply-sketch-corner","payload":"{revision,request}"});
     help["command_finder"] = json!({"search":"GET /commands?workspace=NAME&query=TEXT&offset=N","cli":"liris commands --workspace NAME --query TEXT","behavior":"Searches registered commands. Studio can open specific existing controls; searches and usage examples make no edits."});
@@ -4520,6 +4521,7 @@ enum Post {
     ArtworkView(Option<String>),
     SketchCorner(Option<String>, bool),
     SketchOffset(Option<String>, bool),
+    SketchBoundary(Option<String>, bool),
     ActionRecipe(action_recipes::Request),
     PhotoActions(Option<String>),
     PdfUnlock(Option<String>),
@@ -4984,6 +4986,20 @@ impl Post {
                 ));
             }
             return Ok(Self::ProjectHandoff(project.map(str::to_owned)));
+        }
+        if matches!(
+            endpoint,
+            "preview-sketch-boundary" | "apply-sketch-boundary"
+        ) {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Sketch boundary edits take a guarded JSON body",
+                ));
+            }
+            return Ok(Self::SketchBoundary(
+                project.map(str::to_owned),
+                endpoint == "preview-sketch-boundary",
+            ));
         }
         if matches!(endpoint, "preview-sketch-offset" | "apply-sketch-offset") {
             if query.is_some() {
@@ -8569,6 +8585,7 @@ where
         Post::DrawPerspective(..) => (JSON, 4096, "Expected bounded Draw perspective options"),
         Post::ArtworkView(..) => (JSON, 4096, "Expected a bounded saved artwork view edit"),
         Post::ArtworkGuides(..) => (JSON, 4096, "Expected bounded layout guide options"),
+        Post::SketchBoundary(..) => (JSON, 4096, "Expected bounded sketch boundary specification"),
         Post::SketchOffset(..) => (JSON, 4096, "Expected bounded sketch offset specification"),
         Post::SketchCorner(..) => (JSON, 4096, "Expected bounded sketch corner specification"),
         Post::LevelControls(..) => (JSON, 4096, "Expected bounded audio level control options"),

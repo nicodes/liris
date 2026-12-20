@@ -260,6 +260,12 @@ const STUDIO_LINKS: &[StudioLink] = &[
     ),
     StudioLink::new(
         &[Sculpt],
+        &["preview-sketch-boundary", "apply-sketch-boundary"],
+        "sketch-boundary",
+        "Trim or extend",
+    ),
+    StudioLink::new(
+        &[Sculpt],
         &["read-stencil", "read-stencil-production"],
         "stencil",
         "Stencil",

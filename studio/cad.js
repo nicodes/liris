@@ -44,6 +44,7 @@ const Drafting = (() => {
           <label class="cad-snap-toggle"><input id="cad-object-snaps" type="checkbox" checked>Object snaps</label>
           <button type="button" data-cad-action="zoom-out" aria-label="Zoom out">−</button>
           <button type="button" data-cad-action="zoom-in" aria-label="Zoom in">+</button>
+          <button type="button" data-cad-action="boundary" aria-haspopup="dialog">Trim or extend…</button>
           <button type="button" data-cad-action="offset" aria-haspopup="dialog">Offset…</button>
           <button type="button" data-cad-action="corner" aria-haspopup="dialog">Treat corner…</button>
           <button type="button" id="cad-fit" data-cad-action="fit">Fit drawing</button>
@@ -73,7 +74,7 @@ const Drafting = (() => {
       <footer class="cad-status" id="cad-status" hidden>
         <span id="cad-instruction"></span><output id="cad-coordinates"></output>
       </footer>
-      ${DraftDxf.markup()}${cornerDialog()}${offsetDialog()}
+      ${DraftDxf.markup()}${cornerDialog()}${offsetDialog()}${boundaryDialog()}
     </section>`
   }
 
@@ -572,6 +573,182 @@ const Drafting = (() => {
     fields.source.focus()
   }
 
+  function boundaryDialog() {
+    return `<dialog id="cad-boundary-dialog" aria-labelledby="cad-boundary-heading">
+      <header class="cad-panel-title"><h2 id="cad-boundary-heading">Trim or extend</h2><button type="button" data-boundary-close>Close</button></header>
+      <form data-boundary-form>
+        <div class="cad-pair">
+          <label>Operation<select name="kind"><option value="trim">Trim</option><option value="extend">Extend</option></select></label>
+          <label>Source line<select name="source" required></select></label>
+        </div>
+        <fieldset class="cad-boundaries"><legend>Boundary lines</legend><div data-boundary-lines></div></fieldset>
+        <fieldset class="cad-pair"><legend>Pick point <span data-boundary-unit></span></legend>
+          <label>Pick X<input type="number" name="x" step="any" required></label>
+          <label>Pick Y<input type="number" name="y" step="any" required></label>
+        </fieldset>
+        <p class="muted" data-boundary-hint></p>
+        <div class="cad-form-actions">
+          <button type="submit" data-boundary-preview>Preview edit</button>
+          <button type="button" data-boundary-apply disabled>Apply edit</button>
+          <button type="button" data-boundary-reload>Reload sketch</button>
+        </div>
+      </form>
+      <svg role="img" aria-label="Selected lines and boundary preview" data-boundary-drawing></svg>
+      <p role="status" data-boundary-status></p>
+    </dialog>`
+  }
+
+  function openBoundary(trigger) {
+    const dialog=$('#cad-boundary-dialog'), form=dialog.querySelector('form'), fields=form.elements
+    const find=name=>dialog.querySelector('[data-boundary-'+name+']')
+    const drawing=find('drawing'), list=find('lines'), status=find('status'), apply=find('apply')
+    const prefix=host.prefix()
+    let revision, scale, lines, review, busy=false
+    const selected=()=>[...list.querySelectorAll('input:checked')].map(input=>input.value)
+    const sourceLine=()=>lines.find(line=>line.id===fields.source.value)?.geometry
+    function paint(plan) {
+      const source=sourceLine()
+      if(!source) { drawing.replaceChildren(); return }
+      const edges=selected().map(id=>lines.find(line=>line.id===id).geometry)
+      const pieces=plan?.pieces_mm ?? []
+      const shapes=[source,...edges,...pieces,...(plan ? [plan.affected_mm] : [])]
+      const points=shapes.flatMap(line=>[line.from,line.to])
+      const minX=Math.min(...points.map(([x])=>x)), maxX=Math.max(...points.map(([x])=>x))
+      const minY=Math.min(...points.map(([,y])=>y)), maxY=Math.max(...points.map(([,y])=>y))
+      const pad=Math.max(maxX-minX,maxY-minY)*.15
+      drawing.setAttribute('viewBox',`${minX-pad} ${-maxY-pad} ${maxX-minX+2*pad} ${maxY-minY+2*pad}`)
+      const stroke=(line,style)=>svgShape({...line,kind:'line'},`vector-effect="non-scaling-stroke" stroke-width="2" ${style}`)
+      drawing.innerHTML=`<g fill="none" transform="scale(1 -1)">
+        ${edges.map(line=>stroke(line,'stroke="currentColor" opacity=".55"')).join('')}
+        ${stroke(source,'stroke="currentColor"')}
+        ${pieces.map(line=>stroke(line,'stroke="#399be7"')).join('')}
+        ${plan ? stroke(plan.affected_mm,plan.kind==='trim'?'stroke="#df7546" stroke-dasharray="4 3"':'stroke="#399be7" stroke-dasharray="4 3"') : ''}
+      </g>`
+    }
+    function populateBoundaries(ids) {
+      list.replaceChildren(...lines.filter(line=>line.id!==fields.source.value).map(line=>{
+        const label=document.createElement('label')
+        const input=document.createElement('input')
+        Object.assign(input,{type:'checkbox',value:line.id,checked:ids.includes(line.id)})
+        label.append(input,document.createTextNode(line.id))
+        return label
+      }))
+    }
+    function invalidate() {
+      review=null
+      apply.disabled=true
+      status.textContent=''
+      find('hint').textContent=fields.kind.value==='trim'
+        ? 'Enter coordinates or click the part of the source to remove.'
+        : 'Enter coordinates or click toward the end to extend.'
+      paint()
+    }
+    function refresh(source, ids) {
+      const followers=new Set(sketch()?.parallel_constraints?.map(item=>item.follower))
+      lines=cornerLines().filter(line=>!followers.has(line.id))
+      fields.source.replaceChildren(new Option('Choose a line',''),...lines.map(line=>new Option(line.id,line.id)))
+      fields.source.value=lines.some(line=>line.id===source) ? source : ''
+      populateBoundaries(ids)
+      revision=state().revision
+      scale=unitScale()
+      find('unit').textContent=`(${unit()})`
+      invalidate()
+    }
+    async function work(run) {
+      if(busy) return
+      busy=true
+      const controls=[...form.querySelectorAll('input, select, button'),find('close')]
+      for(const control of controls) control.disabled=true
+      try {
+        if(host.prefix()!==prefix || !host.visible()) throw Error('Open Trim or extend in the current sketch.')
+        await run()
+      } catch(error) {
+        review=null
+        status.textContent=error.message
+      } finally {
+        busy=false
+        for(const control of controls) control.disabled=false
+        apply.disabled=!review
+      }
+    }
+    async function send(action,request) {
+      const result=await fetch(prefix+'/'+action+'-sketch-boundary',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({revision,request})
+      })
+      const payload=await result.json()
+      if(!result.ok) throw Error(payload.error ?? 'Boundary edit failed.')
+      return payload
+    }
+    find('close').onclick=()=>dialog.close()
+    dialog.oncancel=event=>{if(busy) event.preventDefault()}
+    dialog.onclose=()=>{review=null;trigger.focus()}
+    form.oninput=event=>{
+      if(event.target===fields.source) populateBoundaries(selected())
+      invalidate()
+    }
+    drawing.onclick=event=>{
+      const source=sourceLine(), matrix=drawing.getScreenCTM()
+      if(busy || !source || !matrix) return
+      const point=new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse())
+      const dx=source.to[0]-source.from[0], dy=source.to[1]-source.from[1]
+      const t=((point.x-source.from[0])*dx+(-point.y-source.from[1])*dy)/(dx*dx+dy*dy)
+      const x=source.from[0]+t*dx, y=source.from[1]+t*dy
+      if(Math.hypot(point.x-x,-point.y-y)*Math.hypot(matrix.a,matrix.b)>12) {
+        status.textContent='Click closer to the source line, or enter the pick coordinates.'
+        return
+      }
+      fields.x.value=x/scale
+      fields.y.value=y/scale
+      invalidate()
+    }
+    find('reload').onclick=()=>work(async()=>{
+      const oldScale=scale, source=fields.source.value, ids=selected()
+      await host.reload()
+      if(host.prefix()!==prefix || !host.visible()) { dialog.close(); return }
+      refresh(source,ids)
+      for(const field of [fields.x,fields.y]) {
+        if(Number.isFinite(field.valueAsNumber)) field.value=field.valueAsNumber*oldScale/scale
+      }
+      status.textContent=ids.length===selected().length
+        ? 'Sketch reloaded. Preview again to apply.'
+        : 'Some selected boundary lines are unavailable. Review the selection and preview again.'
+    })
+    form.onsubmit=event=>{
+      event.preventDefault()
+      if(busy) return
+      invalidate()
+      const request={kind:fields.kind.value,source:fields.source.value,boundaries:selected(),
+        pick:[fields.x.valueAsNumber,fields.y.valueAsNumber]}
+      work(async()=>{
+        const {plan}=await send('preview',request)
+        if(!dialog.open || host.prefix()!==prefix) return
+        review=request
+        paint(plan)
+        const distance=Math.hypot(...plan.affected_mm.to.map((value,i)=>value-plan.affected_mm.from[i]))
+        const change=plan.kind==='trim' ? 'Remove' : 'Add'
+        status.textContent=`${change} ${displayNumber(distance/scale)} ${unit()}. Result: ${plan.pieces_mm.map(piece=>piece.id).join(', ')}.`
+      })
+    }
+    apply.onclick=()=>work(async()=>{
+      if(!review) return
+      const request=review
+      review=null
+      await send('apply',request)
+      await host.reload()
+      if(dialog.open) dialog.close()
+      if(host.prefix()!==prefix) return
+      entityId=request.source
+      refreshPanels()
+      draw()
+      host.notify('Boundary edit saved.')
+    })
+    form.reset()
+    refresh(entityId ?? '',[])
+    dialog.showModal()
+    fields.source.focus()
+  }
+
   function cornerDialog() {
     return `<dialog id="cad-corner-dialog" aria-labelledby="cad-corner-heading">
       <header class="cad-panel-title"><h2 id="cad-corner-heading">Treat corner</h2><button type="button" data-corner-close>Close</button></header>
@@ -725,6 +902,7 @@ const Drafting = (() => {
     if (action === 'fit') return fit()
     if (action === 'corner') return openCorner(control)
     if (action === 'offset') return openOffset(control)
+    if (action === 'boundary') return openBoundary(control)
     if (action === 'zoom-in' || action === 'zoom-out') return zoom(action === 'zoom-in' ? 0.8 : 1.25)
     if (action === 'export') return exportSvg()
     if (action === 'layer') { layerId = id; selectedLayer = null; first = null }

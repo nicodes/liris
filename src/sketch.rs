@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use crate::{Document, present, presentation::validate_name, valid_layer_id};
 
 mod arc;
+mod boundary;
+pub use boundary::{SketchBoundaryKind, SketchBoundaryRequest};
 mod corner;
 pub use corner::{SketchCornerRequest, SketchCornerTreatment};
 mod detail;

@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use liris::{
-    Document, EditBatch, ProjectEdit, ProjectError, ProjectFile, SketchCornerRequest,
-    SketchOffsetRequest, SketchUnit,
+    Document, EditBatch, ProjectEdit, ProjectError, ProjectFile, SketchBoundaryRequest,
+    SketchCornerRequest, SketchOffsetRequest, SketchUnit,
 };
 use serde_json::{Value, json};
 
@@ -46,6 +46,17 @@ fn command(verb: &str) -> Option<Command> {
                 "Create an editable offset copy in one revision-guarded edit."
             },
             r#"--spec '{"source":"edge","id":"offset-edge","distance":4,"side":[10,12]}' --if-revision 3"#,
+        ),
+        "preview-sketch-boundary" | "apply-sketch-boundary" => (
+            &[][..],
+            &[("spec", GEOMETRY, true)][..],
+            None,
+            if verb == "preview-sketch-boundary" {
+                "Review a picked Trim or Extend against finite literal lines, without writing. Reports source, affected segment and retained pieces in millimetres."
+            } else {
+                "Recompute and apply a picked Trim or Extend within one guarded Undo step."
+            },
+            r#"--spec '{"kind":"trim","source":"strip","boundaries":["left","right"],"pick":[10,0],"new_id":"tail"}' --if-revision 3"#,
         ),
         "set-measurement" => (
             &["id"][..],
@@ -248,7 +259,12 @@ fn command(verb: &str) -> Option<Command> {
 
 pub(super) fn help() -> Value {
     json!({
-        "workflow":["new-sketch","add-sketch-layer","add-dimension","add-sketch-entity","snap-sketch","set-dimension","read-sketch","set-sketch-parallel","clear-sketch-parallel","preview-sketch-corner","apply-sketch-corner","preview-sketch-offset","apply-sketch-offset","export-sketch","set-measurement","set-sketch-plot","read-sketch-plot","plot-sketch"],
+        "boundary_edits":{"kinds":["trim","extend"],"boundaries":16,
+            "scope":"Explicit visible, unlocked finite literal lines. The pick in the current unit chooses the portion to remove for Trim, or the end for Extend. Trim keeps the first surviving piece under the original ID. A split accepts a new_id or allocates one. Extend uses the nearest forward edge.",
+            "tolerance":"Optional perpendicular pick tolerance in the current unit. Default 0.001 mm, maximum 10 mm. Intersections and midpoints have separate ambiguity guards.",
+            "safety":"Refuses dependent source geometry and measures, parallel followers, collinear or unstable cuts and endpoint ambiguity. Change the selection or remove dependencies before retrying.",
+            "studio":{"preview":"POST [PROJECT_PREFIX]/preview-sketch-boundary","apply":"POST [PROJECT_PREFIX]/apply-sketch-boundary"}},
+        "workflow":["new-sketch","add-sketch-layer","add-dimension","add-sketch-entity","snap-sketch","set-dimension","read-sketch","set-sketch-parallel","clear-sketch-parallel","preview-sketch-corner","apply-sketch-corner","preview-sketch-offset","apply-sketch-offset","preview-sketch-boundary","apply-sketch-boundary","export-sketch","set-measurement","set-sketch-plot","read-sketch-plot","plot-sketch"],
         "units":["mm","cm","in"],
         "geometry_coordinates":"Positive x runs right and positive y runs up. Enter numeric literals in the current sketch unit. Stored dimensions, resolved geometry and the SVG viewBox use millimetres.",
         "constraints":"Dimensions and object snaps direct changes from a named value or source entity to its dependents. This solver supports explicit dependencies. Freeform, simultaneous and nonlinear constraints are outside its scope.",
@@ -317,6 +333,8 @@ fn syntax(command: &Command, verb: &str) -> String {
             | "apply-sketch-corner"
             | "preview-sketch-offset"
             | "apply-sketch-offset"
+            | "preview-sketch-boundary"
+            | "apply-sketch-boundary"
     ) {
         parts.push("--if-revision N".into());
     } else if verb != "new-sketch" {
@@ -372,6 +390,8 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
                     | "apply-sketch-corner"
                     | "preview-sketch-offset"
                     | "apply-sketch-offset"
+                    | "preview-sketch-boundary"
+                    | "apply-sketch-boundary"
             ),
         ));
     }
@@ -489,6 +509,21 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
         }
         let saved = project
             .update(Some(revision), ProjectEdit::SketchOffset(request))
+            .map_err(|error| error.to_string())?;
+        return Ok(Some(json!({"action":verb,"revision":saved.revision})));
+    }
+    if matches!(verb, "preview-sketch-boundary" | "apply-sketch-boundary") {
+        let revision = revision.ok_or("Sketch boundary edits require --if-revision")?;
+        let request: SketchBoundaryRequest = serde_json::from_value(values["spec"].clone())
+            .map_err(|error| format!("Invalid sketch boundary specification: {error}"))?;
+        if verb == "preview-sketch-boundary" {
+            return project
+                .preview_sketch_boundary(revision, &request)
+                .map(Some)
+                .map_err(|error| error.to_string());
+        }
+        let saved = project
+            .update(Some(revision), ProjectEdit::SketchBoundary(request))
             .map_err(|error| error.to_string())?;
         return Ok(Some(json!({"action":verb,"revision":saved.revision})));
     }
