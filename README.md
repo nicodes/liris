@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1640cf4e3e86298297e52ceb060b3dac6179023fd9f4a9b0274dc0be52232478 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3e4a16d45dcc34a8efffabf19bf5b0d807f1b1a0223cac7103f752c2ae44580c -->
 
 # Liris
 
@@ -455,6 +455,19 @@ liris draw jump-revision trail.json 3 --if-revision 4
 ```
 
 Replace the numbers with the retained saved IDs and the current write revision from list-revisions. A jump updates the write revision once. It preserves saved IDs, named versions, notes and retained content on both sides of the cursor. Unidentified legacy entries can remain in the path but cannot be selected by ID. Use the same verbs in any workspace. If another editor saves, refresh and preview again.
+
+### Filter a worksheet range
+
+In Docs Sheets, open **Filter rows** and enter a range that includes the header. Match whole text values or blanks, or choose a comparison for numeric cells. Each displayed data row must match every configured column. Row numbers and addresses stay tied to the original worksheet. **Clear filter** reveals filtered rows and keeps independently hidden rows. Undo restores the prior filter.
+
+```text
+liris docs set-range-filter inventory.json sheet-1 '{"range":"A1:C6","criteria":[{"column":"B","condition":{"kind":"text","values":["North"]}},{"column":"C","condition":{"kind":"number","operator":"greater_than","value":3}}]}' --if-revision 0
+liris docs read-range-filter inventory.json sheet-1 --if-revision 1
+liris docs export inventory.json filtered.xlsx --format xlsx
+liris docs clear-range-filter inventory.json sheet-1 --if-revision 1
+```
+
+XLSX keeps the active worksheet filter and the underlying rows. Numeric comparisons use actual numeric cells and calculated results. CSV and TSV still include all rows. Sort state, active table filters, date groups and color criteria are outside this exchange. XLSX can distinguish independent hiding only where a row passes the filter or falls outside its range.
 
 ### Freeze worksheet panes
 

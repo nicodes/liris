@@ -28,9 +28,11 @@ pub(crate) use delimited::SheetImport;
 pub use delimited::{DELIMITED_IMPORT_MAX_BYTES, Delimiter};
 pub(crate) use split::SplitColumn;
 mod evaluate;
+mod filter;
 mod format;
 mod formula;
 mod freeze;
+pub(crate) use filter::SetRangeFilter;
 use format::CellStyle;
 pub(crate) use format::FormatRange;
 pub use format::{GRID_MAX_DECIMALS, GRID_MAX_STYLED_CELLS};
@@ -300,6 +302,10 @@ pub(super) struct Sheet {
     freeze_panes: freeze::FreezePanes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     freeze_import_warning: Option<freeze::FreezeImportWarning>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    range_filter: Option<filter::RangeFilter>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    manually_hidden_rows: std::collections::BTreeSet<u32>,
 }
 
 #[derive(Deserialize)]
@@ -385,6 +391,7 @@ fn validate_sheets(sheets: &[Sheet]) -> Result<(), String> {
         }
         validate_name(&sheet.name)?;
         sheet.freeze_panes.validate()?;
+        sheet.validate_filter()?;
         if !names.insert(sheet.name.trim().to_lowercase()) {
             return Err(format!("duplicate sheet name {:?}", sheet.name));
         }
@@ -549,6 +556,16 @@ impl Docs {
                     if let Some(warning) = sheet.freeze_import_warning {
                         info["freeze_import_warning"] = json!(warning.detail());
                     }
+                    if let Some(filter) = &sheet.range_filter {
+                        info["range_filter"] = json!(filter);
+                        if error.is_none() {
+                            info["filtered_rows"] =
+                                json!(sheet.filtered_rows(cells).unwrap_or_default());
+                        }
+                    }
+                    if !sheet.manually_hidden_rows.is_empty() {
+                        info["manually_hidden_rows"] = json!(sheet.manually_hidden_rows);
+                    }
                     if let Some(error) = error {
                         info["error"] = json!(error);
                     }
@@ -648,6 +665,8 @@ impl Document {
                 highlight_rules: Vec::new(),
                 freeze_panes: Default::default(),
                 freeze_import_warning: None,
+                range_filter: None,
+                manually_hidden_rows: Default::default(),
             })
     }
 

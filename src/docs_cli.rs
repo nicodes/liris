@@ -12,6 +12,7 @@ use crate::{Result, read_source};
 
 pub(crate) mod chart;
 pub(crate) mod compare;
+pub(crate) mod filter;
 pub(crate) mod find;
 pub(crate) mod freeze;
 pub(crate) mod pivot;
@@ -66,6 +67,9 @@ pub(super) const VERBS: &[&str] = &[
     "start-report",
     "read-report",
     "read-workbook-macros",
+    "read-range-filter",
+    "set-range-filter",
+    "clear-range-filter",
     "read-freeze-panes",
     "set-freeze-panes",
     "clear-freeze-panes",

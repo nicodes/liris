@@ -10,7 +10,7 @@ use std::{
 
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-use super::super::{CalculatedCells, Cell, Error, Scalar, Sheet};
+use super::super::{Address, CalculatedCells, Cell, Error, Scalar, Sheet};
 use crate::{Document, MAX_FILE_BYTES};
 use styles::Styles;
 
@@ -255,22 +255,48 @@ fn worksheet<'a>(
     } else {
         format!(r#"{XML}<worksheet xmlns="{MAIN}">"#)
     };
-    if let Some(code) = code_name {
-        write!(xml, r#"<sheetPr codeName="{code}"/>"#).unwrap();
+    let has_criteria = sheet
+        .range_filter
+        .as_ref()
+        .is_some_and(|filter| !filter.criteria.is_empty());
+    if code_name.is_some() || has_criteria {
+        xml.push_str("<sheetPr");
+        if let Some(code) = code_name {
+            write!(xml, r#" codeName="{code}""#).unwrap();
+        }
+        if has_criteria {
+            xml.push_str(r#" filterMode="1""#);
+        }
+        xml.push_str("/>");
     }
     super::panes::write(&mut xml, sheet.freeze_panes);
     xml.push_str("<sheetData>");
     let mut previous_row = None;
     let mut any_dynamic = false;
-    let addresses: BTreeSet<_> = cells.keys().chain(styles.keys()).copied().collect();
+    let mut hidden = sheet.filtered_rows(cells)?;
+    if !hidden.is_disjoint(&sheet.manually_hidden_rows) {
+        return Err(format!(
+            "XLSX sheet {sheet_name:?}: manually hidden rows also fail the filter. Clear or revise the filter to preserve independent hiding."
+        ));
+    }
+    hidden.extend(&sheet.manually_hidden_rows);
+    let mut addresses: BTreeSet<_> = cells.keys().chain(styles.keys()).copied().collect();
+    addresses.extend(hidden.iter().map(|row| Address::new(row - 1, 0)));
     for address in addresses {
         let row = address.row() + 1;
         if previous_row != Some(row) {
             if previous_row.is_some() {
                 xml.push_str("</row>");
             }
-            write!(xml, "<row r=\"{row}\">").unwrap();
+            write!(xml, "<row r=\"{row}\"").unwrap();
+            if hidden.contains(&row) {
+                xml.push_str(r#" hidden="1""#);
+            }
+            xml.push('>');
             previous_row = Some(row);
+        }
+        if !cells.contains_key(&address) && !styles.contains_key(&address) {
+            continue;
         }
         write!(xml, "<c r=\"{address}\"").unwrap();
         if let Some(style) = styles.get(&address) {
@@ -324,6 +350,9 @@ fn worksheet<'a>(
         xml.push_str("</row>");
     }
     xml.push_str("</sheetData>");
+    if let Some(filter) = &sheet.range_filter {
+        super::filters::write(&mut xml, filter)?;
+    }
     for (index, rule) in sheet.highlight_rules.iter().enumerate() {
         let style = style_table.add_differential(&rule.colors);
         super::conditional::write_rule(&mut xml, rule, index + 1, style);
@@ -411,7 +440,7 @@ pub(super) fn plain_xml(xml: &mut String, text: &str) {
 }
 
 // Cell text values use OOXML escaped strings.
-fn xml_text(xml: &mut String, text: &str) {
+pub(super) fn xml_text(xml: &mut String, text: &str) {
     for (offset, ch) in text.char_indices() {
         if illegal_xml_character(ch) {
             write!(xml, "_x{:04X}_", u32::from(ch)).unwrap();

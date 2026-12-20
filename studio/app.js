@@ -26780,6 +26780,7 @@ function sheetStage() {
       <button type="button" id="sheet-highlight-open" aria-label="Conditional colors" aria-haspopup="dialog"><span>Highlight</span></button>
       <button type="button" id="sheet-validation-open" aria-label="List validation" aria-haspopup="dialog"><span>Validation</span></button>
       <button type="button" id="sheet-split-open" aria-haspopup="dialog">Split column…</button>
+      <button type="button" id="sheet-filter-open" aria-haspopup="dialog">Filter rows…</button>
       <button type="button" id="sheet-freeze-open" aria-haspopup="dialog" aria-label="Freeze panes">Freeze panes…</button>
       <button type="button" id="sheet-open-paste" data-action="sheet-paste" title="Paste cells" aria-label="Paste cells">${icon('clipboard')}</button>
       </div>
@@ -26809,6 +26810,7 @@ function sheetStage() {
       </div></div>
     </div>
     <p id="sheet-freeze-note" role="status" hidden></p>
+    <p id="sheet-filter-note" role="status" hidden></p>
     <div id="sheet-grid" role="grid" aria-label="Worksheet cells" aria-rowcount="${sheetRows + 1}" aria-colcount="${sheetColumns + 1}"
       aria-multiselectable="true" tabindex="0">
       <div id="sheet-plane" role="presentation" style="width:${sheetRowHead + sheetColumns * sheetCellWidth}px;height:${(sheetRows + 1) * sheetCellHeight}px">
@@ -26829,6 +26831,7 @@ function sheetStage() {
   </div>
   ${sheetFormatDialog()}
   ${sheetFreezeDialog()}
+  ${sheetFilterDialog()}
   ${sheetSplitDialog()}
   ${sheetValidationDialog()}
   ${sheetHighlightDialog()}
@@ -27001,8 +27004,214 @@ function setupSheetFreeze() {
   })
 }
 
+let sheetFilterSession
+const sheetFilterOperators = [
+  ['equal', '='], ['not_equal', '≠'], ['less_than', '<'], ['less_than_or_equal', '≤'],
+  ['greater_than', '>'], ['greater_than_or_equal', '≥'],
+]
+
+function sheetFilterDialog() {
+  return `<dialog id="sheet-filter-dialog" aria-labelledby="sheet-filter-title">
+    <form id="sheet-filter-form">
+      <h2 id="sheet-filter-title">Filter worksheet rows</h2>
+      <p id="sheet-filter-current"></p>
+      <p>Use the first row of the range as headers. Each data row must match every column criterion.</p>
+      <label for="sheet-filter-range">Filter range</label>
+      <input id="sheet-filter-range" name="range" required spellcheck="false" maxlength="20" placeholder="A1:C6">
+      <div id="sheet-filter-criteria"></div>
+      <button type="button" id="sheet-filter-add">Add criterion</button>
+      <p id="sheet-filter-message" role="status"></p>
+      <div class="sheet-dialog-actions">
+        <button type="submit" id="sheet-filter-save" class="cta">Apply filter</button>
+        <button type="button" id="sheet-filter-clear">Clear filter</button>
+        <button type="button" id="sheet-filter-close">Close</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function appendSheetFilterCriterion(criterion, focus = false) {
+  const group = document.createElement('fieldset')
+  group.innerHTML = `<legend>Criterion</legend>
+    <div class="sheet-filter-fields">
+      <label>Column<input data-filter="column" required maxlength="2" placeholder="B" spellcheck="false"></label>
+      <label>Match<select data-filter="kind"><option value="text">Text choices or blanks</option><option value="number">Number comparison</option></select></label>
+    </div>
+    <div data-filter="text">
+      <label>Exact text choices, one per line<textarea data-filter="values" rows="3" maxlength="8224"></textarea></label>
+      <label class="sheet-filter-check"><input data-filter="blanks" type="checkbox"> Include blanks</label>
+    </div>
+    <div class="sheet-filter-fields" data-filter="number" hidden>
+      <label>Comparison<select data-filter="operator">${sheetFilterOperators.map(([value,label])=>`<option value="${value}">${escape(label)}</option>`).join('')}</select></label>
+      <label>Value<input data-filter="value" type="number" step="any"></label>
+    </div>
+    <button type="button" data-filter-remove>Remove criterion</button>`
+  const part = name => group.querySelector(`[data-filter="${name}"]`)
+  const condition = criterion?.condition
+  part('column').value = criterion?.column ?? ''
+  part('kind').value = condition?.kind ?? 'text'
+  part('values').value = condition?.values?.join('\n') ?? ''
+  part('blanks').checked = condition?.blanks ?? false
+  part('operator').value = condition?.operator ?? 'greater_than'
+  part('value').value = condition?.value ?? ''
+  const sync = () => {
+    const numeric = part('kind').value === 'number'
+    part('text').hidden = numeric
+    part('number').hidden = !numeric
+    part('value').required = numeric
+  }
+  part('kind').addEventListener('change', sync)
+  sync()
+  $('#sheet-filter-criteria').append(group)
+  if (focus) part('column').focus()
+}
+
+function syncSheetFilter(sheet) {
+  const count = sheet ? sheetHiddenRows(sheet).length : 0
+  const note = $('#sheet-filter-note')
+  note.hidden = !sheet?.range_filter && !count
+  const summary = [
+    sheet?.range_filter ? `Filter ${sheet.range_filter.range}` : '',
+    `${count} hidden ${count === 1 ? 'row' : 'rows'}`,
+  ].filter(Boolean).join(' · ')
+  const line = `${summary}. Cell addresses and ranges keep their original row numbers.`
+  if (note.textContent !== line) note.textContent = line
+  const open = $('#sheet-filter-open')
+  open.disabled = !sheet || sheetWorking
+  if (!sheetFilterSession) return
+  const dialog = $('#sheet-filter-dialog'), session = sheetFilterSession
+  if (!sheet || session.prefix !== projectPrefix || session.id !== sheet.id) {
+    dialog.close()
+    return
+  }
+  const stale = session.revision !== doc.revision
+  if (stale && !session.saving) {
+    $('#sheet-filter-message').textContent = 'The workbook changed. Copy any changes you need, then close and reopen to review the current filter.'
+  }
+  $('#sheet-filter-current').textContent = `${sheet.name} · ${summary}`
+  $('#sheet-filter-save').disabled = stale || sheetWorking || session.saving
+  $('#sheet-filter-clear').disabled = !sheet.range_filter || $('#sheet-filter-save').disabled
+  $('#sheet-filter-add').disabled = $('#sheet-filter-criteria').children.length >= 16 || session.saving
+  $('#sheet-filter-close').disabled = session.saving
+}
+
+function setupSheetFilter() {
+  const dialog = $('#sheet-filter-dialog'), form = $('#sheet-filter-form')
+  const list = $('#sheet-filter-criteria'), message = $('#sheet-filter-message')
+  $('#sheet-filter-open').addEventListener('click', () => {
+    const sheet = currentSheet()
+    if (!sheet || sheetWorking || busy) return
+    sheetFilterSession = {id: sheet.id, prefix: projectPrefix, revision: doc.revision, saving: false}
+    const bounds = sheetBounds()
+    const defaultRange = sheetAddress([bounds.left, bounds.top]) + ':' +
+      sheetAddress([bounds.right, Math.min(sheetRows - 1, Math.max(bounds.bottom, bounds.top + 1))])
+    form.elements.range.value = sheet.range_filter?.range ?? defaultRange
+    list.replaceChildren()
+    for (const criterion of sheet.range_filter?.criteria ?? []) appendSheetFilterCriterion(criterion)
+    message.textContent = ''
+    syncSheetFilter(sheet)
+    dialog.showModal()
+    form.elements.range.focus()
+  })
+  $('#sheet-filter-close').addEventListener('click', () => dialog.close())
+  dialog.addEventListener('cancel', event => { if (sheetFilterSession?.saving) event.preventDefault() })
+  dialog.addEventListener('close', () => {
+    sheetFilterSession = undefined
+    focusControl($('#sheet-filter-open')) || focusControl($('#sheet-grid'))
+  })
+  $('#sheet-filter-add').addEventListener('click', () => {
+    appendSheetFilterCriterion(undefined, true)
+    syncSheetFilter(currentSheet())
+  })
+  list.addEventListener('click', event => {
+    const button = event.target.closest('[data-filter-remove]')
+    if (!button || sheetFilterSession?.saving) return
+    const group = button.closest('fieldset')
+    const next = group.nextElementSibling ?? group.previousElementSibling
+    group.remove()
+    syncSheetFilter(currentSheet())
+    const focus = next?.querySelector('input') ?? $('#sheet-filter-add')
+    focus.focus()
+  })
+  async function save(filter) {
+    const session = sheetFilterSession
+    if (!session || session.saving || session.prefix !== projectPrefix ||
+        session.id !== sheetId || session.revision !== doc.revision) return
+    session.saving = true
+    message.textContent = 'Saving worksheet filter…'
+    syncSheetFilter(currentSheet())
+    const ok = await sheetEdit([{op: 'set_range_filter', sheet: session.id, filter}], session.revision)
+    if (session !== sheetFilterSession) return
+    session.saving = false
+    if (ok) {
+      dialog.close()
+      revealSheetCell()
+    } else {
+      message.textContent = sheetMessage || 'The worksheet filter could not be saved.'
+      syncSheetFilter(currentSheet())
+    }
+  }
+  form.addEventListener('submit', event => {
+    event.preventDefault()
+    const criteria = Array.from(list.children, group => {
+      const read = name => group.querySelector(`[data-filter="${name}"]`)
+      const kind = read('kind').value
+      const condition = kind === 'text'
+        ? {kind, values: read('values').value.split('\n').filter(value=>value !== ''), blanks: read('blanks').checked}
+        : {kind, operator: read('operator').value, value: read('value').valueAsNumber}
+      return {column: read('column').value.trim(), condition}
+    })
+    save({range: form.elements.range.value.trim(), criteria})
+  })
+  $('#sheet-filter-clear').addEventListener('click', () => save(null))
+}
+
+const cachedSheetHiddenRows = new WeakMap()
+
+function sheetHiddenRows(sheet) {
+  if (!sheet) return []
+  let hidden = cachedSheetHiddenRows.get(sheet)
+  if (!hidden) {
+    hidden = [...new Set([...(sheet.filtered_rows ?? []), ...(sheet.manually_hidden_rows ?? [])])]
+      .map(row => row - 1).sort((a,b) => a-b)
+    cachedSheetHiddenRows.set(sheet, hidden)
+  }
+  return hidden
+}
+
+function hiddenRowsBefore(hidden, row) {
+  let left = 0, right = hidden.length
+  while (left < right) {
+    const middle = Math.floor((left + right) / 2)
+    if (hidden[middle] < row) left = middle + 1
+    else right = middle
+  }
+  return left
+}
+
+function originalSheetRow(hidden, index) {
+  let left = index, right = index + hidden.length
+  while (left < right) {
+    const middle = Math.floor((left + right) / 2)
+    if (middle - hiddenRowsBefore(hidden, middle + 1) < index) left = middle + 1
+    else right = middle
+  }
+  return left
+}
+
+function sheetRowIsHidden(hidden, row) {
+  return hidden[hiddenRowsBefore(hidden, row)] === row
+}
+
+function visibleSheetPoint(point, hidden) {
+  if (!sheetRowIsHidden(hidden, point[1])) return point
+  const index = Math.min(point[1] - hiddenRowsBefore(hidden, point[1]), Math.max(0, sheetRows - hidden.length - 1))
+  return [point[0], originalSheetRow(hidden, index)]
+}
+
 function sheetFreezeLayout(sheet, width, height) {
-  const {rows=0,columns=0} = sheet?.freeze_panes ?? {}
+  const {rows: originalRows=0,columns=0} = sheet?.freeze_panes ?? {}
+  const rows = originalRows - hiddenRowsBefore(sheetHiddenRows(sheet), originalRows)
   const pinRows = (rows + 2) * sheetCellHeight <= height ? rows : 0
   const pinColumns = sheetRowHead + (columns + 1) * sheetCellWidth <= width ? columns : 0
   return {rows,columns,pinRows,pinColumns}
@@ -27031,15 +27240,16 @@ function renderSheetGrid() {
   const sheet = currentSheet(), grid = $('#sheet-grid')
   if (mode !== 'docs' || docsView !== 'sheets' || !sheet || grid.hidden) return
   const {scrollTop, scrollLeft, clientWidth, clientHeight} = grid
+  const hidden = sheetHiddenRows(sheet)
   const freeze = sheetFreezeLayout(sheet,clientWidth,clientHeight)
   const {pinRows,pinColumns}=freeze
   syncSheetFreezeNote(sheet,freeze)
   const firstRow = Math.max(0, Math.floor(scrollTop / sheetCellHeight) - 1)
-  const lastRow = Math.min(sheetRows - 1, Math.ceil((scrollTop + clientHeight) / sheetCellHeight))
+  const lastRow = Math.min(sheetRows - hidden.length - 1, Math.ceil((scrollTop + clientHeight) / sheetCellHeight))
   const firstCol = Math.max(0, Math.floor(scrollLeft / sheetCellWidth) - 1)
   const lastCol = Math.min(sheetColumns - 1, Math.ceil((scrollLeft + clientWidth) / sheetCellWidth))
   const {left, top, right, bottom} = sheetBounds()
-  const rowIndices=frozenSheetIndices(firstRow,lastRow,pinRows)
+  const rowIndices=frozenSheetIndices(firstRow,lastRow,pinRows).map(index=>originalSheetRow(hidden,index))
   const colIndices=frozenSheetIndices(firstCol,lastCol,pinColumns)
   const columnX=col=>sheetRowHead+col*sheetCellWidth+(col<pinColumns?scrollLeft:0)
   const heading = []
@@ -27060,8 +27270,9 @@ function renderSheetGrid() {
   const invalid = new Set(sheet.list_validation_invalid ?? [])
   const rows = [], labels = []
   for (const row of rowIndices) {
-    const frozen = row < pinRows
-    const y = (row + 1) * sheetCellHeight + (frozen ? scrollTop : 0)
+    const index = row - hiddenRowsBefore(hidden, row)
+    const frozen = index < pinRows
+    const y = (index + 1) * sheetCellHeight + (frozen ? scrollTop : 0)
     labels.push(`<div class="sheet-row-head ${row >= top && row <= bottom ? 'sheet-head-selected' : ''}${frozen?' sheet-frozen-row':''}" aria-hidden="true"
       style="top:${y}px">${row + 1}</div>`)
     const rowTables=tables.filter(({area})=>row>=area.top && row<=area.bottom)
@@ -27106,7 +27317,8 @@ function queueSheetGrid() {
 
 function revealSheetCell() {
   const grid = $('#sheet-grid')
-  const [column, row] = sheetActive
+  const [column, originalRow] = sheetActive
+  const row = originalRow - hiddenRowsBefore(sheetHiddenRows(currentSheet()), originalRow)
   const x = sheetRowHead + column * sheetCellWidth, y = (row + 1) * sheetCellHeight
   const {pinRows,pinColumns} = sheetFreezeLayout(currentSheet(),grid.clientWidth,grid.clientHeight)
   const left = sheetRowHead + pinColumns*sheetCellWidth
@@ -27200,8 +27412,14 @@ function renderSheets() {
   $('#sheet-actions [data-action=sheet-add]').disabled = all.length >= 16 || sheetWorking
   for (const action of ['rename', 'remove']) $('#sheet-actions [data-action=sheet-' + action + ']').disabled = !sheet || sheetWorking
   if (sheet) {
+    const hidden = sheetHiddenRows(sheet)
+    $('#sheet-plane').style.height = `${(sheetRows - hidden.length + 1) * sheetCellHeight}px`
+    const active = visibleSheetPoint(sheetActive, hidden)
+    const moved = active !== sheetActive
+    sheetActive = active
+    sheetAnchor = visibleSheetPoint(sheetAnchor, hidden)
     syncSheetEditor()
-    if (changed) revealSheetCell()
+    if (changed || moved) revealSheetCell()
     queueSheetGrid()
   } else {
     $('#sheet-notice').hidden = true
@@ -27210,6 +27428,7 @@ function renderSheets() {
   syncSheetValidationDialog()
   syncSheetHighlight()
   syncSheetFreezeDialog(sheet)
+  syncSheetFilter(sheet)
   paintSheetFormatDialog()
 }
 
@@ -27229,6 +27448,7 @@ function switchSheet(id) {
 }
 
 function chooseSheetCell(cell, extend = false, focus = false) {
+  cell = visibleSheetPoint(cell, sheetHiddenRows(currentSheet()))
   sheetActive = cell
   if (!extend) sheetAnchor = cell
   sheetMessage = ''
@@ -27241,8 +27461,11 @@ function chooseSheetCell(cell, extend = false, focus = false) {
 }
 
 function moveSheetCell(dx, dy, extend) {
-  chooseSheetCell([Math.min(sheetColumns - 1, Math.max(0, sheetActive[0] + dx)),
-    Math.min(sheetRows - 1, Math.max(0, sheetActive[1] + dy))], extend, true)
+  const hidden = sheetHiddenRows(currentSheet())
+  const index = sheetActive[1] - hiddenRowsBefore(hidden, sheetActive[1])
+  const row = originalSheetRow(hidden, Math.max(0, Math.min(sheetRows - hidden.length - 1, index + dy)))
+  const column = Math.min(sheetColumns - 1, Math.max(0, sheetActive[0] + dx))
+  chooseSheetCell([column, row], extend, true)
 }
 
 function writeSheetDraft(input) {
@@ -27593,6 +27816,7 @@ function sheetAction(action, value) {
 
 function setupSheets() {
   setupSheetFreeze()
+  setupSheetFilter()
   setupSheetFormat()
   setupSheetSplit()
   setupSheetCharts()
@@ -27607,7 +27831,8 @@ function setupSheets() {
   new ResizeObserver(() => {
     const {clientWidth: width, clientHeight: height, scrollLeft, scrollTop} = grid
     if (mode !== 'docs' || docsView !== 'sheets' || !width || !height) { viewport = null; return }
-    const [column, row] = sheetActive
+    const [column, originalRow] = sheetActive
+    const row = originalRow - hiddenRowsBefore(sheetHiddenRows(currentSheet()), originalRow)
     const x = sheetRowHead + column * sheetCellWidth, y = (row + 1) * sheetCellHeight
     const previous = viewport && sheetFreezeLayout(currentSheet(),viewport.width,viewport.height)
     const horizontal = !previous || column < previous.pinColumns || (
@@ -27691,6 +27916,12 @@ function setupSheets() {
       const parts = address.value.split(':').map(parseSheetAddress)
       if (parts.length > 2 || parts.some(part => !part)) {
         sheetMessage = 'Enter a cell or range between A1 and IV65536.'
+        syncSheetEditor()
+        return
+      }
+      const hidden = sheetHiddenRows(currentSheet())
+      if (parts.some(part => sheetRowIsHidden(hidden, part[1]))) {
+        sheetMessage = 'That address is hidden. Review the worksheet filter to see which rows are shown.'
         syncSheetEditor()
         return
       }

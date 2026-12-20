@@ -3363,6 +3363,15 @@ impl ProjectFile {
                 if expected_revision.is_none()
                     && changes
                         .iter()
+                        .any(|change| matches!(change, Change::SetRangeFilter(_)))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Editing worksheet filters requires an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
                         .any(|change| matches!(change, Change::SetFreezePanes(_)))
                 {
                     return Err(ProjectError::InvalidEdit(

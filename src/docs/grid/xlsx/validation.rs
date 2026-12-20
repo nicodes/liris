@@ -180,12 +180,23 @@ impl<'a> ExportSources<'a> {
                 }
             }
         }
-        if !definitions.is_empty() {
+        if !definitions.is_empty() || sheets.iter().any(|sheet| sheet.range_filter.is_some()) {
             xml.push_str("<definedNames>");
             for (name, definition) in definitions {
                 write!(xml, "<definedName name=\"{name}\">").unwrap();
                 super::export::plain_xml(xml, &definition);
                 xml.push_str("</definedName>");
+            }
+            for (index, sheet) in sheets.iter().enumerate() {
+                if let Some(filter) = &sheet.range_filter {
+                    let range = absolute_range(filter.bounds()?);
+                    write!(xml, r#"<definedName name="_xlnm._FilterDatabase" localSheetId="{index}" hidden="1">"#).unwrap();
+                    super::export::plain_xml(
+                        xml,
+                        &format!("'{}'!{range}", sheet.name.replace('\'', "''")),
+                    );
+                    xml.push_str("</definedName>");
+                }
             }
             xml.push_str("</definedNames>");
         }

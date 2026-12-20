@@ -2,6 +2,7 @@
 
 mod conditional;
 mod export;
+mod filters;
 mod import;
 mod panes;
 mod validation;

@@ -287,6 +287,8 @@ impl SheetImport {
             highlight_rules: Vec::new(),
             freeze_panes: Default::default(),
             freeze_import_warning: None,
+            range_filter: None,
+            manually_hidden_rows: Default::default(),
             id: id.to_owned(),
             name: name.to_owned(),
             cells,

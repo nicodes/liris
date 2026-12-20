@@ -16,6 +16,9 @@ mod package;
 mod styles;
 mod tables;
 mod worksheet;
+pub(super) fn decode_filter_value(text: &str) -> Result<String, String> {
+    worksheet::decode_string(text)
+}
 use package::{MAX_MANIFEST, MAX_PART, Package, REL_NS, STRICT_REL_NS, VBA_REL, parse_xml};
 use styles::Styles;
 use worksheet::{Totals, parse_sheet, shared_strings};
@@ -138,6 +141,7 @@ impl Document {
         let mut document = Self::new_docs()?;
         let mut seen_targets = HashSet::new();
         let mut code_names = Vec::new();
+        let mut stored_hidden_rows = Vec::new();
         let mut totals = Totals::default();
         let mut charts = charts::Charts::default();
         let mut tables = tables::Tables::default();
@@ -198,6 +202,8 @@ impl Document {
             sheet.list_validation = imported.list_validation;
             sheet.highlight_rules = imported.highlight_rules;
             sheet.freeze_panes = imported.freeze_panes;
+            sheet.range_filter = imported.range_filter;
+            stored_hidden_rows.push(imported.hidden_rows);
             sheet.freeze_import_warning = imported.freeze_import_warning;
             if !imported.tables.is_empty() {
                 sheet.tables = tables
@@ -227,6 +233,19 @@ impl Document {
         }
         docs.grid_dirty = true;
         docs.calculate_grid()?;
+        let manual_rows = docs
+            .sheets
+            .iter()
+            .zip(docs.calculated_grid()?)
+            .zip(stored_hidden_rows)
+            .map(|((sheet, cells), stored)| {
+                super::filters::classify_rows(&stored, &sheet.filtered_rows(cells)?)
+                    .map_err(|error| format!("XLSX sheet {:?}: {error}", sheet.name))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        for (sheet, rows) in docs.sheets.iter_mut().zip(manual_rows) {
+            sheet.manually_hidden_rows = rows;
+        }
         Ok(document)
     }
 }
