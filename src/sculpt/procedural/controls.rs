@@ -8,6 +8,9 @@ use serde_json::{Value, json};
 
 use super::{MaterialGraph, MaterialNode, check_label, color_rgb, valid_layer_id};
 
+const MAX_PRESETS: usize = 32;
+pub(super) type Presets = BTreeMap<String, BTreeMap<String, ControlValue>>;
+
 const MAX_CONTROLS: usize = 64;
 const MAX_BINDINGS: usize = 256;
 
@@ -76,6 +79,15 @@ pub(crate) enum Edit {
     },
     Remove {
         id: String,
+    },
+    SavePreset {
+        name: String,
+    },
+    ApplyPreset {
+        name: String,
+    },
+    RemovePreset {
+        name: String,
     },
 }
 
@@ -212,21 +224,24 @@ impl Control {
             }
             _ => return Err("invalid range for this material control type".into()),
         }
-        for value in [&self.default, &self.value] {
-            match (self.kind, self.range, value) {
-                (Kind::Color, None, ControlValue::Color(color)) if color_rgb(color).is_some() => {}
-                (Kind::Float | Kind::Integer, Some([min, max]), ControlValue::Number(number))
-                    if (min..=max).contains(number)
-                        && (self.kind != Kind::Integer || number.fract() == 0.0) => {}
-                _ => {
-                    return Err(format!(
-                        "control {:?} value has the wrong type or is outside its range",
-                        self.id
-                    ));
-                }
+        self.validate_value(&self.default)?;
+        self.validate_value(&self.value)
+    }
+
+    fn validate_value(&self, value: &ControlValue) -> Result<(), String> {
+        match (self.kind, self.range, value) {
+            (Kind::Color, None, ControlValue::Color(color)) if color_rgb(color).is_some() => Ok(()),
+            (Kind::Float | Kind::Integer, Some([min, max]), ControlValue::Number(number))
+                if (min..=max).contains(number)
+                    && (self.kind != Kind::Integer || number.fract() == 0.0) =>
+            {
+                Ok(())
             }
+            _ => Err(format!(
+                "control {:?} value has the wrong type or is outside its range",
+                self.id
+            )),
         }
-        Ok(())
     }
 }
 
@@ -308,6 +323,65 @@ impl MaterialGraph {
             Edit::Remove { id } => {
                 let index = self.control_index(&id)?;
                 self.controls.remove(index);
+                self.control_presets.retain(|_, values| {
+                    values.remove(&id);
+                    !values.is_empty()
+                });
+            }
+            Edit::SavePreset { name } => {
+                check_label(&name)?;
+                if self.control_presets.contains_key(&name) {
+                    return Err(format!("material control preset {name:?} already exists"));
+                }
+                if self.controls.is_empty() {
+                    return Err("expose a material control before saving a preset".into());
+                }
+                let values = self
+                    .controls
+                    .iter()
+                    .map(|c| (c.id.clone(), c.value.clone()))
+                    .collect();
+                self.control_presets.insert(name, values);
+            }
+            Edit::ApplyPreset { name } => self.apply_control_preset(&name)?,
+            Edit::RemovePreset { name } => {
+                if self.control_presets.remove(&name).is_none() {
+                    return Err(format!("unknown material control preset {name:?}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply_control_preset(&mut self, name: &str) -> Result<(), String> {
+        check_label(name)?;
+        let values = self
+            .control_presets
+            .get(name)
+            .ok_or_else(|| format!("unknown material control preset {name:?}"))?;
+        for control in &mut self.controls {
+            if let Some(value) = values.get(&control.id) {
+                control.value.clone_from(value);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_control_presets(&self) -> Result<(), String> {
+        if self.control_presets.len() > MAX_PRESETS {
+            return Err(format!(
+                "material graphs support at most {MAX_PRESETS} control presets"
+            ));
+        }
+        for (name, values) in &self.control_presets {
+            check_label(name)?;
+            if values.is_empty() || values.len() > self.controls.len() {
+                return Err(format!(
+                    "invalid set of values in material control preset {name:?}"
+                ));
+            }
+            for (id, value) in values {
+                self.controls[self.control_index(id)?].validate_value(value)?;
             }
         }
         Ok(())
@@ -378,6 +452,7 @@ impl MaterialGraph {
             node.spec = spec.into_owned();
         }
         graph.controls.clear();
+        graph.control_presets.clear();
         Ok(Cow::Owned(graph))
     }
 

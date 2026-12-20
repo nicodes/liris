@@ -31,7 +31,7 @@ const SculptMaterials = (() => {
   let host, dialog, selection, wire, pending, saving = false, shownRevision, shownPrefix
   let preview = 'surface', channel = 'base-color', mesh = 'sphere', yaw = 36, pitch = 24, mapSize = 256, depth = 8
   let request, imageUrl, previewTimer, downloadBusy = false, gesture, resizeObserver
-  let paintedRevision, paintedPreview
+  let paintedRevision, paintedPreview, controlPreset = ''
   const cards = () => $('#material-cards')
   const inspect = () => $('#material-inspector')
   const labelFor = kind => library[kind][0]
@@ -83,7 +83,7 @@ const SculptMaterials = (() => {
               <p id="material-preview-status" role="status"></p>
             </div>
             <div id="material-preview-options"></div>
-            <details id="material-controls"><summary>Exposed controls</summary><div id="material-control-options"></div></details>
+            <details id="material-controls"><summary>Exposed controls</summary><div id="material-control-options"></div><div id="material-presets"></div></details>
             <section id="material-outputs" class="material-outputs" aria-label="Material outputs"></section>
             <details id="material-apply-box"><summary>Apply to mesh</summary><div id="material-apply-controls"></div></details>
           </section>
@@ -134,6 +134,7 @@ const SculptMaterials = (() => {
     if (!host.visible() || dialog.open) return
     selection = graph()?.nodes[0]?.id
     wire = pending = null
+    controlPreset = ''
     shownRevision = undefined
     status('')
     dialog.showModal()
@@ -175,6 +176,7 @@ const SculptMaterials = (() => {
     redrawCards()
     renderInspector()
     renderControls()
+    renderPresets()
     renderOutputs()
     renderApply()
     renderPreviewControls()
@@ -278,6 +280,26 @@ const SculptMaterials = (() => {
         </div>
       </form>`
     }).join('') : '<p>Expose a node parameter from the inspector.</p>'
+  }
+
+  function renderPresets() {
+    const panel = $('#material-presets')
+    const presets = Object.keys(graph().control_presets ?? {})
+    if (!presets.includes(controlPreset)) controlPreset = ''
+    panel.hidden = !graph().controls?.length
+    panel.innerHTML = panel.hidden ? '' : `<h3>Control presets</h3>
+      <form id="material-save-preset" data-revision="${state().revision}">
+        <label>Preset name<input name="name" required maxlength="80"></label>
+        <button type="submit">Save preset</button>
+      </form>
+      ${presets.length ? `<label>Preview values<select id="material-control-preset">
+        ${opt('','Current values',controlPreset)}
+        ${presets.map(name => opt(name,name,controlPreset)).join('')}
+      </select></label>
+      <div class="material-tool-row">
+        <button type="button" data-material-action="apply-preset" data-revision="${state().revision}" ${controlPreset ? '' : 'disabled'}>Apply preset</button>
+        <button type="button" data-material-action="remove-preset" data-revision="${state().revision}" ${controlPreset ? '' : 'disabled'}>Remove preset</button>
+      </div>` : ''}`
   }
 
   function bindingControl(node, [key,[label,,type,min,max,step]]) {
@@ -472,6 +494,14 @@ const SculptMaterials = (() => {
       const value = control.kind === 'color' ? fields.get('value') : Number(fields.get('value'))
       return controlEdit({action:'set',id,value,label:String(fields.get('label')).trim()},revision)
     }
+    if (form.id === 'material-save-preset') {
+      const name = String(fields.get('name')).trim()
+      if (!name) return status('Enter a preset name.')
+      controlEdit({action:'save_preset',name},revision).then(saved => {
+        if (saved) $('#material-control-preset')?.focus({preventScroll:true})
+      })
+      return
+    }
     if (form.id === 'material-apply') return applyToMesh(fields,revision)
   }
 
@@ -479,6 +509,15 @@ const SculptMaterials = (() => {
     const control = event.target
     if (control.matches('#material-apply [name=slot]')) {
       control.form.elements.replace.checked = false
+      return
+    }
+    if (control.id === 'material-control-preset') {
+      controlPreset = control.value
+      for (const button of $('#material-presets').querySelectorAll('[data-material-action]')) {
+        button.disabled = !controlPreset
+      }
+      releasePreview()
+      schedulePreview()
       return
     }
     if (control.dataset.materialBind) {
@@ -552,6 +591,17 @@ const SculptMaterials = (() => {
     } else if (materialAction === 'reset-control' || materialAction === 'remove-control') {
       const {id,revision} = button.dataset
       await controlEdit({action:materialAction === 'reset-control' ? 'reset' : 'remove',id},Number(revision))
+    } else if (materialAction === 'apply-preset' || materialAction === 'remove-preset') {
+      const action = materialAction === 'apply-preset' ? 'apply_preset' : 'remove_preset'
+      if (!controlPreset) return
+      if (await controlEdit({action,name:controlPreset},Number(button.dataset.revision))) {
+        controlPreset = ''
+        renderPresets()
+        const next = $('#material-control-preset') ?? $('#material-save-preset input')
+        next?.focus({preventScroll:true})
+        releasePreview()
+        schedulePreview()
+      }
     } else if (materialAction === 'remove-node') {
       if (selection) await commit({action:'remove_node',id:selection})
     } else if (materialAction === 'undo' || materialAction === 'redo') {
@@ -578,6 +628,7 @@ const SculptMaterials = (() => {
 
   function endpoint(revision,size,bits) {
     const parameters = new URLSearchParams({revision})
+    if (controlPreset) parameters.set('control_preset',controlPreset)
     if (preview === 'surface') {
       for (const [key,value] of Object.entries({width:512,height:448,size:256, yaw,pitch,mesh})) parameters.set(key,value)
       return '/material-preview.png?' + parameters

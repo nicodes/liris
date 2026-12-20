@@ -104,6 +104,9 @@ fn export_graph(graph: &MaterialGraph) -> Result<(Cow<'_, MaterialGraph>, Diagno
     if !graph.controls.is_empty() {
         diagnostics.loss("SBS writes current exposed-control values as node literals and omits the controls and bindings.");
     }
+    if !graph.control_presets.is_empty() {
+        diagnostics.loss("SBS omits saved material control presets.");
+    }
     Ok((flat, diagnostics))
 }
 

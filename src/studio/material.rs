@@ -18,7 +18,10 @@ pub(super) enum Source {
 }
 
 impl Read {
-    pub(super) fn parse(endpoint: &str, query: Option<&str>) -> ApiResult<(u64, Self)> {
+    pub(super) fn parse(
+        endpoint: &str,
+        query: Option<&str>,
+    ) -> ApiResult<(u64, Self, Option<String>)> {
         let (revision, mut fields) = revision_query_fields(query, "Material read")?;
         let format = match endpoint {
             "material-graph.json" => Self::State,
@@ -68,10 +71,15 @@ impl Read {
             }
             _ => unreachable!("registered material route"),
         };
+        let preset = if matches!(&format, Self::State) {
+            None
+        } else {
+            fields.remove("control_preset")
+        };
         if !fields.is_empty() {
             return Err(ApiError::invalid("Unknown material read options"));
         }
-        Ok((revision, format))
+        Ok((revision, format, preset))
     }
 }
 
@@ -93,6 +101,7 @@ impl Studio {
         project: Option<&str>,
         revision: u64,
         format: Read,
+        preset: Option<&str>,
         _slot: OwnedSemaphorePermit,
     ) -> ApiResult<Reply> {
         let (info, path) = self.map_project(project)?;
@@ -104,6 +113,11 @@ impl Studio {
                 current_revision: snapshot.revision,
             }));
         }
+        let projected = preset
+            .map(|name| snapshot.document.with_material_control_preset(name))
+            .transpose()
+            .map_err(render_error)?;
+        let document = projected.as_ref().unwrap_or(&snapshot.document);
         let file = |bytes, suffix| {
             attachment(
                 "image/png",
@@ -113,10 +127,7 @@ impl Studio {
         };
         match format {
             Read::State => {
-                let mut state = snapshot
-                    .document
-                    .material_graph_state()
-                    .map_err(render_error)?;
+                let mut state = document.material_graph_state().map_err(render_error)?;
                 state["revision"] = json!(revision);
                 Ok(json_reply(StatusCode::OK, state))
             }
@@ -127,19 +138,16 @@ impl Studio {
                 depth,
             } => {
                 let bytes = match source {
-                    Source::Output(channel) => snapshot
-                        .document
-                        .material_map_png(channel, width, height, depth),
-                    Source::Node(id) => snapshot
-                        .document
-                        .material_node_png(&id, width, height, depth),
+                    Source::Output(channel) => {
+                        document.material_map_png(channel, width, height, depth)
+                    }
+                    Source::Node(id) => document.material_node_png(&id, width, height, depth),
                 }
                 .map_err(render_error)?;
                 file(bytes, "-material-map.png")
             }
             Read::Surface(options) => {
-                let bytes = snapshot
-                    .document
+                let bytes = document
                     .material_preview_png(&options)
                     .map_err(render_error)?;
                 file(bytes, "-material.png")
@@ -173,8 +181,8 @@ pub(super) fn help() -> Value {
     json!({
         "state":"GET [PROJECT_PREFIX]/material-graph.json?revision=N",
         "edit":"POST [PROJECT_PREFIX]/apply, using edit_material",
-        "map":"GET [PROJECT_PREFIX]/material-map.png?revision=N&channel=OUTPUT or node=ID[&width=N&height=N&depth=8|16]",
-        "preview":"GET [PROJECT_PREFIX]/material-preview.png?revision=N[&width=N&height=N&size=N&mesh=sphere|plane&yaw=N&pitch=N]",
+        "map":"GET [PROJECT_PREFIX]/material-map.png?revision=N&channel=OUTPUT or node=ID[&width=N&height=N&depth=8|16][&control_preset=NAME]",
+        "preview":"GET [PROJECT_PREFIX]/material-preview.png?revision=N[&width=N&height=N&size=N&mesh=sphere|plane&yaw=N&pitch=N][&control_preset=NAME]",
         "apply":"POST [PROJECT_PREFIX]/apply-material with {revision, options:{material, tile, size, replace}}",
         "scope":crate::material_cli::help()
     })

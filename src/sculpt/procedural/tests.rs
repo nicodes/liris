@@ -228,3 +228,120 @@ fn native_renderer_uses_the_baked_graph_and_uv_application_writes_editable_maps(
             .contains("replace")
     );
 }
+
+#[test]
+fn control_presets_reopen_apply_and_render_without_editing_the_current_values() {
+    let mut doc = Document::new(128, 128).unwrap();
+    let controls = |edit| operation(json!({"action":"controls","edit":edit}));
+    doc.edit(&[
+        operation(json!({"action":"new","name":"Cold ceramic"})),
+        operation(json!({"action":"add_node","id":"swatch","label":"Swatch","spec":{"kind":"color","color":"#335874"}})),
+        operation(json!({"action":"add_node","id":"finish","label":"Finish","spec":{"kind":"value","value":0.4}})),
+        operation(json!({"action":"add_node","id":"checks","label":"Checks","spec":{"kind":"checker","cells":3,"low":0.1,"high":0.9}})),
+        operation(json!({"action":"assign","output":"base-color","source":"swatch"})),
+        controls(json!({"action":"expose","id":"glaze","node":"swatch","parameter":"color"})),
+        controls(json!({"action":"expose","id":"count","node":"checks","parameter":"cells"})),
+        controls(json!({"action":"save_preset","name":"Sea mist"})),
+    ]).unwrap();
+    let read = |doc: &Document| {
+        doc.material_map_png(MaterialOutput::BaseColor, 32, 32, 8)
+            .unwrap()
+    };
+    let cool = read(&doc);
+    assert_eq!(&decode(&cool).1[..3], &[51, 88, 116]);
+    doc.edit(&[
+        controls(json!({"action":"set","id":"glaze","value":"#a64f2b"})),
+        controls(json!({"action":"set","id":"count","value":8})),
+        controls(json!({"action":"expose","id":"gloss","node":"finish","parameter":"value"})),
+        controls(json!({"action":"set","id":"gloss","value":0.75})),
+        controls(json!({"action":"save_preset","name":"Kiln ember"})),
+    ])
+    .unwrap();
+    let warm = read(&doc);
+    assert_eq!(&decode(&warm).1[..3], &[166, 79, 43]);
+    assert_ne!(warm, cool);
+
+    let bytes = serde_json::to_vec(&doc).unwrap();
+    let mut reopened: Document = serde_json::from_slice(&bytes).unwrap();
+    let selected = reopened.with_material_control_preset("Sea mist").unwrap();
+    assert_eq!(read(&selected), cool);
+    assert_eq!(read(&reopened), warm);
+    assert_eq!(serde_json::to_vec(&reopened).unwrap(), bytes);
+    let projected = selected.material_graph_state().unwrap();
+    assert_eq!(projected["controls"][1]["value"], 3.0);
+    assert_eq!(projected["controls"][2]["value"], 0.75);
+    assert_eq!(
+        projected["control_presets"]["Sea mist"],
+        json!({"count":3.0,"glaze":"#335874"})
+    );
+
+    assert!(reopened.with_material_control_preset("Missing").is_err());
+    assert!(
+        reopened
+            .edit(&[controls(json!({"action":"save_preset","name":"Sea mist"}))])
+            .is_err()
+    );
+    assert_eq!(serde_json::to_vec(&reopened).unwrap(), bytes);
+    reopened
+        .edit(&[controls(json!({"action":"apply_preset","name":"Sea mist"}))])
+        .unwrap();
+    assert_eq!(read(&reopened), cool);
+
+    reopened
+        .edit(&[controls(json!({"action":"remove","id":"glaze"}))])
+        .unwrap();
+    let pruned = reopened.material_graph_state().unwrap();
+    assert_eq!(pruned["control_presets"]["Sea mist"], json!({"count":3.0}));
+    reopened
+        .edit(&[
+            controls(json!({"action":"remove","id":"count"})),
+            controls(json!({"action":"remove_preset","name":"Kiln ember"})),
+        ])
+        .unwrap();
+    assert!(
+        reopened
+            .material_graph_state()
+            .unwrap()
+            .get("control_presets")
+            .is_none()
+    );
+}
+
+#[test]
+fn material_sbs_requires_acknowledging_preset_loss() {
+    let mut doc = Document::new(64, 64).unwrap();
+    doc.edit(&[operation(
+        json!({"action":"new","preset":"sbs","name":"Pewter"}),
+    )])
+    .unwrap();
+    let graph = doc.material_graph_state().unwrap();
+    let node = graph["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["spec"]["kind"] == "ramp")
+        .unwrap();
+    doc.edit(&[
+        operation(json!({"action":"controls","edit":{"action":"expose","id":"rim","node":node["id"],"parameter":"low"}})),
+        operation(json!({"action":"controls","edit":{"action":"save_preset","name":"Polished"}})),
+    ]).unwrap();
+    let report = doc.material_sbs_report().unwrap();
+    assert!(report["losses"].as_array().unwrap().iter().any(|loss| {
+        loss.as_str()
+            .unwrap()
+            .contains("saved material control presets")
+    }));
+    assert!(doc.material_sbs(false).is_err());
+    let exported = doc.material_sbs(true).unwrap();
+    let imported = sbs::MaterialSbsImport::read(&exported)
+        .unwrap()
+        .into_document(true)
+        .unwrap();
+    assert!(
+        imported
+            .material_graph_state()
+            .unwrap()
+            .get("control_presets")
+            .is_none()
+    );
+}

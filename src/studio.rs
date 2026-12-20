@@ -7912,7 +7912,8 @@ where
                 endpoint,
                 "material-graph.json" | "material-map.png" | "material-preview.png"
             ) {
-                let (revision, format) = material::Read::parse(endpoint, parts.uri.query())?;
+                let (revision, format, preset) =
+                    material::Read::parse(endpoint, parts.uri.query())?;
                 let slot = timeout(
                     TEXTURE_READ_WAIT,
                     Arc::clone(&studio.mesh_reads).acquire_owned(),
@@ -7926,7 +7927,13 @@ where
                 .map_err(ApiError::unavailable)?;
                 let project = project.map(str::to_owned);
                 return blocking(move || {
-                    studio.material_read(project.as_deref(), revision, format, slot)
+                    studio.material_read(
+                        project.as_deref(),
+                        revision,
+                        format,
+                        preset.as_deref(),
+                        slot,
+                    )
                 })
                 .await;
             }

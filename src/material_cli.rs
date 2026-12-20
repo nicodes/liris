@@ -49,6 +49,7 @@ const PNG_OPTIONS: &[(&str, &str)] = &[
     ("width", "integer"),
     ("height", "integer"),
     ("depth", "8|16"),
+    ("control-preset", "material-control-preset-name"),
 ];
 
 fn command(verb: &str) -> Option<Command> {
@@ -75,7 +76,7 @@ fn command(verb: &str) -> Option<Command> {
             &["edit"],
             &[],
             Some("controls"),
-            "Expose, bind, set, reset, unbind or remove a typed graph control in one guarded edit.",
+            "Edit typed exposed controls, or save, apply or remove a named control preset in one guarded edit.",
         ),
         "arrange-material" => (
             &[],
@@ -140,6 +141,7 @@ fn command(verb: &str) -> Option<Command> {
                 ("yaw", "number"),
                 ("pitch", "number"),
                 ("mesh", "sphere|plane"),
+                ("control-preset", "material-control-preset-name"),
             ],
             None,
             "Render on a UV sphere or plane. Set PNG dimensions with --width and --height (64 to 1024). Use --size for the square input maps (32 to 512).",
@@ -167,13 +169,21 @@ pub(super) fn help() -> Value {
         "graph_edit":{"op":"edit_material","edit":{"action":"connect","node":"bump","port":"source","source":"grain"}},
         "exposed_controls":{
             "types":["float","integer","color"],
-            "actions":["expose","set","reset","bind","unbind","remove"],
+            "actions":["expose","set","reset","bind","unbind","remove","save_preset","apply_preset","remove_preset"],
             "expose":{"action":"expose","id":"finish","label":"Finish","node":"rough","parameter":"value","range":[0,1]},
             "set":{"action":"set","id":"finish","value":0.65},
             "bind":{"action":"bind","id":"finish","node":"metal","parameter":"value"},
             "unbind":{"action":"unbind","node":"metal","parameter":"value"},
             "fallback":"Unbinding and removing a control restore the authored node value. Bindings affect compatible numeric or color fields and preserve existing graph connections.",
             "batch":{"op":"edit_material","edit":{"action":"controls","edit":{"action":"set","id":"finish","value":0.65}}}
+        },
+        "control_presets":{
+            "limit":32,
+            "save":{"action":"save_preset","name":"Blue glaze"},
+            "apply":{"action":"apply_preset","name":"Blue glaze"},
+            "remove":{"action":"remove_preset","name":"Blue glaze"},
+            "scope":"Save unique names for the current exposed control values. Applying a preset changes its saved controls in one revision-guarded edit. Controls exposed later keep their current values. Removing a control prunes it from presets.",
+            "read":"Use --control-preset NAME with render-material, export-material-map or material-node-png to render from a preset without editing the project."
         },
         "node_specs":[
             {"kind":"value","value":0.5},
@@ -263,9 +273,18 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         "apply-material" => "mesh.json plate 1001 --size 128 --if-revision 1",
         _ => return None,
     };
-    let example = format!("liris sculpt {verb} {arguments}");
+    let mut examples = vec![format!("liris sculpt {verb} {arguments}")];
+    if verb == "edit-material-controls" {
+        examples.extend([
+            r#"liris sculpt edit-material-controls basalt.json '{"action":"save_preset","name":"Blue glaze"}' --if-revision 4"#.into(),
+            r#"liris sculpt edit-material-controls basalt.json '{"action":"apply_preset","name":"Blue glaze"}' --if-revision 5"#.into(),
+        ]);
+    }
+    if verb == "export-material-map" {
+        examples.push("liris sculpt export-material-map basalt.json base-color glaze.png --control-preset 'Blue glaze' --if-revision 6".into());
+    }
     Some(
-        json!({"verb":verb,"syntax":syntax,"behavior":command.summary,"arguments":args,"options":options,"examples":[example],"material":help()}),
+        json!({"verb":verb,"syntax":syntax,"behavior":command.summary,"arguments":args,"options":options,"examples":examples,"material":help()}),
     )
 }
 
@@ -380,6 +399,16 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
     {
         return Err("material image output requires a .png destination or - for stdout".into());
     }
+    let selected = values
+        .as_object_mut()
+        .expect("material options object")
+        .remove("control-preset");
+    let projected = selected
+        .as_ref()
+        .and_then(Value::as_str)
+        .map(|name| snapshot.document.with_material_control_preset(name))
+        .transpose()?;
+    let document = projected.as_ref().unwrap_or(&snapshot.document);
     let dimension = |key: &str| values[key].as_u64().unwrap_or(256) as u32;
     let depth = || {
         let value = values["depth"].as_str().unwrap_or("8");
@@ -392,17 +421,17 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
         }
     };
     let bytes = match verb {
-        "render-material" => snapshot.document.material_preview_png(
+        "render-material" => document.material_preview_png(
             &serde_json::from_value::<MaterialPreview>(values)
                 .map_err(|error| error.to_string())?,
         )?,
-        "export-material-map" => snapshot.document.material_map_png(
+        "export-material-map" => document.material_map_png(
             MaterialOutput::parse(&positionals[0])?,
             dimension("width"),
             dimension("height"),
             depth()?,
         )?,
-        "material-node-png" => snapshot.document.material_node_png(
+        "material-node-png" => document.material_node_png(
             &positionals[0],
             dimension("width"),
             dimension("height"),

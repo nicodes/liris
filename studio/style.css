@@ -3959,6 +3959,13 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #material-control-options form>label{min-width:0}
 #material-control-options form input{width:100%;min-width:0}
 
+#material-presets{display:grid;gap:6px;margin-top:8px;padding-top:7px;border-top:1px solid var(--line)}
+#material-presets[hidden]{display:none}
+#material-presets h3{margin:0}
+#material-save-preset{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:end}
+#material-presets label{display:grid;gap:3px;min-width:0}
+#material-presets :is(input,select){box-sizing:border-box;width:100%;min-width:0}
+
 #timeline-marker-controls{gap:4px;padding:3px 9px}
 #timeline-marker-controls button{min-height:25px;padding:3px 6px;font-size:11px}
 #timeline-marker-controls button .i{width:13px}

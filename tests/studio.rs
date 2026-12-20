@@ -12850,6 +12850,63 @@ fn studio_material_exposed_controls_share_preview_bindings_and_revision_guards()
 }
 
 #[test]
+fn studio_material_presets_share_guarded_edits_and_read_only_renders() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json", "--port", "0"]);
+    studio.post("/apply", json!({"revision":0,"changes":[
+        {"op":"edit_material","edit":{"action":"new","name":"Original sample"}},
+        {"op":"edit_material","edit":{"action":"add_node","id":"body","label":"Body","spec":{"kind":"color","color":"#335874"}}},
+        {"op":"edit_material","edit":{"action":"assign","output":"base-color","source":"body"}},
+        {"op":"edit_material","edit":{"action":"controls","edit":{"action":"expose","id":"glaze","node":"body","parameter":"color"}}}
+    ]})).assert_status(200);
+    let edit = |revision, change| {
+        studio.post(
+            "/apply",
+            json!({"revision":revision,"changes":[
+                {"op":"edit_material","edit":{"action":"controls","edit":change}}
+            ]}),
+        )
+    };
+    let map = |revision, query: &str| {
+        studio.get(&format!(
+            "/material-map.png?revision={revision}&channel=base-color&width=32&height=32{query}"
+        ))
+    };
+    let cool = map(1, "");
+    cool.assert_status(200);
+    edit(
+        1,
+        json!({"action":"save_preset","name":"Sea mist + cobalt"}),
+    )
+    .assert_status(200);
+    edit(2, json!({"action":"set","id":"glaze","value":"#a64f2b"})).assert_status(200);
+    let stored = fs::read(&studio.project).unwrap();
+    let name = "&control_preset=Sea+mist+%2B+cobalt";
+    let warm = map(3, "");
+    warm.assert_status(200);
+    assert_ne!(warm.body, cool.body);
+    map(2, name).assert_status(409);
+    let projected = map(3, name);
+    projected.assert_status(200);
+    assert_eq!(projected.body, cool.body);
+    let render = studio.get(&format!(
+        "/material-preview.png?revision=3&width=64&height=64&size=32{name}"
+    ));
+    render.assert_status(200);
+    let apply = json!({"action":"apply_preset","name":"Sea mist + cobalt"});
+    edit(2, apply.clone()).assert_status(409);
+    assert_eq!(fs::read(&studio.project).unwrap(), stored);
+    edit(3, apply).assert_status(200);
+    assert_eq!(map(4, "").body, cool.body);
+    studio
+        .post("/undo", json!({"revision":4}))
+        .assert_status(200);
+    assert_eq!(map(5, "").body, warm.body);
+    assert_eq!(map(5, name).body, cool.body);
+}
+
+#[test]
 fn material_graph_previews_are_read_only_and_optimistic() {
     let workspace = Workspace::new();
     workspace.new_project("main.json");

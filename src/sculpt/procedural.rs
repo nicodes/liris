@@ -78,6 +78,8 @@ pub(crate) struct MaterialGraph {
     outputs: BTreeMap<MaterialOutput, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     controls: Vec<controls::Control>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    control_presets: controls::Presets,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -296,6 +298,7 @@ impl MaterialGraph {
             links: Vec::new(),
             outputs: BTreeMap::new(),
             controls: Vec::new(),
+            control_presets: BTreeMap::new(),
         }
     }
 
@@ -518,7 +521,8 @@ impl MaterialGraph {
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
-        self.plan().map(|_| ())
+        self.plan()?;
+        self.validate_control_presets()
     }
 
     fn plan(&self) -> Result<Plan<'_>, String> {
@@ -828,6 +832,16 @@ impl Document {
             (&node.id,json!({"inputs":ports,"output":node.spec.signal()}))
         }).collect::<BTreeMap<_,_>>());
         Ok(state)
+    }
+
+    /// Resolves a named control preset into a temporary document for read-only rendering.
+    pub fn with_material_control_preset(&self, name: &str) -> Result<Self, String> {
+        let mut graph = self.material_graph()?.clone();
+        graph.apply_control_preset(name)?;
+        graph.validate()?;
+        let mut document = self.clone();
+        document.material_graph = Some(Arc::new(graph));
+        Ok(document)
     }
 
     fn material_graph(&self) -> Result<&MaterialGraph, String> {

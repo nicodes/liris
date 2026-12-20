@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7a1d578266089927a78ba43e578c8ff579bb821d2662a8de91e71d03dd580a64 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2a9d224e6551cab7449a848acfa7077e81368a36fc21667e666f5b4d46f34c66 -->
 
 # Liris
 
@@ -3981,6 +3981,12 @@ liris sculpt read-material-sbs glaze-pair.json
 ```
 
 **Reset** restores the control default. Unbinding restores the node’s own saved value. Numeric edits must stay inside the declared range and all bound fields must accept that range. Review the SBS report before export. SBS receives current values as literals and loses the controls and bindings.
+
+### Save named material settings
+
+Open the Sculpt material editor and expose the node inputs you want to vary. In **Controls**, type a name and choose **Save preset**. Change the inputs and save a second preset. Select a name under **Preview values** to inspect its output. Use **Apply preset** to save its inputs as the current graph values.
+
+Pass `--control-preset NAME` to `sculpt export-material-map` to render a saved set without changing the graph. Presets stay in the Liris material project. SBS export reports their loss and requires explicit acceptance.
 
 ## Inspect a mesh in Sculpt
 
