@@ -116,13 +116,18 @@ pub(super) fn resolve<'a>(
                 clip.id
             ));
         }
-        resolved.push(ResolvedEpisodeClip {
+        let item = ResolvedEpisodeClip {
             clip: clip.clone(),
             start_frame: frame_count,
             end_frame,
             start_sample: sample_count,
             end_sample,
-        });
+        };
+        if let Some(hold) = clip.picture_hold {
+            hold.validate(end_frame - frame_count)?;
+            protect_picture_hold(&item, hold, clock, &brief.protected)?;
+        }
+        resolved.push(item);
         frame_count = end_frame;
         sample_count = end_sample;
     }
@@ -163,6 +168,36 @@ pub(crate) fn picture_source_phase(
     Ok((target, base))
 }
 
+fn protect_picture_hold(
+    clip: &ResolvedEpisodeClip,
+    hold: EpisodePictureHold,
+    clock: RecordingRational,
+    protected: &[ProtectedMoment],
+) -> Result<(), String> {
+    // The anchor's own output frame remains its original picture. Check the
+    // two other intervals on the exact source clock used by picture playback.
+    let changed = [
+        hold.start_frame..hold.end_frame.min(hold.picture_frame),
+        hold.start_frame.max(hold.picture_frame + 1)..hold.end_frame,
+    ];
+    for range in changed.into_iter().filter(|range| !range.is_empty()) {
+        let (start, base) = picture_source_phase(clip, clock, clip.start_frame + range.start, 0)?;
+        let (end, _) = picture_source_phase(clip, clock, clip.start_frame + range.end, 0)?;
+        let end = end.min(i128::from(clip.clip.source.end_us) * base);
+        if let Some(moment) = protected.iter().find(|moment| {
+            moment.source.recording == clip.clip.source.recording
+                && start.max(i128::from(moment.source.start_us) * base)
+                    < end.min(i128::from(moment.source.end_us) * base)
+        }) {
+            return Err(format!(
+                "The picture hold would replace video during protected moment {:?}. Choose a hold interval outside it.",
+                moment.id
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn resolve_dissolves(
     clips: &[ResolvedEpisodeClip],
     clock: RecordingRational,
@@ -182,6 +217,9 @@ fn resolve_dissolves(
                     left.clip.id, to
                 )
             })?;
+        if left.clip.picture_hold.is_some() || right.clip.picture_hold.is_some() {
+            return Err("Clear a picture hold before using its shot in a centered dissolve".into());
+        }
         let cut = left.end_frame;
         let start = cut
             .checked_sub(frames / 2)

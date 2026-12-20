@@ -172,26 +172,10 @@ impl CodecTools {
             frames,
             size: [width, height],
         } = chunk;
-        let source_range = &clip.clip.source;
-        let speed = speed(clip);
         let relative = frames.start - clip.start_frame;
         let length = frames.end - frames.start;
-        let absolute_end = i128::from(source.origin_us) + i128::from(source_range.end_us);
-        let (target, base) = picture_source_phase(clip, clock, frames.start, source.origin_us)?;
-        let seek = source.seek(target.div_euclid(base))?;
-        let time_base = source.saved.time_base;
-        let stop_pts = ceil(
-            absolute_end * i128::from(time_base.denominator),
-            MICROSECONDS * i128::from(time_base.numerator),
-        );
-        let phase = video_phase(time_base, clock, speed, target, base)?;
-        // Keep automatic input color detection. Accurate rounding and full chroma
-        // avoid a downward RGB bias when swscale converts the source matrix.
-        let picture_filter = episode_picture_filter(width, height);
-        let mut filters = format!(
-            "trim=end_pts={stop_pts},{phase},fps=fps={}/{}:start_time=0:round=near,tpad=stop_mode=clone:stop={length},{picture_filter}",
-            clock.numerator, clock.denominator,
-        );
+        let (seek, mut filters) =
+            episode_picture_filters(source, clip, clock, frames.start, length, [width, height])?;
         let incoming = match previous {
             Some(EpisodeTransition::DipToBlack { duration_us }) => duration_us / 2,
             _ => 0,
@@ -242,6 +226,45 @@ impl CodecTools {
         )?;
         source.check()?;
         self.verify_video_chunk(output, length, [width, height])
+    }
+
+    pub(crate) fn preview_episode_hold(
+        &self,
+        source: &mut EpisodeSource,
+        clip: &ResolvedEpisodeClip,
+        clock: RecordingRational,
+        frame: u32,
+        size: [u32; 2],
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Vec<u8>, String> {
+        let (seek, filters) = episode_picture_filters(source, clip, clock, frame, 1, size)?;
+        let scratch = Scratch::new()?;
+        let output = scratch.path("hold.png");
+        let mut command = self.recording_decoder(seek);
+        command
+            .arg("-map")
+            .arg(format!("0:{}", source.saved.video_stream_index))
+            .args([
+                "-vf",
+                &filters,
+                "-frames:v",
+                "1",
+                "-c:v",
+                "png",
+                "-pix_fmt",
+                "rgb24",
+            ])
+            .args(["-threads:v", "1"])
+            .arg(&output);
+        scratch.run_with_input(
+            &mut command,
+            None,
+            Some((&output, crate::PNG_IMPORT_MAX_BYTES as u64)),
+            source.input()?,
+            cancelled,
+        )?;
+        source.check()?;
+        fs::read(output).map_err(io_error)
     }
 
     fn verify_video_chunk(
@@ -570,6 +593,39 @@ fn video_phase(
     Ok(format!(
         "settb=1/{common},setpts=ceil(((PTS-({tick}))*{coefficient}-{bias})/{denominator})*{step}"
     ))
+}
+
+fn episode_picture_filters(
+    source: &EpisodeSource,
+    clip: &ResolvedEpisodeClip,
+    clock: RecordingRational,
+    frame: u32,
+    length: u32,
+    size: [u32; 2],
+) -> Result<(Option<i64>, String), String> {
+    let absolute_end = i128::from(source.origin_us) + i128::from(clip.clip.source.end_us);
+    let picture_frame = clip.picture_frame(frame);
+    let (target, base) = picture_source_phase(clip, clock, picture_frame, source.origin_us)?;
+    let seek = source.seek(target.div_euclid(base))?;
+    let time_base = source.saved.time_base;
+    let stop_pts = ceil(
+        absolute_end * i128::from(time_base.denominator),
+        MICROSECONDS * i128::from(time_base.numerator),
+    );
+    let phase = video_phase(time_base, clock, speed(clip), target, base)?;
+    let hold = if clip.has_held_picture(frame) {
+        ",trim=end_frame=1"
+    } else {
+        ""
+    };
+    // Repeat the exact first picture after normal phase sampling. Keep the continuing
+    // program clock after this point for fades, overlay frames and the output stream.
+    let picture_filter = episode_picture_filter(size[0], size[1]);
+    let filter = format!(
+        "trim=end_pts={stop_pts},{phase},fps=fps={}/{}:start_time=0:round=near{hold},tpad=stop_mode=clone:stop={length},{picture_filter}",
+        clock.numerator, clock.denominator,
+    );
+    Ok((seek, filter))
 }
 
 fn episode_picture_filter(width: u32, height: u32) -> String {

@@ -115,6 +115,7 @@ pub struct PublicationFrame {
     pub frame: u32,
     pub source_recording: String,
     pub source_time_us: u64,
+    pub held_picture_frame: Option<u32>,
     pub cue: Option<PublicationCue>,
     pub dissolve: Option<super::ResolvedEpisodeDissolve>,
     pub png: Vec<u8>,
@@ -302,8 +303,13 @@ impl Document {
             )?,
             None => picture.png,
         };
+        let held_picture_frame = output
+            .clip_at_frame(frame)
+            .filter(|clip| clip.has_held_picture(frame))
+            .map(|clip| clip.picture_frame(frame));
         Ok(PublicationFrame {
             frame,
+            held_picture_frame,
             source_recording: recording,
             source_time_us,
             cue,

@@ -4358,6 +4358,8 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 .episode-replacement label { min-width: 0; max-width: 100%; }
 .episode-replacement select { width: min(14rem, 100%); }
 .episode-replacement { margin-block: .35rem; }
+.episode-hold-preview { display: block; width: min(100%, 24rem); height: auto; margin-block: .5rem; }
+.episode-hold-preview[hidden] { display: none; }
 
 #episode-render-dialog { width: min(40rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; }
 #episode-render-dialog .episode-render-caption-toggle { display: flex; align-items: center; gap: .35rem; }

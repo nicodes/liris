@@ -71,6 +71,7 @@ fn specimen(protected: bool, dissolve: bool) -> Document {
                             numerator: 5,
                             denominator: 4,
                         }),
+                        picture_hold: None,
                         transition: if dissolve {
                             EpisodeTransition::CrossDissolve {
                                 to: "detail".into(),
@@ -85,6 +86,7 @@ fn specimen(protected: bool, dissolve: bool) -> Document {
                         source: range("take", 250_000, 650_000),
                         reason: "Show the tile".into(),
                         speed: None,
+                        picture_hold: None,
                         transition: EpisodeTransition::Cut,
                     },
                 ],
@@ -313,6 +315,7 @@ fn discard_all_can_restore_two_replacements_that_jointly_preserve_protected_mome
         reason: "Supplementary take".into(),
         source: range("take", 500_000, 700_000),
         speed: None,
+        picture_hold: None,
         transition: EpisodeTransition::Cut,
     });
     proposal.brief.protected = vec![
@@ -381,4 +384,177 @@ fn discard_all_can_restore_two_replacements_that_jointly_preserve_protected_mome
             .uncovered_protected
             .is_empty()
     );
+}
+
+fn picture_hold(id: &str, start_frame: u32, end_frame: u32, picture_frame: u32) -> Value {
+    json!({"action":"set_picture_hold","id":id,
+        "hold":{"start_frame":start_frame,"end_frame":end_frame,"picture_frame":picture_frame}})
+}
+
+#[test]
+fn picture_hold_reviews_separately_and_keeps_source_and_program_clocks() {
+    let mut doc = specimen(true, false);
+    let before = doc.resolve_episode_program().unwrap().unwrap();
+    assert!(mutate(&mut doc, 3, picture_hold("arrival", 2, 6, 1)).is_err());
+    assert!(mutate(&mut doc, 4, picture_hold("arrival", 3, 10, 0)).is_err());
+    assert!(
+        mutate(&mut doc, 4, picture_hold("arrival", 2, 6, 1))
+            .unwrap_err()
+            .contains("protected moment")
+    );
+    // At 5/4 speed, frame 5 starts at 812.5 ms, after the protected span.
+    mutate(&mut doc, 4, picture_hold("arrival", 5, 7, 1)).unwrap();
+    let draft = doc.episode_draft().unwrap();
+    assert!(draft.choices[0].picture_hold_pending);
+    assert_eq!(draft.choices[0].decision, EpisodeDecision::Pending);
+    assert!(
+        doc.episode_program().unwrap().clips[0]
+            .picture_hold
+            .is_none()
+    );
+    assert!(mutate(&mut doc, 5, json!({"action":"apply"})).is_err());
+    assert!(
+        mutate(
+            &mut doc,
+            5,
+            json!({"action":"decide","id":"arrival","decision":"rejected"})
+        )
+        .unwrap_err()
+        .contains("picture hold")
+    );
+    mutate(
+        &mut doc,
+        5,
+        json!({"action":"decide","id":"arrival","decision":"accepted"}),
+    )
+    .unwrap();
+    mutate(&mut doc, 6, json!({"action":"apply"})).unwrap();
+    let held = doc.resolve_episode_program().unwrap().unwrap();
+    assert_eq!(before.frame_count, held.frame_count);
+    assert_eq!(before.sample_count, held.sample_count);
+    assert_eq!(before.clips[0].clip.source, held.clips[0].clip.source);
+    assert_eq!(before.clips[0].end_sample, held.clips[0].end_sample);
+    assert_eq!(held.clips[0].picture_frame(0), 0);
+    assert_eq!(held.clips[0].picture_frame(4), 4);
+    assert_eq!(held.clips[0].picture_frame(5), 1);
+    assert_eq!(held.clips[0].picture_frame(6), 1);
+    assert_eq!(held.clips[0].picture_frame(7), 7);
+    assert_eq!(held.clips[0].hold_end_boundary(0), Some(5));
+    assert_eq!(held.clips[0].hold_end_boundary(5), Some(7));
+    assert_eq!(held.clips[0].hold_end_boundary(7), None);
+    assert_eq!(held.clips[1].clip, before.clips[1].clip);
+    assert!(held.uncovered_protected.is_empty());
+    let reopened: ApprovedEpisode =
+        serde_json::from_value(serde_json::to_value(doc.episode_program().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(Some(&reopened), doc.episode_program());
+
+    mutate(
+        &mut doc,
+        7,
+        json!({"action":"set_picture_hold","id":"arrival","hold":null}),
+    )
+    .unwrap();
+    assert!(doc.episode_draft().unwrap().choices[0].picture_hold_pending);
+    mutate(
+        &mut doc,
+        8,
+        json!({"action":"discard_picture_hold","id":"arrival"}),
+    )
+    .unwrap();
+    assert_eq!(
+        doc.episode_draft().unwrap().choices[0].clip.picture_hold,
+        held.clips[0].clip.picture_hold
+    );
+}
+
+#[test]
+fn discarded_picture_hold_preserves_pending_trim_and_refuses_conflicting_edits() {
+    let mut doc = specimen(false, false);
+    mutate(
+        &mut doc,
+        4,
+        json!({"action":"trim","id":"arrival","start_us":550000,"end_us":1000000}),
+    )
+    .unwrap();
+    let source = doc.episode_draft().unwrap().choices[0].clip.source.clone();
+    mutate(&mut doc, 5, picture_hold("arrival", 2, 5, 1)).unwrap();
+    assert!(mutate(&mut doc, 6, replacement(600_000, 1_100_000)).is_err());
+    assert!(
+        mutate(
+            &mut doc,
+            6,
+            json!({"action":"trim","id":"arrival","start_us":600000,"end_us":1000000})
+        )
+        .is_err()
+    );
+    assert!(
+        mutate(
+            &mut doc,
+            6,
+            json!({"action":"dissolve","id":"arrival","to":"detail","frames":4})
+        )
+        .is_err()
+    );
+    mutate(
+        &mut doc,
+        6,
+        json!({"action":"discard_picture_hold","id":"arrival"}),
+    )
+    .unwrap();
+    let choice = &doc.episode_draft().unwrap().choices[0];
+    assert_eq!(choice.clip.source, source);
+    assert_eq!(choice.decision, EpisodeDecision::Pending);
+    assert!(!choice.picture_hold_pending);
+    assert!(choice.clip.picture_hold.is_none());
+
+    let mut doc = specimen(false, false);
+    mutate(&mut doc, 4, replacement(600_000, 1_100_000)).unwrap();
+    assert!(mutate(&mut doc, 5, picture_hold("arrival", 2, 5, 1)).is_err());
+    assert!(doc.episode_draft().unwrap().choices[0].replacement_pending);
+    mutate(
+        &mut doc,
+        5,
+        json!({"action":"lock","id":"detail","locked":true}),
+    )
+    .unwrap();
+    assert!(mutate(&mut doc, 6, picture_hold("detail", 2, 5, 1)).is_err());
+    assert!(
+        serde_json::from_value::<EpisodeEdit>(json!({"action":"set_picture_hold","id":"detail"}))
+            .is_err()
+    );
+}
+
+#[test]
+fn picture_hold_protects_precise_half_open_source_ranges() {
+    let doc = specimen(false, false);
+    let mut proposal = doc.episode_program().unwrap().clone();
+    let clock = proposal.clock;
+    let recordings = doc.recordings();
+    let moment = |start_us, end_us| ProtectedMoment {
+        id: "detail-event".into(),
+        label: "Watch the original moving detail".into(),
+        source: range("take", start_us, end_us),
+    };
+    // The first shot runs 5/4 speed on a 20-fps output. Frame 2 starts at 625000 us.
+    let hold = |start_frame, end_frame, picture_frame| {
+        Some(EpisodePictureHold {
+            start_frame,
+            end_frame,
+            picture_frame,
+        })
+    };
+    proposal.clips[0].picture_hold = hold(2, 5, 0);
+    proposal.brief.protected = vec![moment(600_000, 625_000)];
+    assert!(timing::resolve(&proposal.brief, proposal.clips.iter(), clock, recordings).is_ok());
+    proposal.brief.protected = vec![moment(600_000, 625_001)];
+    assert!(timing::resolve(&proposal.brief, proposal.clips.iter(), clock, recordings).is_err());
+    proposal.clips[0].picture_hold = hold(0, 2, 4);
+    proposal.brief.protected = vec![moment(625_000, 650_000)];
+    assert!(timing::resolve(&proposal.brief, proposal.clips.iter(), clock, recordings).is_ok());
+    proposal.brief.protected = vec![moment(624_999, 650_000)];
+    assert!(timing::resolve(&proposal.brief, proposal.clips.iter(), clock, recordings).is_err());
+    proposal.clips[0].picture_hold = hold(1, 4, 2);
+    proposal.brief.protected = vec![moment(625_000, 687_500)];
+    assert!(timing::resolve(&proposal.brief, proposal.clips.iter(), clock, recordings).is_ok());
 }

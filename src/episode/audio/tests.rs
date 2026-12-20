@@ -17,6 +17,7 @@ fn program(samples: u64) -> EpisodeResolution {
             },
             reason: "Audio fixture".into(),
             speed: None,
+            picture_hold: None,
             transition: EpisodeTransition::Cut,
         },
         start_frame: 0,

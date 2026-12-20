@@ -12,6 +12,7 @@ const EpisodeStudio = (() => {
   let reviewAudioUrl
   let reviewMedia
   const replacementDrafts = new Map()
+  const holdDrafts = new Map()
 
   function dialog() {
     return `<dialog id="video-episode-dialog" aria-labelledby="video-episode-title">
@@ -258,7 +259,83 @@ const EpisodeStudio = (() => {
     return details
   }
 
-  function choiceRow(choice, index, choices, stale, showTrim, showReplacement) {
+  function pictureHoldEditor(choice, disabled, open) {
+    const {clip} = choice
+    const length = state?.draft_preview?.clips.find(row=>row.clip.id===clip.id)
+    if (!length) return null
+    const frames = length.end_frame-length.start_frame
+    const values = holdDrafts.get(clip.id) ?? clip.picture_hold ??
+      {start_frame:0,end_frame:frames,picture_frame:0}
+    const details = node('details')
+    details.dataset.holdEditor = clip.id
+    details.open = open
+    const summary = node('summary', choice.picture_hold_pending ? 'Picture hold · Pending' : 'Picture hold')
+    summary.dataset.reviewControl = 'picture-hold'
+    details.append(summary, node('p','Hold a picture while narration, captions and source-linked graphics continue. Frames are relative to this shot and start at zero.'))
+    const form = node('form')
+    form.className = 'episode-actions episode-replacement'
+    const fields = [
+      ['start_frame','First held frame',frames-1],
+      ['end_frame','End frame (excluded)',frames],
+      ['picture_frame','Picture frame to hold',frames-1],
+    ]
+    for (const [name,label,max] of fields) {
+      const group = node('label',label)
+      const input = node('input')
+      Object.assign(input,{name,type:'number',min:name==='end_frame'?'1':'0',max:String(max),
+        step:'1',value:String(values[name]),required:true,disabled})
+      input.dataset.reviewControl = 'hold-' + name
+      group.append(input)
+      form.append(group)
+    }
+    const holdValues = () => Object.fromEntries(fields.map(([name])=>[name,form.elements.namedItem(name).valueAsNumber]))
+    const image = node('img')
+    image.alt = 'The source picture selected for the hold'
+    image.className = 'episode-hold-preview'
+    image.hidden = true
+    form.addEventListener('input',()=>{
+      holdDrafts.set(clip.id,Object.fromEntries(fields.map(([name])=>[name,form.elements.namedItem(name).value])))
+      image.removeAttribute('src')
+      image.hidden = true
+    })
+    const proposed = () => {
+      const hold = holdValues()
+      if (!form.reportValidity()) return null
+      if (hold.end_frame <= hold.start_frame) {
+        el('status').textContent = 'Choose an end frame after the first held frame.'
+        return null
+      }
+      return hold
+    }
+    const preview = node('button','Preview held picture')
+    Object.assign(preview,{type:'button',disabled})
+    preview.dataset.reviewControl = 'preview-picture-hold'
+    preview.addEventListener('click',async()=>{
+      const hold = proposed()
+      if (!hold) return
+      const result = await request({action:'preview_picture_hold',id:clip.id,hold})
+      if (result && form.isConnected && JSON.stringify(holdValues())===JSON.stringify(hold)) {
+        image.src = 'data:image/png;base64,' + result.png
+        image.hidden = false
+      }
+    })
+    const save = node('button','Save picture hold')
+    Object.assign(save,{type:'submit',disabled})
+    save.dataset.reviewControl = 'save-picture-hold'
+    form.addEventListener('submit',event=>{
+      event.preventDefault()
+      const hold = proposed()
+      if (hold) request({action:'edit',edit:{action:'set_picture_hold',id:clip.id,hold}})
+    })
+    form.append(preview,save)
+    if (clip.picture_hold) {
+      form.append(action('Clear picture hold',{action:'set_picture_hold',id:clip.id,hold:null},disabled))
+    }
+    details.append(form,image)
+    return details
+  }
+
+  function choiceRow(choice, index, choices, stale, showTrim, showReplacement, showHold) {
     const {clip, decision, locked} = choice
     const {id, source, reason} = clip
     const item = node('li')
@@ -294,7 +371,7 @@ const EpisodeStudio = (() => {
     const disabled = locked || stale
     buttons.append(
       action('Accept', {action:'decide', id, decision:'accepted'}, disabled || decision==='accepted'),
-      action('Reject', {action:'decide', id, decision:'rejected'}, disabled || decision==='rejected' || choice.replacement_pending),
+      action('Reject', {action:'decide', id, decision:'rejected'}, disabled || decision==='rejected' || choice.replacement_pending || choice.picture_hold_pending),
       action('Move up', {action:'move', id, index:index-1}, disabled || index===0 || choices[index-1]?.locked),
       action('Move down', {action:'move', id, index:index+1}, disabled || index===choices.length-1 || choices[index+1]?.locked),
       action(locked ? 'Unlock' : 'Lock', {action:'lock', id, locked:!locked}, stale),
@@ -302,6 +379,10 @@ const EpisodeStudio = (() => {
     if (choice.replacement_pending) {
       buttons.append(action('Discard replacement', {action:'discard_replacement',id},disabled))
     }
+    if (choice.picture_hold_pending) {
+      buttons.append(action('Discard picture hold edit',{action:'discard_picture_hold',id},disabled))
+    }
+    const trimDisabled = disabled || Boolean(clip.picture_hold) || choice.picture_hold_pending
     const details = node('details')
     details.open = showTrim
     const summary = node('summary', 'Trim range')
@@ -312,7 +393,7 @@ const EpisodeStudio = (() => {
     for (const [name, label] of [['start_us','Start timecode'],['end_us','End timecode']]) {
       const field = node('label', label)
       const input = node('input')
-      Object.assign(input, {name, value:timecode(source[name]), type:'text', required:true, disabled})
+      Object.assign(input, {name, value:timecode(source[name]), type:'text', required:true, disabled:trimDisabled})
       input.dataset.reviewControl = name
       field.append(input)
       form.append(field)
@@ -320,7 +401,7 @@ const EpisodeStudio = (() => {
     const trim = node('button','Save trim')
     trim.type = 'submit'
     trim.dataset.reviewControl = 'save-trim'
-    trim.disabled = disabled
+    trim.disabled = trimDisabled
     form.append(trim)
     form.addEventListener('submit', event => {
       event.preventDefault()
@@ -335,8 +416,14 @@ const EpisodeStudio = (() => {
     details.append(form)
     item.append(buttons, details)
     if (state?.program?.clips.some(row => row.clip.id === id) && decision !== 'rejected') {
-      const replacement = replacementEditor(clip,choice.replacement_pending,disabled,showReplacement)
-      if (replacement) item.append(replacement)
+      if (!clip.picture_hold && !choice.picture_hold_pending) {
+        const replacement = replacementEditor(clip,choice.replacement_pending,disabled,showReplacement)
+        if (replacement) item.append(replacement)
+      }
+      if (!choice.replacement_pending) {
+        const editor = pictureHoldEditor(choice,disabled,showHold)
+        if (editor) item.append(editor)
+      }
     }
     const next = choices.slice(index + 1).find(candidate => candidate.decision !== 'rejected')
     const dissolve = clip.transition?.kind === 'cross_dissolve' ? clip.transition : null
@@ -379,8 +466,9 @@ const EpisodeStudio = (() => {
     const focusControl = active?.dataset.reviewControl
     const openTrims = new Set([...list.children].filter(row=>row.querySelector('details').open).map(row=>row.dataset.clip))
     const openReplacements = new Set([...list.querySelectorAll('[data-replace-editor][open]')].map(details=>details.dataset.replaceEditor))
+    const openHolds = new Set([...list.querySelectorAll('[data-hold-editor][open]')].map(details=>details.dataset.holdEditor))
     if (!choices.some(choice => choice.clip.id === selectedClip)) selectedClip = choices[0]?.clip.id
-    list.replaceChildren(...choices.map((choice,index) => choiceRow(choice,index,choices,stale,openTrims.has(choice.clip.id),openReplacements.has(choice.clip.id))))
+    list.replaceChildren(...choices.map((choice,index) => choiceRow(choice,index,choices,stale,openTrims.has(choice.clip.id),openReplacements.has(choice.clip.id),openHolds.has(choice.clip.id))))
     el('draft').hidden = !state?.draft
     el('empty').hidden = !state || Boolean(state.draft)
     el('draft-details').hidden = !state?.draft_preview
@@ -667,6 +755,11 @@ const EpisodeStudio = (() => {
       if (response.status===409) await reloadState()
       const data = await jsonReply(response)
       if (origin !== context) return
+      if (input.action==='preview_picture_hold') {
+        if (doc.revision !== revision) return
+        el('status').textContent = 'Held picture preview ready.'
+        return data
+      }
       if (input.action==='preview') {
         if (doc.revision !== revision) return
         report(el('preview'), data.preview)
@@ -679,6 +772,8 @@ const EpisodeStudio = (() => {
         const replaced = input.action === 'edit' && input.edit.action === 'replace_source'
         const discarded = input.action === 'edit' && input.edit.action === 'discard_replacement'
         const discardedAll = input.action === 'edit' && input.edit.action === 'discard_all_replacements'
+        const changedHold = input.action === 'edit' && ['set_picture_hold','discard_picture_hold'].includes(input.edit.action)
+        if (changedHold) holdDrafts.delete(input.edit.id)
         if (replaced || discarded) {
           selectedClip = input.edit.id
           replacementDrafts.delete(selectedClip)
@@ -706,7 +801,7 @@ const EpisodeStudio = (() => {
       if (pending === origin) {
         pending = null
         el('dialog').setAttribute('aria-busy','false')
-        if (input.action!=='read') sync()
+        if (input.action!=='read' && input.action!=='preview_picture_hold') sync()
       }
     }
   }
@@ -750,6 +845,7 @@ const EpisodeStudio = (() => {
       clearReviewMedia()
       reviewMedia = null
       replacementDrafts.clear()
+      holdDrafts.clear()
       el('open').focus()
       clearSpeech()
       EpisodeAudioStudio.sync(null)

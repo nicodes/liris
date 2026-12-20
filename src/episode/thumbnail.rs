@@ -176,7 +176,7 @@ pub fn capture_thumbnail_frame(
         numerator: 1,
         denominator: 1,
     });
-    let offset = u128::from(program_frame - clip.start_frame);
+    let offset = u128::from(clip.picture_frame(program_frame) - clip.start_frame);
     let numer = offset * u128::from(program.clock.denominator) * u128::from(speed.numerator);
     let denom = u128::from(program.clock.numerator) * u128::from(speed.denominator);
     let microseconds = 1_000_000u128;

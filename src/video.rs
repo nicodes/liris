@@ -78,6 +78,7 @@ pub(super) const VERBS: &[&str] = &[
     "set-episode-audio",
     "preview-episode-audio",
     "preview-episode",
+    "preview-episode-picture-hold",
     "save-episode-draft",
     "edit-episode-choice",
     "review-episode-draft",

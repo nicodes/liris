@@ -10,6 +10,7 @@ pub use publication::{
     PublicationFrame, PublicationPreview, PublicationText,
 };
 mod picture;
+pub use picture::PictureHoldPreview;
 mod timing;
 pub use speech::{SpeechEvidence, SpeechPause, SpeechSearch, SpeechSearchResults, SpeechSelection};
 pub(crate) use timing::picture_source_phase;
@@ -83,8 +84,33 @@ pub struct EpisodeClip {
     pub reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<RecordingRational>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture_hold: Option<EpisodePictureHold>,
     #[serde(default)]
     pub transition: EpisodeTransition,
+}
+
+/// A picture-only interval using zero-based frames relative to one resolved shot.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EpisodePictureHold {
+    pub start_frame: u32,
+    pub end_frame: u32,
+    pub picture_frame: u32,
+}
+
+impl EpisodePictureHold {
+    fn validate(self, length: u32) -> Result<(), String> {
+        if self.start_frame >= self.end_frame
+            || self.end_frame > length
+            || self.picture_frame >= length
+        {
+            return Err(
+                "Choose a nonempty picture hold and a picture frame within the shot".into(),
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -111,6 +137,8 @@ pub struct EpisodeChoice {
     pub locked: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     replacement_pending: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    picture_hold_pending: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -171,6 +199,14 @@ pub enum EpisodeEdit {
         id: String,
     },
     DiscardAllReplacements,
+    SetPictureHold {
+        id: String,
+        #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+        hold: Option<EpisodePictureHold>,
+    },
+    DiscardPictureHold {
+        id: String,
+    },
     TrimSpeech {
         id: String,
         selection: SpeechSelection,
@@ -206,6 +242,34 @@ pub struct ResolvedEpisodeClip {
     pub end_frame: u32,
     pub start_sample: u64,
     pub end_sample: u64,
+}
+
+impl ResolvedEpisodeClip {
+    /// The ordinary output frame that supplies picture at this position.
+    pub fn picture_frame(&self, frame: u32) -> u32 {
+        self.clip
+            .picture_hold
+            .filter(|hold| {
+                (self.start_frame + hold.start_frame..self.start_frame + hold.end_frame)
+                    .contains(&frame)
+            })
+            .map_or(frame, |hold| self.start_frame + hold.picture_frame)
+    }
+
+    pub(crate) fn hold_end_boundary(&self, frame: u32) -> Option<u32> {
+        let hold = self.clip.picture_hold?;
+        [hold.start_frame, hold.end_frame]
+            .into_iter()
+            .map(|offset| self.start_frame + offset)
+            .find(|&edge| edge > frame)
+    }
+
+    pub(crate) fn has_held_picture(&self, frame: u32) -> bool {
+        self.clip.picture_hold.is_some_and(|hold| {
+            (self.start_frame + hold.start_frame..self.start_frame + hold.end_frame)
+                .contains(&frame)
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -415,10 +479,11 @@ impl Document {
         }
         if let Some(draft) = self.episode_draft() {
             if draft.choices.iter().any(|choice| {
-                choice.replacement_pending && choice.decision == EpisodeDecision::Rejected
+                (choice.replacement_pending || choice.picture_hold_pending)
+                    && choice.decision == EpisodeDecision::Rejected
             }) {
                 return Err(
-                    "Discard the staged replacement before rejecting its original shot".into(),
+                    "Discard the staged replacement or picture hold before rejecting its original shot".into(),
                 );
             }
             self.validate_episode_proposal(
@@ -494,6 +559,11 @@ impl Document {
                 self.validate_episode_replacement(id, source)?;
                 Ok(vec![self.recording(&source.recording)?])
             }
+            EpisodeEdit::SetPictureHold { id, hold: Some(_) } => {
+                let draft = self.episode_draft().ok_or("Save an episode draft first")?;
+                let choice = &draft.choices[draft.index(id)?];
+                Ok(vec![self.recording(&choice.clip.source.recording)?])
+            }
             EpisodeEdit::Apply => {
                 let Some(draft) = self.episode_draft() else {
                     return Ok(Vec::new());
@@ -507,9 +577,13 @@ impl Document {
                 }
                 let mut changed = HashSet::new();
                 for choice in draft.choices.iter().filter(|choice| {
-                    choice.replacement_pending && choice.decision == EpisodeDecision::Accepted
+                    choice.decision == EpisodeDecision::Accepted
+                        && (choice.replacement_pending
+                            || choice.picture_hold_pending && choice.clip.picture_hold.is_some())
                 }) {
-                    self.validate_replacement_constraints(choice, &choice.clip.source)?;
+                    if choice.replacement_pending {
+                        self.validate_replacement_constraints(choice, &choice.clip.source)?;
+                    }
                     changed.insert(choice.clip.source.recording.as_str());
                 }
                 Ok(self
@@ -537,6 +611,9 @@ impl Document {
         }
         if choice.decision == EpisodeDecision::Rejected {
             return Err("Include the shot before replacing its recording".into());
+        }
+        if choice.picture_hold_pending || choice.clip.picture_hold.is_some() {
+            return Err("Clear or discard the picture hold before replacing this source".into());
         }
         if source == &choice.clip.source
             || source.recording == choice.clip.source.recording && !choice.replacement_pending
@@ -619,6 +696,7 @@ impl Document {
                         decision: EpisodeDecision::Pending,
                         locked: false,
                         replacement_pending: false,
+                        picture_hold_pending: false,
                     })
                     .collect();
                 if episode
@@ -657,9 +735,11 @@ impl Document {
             EpisodeEdit::Save { .. } | EpisodeEdit::Review => {}
             EpisodeEdit::Decide { id, decision } => {
                 let choice = draft.unlocked(&id)?;
-                if decision == EpisodeDecision::Rejected && choice.replacement_pending {
+                if decision == EpisodeDecision::Rejected
+                    && (choice.replacement_pending || choice.picture_hold_pending)
+                {
                     return Err(
-                        "Discard the staged replacement before rejecting its original shot".into(),
+                        "Discard the staged replacement or picture hold before rejecting its original shot".into(),
                     );
                 }
                 choice.decision = decision;
@@ -692,6 +772,45 @@ impl Document {
             EpisodeEdit::DiscardAllReplacements => {
                 draft.discard_replacements(None, episode.program.as_ref(), self.recordings())?;
             }
+            EpisodeEdit::SetPictureHold { id, hold } => {
+                let approved = episode
+                    .program
+                    .as_ref()
+                    .ok_or("Apply an approved episode before staging a picture hold")?;
+                let original = Self::approved_shot(approved, &id)?;
+                let choice = draft.unlocked(&id)?;
+                if choice.replacement_pending || choice.decision == EpisodeDecision::Rejected {
+                    return Err("Include the shot and resolve its staged source replacement before setting a picture hold".into());
+                }
+                if choice.clip.picture_hold == hold {
+                    return Err("The shot already has that picture hold".into());
+                }
+                choice.clip.picture_hold = hold;
+                choice.picture_hold_pending = original.picture_hold != hold;
+                choice.decision = if &choice.clip == original {
+                    EpisodeDecision::Accepted
+                } else {
+                    EpisodeDecision::Pending
+                };
+            }
+            EpisodeEdit::DiscardPictureHold { id } => {
+                let approved = episode
+                    .program
+                    .as_ref()
+                    .ok_or("The approved picture hold is unavailable")?;
+                let original = Self::approved_shot(approved, &id)?;
+                let choice = draft.unlocked(&id)?;
+                if !choice.picture_hold_pending {
+                    return Err("No staged picture hold to discard".into());
+                }
+                choice.clip.picture_hold = original.picture_hold;
+                choice.picture_hold_pending = false;
+                choice.decision = if &choice.clip == original {
+                    EpisodeDecision::Accepted
+                } else {
+                    EpisodeDecision::Pending
+                };
+            }
             EpisodeEdit::TrimSpeech { id, selection } => {
                 let evidence = self.speech_range(&selection)?;
                 let choice = draft.unlocked(&id)?;
@@ -718,11 +837,13 @@ impl Document {
                         source: evidence.source,
                         reason,
                         speed: None,
+                        picture_hold: None,
                         transition: EpisodeTransition::Cut,
                     },
                     decision: EpisodeDecision::Pending,
                     locked: false,
                     replacement_pending: false,
+                    picture_hold_pending: false,
                 });
             }
             EpisodeEdit::Move { id, index } => draft.move_to(&id, index)?,
@@ -746,10 +867,11 @@ impl Document {
             }
             EpisodeEdit::Apply => {
                 if draft.choices.iter().any(|choice| {
-                    choice.replacement_pending && choice.decision == EpisodeDecision::Rejected
+                    (choice.replacement_pending || choice.picture_hold_pending)
+                        && choice.decision == EpisodeDecision::Rejected
                 }) {
                     return Err(
-                        "Discard the staged replacement before rejecting its original shot".into(),
+                        "Discard the staged replacement or picture hold before rejecting its original shot".into(),
                     );
                 }
                 if draft
@@ -784,6 +906,7 @@ impl Document {
                 self.set_timeline(timeline)?;
                 for choice in &mut draft.choices {
                     choice.replacement_pending = false;
+                    choice.picture_hold_pending = false;
                 }
                 episode.program = Some(ApprovedEpisode {
                     brief: draft.brief.clone(),
@@ -801,7 +924,7 @@ impl Document {
         if draft
             .choices
             .iter()
-            .any(|choice| choice.replacement_pending)
+            .any(|choice| choice.replacement_pending || choice.picture_hold_pending)
         {
             let approved = episode
                 .program
@@ -817,6 +940,9 @@ impl Document {
                         clip.source
                             .clone_from(&Self::approved_shot(approved, &clip.id)?.source);
                     }
+                    if choice.picture_hold_pending {
+                        clip.picture_hold = Self::approved_shot(approved, &clip.id)?.picture_hold;
+                    }
                     Ok(clip)
                 })
                 .collect::<Result<Vec<_>, String>>()?;
@@ -824,7 +950,7 @@ impl Document {
                 timing::resolve(&draft.brief, originals.iter(), clock, self.recordings()).map_err(
                     |error| {
                         format!(
-                            "The draft would prevent discarding its staged replacements: {error}"
+                            "The draft would prevent discarding its staged source replacements or picture holds: {error}"
                         )
                     },
                 )?;
@@ -890,6 +1016,11 @@ impl EpisodeDraft {
         let choice = self.unlocked(id)?;
         if choice.replacement_pending {
             return Err("Use Replace source to adjust the staged replacement range".into());
+        }
+        if choice.picture_hold_pending || choice.clip.picture_hold.is_some() {
+            return Err(
+                "Clear or discard the picture hold before changing this shot's trim".into(),
+            );
         }
         let clip = &mut choice.clip;
         clip.source.start_us = start_us;

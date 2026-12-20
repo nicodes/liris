@@ -2693,7 +2693,9 @@ impl ProjectFile {
         };
         if !matches!(
             &edit,
-            EpisodeEdit::ReplaceSource { .. } | EpisodeEdit::Apply
+            EpisodeEdit::ReplaceSource { .. }
+                | EpisodeEdit::SetPictureHold { .. }
+                | EpisodeEdit::Apply
         ) {
             return self.update(Some(revision), ProjectEdit::Episode(Box::new(edit)));
         }
@@ -2733,7 +2735,7 @@ impl ProjectFile {
                 RecordingStatus::Unsafe => "could not be verified safely",
             };
             return Err(ProjectError::InvalidEdit(format!(
-                "Replacement recording {:?} {message}",
+                "Required episode recording {:?} {message}",
                 source.id
             )));
         }
@@ -3251,7 +3253,8 @@ impl ProjectFile {
                         .is_empty()
                 {
                     return Err(ProjectError::InvalidEdit(
-                        "Verify replacement media before editing or applying the draft".into(),
+                        "Verify the episode source media before editing or applying the draft"
+                            .into(),
                     ));
                 }
                 let mut edited = project.document.clone();

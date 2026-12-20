@@ -4,9 +4,11 @@ use std::{
     path::Path,
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use liris::{
     ProjectError, ProjectFile, Snapshot,
-    episode::{EpisodeEdit, EpisodeProposal},
+    episode::{EpisodeEdit, EpisodePictureHold, EpisodeProposal},
+    recordings::RecordingRoot,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,6 +18,7 @@ use crate::{Result, argument, option};
 pub(crate) const VERBS: &[&str] = &[
     "read-episode",
     "preview-episode",
+    "preview-episode-picture-hold",
     "save-episode-draft",
     "edit-episode-choice",
     "review-episode-draft",
@@ -27,8 +30,16 @@ pub(crate) const MAX_BODY: u64 = 256 * 1024;
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
     Read,
-    Preview { proposal: EpisodeProposal },
-    Edit { edit: EpisodeEdit },
+    Preview {
+        proposal: EpisodeProposal,
+    },
+    PreviewPictureHold {
+        id: String,
+        hold: EpisodePictureHold,
+    },
+    Edit {
+        edit: EpisodeEdit,
+    },
 }
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
@@ -41,13 +52,17 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             true,
             "Resolve a proposed cut against the current project without saving.",
         ),
+        "preview-episode-picture-hold" => (
+            true,
+            "Preview the selected still for a picture-only hold without saving the draft.",
+        ),
         "save-episode-draft" => (
             true,
             "Save an independent proposal for review without changing the timeline.",
         ),
         "edit-episode-choice" => (
             true,
-            "Accept, reject, trim, replace a linked source, reorder, add a centered dissolve, or lock a choice in the reviewed draft.",
+            "Accept, reject, trim, replace a linked source, reorder, add a centered dissolve, hold or clear a picture interval, or lock a choice in the reviewed draft.",
         ),
         "review-episode-draft" => (
             false,
@@ -70,7 +85,10 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             option("input", "json-file-or-stdin", false),
         ]);
     }
-    let media_option = matches!(verb, "edit-episode-choice" | "apply-episode");
+    let media_option = matches!(
+        verb,
+        "edit-episode-choice" | "apply-episode" | "preview-episode-picture-hold"
+    );
     if media_option {
         options.push(option("media-root", "local-directory", false));
     }
@@ -88,8 +106,11 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         vec![
             r#"liris video edit-episode-choice review.json --if-revision 3 --spec '{"action":"dissolve","id":"arrival","to":"room","frames":12}'"#.to_owned(),
             r#"liris video edit-episode-choice review.json --if-revision 4 --spec '{"action":"dissolve","id":"arrival","to":"room","frames":null}'"#.to_owned(),
+            r#"liris video edit-episode-choice review.json --if-revision 6 --spec '{"action":"set_picture_hold","id":"arrival","hold":{"start_frame":8,"end_frame":24,"picture_frame":7}}'"#.to_owned(),
             r#"liris video edit-episode-choice review.json --if-revision 5 --media-root recordings --spec '{"action":"replace_source","id":"arrival","source":{"recording":"alternate","start_us":500000,"end_us":1500000}}'"#.to_owned(),
         ]
+    } else if verb == "preview-episode-picture-hold" {
+        vec![r#"liris video preview-episode-picture-hold review.json --if-revision 6 --spec '{"id":"arrival","hold":{"start_frame":8,"end_frame":24,"picture_frame":7}}'"#.to_owned()]
     } else {
         vec![format!(
             "liris video {verb} review.json{}{}",
@@ -115,7 +136,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "arguments":[argument("project","project-file",true)],"options":options,"behavior":behavior,
         "examples":examples,
     });
-    if media_option {
+    if matches!(verb, "edit-episode-choice" | "apply-episode") {
         description["replacement"] = json!({
             "action":"replace_source",
             "source":{"recording":"linked-recording-id","start_us":"integer microseconds","end_us":"exclusive integer microseconds"},
@@ -124,6 +145,14 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             "discard":{"action":"discard_replacement","id":"arrival"},
             "discard_all":{"action":"discard_all_replacements"},
             "discard_behavior":"Restore the approved original source and its accepted decision. Discard a staged replacement before rejecting the original shot."
+        });
+    }
+    if matches!(verb, "edit-episode-choice" | "preview-episode-picture-hold") {
+        description["picture_hold"] = json!({
+            "hold":{"start_frame":"inclusive shot-relative output frame","end_frame":"exclusive shot-relative output frame","picture_frame":"shot-relative ordinary output frame to hold"},
+            "clear":{"action":"set_picture_hold","id":"arrival","hold":null},
+            "discard":{"action":"discard_picture_hold","id":"arrival"},
+            "audio":"Original narration, captions and source-linked graphics keep their normal playback time. Approve and apply the changed choice before it changes the program."
         });
     }
     Some(description)
@@ -147,7 +176,10 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             }
             "--media-root"
                 if media_root.is_none()
-                    && matches!(verb, "edit-episode-choice" | "apply-episode") =>
+                    && matches!(
+                        verb,
+                        "edit-episode-choice" | "apply-episode" | "preview-episode-picture-hold"
+                    ) =>
             {
                 media_root = Some(Path::new(&pair[1]));
             }
@@ -183,6 +215,20 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         ("preview-episode", Some(bytes)) => Request::Preview {
             proposal: proposal(bytes)?,
         },
+        ("preview-episode-picture-hold", Some(bytes)) => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Preview {
+                id: String,
+                hold: EpisodePictureHold,
+            }
+            let preview: Preview = serde_json::from_slice(&bytes)
+                .map_err(|error| format!("Invalid picture hold preview: {error}"))?;
+            Request::PreviewPictureHold {
+                id: preview.id,
+                hold: preview.hold,
+            }
+        }
         ("save-episode-draft", Some(bytes)) => Request::Edit {
             edit: EpisodeEdit::Save {
                 proposal: proposal(bytes)?,
@@ -198,13 +244,15 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                     | EpisodeEdit::ReplaceSource { .. }
                     | EpisodeEdit::DiscardReplacement { .. }
                     | EpisodeEdit::DiscardAllReplacements
+                    | EpisodeEdit::SetPictureHold { .. }
+                    | EpisodeEdit::DiscardPictureHold { .. }
                     | EpisodeEdit::TrimSpeech { .. }
                     | EpisodeEdit::StageSpeech { .. }
                     | EpisodeEdit::Move { .. }
                     | EpisodeEdit::Dissolve { .. }
                     | EpisodeEdit::Lock { .. }
             ) {
-                return Err("Expected a decide, trim, source replacement or discard, speech selection, move, dissolve, or lock edit".into());
+                return Err("Expected a decide, trim, source replacement or discard, picture hold, speech selection, move, dissolve, or lock edit".into());
             }
             Request::Edit { edit }
         }
@@ -251,6 +299,29 @@ pub(crate) fn execute(
             .preview_episode_proposal(&proposal)
             .map_err(invalid)?;
         return Ok(json!({"revision":snapshot.revision,"proposal":proposal,"preview":report}));
+    }
+    if let Request::PreviewPictureHold { id, hold } = request {
+        let revision = require_revision()?;
+        let root = match media_root {
+            Some(path) => RecordingRoot::new(path),
+            None => RecordingRoot::from_env(),
+        }
+        .map_err(invalid)?;
+        let preview = snapshot
+            .document
+            .preview_episode_picture_hold(&root, revision, &id, hold, &mut || false)
+            .map_err(invalid)?;
+        let current = project.read()?.revision;
+        if current != revision {
+            return Err(ProjectError::Conflict {
+                current_revision: current,
+            });
+        }
+        return Ok(json!({
+            "revision":revision,"id":id,"hold":hold,"recording":preview.source_recording,
+            "requested_source_time_us":format!("{}/{}",preview.requested_source_us_numerator,preview.requested_source_us_denominator),
+            "png":STANDARD.encode(preview.png)
+        }));
     }
     inspect(snapshot)
 }

@@ -66,7 +66,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "preview-episode-caption" => (
             false,
             " --frame N [--burn true|false] [--media-root DIR]",
-            "Show the original picture at an approved movie frame with an optional burned-in cue.",
+            "Show the approved picture, including a saved picture hold, with an optional burned-in cue.",
             "publication.json --frame 12 --burn true --media-root recordings --if-revision 7",
         ),
         _ => return None,
@@ -224,6 +224,9 @@ pub(crate) fn execute(
         guarded(file, revision)?;
         let mut value = json!({"revision":revision,"frame":result.frame,"source_recording":result.source_recording,"source_time_us":result.source_time_us,
             "cue":result.cue,"png":STANDARD.encode(result.png)});
+        if let Some(picture_frame) = result.held_picture_frame {
+            value["held_picture_frame"] = json!(picture_frame);
+        }
         if let Some(dissolve) = result.dissolve {
             value["dissolve"] = json!(dissolve);
         }

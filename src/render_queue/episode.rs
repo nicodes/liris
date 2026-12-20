@@ -678,6 +678,9 @@ fn render(
             check_cancel(&mut cancelled)?;
             let dissolve = program.dissolve_at(start);
             let mut end = (start + CHUNK_FRAMES).min(clip.end_frame);
+            if let Some(edge) = clip.hold_end_boundary(start) {
+                end = end.min(edge);
+            }
             if let Some(dissolve) = dissolve {
                 end = end
                     .min(dissolve.end_frame)

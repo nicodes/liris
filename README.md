@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: af84348014957b0ca88d6711db814f52b3ac1d7669550f80650be8c997aa7212 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4a2a038b7d2d18a4e6c096d6e97d182a8588877ce4f4878d9acfef8c0bfbd21c -->
 
 # Liris
 
@@ -3240,6 +3240,17 @@ To process an excerpt, add `--start-us` and `--end-us`. Rerun the same request t
 The `video transcribe-recording` command reports `chunk_edge_adjustments` when your local Whisper executable returns timestamps up to two seconds past the end of a decoded audio chunk. The report counts clipped and dropped segments and words. Resuming with the same audio range and cache returns the same counts. Imported transcripts and cache entries still need valid timestamps within their stated ranges.
 
 Automatic text, detected language and timestamps are estimates. Read the reopened transcript and check clipped speech against the recording before using it for captions.
+
+### Hold one picture while narration continues
+
+In **Video → Episode cut**, open **Picture hold** for a shot in an approved episode. Enter the first held frame, the first frame after the hold, and the shot frame to repeat. Use zero-based frame offsets from the start of the shot. Preview the still, save the hold, accept the changed choice and apply it. The original sound, captions and source-linked graphics keep their playback timing.
+
+```text
+liris video preview-episode-picture-hold cut.json --if-revision 7 --spec '{"id":"opening","hold":{"start_frame":8,"end_frame":24,"picture_frame":7}}'
+liris video edit-episode-choice cut.json --if-revision 7 --spec '{"action":"set_picture_hold","id":"opening","hold":{"start_frame":8,"end_frame":24,"picture_frame":7}}'
+```
+
+Choose **Clear picture hold** and approve the edit to restore motion. **Discard picture hold edit** restores the approved hold before reapproval. Clear a hold before changing the shot trim, replacing its source, or using the shot in a centered dissolve. Choose a hold interval outside protected picture moments.
 
 ### Review an episode cut
 
