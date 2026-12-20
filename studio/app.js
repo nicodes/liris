@@ -6381,6 +6381,7 @@ function idmlDialog() {
         <select id="idml-native-page" hidden></select>
         <img id="idml-native-preview" alt="Embedded InDesign preview" hidden>
         <button type="button" id="idml-native-download" hidden>Download preview PNG</button>
+        <button type="button" id="idml-native-stories">Review native text recovery</button>
         <ul id="idml-native-warnings"></ul>
       </section>
       <p id="idml-status" role="status" aria-live="polite" tabindex="-1"></p>
@@ -6401,7 +6402,7 @@ function syncIdmlDialog() {
   const stale = (session.action !== 'open' || session.preview) && session.revision !== doc.revision
   const placementBlocked = session.action === 'place' && Boolean(doc.publication)
   const needsConsent = Boolean(session.report?.warnings.length)
-  $('#idml-commit').textContent = session.preview ? 'Place flattened preview' :
+  $('#idml-commit').textContent = session.preview ? 'Place flattened preview' : session.nativeStories ? 'Open recovered text' :
     {open:'Open project',place:'Add publication',export:'Download IDML'}[session.action]
   $('#idml-commit').disabled = !(session.report || session.preview) || session.working || stale || placementBlocked ||
     (needsConsent && !$('#idml-consent').checked)
@@ -6409,6 +6410,8 @@ function syncIdmlDialog() {
   $('#idml-file').disabled = session.mutating
   $('#idml-native-page').disabled = session.mutating
   $('#idml-native-download').disabled = session.working || session.mutating
+  $('#idml-native-stories').hidden = session.action !== 'open'
+  $('#idml-native-stories').disabled = session.working || session.mutating
   $('#idml-recover').hidden = !session.file || !session.error || Boolean(session.native)
     || session.action==='export' || session.recover
   $('#idml-recover').disabled = session.working || session.mutating
@@ -6538,7 +6541,7 @@ async function preflightIdml() {
   $('#idml-status').textContent = 'Checking InDesign file…'
   syncIdmlDialog()
   try {
-    const inspection = session.page ? `/inspect-idml?page=${session.page}` :
+    const inspection = session.nativeStories ? '/inspect-indd-stories' : session.page ? `/inspect-idml?page=${session.page}` :
       session.recover ? '/inspect-idml?recover=true' : '/inspect-idml'
     const result = exporting ? await request(`${projectPrefix}/idml-info?revision=${session.revision}`,{signal:controller.signal}) :
       await request(inspection,idmlUpload(file,controller.signal))
@@ -6563,6 +6566,7 @@ async function preflightIdml() {
       if (session.error) {
         $('#idml-status').textContent = ''
         if (session.native) {
+          session.nativeStories = false
           session.page = session.native.preview_page
           showNativeInDesign(session.native)
         }
@@ -6616,7 +6620,8 @@ async function commitIdml(event) {
       $('#idml-dialog').close()
       say('InDesign preview placed as a raster layer.')
     } else if (action === 'open') {
-      const created = await request('/import-idml?' + new URLSearchParams(options),idmlUpload(file,controller.signal))
+      const route = session.nativeStories ? '/import-indd-stories' : '/import-idml'
+      const created = await request(route + '?' + new URLSearchParams(options),idmlUpload(file,controller.signal))
       const url = created.project?.url
       if (!/^\/projects\/[a-f0-9]{32}\/$/.test(url)) throw Error('Studio did not return a valid project.')
       location.assign(url + boardHash('canvas','page-1'))
@@ -6651,11 +6656,18 @@ function setupIdml() {
     idmlSession.native = null
     idmlSession.page = null
     idmlSession.recover = false
+    idmlSession.nativeStories = false
     preflightIdml()
   })
   $('#idml-recover').addEventListener('click',()=>{
     if (!idmlSession) return
     idmlSession.recover = true
+    preflightIdml()
+    focusControl($('#idml-status'))
+  })
+  $('#idml-native-stories').addEventListener('click',()=>{
+    if (!idmlSession) return
+    idmlSession.nativeStories = true
     preflightIdml()
     focusControl($('#idml-status'))
   })

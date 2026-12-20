@@ -12,6 +12,9 @@ use super::{
 
 mod export;
 mod import;
+mod native;
+
+pub use native::NativeInDesignProvenance;
 mod package;
 mod table;
 
@@ -216,6 +219,13 @@ impl PreparedIdml {
             return Err("Editable opening requires an IDML export. Use inspect-indd to review any embedded metadata and preview.".into());
         }
         import::read(bytes, recover).map(Self)
+    }
+
+    /// Recovers editable text and supported frame geometry from an approved native format profile.
+    pub fn read_native(bytes: &[u8]) -> Result<(Self, NativeInDesignProvenance), String> {
+        native::recover(bytes)
+            .map(|(layout, provenance)| (Self(layout), provenance))
+            .map_err(str::to_owned)
     }
 
     /// Returns supported item counts and all known conversion losses.

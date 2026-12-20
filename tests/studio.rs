@@ -13072,6 +13072,24 @@ fn studio_canvas_indd_preview_is_read_only_and_idml_paragraph_edits_are_guarded(
     .assert_status(422);
     assert_eq!(studio.get("/state").json(), before);
 
+    let native_story = support::idml::native_story_fixture();
+    let native_review = post("/inspect-indd-stories", &native_story, "Story.indt");
+    native_review.assert_status(200);
+    assert_eq!(native_review.json()["report"]["stories"], 1);
+    assert_eq!(
+        native_review.json()["native_provenance"]["stories"][0]["source_uid"],
+        4
+    );
+    post("/import-indd-stories", &native_story, "Story.indt").assert_status(400);
+    assert_eq!(studio.get("/state").json(), before);
+    post(
+        "/import-indd-stories?allow_loss=true",
+        &native_story,
+        "Story.indt",
+    )
+    .assert_status(201);
+    assert_eq!(studio.get("/state").json(), before);
+
     let idml = support::idml::paragraph_fixture(false);
     let info = post("/inspect-idml", &idml, "Tide.indd").json();
     assert_eq!(info["report"]["styled_paragraphs"], 2);

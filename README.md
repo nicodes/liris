@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 137dc037ba403507add7ca254d866af0fb0b7e18621f345eeeabf226768ff10f -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ddc12f965dfe76ad0f4f18824f5519d883da67c10608d608ebb7e6a4cef17c56 -->
 
 # Liris
 
@@ -1117,6 +1117,18 @@ liris canvas place-indd-preview book.json guide.indt proof --page 2 --x 24 --y 2
 The first command reports the default preview. A missing page fails without substituting another image. Use `-` as the PNG destination for standard output. Placement adds one raster layer at the saved image dimensions and can be undone in one step.
 
 For editable pages, open an IDML export from the source application. A file with an INDD extension that already contains an IDML package can also open for editing.
+
+### Recover editable text from a native template
+
+Use **Canvas → Projects → Open InDesign file → Review native text recovery**. For supported CS6 templates, the report lists source stories, text frames and rectangular placements that Canvas could verify. Some stories split into continuation parts. Check which frames are unplaced.
+
+```text
+liris canvas inspect-indd-stories sample.indt
+liris canvas import-indd-stories recovered.json sample.indt --allow-loss true
+liris canvas read-stories recovered.json
+```
+
+Inspect before accepting the listed losses. Opening makes a new project and leaves the source untouched. The editable text may have different line breaks, fonts or layout. Native recovery does not restore the full publication.
 
 ### Format part of a manuscript
 

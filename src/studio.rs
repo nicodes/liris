@@ -971,6 +971,8 @@ pub(super) fn help() -> Value {
         "open":"POST /import-idml[?allow_loss=true]",
         "place":"POST [PROJECT_PREFIX]/place-idml?revision=N[&allow_loss=true]",
         "inspect_export":"GET [PROJECT_PREFIX]/idml-info?revision=N",
+        "inspect_native_stories":"POST /inspect-indd-stories",
+        "import_native_stories":"POST /import-indd-stories?allow_loss=true",
         "export":"GET [PROJECT_PREFIX]/export.idml?revision=N[&allow_loss=true]",
         "upload_media": IDML_MEDIA
     });
@@ -3904,6 +3906,7 @@ enum Post {
     VectorPdf(vector_pdf::Import),
     DrawAnimation(draw_animation::Request),
     InspectIdml(Option<u32>, bool),
+    NativeIdmlStories(bool),
     InspectPenpot,
     SketchDesign(Option<bool>),
     ImportPenpot(bool),
@@ -4496,6 +4499,13 @@ impl Post {
                     Ok(Self::InspectIdml(Some(page), false))
                 }
             },
+            "/inspect-indd-stories" if query.is_none() => Ok(Self::NativeIdmlStories(false)),
+            "/import-indd-stories" if query == Some("allow_loss=true") => {
+                Ok(Self::NativeIdmlStories(true))
+            }
+            "/inspect-indd-stories" | "/import-indd-stories" => Err(ApiError::invalid(
+                "Native story inspection takes no options. Creating a new project requires allow_loss=true.",
+            )),
             "/import-idml" => {
                 let (allow_loss, recover) = idml_import_options(query)?;
                 Ok(Self::ImportIdml(allow_loss, recover))
@@ -7319,7 +7329,10 @@ where
             liris::PENPOT_MAX_BYTES,
             "Choose a Penpot package of at most 16 MiB",
         ),
-        Post::InspectIdml(..) | Post::ImportIdml(..) | Post::PlaceIdml(..) => (
+        Post::InspectIdml(..)
+        | Post::ImportIdml(..)
+        | Post::PlaceIdml(..)
+        | Post::NativeIdmlStories(_) => (
             IDML_MEDIA,
             liris::IDML_MAX_BYTES,
             "Choose an IDML package of at most 16 MiB",

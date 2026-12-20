@@ -25827,6 +25827,64 @@ fn canvas_idml_recovery_preserves_grouped_text_and_reviews_omitted_assets() {
 }
 
 #[test]
+fn canvas_native_indesign_recovers_only_live_stories_and_exact_rectangles() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("canvas", args);
+    let bytes = support::idml::native_story_fixture();
+    fs::write(workspace.0.join("story.indt"), &bytes).unwrap();
+
+    let inspected = canvas(&["inspect-indd-stories", "story.indt"]);
+    assert_eq!(inspected["report"]["pages"], 1);
+    assert_eq!(inspected["report"]["stories"], 1);
+    assert_eq!(inspected["report"]["frames"], 1);
+    assert_eq!(
+        inspected["native_provenance"]["stories"][0]["source_uid"],
+        4
+    );
+    assert_eq!(
+        inspected["native_provenance"]["stories"][0]["source_frame_uids"],
+        json!([8])
+    );
+    assert_eq!(
+        inspected["native_provenance"]["stories"][0]["recovered_frames"][0]["page"],
+        1
+    );
+    fails(&["import-indd-stories", PROJECT, "story.indt"]);
+    assert!(!workspace.0.join(PROJECT).exists());
+    canvas(&[
+        "import-indd-stories",
+        PROJECT,
+        "story.indt",
+        "--allow-loss",
+        "true",
+    ]);
+    let edited = canvas(&["read-stories", PROJECT]);
+    assert_eq!(edited["stories"][0]["text"], "Cove café\nNext line\n");
+    assert_eq!(edited["stories"][0]["frames"], json!(["idml-frame-1"]));
+    assert!(
+        (edited["frames"][0]["rect"]["x_mm"].as_f64().unwrap() - 12.0 * 25.4 / 72.0).abs() < 1e-8
+    );
+
+    let mut ambiguous = bytes.clone();
+    ambiguous[9 * 4096] = 1;
+    fs::write(workspace.0.join("ambiguous.indd"), ambiguous).unwrap();
+    fails(&["inspect-indd-stories", "ambiguous.indd"]);
+    let mut bad = bytes.clone();
+    bad[8 * 4096 + 132..8 * 4096 + 136].copy_from_slice(&u32::MAX.to_le_bytes());
+    fs::write(workspace.0.join("bad.indd"), bad).unwrap();
+    fails(&[
+        "import-indd-stories",
+        "bad.json",
+        "bad.indd",
+        "--allow-loss",
+        "true",
+    ]);
+    assert!(!workspace.0.join("bad.json").exists());
+    assert_eq!(fs::read(workspace.0.join("story.indt")).unwrap(), bytes);
+}
+
+#[test]
 fn canvas_indd_selects_active_master_and_recovers_only_the_requested_page() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 

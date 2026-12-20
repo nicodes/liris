@@ -60,6 +60,7 @@ impl Studio {
             | Post::RefreshPenpotLibrary(..)
             | Post::PlacePenpot(..)
             | Post::InspectIdml(..)
+            | Post::NativeIdmlStories(_)
             | Post::ImportIdml(..)
             | Post::PlaceIdml(..)
             | Post::ImportSvg
@@ -945,6 +946,28 @@ impl Studio {
                     Ok(json_reply(
                         StatusCode::OK,
                         json!({"revision":revision,"report":report,"collisions":collisions}),
+                    ))
+                }
+            }
+            Post::NativeIdmlStories(save) => {
+                let (prepared, provenance) =
+                    liris::PreparedIdml::read_native(&body).map_err(render_error)?;
+                let report = prepared.report();
+                if save {
+                    let document = prepared.document(true).map_err(render_error)?;
+                    let project = self.library.create(
+                        imported_title_with_extensions(filename, &[".indd", ".indt"]),
+                        document,
+                    )?;
+                    Ok(json_reply(
+                        StatusCode::CREATED,
+                        json!({"project":project,"report":report,"native_provenance":provenance}),
+                    ))
+                } else {
+                    prepared.validate().map_err(render_error)?;
+                    Ok(json_reply(
+                        StatusCode::OK,
+                        json!({"report":report,"native_provenance":provenance}),
                     ))
                 }
             }

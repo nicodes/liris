@@ -297,6 +297,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             !matches!(
                 verb,
                 "inspect-indd"
+                    | "inspect-indd-stories"
                     | "export-indd-preview"
                     | "inspect-idml"
                     | "inspect-penpot"
@@ -325,6 +326,8 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
                 !matches!(
                     verb,
                     "inspect-indd"
+                        | "inspect-indd-stories"
+                        | "import-indd-stories"
                         | "export-indd-preview"
                         | "inspect-idml"
                         | "import-idml"

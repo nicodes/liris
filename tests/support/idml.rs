@@ -270,3 +270,170 @@ pub fn recovery_fixture() -> Vec<u8> {
             .collect::<Vec<_>>(),
     )
 }
+
+/// An original single-map document with an exact rectangle and an unreferenced
+/// story object that must not appear in the recovered publication.
+pub fn native_story_fixture() -> Vec<u8> {
+    const PAGE: usize = 4096;
+    let mut source = vec![0; 13 * PAGE];
+    for index in 0..=1 {
+        let page = &mut source[index * PAGE..(index + 1) * PAGE];
+        page[..24].copy_from_slice(
+            b"\x06\x06\xed\xf5\xd8\x1d\x46\xe5\xbd\x31\xef\xe7\xfe\x74\xb7\x1dDOCUMENT",
+        );
+        page[24..33].copy_from_slice(b"\x01\x70\x0f\x00\x00\x08\x00\x00\x00");
+        page[264..272].copy_from_slice(&(7_u64 - index as u64).to_le_bytes());
+        page[280..284].copy_from_slice(&13_u32.to_le_bytes());
+    }
+    let words = |values: &[u32]| {
+        values
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    let doubles = |values: &[f64]| {
+        values
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    let chunk = |kind: u32, bytes: Vec<u8>| [words(&[kind, bytes.len() as u32]), bytes].concat();
+    let unicode = "Cove café\rNext line\r".encode_utf16().collect::<Vec<_>>();
+    let characters = unicode.len() as u32;
+    let text_run = [
+        (0x8000_u16 | characters as u16).to_le_bytes().to_vec(),
+        unicode
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect::<Vec<_>>(),
+    ]
+    .concat();
+    let block = [
+        words(&[0x202, 6]),
+        1_u16.to_le_bytes().to_vec(),
+        words(&[4 + text_run.len() as u32, characters]),
+        text_run,
+    ]
+    .concat();
+    let shape = [
+        words(&[1, 4]),
+        [(0.0, 0.0), (0.0, 60.0), (240.0, 60.0), (240.0, 0.0)]
+            .into_iter()
+            .flat_map(|(x, y)| [words(&[2]), doubles(&[x, y])].concat())
+            .collect::<Vec<_>>(),
+        vec![0, 0],
+    ]
+    .concat();
+    let objects = [
+        (
+            1,
+            0xe01,
+            [chunk(0x501, words(&[1, 2])), chunk(0x222, words(&[1, 4]))].concat(),
+        ),
+        (
+            2,
+            0x501,
+            chunk(0x56e, doubles(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])),
+        ),
+        (
+            3,
+            0x50f,
+            [
+                chunk(0x15b, words(&[2, 0, 0])),
+                chunk(0x5dd, doubles(&[0.0, 0.0, 612.0, 792.0])),
+                chunk(0x5cc, doubles(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])),
+            ]
+            .concat(),
+        ),
+        (
+            4,
+            0x201,
+            chunk(
+                0x223,
+                [
+                    words(&[characters]),
+                    0_u16.to_le_bytes().to_vec(),
+                    words(&[1, 6, 5]),
+                ]
+                .concat(),
+            ),
+        ),
+        (5, 0x228, chunk(0x205, words(&[4, 1, 8]))),
+        (
+            6,
+            0x234,
+            [
+                chunk(0x210, words(&[7, 4])),
+                chunk(
+                    0x261,
+                    [1_u16.to_le_bytes().to_vec(), words(&[characters, 7])].concat(),
+                ),
+            ]
+            .concat(),
+        ),
+        (7, 0xca18, chunk(0x262, block)),
+        (
+            8,
+            0x227,
+            [
+                chunk(0x220, words(&[5, 0])),
+                chunk(0x15b, words(&[2, 9, 0])),
+            ]
+            .concat(),
+        ),
+        (9, 0x263, chunk(0x15b, words(&[2, 10, 1, 8]))),
+        (
+            10,
+            0x6201,
+            [
+                chunk(0x15b, words(&[2, 11, 1, 9])),
+                chunk(0x151, doubles(&[1.0, 0.0, 0.0, 1.0, 12.0, 24.0])),
+                chunk(0x162b, shape),
+            ]
+            .concat(),
+        ),
+        (
+            11,
+            0x301,
+            [
+                chunk(0x303, words(&[2, 2, 1, 10])),
+                chunk(0x151, doubles(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])),
+            ]
+            .concat(),
+        ),
+        (99, 0x201, chunk(0x223, b"Unreferenced stale text".to_vec())),
+    ];
+    let mut leaf = words(&[(2 * objects.len()) as u32]);
+    let mut offset = 0;
+    source[12 * PAGE + 4060..12 * PAGE + 4064]
+        .copy_from_slice(&(objects.len() as u32).to_le_bytes());
+    for (index, (uid, class, body)) in objects.into_iter().enumerate() {
+        let slot = (index + 1) as u32;
+        leaf.extend(words(&[
+            0,
+            uid,
+            class,
+            0,
+            1,
+            uid,
+            (slot << 16) | body.len() as u32,
+            2,
+        ]));
+        let directory = 12 * PAGE + 4060 - 4 * slot as usize;
+        source[directory..directory + 4].copy_from_slice(&(offset as u32).to_le_bytes());
+        let base = 12 * PAGE + offset;
+        let length = (body.len() + 4) as u16;
+        source[base..base + 2].copy_from_slice(&length.to_le_bytes());
+        source[base + 2..base + 4].copy_from_slice(&(slot as u16).to_le_bytes());
+        source[base + 4..base + usize::from(length)].copy_from_slice(&body);
+        offset += usize::from(length);
+    }
+    source[10 * PAGE..10 * PAGE + leaf.len()].copy_from_slice(&leaf);
+    for (physical, kind, tag) in [(8, 5, 9), (10, 6, 1), (12, 9, 2)] {
+        let field = physical * PAGE + 4084;
+        source[field..field + 8].copy_from_slice(&words(&[kind, tag]));
+    }
+    source[8 * PAGE..8 * PAGE + 4].copy_from_slice(&986_u32.to_le_bytes());
+    source[8 * PAGE + 132..8 * PAGE + 140].copy_from_slice(&words(&[10, 12]));
+    source
+}

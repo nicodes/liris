@@ -49,6 +49,20 @@ pub(super) const COMMANDS: &[Command] = &[
         example: "book.json source.indd preview --x 24 --y 24 --if-revision 2",
     },
     Command {
+        verb: "inspect-indd-stories",
+        action: "inspect-native-stories",
+        arguments: &[("source", "indd-or-indt-file-or-stdin")],
+        flags: &[],
+        example: "book.indt",
+    },
+    Command {
+        verb: "import-indd-stories",
+        action: "import-native-stories",
+        arguments: &[("source", "indd-or-indt-file-or-stdin")],
+        flags: &[("allow-loss", "boolean", true, &["true"])],
+        example: "recovered.json book.indt --allow-loss true",
+    },
+    Command {
         verb: "inspect-idml",
         action: "inspect",
         arguments: &[SOURCE],
@@ -90,7 +104,7 @@ pub(crate) fn help() -> Value {
         "commands":COMMANDS.iter().map(|command|command.verb).collect::<Vec<_>>(),
         "maximum_bytes":IDML_MAX_BYTES,
         "media_type":MEDIA,
-        "scope":"Editable IDML publication pages, facing spreads, simple parent artwork, ordered text threads, named paragraph styles, uniform paragraph formatting, editable story tables, and top-level rectangle and ellipse artwork. INDD and INDT inspection reads bounded document XMP and lists embedded page previews. Recover a selected page as PNG or place it as a flattened raster reference. Native object conversion is unavailable.",
+        "scope":"Editable IDML publication pages, facing spreads, simple parent artwork, ordered text threads, named paragraph styles, uniform paragraph formatting, editable story tables, and top-level rectangle and ellipse artwork. INDD and INDT inspection reads bounded document XMP and lists embedded page previews. Recover a selected page as PNG or place it as a flattened raster reference. A separate explicitly approved native story recovery handles verified little-endian CS6 single-map saves only.",
         "losses":"Inspect source or project first. If the report contains warnings, exchange requires --allow-loss true. Normal exchange refuses unsupported graphics and thread links. Review --recover true to keep bounded editable text and supported page items while reporting losses and linked asset metadata. No external URI is opened. Unsafe ZIP paths are always refused.",
         "revision":"Placing IDML into an existing project is one undoable revision. The project must have no publication. Import creates a new project and output paths never overwrite existing files."
     })
@@ -127,6 +141,16 @@ pub(crate) fn inspect(verb: &str, args: &[String]) -> Result<Option<Value>> {
         return Ok(Some(
             json!({"output":output,"bytes":bytes,"page":report.preview_page,
             "width":preview.width,"height":preview.height,"editable":false}),
+        ));
+    }
+    if verb == "inspect-indd-stories" {
+        let [source] = args else {
+            return Err("Expected liris canvas inspect-indd-stories INPUT|-".into());
+        };
+        let (prepared, provenance) = PreparedIdml::read_native(&read_source(source)?)?;
+        prepared.validate()?;
+        return Ok(Some(
+            json!({"report":prepared.report(),"native_provenance":provenance}),
         ));
     }
     let (source, recover) = match args {
@@ -198,6 +222,28 @@ pub(super) fn run(
     mut options: Options<'_>,
     revision: Option<u64>,
 ) -> Result<Option<Value>> {
+    if command.action == "import-native-stories" {
+        if revision.is_some()
+            || options.remove("--allow-loss") != Some("true")
+            || !options.is_empty()
+        {
+            return Err(
+                "Native story recovery creates a new project and requires --allow-loss true".into(),
+            );
+        }
+        project
+            .check_new_destination()
+            .map_err(|error| error.to_string())?;
+        let (prepared, provenance) = PreparedIdml::read_native(&read_source(&args[0])?)?;
+        let report = prepared.report();
+        let saved = project
+            .create(prepared.document(true)?)
+            .map_err(|error| error.to_string())?;
+        return Ok(Some(
+            json!({"revision":saved.revision,"action":command.verb,"report":report,
+            "native_provenance":provenance}),
+        ));
+    }
     if command.action == "place-preview" {
         let revision = revision.ok_or("placing an InDesign preview requires --if-revision")?;
         let mut coordinate = |flag| -> Result<f64> {
