@@ -406,6 +406,7 @@ pub(super) fn help() -> Value {
         },
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N[&revision=N][&burn_captions=TRACK]",
         "draw_find_similar":"GET [PROJECT_PREFIX]/draw-find-similar?revision=N&id=ID&by=CRITERION",
+        "preview_draw_object_blend":"POST [PROJECT_PREFIX]/preview-draw-object-blend with revision, edit and optional board",
         "draw_scenes":{"stretch_preview":"GET [PROJECT_PREFIX]/draw-scene-stretch?revision=N&id=ID&frames=N[&frame=LOCAL]","read":"GET [PROJECT_PREFIX]/draw-scenes?revision=N[&id=ID][&step=previous|next]","preview":"GET [PROJECT_PREFIX]/symbols.svg?revision=N&frame=N","edits":"POST [PROJECT_PREFIX]/apply","example":{"op":"edit_draw_scene","edit":{"action":"create","id":"intro","name":"Intro","frames":12}}},
         "compositions":{"read":"GET [PROJECT_PREFIX]/compositions?revision=N","scope":"GET [PROJECT_PREFIX]/composition?revision=N&id=ID","preview":"GET [PROJECT_PREFIX]/symbols.svg?revision=N&symbol=ID&frame=N","edits":"POST [PROJECT_PREFIX]/apply","supports":crate::video::compositions::help()},
         "symbols":{"read":"GET [PROJECT_PREFIX]/symbols?revision=N","scope":"GET [PROJECT_PREFIX]/symbol?revision=N&id=ID","preview":"GET [PROJECT_PREFIX]/symbols.svg?revision=N[&symbol=ID][&frame=N][&board=ID]","edits":"POST [PROJECT_PREFIX]/apply","supports":crate::video::symbols::help()},
@@ -4337,6 +4338,7 @@ enum Post {
     PreviewEdit(Option<String>),
     PreviewUnpackComposition(Option<String>),
     PreviewDrawKeyShift(Option<String>),
+    PreviewDrawObjectBlend(Option<String>),
     PreviewRepair(Option<String>),
     PhotoPerspectivePreview(Option<String>),
     PhotoLensPreview(Option<String>),
@@ -5454,6 +5456,14 @@ impl Post {
                         ));
                     }
                     return Ok(Self::PreviewDrawKeyShift(id.map(str::to_owned)));
+                }
+                if operation == "preview-draw-object-blend" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid(
+                            "Draw object blend preview takes JSON options",
+                        ));
+                    }
+                    return Ok(Self::PreviewDrawObjectBlend(id.map(str::to_owned)));
                 }
                 if operation == "preview-unpack-composition" {
                     if query.is_some() {
@@ -7389,6 +7399,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/publication-artwork-batch.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/draw-object-blend.js" => (
+            include_bytes!("../studio/draw-object-blend.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/draw-shift-keys.js" => (
             include_bytes!("../studio/draw-shift-keys.js"),
             "text/javascript; charset=utf-8",
@@ -8263,6 +8277,11 @@ where
             JSON,
             liris::ACTION_MAX_BYTES + 16 * 1024,
             "Expected a bounded action recipe JSON request",
+        ),
+        Post::PreviewDrawObjectBlend(..) => (
+            JSON,
+            4096,
+            "Expected bounded Draw object blend preview options",
         ),
         Post::PreviewDrawKeyShift(..) => (
             JSON,

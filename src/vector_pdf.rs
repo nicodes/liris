@@ -131,6 +131,7 @@ impl PreparedVectorPdf {
         target.layers.append(&mut self.artwork.layers);
         target.groups.append(&mut self.artwork.groups);
         target.groups.push(Group {
+            object_blend: None,
             id: id.into(),
             members,
             transform: Matrix([1.0, 0.0, 0.0, 1.0, x, y]),

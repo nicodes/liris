@@ -5038,3 +5038,11 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #path-endpoints-dialog label:not([hidden]){display:grid;gap:4px;margin-bottom:6px;min-width:0}
 #path-endpoints-dialog select{width:100%;min-width:0}
 #path-endpoints-preview:not([hidden]){display:block;width:100%;height:112px;border:1px solid var(--line)}
+
+#object-blend-dialog{width:min(500px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;overflow-wrap:anywhere}
+#object-blend-dialog label{display:grid;gap:3px;margin:6px 0}
+#object-blend-dialog :is(input,select){width:100%;min-width:0}
+#object-blend-dialog fieldset{min-width:0;margin:6px 0}
+#object-blend-result{margin:8px 0}
+#object-blend-image{display:block;max-width:100%;max-height:200px;object-fit:contain}
+#object-blend-dialog button{min-height:32px}

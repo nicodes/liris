@@ -79,6 +79,8 @@ impl Matrix {
 pub(super) struct Group {
     pub(super) id: String,
     pub(super) members: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) object_blend: Option<crate::object_blend::ObjectBlend>,
     pub(super) transform: Matrix,
     pub(super) clip: Option<String>,
     #[serde(
@@ -253,7 +255,12 @@ impl<'a> Hierarchy<'a> {
         match self.nodes.get(id) {
             Some(Node::Layer(index)) => document.layers[*index].require_unlocked(),
             Some(Node::Group(index)) => {
-                for member in &document.groups[*index].members {
+                let group = &document.groups[*index];
+                let sources = group
+                    .object_blend
+                    .as_ref()
+                    .map_or(group.members.as_slice(), |blend| &blend.keys);
+                for member in sources {
                     self.unlocked(document, member)?;
                 }
                 Ok(())
@@ -411,6 +418,7 @@ impl Document {
             }
         }
         self.groups.push(Group {
+            object_blend: None,
             id,
             members,
             transform: Matrix::IDENTITY,

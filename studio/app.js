@@ -461,6 +461,7 @@ function mount() {
         <button type="button" data-action="scene-detection-open" aria-haspopup="dialog" hidden>Detect scene cuts…</button>
         <button type="button" data-action="point-track-open" aria-haspopup="dialog" hidden>Track point…</button>
         <button type="button" data-action="draw-perspective-open" aria-haspopup="dialog" hidden>Perspective grid…</button>
+        <button type="button" data-action="draw-object-blend-open" aria-haspopup="dialog" hidden>Object blend…</button>
         <button type="button" data-action="draw-compounds-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Compounds and Pathfinder…</button>
         <button type="button" data-action="canvas-components-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Components…</button>
         <button type="button" data-action="sketch-design-open" aria-haspopup="dialog" hidden>${icon('folder-open')}Open Sketch as project…</button>
@@ -851,7 +852,7 @@ function mount() {
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
       <button type="button" data-action="artwork-views-open" aria-haspopup="dialog"><span>Saved views…</span></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationPackageStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationPackageStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   ${pathEndpointsDialog()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
@@ -987,6 +988,15 @@ function mount() {
   setupPublicationIndex()
   setupPublicationRelink()
   PublicationArtworkBatch.mount()
+  DrawObjectBlend.setup({
+    context:()=>({project:projectPrefix,revision:doc?.revision,layers:doc?.layers ?? [],groups:doc?.groups ?? [],
+      board:activeBoard()?.id,selected:doc?.selection,picks:[...groupPicks],allowed:mode==='draw',canOpen:!busy&&!drag}),
+    request:(value,signal)=>request(projectPrefix+'/preview-draw-object-blend',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value),signal,
+    }),
+    apply:(edit,revision,onError)=>apply([{op:'object_blend',edit}],revision,onError),
+    focus:focusControl,
+  })
   drawCompoundPanel=setupDrawCompounds({
     ready:()=>mode==='draw'&&!busy&&!drag&&!pen,
     revision:()=>doc?.revision,
@@ -5302,6 +5312,7 @@ const finderButtons = {
   'publication-export': ['[data-action="publication-edition-menu"]','#publication-edition-dialog'],
   'draw-perspective': ['[data-action="draw-perspective-open"]','#draw-perspective-dialog'],
   'vector-appearance': ['[data-action="draw-appearance-open"]','#draw-appearance-dialog'],
+  'object-blend': ['[data-action="draw-object-blend-open"]','#object-blend-dialog'],
   'vector-compounds': ['[data-action="draw-compounds-open"]','#draw-compound-dialog'],
   'simplify-path': ['#path-simplify-open','#path-simplify-dialog'],
   'outline-stroke': ['#stroke-outline-open','#stroke-outline-dialog'],
@@ -6092,6 +6103,7 @@ function syncWorkspace() {
   $('#copy-selection').hidden = $('#paste-selection').hidden = !hasArtworkViewport()
   $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
   for (const action of ['place-smart', 'place-smart-stack', 'photo-layer-comps']) $('#project-menu [data-action="' + action + '"]').hidden = !photo
+  $('#project-menu [data-action="draw-object-blend-open"]').hidden = mode !== 'draw'
   $('#project-menu [data-action="draw-compounds-open"]').hidden = mode !== 'draw'
   $('#project-menu [data-action="artwork-views-open"]').hidden = !hasArtworkViewport()
   $('#project-menu [data-action="artwork-guides-open"]').hidden = !['draw','canvas'].includes(mode)
@@ -34587,6 +34599,7 @@ function update(next) {
   canvasComponentsPanel?.sync()
   canvasPenpotPanel?.sync()
   drawCompoundPanel?.sync()
+  DrawObjectBlend.sync()
   drawAppearancePanel?.sync()
   vectorPdfPanel?.update()
   drawAnimationImportPanel?.update()
@@ -36246,6 +36259,7 @@ document.addEventListener('click', async event => {
   else if (action === 'scene-detection-open') { $('#project-menu').hidePopover(); openSceneDetection() }
   else if (action === 'point-track-open') { $('#project-menu').hidePopover(); openPointTrack() }
   else if (action === 'draw-perspective-open') { $('#project-menu').hidePopover(); openDrawPerspective() }
+  else if (action === 'draw-object-blend-open') DrawObjectBlend.open(control)
   else if (action === 'draw-compounds-open') drawCompoundPanel?.open(control,value)
   else if (action === 'vector-pdf') vectorPdfPanel?.open(value,control)
   else if (action === 'draw-animation-import') drawAnimationImportPanel?.open(control)

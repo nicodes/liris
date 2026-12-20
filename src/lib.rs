@@ -95,8 +95,10 @@ mod gradient;
 mod gradient_presets;
 pub use gradient_presets::{GRADIENT_PRESET_MAX_BYTES, GradientPresetEdit, MAX_GRADIENT_PRESETS};
 mod groups;
+mod object_blend;
 use gradient::{Gradient, SvgPaintIds};
 pub use gradient::{MAX_GRADIENT_REPEATS, MAX_GRADIENT_STOPS};
+pub use object_blend::MAX_OBJECT_BLEND_STEPS;
 mod mov_import;
 pub use mov_import::MOV_IMPORT_MAX_BYTES;
 mod fcpxml;
@@ -1065,6 +1067,9 @@ enum FillRule {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
+    ObjectBlend {
+        edit: object_blend::ObjectBlendEdit,
+    },
     Appearance {
         edit: AppearanceEdit,
     },
@@ -2271,6 +2276,7 @@ impl Change {
             | Self::EditMotion { .. }
             | Self::EditExpression { .. }
             | Self::EditLayerComps { .. }
+            | Self::ObjectBlend { .. }
             | Self::EditPathEndpoints { .. } => None,
         }
     }
@@ -2405,6 +2411,7 @@ impl Document {
         let mut smart_work = 0;
         let mut component_guard = candidate.component_guard()?;
         let mut compound_guard = candidate.compound_guard()?;
+        let mut blend_guard = candidate.object_blend_guard()?;
         let mut compound_work = 0;
         let mut consolidated = false;
         let mut printed_audio = false;
@@ -2449,6 +2456,7 @@ impl Document {
                     }
                     Change::Group { members, .. } => self.resolve_member_selections(members)?,
                     Change::Compound { edit } => edit.resolve_initial(self)?,
+                    Change::ObjectBlend { edit } => edit.resolve_initial(self)?,
                     Change::Appearance { edit } => edit.resolve_initial(self)?,
                     Change::Boolean { members, .. } => self.resolve_member_selections(members)?,
                     Change::FitBoard {
@@ -2509,6 +2517,10 @@ impl Document {
                     candidate.guard_component_duplicate(id)?;
                     candidate.guard_compound_duplicate(id)?;
                 }
+                let blend_edit = matches!(&change, Change::ObjectBlend { .. });
+                if blend_edit {
+                    candidate.settle_object_blends(&blend_guard)?;
+                }
                 let affects_tracks = matches!(
                     &change,
                     Change::Delete { .. }
@@ -2521,6 +2533,7 @@ impl Document {
                         | Change::Unclip { .. }
                         | Change::Boolean { .. }
                         | Change::Compound { .. }
+                        | Change::ObjectBlend { .. }
                         | Change::Appearance { .. }
                         | Change::SetSpan { .. }
                         | Change::MoveSpan { .. }
@@ -2564,6 +2577,9 @@ impl Document {
                     &mut format_work,
                     &mut grid_recalculations,
                 )?;
+                if blend_edit {
+                    blend_guard = candidate.object_blend_guard()?;
+                }
                 candidate.validate_texture_decal_dependencies()?;
                 candidate.validate_hierarchy()?;
                 candidate.validate_compound_structure()?;
@@ -2606,6 +2622,7 @@ impl Document {
             candidate.reflow_frames(&mut frame_work)?;
             candidate.validate_hierarchy()?;
         }
+        candidate.settle_object_blends(&blend_guard)?;
         candidate.reconcile_layer_comps();
         candidate.retain_publication_references();
         candidate.retain_board_color_modes();
@@ -3015,6 +3032,7 @@ impl Document {
             Change::Publication { edit } => self.edit_publication(edit)?,
             Change::Compound { edit } => self.edit_compound(edit)?,
             Change::Appearance { edit } => self.edit_appearance(edit)?,
+            Change::ObjectBlend { edit } => self.edit_object_blend(edit)?,
             Change::Envelope { edit } => self.edit_envelope(edit)?,
             Change::Component { edit } => self.edit_component(edit, text_work)?,
             Change::Story { edit } => self.edit_publication_story(edit)?,
@@ -3880,6 +3898,7 @@ impl Document {
         self.components.validate(self)?;
         self.penpot_libraries.validate()?;
         self.validate_compound_structure()?;
+        self.validate_object_blends()?;
         self.validate_draw_appearance()?;
         self.validate_gradient_presets()?;
         self.validate_artboards()?;

@@ -28,6 +28,7 @@ mod markers_cli;
 mod master_cli;
 mod material_cli;
 mod material_sbs_cli;
+mod object_blend_cli;
 mod org_cli;
 mod path_cli;
 mod pdf_cli;
@@ -404,7 +405,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         return Ok(description);
     }
     if workspace == Workspace::Draw
-        && let Some(description) = compound_cli::describe(verb)
+        && let Some(description) = object_blend_cli::describe(verb)
+            .or_else(|| compound_cli::describe(verb))
             .or_else(|| envelope_cli::describe(verb))
             .or_else(|| appearance_cli::describe(verb))
             .or_else(|| vector_pdf_cli::describe(verb))
@@ -4357,6 +4359,7 @@ fn command_verbs(workspace: Workspace) -> impl Iterator<Item = &'static str> {
         .chain(canvas::publication::verbs().filter(move |_| workspace == Workspace::Canvas))
         .chain(
             compound_cli::verbs()
+                .chain(object_blend_cli::VERBS.iter().copied())
                 .chain(envelope_cli::verbs())
                 .chain(appearance_cli::verbs())
                 .chain(vector_pdf_cli::VERBS.iter().copied())
@@ -5743,6 +5746,7 @@ fn run() -> Result<Option<Value>> {
                     && gradient_presets_cli::verbs().any(|value| value == verb)
                 || workspace == Workspace::Draw
                     && compound_cli::verbs()
+                        .chain(object_blend_cli::VERBS.iter().copied())
                         .chain(envelope_cli::verbs())
                         .chain(appearance_cli::verbs())
                         .chain(vector_pdf_cli::VERBS.iter().copied())
@@ -6085,6 +6089,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Draw && envelope_cli::verbs().any(|verb| verb == op) {
         return envelope_cli::run(&op, &project, &input);
+    }
+    if workspace == Workspace::Draw && object_blend_cli::VERBS.contains(&op.as_str()) {
+        return object_blend_cli::run(&project, &op, &input);
     }
     if workspace == Workspace::Draw && compound_cli::verbs().any(|verb| verb == op) {
         return compound_cli::run(&op, &project, &input);

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 669a66d74f715e2481dc6101d94b2bff4d528009eeef08c40d2be339de4806e3 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: db4fafac7e8f1f9c141de424099fe594a9b19b4bd1aecbf3744501d57a5e1dd2 -->
 
 # Liris
 
@@ -2637,6 +2637,18 @@ liris video render scene.json timed.png --format apng
 Use `--ease` for all values supplied by the same command. Use `--easing` instead for a map of specific channels. A map can also update an existing key without resending its value. Use the same `easing` object in a `set_key` batch edit. Omitting a curve preserves its current setting. Setting `linear` clears it. Removing a key removes its outgoing curve.
 
 Choose `linear` for constant speed, `hold` to keep the first value until the next key, `ease-in` for a slow start, `ease-out` for a slow finish or `ease-in-out` for both. A custom cubic Bézier curve takes four numbers `[x1,y1,x2,y2]` between 0 and 1. The horizontal axis represents elapsed time and the vertical axis represents progress toward the next value.
+
+### Blend two editable shapes
+
+In Draw, choose **Projects → Object blend**. Choose two adjacent, ungrouped shapes with solid fills and set 1–32 intermediate steps. Use two rectangles, two ellipses, or two paths with matching commands and fill rule. Preview the result before applying. The two endpoints remain editable. The intervening steps follow supported position, size, shape and fill changes.
+
+```text
+liris draw preview-object-blend artwork.json blend left right --steps 3 --if-revision 2
+liris draw make-object-blend artwork.json blend left right --steps 3 --if-revision 2
+liris draw set-object-blend artwork.json blend --steps 5 --if-revision 3
+```
+
+Use **Release originals** to drop the intermediates and keep the endpoints. Use **Expand to editable art** to keep the whole blend as ordinary editable artwork. The native project retains the live blend. SVG, PNG and vector PDF use its current rendering. This workflow uses straight, evenly spaced, solid-filled shapes without strokes.
 
 ### Tween between shapes
 

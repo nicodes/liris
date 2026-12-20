@@ -59,6 +59,7 @@ impl Studio {
             | Post::Prototype(..)
             | Post::PreviewEdit(..)
             | Post::PreviewDrawKeyShift(..)
+            | Post::PreviewDrawObjectBlend(..)
             | Post::PreviewUnpackComposition(..) => self.post_artwork(action, body),
             Post::AssetLink(..)
             | Post::SketchDesign(..)
@@ -886,6 +887,25 @@ impl Studio {
                 }
                 .map_err(render_error)?;
                 Ok(json_reply(StatusCode::OK, output))
+            }
+            Post::PreviewDrawObjectBlend(project) => {
+                let request: crate::object_blend_cli::PreviewRequest =
+                    decode(&body, "Invalid Draw object blend preview")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != request.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let mut report = snapshot
+                    .document
+                    .preview_draw_object_blend(request.edit, request.board.as_deref())
+                    .map_err(render_error)?;
+                report["revision"] = json!(snapshot.revision);
+                Ok(json_reply(StatusCode::OK, report))
             }
             Post::PreviewDrawKeyShift(project) => {
                 let (_, path) = self.map_project(project.as_deref())?;

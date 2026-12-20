@@ -529,6 +529,7 @@ impl Build {
                 return Ok(None);
             }
             self.doc.groups.push(Group {
+                object_blend: None,
                 id: native.clone(),
                 members,
                 transform: Matrix::IDENTITY,
@@ -1076,6 +1077,7 @@ impl Build {
             ..original.clone()
         };
         doc.groups.push(Group {
+            object_blend: None,
             id: root_node,
             visible: true,
             opacity: 1.0,

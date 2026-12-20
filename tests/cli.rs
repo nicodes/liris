@@ -43962,3 +43962,302 @@ fn draw_path_endpoint_join_is_guarded_and_undo_restores_both_layers() {
         "M 0 0 C 4 5 8 6 12 8"
     );
 }
+
+#[test]
+fn draw_object_blends_preserve_endpoints_and_match_svg_png_and_pdf() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    draw(&["new", PROJECT, "--width", "192", "--height", "120"]);
+    for (id, x, y, width, height, fill) in [
+        ("left", "12", "20", "24", "20", "#e03852"),
+        ("right", "136", "56", "36", "32", "#256bdc"),
+    ] {
+        draw(&[
+            "create",
+            PROJECT,
+            "rectangle",
+            id,
+            "--x",
+            x,
+            "--y",
+            y,
+            "--width",
+            width,
+            "--height",
+            height,
+            "--fill",
+            fill,
+        ]);
+    }
+    let original = workspace.0.join(PROJECT);
+    let bytes = fs::read(&original).unwrap();
+    let preview = draw(&[
+        "preview-object-blend",
+        PROJECT,
+        "fade",
+        "left",
+        "right",
+        "--steps",
+        "3",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(fs::read(&original).unwrap(), bytes);
+    let geometry = &preview["blends"][0]["geometry"];
+    assert_eq!(preview["blends"][0]["keys"], json!(["left", "right"]));
+    assert_eq!(geometry[2]["fill"], "#835297");
+    assert_eq!(geometry[2]["x"], 74.0);
+    assert_eq!(geometry[2]["y"], 38.0);
+    assert_eq!(geometry[2]["width"], 30.0);
+    assert_eq!(geometry[2]["height"], 26.0);
+    assert!(preview["svg"].as_str().unwrap().contains("#b14575"));
+    draw(&[
+        "make-object-blend",
+        PROJECT,
+        "fade",
+        "left",
+        "right",
+        "--steps",
+        "3",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(workspace.inspect()["selection"], "left");
+    assert_eq!(
+        draw(&[
+            "read-object-blends",
+            PROJECT,
+            "@selection",
+            "--if-revision",
+            "3"
+        ])["blends"][0]["id"],
+        "fade"
+    );
+    let stale = fs::read(&original).unwrap();
+    workspace.workspace_fails(
+        "draw",
+        &[
+            "set-object-blend",
+            PROJECT,
+            "fade",
+            "--steps",
+            "5",
+            "--if-revision",
+            "2",
+        ],
+    );
+    workspace.workspace_fails(
+        "draw",
+        &[
+            "apply",
+            PROJECT,
+            r#"[{"op":"set","id":"fade-step-1","locked":false}]"#,
+            "--if-revision",
+            "3",
+        ],
+    );
+    workspace.workspace_fails(
+        "draw",
+        &[
+            "apply",
+            PROJECT,
+            r#"[{"op":"ungroup","id":"fade"}]"#,
+            "--if-revision",
+            "3",
+        ],
+    );
+    workspace.workspace_fails(
+        "draw",
+        &[
+            "set",
+            PROJECT,
+            "right",
+            "--fill",
+            "none",
+            "--if-revision",
+            "3",
+        ],
+    );
+    assert_eq!(fs::read(&original).unwrap(), stale);
+    draw(&[
+        "set-object-blend",
+        PROJECT,
+        "fade",
+        "--steps",
+        "5",
+        "--if-revision",
+        "3",
+    ]);
+    let read = draw(&["read-object-blends", PROJECT, "fade", "--if-revision", "4"]);
+    let steps = read["blends"][0]["geometry"].as_array().unwrap();
+    assert_eq!(steps.len(), 7);
+    assert_eq!(steps[1]["id"], "fade-step-1");
+    let mut forged: Value = serde_json::from_slice(&fs::read(&original).unwrap()).unwrap();
+    let generated = forged["document"]["layers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|layer| layer["id"] == "fade-step-1")
+        .unwrap();
+    generated["fill"] = json!("#000");
+    fs::write(workspace.0.join("forged.json"), forged.to_string()).unwrap();
+    workspace.workspace_fails("draw", &["inspect", "forged.json"]);
+    draw(&[
+        "set",
+        PROJECT,
+        "left",
+        "--fill",
+        "#ff0000",
+        "--if-revision",
+        "4",
+    ]);
+    let edited = draw(&["read-object-blends", PROJECT, "fade", "--if-revision", "5"]);
+    assert_eq!(edited["blends"][0]["geometry"][3]["fill"], "#92366e");
+    for (verb, name) in [
+        ("export", "live.svg"),
+        ("render", "live.png"),
+        ("export-vector-pdf", "live.pdf"),
+    ] {
+        draw(&[verb, PROJECT, name, "--if-revision", "5"]);
+    }
+    draw(&["expand-object-blend", PROJECT, "fade", "--if-revision", "5"]);
+    assert_eq!(
+        draw(&["read-object-blends", PROJECT, "--if-revision", "6"])["blends"],
+        json!([])
+    );
+    for (verb, name, ext) in [
+        ("export", "expanded.svg", "svg"),
+        ("render", "expanded.png", "png"),
+        ("export-vector-pdf", "expanded.pdf", "pdf"),
+    ] {
+        draw(&[verb, PROJECT, name, "--if-revision", "6"]);
+        assert_eq!(
+            fs::read(workspace.0.join(name)).unwrap(),
+            fs::read(workspace.0.join(format!("live.{ext}"))).unwrap()
+        );
+    }
+    draw(&["undo", PROJECT, "--if-revision", "6"]);
+    draw(&[
+        "release-object-blend",
+        PROJECT,
+        "fade",
+        "--if-revision",
+        "7",
+    ]);
+    let endpoints = draw(&["inspect", PROJECT])["layers"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        endpoints
+            .iter()
+            .map(|l| l["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["left", "right"]
+    );
+    assert_eq!(endpoints[0]["fill"], "#ff0000");
+}
+
+#[test]
+fn draw_object_blend_paths_and_nested_endpoints_are_validated() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    draw(&["new", PROJECT, "--width", "160", "--height", "80"]);
+    for (id, x, shape) in [
+        ("start", "5", "M 0 0 L 20 0 L 10 20 Z"),
+        ("end", "100", "M 0 4 L 20 0 L 20 19 Z"),
+    ] {
+        draw(&[
+            "create", PROJECT, "path", id, "--x", x, "--y", "10", "--width", "20", "--height",
+            "20", "--d", shape, "--fill", "#678",
+        ]);
+    }
+    draw(&[
+        "make-object-blend",
+        PROJECT,
+        "steps",
+        "start",
+        "end",
+        "--steps",
+        "2",
+        "--if-revision",
+        "2",
+    ]);
+    let saved = workspace.0.join(PROJECT);
+    let before = fs::read(&saved).unwrap();
+    workspace.workspace_fails(
+        "draw",
+        &[
+            "set",
+            PROJECT,
+            "end",
+            "--d",
+            "M 0 0 C 1 2 3 4 5 6 Z",
+            "--if-revision",
+            "3",
+        ],
+    );
+    assert_eq!(fs::read(&saved).unwrap(), before);
+    draw(&[
+        "expand-object-blend",
+        PROJECT,
+        "steps",
+        "--if-revision",
+        "3",
+    ]);
+    for id in ["steps-step-1", "steps-step-2"] {
+        assert!(
+            draw(&["points", PROJECT, id])["points"]
+                .as_array()
+                .is_some()
+        );
+    }
+    workspace.workspace_fails(
+        "draw",
+        &[
+            "make-object-blend",
+            PROJECT,
+            "nested",
+            "start",
+            "end",
+            "--steps",
+            "2",
+            "--if-revision",
+            "4",
+        ],
+    );
+}
+
+#[test]
+fn draw_object_blend_rehomes_selection_when_a_step_disappears() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    workspace.ok(&["apply", PROJECT, r##"[
+        {"op":"create","id":"a","kind":"ellipse","x":5,"y":10,"width":9,"height":9,"fill":"#332244"},
+        {"op":"create","id":"b","kind":"ellipse","x":90,"y":55,"width":18,"height":9,"fill":"#4455aa"}
+    ]"##]);
+    workspace.ok(&[
+        "make-object-blend",
+        PROJECT,
+        "fade",
+        "a",
+        "b",
+        "--steps",
+        "3",
+        "--if-revision",
+        "1",
+    ]);
+    workspace.ok(&["select", PROJECT, "fade-step-3", "--if-revision", "2"]);
+    workspace.ok(&[
+        "set-object-blend",
+        PROJECT,
+        "@selection",
+        "--steps",
+        "1",
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(workspace.inspect()["selection"], "a");
+    workspace.ok(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(workspace.inspect()["selection"], "fade-step-3");
+}

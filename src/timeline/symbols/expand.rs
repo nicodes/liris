@@ -146,6 +146,7 @@ pub(super) fn group_from_instance(
     clip: Option<String>,
 ) -> Group {
     Group {
+        object_blend: None,
         id: layer.id,
         members,
         transform,

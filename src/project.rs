@@ -3137,6 +3137,15 @@ impl ProjectFile {
                 project.commit_document(candidate, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::ObjectBlend { .. }))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Draw object blend editing requires an expected revision".into(),
+                    ));
+                }
                 if changes
                     .iter()
                     .any(|change| matches!(change, Change::EditPhotoCatalogFields { .. }))
