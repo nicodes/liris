@@ -31,7 +31,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             "arguments":[argument("project","project-file",true),argument("job_id","episode-render-job-id",true)],
             "options":[option("media-root","local-directory (defaults to LIRIS_MEDIA_ROOT)",false),
                 option("candidate","downloaded-local-mp4-copy",false),option("caption-timing","bounded-json-array",false)],
-            "behavior":"Verify the approved revision, original identities, download bytes, and fully decoded picture and sound against the delivery preset.",
+            "behavior":"Verify the approved revision, original identities, download bytes, and fully decoded picture and sound against the delivery preset. Reports advisory whole-master post-encode loudness and true peak against any saved mix references.",
             "examples":["liris video verify-episode-delivery review.json JOB_ID --candidate downloaded.mp4"],
             "caption_timing":[{"id":"cue-1","start_us":100_000,"end_us":800_000}],
         })),

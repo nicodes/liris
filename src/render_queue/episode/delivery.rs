@@ -1,6 +1,9 @@
 use std::{collections::BTreeSet, io::Seek};
 
-use crate::recordings::{RecordingStatus, same_recording_file};
+use crate::{
+    episode::audio::MixSettings,
+    recordings::{RecordingStatus, same_recording_file},
+};
 use serde_json::{Value, json};
 
 use super::*;
@@ -44,6 +47,7 @@ pub struct DeliveryReport {
     pub decode: Option<DeliveryDecode>,
     pub checks: Vec<DeliveryCheck>,
     pub warnings: Vec<String>,
+    pub audio_meter: DeliveryAudioMeter,
     pub captions: Option<DeliveryCaptionReport>,
 }
 
@@ -51,6 +55,7 @@ pub struct DeliveryDownload {
     pub filename: String,
     pub bytes: u64,
     pub file: File,
+    pub(super) identity: fs::Metadata,
 }
 
 impl EpisodeRenderQueue {
@@ -61,6 +66,17 @@ impl EpisodeRenderQueue {
         candidate: Option<&Path>,
         root: Option<&RecordingRoot>,
         cues: Option<&[DeliveryCaptionCue]>,
+    ) -> Result<DeliveryReport, String> {
+        self.verify_delivery_with_cancel(id, candidate, root, cues, &mut || false)
+    }
+
+    pub(super) fn verify_delivery_with_cancel(
+        &self,
+        id: &str,
+        candidate: Option<&Path>,
+        root: Option<&RecordingRoot>,
+        cues: Option<&[DeliveryCaptionCue]>,
+        cancelled: &mut impl FnMut() -> bool,
     ) -> Result<DeliveryReport, String> {
         let folder = self.path(id)?;
         let job = load(&folder, id)?;
@@ -130,24 +146,62 @@ impl EpisodeRenderQueue {
         }
         let mut sha256 = None;
         let mut decode = None;
+        let targets = document.episode_audio().map(|settings| &settings.mix);
+        let mut audio_meter = DeliveryAudioMeter::unavailable(
+            targets,
+            "An unchanged master matching the render receipt is required to measure encoded audio.",
+        );
         match open_regular(&candidate) {
             Ok((mut file, identity)) => match fingerprint_open(&mut file, &identity) {
                 Ok(fingerprint) => {
+                    let matches_master = fingerprint == master.artifact;
                     checks.push(DeliveryCheck::new(
                         "output_identity",
-                        fingerprint == master.artifact,
+                        matches_master,
                         "The candidate bytes must match the inspected master.",
                     ));
                     sha256 = Some(fingerprint.sha256);
-                    match CodecTools::discover().and_then(|tools| {
-                        tools.verify_episode_delivery(&mut file, &program, size(&document)?)
-                    }) {
-                        Ok(result) => decode = Some(result),
-                        Err(error) => checks.push(DeliveryCheck::new("decode", false, error)),
+                    match CodecTools::discover() {
+                        Ok(tools) => match size(&document).and_then(|size| {
+                            tools.verify_episode_delivery(&mut file, &program, size, cancelled)
+                        }) {
+                            Ok(result) => {
+                                if matches_master {
+                                    audio_meter = measure_delivery_audio(
+                                        Ok(&tools),
+                                        &mut file,
+                                        &identity,
+                                        program.sample_count,
+                                        Some(&result),
+                                        targets,
+                                        cancelled,
+                                    );
+                                }
+                                decode = Some(result);
+                            }
+                            Err(error) => {
+                                if matches_master {
+                                    audio_meter = DeliveryAudioMeter::unavailable(targets, &error);
+                                }
+                                checks.push(DeliveryCheck::new("decode", false, error));
+                            }
+                        },
+                        Err(error) => {
+                            if matches_master {
+                                audio_meter = DeliveryAudioMeter::unavailable(targets, &error);
+                            }
+                            checks.push(DeliveryCheck::new("decode", false, error));
+                        }
                     }
                     let unchanged = file
                         .metadata()
                         .is_ok_and(|after| same_recording_file(&identity, &after));
+                    if !unchanged {
+                        audio_meter = DeliveryAudioMeter::unavailable(
+                            targets,
+                            "The master changed while it was open.",
+                        );
+                    }
                     checks.push(DeliveryCheck::new(
                         "stable_file",
                         unchanged,
@@ -175,6 +229,7 @@ impl EpisodeRenderQueue {
             decode,
             checks,
             warnings,
+            audio_meter,
             captions,
         })
     }
@@ -195,8 +250,40 @@ impl EpisodeRenderQueue {
             filename: job.filename,
             bytes: expected.bytes,
             file,
+            identity,
         })
     }
+}
+
+pub(super) fn measure_delivery_audio(
+    tools: Result<&CodecTools, String>,
+    file: &mut File,
+    identity: &fs::Metadata,
+    samples: u64,
+    decoded: Option<&DeliveryDecode>,
+    targets: Option<&MixSettings>,
+    cancelled: &mut impl FnMut() -> bool,
+) -> DeliveryAudioMeter {
+    let stable = |file: &File| {
+        file.metadata()
+            .is_ok_and(|now| same_recording_file(identity, &now))
+    };
+    if !stable(file) {
+        return DeliveryAudioMeter::unavailable(
+            targets,
+            "The master changed before audio metering.",
+        );
+    }
+    let meter = tools.and_then(|tools| {
+        tools.measure_episode_delivery(file, samples, decoded, targets, cancelled)
+    });
+    if !stable(file) {
+        return DeliveryAudioMeter::unavailable(
+            targets,
+            "The master changed while measuring encoded audio.",
+        );
+    }
+    meter.unwrap_or_else(|error| DeliveryAudioMeter::unavailable(targets, error))
 }
 
 pub(super) fn pinned_document(folder: &Path, job: &EpisodeRenderJob) -> Result<Document, String> {

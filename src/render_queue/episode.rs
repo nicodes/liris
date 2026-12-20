@@ -29,7 +29,9 @@ use crate::{
 };
 
 pub use crate::codecs::episode::EpisodeMediaInspection;
-pub use crate::codecs::episode_delivery::{DeliveryCheck, DeliveryDecode};
+pub use crate::codecs::episode_delivery::{
+    DeliveryAudioMeter, DeliveryAudioWarning, DeliveryCheck, DeliveryDecode,
+};
 pub use delivery::{
     DeliveryCaptionCue, DeliveryCaptionReport, DeliveryDownload, DeliveryReport, delivery_preset,
 };

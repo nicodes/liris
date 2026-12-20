@@ -45,9 +45,10 @@ const EpisodeAudioStudio = (() => {
             ${dynamics('duck_',-24,4,20,250)}
           </fieldset>
           <div class="episode-audio-fields">
-            ${number('Loudness target (LUFS)','loudness',-14,-36,-5)}
-            ${number('True peak target (dBTP)','peak',-1,-12,0)}
+            ${number('Loudness reference (LUFS)','loudness',-14,-36,-5)}
+            ${number('True peak reference (dBTP)','peak',-1,-12,0)}
           </div>
+          <p class="muted">References guide meter readings in preview and delivery verification. Setting them does not change the audio level.</p>
         </fieldset>
         <div class="episode-actions">
           <button type="submit" value="save">Save audio settings</button>

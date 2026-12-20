@@ -60,6 +60,7 @@ pub(super) fn download_episode(
         filename,
         bytes,
         file,
+        ..
     } = download;
     let mut reply = attachment("video/mp4", Bytes::new(), &filename)?;
     let length = HeaderValue::from_str(&bytes.to_string()).map_err(ApiError::unavailable)?;

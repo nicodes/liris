@@ -166,6 +166,21 @@ const EpisodeRenderStudio = (() => {
     }
   }
 
+  function audioMeter(data) {
+    if (!data) return []
+    const format = (reading,unit) => reading==null ? 'Unavailable' : `${reading.toFixed(1)} ${unit}`
+    const rows = [
+      data.status==='silent' ? 'Encoded audio is silent.'
+        : `Encoded audio · ${format(data.integrated_lufs,'LUFS')} integrated · ${format(data.true_peak_dbtp,'dBTP')} true peak`,
+    ]
+    if (data.target_lufs!=null && data.target_true_peak_dbtp!=null) {
+      const delta = data.loudness_delta_lu
+      const difference = delta==null ? '' : ` · ${delta>=0?'+' : ''}${delta.toFixed(1)} LU`
+      rows.push(`Meter references · ${format(data.target_lufs,'LUFS')} · ${format(data.target_true_peak_dbtp,'dBTP')}${difference}`)
+    }
+    return [...rows,...data.warnings.map(warning=>warning.detail)].map(text=>node('p',text))
+  }
+
   function packageReport(data) {
     const status = data.exported ? `Package saved in ${data.folder}.`
       : data.ready ? `Ready to export revision ${data.revision} to ${data.folder}.`
@@ -179,7 +194,7 @@ const EpisodeRenderStudio = (() => {
       ...data.warnings,
     ]
     list.append(...entries.map(text=>node('li',text)))
-    el('package-report').replaceChildren(node('p',status),list)
+    el('package-report').replaceChildren(node('p',status),...audioMeter(data.audio_meter),list)
   }
 
   function verification(data) {
@@ -189,7 +204,7 @@ const EpisodeRenderStudio = (() => {
       : `A delivery check failed for revision ${data.revision}.`)
     const list = node('ul')
     list.append(...checks.map(check=>node('li',`${check.passed?'Passed':'Failed'} · ${check.detail}`)))
-    content.replaceChildren(result,list,...data.warnings.map(warning=>node('p',warning)))
+    content.replaceChildren(result,...audioMeter(data.audio_meter),list,...data.warnings.map(warning=>node('p',warning)))
     el('delivery').hidden = false
   }
 

@@ -104,7 +104,7 @@ impl Peak {
 }
 
 #[derive(Default)]
-pub(super) struct Meter {
+pub(crate) struct Meter {
     shelf: [Biquad; 2],
     high_pass: [Biquad; 2],
     peak: Peak,
@@ -117,7 +117,7 @@ pub(super) struct Meter {
 }
 
 impl Meter {
-    pub(super) fn frame(&mut self, stereo: [f64; 2], clipped: u64) {
+    pub(crate) fn frame(&mut self, stereo: [f64; 2], clipped: u64) {
         self.clipped += clipped;
         self.peak.frame(stereo);
         for (i, sample) in stereo.into_iter().enumerate() {
@@ -149,7 +149,7 @@ impl Meter {
         }
     }
 
-    pub(super) fn report(
+    pub(crate) fn report(
         &self,
         target_lufs: f64,
         target_true_peak_dbtp: f64,

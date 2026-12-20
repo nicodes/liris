@@ -1,3 +1,7 @@
+mod meter;
+
+pub use meter::{DeliveryAudioMeter, DeliveryAudioWarning};
+
 use std::{
     fs::{self, File},
     io::{BufRead, BufReader, Seek},
@@ -8,7 +12,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    episode::{EPISODE_SAMPLE_RATE, EpisodeResolution},
+    episode::{EPISODE_SAMPLE_RATE, EpisodeResolution, audio::MixSettings},
     recordings::RecordingRational,
 };
 
@@ -106,25 +110,10 @@ impl CodecTools {
         file: &mut File,
         program: &EpisodeResolution,
         size: [u32; 2],
+        cancelled: &mut impl FnMut() -> bool,
     ) -> Result<DeliveryDecode, String> {
         let scratch = Scratch::with_timeout(Duration::from_secs(4 * 60 * 60))?;
-        let header_path = scratch.path("header.json");
-        let mut command = self.ffprobe();
-        options(&mut command);
-        command.args([
-            "-show_entries",
-            "format=format_name:format_tags=major_brand:stream=index,codec_type,codec_name,profile,width,height,field_order,pix_fmt,avg_frame_rate,time_base,start_pts,duration_ts,nb_frames,sample_rate,channels",
-            "-of", "json", "-i", "fd:",
-        ]);
-        scratch.run_with_input(
-            &mut command,
-            Some((&header_path, 128 * 1024)),
-            None,
-            input(file)?,
-            &mut || false,
-        )?;
-        let header: Header = serde_json::from_slice(&fs::read(header_path).map_err(io_error)?)
-            .map_err(|_| "The finished MP4 has invalid stream metadata")?;
+        let header = self.delivery_header(file, &scratch, cancelled)?;
         let video = header
             .streams
             .iter()
@@ -177,12 +166,7 @@ impl CodecTools {
             .and_then(|value| value.parse().ok());
         let video_base = ratio(&video.time_base);
         let audio_base = ratio(&audio.time_base);
-        report.declared_samples = audio.duration_ts.zip(audio_base).and_then(|(pts, (n, d))| {
-            let count = u128::from(pts) * u128::from(n) * u128::from(EPISODE_SAMPLE_RATE);
-            (count.is_multiple_of(u128::from(d)))
-                .then(|| count / u128::from(d))
-                .and_then(|count| u64::try_from(count).ok())
-        });
+        report.declared_samples = audio_samples(audio, audio_base);
         let program_rate = format!("{}/{}", program.clock.numerator, program.clock.denominator);
         let picture_duration = video
             .duration_ts
@@ -253,7 +237,7 @@ impl CodecTools {
                 Some((&frames, limit)),
                 None,
                 input(file)?,
-                &mut || false,
+                cancelled,
             )
             .and_then(|()| {
                 if fs::metadata(scratch.path("stderr.log"))
@@ -290,6 +274,102 @@ impl CodecTools {
         }
         report.checks = checks;
         Ok(report)
+    }
+
+    fn delivery_header(
+        &self,
+        file: &mut File,
+        scratch: &Scratch,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Header, String> {
+        let header_path = scratch.path("header.json");
+        let mut command = self.ffprobe();
+        options(&mut command);
+        command.args([
+            "-show_entries",
+            "format=format_name:format_tags=major_brand:stream=index,codec_type,codec_name,profile,width,height,field_order,pix_fmt,avg_frame_rate,time_base,start_pts,duration_ts,nb_frames,sample_rate,channels",
+            "-of", "json", "-i", "fd:",
+        ]);
+        scratch.run_with_input(
+            &mut command,
+            Some((&header_path, 128 * 1024)),
+            None,
+            input(file)?,
+            cancelled,
+        )?;
+        serde_json::from_slice(&fs::read(header_path).map_err(io_error)?)
+            .map_err(|_| "The finished MP4 has invalid stream metadata".into())
+    }
+
+    /// Meter a fingerprinted master. Verification can supply the independently
+    /// decoded sample count. Preflight can use a fresh audio stream header without
+    /// paying for a second full picture decode.
+    pub(crate) fn measure_episode_delivery(
+        &self,
+        file: &mut File,
+        approved: u64,
+        verified: Option<&DeliveryDecode>,
+        targets: Option<&MixSettings>,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<DeliveryAudioMeter, String> {
+        if approved == 0 || approved > super::episode::MAX_MASTER_BYTES / 4 {
+            return Err("The approved audio length exceeds the delivery meter limit".into());
+        }
+        let scratch = Scratch::with_timeout(Duration::from_secs(4 * 60 * 60))?;
+        let decoded = if let Some(verified) = verified {
+            for required in [
+                "stream_layout",
+                "audio_format",
+                "audio_clock",
+                "decoded_audio",
+            ] {
+                if !verified
+                    .checks
+                    .iter()
+                    .any(|check| check.id == required && check.passed)
+                {
+                    return Err("The encoded audio format, clock or decoded length did not pass verification".into());
+                }
+            }
+            Some(verified.decoded_samples_with_padding)
+        } else {
+            let header = self.delivery_header(file, &scratch, cancelled)?;
+            let mut streams = header
+                .streams
+                .iter()
+                .filter(|stream| stream.codec_type == "audio");
+            let stream = streams.next().ok_or("The master has no audio stream")?;
+            if streams.next().is_some()
+                || stream.codec_name != "aac"
+                || stream.profile.as_deref() != Some("LC")
+                || stream.sample_rate.as_deref() != Some("48000")
+                || stream.channels != Some(2)
+                || stream.start_pts != Some(0)
+                || audio_samples(stream, ratio(&stream.time_base)) != Some(approved)
+            {
+                return Err(
+                    "The encoded audio format or clock does not match the pinned master".into(),
+                );
+            }
+            None
+        };
+        let mut command = self.ffmpeg();
+        options(&mut command);
+        command.args([
+            "-xerror",
+            "-i",
+            "fd:",
+            "-map",
+            "0:a:0",
+            "-c:a",
+            "pcm_f32le",
+            "-f",
+            "f32le",
+            "pipe:1",
+        ]);
+        scratch.read_stdout(&mut command, input(file)?, cancelled, move |pipe| {
+            meter::measure_pcm(pipe, approved, decoded, targets)
+        })
     }
 }
 
@@ -373,6 +453,14 @@ fn count_frames(
         }
     }
     Ok(counts)
+}
+
+fn audio_samples(stream: &Stream, base: Option<(u32, u32)>) -> Option<u64> {
+    let (pts, (n, d)) = stream.duration_ts.zip(base)?;
+    let count = u128::from(pts) * u128::from(n) * u128::from(EPISODE_SAMPLE_RATE);
+    (count.is_multiple_of(u128::from(d)))
+        .then(|| count / u128::from(d))
+        .and_then(|count| u64::try_from(count).ok())
 }
 
 fn ratio(value: &str) -> Option<(u32, u32)> {

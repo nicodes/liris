@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 376bddca80795b71fd00fc5dfaf5269782cafa968beaca367bed216d92690e3f -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 942d71a42c561f05641d37e252805320988e6e2e3c59e4b46cea2c48769b7681 -->
 
 # Liris
 
@@ -353,6 +353,17 @@ liris photo develop catalog.json grid --clear-crop --if-revision 3
 ```
 
 Coordinates are left, top, width and height in pixels from the top-left of the full developed frame after optics. Cropping copies pixels without resizing. Mask positions stay in original source coordinates. Future placements, photo export, contact sheets, slides and print use the saved crop. Earlier placed layers keep their original pixels. A virtual copy can keep a different crop of the same source. Use the editable project to recover outside pixels.
+
+### Measure the encoded episode master
+
+In **Video → Render episode**, choose a completed job and select **Verify delivery**. The report measures the finished stereo AAC at 48 kHz across its approved audible samples and excludes AAC tail padding. A local package preflight shows the same readings and advisories.
+
+```text
+liris video verify-episode-delivery episode.json JOB_ID
+liris video inspect-episode-package episode.json JOB_ID Review --if-revision 7
+```
+
+The report distinguishes the measured integrated LUFS and dBTP from any references saved in the render’s pinned mix settings. A difference greater than 1 LU, true peak above the reference, silence or unavailable measurements are advisory. Existing structural delivery checks still determine readiness. Meter references do not change audio level.
 
 ### Leave a project note
 

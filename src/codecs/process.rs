@@ -3,7 +3,7 @@ use std::{
     fs::{self, DirBuilder, File},
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, ChildStdout, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -119,6 +119,43 @@ impl Scratch {
             return Err(format!("media tool failed: {detail}"));
         }
         Ok(())
+    }
+
+    /// Reads a child pipe concurrently with deadline, cancellation and diagnostic
+    /// monitoring. The reader owns the limit for the streamed bytes.
+    pub(crate) fn read_stdout<T: Send>(
+        &self,
+        command: &mut Command,
+        input: Stdio,
+        cancelled: &mut impl FnMut() -> bool,
+        read: impl FnOnce(ChildStdout) -> Result<T, String> + Send,
+    ) -> Result<T, String> {
+        let diagnostics = self.path("stream-stderr.log");
+        let mut child = command
+            .current_dir(&self.0)
+            .stdin(input)
+            .stdout(Stdio::piped())
+            .stderr(File::create(&diagnostics).map_err(io_error)?)
+            .spawn()
+            .map_err(io_error)?;
+        let pipe = child.stdout.take().expect("child stdout pipe");
+        thread::scope(|scope| {
+            let consumer = scope.spawn(move || read(pipe));
+            let status = wait_for_child(
+                &mut child,
+                [Some((&diagnostics, LOG_LIMIT))],
+                cancelled,
+                self.1,
+            );
+            let result = consumer.join().map_err(|_| "Media output reader failed")?;
+            if status?.success() && fs::metadata(diagnostics).map_err(io_error)?.len() == 0 {
+                result
+            } else {
+                Err(result
+                    .err()
+                    .unwrap_or_else(|| "The media decoder reported errors".into()))
+            }
+        })
     }
 
     /// Sends bounded sensitive input through a pipe and discards tool diagnostics.

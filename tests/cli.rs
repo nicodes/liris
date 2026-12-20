@@ -260,6 +260,13 @@ fn episode_package_exports_verified_pinned_public_assets_and_refuses_changed_inp
         false,
     );
     assert_eq!(inspected["ready"], true, "{inspected}");
+    let meter = &inspected["audio_meter"];
+    assert_eq!(meter["status"], "measured", "{meter}");
+    assert_eq!(meter["measured_samples"], 48_000);
+    assert!(meter["excluded_padding_samples"].as_u64().unwrap() <= 1023);
+    assert!(meter["integrated_lufs"].as_f64().unwrap() < -16.0);
+    assert_eq!(meter["target_lufs"], Value::Null);
+    assert_eq!(meter["loudness_delta_lu"], Value::Null);
     assert!(
         inspected["omitted"]
             .as_array()
@@ -333,6 +340,8 @@ fn episode_package_exports_verified_pinned_public_assets_and_refuses_changed_inp
     );
     let manifest = fs::read_to_string(output.join("manifest.json")).unwrap();
     let manifest_json: Value = serde_json::from_str(&manifest).unwrap();
+    assert_eq!(manifest_json["audio_meter"], report["audio_meter"]);
+    assert_eq!(report["audio_meter"]["measured_samples"], 48_000);
     let files = manifest_json["files"].as_array().unwrap();
     let names: Vec<_> = files
         .iter()

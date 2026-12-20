@@ -48,6 +48,7 @@ pub struct EpisodePackage {
     pub omitted: Vec<EpisodePackageOmission>,
     pub blockers: Vec<String>,
     pub warnings: Vec<String>,
+    pub audio_meter: DeliveryAudioMeter,
 }
 
 impl EpisodeRenderQueue {
@@ -77,6 +78,7 @@ impl EpisodeRenderQueue {
         let document = delivery::pinned_document(&job_dir, &job).map_err(invalid)?;
         let program = program(&document).map_err(invalid)?;
         let master = delivery::master(&job_dir).map_err(invalid)?;
+        let targets = document.episode_audio().map(|settings| &settings.mix);
         let mut report = EpisodePackage {
             folder: options.folder.to_owned(),
             job: job.id.clone(),
@@ -95,6 +97,10 @@ impl EpisodeRenderQueue {
             omitted: Vec::new(),
             blockers: Vec::new(),
             warnings: Vec::new(),
+            audio_meter: DeliveryAudioMeter::unavailable(
+                targets,
+                "A master matching the render receipt is required to measure encoded audio.",
+            ),
         };
         if job.revision != options.revision {
             report.warnings.push(format!("This package uses the render's pinned revision {}, while the saved project is revision {}.", job.revision, options.revision));
@@ -109,7 +115,7 @@ impl EpisodeRenderQueue {
         report
             .blockers
             .extend(unavailable_sources(&document, &program, root).map_err(invalid)?);
-        let download = match self.delivery_download(options.job) {
+        let mut download = match self.delivery_download(options.job) {
             Ok(download) => Some(download),
             Err(_) => {
                 report.blockers.push("The master is missing or its bytes changed. Restore or render a verified master.".into());
@@ -135,6 +141,21 @@ impl EpisodeRenderQueue {
         report.files.extend(sidecars.iter().map(Sidecar::receipt));
         report.ready = report.blockers.is_empty();
         if !export {
+            if let Some(download) = &mut download {
+                let tools = CodecTools::discover();
+                report.audio_meter = delivery::measure_delivery_audio(
+                    tools.as_ref().map_err(Clone::clone),
+                    &mut download.file,
+                    &download.identity,
+                    program.sample_count,
+                    None,
+                    targets,
+                    cancelled,
+                );
+            }
+            if cancelled() {
+                return Err(invalid("Episode package preflight was cancelled".into()));
+            }
             guard(&project, options.revision)?;
             return Ok(report);
         }
@@ -146,7 +167,13 @@ impl EpisodeRenderQueue {
         let movie = temp.path.join(MASTER_FILE);
         copy_master(&mut download.file, &movie, &master.artifact, cancelled).map_err(invalid)?;
         let verified = self
-            .verify_delivery(options.job, Some(&movie), Some(root), Some(&cues))
+            .verify_delivery_with_cancel(
+                options.job,
+                Some(&movie),
+                Some(root),
+                Some(&cues),
+                cancelled,
+            )
             .map_err(invalid)?;
         if !verified.ready {
             let failed = verified
@@ -167,12 +194,14 @@ impl EpisodeRenderQueue {
             .chain(verified.decode.iter().flat_map(|decode| &decode.checks))
             .map(|check| check.id)
             .collect();
+        report.audio_meter = verified.audio_meter;
         let manifest = serde_json::to_vec_pretty(&serde_json::json!({
             "version":1, "preset":"youtube-master",
             "render":{"id":report.job,"revision":job.revision,"snapshot_sha256":job.snapshot_sha256},
             "duration_us":program.duration_us,"clock":program.clock,
             "frames":program.frame_count,"samples":program.sample_count,
             "files":report.files,"omitted":report.omitted,"warnings":report.warnings,"checks":checked,
+            "audio_meter":report.audio_meter,
         })).map_err(ProjectError::InvalidProject)?;
         for sidecar in &sidecars {
             store(&temp.path.join(sidecar.name), &sidecar.bytes).map_err(invalid)?;
