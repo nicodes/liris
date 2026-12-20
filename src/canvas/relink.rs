@@ -112,27 +112,36 @@ pub(super) fn describe_batch(verb: &str) -> Option<Value> {
     let mut options = vec![
         crate::option("file", "local-png-or-jpeg-path", false),
         crate::option("folder", "explicit-local-directory", false),
+        crate::option("use", "verified-artwork-slot-id", false),
         crate::option("if-revision", "nonnegative-integer", true),
     ];
     if applying {
         options.push(crate::option("plan", "review-token-from-preview", true));
+    } else {
+        options.push(crate::option("proof-page", "publication-page-id", false));
+        options.push(crate::option("proof-output", "new-png-file", false));
     }
     let inputs = "(--file PATH [--file PATH ...] | --folder DIR)";
-    let example = if applying {
-        "book.json --folder assets --if-revision 4 --plan \"$REVIEWED_PLAN\""
+    let preview = "liris canvas preview-publication-relink-batch book.json --file assets/front.png --file assets/back.jpg --use imported-graphic-1 --if-revision 4";
+    let examples = if applying {
+        vec![
+            "liris canvas apply-publication-relink-batch book.json --file assets/front.png --file assets/back.jpg --use imported-graphic-1 --if-revision 4 --plan \"$plan\"".into(),
+        ]
     } else {
-        "book.json --file assets/front.png --file assets/back.jpg --if-revision 4"
+        vec![
+            preview.into(),
+            format!("{preview} --proof-page page-1 --proof-output proof.png"),
+        ]
     };
-    let mut examples = vec![format!("liris canvas {verb} {example}")];
-    if applying {
-        examples.insert(0,"liris canvas preview-publication-relink-batch book.json --folder assets --if-revision 4".into());
-    }
     Some(json!({
-        "verb":verb,"syntax":format!("PROJECT {inputs} --if-revision N{}", if applying {" --plan TOKEN"} else {""}),
+        "verb":verb,"syntax":format!("liris canvas {verb} PROJECT {inputs} [--use SLOT ...] --if-revision N{}", if applying {" --plan TOKEN"} else {" [--proof-page PAGE --proof-output FILE.png]"}),
         "arguments":[crate::argument("project","project-file",true)],"options":options,
-        "examples":examples,"repeatable":["--file"],"requires_revision":true,
+        "examples":examples,"repeatable":["--file","--use"],"requires_revision":true,
         "exactly_one_of":["--file","--folder"],
-        "behavior":"Match exact filenames to verified missing artwork. Multiple proved placements of the same source may share a file. Different origins, duplicate files and invalid selections block apply. Unmatched uses and unused valid files are listed. Repeat the same selection with the preview plan token. Apply is one Undo step. Folder selection reads only immediate regular PNG or JPEG files and lists unsupported entries.",
+        "behavior":"Match supplied exact basenames to verified missing artwork. Multiple proved placements of the same source may share a file. The default refuses ambiguous or invalid inputs. With repeatable --use SLOT, only the selected, verified placements are staged. Other files and uses stay visible in the report, including remaining missing placements. Ambiguous targets cannot be selected.",
+        "review":"Review preview-publication-relink-batch first. Set $plan to the returned plan token, then repeat the same file and placement selection and revision. Apply is one Undo step. Supply both proof options to render the selected page as a PNG without saving the project.",
+        "placement":"The page-local frame position, size, and supported rotation/orientation are preserved. The image is centered to cover the frame. Original crop, scale and effects are unavailable.",
+        "inputs":"An explicit file opens only its own path. A user-selected folder reads immediate regular PNG or JPEG files and lists unsupported entries. Imported paths never open.",
         "limits":{"files":liris::ARTWORK_BATCH_MAX_FILES,"input_bytes":liris::ARTWORK_BATCH_MAX_BYTES,"placements":liris::ARTWORK_BATCH_MAX_USES}
     }))
 }
@@ -151,9 +160,19 @@ pub(super) fn run_batch(
     let mut folder = None;
     let mut token = None;
     let mut revision = None;
+    let mut uses = Vec::new();
+    let mut proof_page = None;
+    let mut proof_output = None;
     for item in &mut chunks {
         match item[0].as_str() {
             "--file" => files.push(std::path::PathBuf::from(&item[1])),
+            "--use" => uses.push(item[1].clone()),
+            "--proof-page" if !applying && proof_page.is_none() => {
+                proof_page = Some(item[1].as_str())
+            }
+            "--proof-output" if !applying && proof_output.is_none() => {
+                proof_output = Some(Path::new(&item[1]))
+            }
             "--folder" if folder.is_none() => folder = Some(Path::new(&item[1])),
             "--plan" if applying && token.is_none() => token = Some(item[1].clone()),
             "--if-revision" if revision.is_none() => {
@@ -163,6 +182,9 @@ pub(super) fn run_batch(
         }
     }
     let revision = revision.ok_or("Artwork batch review and apply require --if-revision")?;
+    if proof_page.is_some() != proof_output.is_some() {
+        return Err("Supply both --proof-page and --proof-output for an artwork proof".into());
+    }
     if applying
         && token.as_ref().is_none_or(|token| {
             token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -182,6 +204,11 @@ pub(super) fn run_batch(
         (None, false) => liris::ArtworkSelection::read_files(&files)?,
         _ => return Err("Choose explicit --file paths or one --folder, never both".into()),
     };
+    let selection = if uses.is_empty() {
+        selection
+    } else {
+        selection.with_uses(uses)?
+    };
     if let Some(token) = token {
         let saved = project
             .update(
@@ -194,8 +221,14 @@ pub(super) fn run_batch(
         report["action"] = json!(verb);
         return Ok(Some(report));
     }
-    project
-        .preview_publication_artwork_batch(revision, &selection)
-        .map(Some)
-        .map_err(|error| error.to_string())
+    let (mut report, proof) = project
+        .preview_publication_artwork_page(revision, &selection, proof_page)
+        .map_err(|error| error.to_string())?;
+    if let Some((output, proof)) = proof_output.zip(proof) {
+        let bytes = before
+            .write_publication_relink_preview(output, &proof)
+            .map_err(|error| error.to_string())?;
+        report["proof"] = json!({"page":proof_page,"output":output,"bytes":bytes});
+    }
+    Ok(Some(report))
 }

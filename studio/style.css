@@ -5172,3 +5172,10 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   margin: 0;
   overflow-wrap: anywhere;
 }
+
+#publication-artwork-batch-results .publication-artwork-use {display:flex;align-items:flex-start}
+#publication-artwork-batch-results .publication-artwork-use input {inline-size:auto;flex:none}
+#publication-artwork-batch-use-list small {display:block}
+#publication-artwork-batch-proof-actions[hidden],#publication-artwork-batch-proof-view[hidden] {display:none}
+#publication-artwork-batch-proof-view {margin:.6rem 0}
+#publication-artwork-batch-proof-image {display:block;max-inline-size:100%;max-block-size:50dvh}

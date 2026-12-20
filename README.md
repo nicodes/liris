@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 79f4c801f916a2c64dc46f47089a200629ef477007fea12edbae064242f81b71 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 13a00fd78405524608f3b2ec7c15082cf2c79ecea9271860f96b30fa81e1da5e -->
 
 # Liris
 
@@ -601,6 +601,17 @@ liris draw delete-version orchard.json apricot --confirm --if-revision 7
 The ID stays the same when a version is renamed or replaced. Restoring adds an Undo step and clears Redo. Saving, renaming, replacing and deleting versions change the project revision while keeping its artwork history. Replace and delete both require confirmation. A project holds up to 16 named versions with names up to 80 characters. These versions survive ordinary history trimming. A save can fail when the project has no space for another snapshot.
 
 A copy of the native file includes its named versions. Older readers may reject files that contain them. Shared sync omits version metadata and assets used only in those versions. A pull preserves local versions. Once you restore a version, its artwork can be shared through the current document or approved history.
+
+### Relink a selection of missing publication artwork
+
+In Canvas, choose **Projects → Relink multiple artwork files** and select local PNG or JPEG files. **Preview matches** shows which recovered frames have an exact filename match, which files are unused and which placements need more evidence. Check the verified placements to restore and choose **Review selected placements**. You can render one affected page before applying. The saved batch takes one Undo step.
+
+```text
+liris canvas preview-publication-relink-batch book.json --file map.png --file photo.png --use imported-graphic-4 --use imported-graphic-5 --if-revision 4 --proof-page page-2 --proof-output proof.png
+liris canvas apply-publication-relink-batch book.json --file map.png --file photo.png --use imported-graphic-4 --use imported-graphic-5 --if-revision 4 --plan PLAN
+```
+
+Use the plan from the preview with the same files, placement IDs and saved revision. An exact basename can serve multiple frames when the import verified the same source. Conflicting basenames, unverified geometry and unmatched links stay unresolved. An explicit folder option reads only its immediate regular files. Imported reference paths are never opened. Relinking keeps verified frame position, size and supported rotation. The replacement uses centered cover.
 
 ### Refresh linked artwork
 

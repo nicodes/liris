@@ -3050,6 +3050,17 @@ impl ProjectFile {
         revision: u64,
         selection: &crate::ArtworkSelection,
     ) -> Result<serde_json::Value, ProjectError> {
+        self.preview_publication_artwork_page(revision, selection, None)
+            .map(|(report, _)| report)
+    }
+
+    /// Optionally renders one selected page exactly as staged in the reviewed batch.
+    pub fn preview_publication_artwork_page(
+        &self,
+        revision: u64,
+        selection: &crate::ArtworkSelection,
+        page: Option<&str>,
+    ) -> Result<(serde_json::Value, Option<Vec<u8>>), ProjectError> {
         let snapshot = self.read()?;
         if revision != snapshot.revision {
             return Err(ProjectError::Conflict {
@@ -3061,7 +3072,47 @@ impl ProjectFile {
             .review_artwork_batch(selection)
             .map_err(ProjectError::InvalidEdit)?;
         self.bind_artwork_review(revision, &mut reviewed)?;
-        Ok(reviewed.report)
+        let proof = if let Some(page) = page {
+            let document = reviewed.edited.as_ref().ok_or_else(|| {
+                ProjectError::InvalidEdit(
+                    "Review an applicable selection before rendering a page proof".into(),
+                )
+            })?;
+            let includes_page = reviewed.report["uses"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|item| item["selected"] == true && item["placement"]["page"] == page);
+            if !includes_page {
+                return Err(ProjectError::InvalidEdit(
+                    "Choose a page with a selected artwork placement".into(),
+                ));
+            }
+            let boards = document.artboards();
+            let board = boards
+                .iter()
+                .find(|board| board.id == page)
+                .ok_or_else(|| {
+                    ProjectError::InvalidEdit("Artwork proof page is unavailable".into())
+                })?;
+            if board.width.ceil() * board.height.ceil() > 2_000_000.0 {
+                return Err(ProjectError::InvalidEdit(
+                    "Artwork batch proof exceeds two million page pixels".into(),
+                ));
+            }
+            let png = document
+                .render_png(Some(page), 1, None)
+                .map_err(ProjectError::InvalidEdit)?;
+            if png.len() > 8 * 1024 * 1024 {
+                return Err(ProjectError::InvalidEdit(
+                    "Artwork batch proof exceeds 8 MiB".into(),
+                ));
+            }
+            Some(png)
+        } else {
+            None
+        };
+        Ok((reviewed.report, proof))
     }
 
     pub fn update(

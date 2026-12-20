@@ -1216,15 +1216,24 @@ impl Studio {
                 }
             }
             Post::PublicationRelinkBatch(project, revision, applying) => {
+                use base64::{Engine, engine::general_purpose::STANDARD};
+
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
                 struct BatchRequest {
                     files: Value,
                     #[serde(default)]
                     plan: Option<String>,
+                    uses: Option<Vec<String>>,
+                    proof_page: Option<String>,
                 }
                 let payload: BatchRequest =
                     serde_json::from_slice(&body).map_err(ApiError::invalid)?;
+                if applying && payload.proof_page.is_some() {
+                    return Err(ApiError::invalid(
+                        "A page proof is available only during preview",
+                    ));
+                }
                 if payload.plan.is_some() != applying {
                     return Err(ApiError::invalid(
                         "Applying an artwork batch requires its reviewed plan",
@@ -1240,6 +1249,11 @@ impl Studio {
                     })?;
                 let selection =
                     liris::ArtworkSelection::read_json(payload.files).map_err(ApiError::invalid)?;
+                let selection = if let Some(uses) = payload.uses {
+                    selection.with_uses(uses).map_err(ApiError::invalid)?
+                } else {
+                    selection
+                };
                 let project = ProjectFile::new(path);
                 let report = if let Some(plan) = payload.plan {
                     if plan.len() != 64 || !plan.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -1252,11 +1266,25 @@ impl Studio {
                             || cancelled.load(Ordering::Relaxed),
                         )
                         .map_err(ApiError::edit)?;
-                    json!({"revision":saved.revision})
+                    let mut report = saved
+                        .document
+                        .publication_imported_artwork()
+                        .map_err(ApiError::invalid)?;
+                    report["revision"] = json!(saved.revision);
+                    report
                 } else {
-                    project
-                        .preview_publication_artwork_batch(revision, &selection)
-                        .map_err(ApiError::edit)?
+                    let (mut report, proof) = project
+                        .preview_publication_artwork_page(
+                            revision,
+                            &selection,
+                            payload.proof_page.as_deref(),
+                        )
+                        .map_err(ApiError::edit)?;
+                    if let Some(proof) = proof {
+                        report["proof"] =
+                            json!({"page":payload.proof_page,"png":STANDARD.encode(proof)});
+                    }
+                    report
                 };
                 Ok(json_reply(StatusCode::OK, report))
             }

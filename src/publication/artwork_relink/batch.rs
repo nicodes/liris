@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::Read,
     path::{Path, PathBuf},
 };
@@ -48,6 +48,7 @@ struct Skipped {
 pub struct ArtworkSelection {
     files: Vec<SelectedFile>,
     skipped: Vec<Skipped>,
+    uses: Option<BTreeSet<String>>,
 }
 
 #[derive(Serialize)]
@@ -68,6 +69,8 @@ struct UseReview<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     file: Option<usize>,
     status: &'static str,
+    selectable: bool,
+    selected: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     diagnostic: Option<String>,
 }
@@ -169,7 +172,31 @@ impl ArtworkSelection {
             });
         }
         files.sort_by(|a, b| (&a.name, &a.digest).cmp(&(&b.name, &b.digest)));
-        Ok(Self { files, skipped })
+        Ok(Self {
+            files,
+            skipped,
+            uses: None,
+        })
+    }
+
+    /// Restricts the batch to explicit reviewed slots. Matching rules remain the same.
+    pub fn with_uses(mut self, uses: Vec<String>) -> Result<Self, String> {
+        if uses.is_empty() || uses.len() > ARTWORK_BATCH_MAX_USES {
+            return Err(format!(
+                "Select 1–{ARTWORK_BATCH_MAX_USES} verified artwork placements"
+            ));
+        }
+        let count = uses.len();
+        let ids = uses.into_iter().collect::<BTreeSet<_>>();
+        if ids.len() != count
+            || ids
+                .iter()
+                .any(|id| id.len() > 96 || !crate::valid_layer_id(id))
+        {
+            return Err("Artwork placement IDs must be valid and distinct".into());
+        }
+        self.uses = Some(ids);
+        Ok(self)
     }
 
     /// Loads explicitly supplied files. Paths are never inferred from a publication.
@@ -193,16 +220,6 @@ impl ArtworkSelection {
                 .unwrap_or(Path::new("."));
             let root = RecordingRoot::new(parent)
                 .map_err(|_| "Choose a local artwork directory without symlinks")?;
-            if !root
-                .selected_entries()
-                .map_err(|_| "Cannot verify the selected artwork filename")?
-                .iter()
-                .any(|(actual, kind)| actual == name && *kind == Some(false))
-            {
-                return Err(
-                    "Choose the file's exact name as a regular entry without symlinks".into(),
-                );
-            }
             let bytes = file_from_root(&root, name, remaining)?;
             remaining -= bytes.len();
             files.push((name.into(), bytes));
@@ -319,11 +336,8 @@ impl Document {
         for (index, file) in selection.files.iter().enumerate() {
             by_name.entry(&file.name).or_default().push(index);
         }
-        for slot in layout
-            .imported_artwork
-            .iter()
-            .filter(|slot| slot.layer.is_none())
-        {
+        // Already resolved placements still participate in proving a basename's origin.
+        for slot in &layout.imported_artwork {
             if let Some(name) = exact_name(slot) {
                 uses_by_name.entry(name).or_default().push(slot);
             }
@@ -366,9 +380,12 @@ impl Document {
 
         let mut uses = Vec::new();
         let mut matches = Vec::new();
-        let mut blocked = files
-            .iter()
-            .any(|row| matches!(row.status, "invalid" | "ambiguous"));
+        let strict = selection.uses.is_none();
+        let mut blocked = strict
+            && files
+                .iter()
+                .any(|row| matches!(row.status, "invalid" | "ambiguous"));
+        let mut rejected_uses = selection.uses.clone().unwrap_or_default();
         for slot in &layout.imported_artwork {
             let mut row = UseReview {
                 id: &slot.id,
@@ -376,6 +393,11 @@ impl Document {
                 placement: slot.placement.as_ref(),
                 file: None,
                 status: "unmatched",
+                selectable: false,
+                selected: selection
+                    .uses
+                    .as_ref()
+                    .is_some_and(|ids| ids.contains(slot.id.as_str())),
                 diagnostic: None,
             };
             if slot.layer.is_some() {
@@ -389,8 +411,13 @@ impl Document {
                         row.file = Some(index + 1);
                         if normalized[index].is_some() {
                             row.status = "matched";
+                            row.selectable = true;
+                            row.selected |= strict;
                             files[index].status = "matched";
-                            matches.push((uses.len(), index));
+                            if row.selected {
+                                matches.push((uses.len(), index));
+                                rejected_uses.remove(slot.id.as_str());
+                            }
                         } else {
                             row.status = "invalid";
                             row.diagnostic.clone_from(&files[index].diagnostic);
@@ -398,7 +425,7 @@ impl Document {
                     }
                     Ok(None) => {}
                     Err(message) => {
-                        blocked = true;
+                        blocked |= strict;
                         row.status = "ambiguous";
                         row.diagnostic = Some(message.into());
                         for &index in selected {
@@ -414,7 +441,11 @@ impl Document {
         }
 
         let mut diagnostic = None;
-        let edited = if matches.len() > ARTWORK_BATCH_MAX_USES {
+        let edited = if !rejected_uses.is_empty() {
+            blocked = true;
+            diagnostic = Some("One or more selected placements could not be verified".to_owned());
+            None
+        } else if matches.len() > ARTWORK_BATCH_MAX_USES {
             blocked = true;
             diagnostic = Some(format!(
                 "Select files for at most {ARTWORK_BATCH_MAX_USES} placements per batch"
@@ -441,6 +472,7 @@ impl Document {
                     });
                 if let Err(error) = result {
                     uses[*at].status = "blocked";
+                    uses[*at].selectable = false;
                     uses[*at].diagnostic = Some(error);
                     blocked = true;
                     // The candidate never escapes after a failure.
@@ -456,8 +488,13 @@ impl Document {
                 Some(candidate)
             }
         };
+        let ready = uses.iter().filter(|item| item.selectable).count();
+        let missing = uses.iter().filter(|item| item.status != "resolved").count();
+        let remaining = missing - if edited.is_some() { matches.len() } else { 0 };
         let report = serde_json::json!({
-            "can_apply":edited.is_some(), "matched_uses":matches.len(), "blocked":blocked,
+            "can_apply":edited.is_some(), "matched_uses":ready, "selected_uses":matches.len(),
+            "remaining_missing":remaining, "blocked":blocked, "requested_uses":selection.uses,
+            "rejected_uses":rejected_uses,
             "files":files, "uses":uses, "skipped":selection.skipped, "diagnostic":diagnostic,
         });
         Ok(ReviewedArtwork { report, edited })
@@ -584,6 +621,139 @@ mod tests {
             assert_eq!(plan.report["uses"][1]["status"], "ambiguous");
         }
         assert!(doc.layers.is_empty());
+    }
+
+    #[test]
+    fn a_reviewed_subset_keeps_unselected_and_ambiguous_placements_unchanged() {
+        use crate::{ProjectEdit, ProjectFile, project::tests::TestDirectory};
+        let scratch = TestDirectory::new();
+        let project = ProjectFile::new(scratch.0.join("book.json"));
+        let doc = document();
+        let page_one = doc.render_png(Some("page-1"), 1, None).unwrap();
+        let page_two = doc.render_png(Some("page-2"), 1, None).unwrap();
+        project.create(doc).unwrap();
+        let selection = || {
+            ArtworkSelection::assemble(
+                vec![
+                    ("map.png".into(), chart()),
+                    ("photo.jpg".into(), chart()),
+                    ("duplicate.png".into(), chart()),
+                    ("duplicate.png".into(), chart()),
+                    ("broken.png".into(), b"invalid picture".to_vec()),
+                ],
+                vec![],
+            )
+            .unwrap()
+        };
+        let strict = project
+            .preview_publication_artwork_batch(0, &selection())
+            .unwrap();
+        assert_eq!(strict["can_apply"], false);
+        assert_eq!(strict["matched_uses"], 3);
+        let subset = selection()
+            .with_uses(vec!["back".into(), "independent".into()])
+            .unwrap();
+        let (review, proof) = project
+            .preview_publication_artwork_page(0, &subset, Some("page-2"))
+            .unwrap();
+        let proof = proof.unwrap();
+        assert_eq!(review["selected_uses"], 2);
+        assert_eq!(review["remaining_missing"], 1);
+        assert_eq!(review["uses"][0]["selectable"], true);
+        assert_eq!(review["uses"][0]["selected"], false);
+        assert_eq!(review["uses"][1]["placement"]["rotation_degrees"], 15.0);
+        assert_eq!(review["uses"][1]["placement"]["image_quarter_turns"], 1);
+        assert_ne!(proof, page_two);
+        assert!(
+            project
+                .preview_publication_artwork_page(0, &subset, Some("page-1"))
+                .is_err()
+        );
+        let no_proof = project
+            .preview_publication_artwork_batch(0, &subset)
+            .unwrap();
+        assert_eq!(review, no_proof);
+        let original = std::fs::read(scratch.0.join("book.json")).unwrap();
+        let token = review["plan"].as_str().unwrap();
+        let swapped = selection()
+            .with_uses(vec!["front".into(), "independent".into()])
+            .unwrap();
+        assert!(
+            project
+                .update(
+                    Some(0),
+                    ProjectEdit::RelinkPublicationBatch(swapped, token.into())
+                )
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read(scratch.0.join("book.json")).unwrap(),
+            original
+        );
+        assert!(
+            selection()
+                .with_uses(vec!["front".into(), "front".into()])
+                .is_err()
+        );
+
+        let saved = project
+            .update(
+                Some(0),
+                ProjectEdit::RelinkPublicationBatch(subset, token.into()),
+            )
+            .unwrap();
+        assert_eq!(saved.revision, 1);
+        assert_eq!(
+            saved.document.render_png(Some("page-1"), 1, None).unwrap(),
+            page_one
+        );
+        assert_eq!(
+            saved.document.render_png(Some("page-2"), 1, None).unwrap(),
+            proof
+        );
+        let report = saved.document.publication_imported_artwork().unwrap();
+        assert_eq!(report["artwork"][0]["status"], "missing");
+        assert_eq!(report["artwork"][1]["status"], "resolved");
+        assert_eq!(report["artwork"][2]["status"], "resolved");
+        let invalid = selection()
+            .with_uses(vec!["back".into(), "front".into()])
+            .unwrap();
+        let review = project
+            .preview_publication_artwork_batch(1, &invalid)
+            .unwrap();
+        assert_eq!(review["can_apply"], false);
+        assert_eq!(review["rejected_uses"], json!(["back"]));
+        let undone = project.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(
+            undone.document.render_png(Some("page-2"), 1, None).unwrap(),
+            page_two
+        );
+    }
+
+    #[test]
+    fn an_explicit_slot_does_not_bypass_ambiguous_source_identity() {
+        let mut doc = document();
+        doc.publication.as_mut().unwrap().imported_artwork[1].source_group = Some(2);
+        let input = ArtworkSelection::assemble(vec![("map.png".into(), chart())], vec![])
+            .unwrap()
+            .with_uses(vec!["back".into()])
+            .unwrap();
+        assert_eq!(
+            doc.review_artwork_batch(&input).unwrap().report["rejected_uses"],
+            json!(["back"])
+        );
+        doc.install_publication_artwork("front", |aspect, turns| {
+            let mut work = 0;
+            fit_publication_artwork(
+                &normalize_publication_artwork(&chart(), &mut work)?,
+                aspect,
+                turns,
+            )
+        })
+        .unwrap();
+        let plan = doc.review_artwork_batch(&input).unwrap();
+        assert!(plan.edited.is_none());
+        assert_eq!(plan.report["uses"][1]["status"], "ambiguous");
     }
 
     #[cfg(unix)]
