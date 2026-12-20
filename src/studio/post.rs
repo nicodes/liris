@@ -35,6 +35,7 @@ impl Studio {
             | Post::PublicationPress { .. }
             | Post::VectorPdf(..) => self.post_pdf(action, body, filename, cancelled),
             Post::DocsCompare(..)
+            | Post::DocsFind(..)
             | Post::Preferences(..)
             | Post::ProjectHandoff(..)
             | Post::RevisionReview(..)
@@ -606,6 +607,9 @@ impl Studio {
 
     fn post_project(&self, action: Post, body: Bytes) -> ApiResult<Reply> {
         match action {
+            Post::DocsFind(project, action) => {
+                docs_find::post(self, project.as_deref(), &body, action)
+            }
             Post::DocsCompare(project, accept) => {
                 docs_compare::post(self, project.as_deref(), &body, accept)
             }

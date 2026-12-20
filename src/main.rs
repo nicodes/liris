@@ -381,6 +381,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     }
     if workspace == Workspace::Docs
         && let Some(value) = docs_cli::compare::describe(verb)
+            .or_else(|| docs_cli::find::describe(verb))
             .or_else(|| pdf_cli::describe(verb))
             .or_else(|| report_cli::describe(verb))
             .or_else(|| workbook_cli::describe(verb))
@@ -5716,6 +5717,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Canvas && fonts_cli::VERBS.contains(&input[0].as_str()) {
         return fonts_cli::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Docs && docs_cli::find::VERBS.contains(&input[0].as_str()) {
+        return docs_cli::find::run(&input[0], &input[1..]).map(Some);
     }
     if workspace == Workspace::Docs && docs_cli::compare::VERBS.contains(&input[0].as_str()) {
         return docs_cli::compare::run(&input[0], &input[1..]).map(Some);

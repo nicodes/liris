@@ -2,6 +2,7 @@ mod action_recipes;
 mod asset_links;
 mod desktop;
 mod docs_compare;
+mod docs_find;
 mod draw_animation;
 mod episode_download;
 mod extensions;
@@ -769,6 +770,14 @@ pub(super) fn help() -> Value {
         "axes_header":"X-Liris-Axes (percent-encoded JSON, preview only)",
         "requires_same_origin":true,
         "scope":crate::fonts_cli::help()
+    });
+    help["docs_find"] = json!({
+        "find":"POST [PROJECT_PREFIX]/find-report",
+        "preview":"POST [PROJECT_PREFIX]/preview-replace-report",
+        "find_example":{"revision":4,"search":{"query":"water","whole_word":true},"occurrence":1},
+        "preview_example":{"revision":4,"request":{"search":{"query":"water","whole_word":true},"replacement":"lagoon","occurrence":1}},
+        "replace":"POST [PROJECT_PREFIX]/replace-report with the exact preview request and its plan",
+        "max_json_bytes":docs_find::MAX_BODY
     });
     help["docs_compare"] = json!({
         "preview":"POST [PROJECT_PREFIX]/compare-docs",
@@ -4023,6 +4032,7 @@ struct StrokeOutlineRequest {
 
 enum Post {
     DocsCompare(Option<String>, bool),
+    DocsFind(Option<String>, docs_find::Action),
     GradientPresets(Option<String>),
     AssetLink(asset_links::Request),
     Recordings(Option<String>, u64),
@@ -4228,6 +4238,19 @@ impl Post {
                 return Err(ApiError::invalid("Bates sets take a global JSON request"));
             }
             return Ok(Self::PdfBates(endpoint == "export-pdf-bates"));
+        }
+        if let Some(action) = match endpoint {
+            "find-report" => Some(docs_find::Action::Find),
+            "preview-replace-report" => Some(docs_find::Action::Preview),
+            "replace-report" => Some(docs_find::Action::Replace),
+            _ => None,
+        } {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Report find and replace takes JSON options",
+                ));
+            }
+            return Ok(Self::DocsFind(project.map(str::to_owned), action));
         }
         if matches!(endpoint, "compare-docs" | "accept-docs-comparison") {
             if query.is_some() {
@@ -7286,6 +7309,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/slide-masters.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/docs-find.js" => (
+            include_bytes!("../studio/docs-find.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/docs-compare.js" => (
             include_bytes!("../studio/docs-compare.js"),
             "text/javascript; charset=utf-8",
@@ -7476,6 +7503,11 @@ where
             JSON,
             pdf_bates::MAX_BODY,
             "Expected a bounded Bates set request",
+        ),
+        Post::DocsFind(..) => (
+            JSON,
+            docs_find::MAX_BODY,
+            "Expected bounded report find options",
         ),
         Post::DocsCompare(..) => (
             JSON,

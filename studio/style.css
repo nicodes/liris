@@ -4850,3 +4850,19 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #draw-scenes :is(input,select){width:100%;min-width:0}
 #draw-scenes-preview{display:block;width:100%;height:min(23vh,12rem);object-fit:contain;background:#f3eff7;border-radius:6px}
 #draw-scenes [hidden],#symbols-library-actions[hidden],#symbols-placement-details[hidden]{display:none}
+
+
+#docs-find-dialog{
+  width:min(680px,calc(100vw - 20px));max-height:calc(100dvh - 20px);padding:14px;overflow:auto;
+  color:var(--ink);overflow-wrap:anywhere
+}
+#docs-find-form,#docs-find-form>label,#docs-find-review{display:grid;min-width:0;gap:.55rem}
+#docs-find-form{margin-top:.65rem}
+.docs-find-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem .6rem}
+.docs-find-actions label{display:flex;gap:.35rem;align-items:center}
+#docs-find-form input:not([type=checkbox]){width:100%;min-width:0}
+#docs-find-dialog [hidden]{display:none}
+#docs-find-status,#docs-find-location,#docs-find-review p,#docs-find-review h3,#docs-find-review h4{margin:.35rem 0}
+#docs-find-hit,#docs-find-examples article{padding:.35rem .5rem;border:1px solid var(--line);border-radius:.35rem;margin:.35rem 0}
+.docs-find-excerpt{white-space:pre-wrap;unicode-bidi:isolate}
+.docs-find-excerpt mark{background:#ffeb9e;color:#231a05}

@@ -1218,6 +1218,7 @@ function mount() {
   })
   setupDocsReview()
   docsComparison.install()
+  docsFind.install()
   setupSheetAttachment()
   setupSheetExport()
   $('#sculpt-texture-file').addEventListener('change', uploadSculptTexture)
@@ -5168,6 +5169,7 @@ const finderButtons = {
   'sheet-format': ['#sheet-format-open','#sheet-format-dialog'],
   'slide-outline': ['#slides-outline-open','#slides-outline-dialog'],
   'docs-compare': ['#docs-compare-open','#docs-compare-dialog'],
+  'docs-find': ['#docs-find-open','#docs-find-dialog'],
   'photo-library': ['#photo-library-open','#photo-library-dialog'],
   'photo-actions': ['#photo-action-open','#photo-action-dialog'],
   'photo-dimensions': ['#photo-dimensions-open','#photo-dimensions-dialog'],
@@ -23014,6 +23016,7 @@ async function docsAction(action, value, control) {
   }
   if (mode !== 'docs' || docsView !== 'document' || docsWorking || busy) return
   if (action === 'docs-compare-open') { docsComparison.open(); return }
+  if (action === 'docs-find-open') { docsFind.open(); return }
   if (action === 'docs-review-panel' || action === 'docs-review-anchor' || action.startsWith('docs-proposal-') || action.startsWith('docs-comment-')) {
     return actOnDocsReview(action, value, control)
   }
@@ -28028,6 +28031,7 @@ function docsStage() {
     <div class="docs-toolbar"><div class="docs-status">
       <span id="docs-state" role="status">Saved</span>
       <span id="docs-hint">Enter starts a new paragraph · Ctrl/⌘+S saves</span></div>
+      <button type="button" id="docs-find-open" data-action="docs-find-open" aria-haspopup="dialog">Find and replace</button>
       <button type="button" id="docs-review-open" data-action="docs-review-panel" aria-controls="inspector">Review</button>
       <button type="button" id="merge-toggle" data-action="merge-toggle" aria-controls="merge-panel" aria-expanded="false">Mail merge</button>
       <button type="button" data-action="docs-discard" id="docs-discard" hidden>Discard draft</button>

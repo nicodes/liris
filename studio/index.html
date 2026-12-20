@@ -68,6 +68,7 @@
 <script src="/aaf.js" defer></script>
 <script src="/docs-report.js" defer></script>
 <script src="/docs-compare.js" defer></script>
+<script src="/docs-find.js" defer></script>
 <script src="/animation-exchange.js" defer></script>
 <script src="/multicam.js" defer></script>
 <script src="/motion-scene.js" defer></script>
@@ -88,6 +89,44 @@
 </head>
 <body>
 <main id="studio" class="studio"><p class="loading" role="status">Opening project…</p></main>
+<dialog id="docs-find-dialog" aria-labelledby="docs-find-heading">
+  <header class="docs-compare-heading">
+    <h2 id="docs-find-heading">Find and replace</h2>
+    <button type="button" id="docs-find-close">Close</button>
+  </header>
+  <form id="docs-find-form">
+    <label>Find in saved body paragraphs<input type="search" id="docs-find-query" required maxlength="256" autocomplete="off"></label>
+    <div class="docs-find-actions">
+      <label><input type="checkbox" id="docs-find-case"> Match case</label>
+      <label><input type="checkbox" id="docs-find-whole"> Whole words</label>
+      <button type="submit" id="docs-find-submit">Find</button>
+    </div>
+    <div id="docs-find-navigation" hidden>
+      <p id="docs-find-location" aria-live="polite"></p>
+      <div id="docs-find-hit"></div>
+      <div class="docs-find-actions" role="group" aria-label="Match navigation">
+        <button type="button" id="docs-find-previous">Previous</button>
+        <button type="button" id="docs-find-next">Next</button>
+        <button type="button" id="docs-find-select-paragraph">Show in paragraph</button>
+      </div>
+    </div>
+    <label>Replace with<input type="text" id="docs-find-replacement" maxlength="65536" autocomplete="off"></label>
+    <div class="docs-find-actions" role="group" aria-label="Replacement scope">
+      <button type="button" id="docs-find-one" disabled>Preview this match</button>
+      <button type="button" id="docs-find-all" disabled>Preview all matches</button>
+    </div>
+  </form>
+  <p id="docs-find-status" role="status"></p>
+  <section id="docs-find-review" aria-labelledby="docs-find-review-heading" hidden>
+    <h3 id="docs-find-review-heading" tabindex="-1"></h3>
+    <p id="docs-find-sample"></p>
+    <div id="docs-find-examples"></div>
+    <div class="docs-find-actions">
+      <button type="button" id="docs-find-discard">Discard preview</button>
+      <button type="button" id="docs-find-apply" class="cta" disabled>Apply replacement</button>
+    </div>
+  </section>
+</dialog>
 <dialog id="docs-compare-dialog" aria-labelledby="docs-compare-heading">
   <header class="docs-compare-heading">
     <h2 id="docs-compare-heading">Compare documents</h2>

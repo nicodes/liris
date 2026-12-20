@@ -2463,6 +2463,62 @@ impl ProjectFile {
         self.load().map(StoredProject::into_snapshot)
     }
 
+    /// Searches the saved body story and returns part of its ordered match list.
+    pub fn find_report(
+        &self,
+        expected: Option<u64>,
+        search: &crate::report_find::Search,
+        occurrence: usize,
+    ) -> Result<crate::report_find::Results, ProjectError> {
+        let snapshot = self.read()?;
+        if expected.is_some_and(|revision| snapshot.revision != revision) {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        snapshot
+            .document
+            .search_report(snapshot.revision, search, occurrence)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Reviews a literal replacement against a specific saved revision.
+    pub fn preview_report_replace(
+        &self,
+        expected: u64,
+        request: &crate::report_find::Replacement,
+    ) -> Result<crate::report_find::Preview, ProjectError> {
+        let snapshot = self.read()?;
+        if snapshot.revision != expected {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        snapshot
+            .document
+            .preview_report_replace(expected, request)
+            .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Applies an explicitly reviewed replacement as a single Undo step.
+    pub fn replace_report(
+        &self,
+        expected: u64,
+        request: crate::report_find::Replacement,
+        plan: String,
+    ) -> Result<Snapshot, ProjectError> {
+        self.update(
+            Some(expected),
+            ProjectEdit::Batch(EditBatch(vec![Change::ApplyReportReplace(
+                crate::report_find::Edit {
+                    revision: expected,
+                    request,
+                    plan,
+                },
+            )])),
+        )
+    }
+
     /// Compares the accepted paragraph story at one saved project revision.
     pub fn compare_docs(
         &self,

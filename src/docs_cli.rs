@@ -12,6 +12,7 @@ use crate::{Result, read_source};
 
 pub(crate) mod chart;
 pub(crate) mod compare;
+pub(crate) mod find;
 pub(crate) mod pivot;
 pub(crate) mod table;
 
@@ -77,6 +78,9 @@ pub(super) const VERBS: &[&str] = &[
     "remove-paragraph",
     "compare",
     "accept-comparison",
+    "find-report",
+    "preview-replace-report",
+    "replace-report",
     "read-review",
     "propose-paragraph",
     "accept-change",

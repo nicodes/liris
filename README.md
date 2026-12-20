@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6b0778fdb90859cfb1a1acff06b136d1092ca02f123b467e07148470ceee920e -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 926918944f3169c1c678fecd5db6831011de200cd50c1404062fe9998cb44eea -->
 
 # Liris
 
@@ -5339,6 +5339,19 @@ liris docs remove-report-contents soundings.json --if-revision 8
 The table updates after edits. The first two entries use page iv and the last uses v. Click an entry in the PDF to jump to its heading. Omit `--before` to place the table first. Use `--page-numbers false` to keep the links and hide the labels. For an editable copy, select **Download editable DOCX** in Report. Refresh the table in the receiving editor after changing a heading. On import, Liris rebuilds the entries from the headings.
 
 The DOCX table supports heading levels 1 through 3, a single leader style and a common page number setting. **Show automatic page number** controls the running page number separately. Locked fields, custom switches and mixed label ranges are unsupported. Remove the generated table before exporting to ODT.
+
+### Find and replace in a styled report
+
+In Docs, choose **Find and replace**, enter the text, and use **Previous** and **Next** to review the matches. Select **Show in paragraph** to put the match in the editor. Enter replacement text and preview the current match or every match. Review the before and after excerpts, then apply in one Undo step. An empty replacement deletes the matches.
+
+```sh
+liris docs find-report report.json 'water' --whole-word
+liris docs preview-replace-report report.json 'water' 'lagoon' --whole-word --occurrence 1 --if-revision 4 > review.json
+plan=$(python3 -c 'import json; print(json.load(open("review.json"))["plan"])')
+liris docs replace-report report.json 'water' 'lagoon' --whole-word --occurrence 1 --if-revision 4 --plan "$plan"
+```
+
+Use the saved revision reported by Find and the exact options from Preview. Omit `--occurrence` to replace all matches. Search covers literal text inside accepted body paragraphs, including words split across styles. Composed and decomposed forms match. Replacement text inherits the first matched character’s inline marks. Edits that cross a note or overlap a live comment require resolving the anchor first. Tables, separate note text, headers and footers remain outside the search.
 
 ### Exchange text and reports
 

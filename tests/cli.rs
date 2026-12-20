@@ -41064,3 +41064,233 @@ fn draw_scene_sequence_reuses_native_rendering_and_retains_global_audio_and_keys
     draw(&["undo", PROJECT, "--if-revision", "7"]);
     assert_eq!(draw(&["read-scenes", PROJECT])["scenes"], scenes["scenes"]);
 }
+
+#[test]
+fn report_find_replace_is_guarded_styled_anchor_safe_and_undoable() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("docs", args);
+    let inspect = || docs(&["inspect", PROJECT]);
+    docs(&["new", PROJECT]);
+    docs(&[
+        "add-paragraph",
+        PROJECT,
+        "intro",
+        "--text",
+        "North water AND water.",
+        "--style",
+        "heading-2",
+    ]);
+    docs(&[
+        "add-paragraph",
+        PROJECT,
+        "method",
+        "--text",
+        "Café Café Straße STRASSE.",
+    ]);
+    docs(&["start-report", PROJECT]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"set_paragraph","id":"intro","runs":[{"start":6,"end":8,"bold":true},{"start":8,"end":11,"italic":true},{"start":12,"end":15,"underline":true}]},
+        {"op":"add_comment","id":"label","paragraph":"intro","start":12,"end":15,"author":"Pat","text":"Keep this label"}
+        ]"#,
+    ]);
+    docs(&[
+        "set-report-note",
+        PROJECT,
+        "source",
+        "--kind",
+        "footnote",
+        "--paragraph",
+        "intro",
+        "--offset",
+        "21",
+        "--text",
+        "Measured in April.",
+    ]);
+    docs(&[
+        "set-report-reference",
+        PROJECT,
+        "method-ref",
+        "--paragraph",
+        "intro",
+        "--target",
+        "method",
+        "--format",
+        "page",
+        "--prefix",
+        "See page ",
+    ]);
+    let original = inspect();
+    let original_report = docs(&["read-report", PROJECT]);
+    let original_review = docs(&["read-review", PROJECT]);
+    let saved_bytes = || fs::read(workspace.0.join(PROJECT)).unwrap();
+    let saved = saved_bytes();
+    let water = docs(&["find-report", PROJECT, "water", "--whole-word"]);
+    assert_eq!(water["total"], 2);
+    assert_eq!(water["matches"][0]["start"], 6);
+    assert_eq!(water["matches"][0]["runs"][0]["bold"], true);
+    assert_eq!(water["matches"][0]["runs"][1]["italic"], true);
+    let revision = water["revision"].as_u64().unwrap().to_string();
+    let second = docs(&[
+        "find-report",
+        PROJECT,
+        "water",
+        "--whole-word",
+        "--occurrence",
+        "2",
+        "--if-revision",
+        &revision,
+    ]);
+    assert_eq!(second["selected"], 2);
+    assert_eq!(
+        (second["previous"].as_u64(), second["next"].as_u64()),
+        (Some(1), Some(1))
+    );
+    let cafe = docs(&["find-report", PROJECT, "CAFÉ", "--whole-word"]);
+    assert_eq!(cafe["total"], 2);
+    assert_eq!(cafe["matches"][1]["matched"], "Café");
+    reject(&["find-report", PROJECT, ""]);
+    reject(&[
+        "preview-replace-report",
+        PROJECT,
+        "water AND",
+        "lagoon",
+        "--if-revision",
+        &revision,
+    ]);
+    reject(&[
+        "preview-replace-report",
+        PROJECT,
+        "water",
+        &"x".repeat(40_000),
+        "--if-revision",
+        &revision,
+    ]);
+    let preview = docs(&[
+        "preview-replace-report",
+        PROJECT,
+        "water",
+        "lake",
+        "--whole-word",
+        "--if-revision",
+        &revision,
+    ]);
+    let plan = preview["plan"].as_str().unwrap();
+    assert_eq!(preview["matches"][0]["result"]["runs"][0]["bold"], true);
+    assert_eq!(preview["matches"][0]["result"]["after"], " AND lake.");
+    reject(&[
+        "replace-report",
+        PROJECT,
+        "water",
+        "lake",
+        "--whole-word",
+        "--occurrence",
+        "1",
+        "--if-revision",
+        &revision,
+        "--plan",
+        plan,
+    ]);
+    assert_eq!(saved_bytes(), saved);
+    let args = [
+        "replace-report",
+        PROJECT,
+        "water",
+        "lake",
+        "--whole-word",
+        "--if-revision",
+        &revision,
+        "--plan",
+        plan,
+    ];
+    docs(&args);
+    let edited = inspect();
+    assert_eq!(
+        edited["docs"]["paragraphs"][0]["text"],
+        "North lake AND lake."
+    );
+    assert_eq!(edited["docs"]["paragraphs"][0]["style"], "heading-2");
+    assert_eq!(
+        edited["docs"]["paragraphs"][0]["runs"],
+        json!([
+            {"start":6,"end":10,"bold":true},{"start":11,"end":14,"underline":true}
+        ])
+    );
+    let report = docs(&["read-report", PROJECT]);
+    assert_eq!(report["report"]["notes"]["source"]["offset"], 19);
+    assert_eq!(
+        report["report"]["references"],
+        original_report["report"]["references"]
+    );
+    let review = docs(&["read-review", PROJECT]);
+    assert_eq!(review["comments"][0]["anchor"]["start"], 11);
+    assert_eq!(review["comments"][0]["anchor"]["quote"], "AND");
+    reject(&args);
+    // Existing rich-report export refuses live review threads. Exchange a separate
+    // clean copy to check the approved replacement’s editable DOCX representation.
+    reject(&["export", PROJECT, "replacement.docx"]);
+    docs(&["new", "exchange.json"]);
+    docs(&[
+        "add-paragraph",
+        "exchange.json",
+        "intro",
+        "--text",
+        "North water AND water.",
+        "--style",
+        "heading-2",
+    ]);
+    docs(&["start-report", "exchange.json"]);
+    docs(&[
+        "apply",
+        "exchange.json",
+        r#"[{"op":"set_paragraph","id":"intro","runs":[{"start":6,"end":8,"bold":true},{"start":8,"end":11,"italic":true},{"start":12,"end":15,"underline":true}]}]"#,
+    ]);
+    let preview = docs(&[
+        "preview-replace-report",
+        "exchange.json",
+        "water",
+        "lake",
+        "--if-revision",
+        "3",
+    ]);
+    docs(&[
+        "replace-report",
+        "exchange.json",
+        "water",
+        "lake",
+        "--if-revision",
+        "3",
+        "--plan",
+        preview["plan"].as_str().unwrap(),
+    ]);
+    docs(&["export", "exchange.json", "replacement.docx"]);
+    docs(&["import", "exchanged.json", "replacement.docx"]);
+    let exchanged = docs(&["inspect", "exchanged.json"]);
+    for field in ["text", "style", "runs"] {
+        assert_eq!(
+            exchanged["docs"]["paragraphs"][0][field],
+            edited["docs"]["paragraphs"][0][field]
+        );
+    }
+    docs(&["undo", PROJECT]);
+    assert_eq!(inspect()["docs"], original["docs"]);
+    assert_eq!(
+        docs(&["read-review", PROJECT])["comments"],
+        original_review["comments"]
+    );
+    docs(&["redo", PROJECT]);
+    assert_eq!(inspect()["docs"], edited["docs"]);
+    for verb in ["find-report", "preview-replace-report", "replace-report"] {
+        let command = docs(&["describe", verb]);
+        assert_eq!(command, docs(&[verb, "--help"]));
+        assert!(
+            command["examples"][0]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("liris docs {verb} "))
+        );
+    }
+}

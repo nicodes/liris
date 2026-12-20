@@ -6,6 +6,7 @@ use super::{Document, valid_layer_id};
 
 pub(crate) mod compare;
 mod docx;
+pub mod find;
 mod grid;
 pub use grid::ODS_MEDIA_TYPE;
 pub use grid::XLSM_VBA_MAX_BYTES;

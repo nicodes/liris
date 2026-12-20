@@ -74,6 +74,7 @@ pub use docs::compare::{
     CompareGranularity, CompareInlineDecision, CompareInlineSelection,
     DOCS_COMPARE_MAX_INPUT_BYTES, DOCS_COMPARE_MAX_WORK, DocsCompareFormat,
 };
+pub use docs::find as report_find;
 pub use docs::pdf::bates as pdf_bates;
 pub use docs::pdf::{
     PDF_IDENTITY_MAX_BYTES, PDF_IMPORT_MAX_BYTES, PDF_MAX_ANNOTATIONS, PDF_MAX_FIELD_BYTES,
@@ -1484,6 +1485,8 @@ enum Change {
     },
     #[serde(skip_deserializing)]
     ApplyParagraphComparison(docs::compare::ComparisonPatch),
+    #[serde(skip_deserializing)]
+    ApplyReportReplace(docs::find::Edit),
 
     MoveParagraph {
         id: String,
@@ -2147,6 +2150,7 @@ impl Change {
             | Self::ResolveComment { .. }
             | Self::RemoveParagraph { .. }
             | Self::ApplyParagraphComparison(_)
+            | Self::ApplyReportReplace(_)
             | Self::MoveParagraph { .. }
             | Self::AddSlide { .. }
             | Self::SetSlide { .. }
@@ -3435,6 +3439,7 @@ impl Document {
             Change::ResolveComment { id, resolved } => self.resolve_comment(&id, resolved)?,
             Change::RemoveParagraph { id } => self.remove_paragraph(&id)?,
             Change::ApplyParagraphComparison(patch) => self.apply_paragraph_comparison(patch)?,
+            Change::ApplyReportReplace(edit) => self.apply_report_replace(&edit)?,
             Change::MoveParagraph { id, index } => self.move_paragraph(&id, index)?,
             Change::AddSlide { id, after, patch } => self.add_slide(id, patch, after.as_deref())?,
             Change::SetSlide { id, patch } => self.set_slide(&id, patch)?,
