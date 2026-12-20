@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7b0f3bbe2445e6da2c73b2abf519003ebbb1272f3e38a38af62d7c66be3b693d -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ff0d3373560371c67a441f5445a27a8b51058f0edbd641cd511aa3dfcf79bc65 -->
 
 # Liris
 
@@ -722,6 +722,18 @@ liris video remove-title-key edit.json title --frame 6 --if-revision 5
 ```
 
 Moving the title shifts every key with it. Trimming retains the keys. A key before the visible span still supplies text until the next key, and extending the span can show trimmed keys again. New keys must lie inside the visible span. An empty value (`--text ''`) hides the title until the following key or the end of the span. The original title still needs visible text. Remove the keys before clearing the title span or outlining the title. Native projects keep the keys editable. Rendered frames, movies and frames-mode Lottie include the held text. Editable OTIO, FCPXML and vector Lottie do not exchange this title animation.
+
+### Meter an approved plug-in monitor mix
+
+On supported x86-64 GNU/Linux, add both `--monitor-wet` and `--monitor-gain-db` to an approved effect stream. Supply raw stereo f32le PCM at the declared sample rate and length. Use the exact module SHA-256 and explicitly selected CLAP effect or VST3 class as for normal streaming. No audio device is opened.
+
+```text
+liris audio stream-approved-effect --clap ./gain.clap --effect EFFECT_ID --sha256 MODULE_SHA256 --execute true --sample-rate 48000 --frames 2065 --monitor-wet 0.5 --monitor-gain-db -12 < authored.pcm > monitor.pcm 2> status.ndjson
+```
+
+Wet fraction runs from 0 through 1 and dry weight is one minus that fraction. Gain runs from −96 through 0 dB. The parent applies gain to the blend, then clamps to ±1 before emitting samples. Stereo meters report input, processed and output peaks, earlier over-full-scale sample counts and actual clamped output counts. When exchanging blocks with the process, read the PCM block and its meter line before sending the next block. The last block can be shorter than 1024 frames. Treat PCM as provisional until the process exits successfully with a `complete` line.
+
+Both monitor options can be omitted for the original fully processed output and two-line status protocol. ***Audio → External plug-in bounce*** contains a terminal command template. Its approved offline bounce and audition controls remain separate from monitoring.
 
 ### Leave a project note
 

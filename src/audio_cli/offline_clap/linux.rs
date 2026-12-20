@@ -81,18 +81,26 @@ pub(super) fn process(
         return Err("Offline plug-in render cancelled".into());
     }
     let label = format.name();
-    let (input, timing, bypass, automation, streaming) = match job {
+    let (input, timing, bypass, automation, streaming, monitor) = match job {
         Job::Bounce {
             audio: (input, rate, frames),
             bypass,
             automation,
-        } => (input, Some((rate, frames)), bypass, automation, false),
-        Job::Parameters => (&[][..], None, false, None, false),
+        } => (input, Some((rate, frames)), bypass, automation, false, None),
+        Job::Parameters => (&[][..], None, false, None, false, None),
         Job::Stream {
             rate,
             frames,
             automation,
-        } => (&[][..], Some((rate, frames)), false, automation, true),
+            monitor,
+        } => (
+            &[][..],
+            Some((rate, frames)),
+            false,
+            automation,
+            true,
+            monitor,
+        ),
     };
     let (module_path, argument, installed_path) = match format {
         Format::Clap => (path.to_owned(), WORKER_ARGUMENT, c"/plugin.clap"),
@@ -223,7 +231,7 @@ pub(super) fn process(
     let result = if streaming {
         let (rate, frames) = timing.expect("stream timing");
         startup.run(child, expires, label, cancelled, |child, input| {
-            stream::exchange(child, input, rate, frames, started, label)
+            stream::exchange(child, input, rate, frames, started, label, monitor)
         })
     } else {
         startup.wait(child, expires, label, cancelled)

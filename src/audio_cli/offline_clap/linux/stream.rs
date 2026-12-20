@@ -9,7 +9,11 @@ use std::{
 use liris::plugin_bounce::validate_offline_pcm;
 use serde_json::json;
 
+use super::super::stream::Monitor;
 use crate::Result;
+
+mod monitoring;
+use monitoring::MonitorMix;
 
 pub(super) const BLOCK: usize = 1024;
 const READY: u8 = 1;
@@ -25,6 +29,7 @@ pub(super) fn exchange(
     total: u32,
     started: Instant,
     label: &str,
+    monitor: Option<Monitor>,
 ) -> Result<Instant> {
     let replies = child
         .stdout
@@ -44,10 +49,13 @@ pub(super) fn exchange(
     if status != [READY] {
         return Err(format!("Invalid {label} worker startup reply"));
     }
-    report(
-        json!({"status":"ready","version":1,"sample_rate":rate,"frames":total,"block_frames":BLOCK}),
-        deadline(end, IDLE),
-    )?;
+    let mut ready = json!({"status":"ready","version":1,"sample_rate":rate,"frames":total,"block_frames":BLOCK});
+    if let Some(settings) = monitor {
+        ready["monitor"] =
+            json!({"wet":settings.wet,"gain_db":settings.gain_db,"meter_per_block":true});
+    }
+    report(ready, deadline(end, IDLE))?;
+    let mut monitor = monitor.map(MonitorMix::new);
     let mut buffer = [0; BLOCK * STRIDE];
     let request = format!("{label} worker request");
     let reply = format!("{label} worker reply");
@@ -56,11 +64,20 @@ pub(super) fn exchange(
         let block = &mut buffer[..length];
         input.read_exact(block, deadline(end, IDLE), "PCM input")?;
         validate_offline_pcm(block)?;
+        if let Some(monitor) = &mut monitor {
+            monitor.save_input(block);
+        }
         let expires = deadline(end, RESPONSE);
         worker_in.write_all(block, expires, &request)?;
         worker_out.read_exact(block, expires, &reply)?;
         validate_offline_pcm(block)?;
+        let meter = monitor
+            .as_ref()
+            .map(|monitor| monitor.process(start, block));
         output.write_all(block, deadline(end, IDLE), "PCM output")?;
+        if let Some(meter) = meter {
+            report(meter, deadline(end, IDLE))?;
+        }
     }
     if input.read(&mut status, deadline(end, IDLE), "PCM end of input")? != 0 {
         return Err("Stream input exceeds the declared frame count".into());

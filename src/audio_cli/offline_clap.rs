@@ -20,7 +20,7 @@ pub(crate) mod stream;
 
 pub(super) use liris::plugin_bounce::PluginFormat as Format;
 
-pub(super) enum Job<'a> {
+enum Job<'a> {
     Bounce {
         audio: (&'a [u8], u32, u32),
         bypass: bool,
@@ -31,6 +31,7 @@ pub(super) enum Job<'a> {
         rate: u32,
         frames: u32,
         automation: Option<&'a PluginAutomation>,
+        monitor: Option<stream::Monitor>,
     },
 }
 
@@ -255,8 +256,14 @@ fn process_cancellable(
             rate,
             frames,
             automation,
+            monitor,
         } => {
-            let _ = (rate, frames, automation);
+            let _ = (
+                rate,
+                frames,
+                automation,
+                monitor.map(|mix| (mix.wet, mix.gain_db)),
+            );
         }
         Job::Parameters => {}
     }

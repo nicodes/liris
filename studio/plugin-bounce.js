@@ -100,6 +100,12 @@ function pluginBounceMarkup() {
         <label><input id="plugin-bounce-consent" type="checkbox"> I approve importing this external take</label>
         <button type="button" id="plugin-bounce-import">Import muted alternate</button>
       </fieldset>
+      <details id="plugin-bounce-stream-guide">
+        <summary>Monitor an approved effect from a terminal</summary>
+        <p>Use local raw stereo f32le input at the declared rate and frame count. Replace the effect path, ID and SHA-256 with those you verified. This command writes PCM and meters to files you choose.</p>
+        <pre tabindex="0" style="overflow:auto">liris audio stream-approved-effect --clap ./effect.clap --effect EFFECT_ID --sha256 MODULE_SHA256 --execute true --sample-rate 48000 --frames 1024 --monitor-wet 0.5 --monitor-gain-db -18 &lt; authored.pcm &gt; monitor.pcm 2&gt; status.ndjson</pre>
+        <p>For VST3, use the bundle and its class ID in place of the CLAP file and effect ID. Run <code>liris audio describe stream-approved-effect</code> for the pipe protocol.</p>
+      </details>
       <p id="plugin-bounce-status" role="status"></p><p id="plugin-bounce-error" role="alert" hidden></p>
       <div class="plugin-bounce-actions">
         <button id="plugin-bounce-latest" type="button" hidden>Review latest project</button>
