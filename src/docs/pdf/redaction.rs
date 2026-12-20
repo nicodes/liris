@@ -29,7 +29,8 @@ pub(super) struct Redaction {
 }
 
 struct Layout<'a> {
-    page: &'a super::pages::Page,
+    page: std::borrow::Cow<'a, super::pages::Page>,
+    id: usize,
     position: usize,
     rotation: i32,
     matrix: [f64; 6],
@@ -60,7 +61,7 @@ impl Layout<'_> {
     }
 
     fn svg(&self, source: &Source) -> Result<String, String> {
-        let view = text::complete(&source.file, self.page)?;
+        let view = text::complete(&source.file, &self.page)?;
         view.svg(self.page.crop, self.matrix, self.width, self.height)
     }
 
@@ -164,12 +165,16 @@ fn page_layout<'a>(
     position: usize,
     scale: f64,
 ) -> Result<Layout<'a>, String> {
-    let page = source.page(edit.id)?;
+    if pdf.redactions.iter().any(|item| item.page == edit.id) {
+        pdf.check_shared_stream_redaction(source, edit.id)?;
+    }
+    let page = edit.artwork(source)?;
     let matrix = display(page.crop, edit.rotation);
     let rotated = page.crop.local().transformed(matrix);
     let (width, height) = (rotated.width(), rotated.height());
     Ok(Layout {
         page,
+        id: edit.id,
         position,
         rotation: edit.rotation,
         matrix,
@@ -180,7 +185,7 @@ fn page_layout<'a>(
         regions: pdf
             .redactions
             .iter()
-            .filter(|item| item.page == page.object)
+            .filter(|item| item.page == edit.id)
             .map(|item| (item, item.bounds.transformed(matrix)))
             .collect(),
     })
@@ -261,7 +266,7 @@ pub(super) fn review(pdf: &Pdf, source: &Source, dpi: u32) -> Result<Value, Stri
         let redactions=layout.regions.iter().map(|(item,display_bounds)|
             json!({"id":item.id,"bounds":item.bounds,"display_bounds":display_bounds})).collect::<Vec<_>>();
         reports.push(json!({
-            "page":page_id(layout.page.object),"position":layout.position,
+            "page":page_id(layout.id),"position":layout.position,
             "source_rotation":layout.rotation,"output_rotation":0,
             "width_pt":layout.width,"height_pt":layout.height,"width_px":layout.width_px,"height_px":layout.height_px,
             "region_count":redactions.len(),"regions":redactions,"renderable":rejection.is_none(),

@@ -51,7 +51,7 @@ pub(super) fn extract(
         if !seen.insert(page.id) {
             return Err(format!("Duplicate PDF page {id:?} in the extraction order"));
         }
-        let source_page = source.page(page.id)?;
+        let source_page = page.artwork(source)?;
         selected.pages.push(page.clone());
         order.push(json!({"id":page_id(page.id),"source_position":position+1,
             "position":order.len()+1,"rotation":page.rotation,
@@ -68,24 +68,29 @@ pub(super) fn extract(
     }
     selected.validate(source)?;
 
+    let selected_sources = selected
+        .pages
+        .iter()
+        .filter_map(super::PageEdit::source_id)
+        .collect::<BTreeSet<_>>();
     let included_streams: BTreeSet<_> = source
         .pages
         .iter()
-        .filter(|page| seen.contains(&page.object))
+        .filter(|page| selected_sources.contains(&page.object))
         .flat_map(|page| page.contents.iter().copied())
         .collect();
     let excluded_streams: BTreeSet<_> = source
         .pages
         .iter()
-        .filter(|page| !seen.contains(&page.object))
+        .filter(|page| !selected_sources.contains(&page.object))
         .flat_map(|page| page.contents.iter().copied())
         .filter(|id| !included_streams.contains(id))
         .collect();
     let mut remaining = MAX_DECODED_BYTES;
     let mut resources = BTreeMap::new();
     for &id in &seen {
-        let page = source.page(id)?;
-        resources.insert(id, checked_resources(source, page, &mut remaining)?);
+        let page = pdf.page(source, id)?;
+        resources.insert(id, checked_resources(source, &page, &mut remaining)?);
     }
     let output = exchange::write_extracted(&selected, source, &resources, &excluded_streams)?;
     let report = json!({

@@ -271,7 +271,7 @@ fn check_pages(pdf: &Pdf, source: &Source, characters: usize) -> Result<(), Stri
         );
     }
     for item in &pdf.pages {
-        let page = source.page(item.id)?;
+        let page = item.artwork(source)?;
         let bounds = page
             .crop
             .local()
@@ -281,7 +281,7 @@ fn check_pages(pdf: &Pdf, source: &Source, characters: usize) -> Result<(), Stri
         {
             return Err("Bates label does not fit inside a page crop".into());
         }
-        text::check_overlay_state(&source.file, page)?;
+        text::check_overlay_state(&source.file, &page)?;
     }
     Ok(())
 }

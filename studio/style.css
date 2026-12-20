@@ -3326,9 +3326,9 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
   max-width: 100%;
 }
 #pdf-annotation-form label, #pdf-search label { width: 100%; }
-#pdf-bookmarks { width: 100%; min-width: 0; }
-#pdf-bookmark-form:not([hidden]) { display: grid; gap: .55rem; margin-block: .55rem; }
-#pdf-bookmark-form label { min-width: 0; }
+#pdf-bookmarks, #pdf-page-insert { width: 100%; min-width: 0; }
+#pdf-bookmark-form:not([hidden]), #pdf-page-insert-form { display: grid; gap: .55rem; margin-block: .55rem; }
+#pdf-bookmark-form label, #pdf-page-insert-form label { min-width: 0; }
 #pdf-bookmark-status { overflow-wrap: anywhere; }
 #pdf-dialog aside, #pdf-dialog aside form { grid-template-columns: minmax(0, 1fr); }
 #pdf-dialog aside :is(details,form,label,.pdf-actions) { min-width: 0; width: 100%; }

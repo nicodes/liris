@@ -4,7 +4,7 @@ use flate2::read::ZlibDecoder;
 
 use super::PDF_IMPORT_MAX_BYTES;
 
-const MAX_OBJECTS: usize = 4096;
+pub(super) const MAX_OBJECTS: usize = 4096;
 const MAX_TOKENS: usize = 350_000;
 const MAX_DEPTH: usize = 32;
 const MAX_MEMBERS: usize = 16_384;

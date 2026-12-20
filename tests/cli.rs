@@ -28329,6 +28329,262 @@ fn docs_bates_previews_and_atomically_packages_ordered_searchable_pdfs() {
 }
 
 #[test]
+fn docs_pdf_insertion_keeps_independent_pages_and_remaps_exported_bookmarks() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("docs", args);
+    let source = pdf_fixture::two_pages();
+    fs::write(workspace.0.join("source.pdf"), &source).unwrap();
+    docs(&["import-pdf", PROJECT, "source.pdf"]);
+    let edit = |verb: &str, args: &[&str], revision: u64| {
+        docs(
+            &[
+                &[verb, PROJECT][..],
+                args,
+                &["--if-revision", &revision.to_string()],
+            ]
+            .concat(),
+        )
+    };
+    edit(
+        "add-pdf-bookmark",
+        &["survey", "--page", "page-6", "--title", "Survey"],
+        0,
+    );
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    for (position, width, revision) in [
+        ("0", "115", "1"),
+        ("4", "115", "1"),
+        ("2", "0", "1"),
+        ("2", "115", "0"),
+    ] {
+        reject(&[
+            "insert-pdf-blank-page",
+            PROJECT,
+            "--at",
+            position,
+            "--width",
+            width,
+            "--height",
+            "95",
+            "--if-revision",
+            revision,
+        ]);
+        assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    }
+    let blank = edit(
+        "insert-pdf-blank-page",
+        &["--at", "2", "--width", "115", "--height", "95"],
+        1,
+    );
+    let blank_id = blank["page"].as_str().unwrap();
+    let inspect = |id| docs(&["read-pdf", PROJECT, "--page", id])["selected"].clone();
+    assert_eq!(inspect(blank_id)["width"], 115.0);
+    assert_eq!(inspect(blank_id)["height"], 95.0);
+    assert_eq!(inspect(blank_id)["text"], "");
+    assert_eq!(inspect("page-6")["position"], 3);
+    assert_eq!(inspect("page-6")["text"], "Moraine survey");
+    assert_eq!(
+        docs(&["read-pdf-bookmarks", PROJECT])["bookmarks"][0]["page_position"],
+        3
+    );
+    let svg = workspace
+        .workspace_command(
+            "docs",
+            &["preview-pdf-page", PROJECT, "-", "--page", blank_id],
+        )
+        .output()
+        .unwrap();
+    assert!(svg.status.success());
+    assert!(String::from_utf8_lossy(&svg.stdout).contains(r#"viewBox="0 0 115 95""#));
+    let duplicate = edit("duplicate-pdf-page", &["page-6", "--at", "4"], 2);
+    let copied_id = duplicate["page"].as_str().unwrap();
+    assert_ne!(blank_id, copied_id);
+    assert_eq!(inspect(copied_id)["text"], inspect("page-6")["text"]);
+    let search = docs(&["search-pdf", PROJECT, "Moraine survey"]);
+    assert_eq!(search["hits"][0]["page"], "page-6");
+    assert_eq!(search["hits"][1]["page"], copied_id);
+    reject(&[
+        "set-pdf-redaction",
+        PROJECT,
+        "region",
+        "--page",
+        "page-6",
+        "--bounds",
+        "4,4,33,35",
+        "--if-revision",
+        "3",
+    ]);
+    reject(&[
+        "set-pdf-redaction",
+        PROJECT,
+        "region",
+        "--page",
+        copied_id,
+        "--bounds",
+        "4,4,33,35",
+        "--if-revision",
+        "3",
+    ]);
+    edit("export-pdf", &["both.pdf"], 3);
+    docs(&["import-pdf", "both.json", "both.pdf"]);
+    reject(&[
+        "set-pdf-redaction",
+        "both.json",
+        "region",
+        "--page",
+        "page-6",
+        "--bounds",
+        "4,4,33,35",
+        "--if-revision",
+        "0",
+    ]);
+    edit("rotate-pdf-page", &[copied_id, "--degrees", "90"], 3);
+    assert_eq!(inspect("page-6")["rotation"], 0);
+    assert_eq!(inspect(copied_id)["rotation"], 90);
+    edit(
+        "set-pdf-annotation",
+        &[
+            "copy-note",
+            "--page",
+            copied_id,
+            "--kind",
+            "note",
+            "--bounds",
+            "12,12,32,32",
+            "--text",
+            "Only the copy",
+        ],
+        4,
+    );
+    assert_eq!(inspect("page-6")["annotations"], json!([]));
+    assert_eq!(inspect(copied_id)["annotations"][0]["id"], "copy-note");
+    edit(
+        "add-pdf-bookmark",
+        &["copy", "--page", copied_id, "--title", "Working copy"],
+        5,
+    );
+    edit("remove-pdf-page", &["page-6"], 6);
+    assert_eq!(inspect(copied_id)["text"], "Moraine survey");
+    assert_eq!(
+        docs(&["read-pdf-bookmarks", PROJECT])["bookmarks"][0]["page"],
+        copied_id
+    );
+    edit("export-pdf", &["copy.pdf"], 7);
+    docs(&["import-pdf", "reopened.json", "copy.pdf"]);
+    let reopened = docs(&["read-pdf-bookmarks", "reopened.json"]);
+    let reopened_id = reopened["bookmarks"][0]["page"].as_str().unwrap();
+    let selected = docs(&["read-pdf", "reopened.json", "--page", reopened_id]);
+    assert_eq!(selected["selected"]["text"], "Moraine survey");
+    assert_eq!(selected["selected"]["rotation"], 90);
+    assert_eq!(
+        selected["selected"]["annotations"][0]["text"],
+        "Only the copy"
+    );
+    assert_eq!(selected["pages"][1]["width"], 115.0);
+    assert_eq!(selected["pages"][1]["height"], 95.0);
+    edit(
+        "extract-pdf-pages",
+        &["excerpt.pdf", "--pages", &format!("{copied_id},{blank_id}")],
+        7,
+    );
+    docs(&["import-pdf", "excerpt.json", "excerpt.pdf"]);
+    let excerpt = docs(&["read-pdf", "excerpt.json"]);
+    let first_id = excerpt["pages"][0]["id"].as_str().unwrap();
+    let first = docs(&["read-pdf", "excerpt.json", "--page", first_id]);
+    assert_eq!(first["selected"]["annotations"][0]["text"], "Only the copy");
+    assert_eq!(first["selected"]["rotation"], 90);
+    assert_eq!(excerpt["pages"][1]["width"], 115.0);
+    edit("undo", &[], 7);
+    assert_eq!(inspect("page-6")["text"], "Moraine survey");
+    assert_eq!(
+        docs(&["read-pdf-bookmarks", PROJECT])["bookmarks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(fs::read(workspace.0.join("source.pdf")).unwrap(), source);
+}
+
+#[test]
+fn docs_pdf_duplicate_refuses_marked_or_widget_pages_and_blank_keeps_original_widgets() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("docs", args);
+    fs::write(workspace.0.join("form.pdf"), pdf_fixture::classic_form()).unwrap();
+    docs(&["import-pdf", PROJECT, "form.pdf"]);
+    reject(&[
+        "duplicate-pdf-page",
+        PROJECT,
+        "page-3",
+        "--at",
+        "3",
+        "--if-revision",
+        "0",
+    ]);
+    docs(&[
+        "insert-pdf-blank-page",
+        PROJECT,
+        "--at",
+        "2",
+        "--width",
+        "115",
+        "--height",
+        "95",
+        "--if-revision",
+        "0",
+    ]);
+    docs(&["export-pdf", PROJECT, "form-blank.pdf"]);
+    docs(&["import-pdf", "form-blank.json", "form-blank.pdf"]);
+    let reopened = docs(&["read-pdf-form", "form-blank.json"]);
+    assert_eq!(
+        reopened["fields"][0]["widgets"].as_array().unwrap().len(),
+        2
+    );
+
+    fs::write(workspace.0.join("paper.pdf"), pdf_fixture::two_pages()).unwrap();
+    docs(&["import-pdf", "paper.json", "paper.pdf"]);
+    docs(&[
+        "set-pdf-redaction",
+        "paper.json",
+        "region",
+        "--page",
+        "page-4",
+        "--bounds",
+        "4,4,33,35",
+        "--if-revision",
+        "0",
+    ]);
+    reject(&[
+        "duplicate-pdf-page",
+        "paper.json",
+        "page-4",
+        "--at",
+        "3",
+        "--if-revision",
+        "1",
+    ]);
+    docs(&[
+        "insert-pdf-blank-page",
+        "paper.json",
+        "--at",
+        "2",
+        "--width",
+        "115",
+        "--height",
+        "95",
+        "--if-revision",
+        "1",
+    ]);
+    let review = docs(&["review-pdf-redaction", "paper.json", "--dpi", "72"]);
+    assert_eq!(review["pages"][0]["region_count"], 1);
+    assert_eq!(review["pages"][1]["width_pt"], 115.0);
+    assert_eq!(review["pages"][1]["region_count"], 0);
+    assert_eq!(review["pages"][2]["page"], "page-6");
+}
+
+#[test]
 fn docs_pdf_page_preview_uses_stable_ids_and_guards_source_artwork() {
     let workspace = Workspace::new();
     let pdf = |args: &[&str]| workspace.workspace_ok("docs", args);

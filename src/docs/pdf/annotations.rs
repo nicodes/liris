@@ -184,7 +184,7 @@ pub(super) fn same_bounds(left: PdfBox, right: PdfBox) -> bool {
 }
 
 pub(super) fn anchored<'a>(current: &PdfAnnotation, page: &'a pages::Page) -> Option<&'a Markup> {
-    if current.source_annotation == Some(false) {
+    if current.page != page.object || current.source_annotation == Some(false) {
         return None;
     }
     let markup = page.annotation_markup.get(&current.id)?;

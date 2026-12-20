@@ -29,6 +29,18 @@ const PdfEditor = (() => {
             <button id="pdf-move-down" type="button">Move later</button>
             <button id="pdf-remove-page" type="button">Remove page</button>
           </div>
+          <details id="pdf-page-insert">
+            <summary>Insert pages</summary>
+            <form id="pdf-page-insert-form">
+              <label>Insert at position <input id="pdf-insert-position" type="number" min="1" required></label>
+              <label>Blank width (pt) <input id="pdf-insert-width" type="number" min="1" max="2000" step="any" value="612" required></label>
+              <label>Blank height (pt) <input id="pdf-insert-height" type="number" min="1" max="2000" step="any" value="792" required></label>
+              <div class="pdf-actions">
+                <button id="pdf-insert-blank" type="submit">Insert blank page</button>
+                <button id="pdf-duplicate-page" type="button">Duplicate current page</button>
+              </div>
+            </form>
+          </details>
           <details id="pdf-bookmarks">
             <summary>Page bookmarks</summary>
             <p id="pdf-bookmark-status" role="status" hidden></p>
@@ -547,6 +559,9 @@ const PdfEditor = (() => {
       el('move-up').disabled = page.position <= 1
       el('move-down').disabled = page.position >= data.pages.length
       el('remove-page').disabled = data.pages.length <= 1
+      el('insert-position').max = data.pages.length + 1
+      el('insert-position').value = page.position + 1
+      el('insert-blank').disabled = el('duplicate-page').disabled = data.pages.length >= 256
       el('preview-frame').style.aspectRatio = `${page.width} / ${page.height}`
       el('preview').hidden = false
       el('preview').src = endpoint('pdf-page.svg', {page:page.id})
@@ -588,7 +603,7 @@ const PdfEditor = (() => {
       el('results').replaceChildren(...buttons)
     }
 
-    async function load() {
+    async function load(preferredPosition) {
       const next = api.snapshot()
       if (snapshot?.revision !== next.revision) {
         if (snapshot?.pdf?.asset !== next.pdf?.asset) extractionOrder=[]
@@ -619,7 +634,7 @@ const PdfEditor = (() => {
       for (const hit of hits) hit.position = positions.get(hit.page)
       hits.sort((a,b) => a.position - b.position)
       if (query) showResults()
-      const page = info.pages.find(item => item.id === selectedId) ?? info.pages[0]
+      const page = info.pages[preferredPosition - 1] ?? info.pages.find(item => item.id === selectedId) ?? info.pages[0]
       await showPage(page.id)
       el('saved').hidden = false
     }
@@ -701,10 +716,10 @@ const PdfEditor = (() => {
       reader.readAsDataURL(file)
     })
 
-    const commit = (edit, after) => during(async () => {
+    const commit = (edit, after, preferredPosition) => during(async () => {
       if (await api.commit([{op:'edit_pdf',edit}],snapshot.revision,error) && dialog.open) {
         after?.()
-        await load()
+        await load(preferredPosition)
       }
     })
     const submit = (id, handler) => el(id).addEventListener('submit', event => {
@@ -981,6 +996,18 @@ const PdfEditor = (() => {
       showResults()
       drawOverlay()
     }))
+    submit('page-insert-form', () => {
+      const at = el('insert-position').valueAsNumber
+      const width = el('insert-width').valueAsNumber
+      const height = el('insert-height').valueAsNumber
+      commit({kind:'insert_blank_page',at,width,height},null,at)
+    })
+    click('duplicate-page', () => {
+      const position = el('insert-position')
+      if (!selectedId || !position.reportValidity()) return
+      const at = position.valueAsNumber
+      commit({kind:'duplicate_page',page:selectedId,at},null,at)
+    })
     const bookmarkEdit = (action, fields, after) => commit({kind:'bookmark',edit:{action,...fields}},after)
     el('bookmark').addEventListener('change', event => {
       if (pending) return

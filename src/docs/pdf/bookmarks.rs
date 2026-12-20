@@ -342,6 +342,7 @@ fn destination(item: &Dict) -> Result<(usize, BookmarkView), String> {
 
 pub(super) fn write(
     items: &[&Bookmark],
+    page_objects: &BTreeMap<usize, usize>,
     output: &mut crate::pdf_file::File,
 ) -> io::Result<Option<usize>> {
     if items.is_empty() {
@@ -360,7 +361,7 @@ pub(super) fn write(
     )?;
     for (index, item) in items.iter().enumerate() {
         let title = pages::encode_string(&item.title);
-        let page = item.page;
+        let page = page_objects[&item.page];
         let view = item.view.encode();
         let prev = index
             .checked_sub(1)

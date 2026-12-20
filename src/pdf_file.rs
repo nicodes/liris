@@ -26,6 +26,10 @@ impl File {
         })
     }
 
+    pub(crate) fn object_count(&self) -> usize {
+        self.offsets.len() - 1
+    }
+
     pub(crate) fn reserve(&mut self) -> usize {
         let id = self.offsets.len();
         self.offsets.push(0);

@@ -72,6 +72,18 @@ fn write_document(
         output.reserve();
     }
     let page_tree = output.reserve();
+    let page_objects: BTreeMap<_, _> = pdf
+        .pages
+        .iter()
+        .map(|page| {
+            let output_id = if page.backing.is_some() {
+                output.reserve()
+            } else {
+                page.id
+            };
+            (page.id, output_id)
+        })
+        .collect();
     let bates_font = if labels.is_empty() {
         None
     } else {
@@ -101,12 +113,12 @@ fn write_document(
         .map(|item| (item.id.as_str(), output.reserve()))
         .collect::<BTreeMap<_, _>>();
     for item in &pdf.annotations {
-        let page = source.page(item.page)?;
+        let page = pdf.page(source, item.page)?;
         let id = annotation_objects[item.id.as_str()];
         let appearance = output.reserve();
-        let preserved = markup::anchored(item, page);
+        let preserved = markup::anchored(item, &page);
         let parent = preserved.and_then(|markup| markup.reply_to.as_deref()).map(|parent| {
-            let parent = markup::linked_parent(&pdf.annotations,page,parent)
+            let parent = markup::linked_parent(&pdf.annotations,&page,parent)
                 .ok_or("Imported PDF annotation reply has no matching parent. Remove the reply before exporting.")?;
             Ok::<_,String>(annotation_objects[parent.id.as_str()])
         }).transpose()?;
@@ -114,10 +126,13 @@ fn write_document(
             &mut output,
             item,
             page.crop,
-            id,
-            appearance,
+            AnnotationObjects {
+                id,
+                appearance,
+                page: page_objects[&item.page],
+                parent,
+            },
             preserved,
-            parent,
         )
         .map_err(failure)?;
         annotations.entry(item.page).or_default().push(id);
@@ -127,7 +142,7 @@ fn write_document(
     let mut search = Search::default();
     let mut save_graphics = None;
     for (position, item) in pdf.pages.iter().enumerate() {
-        let page = source.page(item.id)?;
+        let page = item.artwork(source)?;
         for id in &page.contents {
             retain(*id, source, &page_ids, &mut required)?;
         }
@@ -148,7 +163,7 @@ fn write_document(
             .map(|layer| {
                 ocr_content(
                     source,
-                    page,
+                    &page,
                     base_resources,
                     layer,
                     &mut output,
@@ -177,28 +192,33 @@ fn write_document(
             let base = resources.as_ref().unwrap_or(base_resources.as_ref());
             let (with_font, name) = bates_resources(source, base, font)?;
             let stamp =
-                super::bates::paint(page, item.rotation, &labels[position], &name, !has_ocr);
+                super::bates::paint(&page, item.rotation, &labels[position], &name, !has_ocr);
             let stream = output.reserve();
             output.stream(stream, stamp.as_bytes()).map_err(failure)?;
             contents.push(stream);
             resources = Some(with_font);
         }
         let page_object = format_page(
-            page,
+            &page,
             resources.as_ref().unwrap_or(base_resources.as_ref()),
             &contents,
             page_tree,
             item.rotation,
             annotations.get(&item.id).map_or(&[][..], Vec::as_slice),
         );
-        objects.insert(item.id, page_object);
-        write!(kids, "{} 0 R ", item.id).unwrap();
+        let output_id = page_objects[&item.id];
+        if item.backing.is_some() {
+            output.object(output_id, page_object).map_err(failure)?;
+        } else {
+            objects.insert(output_id, page_object);
+        }
+        write!(kids, "{output_id} 0 R ").unwrap();
     }
 
     let form = forms
         .form
         .map_or_else(String::new, |id| format!(" /AcroForm {id} 0 R"));
-    let outline = super::bookmarks::write(&bookmarks, &mut output)
+    let outline = super::bookmarks::write(&bookmarks, &page_objects, &mut output)
         .map_err(failure)?
         .map_or_else(String::new, |id| format!(" /Outlines {id} 0 R"));
     let catalog_object = format!("<< /Type /Catalog /Pages {page_tree} 0 R{form}{outline} >>");
@@ -237,6 +257,11 @@ fn write_document(
         }
     }
     search.finish(&mut output).map_err(failure)?;
+    if pdf.pages.iter().any(|page| page.backing.is_some())
+        && output.object_count() > parse::MAX_OBJECTS
+    {
+        return Err("PDF export with inserted pages exceeds the supported object count".into());
+    }
     output.finish(catalog).map_err(failure)
 }
 
@@ -464,15 +489,26 @@ fn rectangle(bounds: PdfBox) -> String {
     format!("[{x0} {y0} {x1} {y1}]")
 }
 
+struct AnnotationObjects {
+    id: usize,
+    appearance: usize,
+    page: usize,
+    parent: Option<usize>,
+}
+
 fn write_annotation(
     output: &mut crate::pdf_file::File,
     item: &PdfAnnotation,
     crop: PdfBox,
-    id: usize,
-    appearance: usize,
+    objects: AnnotationObjects,
     preserved: Option<&markup::Markup>,
-    parent: Option<usize>,
 ) -> io::Result<()> {
+    let AnnotationObjects {
+        id,
+        appearance,
+        page,
+        parent,
+    } = objects;
     let bounds = crop.pdf_bounds(item.bounds);
     let [x0, y0, x1, y1] = bounds.0;
     let width = bounds.width();
@@ -544,7 +580,7 @@ fn write_annotation(
     );
     output.raw_object(appearance, form.as_bytes())?;
     output.object(id, format!(
-        "<< /Type /Annot /Subtype /{subtype} /P {} 0 R /Rect {} /NM {name} /Contents {text} /F 4 /C [1 0.86 0.22] /AP << /N {appearance} 0 R >>{extra} >>",
-        item.page, rectangle(bounds)
+        "<< /Type /Annot /Subtype /{subtype} /P {page} 0 R /Rect {} /NM {name} /Contents {text} /F 4 /C [1 0.86 0.22] /AP << /N {appearance} 0 R >>{extra} >>",
+        rectangle(bounds)
     ))
 }

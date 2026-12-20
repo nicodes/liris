@@ -7,10 +7,11 @@ use std::{
 };
 
 use liris::{
-    Document, EditBatch, PDF_IMPORT_MAX_BYTES, PDF_MAX_ANNOTATIONS, PDF_MAX_BOOKMARK_TITLE_BYTES,
-    PDF_MAX_BOOKMARKS, PDF_MAX_LOCATIONS, PDF_MAX_PAGES, PDF_MAX_QUERY_BYTES, PDF_MAX_REDACTIONS,
-    PDF_OCR_DEFAULT_DPI, PDF_REDACTION_DEFAULT_DPI, PdfInput, ProjectEdit, ProjectError,
-    ProjectFile, Snapshot, pdf_ocr_status,
+    Document, EditBatch, PDF_IMPORT_MAX_BYTES, PDF_INSERT_MAX_POINTS, PDF_INSERT_MIN_POINTS,
+    PDF_MAX_ANNOTATIONS, PDF_MAX_BOOKMARK_TITLE_BYTES, PDF_MAX_BOOKMARKS, PDF_MAX_LOCATIONS,
+    PDF_MAX_PAGES, PDF_MAX_QUERY_BYTES, PDF_MAX_REDACTIONS, PDF_OCR_DEFAULT_DPI,
+    PDF_REDACTION_DEFAULT_DPI, PdfInput, ProjectEdit, ProjectError, ProjectFile, Snapshot,
+    pdf_ocr_status,
 };
 use serde_json::{Value, json};
 
@@ -40,6 +41,8 @@ pub(super) const VERBS: &[&str] = &[
     "preview-pdf-page",
     "set-pdf-field",
     "search-pdf",
+    "insert-pdf-blank-page",
+    "duplicate-pdf-page",
     "move-pdf-page",
     "rotate-pdf-page",
     "remove-pdf-page",
@@ -63,10 +66,18 @@ const BOOKMARK_EDITS: &[&str] = &[
     "remove-pdf-bookmark",
 ];
 
+fn requires_revision(verb: &str) -> bool {
+    BOOKMARK_EDITS.contains(&verb) || matches!(verb, "insert-pdf-blank-page" | "duplicate-pdf-page")
+}
+
 pub(super) fn help() -> Value {
     json!({
         "import":"Static PDF 1.0–1.7 with a classic cross-reference table, generation-zero objects, and a valid page tree. Imports from a PDF file or stdin. Existing native projects require explicit replacement of their PDF.",
         "edit":"Stable source page IDs survive moves and quarter-turn rotations. Page positions and search hit numbers start at 1. Removing a page also removes its annotations, saved locations and page bookmarks from the active document. Undo restores them.",
+        "page_insertion":{"positions":"Use a one-based destination slot from 1 through page count plus one.",
+            "blank":"Insert explicit point dimensions between 1 and 2000 pt independently.",
+            "duplicate":"Copy source artwork and the current rotation to an independent page. Pages with annotations, OCR, interactive widgets or pending redactions are refused. Shared artwork cannot be marked for redaction while other copies remain.",
+            "batch":{"op":"edit_pdf","edit":{"kind":"insert_blank_page","at":2,"width":115,"height":95}}},
         "bookmarks":"Read and edit an ordered flat outline of local page destinations. New or retargeted bookmarks fit the whole page. Existing checked /Fit and /XYZ destinations persist through edited PDF export. Unsupported outlines block editable export. Image-only redaction export contains no outline titles or destinations.",
         "search":"Case-insensitive, whitespace-normalized matches from supported simple font text. Reports missing or simplified content per page. Search locations save a result's source coordinates and stable page ID.",
         "signatures":"Sign a saved PDF copy with a local PKCS#12 identity. Supply its passphrase on standard input. Inspect signature integrity and byte coverage on a local PDF without assessing certificate trust.",
@@ -226,6 +237,22 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             "FILE QUERY [--page ID]",
             "field.json 'Repeat marker'",
         ),
+        "insert-pdf-blank-page" => (
+            vec![file],
+            vec![
+                option("at", "one-based-insertion-position", true),
+                json!({"name":"--width","type":"number","unit":"pt","required":true,"minimum":PDF_INSERT_MIN_POINTS,"maximum":PDF_INSERT_MAX_POINTS}),
+                json!({"name":"--height","type":"number","unit":"pt","required":true,"minimum":PDF_INSERT_MIN_POINTS,"maximum":PDF_INSERT_MAX_POINTS}),
+            ],
+            "FILE --at N --width POINTS --height POINTS",
+            "field.json --at 2 --width 115 --height 95 --if-revision 0",
+        ),
+        "duplicate-pdf-page" => (
+            vec![file, page()],
+            vec![option("at", "one-based-insertion-position", true)],
+            "FILE PAGE --at N",
+            "field.json page-5 --at 4 --if-revision 1",
+        ),
         "move-pdf-page" => (
             vec![file, page()],
             vec![option("to", "one-based-page-position", true)],
@@ -317,7 +344,7 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         ),
         _ => return None,
     };
-    let required_revision = BOOKMARK_EDITS.contains(&verb) || verb == "extract-pdf-pages";
+    let required_revision = requires_revision(verb) || verb == "extract-pdf-pages";
     options.push(option(
         "if-revision",
         "nonnegative-integer",
@@ -359,7 +386,11 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     }
     let count = if matches!(
         verb,
-        "read-pdf" | "read-pdf-form" | "read-pdf-bookmarks" | "review-pdf-redaction"
+        "read-pdf"
+            | "read-pdf-form"
+            | "read-pdf-bookmarks"
+            | "review-pdf-redaction"
+            | "insert-pdf-blank-page"
     ) {
         1
     } else {
@@ -381,8 +412,8 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         .map(str::parse::<u64>)
         .transpose()
         .map_err(|_| "Invalid revision")?;
-    if BOOKMARK_EDITS.contains(&verb) && revision.is_none() {
-        return Err("PDF bookmark edits require --if-revision".into());
+    if requires_revision(verb) && revision.is_none() {
+        return Err(format!("{verb} requires --if-revision"));
     }
     if verb == "extract-pdf-pages" && revision.is_none() {
         return Err("PDF page extraction requires --if-revision".into());
@@ -618,13 +649,20 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             json!({"output":output,"bytes":bytes,"format":if redacted {"image_only_pdf"}else{"pdf"}})
         }
         _ => {
-            let edit = edit(verb, &args[1], flags)?;
+            let subject = if count == 1 { "" } else { &args[1] };
+            let edit = edit(verb, subject, flags)?;
+            let inserted = edit["at"].as_u64().map(|at| at as usize);
             let batch = EditBatch::try_from(vec![json!({"op":"edit_pdf","edit":edit})])
                 .map_err(|error| error.to_string())?;
             let saved = project
                 .update(Some(snapshot.revision), ProjectEdit::Batch(batch))
                 .map_err(|error| error.to_string())?;
-            return Ok(Some(json!({"action":verb,"revision":saved.revision})));
+            let mut receipt = json!({"action":verb,"revision":saved.revision});
+            if let Some(position) = inserted {
+                receipt["page"] = json!(saved.document.pdf_page_id_at(position));
+                receipt["position"] = json!(position);
+            }
+            return Ok(Some(receipt));
         }
     };
     report["revision"] = json!(snapshot.revision);
@@ -690,6 +728,20 @@ fn edit(verb: &str, id: &str, mut flags: BTreeMap<&str, &str>) -> Result<Value> 
                 _ => return Err("set-pdf-field requires exactly one of --text or --checked".into()),
             };
             json!({"kind":"set_field","id":id,"value":value})
+        }
+        "insert-pdf-blank-page" => {
+            let at = required(&mut flags, "--at")?
+                .parse::<usize>()
+                .map_err(|_| "--at requires an insertion position")?;
+            let width = finite_number(required(&mut flags, "--width")?, "--width")?;
+            let height = finite_number(required(&mut flags, "--height")?, "--height")?;
+            json!({"kind":"insert_blank_page","at":at,"width":width,"height":height})
+        }
+        "duplicate-pdf-page" => {
+            let at = required(&mut flags, "--at")?
+                .parse::<usize>()
+                .map_err(|_| "--at requires an insertion position")?;
+            json!({"kind":"duplicate_page","page":id,"at":at})
         }
         "move-pdf-page" => {
             json!({"kind":"move_page","page":id,"to":required(&mut flags,"--to")?.parse::<usize>().map_err(|_|"--to requires a page position")?})

@@ -526,6 +526,10 @@ pub(super) fn help() -> Value {
         "edit":"POST [PROJECT_PREFIX]/apply",
         "preview":"GET [PROJECT_PREFIX]/pdf-page.svg?revision=N&page=ID",
         "inspection":"GET [PROJECT_PREFIX]/pdf-pages?revision=N[&page=ID]",
+        "page_insert":{"route":"POST [PROJECT_PREFIX]/apply","body":{"revision":"integer","changes":[
+            {"op":"edit_pdf","edit":{"kind":"insert_blank_page","at":2,"width":115,"height":95}}]},
+            "duplicate":{"op":"edit_pdf","edit":{"kind":"duplicate_page","page":"page-4","at":4}},
+            "at":"one-based insertion slot before the current occupant, or page count plus one to append"},
         "form":"GET [PROJECT_PREFIX]/pdf-form?revision=N[&page=ID]",
         "security_status":"GET [PROJECT_PREFIX]/pdf-security-status",
         "open_protected":"POST [PROJECT_PREFIX]/pdf-unlock with revision, base64 PDF, password and replace consent",

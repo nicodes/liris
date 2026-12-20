@@ -15,6 +15,8 @@ pub use bookmarks::{PDF_MAX_BOOKMARK_TITLE_BYTES, PDF_MAX_BOOKMARKS};
 mod exchange;
 mod extract;
 mod form;
+mod insert;
+pub use insert::{PDF_INSERT_MAX_POINTS, PDF_INSERT_MIN_POINTS};
 mod ocr;
 pub use ocr::{PDF_OCR_DEFAULT_DPI, PreparedPdfOcr, pdf_ocr_status};
 pub(crate) mod outline;
@@ -185,6 +187,8 @@ struct PdfLocation {
 struct PageEdit {
     id: usize,
     rotation: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backing: Option<insert::PageBacking>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -192,6 +196,8 @@ struct PageEdit {
 pub(crate) struct Pdf {
     asset: String,
     pages: Vec<PageEdit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_new_page: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     annotations: Vec<PdfAnnotation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -228,6 +234,15 @@ pub(crate) enum PdfEdit {
     SetField {
         id: String,
         value: PdfFieldValue,
+    },
+    InsertBlankPage {
+        at: usize,
+        width: f64,
+        height: f64,
+    },
+    DuplicatePage {
+        page: String,
+        at: usize,
     },
     MovePage {
         page: String,
@@ -321,10 +336,6 @@ impl Source {
             .iter()
             .find(|page| page.object == id)
             .ok_or_else(|| format!("unknown source PDF page {id}"))
-    }
-
-    fn preview(&self, id: usize) -> Result<text::PageView, String> {
-        text::interpret(&self.file, self.page(id)?)
     }
 }
 
@@ -458,12 +469,15 @@ impl Pdf {
             || self.annotations.len() > PDF_MAX_ANNOTATIONS
             || self.locations.len() > PDF_MAX_LOCATIONS
             || self.redactions.len() > PDF_MAX_REDACTIONS
+            || self.last_new_page.is_some_and(|last| {
+                !(insert::FIRST_NEW_PAGE..=insert::LAST_NEW_PAGE).contains(&last)
+            })
         {
             return Err("PDF edit state exceeds its limits".into());
         }
         let mut pages = BTreeSet::new();
         for edit in &self.pages {
-            source.page(edit.id)?;
+            edit.validate_backing(source, self.last_new_page)?;
             if !pages.insert(edit.id) || !matches!(edit.rotation, 0 | 90 | 180 | 270) {
                 return Err("duplicate PDF page or invalid quarter-turn rotation".into());
             }
@@ -476,7 +490,7 @@ impl Pdf {
             if !pages.contains(&item.page) || !ids.insert(&item.id) {
                 return Err("duplicate PDF annotation or annotation on an absent page".into());
             }
-            item.validate(source.page(item.page)?.crop)?;
+            item.validate(self.page(source, item.page)?.crop)?;
         }
         ids.clear();
         for item in &self.locations {
@@ -484,14 +498,17 @@ impl Pdf {
                 return Err("duplicate or invalid PDF search location".into());
             }
             check_query(&item.query)?;
-            item.bounds.verify_within(source.page(item.page)?.crop)?;
+            item.bounds
+                .verify_within(self.page(source, item.page)?.crop)?;
         }
         ids.clear();
         for item in &self.redactions {
             if !pages.contains(&item.page) || !valid_id(&item.id) || !ids.insert(&item.id) {
                 return Err("duplicate or invalid PDF redaction region".into());
             }
-            item.bounds.verify_within(source.page(item.page)?.crop)?;
+            self.check_redaction_backing(item.page)?;
+            item.bounds
+                .verify_within(self.page(source, item.page)?.crop)?;
         }
         for (id, value) in &self.form_values {
             let field = source.form.field(id)?;
@@ -528,6 +545,7 @@ impl Pdf {
             }
             PdfEdit::SetRedaction { id, page, bounds } => {
                 let page = self.pages[self.position(&page)?].id;
+                self.check_shared_stream_redaction(source, page)?;
                 let item = redaction::Redaction {
                     id,
                     page,
@@ -564,6 +582,10 @@ impl Pdf {
                 field.validate(&value)?;
                 self.form_values.insert(id, value);
             }
+            PdfEdit::InsertBlankPage { at, width, height } => {
+                self.insert_blank(at, width, height)?
+            }
+            PdfEdit::DuplicatePage { page, at } => self.duplicate_page(source, &page, at)?,
             PdfEdit::MovePage { page, to } => {
                 let from = self.position(&page)?;
                 if !(1..=self.pages.len()).contains(&to) {
@@ -618,16 +640,16 @@ impl Pdf {
                     text,
                     source_annotation: None,
                 };
-                item.validate(source.page(page)?.crop)?;
+                item.validate(self.page(source, page)?.crop)?;
                 if let Some(index) = self
                     .annotations
                     .iter()
                     .position(|existing| existing.id == item.id)
                 {
                     let existing = &self.annotations[index];
-                    let original_page = source.page(existing.page)?;
-                    if annotations::anchored(existing, original_page).is_some()
-                        || annotations::has_replies(original_page, existing, &self.annotations)
+                    let original_page = self.page(source, existing.page)?;
+                    if annotations::anchored(existing, &original_page).is_some()
+                        || annotations::has_replies(&original_page, existing, &self.annotations)
                     {
                         if existing.page != item.page
                             || existing.kind != item.kind
@@ -654,10 +676,10 @@ impl Pdf {
             }
             PdfEdit::RemoveAnnotation { id } => {
                 if self.annotations.iter().any(|item| {
-                    source.page(item.page).is_ok_and(|page| {
-                        annotations::anchored(item, page)
+                    self.page(source, item.page).is_ok_and(|page| {
+                        annotations::anchored(item, &page)
                             .is_some_and(|markup| markup.reply_to.as_deref() == Some(id.as_str()))
-                            && annotations::linked_parent(&self.annotations, page, &id).is_some()
+                            && annotations::linked_parent(&self.annotations, &page, &id).is_some()
                     })
                 }) {
                     return Err(
@@ -702,10 +724,10 @@ impl Pdf {
 
     fn page_view(&self, source: &Source, position: usize) -> Result<Value, String> {
         let edit = &self.pages[position];
-        let page = source.page(edit.id)?;
+        let page = edit.artwork(source)?;
         let matrix = display(page.crop, edit.rotation);
         let bounds = page.crop.local().transformed(matrix);
-        let mut info = json!({"id":page_id(edit.id),"position":position+1,"rotation":edit.rotation,
+        let mut info = json!({"id":page_id(edit.id),"position":position+1,"rotation":edit.rotation,"backing":edit.backing_report(),
             "media_box":page.media,"crop_box":page.crop,"source_width":page.crop.width(),
             "source_height":page.crop.height(),"width":bounds.width(),"height":bounds.height(),
             "source_to_display":matrix});
@@ -716,8 +738,8 @@ impl Pdf {
             .map(|item| {
                 let mut annotation = json!({"id":item.id,"kind":item.kind,"text":item.text,"bounds":item.bounds,
                     "display_bounds":item.bounds.transformed(matrix)});
-                let preserved = annotations::anchored(item,page);
-                let has_replies = annotations::has_replies(page,item,&self.annotations);
+                let preserved = annotations::anchored(item,&page);
+                let has_replies = annotations::has_replies(&page,item,&self.annotations);
                 if preserved.is_some() || has_replies {
                     annotation["geometry_locked"] = json!(true);
                 }
@@ -726,7 +748,7 @@ impl Pdf {
                 }
                 if let Some(markup) = preserved {
                     let orphaned = markup.reply_to.as_deref()
-                        .is_some_and(|parent| annotations::linked_parent(&self.annotations,page,parent).is_none());
+                        .is_some_and(|parent| annotations::linked_parent(&self.annotations,&page,parent).is_none());
                     markup.view(&mut annotation,matrix,orphaned);
                 }
                 annotation
@@ -750,14 +772,14 @@ impl Pdf {
             if selected.is_some_and(|only| index != only) {
                 continue;
             }
-            let page = source.page(edit.id)?;
+            let page = edit.artwork(source)?;
             if decoded >= 64 * 1024 * 1024 {
                 return Err(
                     "PDF search exceeds its decoded content budget; search one page at a time"
                         .into(),
                 );
             }
-            match source.preview(edit.id) {
+            match text::interpret(&source.file, &page) {
                 Ok(view) => {
                     decoded += view.decoded_bytes;
                     if !view.warnings.is_empty() {
@@ -851,8 +873,10 @@ impl crate::Document {
                 .map(|page| PageEdit {
                     id: page.object,
                     rotation: page.rotation,
+                    backing: None,
                 })
                 .collect(),
+            last_new_page: None,
             annotations: source
                 .pages
                 .iter()
@@ -899,7 +923,7 @@ impl crate::Document {
         for location in &pdf.locations {
             let id = page_id(location.page);
             let position = pdf.position(&id)?;
-            let crop = source.page(location.page)?.crop;
+            let crop = pdf.page(source, location.page)?.crop;
             locations.push(json!({"id":location.id,"page":id,"position":position+1,
                 "query":location.query,"bounds":location.bounds,
                 "display_bounds":location.bounds.transformed(display(crop,pdf.pages[position].rotation))}));
@@ -910,8 +934,8 @@ impl crate::Document {
         if let Some(page) = page {
             let position = pdf.position(page)?;
             let mut selected = pdf.page_view(source, position)?;
-            let id = pdf.pages[position].id;
-            match source.preview(id) {
+            let artwork = pdf.pages[position].artwork(source)?;
+            match text::interpret(&source.file, &artwork) {
                 Ok(view) => {
                     selected["text"] = json!(view.text());
                     selected["warnings"] = json!(view.warnings);
@@ -923,6 +947,12 @@ impl crate::Document {
             result["selected"] = selected;
         }
         Ok(result)
+    }
+
+    /// Resolves a one-based saved PDF page position to its stable native ID.
+    pub fn pdf_page_id_at(&self, position: usize) -> Option<String> {
+        let index = position.checked_sub(1)?;
+        Some(page_id(self.pdf.as_deref()?.pages.get(index)?.id))
     }
 
     /// Lists the ordered local PDF outline with current target page positions.
@@ -955,12 +985,15 @@ impl crate::Document {
     pub fn preview_pdf(&self, page: &str) -> Result<String, String> {
         let (pdf, source) = self.pdf_work()?;
         let edit = &pdf.pages[pdf.position(page)?];
-        let original = source.page(edit.id)?;
+        let original = edit.artwork(source)?;
         let matrix = display(original.crop, edit.rotation);
         let output = original.crop.local().transformed(matrix);
-        source
-            .preview(edit.id)?
-            .svg(original.crop, matrix, output.width(), output.height())
+        text::interpret(&source.file, &original)?.svg(
+            original.crop,
+            matrix,
+            output.width(),
+            output.height(),
+        )
     }
 
     pub fn review_pdf_redaction(&self, dpi: u32) -> Result<Value, String> {

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0d581fb99664d5bfdeaa12caa30b68ece9de185e57771a3458c80bd0c779479e -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 61cfd9d49ea3516ff8276dc963e55463f2fbc2f3d0a07b4235a7515251d5345d -->
 
 # Liris
 
@@ -223,6 +223,17 @@ liris docs extract-pdf-pages guide.json handout.pdf --pages page-10,page-6 --if-
 ```
 
 Use saved page IDs and a new output path. The copy preserves supported page content, crops, rotation, annotations and bookmarks to included pages. Pending redactions anywhere in the project prevent extraction. Some original structures, including interactive forms and reusable form graphics, require a simpler source PDF.
+
+### Insert or duplicate a PDF page
+
+In **Docs → PDF pages → Insert pages**, enter a one-based position. Use the slot before an existing page, or one after the final page to append. Set the width and height in points for **Insert blank page**, or choose **Duplicate current page**. The new page is selected after saving. It has its own rotation, page edits, and bookmark targets. Use Undo to restore the previous arrangement.
+
+```text
+liris docs insert-pdf-blank-page field.json --at 2 --width 115 --height 95 --if-revision 4
+liris docs duplicate-pdf-page field.json page-6 --at 4 --if-revision 5
+```
+
+Duplication copies source artwork and current rotation from a page without annotations, saved recognition, interactive form widgets, or pending redactions. Existing bookmarks stay on their original pages. Remove other copies of shared artwork before marking a redaction.
 
 ### Leave a project note
 

@@ -43,6 +43,8 @@ pub(super) const VERBS: &[&str] = &[
     "preview-pdf-page",
     "set-pdf-field",
     "search-pdf",
+    "insert-pdf-blank-page",
+    "duplicate-pdf-page",
     "move-pdf-page",
     "rotate-pdf-page",
     "remove-pdf-page",

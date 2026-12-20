@@ -214,7 +214,7 @@ fn parse_tsv(
 pub(super) fn validate(pdf: &Pdf, source: &Source) -> Result<(), String> {
     let mut count = 0;
     for (page, layer) in &pdf.ocr {
-        let crop = source.page(*page)?.crop;
+        let crop = pdf.page(source, *page)?.crop;
         count += layer.words.len();
         if !pdf.pages.iter().any(|edit| edit.id == *page)
             || !matches!(layer.rotation, 0 | 90 | 180 | 270)
@@ -297,7 +297,7 @@ impl crate::Document {
         let (pdf, source) = self.pdf_work()?;
         let position = pdf.position(page)?;
         let edit = &pdf.pages[position];
-        let original = source.page(edit.id)?;
+        let original = edit.artwork(source)?;
         if !valid_language(language) || !(72..=MAX_DPI).contains(&dpi) {
             return Err(format!(
                 "PDF OCR requires one language code and 72 to {MAX_DPI} dpi"
@@ -306,7 +306,7 @@ impl crate::Document {
         if pdf.ocr.contains_key(&edit.id) {
             return Err("PDF page already has an OCR layer. Undo recognition to repeat it.".into());
         }
-        if !text::complete(&source.file, original)?
+        if !text::complete(&source.file, &original)?
             .text()
             .trim()
             .is_empty()
@@ -381,7 +381,7 @@ impl crate::Document {
     pub fn read_pdf_ocr(&self, page: &str) -> Result<Value, String> {
         let (pdf, source) = self.pdf_work()?;
         let edit = &pdf.pages[pdf.position(page)?];
-        let matrix = display(source.page(edit.id)?.crop, edit.rotation);
+        let matrix = display(edit.artwork(source)?.crop, edit.rotation);
         let mut output = json!({"page":page,"unit":"pt","coordinate_space":"unrotated_crop_top_left_y_down",
             "recognized":false,"words":[],"pending_low_confidence":0});
         if let Some(layer) = pdf.ocr.get(&edit.id) {
