@@ -4199,6 +4199,13 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #recording-preview-form :is(input, select) { width: 100%; min-width: 0; }
 #recording-preview-picture { display: block; width: auto; max-width: 100%; max-height: 16rem; object-fit: contain; }
 #recording-preview-sound { display: block; max-width: 100%; margin-top: .5rem; }
+.video-recordings-transcript{margin-top:16px;padding-top:12px;border-top:1px solid #44454e;min-width:0}
+.video-recordings-transcript h3{margin:0 0 8px}
+.video-recordings-transcript input[type=file],.video-recordings-transcript input[type=search]{display:block;width:100%;max-width:100%;margin:4px 0 8px}
+.video-recordings-transcript [hidden]{display:none}
+#video-recordings-transcript-lines{max-height:250px;overflow:auto;padding-left:24px}
+#video-recordings-transcript-lines li{overflow-wrap:anywhere;margin:6px 0}
+#video-recordings-transcript-lines small,#video-recordings-transcript-lines span{display:block}
 @media (max-width: 600px) {
   .video-recordings-grid { grid-template-columns: 1fr; }
 }

@@ -57,7 +57,7 @@ pub struct VerifiedProxy {
     file: File,
     stamp: std::fs::Metadata,
     metadata: ProxyMetadata,
-    source: RecordingSource,
+    source: ProxySourceIdentity,
 }
 
 impl VerifiedProxy {
@@ -74,10 +74,7 @@ impl VerifiedProxy {
         self,
         source: &RecordingSource,
     ) -> Result<(File, std::fs::Metadata, ProxyMetadata), String> {
-        let mut saved = self.source;
-        saved.id.clone_from(&source.id);
-        saved.path.clone_from(&source.path);
-        if &saved != source {
+        if self.source != ProxySourceIdentity::from(source) {
             return Err("Verified proxy belongs to a different recording".into());
         }
         Ok((self.file, self.stamp, self.metadata))
@@ -126,12 +123,46 @@ pub struct ProxyProgress {
     pub written_bytes: u64,
 }
 
+/// Only immutable media facts participate in cache identity. A link's project
+/// ID, pathname and editable transcript are absent from the manifest.
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ProxySourceIdentity {
+    sha256: String,
+    byte_length: u64,
+    duration_us: u64,
+    width: u32,
+    height: u32,
+    rotation: i16,
+    time_base: RecordingRational,
+    fps: RecordingRational,
+    video_stream_index: u32,
+    audio: Option<RecordingAudio>,
+}
+
+impl From<&RecordingSource> for ProxySourceIdentity {
+    fn from(source: &RecordingSource) -> Self {
+        Self {
+            sha256: source.sha256.clone(),
+            byte_length: source.byte_length,
+            duration_us: source.duration_us,
+            width: source.width,
+            height: source.height,
+            rotation: source.rotation,
+            time_base: source.time_base,
+            fps: source.fps,
+            video_stream_index: source.video_stream_index,
+            audio: source.audio.clone(),
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     version: u8,
     generation: String,
-    source: RecordingSource,
+    source: ProxySourceIdentity,
     proxy: ProxyMetadata,
 }
 
@@ -384,7 +415,8 @@ impl ProxyCache {
             video_stream_index: decoded.video_stream_index,
             audio: decoded.audio,
         };
-        if !proxy_matches(source, &proxy) {
+        let entry = Entry::new(job, source, proxy);
+        if !proxy_matches(&entry.source, &entry.proxy) {
             return Err(
                 "Generated proxy timing or stream metadata does not match the original".into(),
             );
@@ -392,14 +424,8 @@ impl ProxyCache {
         if poll() {
             return Err("Proxy generation cancelled".into());
         }
-        let media = media_name(&key, &job);
+        let media = media_name(&key, &entry.generation);
         temp.install(&media)?;
-        let entry = Entry {
-            version: PROXY_VERSION,
-            generation: job,
-            source: source.clone(),
-            proxy,
-        };
         if let Err(error) = self.write_json(&format!("{key}.json"), &entry) {
             let _ = directory.remove(&media);
             return Err(error);
@@ -531,18 +557,21 @@ impl ProxyCache {
 }
 
 impl Entry {
-    fn matches(&self, source: &RecordingSource) -> bool {
-        if self.version != PROXY_VERSION {
-            return false;
+    fn new(generation: String, source: &RecordingSource, proxy: ProxyMetadata) -> Self {
+        Self {
+            version: PROXY_VERSION,
+            generation,
+            source: source.into(),
+            proxy,
         }
-        let mut original = self.source.clone();
-        original.id.clone_from(&source.id);
-        original.path.clone_from(&source.path);
-        &original == source
+    }
+
+    fn matches(&self, source: &RecordingSource) -> bool {
+        self.version == PROXY_VERSION && self.source == ProxySourceIdentity::from(source)
     }
 }
 
-fn proxy_matches(source: &RecordingSource, proxy: &ProxyMetadata) -> bool {
+fn proxy_matches(source: &ProxySourceIdentity, proxy: &ProxyMetadata) -> bool {
     proxy.source_sha256 == source.sha256
         && proxy.source_video_stream_index == source.video_stream_index
         && proxy.source_time_base == source.time_base
@@ -567,7 +596,7 @@ fn proxy_matches(source: &RecordingSource, proxy: &ProxyMetadata) -> bool {
 }
 
 fn source_key(source: &RecordingSource) -> Result<String, String> {
-    source.validate()?;
+    source.validate_media()?;
     Ok(format!(
         "source-{}-{}",
         source.sha256, source.video_stream_index

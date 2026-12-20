@@ -3,6 +3,7 @@ mod container;
 mod preview;
 pub mod proxy;
 mod root;
+pub mod transcript;
 
 pub use preview::{
     RECORDING_PREVIEW_MAX_MS, RECORDING_PREVIEW_RATE, RecordingPicture, RecordingReader,
@@ -55,6 +56,8 @@ pub struct RecordingSource {
     pub video_stream_index: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<RecordingAudio>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<transcript::Transcript>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -89,9 +92,29 @@ pub enum RecordingEdit {
     Attach(PreparedRecording),
     Relink(PreparedRecording),
     Remove(String),
+    SetTranscript {
+        id: String,
+        transcript: transcript::Transcript,
+        replace: bool,
+    },
+    RemoveTranscript(String),
 }
 
 impl RecordingSource {
+    /// Source metadata and transcript availability without duplicating its text.
+    pub fn summary(&self) -> serde_json::Value {
+        let mut source = self.clone();
+        source.transcript = None;
+        let mut summary = serde_json::json!(source);
+        if let Some(transcript) = &self.transcript {
+            summary["transcript"] = serde_json::json!({
+                "segments": transcript.segments().len(),
+                "language": transcript.language(),
+            });
+        }
+        summary
+    }
+
     fn validate_identity(&self) -> Result<(), String> {
         root::parts(&self.path, false)?;
         if !root::movie_path(&self.path)
@@ -108,6 +131,14 @@ impl RecordingSource {
     }
 
     fn validate(&self) -> Result<(), String> {
+        self.validate_media()?;
+        if let Some(transcript) = &self.transcript {
+            transcript.require_source(self)?;
+        }
+        Ok(())
+    }
+
+    fn validate_media(&self) -> Result<(), String> {
         self.validate_identity()?;
         validate_id(&self.id)?;
         let positive = |ratio: RecordingRational| ratio.numerator > 0 && ratio.denominator > 0;
@@ -144,11 +175,18 @@ pub(crate) fn validate(sources: &[RecordingSource]) -> Result<(), String> {
     }
     let mut ids = HashSet::new();
     let mut paths = HashSet::new();
+    let mut transcript_bytes = 0;
     for source in sources {
         source.validate()?;
         if !ids.insert(&source.id) || !paths.insert(&source.path) {
             return Err("Linked recording IDs and paths must be unique".into());
         }
+        if let Some(transcript) = &source.transcript {
+            transcript_bytes += transcript.encoded_len();
+        }
+    }
+    if transcript_bytes > 8 * 1024 * 1024 {
+        return Err("A project can hold up to 8 MiB of current recording transcripts".into());
     }
     Ok(())
 }
@@ -224,6 +262,7 @@ impl RecordingRoot {
             fps: metadata.fps,
             video_stream_index: metadata.video_stream_index,
             audio: metadata.audio,
+            transcript: None,
         };
         source.validate()?;
         Ok(source)
@@ -283,6 +322,7 @@ impl RecordingRoot {
 
     /// Verifies the file and returns the same seekable handle, rewound and ready to read.
     pub fn open_verified(&self, source: &RecordingSource) -> Result<File, String> {
+        source.validate()?;
         self.open_verified_with_stamp(source, || false)
             .map(|(file, _)| file)
     }
@@ -292,7 +332,7 @@ impl RecordingRoot {
         source: &RecordingSource,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<(File, std::fs::Metadata), String> {
-        source.validate()?;
+        source.validate_media()?;
         let mut file = self.open_movie(&source.path).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 "Linked recording file is missing".into()
@@ -350,7 +390,37 @@ impl crate::Document {
                     .iter()
                     .position(|source| source.id == id)
                     .ok_or_else(|| format!("Unknown recording {id}"))?;
+                if sources[index].transcript.is_some() {
+                    return Err("Remove the recording transcript before removing its link".into());
+                }
                 sources.remove(index);
+            }
+            RecordingEdit::SetTranscript {
+                id,
+                transcript,
+                replace,
+            } => {
+                let source = sources
+                    .iter_mut()
+                    .find(|source| source.id == id)
+                    .ok_or_else(|| format!("Unknown recording {id}"))?;
+                transcript.require_source(source)?;
+                if source.transcript.is_some() && !replace {
+                    return Err(
+                        "A transcript already exists. Confirm replacement to continue".into(),
+                    );
+                }
+                source.transcript = Some(transcript);
+            }
+            RecordingEdit::RemoveTranscript(id) => {
+                let source = sources
+                    .iter_mut()
+                    .find(|source| source.id == id)
+                    .ok_or_else(|| format!("Unknown recording {id}"))?;
+                source
+                    .transcript
+                    .take()
+                    .ok_or("This recording has no transcript")?;
             }
         }
         validate(&sources)?;

@@ -72,6 +72,7 @@ fn fixture_source(bytes: &[u8]) -> RecordingSource {
             numerator: 24_000,
             denominator: 1001,
         },
+        transcript: None,
         video_stream_index: 0,
         audio: Some(RecordingAudio {
             stream_index: 1,

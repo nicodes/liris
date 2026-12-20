@@ -429,6 +429,8 @@ struct DocumentData {
     captions: Option<CaptionTracks>,
     #[serde(default)]
     recordings: Vec<recordings::RecordingSource>,
+    #[serde(default)]
+    recording_transcripts: std::collections::BTreeMap<String, String>,
     #[serde(default, deserialize_with = "present")]
     multicam: Option<timeline::multicam::Multicam>,
     #[serde(default, deserialize_with = "present")]
@@ -554,6 +556,9 @@ impl DocumentData {
             || !self.pdf_assets.is_empty()
         {
             return Err("project snapshots must use the shared asset stores".into());
+        }
+        if !self.recording_transcripts.is_empty() {
+            return Err("Unresolved recording transcript references".into());
         }
         let mut data = self;
         let assets = stores.assets.referenced_by(
@@ -696,8 +701,10 @@ struct DocumentView<'a> {
     tracks: Option<&'a SavedTracks>,
     #[serde(skip_serializing_if = "Option::is_none")]
     captions: Option<&'a CaptionTracks>,
-    #[serde(skip_serializing_if = "<[recordings::RecordingSource]>::is_empty")]
-    recordings: &'a [recordings::RecordingSource],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    recordings: Vec<recordings::RecordingSource>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    recording_transcripts: std::collections::BTreeMap<&'a str, &'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     multicam: Option<&'a timeline::multicam::Multicam>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2044,6 +2051,7 @@ impl Document {
             tracks: None,
             captions: None,
             recordings: Vec::new(),
+            recording_transcripts: Default::default(),
             multicam: None,
             motion_scene: None,
             expressions: Default::default(),
@@ -2391,7 +2399,8 @@ impl Document {
             symbols: self.symbols.as_deref(),
             tracks: self.tracks.as_deref(),
             captions: self.captions.as_deref(),
-            recordings: &self.recordings,
+            recordings: self.recordings.to_vec(),
+            recording_transcripts: Default::default(),
             multicam: self.multicam.as_deref(),
             motion_scene: self.motion_scene.as_deref(),
             expressions: &self.expressions,
@@ -2430,10 +2439,31 @@ impl Document {
         }
     }
 
+    fn project_view(&self) -> DocumentView<'_> {
+        let mut view = self.view(false);
+        for (recording, stored) in self.recordings.iter().zip(&mut view.recordings) {
+            if let Some(transcript) = &recording.transcript {
+                view.recording_transcripts
+                    .insert(&recording.id, &transcript.record().digest);
+                stored.transcript = None;
+            }
+        }
+        view
+    }
+
     pub fn inspect(&self) -> Value {
         let mut view = self.view(false);
+        view.recordings.clear();
         view.inspection = None;
         let mut state = serde_json::to_value(view).expect("valid documents are JSON serializable");
+        if !self.recordings.is_empty() {
+            state["recordings"] = Value::Array(
+                self.recordings
+                    .iter()
+                    .map(recordings::RecordingSource::summary)
+                    .collect(),
+            );
+        }
         if let Some(clock) = self.timeline_clock() {
             state["timeline_clock"] = serde_json::json!(clock);
         }

@@ -265,16 +265,25 @@ pub(crate) fn execute(
     let project = project.ok_or_else(project_required)?;
     let snapshot = snapshot.ok_or_else(project_required)?;
     let source = |id: &str| snapshot.document.recording(id).map_err(invalid);
+    let summaries = |document: &liris::Document| {
+        document
+            .recordings()
+            .iter()
+            .map(liris::recordings::RecordingSource::summary)
+            .collect::<Vec<_>>()
+    };
     let edit = match operation {
         Operation::List => {
             return Ok(json!({
-                "revision":snapshot.revision,"recordings":snapshot.document.recordings(),
+                "revision":snapshot.revision,"recordings":summaries(&snapshot.document),
             }));
         }
         Operation::Status { id } => {
             let source = source(&id)?;
             let status = root()?.status(source);
-            return Ok(json!({"revision":snapshot.revision,"source":source,"status":status}));
+            return Ok(
+                json!({"revision":snapshot.revision,"source":source.summary(),"status":status}),
+            );
         }
         Operation::PreviewRelink { id, path } => {
             let preview = root()?.preview_relink(source(&id)?, &path);
@@ -302,5 +311,5 @@ pub(crate) fn execute(
         _ => unreachable!(),
     };
     let saved = project.update(expected_revision, ProjectEdit::Recording(edit))?;
-    Ok(json!({"revision":saved.revision,"recordings":saved.document.recordings()}))
+    Ok(json!({"revision":saved.revision,"recordings":summaries(&saved.document)}))
 }

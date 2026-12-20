@@ -150,8 +150,11 @@ impl RecordingReader {
     pub fn from_proxy(source: &RecordingSource, proxy: VerifiedProxy) -> Result<Self, String> {
         let (file, identity, proxy) = proxy.into_recording(source)?;
         let representation = RecordingSource {
+            id: source.id.clone(),
+            path: source.path.clone(),
             sha256: proxy.sha256,
             byte_length: proxy.byte_length,
+            duration_us: source.duration_us,
             width: proxy.width,
             height: proxy.height,
             rotation: proxy.rotation,
@@ -159,7 +162,7 @@ impl RecordingReader {
             fps: proxy.fps,
             video_stream_index: proxy.video_stream_index,
             audio: proxy.audio,
-            ..source.clone()
+            transcript: None,
         };
         let reader = Self {
             source: representation,

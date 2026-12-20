@@ -84,6 +84,7 @@ impl Studio {
             | Post::Recordings(..)
             | Post::RecordingPreview(..)
             | Post::RecordingProxy(..)
+            | Post::Transcripts(..)
             | Post::PlaceMov(..)
             | Post::PlaceSequence(..)
             | Post::InspectTimeline
@@ -1175,6 +1176,17 @@ impl Studio {
                     revision,
                     options,
                     &mut || cancelled.load(Ordering::Relaxed),
+                )
+                .map_err(ApiError::edit)?;
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::Transcripts(project, revision) => {
+                let operation = serde_json::from_slice(&body).map_err(ApiError::invalid)?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let result = crate::video::transcripts::execute(
+                    &ProjectFile::new(path),
+                    revision,
+                    operation,
                 )
                 .map_err(ApiError::edit)?;
                 Ok(json_reply(StatusCode::OK, result))

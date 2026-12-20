@@ -28577,7 +28577,7 @@ function syncSculptStage() {
   else if (sculptNativeRequest || sculptNativeFrame) cancelSculptNativeFrame(true)
 }
 
-const meshKey = mesh => mesh && JSON.stringify([mesh.asset, mesh.transform])
+const meshKey = mesh => mesh ? JSON.stringify([mesh.asset, mesh.transform]) : null
 
 async function loadSculptGeometry(retry = false) {
   if (mode !== 'sculpt') return

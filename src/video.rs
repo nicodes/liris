@@ -16,6 +16,7 @@ pub(crate) mod sequence;
 pub(crate) mod sprite_sheet;
 pub(crate) mod symbols;
 pub(crate) mod tracks;
+pub(crate) mod transcripts;
 
 use liris::Snapshot;
 use serde_json::{Value, json};
@@ -49,6 +50,12 @@ pub(super) const VERBS: &[&str] = &[
     "browse-recordings",
     "probe-recording",
     "attach-recording",
+    "preview-transcript",
+    "import-transcript",
+    "read-transcript",
+    "export-transcript",
+    "remove-transcript",
+    "transcribe-recording",
     "list-recordings",
     "preview-recording",
     "recording-status",

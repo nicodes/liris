@@ -1,4 +1,4 @@
-/* global $, VideoProxies, doc, jsonReply, mode, projectPrefix, reloadState */
+/* global $, VideoRecordingPreview, VideoProxies, doc, jsonReply, mode, projectPrefix, reloadState */
 const VideoRecordings = (() => {
   const el = name => $('#video-recordings-' + name)
   let session
@@ -7,6 +7,7 @@ const VideoRecordings = (() => {
   let checked = null
   let rendered = ''
   let folder = ''
+  let transcript = null
 
   function dialog() {
     return `<dialog id="video-recordings-dialog" aria-labelledby="video-recordings-title">
@@ -52,6 +53,28 @@ const VideoRecordings = (() => {
       </div>
       ${VideoRecordingPreview.markup()}
       ${VideoProxies.details()}
+      <section class="video-recordings-transcript" aria-labelledby="video-recordings-transcript-title">
+        <h3 id="video-recordings-transcript-title">Transcript</h3>
+        <label for="video-recordings-transcript-file">Native or Whisper JSON</label>
+        <input id="video-recordings-transcript-file" type="file" accept=".json,application/json">
+        <div class="video-recordings-actions">
+          <button type="button" data-transcript-action="preview">Preview transcript file</button>
+          <button type="button" data-transcript-action="import">Import preview</button>
+          <label id="video-recordings-transcript-replace-label" hidden><input id="video-recordings-transcript-replace" type="checkbox"> Replace saved transcript</label>
+        </div>
+        <div class="video-recordings-actions">
+          <button type="button" data-transcript-action="read">Read saved transcript</button>
+          <button type="button" data-transcript-action="export">Download JSON</button>
+          <button type="button" data-transcript-action="remove">Remove transcript</button>
+        </div>
+        <p id="video-recordings-transcript-status" role="status"></p>
+        <div id="video-recordings-transcript-reader" hidden>
+          <label for="video-recordings-transcript-search">Search transcript</label>
+          <input id="video-recordings-transcript-search" type="search" maxlength="256" autocomplete="off">
+          <ol id="video-recordings-transcript-lines" aria-label="Transcript segments"></ol>
+          <button type="button" data-transcript-action="more" hidden>Show more segments</button>
+        </div>
+      </section>
       <p id="video-recordings-message" role="status"></p>
       <p id="video-recordings-error" role="alert" hidden></p>
     </dialog>`
@@ -59,6 +82,7 @@ const VideoRecordings = (() => {
 
   const source = () => (doc?.recordings || []).find(item => item.id === el('source').value)
   const control = action => el('dialog').querySelector(`[data-recording-action="${action}"]`)
+  const transcriptControl = action => el('dialog').querySelector(`[data-transcript-action="${action}"]`)
   const statusLabel = {
     available:'Available', missing:'File missing', changed:'File contents changed',
     unsafe:'File is unreadable or outside the allowed paths',
@@ -117,6 +141,148 @@ const VideoRecordings = (() => {
     }
     el('dialog').setAttribute('aria-busy', String(pending))
     VideoRecordingPreview.sync(item ? {prefix:session.prefix,id:item.id,revision:doc.revision} : null)
+    syncTranscript(item)
+  }
+
+  function transcriptCurrent(item = source()) {
+    return transcript && transcript.id === item?.id && transcript.revision === doc.revision
+  }
+
+  function syncTranscript(item) {
+    const saved = Boolean(item?.transcript)
+    const current = transcriptCurrent(item)
+    el('transcript-file').disabled = pending || !item?.audio
+    el('transcript-replace-label').hidden = !saved
+    el('transcript-replace').disabled = pending || !saved
+    transcriptControl('preview').disabled = pending || !item?.audio || !el('transcript-file').files.length
+    transcriptControl('import').disabled = pending || !current || !transcript.preview
+      || (saved && !el('transcript-replace').checked)
+    for (const action of ['read','remove']) transcriptControl(action).disabled = pending || !saved
+    transcriptControl('export').disabled = pending || !current || transcript.preview
+    el('transcript-reader').hidden = !current
+    control('remove').disabled ||= saved
+  }
+
+  function transcriptClock(us) {
+    const ms = Math.floor(us / 1000)
+    const seconds = Math.floor(ms / 1000)
+    return `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds / 60) % 60).padStart(2,'0')}:${String(seconds % 60).padStart(2,'0')}.${String(ms % 1000).padStart(3,'0')}`
+  }
+
+  function showTranscript() {
+    if (!transcriptCurrent()) return
+    const query = el('transcript-search').value.trim().toLocaleLowerCase()
+    const {segments,language} = transcript.data
+    const matching = segments.filter(segment => segment.text.toLocaleLowerCase().includes(query)
+      || segment.words?.some(word => word.text.toLocaleLowerCase().includes(query)))
+    el('transcript-lines').replaceChildren(...matching.slice(0, transcript.limit).map(segment => {
+      const line = document.createElement('li')
+      const timing = document.createElement('small')
+      timing.textContent = [ `${transcriptClock(segment.start_us)} – ${transcriptClock(segment.end_us)}`,
+        segment.speaker, segment.language, segment.confidence == null ? null : `${Math.round(segment.confidence * 100)}%`,
+      ].filter(Boolean).join(' · ')
+      const text = document.createElement('span')
+      text.textContent = segment.text
+      line.append(timing,text)
+      if (segment.words?.length) {
+        const words = document.createElement('details')
+        const title = document.createElement('summary')
+        title.textContent = 'Word timings'
+        const list = document.createElement('ul')
+        words.addEventListener('toggle', () => {
+          if (!words.open || list.childElementCount) return
+          list.replaceChildren(...segment.words.map(word => {
+            const item = document.createElement('li')
+            const confidence = word.confidence == null ? '' : ` · ${Math.round(word.confidence * 100)}%`
+            item.textContent = `${transcriptClock(word.start_us)} – ${transcriptClock(word.end_us)} · ${word.text}${confidence}`
+            return item
+          }))
+        })
+        words.append(title,list)
+        line.append(words)
+      }
+      return line
+    }))
+    transcriptControl('more').hidden = matching.length <= transcript.limit
+    const count = query ? `${matching.length} of ${segments.length}` : segments.length
+    el('transcript-status').textContent = `${transcript.preview ? 'Preview · ' : ''}${count} segments${language ? ` · ${language}` : ''}`
+  }
+
+  function resetTranscript() {
+    transcript = null
+    el('transcript-search').value = ''
+    el('transcript-lines').replaceChildren()
+    el('transcript-replace').checked = false
+    el('transcript-status').textContent = ''
+  }
+
+  async function requestTranscript(action) {
+    const context = session
+    const item = source()
+    if (!context || pending || !item) return
+    if (action === 'more' && transcriptCurrent()) {
+      transcript.limit += 50
+      showTranscript()
+      return
+    }
+    if (action === 'export' && transcriptCurrent() && !transcript.preview) {
+      const blob = new Blob([JSON.stringify(transcript.data)], {type:'application/json'})
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(blob)
+      link.download = `${item.id}-transcript.json`
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+      return
+    }
+    const revision = doc.revision
+    const id = item.id
+    const payload = {action,id}
+    pending = true
+    el('error').hidden = true
+    el('transcript-status').textContent = 'Working…'
+    sync()
+    try {
+      if (action === 'preview') {
+        const file = el('transcript-file').files[0]
+        if (!file || file.size > 16 * 1024 * 1024) throw Error('Choose a JSON transcript up to 16 MiB.')
+        payload.data = JSON.parse(await file.text())
+      }
+      if (action === 'import') {
+        if (!transcriptCurrent() || !transcript.preview) throw Error('Preview the transcript file again.')
+        payload.data = transcript.data
+        payload.replace = el('transcript-replace').checked
+      }
+      const data = await jsonReply(await fetch(`${context.prefix}/transcripts?revision=${revision}`, {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload),
+      }))
+      if (context !== session) return
+      if (action === 'import' || action === 'remove') {
+        const imported = action === 'import' ? transcript.data : null
+        await reloadState()
+        if (context !== session) return
+        resetTranscript()
+        if (imported) {
+          transcript = {id,revision:data.revision,data:imported,preview:false,limit:50}
+          el('transcript-file').value = ''
+          showTranscript()
+        } else {
+          el('transcript-status').textContent = 'Transcript removed.'
+        }
+      } else {
+        resetTranscript()
+        transcript = {id,revision:data.revision,data:data.transcript,preview:action==='preview',limit:50}
+        showTranscript()
+      }
+    } catch (error) {
+      if (context !== session) return
+      el('transcript-status').textContent = ''
+      el('error').textContent = error.message
+      el('error').hidden = false
+      if (error.status === 409) await reloadState().catch(() => {})
+    } finally {
+      pending = false
+      sync()
+    }
   }
 
   function showFolder(data) {
@@ -207,6 +373,8 @@ const VideoRecordings = (() => {
       rendered = ''
       preview = null
       checked = null
+      resetTranscript()
+      el('transcript-file').value = ''
       el('path').value = ''
       el('attach-id').value = ''
       el('attach-id').closest('details').open = false
@@ -226,13 +394,21 @@ const VideoRecordings = (() => {
       VideoRecordingPreview.sync(null)
     })
     el('dialog').addEventListener('click', event => {
+      const transcriptAction = event.target.closest('[data-transcript-action]')?.dataset.transcriptAction
+      if (transcriptAction) { requestTranscript(transcriptAction); return }
       const action = event.target.closest('[data-recording-action]')?.dataset.recordingAction
       if (!action) return
       if (action === 'browse') request(action, folder)
       else if (action === 'parent') request('browse', folder.split('/').slice(0, -1).join('/'))
       else request(action)
     })
-    el('source').addEventListener('change', sync)
+    el('source').addEventListener('change', () => { resetTranscript(); sync() })
+    el('transcript-file').addEventListener('change', () => { resetTranscript(); sync() })
+    el('transcript-replace').addEventListener('change', sync)
+    el('transcript-search').addEventListener('input', () => {
+      if (transcript) transcript.limit = 50
+      showTranscript()
+    })
     el('path').addEventListener('input', () => {
       preview = null
       showMetadata(el('probe'), null)

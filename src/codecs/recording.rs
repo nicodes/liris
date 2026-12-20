@@ -61,6 +61,68 @@ struct SideData {
 }
 
 impl CodecTools {
+    pub(crate) fn transcription_wav(
+        &self,
+        scratch: &Scratch,
+        file: &File,
+        stream: u32,
+        start_us: u64,
+        length_us: u64,
+    ) -> Result<std::path::PathBuf, String> {
+        let timestamp = |us| format!("{}.{:06}", us / 1_000_000, us % 1_000_000);
+        let output = scratch.path("speech.wav");
+        let input = Stdio::from(file.try_clone().map_err(io_error)?);
+        let mut command = self.ffmpeg();
+        command
+            .args([
+                "-protocol_whitelist",
+                "fd",
+                "-f",
+                "mov",
+                "-enable_drefs",
+                "0",
+                "-use_absolute_path",
+                "0",
+                "-threads",
+                "1",
+                "-ss",
+                &timestamp(start_us),
+                "-i",
+                "fd:",
+                "-map",
+                &format!("0:{stream}"),
+                "-t",
+                &timestamp(length_us),
+                "-vn",
+                "-sn",
+                "-dn",
+                "-ac",
+                "1",
+                "-af",
+                "aresample=16000:async=1:first_pts=0",
+                "-ar",
+                "16000",
+                "-c:a",
+                "pcm_s16le",
+                "-f",
+                "wav",
+                "-y",
+            ])
+            .arg(&output);
+        let limit = (length_us / 1_000 + 1) * 32 + 8192;
+        scratch.run_with_input(
+            &mut command,
+            None,
+            Some((&output, limit)),
+            input,
+            &mut || false,
+        )?;
+        if fs::metadata(&output).map_err(io_error)?.len() < 80 {
+            return Err("Recording chunk has no decodable audio".into());
+        }
+        Ok(output)
+    }
+
     pub(crate) fn probe_recording(&self, file: &File) -> Result<Metadata, String> {
         let scratch = Scratch::new()?;
         let report = scratch.path("recording.json");

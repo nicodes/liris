@@ -9,6 +9,149 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const PROJECT: &str = "drawing.json";
 
+#[test]
+fn video_recording_transcript_round_trips_and_guards_source_identity_and_revision() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    let project = workspace.0.join(PROJECT);
+    let input = support::transcript::recording(&project);
+    fs::write(workspace.0.join("whisper.json"), input.to_string()).unwrap();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("video", args);
+    let before = fs::read(&project).unwrap();
+    let preview = video(&[
+        "preview-transcript",
+        PROJECT,
+        "take",
+        "whisper.json",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(fs::read(&project).unwrap(), before);
+    let transcript = &preview["transcript"];
+    assert_eq!(transcript["language"], "en");
+    assert_eq!(transcript["segments"][0]["speaker"], "Host");
+    assert_eq!(transcript["segments"][0]["language"], "en-US");
+    assert_eq!(
+        transcript["segments"][0]["words"][0],
+        json!({
+            "id":1,"start_us":250_000,"end_us":530_000,"text":"Test","confidence":0.875
+        })
+    );
+    assert_eq!(transcript["segments"][1]["start_us"], 2_123_456);
+    assert_eq!(
+        video(&[
+            "import-transcript",
+            PROJECT,
+            "take",
+            "whisper.json",
+            "--if-revision",
+            "0"
+        ])["revision"],
+        1
+    );
+    let saved = fs::read(&project).unwrap();
+    let pooled: Value = serde_json::from_slice(&saved).unwrap();
+    let record = &pooled["recording_transcripts"][0];
+    assert_eq!(
+        pooled["document"]["recording_transcripts"]["take"],
+        record["digest"]
+    );
+    assert!(
+        pooled["document"]["recordings"][0]
+            .get("transcript")
+            .is_none()
+    );
+    for (key, value) in [
+        ("digest", json!("c".repeat(64))),
+        ("plain_bytes", json!(4 * 1024 * 1024 + 1)),
+        ("zlib", json!("%%%")),
+    ] {
+        let mut altered = pooled.clone();
+        altered["recording_transcripts"][0][key] = value;
+        fs::write(workspace.0.join("corrupt.json"), altered.to_string()).unwrap();
+        fail(&["read-transcript", "corrupt.json", "take"]);
+    }
+    let mut altered = pooled;
+    altered["document"]["recordings"][0]["sha256"] = json!("c".repeat(64));
+    fs::write(workspace.0.join("corrupt.json"), altered.to_string()).unwrap();
+    fail(&["read-transcript", "corrupt.json", "take"]);
+    assert_eq!(
+        video(&["read-transcript", PROJECT, "take"])["transcript"],
+        *transcript
+    );
+    video(&["export-transcript", PROJECT, "take", "native.json"]);
+    let native: Value =
+        serde_json::from_slice(&fs::read(workspace.0.join("native.json")).unwrap()).unwrap();
+    assert_eq!(native, *transcript);
+    for args in [
+        &["export-transcript", PROJECT, "take", "native.json"][..],
+        &[
+            "import-transcript",
+            PROJECT,
+            "take",
+            "native.json",
+            "--if-revision",
+            "1",
+        ],
+        &[
+            "import-transcript",
+            PROJECT,
+            "take",
+            "native.json",
+            "--replace",
+            "--if-revision",
+            "0",
+        ],
+        &["remove-recording", PROJECT, "take", "--if-revision", "1"],
+    ] {
+        fail(args);
+        assert_eq!(fs::read(&project).unwrap(), saved);
+    }
+    for (key, value) in [
+        ("source_sha256", json!("b".repeat(64))),
+        ("audio_stream", json!(9)),
+        ("duration_us", json!(5_000_000)),
+    ] {
+        let mut invalid = native.clone();
+        invalid[key] = value;
+        fs::write(workspace.0.join("invalid.json"), invalid.to_string()).unwrap();
+        fail(&[
+            "import-transcript",
+            PROJECT,
+            "take",
+            "invalid.json",
+            "--if-revision",
+            "1",
+            "--replace",
+        ]);
+        assert_eq!(fs::read(&project).unwrap(), saved);
+    }
+    let cpp = json!({"result":{"language":"en"},"transcription":[{
+        "offsets":{"from":100,"to":1150},"text":"Unfinished test","tokens":[
+            {"text":"[_BEG_]","offsets":{"from":100,"to":100},"p":1},
+            {"text":" Un","offsets":{"from":100,"to":275},"p":0.75},
+            {"text":"finished","offsets":{"from":275,"to":677},"p":0.625},
+            {"text":" test","offsets":{"from":677,"to":1150},"p":0.875}
+        ]
+    }]});
+    fs::write(workspace.0.join("cpp.json"), cpp.to_string()).unwrap();
+    let converted = video(&["preview-transcript", PROJECT, "take", "cpp.json"]);
+    assert_eq!(
+        converted["transcript"]["segments"][0]["words"][0],
+        json!({
+            "id":1,"start_us":100_000,"end_us":677_000,"text":"Unfinished","confidence":0.625
+        })
+    );
+    video(&["remove-transcript", PROJECT, "take", "--if-revision", "1"]);
+    fail(&["read-transcript", PROJECT, "take"]);
+    video(&["undo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(
+        video(&["read-transcript", PROJECT, "take"])["transcript"],
+        native
+    );
+}
+
 struct Workspace(PathBuf);
 
 impl Workspace {

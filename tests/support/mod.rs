@@ -1,3 +1,5 @@
+pub mod transcript;
+
 pub fn photo_png(color: [u8; 4]) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, 2, 2);

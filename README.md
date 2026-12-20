@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0ae2d3aae407a8ff70f5337c00361f4676a8160142fdde7757fae73ce22f4d6a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 084e155cccfbd625a071468023c391292c71157aaaad1ac50cbf070cd235ee51 -->
 
 # Liris
 
@@ -2878,6 +2878,29 @@ You can pass `--proxy-cache DIR` to individual commands. To explicitly allow a v
 For progress and cancellation, run `recording-proxy-progress` or `cancel-recording-proxy` in another terminal with the same project and recording ID. Use `rebuild-recording-proxy` to replace an existing copy and `remove-recording-proxy` to clear one. A cancelled rebuild leaves the previous generation available. None of these cache operations edits the project.
 
 Proxies use local FFmpeg with an H.264 encoder and seekable descriptor support. Pictures fit inside 960 × 540 pixels. When present, sound is stereo AAC at 48 kHz. The cache supports up to 64 entries and 12 GiB of derived media, with a maximum of 4 GiB per proxy.
+
+### Read and save a transcript
+
+Select a recording with audio under **Video → Recordings**. Choose a JSON file and preview the words before importing. Search the saved text, open a segment to see time and confidence information, or download a copy. A replacement requires confirmation. To unlink a transcribed recording, first remove its transcript.
+
+The restored interview example accepts a local transcription file for `main-camera`.
+
+```text
+liris video preview-transcript interview.json main-camera words.json --if-revision 4
+liris video import-transcript interview.json main-camera words.json --if-revision 4
+liris video read-transcript interview.json main-camera --if-revision 5
+liris video export-transcript interview.json main-camera saved-words.json --if-revision 5
+```
+
+Use a native Liris transcript, Whisper JSON with segment and word times in seconds, or whisper.cpp full JSON with offsets in milliseconds. Native exports retain word and segment IDs and identify the original recording, audio stream and duration. Source times are in integer microseconds. A word with a single time point stays searchable. Entered speech files can be up to 16 MiB. Native transcripts are limited to 4 MiB each and 8 MiB of current text per project. History shares identical transcripts.
+
+You can also transcribe on the local machine using your own whisper.cpp CLI and model. For a fresh recording without a transcript, supply the current revision, executable, model and a private writable cache directory.
+
+```text
+liris video transcribe-recording interview.json main-camera --if-revision 4 --whisper /opt/whisper/bin/whisper-cli --model /opt/whisper/models/ggml-base.bin --cache-dir "$HOME/Movies/InterviewTranscripts"
+```
+
+To process an excerpt, add `--start-us` and `--end-us`. Rerun the same request to reuse completed 30-second chunks after an interruption. The cache contains transcript text. Liris saves to the project once the request succeeds. To replace existing text, supply `--replace` and the latest project revision. Review recognition errors before using the words as edit points.
 
 ### Open a short QuickTime movie
 

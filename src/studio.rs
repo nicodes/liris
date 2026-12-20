@@ -620,6 +620,12 @@ pub(super) fn help() -> Value {
             "remove":{"id":"recording-id"},
         },
     });
+    help["transcripts"] = json!({
+        "endpoint":"POST [PROJECT_PREFIX]/transcripts?revision=N",
+        "actions":{"read":{"id":"recording-id"},"preview":{"id":"recording-id","data":{}},
+            "import":{"id":"recording-id","data":{},"replace":false},"remove":{"id":"recording-id"}},
+        "timebase":"Integer microseconds from the recording origin. End is exclusive.",
+    });
     help["multicam"] = json!({
         "read":"GET [PROJECT_PREFIX]/state",
         "preview":"GET [PROJECT_PREFIX]/multicam.png?revision=N&frame=N[&angle=SOURCE_LAYER_ID]",
@@ -3734,6 +3740,7 @@ enum Post {
     Recordings(Option<String>, u64),
     RecordingPreview(Option<String>, u64),
     RecordingProxy(Option<String>, u64),
+    Transcripts(Option<String>, u64),
     Preferences(preferences::Request),
     Extension(extensions::Request),
     PluginBounce(plugin_bounce::Import),
@@ -3955,6 +3962,12 @@ impl Post {
             return Ok(Self::RecordingPreview(
                 project.map(str::to_owned),
                 required_revision(query, "Recording preview")?,
+            ));
+        }
+        if endpoint == "transcripts" {
+            return Ok(Self::Transcripts(
+                project.map(str::to_owned),
+                required_revision(query, "Recording transcripts")?,
             ));
         }
         if let Some(request) = asset_links::Request::parse(project, endpoint, query) {
@@ -6789,6 +6802,11 @@ where
         Post::Recordings(..) => (JSON, 8192, "Expected a recording browser operation"),
         Post::RecordingPreview(..) => (JSON, 4096, "Expected bounded recording preview options"),
         Post::RecordingProxy(..) => (JSON, 2048, "Expected a recording proxy operation"),
+        Post::Transcripts(..) => (
+            JSON,
+            liris::recordings::transcript::MAX_TRANSCRIPT_INPUT + 4096,
+            "Expected a bounded recording transcript operation",
+        ),
         Post::PdfRecognize(_) => (JSON, 4096, "Expected PDF recognition details"),
         Post::PdfProtect(_) => (JSON, 4096, "Expected PDF protection details"),
         Post::PdfSign(_) => (

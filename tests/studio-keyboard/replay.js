@@ -195,6 +195,34 @@ async page => {
   check(await focus('[data-layer-geometry] button[type="submit"]'), 'Review returns to Apply')
   await enter()
   check((await observe(current.revision + 2)).layers[0].x === 42, 'Explicit review saves the revised draft')
+  // Exercise the empty cache path at open and when Undo removes the sole mesh.
+  const created = await page.request.post(new URL('/new', origin).href, {
+    headers: {Origin: origin},
+    data: {name: 'Keyboard Sculpt empty', width: 64, height: 64},
+  })
+  check(created.ok(), 'Create a disposable empty Sculpt project')
+  const blank = new URL((await created.json()).url, origin)
+  const emptyErrors = []
+  const onEmptyError = error => emptyErrors.push(error.message)
+  page.on('pageerror', onEmptyError)
+  await page.goto(blank.href + '#workspace=sculpt')
+  await page.locator('#sculpt-empty').waitFor()
+  check(!(await (await page.request.get(new URL('state', blank).href)).json()).sculpt,
+    'Blank Sculpt project opens without a mesh')
+  const placed = await page.request.post(new URL('place-obj?revision=0', blank).href, {
+    headers: {Origin: origin, 'Content-Type': 'text/plain', 'X-Liris-Filename': 'triangle.obj'},
+    data: 'v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n',
+  })
+  check(placed.ok(), 'Place the disposable triangle')
+  await page.reload()
+  await page.locator('#sculpt-viewport').waitFor()
+  await page.locator('#sculpt-viewport').focus()
+  await key('Control+z')
+  await page.locator('#sculpt-empty').waitFor()
+  const undone = await (await page.request.get(new URL('state', blank).href)).json()
+  check(!undone.sculpt && undone.revision === 2, 'Undo the last Sculpt mesh')
+  check(emptyErrors.length === 0, 'Empty Sculpt preview produced JavaScript errors: ' + emptyErrors.join(' / '))
+  page.off('pageerror', onEmptyError)
   await cdp.detach()
   return {passed: 'studio-keyboard', results}
 }

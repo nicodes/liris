@@ -18,6 +18,76 @@ use serde_json::{Value, json};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[test]
+fn studio_recording_transcript_shares_preview_import_and_revisions_with_the_cli() {
+    let workspace = Workspace::new();
+    workspace.new_project("take.json");
+    let path = workspace.0.join("take.json");
+    let input = support::transcript::recording(&path);
+    let studio = workspace.serve(&["take.json"]);
+    let before = fs::read(&path).unwrap();
+    let preview = studio.post(
+        "/transcripts?revision=0",
+        json!({"action":"preview","id":"take","data":input}),
+    );
+    preview.assert_status(200);
+    assert_eq!(
+        preview.json()["transcript"]["segments"][0]["words"][0]["id"],
+        1
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    studio
+        .post(
+            "/transcripts?revision=1",
+            json!({"action":"import","id":"take","data":input}),
+        )
+        .assert_status(409);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    studio
+        .post(
+            "/transcripts?revision=0",
+            json!({"action":"import","id":"take","data":input}),
+        )
+        .assert_status(200);
+    let read = studio.post(
+        "/transcripts?revision=1",
+        json!({"action":"read","id":"take"}),
+    );
+    read.assert_status(200);
+    let cli = workspace
+        .liris()
+        .args(["video", "read-transcript", "take.json", "take"])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(
+        read.json(),
+        serde_json::from_slice::<Value>(&cli.stdout).unwrap()
+    );
+    studio
+        .post(
+            "/transcripts?revision=0",
+            json!({"action":"remove","id":"take"}),
+        )
+        .assert_status(409);
+    studio
+        .post(
+            "/transcripts?revision=1",
+            json!({"action":"remove","id":"take"}),
+        )
+        .assert_status(200);
+    studio
+        .post(
+            "/transcripts?revision=2",
+            json!({"action":"read","id":"take"}),
+        )
+        .assert_status(422);
+}
+
 struct Workspace(PathBuf);
 struct Running(Child);
 

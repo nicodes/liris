@@ -1,7 +1,7 @@
 //! File-backed projects with optimistic revisions and atomic commits.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     fmt,
     fs::{self, File, Metadata},
     io::{self, Read, Write},
@@ -10,6 +10,9 @@ use std::{
 };
 
 use crate::OnionOptions;
+use crate::recordings::transcript::{
+    MAX_POOL_INFLATED, MAX_POOL_RECORDS, StoredTranscript, Transcript,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -2091,6 +2094,8 @@ struct StoredProjectData {
     smart_assets: Vec<SmartRecord>,
     #[serde(default)]
     pdf_assets: Vec<crate::PdfRecord>,
+    #[serde(default)]
+    recording_transcripts: Vec<StoredTranscript>,
 }
 
 #[derive(Serialize)]
@@ -2122,6 +2127,43 @@ struct StoredProjectView<'a> {
     smart_assets: &'a SmartPool,
     #[serde(skip_serializing_if = "crate::PdfPool::is_empty")]
     pdf_assets: &'a crate::PdfPool,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    recording_transcripts: &'a [&'a StoredTranscript],
+}
+
+fn slice_is_empty<T>(value: &&[T]) -> bool {
+    value.is_empty()
+}
+
+fn load_transcripts(
+    records: Vec<StoredTranscript>,
+) -> Result<BTreeMap<String, Transcript>, ProjectError> {
+    let invalid = ProjectError::InvalidDocument;
+    if records.len() > MAX_POOL_RECORDS
+        || records
+            .iter()
+            .try_fold(0_usize, |bytes, record| {
+                bytes
+                    .checked_add(record.plain_bytes)
+                    .filter(|size| *size <= MAX_POOL_INFLATED)
+            })
+            .is_none()
+    {
+        return Err(invalid(
+            "Pooled transcripts exceed the project history limits".into(),
+        ));
+    }
+    let mut pool = BTreeMap::new();
+    for record in records {
+        let digest = record.digest.clone();
+        if pool
+            .insert(digest, Transcript::from_record(record).map_err(invalid)?)
+            .is_some()
+        {
+            return Err(invalid("Duplicate pooled transcript digest".into()));
+        }
+    }
+    Ok(pool)
 }
 
 impl StoredProjectData {
@@ -2149,6 +2191,7 @@ impl StoredProjectData {
             SmartPool::from_records(self.smart_assets).map_err(ProjectError::InvalidDocument)?;
         let pdf_assets =
             crate::PdfPool::from_records(self.pdf_assets).map_err(ProjectError::InvalidDocument)?;
+        let transcripts = load_transcripts(self.recording_transcripts)?;
         let stores = AssetStores {
             assets: &assets,
             audio_assets: &audio_assets,
@@ -2159,7 +2202,26 @@ impl StoredProjectData {
             pdf_assets: &pdf_assets,
         };
         let mut typography = LayoutValidation::default();
-        let mut load_document = |document: DocumentData| {
+        let mut load_document = |mut document: DocumentData| {
+            for (id, digest) in std::mem::take(&mut document.recording_transcripts) {
+                let invalid = ProjectError::InvalidDocument;
+                let recording = document
+                    .recordings
+                    .iter_mut()
+                    .find(|source| source.id == id)
+                    .ok_or_else(|| {
+                        invalid("Transcript reference names a missing recording".into())
+                    })?;
+                if recording.transcript.is_some() {
+                    return Err(invalid(
+                        "Recording has both inline and pooled transcript data".into(),
+                    ));
+                }
+                recording.transcript =
+                    Some(transcripts.get(&digest).cloned().ok_or_else(|| {
+                        invalid("Recording references a missing pooled transcript".into())
+                    })?);
+            }
             document
                 .with_assets(&stores, &mut typography)
                 .map_err(ProjectError::InvalidDocument)
@@ -2211,6 +2273,26 @@ impl StoredProjectData {
         if project.collect_pdf_assets().len() != pdf_assets.len() {
             return Err(ProjectError::InvalidDocument(
                 "project contains unreferenced PDF sources".into(),
+            ));
+        }
+        let reachable = project.collect_transcripts();
+        if reachable.len() > MAX_POOL_RECORDS
+            || reachable
+                .iter()
+                .map(|record| record.plain_bytes)
+                .sum::<usize>()
+                > MAX_POOL_INFLATED
+        {
+            return Err(ProjectError::InvalidDocument(
+                "Recording transcripts exceed the project history limits".into(),
+            ));
+        }
+        if transcripts
+            .keys()
+            .any(|digest| !reachable.iter().any(|record| &record.digest == digest))
+        {
+            return Err(ProjectError::InvalidDocument(
+                "Project contains an unreferenced pooled transcript".into(),
             ));
         }
         Ok(project)
@@ -3124,32 +3206,39 @@ impl StoredProject {
         assets
     }
 
-    fn view<'a>(&'a self, stores: &AssetStores<'a>) -> StoredProjectView<'a> {
+    fn collect_transcripts(&self) -> Vec<&StoredTranscript> {
+        std::iter::once(&self.document)
+            .chain(self.saved_documents())
+            .flat_map(Document::recordings)
+            .filter_map(|recording| recording.transcript.as_ref())
+            .map(|transcript| (transcript.record().digest.as_str(), transcript.record()))
+            .collect::<BTreeMap<_, _>>()
+            .into_values()
+            .collect()
+    }
+
+    fn view<'a>(
+        &'a self,
+        stores: &AssetStores<'a>,
+        transcripts: &'a [&'a StoredTranscript],
+    ) -> StoredProjectView<'a> {
         StoredProjectView {
             review: self.persisted_review(),
             handoff: self.handoff.as_deref(),
             sync: self.sync.as_ref(),
             format: self.format,
             revision: self.revision,
-            document: self.document.view(false),
+            document: self.document.project_view(),
             versions: self
                 .versions
                 .iter()
                 .map(|version| SavedVersionView {
                     info: &version.info,
-                    document: version.document.view(false),
+                    document: version.document.project_view(),
                 })
                 .collect(),
-            past: self
-                .past
-                .iter()
-                .map(|document| document.view(false))
-                .collect(),
-            future: self
-                .future
-                .iter()
-                .map(|document| document.view(false))
-                .collect(),
+            past: self.past.iter().map(Document::project_view).collect(),
+            future: self.future.iter().map(Document::project_view).collect(),
             assets: stores.assets,
             audio_assets: stores.audio_assets,
             mesh_assets: stores.mesh_assets,
@@ -3157,6 +3246,7 @@ impl StoredProject {
             raw_assets: stores.raw_assets,
             smart_assets: stores.smart_assets,
             pdf_assets: stores.pdf_assets,
+            recording_transcripts: transcripts,
         }
     }
 
@@ -3187,15 +3277,18 @@ impl StoredProject {
         let mut size = CountBytes::default();
         serde_json::to_writer(
             &mut size,
-            &self.view(&AssetStores {
-                assets: &Assets::default(),
-                audio_assets: &WavePool::default(),
-                mesh_assets: &MeshPool::default(),
-                font_assets: &FontPool::default(),
-                raw_assets: &crate::raster::RawPool::default(),
-                smart_assets: &SmartPool::default(),
-                pdf_assets: &crate::PdfPool::default(),
-            }),
+            &self.view(
+                &AssetStores {
+                    assets: &Assets::default(),
+                    audio_assets: &WavePool::default(),
+                    mesh_assets: &MeshPool::default(),
+                    font_assets: &FontPool::default(),
+                    raw_assets: &crate::raster::RawPool::default(),
+                    smart_assets: &SmartPool::default(),
+                    pdf_assets: &crate::PdfPool::default(),
+                },
+                &[],
+            ),
         )
         .map_err(ProjectError::InvalidProject)?;
         loop {
@@ -3206,11 +3299,24 @@ impl StoredProject {
             let raw_assets = self.collect_raw_assets();
             let smart_assets = self.collect_smart_assets();
             let pdf_assets = self.collect_pdf_assets();
+            let transcripts = self.collect_transcripts();
+            let mut transcript_size = CountBytes::default();
+            if !transcripts.is_empty() {
+                serde_json::to_writer(&mut transcript_size, &transcripts)
+                    .map_err(ProjectError::InvalidProject)?;
+                transcript_size.0 += b",\"recording_transcripts\":".len();
+            }
             if assets.within_limits()
                 && font_assets.within_limits()
                 && raw_assets.within_limits()
                 && smart_assets.within_limits()
                 && pdf_assets.within_limits()
+                && transcripts.len() <= MAX_POOL_RECORDS
+                && transcripts
+                    .iter()
+                    .map(|record| record.plain_bytes)
+                    .sum::<usize>()
+                    <= MAX_POOL_INFLATED
                 && self.document.typography_work()
                     + self
                         .saved_documents()
@@ -3225,6 +3331,7 @@ impl StoredProject {
                     + raw_assets.field_bytes()
                     + smart_assets.field_bytes()
                     + pdf_assets.field_bytes()
+                    + transcript_size.0
                     <= limit
             {
                 // Verify the final snapshot IDs after any history compaction, before
@@ -3232,15 +3339,18 @@ impl StoredProject {
                 if let Some(review) = &self.review {
                     review.validate(self.revision, self.past.len(), self.future.len())?;
                 }
-                return serde_json::to_vec(&self.view(&AssetStores {
-                    assets: &assets,
-                    audio_assets: &audio_assets,
-                    mesh_assets: &mesh_assets,
-                    font_assets: &font_assets,
-                    raw_assets: &raw_assets,
-                    smart_assets: &smart_assets,
-                    pdf_assets: &pdf_assets,
-                }))
+                return serde_json::to_vec(&self.view(
+                    &AssetStores {
+                        assets: &assets,
+                        audio_assets: &audio_assets,
+                        mesh_assets: &mesh_assets,
+                        font_assets: &font_assets,
+                        raw_assets: &raw_assets,
+                        smart_assets: &smart_assets,
+                        pdf_assets: &pdf_assets,
+                    },
+                    &transcripts,
+                ))
                 .map_err(ProjectError::InvalidProject);
             }
 
@@ -3248,16 +3358,20 @@ impl StoredProject {
             // Retain the immediate undo/redo snapshots for embedded contents.
             // Their sources can no longer be recovered after compaction.
             let has_smart_objects = self.document.has_smart_objects();
-            let keep_past = usize::from(
-                self.past
-                    .back()
-                    .is_some_and(|snapshot| has_smart_objects || snapshot.has_smart_objects()),
-            );
-            let keep_future = usize::from(
-                self.future
-                    .back()
-                    .is_some_and(|snapshot| has_smart_objects || snapshot.has_smart_objects()),
-            );
+            let retains_transcripts = |snapshot: &Document| {
+                [snapshot, &self.document].into_iter().any(|document| {
+                    document
+                        .recordings()
+                        .iter()
+                        .any(|source| source.transcript.is_some())
+                })
+            };
+            let keep_past = usize::from(self.past.back().is_some_and(|snapshot| {
+                has_smart_objects || snapshot.has_smart_objects() || retains_transcripts(snapshot)
+            }));
+            let keep_future = usize::from(self.future.back().is_some_and(|snapshot| {
+                has_smart_objects || snapshot.has_smart_objects() || retains_transcripts(snapshot)
+            }));
             let dropping_past = self.past.len() > keep_past;
             let stack = if dropping_past {
                 &mut self.past
@@ -3268,7 +3382,7 @@ impl StoredProject {
             };
             let removed = stack.pop_front().ok_or(ProjectError::OutputTooLarge)?;
             let mut removed_size = CountBytes::default();
-            serde_json::to_writer(&mut removed_size, &removed.view(false))
+            serde_json::to_writer(&mut removed_size, &removed.project_view())
                 .map_err(ProjectError::InvalidProject)?;
             size.0 -= removed_size.0 + usize::from(!stack.is_empty());
             let old_review_size = self.review_size()?;
@@ -3280,15 +3394,18 @@ impl StoredProject {
 
 impl Serialize for StoredProject {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.view(&AssetStores {
-            assets: &self.collect_assets(),
-            audio_assets: &self.collect_audio_assets(),
-            mesh_assets: &self.collect_mesh_assets(),
-            font_assets: &self.collect_font_assets(),
-            raw_assets: &self.collect_raw_assets(),
-            smart_assets: &self.collect_smart_assets(),
-            pdf_assets: &self.collect_pdf_assets(),
-        })
+        self.view(
+            &AssetStores {
+                assets: &self.collect_assets(),
+                audio_assets: &self.collect_audio_assets(),
+                mesh_assets: &self.collect_mesh_assets(),
+                font_assets: &self.collect_font_assets(),
+                raw_assets: &self.collect_raw_assets(),
+                smart_assets: &self.collect_smart_assets(),
+                pdf_assets: &self.collect_pdf_assets(),
+            },
+            &self.collect_transcripts(),
+        )
         .serialize(serializer)
     }
 }
@@ -5420,15 +5537,18 @@ pub(crate) mod tests {
             .unwrap();
         let project = file.load().unwrap();
         let full = serde_json::to_vec(&project).unwrap();
-        let metadata = serde_json::to_vec(&project.view(&AssetStores {
-            assets: &Assets::default(),
-            audio_assets: &WavePool::default(),
-            mesh_assets: &MeshPool::default(),
-            font_assets: &FontPool::default(),
-            raw_assets: &crate::raster::RawPool::default(),
-            smart_assets: &SmartPool::default(),
-            pdf_assets: &crate::PdfPool::default(),
-        }))
+        let metadata = serde_json::to_vec(&project.view(
+            &AssetStores {
+                assets: &Assets::default(),
+                audio_assets: &WavePool::default(),
+                mesh_assets: &MeshPool::default(),
+                font_assets: &FontPool::default(),
+                raw_assets: &crate::raster::RawPool::default(),
+                smart_assets: &SmartPool::default(),
+                pdf_assets: &crate::PdfPool::default(),
+            },
+            &[],
+        ))
         .unwrap();
         assert_eq!(
             full.len(),
@@ -5475,15 +5595,18 @@ pub(crate) mod tests {
             .unwrap();
         let current = file.load().unwrap();
         let encoded = serde_json::to_vec(&current).unwrap();
-        let reference = serde_json::to_vec(&current.view(&AssetStores {
-            assets: &Assets::default(),
-            audio_assets: &WavePool::default(),
-            mesh_assets: &MeshPool::default(),
-            font_assets: &FontPool::default(),
-            raw_assets: &crate::raster::RawPool::default(),
-            smart_assets: &SmartPool::default(),
-            pdf_assets: &crate::PdfPool::default(),
-        }))
+        let reference = serde_json::to_vec(&current.view(
+            &AssetStores {
+                assets: &Assets::default(),
+                audio_assets: &WavePool::default(),
+                mesh_assets: &MeshPool::default(),
+                font_assets: &FontPool::default(),
+                raw_assets: &crate::raster::RawPool::default(),
+                smart_assets: &SmartPool::default(),
+                pdf_assets: &crate::PdfPool::default(),
+            },
+            &[],
+        ))
         .unwrap();
         assert_eq!(
             encoded.len(),
