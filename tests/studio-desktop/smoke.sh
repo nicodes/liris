@@ -86,6 +86,7 @@ fi
 app_dir="$output/package/$resources/app"
 test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 cp -- "$test_dir/smoke.cjs" "$app_dir/smoke.cjs"
+cp -- "$test_dir/stdio-test.cjs" "$app_dir/stdio-test.cjs"
 sed 's/"main"[[:space:]]*:[[:space:]]*"main\.cjs"/"main":"smoke.cjs"/' \
   "$app_dir/package.json" > "$output/instrumented-package.json"
 if [[ $(<"$output/instrumented-package.json") != *'"main":"smoke.cjs"'* ]]; then
@@ -94,6 +95,7 @@ if [[ $(<"$output/instrumented-package.json") != *'"main":"smoke.cjs"'* ]]; then
 fi
 cp -- "$output/instrumented-package.json" "$app_dir/package.json"
 cmp "$source_dir/$resources/app/main.cjs" "$app_dir/main.cjs"
+cmp "$source_dir/$resources/app/stdio.cjs" "$app_dir/stdio.cjs"
 
 if [[ "$target" == darwin-arm64 ]]; then
   # The copy has different resources. Signing it here does not change the input package.
@@ -105,6 +107,14 @@ native_path() {
   if [[ "$target" == win32-x64 ]]; then cygpath -aw "$1"
   else printf '%s\n' "$1"; fi
 }
+native_stdio_tests="$(native_path "$app_dir/stdio-test.cjs")"
+if ! env -u NODE_OPTIONS ELECTRON_RUN_AS_NODE=1 \
+  "$output/package/$executable" --test "$native_stdio_tests" > "$output/stdio.log" 2>&1; then
+  cat "$output/stdio.log" >&2
+  printf '%s\n' 'Desktop request burst tests failed.' >&2
+  exit 1
+fi
+
 native_preview_tests="$(native_path "$test_dir/../studio-slide-previews.cjs")"
 if ! env -u NODE_OPTIONS ELECTRON_RUN_AS_NODE=1 \
   "$output/package/$executable" --test "$native_preview_tests" > "$output/slide-previews.log" 2>&1; then

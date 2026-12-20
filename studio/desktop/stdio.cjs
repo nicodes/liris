@@ -4,8 +4,20 @@ const MAX_META = 32 * 1024
 const MAX_BODY = 64 * 1024 * 1024
 const MAX_REPLY = 128 * 1024 * 1024
 const MAX_PENDING = 96
+// Cold starts currently request more than one hundred deferred scripts.
+const MAX_STATIC_PENDING = 192
 const REQUEST_TIMEOUT_MS = 120_000
 const BODY_TIMEOUT_MS = 10_000
+
+function staticAsset(meta, request) {
+  const bodyHeader = name => ['content-type', 'content-length', 'transfer-encoding'].includes(name.toLowerCase())
+  return meta.method === 'GET' && request.method === 'GET' && request.body === null &&
+    typeof meta.target === 'string' && /^\/[A-Za-z0-9_-]+\.(?:js|css)$/.test(meta.target) &&
+    request.url === 'liris-studio://editor' + meta.target &&
+    Array.isArray(meta.headers) &&
+    meta.headers.every(header => Array.isArray(header) && typeof header[0] === 'string' && !bodyHeader(header[0])) &&
+    request.headers && !['content-type', 'content-length', 'transfer-encoding'].some(name => request.headers.has(name))
+}
 
 async function requestBytes(request) {
   if (request.method === 'GET') {
@@ -47,6 +59,7 @@ class Bridge {
     this.remaining = Buffer.alloc(0)
     this.queue = Promise.resolve()
     this.pending = 0
+    this.staticPending = 0
     this.closed = false
     child.once('error', () => this.close())
     child.once('exit', () => this.close(false))
@@ -127,11 +140,18 @@ class Bridge {
   }
 
   send(meta, request) {
-    if (this.closed || this.pending >= MAX_PENDING) return Promise.reject(Error('Studio engine is busy'))
-    this.pending++
+    const asset = staticAsset(meta, request)
+    if (this.closed || (asset ? this.staticPending >= MAX_STATIC_PENDING : this.pending >= MAX_PENDING)) {
+      return Promise.reject(Error('Studio engine is busy'))
+    }
+    if (asset) this.staticPending++
+    else this.pending++
     const result = this.queue.then(() => this.transaction(meta,request))
     this.queue = result.catch(() => {})
-    return result.finally(() => { this.pending-- })
+    return result.finally(() => {
+      if (asset) this.staticPending--
+      else this.pending--
+    })
   }
 }
 
