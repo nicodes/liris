@@ -46,6 +46,15 @@ pub(super) fn record_assets(
                 .collect()
         };
         let location = item.attribute("LinkResourceURI").unwrap_or("");
+        let embedded = item.attribute("StoredState") == Some("Embedded");
+        let source_group =
+            (!embedded && !location.is_empty() && location.len() <= 4096).then(|| {
+                let candidate = model.linked_source_groups.len() as u32 + 1;
+                *model
+                    .linked_source_groups
+                    .entry(location.to_owned())
+                    .or_insert(candidate)
+            });
         let location = location.split(['?', '#']).next().unwrap_or("");
         let path = location
             .split_once("://")
@@ -66,7 +75,9 @@ pub(super) fn record_assets(
                 basename
             }),
             format: text(format.trim_start_matches("$ID/")),
-            embedded: item.attribute("StoredState") == Some("Embedded"),
+            embedded,
+            match_name: (!basename.is_empty()).then(|| basename.to_owned()),
+            source_group,
             native_placement: None,
             idml_placement,
             cached_rendition: None,

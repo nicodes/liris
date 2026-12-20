@@ -14,6 +14,8 @@ use super::{CSS_PX_PER_MM, Publication, idml::IdmlLinkedAsset};
 pub const PUBLICATION_ARTWORK_SOURCE_MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ARTWORK_SLOTS: usize = 128;
 
+pub(crate) mod batch;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ArtworkSlot {
@@ -22,6 +24,10 @@ pub(super) struct ArtworkSlot {
     format: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_frame: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    match_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_group: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     placement: Option<Frame>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -155,6 +161,14 @@ impl ArtworkSlot {
                     name: asset.name.clone(),
                     format: asset.format.clone(),
                     source_frame,
+                    match_name: Some(
+                        asset
+                            .match_name
+                            .clone()
+                            .filter(|name| batch::safe_name(name))
+                            .unwrap_or_default(),
+                    ),
+                    source_group: asset.source_group,
                     placement,
                     layer: None,
                 }
@@ -179,6 +193,11 @@ impl ArtworkSlot {
                 || !safe(&slot.format)
                 || slot.source_frame.as_deref().is_some_and(|id| !safe(id))
                 || slot
+                    .match_name
+                    .as_deref()
+                    .is_some_and(|name| !name.is_empty() && !batch::safe_name(name))
+                || slot.source_group == Some(0)
+                || slot
                     .placement
                     .as_ref()
                     .is_some_and(|frame| !frame.valid(layout))
@@ -199,6 +218,10 @@ impl ArtworkSlot {
 
     fn report(&self) -> Value {
         let mut value = json!(self);
+        if let Some(map) = value.as_object_mut() {
+            map.remove("match_name");
+            map.remove("source_group");
+        }
         value["status"] = json!(if self.layer.is_some() {
             "resolved"
         } else if self.placement.is_some() {
@@ -304,6 +327,16 @@ impl Document {
                 "Replacement artwork must contain 1 byte to 8 MiB of PNG or JPEG data".into(),
             );
         }
+        self.install_publication_artwork(id, |aspect, turns| {
+            crate::raster::prepare_publication_artwork(bytes, aspect, turns, pixels)
+        })
+    }
+
+    fn install_publication_artwork(
+        &mut self,
+        id: &str,
+        replacement: impl FnOnce(f64, u8) -> Result<crate::raster::Image, String>,
+    ) -> Result<(), String> {
         let slot = self.imported_artwork_slot(id)?;
         let frame = slot
             .placement
@@ -337,12 +370,7 @@ impl Document {
             }
         }
         let transform = frame.raster_transform(x, y);
-        let raster = crate::raster::prepare_publication_artwork(
-            bytes,
-            w / h,
-            frame.image_quarter_turns.unwrap_or(0),
-            pixels,
-        )?;
+        let raster = replacement(w / h, frame.image_quarter_turns.unwrap_or(0))?;
         let layer = if let Some(layer) = existing {
             self.replace_publication_raster(&layer, raster)?;
             layer

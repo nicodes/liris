@@ -98,3 +98,104 @@ pub(super) fn run(
         json!({"action":command.verb,"revision":saved.revision,"slot":args[0]}),
     ))
 }
+
+pub(super) const BATCH_VERBS: &[&str] = &[
+    "preview-publication-relink-batch",
+    "apply-publication-relink-batch",
+];
+
+pub(super) fn describe_batch(verb: &str) -> Option<Value> {
+    if !BATCH_VERBS.contains(&verb) {
+        return None;
+    }
+    let applying = verb == "apply-publication-relink-batch";
+    let mut options = vec![
+        crate::option("file", "local-png-or-jpeg-path", false),
+        crate::option("folder", "explicit-local-directory", false),
+        crate::option("if-revision", "nonnegative-integer", true),
+    ];
+    if applying {
+        options.push(crate::option("plan", "review-token-from-preview", true));
+    }
+    let inputs = "(--file PATH [--file PATH ...] | --folder DIR)";
+    let example = if applying {
+        "book.json --folder assets --if-revision 4 --plan \"$REVIEWED_PLAN\""
+    } else {
+        "book.json --file assets/front.png --file assets/back.jpg --if-revision 4"
+    };
+    let mut examples = vec![format!("liris canvas {verb} {example}")];
+    if applying {
+        examples.insert(0,"liris canvas preview-publication-relink-batch book.json --folder assets --if-revision 4".into());
+    }
+    Some(json!({
+        "verb":verb,"syntax":format!("PROJECT {inputs} --if-revision N{}", if applying {" --plan TOKEN"} else {""}),
+        "arguments":[crate::argument("project","project-file",true)],"options":options,
+        "examples":examples,"repeatable":["--file"],"requires_revision":true,
+        "exactly_one_of":["--file","--folder"],
+        "behavior":"Match exact filenames to verified missing artwork. Multiple proved placements of the same source may share a file. Different origins, duplicate files and invalid selections block apply. Unmatched uses and unused valid files are listed. Repeat the same selection with the preview plan token. Apply is one Undo step. Folder selection reads only immediate regular PNG or JPEG files and lists unsupported entries.",
+        "limits":{"files":liris::ARTWORK_BATCH_MAX_FILES,"input_bytes":liris::ARTWORK_BATCH_MAX_BYTES,"placements":liris::ARTWORK_BATCH_MAX_USES}
+    }))
+}
+
+pub(super) fn run_batch(
+    project: &ProjectFile,
+    verb: &str,
+    args: &[String],
+) -> Result<Option<Value>> {
+    let applying = verb == "apply-publication-relink-batch";
+    let mut chunks = args.chunks_exact(2);
+    if !chunks.remainder().is_empty() {
+        return Err("Provide an explicit value for each artwork batch option".into());
+    }
+    let mut files = Vec::new();
+    let mut folder = None;
+    let mut token = None;
+    let mut revision = None;
+    for item in &mut chunks {
+        match item[0].as_str() {
+            "--file" => files.push(std::path::PathBuf::from(&item[1])),
+            "--folder" if folder.is_none() => folder = Some(Path::new(&item[1])),
+            "--plan" if applying && token.is_none() => token = Some(item[1].clone()),
+            "--if-revision" if revision.is_none() => {
+                revision = Some(item[1].parse::<u64>().map_err(|_| "Invalid revision")?)
+            }
+            _ => return Err("Unknown or repeated publication artwork batch option".into()),
+        }
+    }
+    let revision = revision.ok_or("Artwork batch review and apply require --if-revision")?;
+    if applying
+        && token.as_ref().is_none_or(|token| {
+            token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    {
+        return Err("Provide the 64-character plan from the artwork preview".into());
+    }
+    let before = project.read().map_err(|error| error.to_string())?;
+    if before.revision != revision {
+        return Err(ProjectError::Conflict {
+            current_revision: before.revision,
+        }
+        .to_string());
+    }
+    let selection = match (folder, files.is_empty()) {
+        (Some(path), true) => liris::ArtworkSelection::read_folder(path)?,
+        (None, false) => liris::ArtworkSelection::read_files(&files)?,
+        _ => return Err("Choose explicit --file paths or one --folder, never both".into()),
+    };
+    if let Some(token) = token {
+        let saved = project
+            .update(
+                Some(revision),
+                ProjectEdit::RelinkPublicationBatch(selection, token),
+            )
+            .map_err(|error| error.to_string())?;
+        let mut report = saved.document.publication_imported_artwork()?;
+        report["revision"] = json!(saved.revision);
+        report["action"] = json!(verb);
+        return Ok(Some(report));
+    }
+    project
+        .preview_publication_artwork_batch(revision, &selection)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}

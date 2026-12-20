@@ -133,6 +133,7 @@ pub use extensions::{
 };
 mod publication;
 pub use publication::{
+    ARTWORK_BATCH_MAX_BYTES, ARTWORK_BATCH_MAX_FILES, ARTWORK_BATCH_MAX_USES, ArtworkSelection,
     IDML_MAX_BYTES, IdmlReport, InDesignInspection, NativeCachedRaster, NativeCachedRasterInfo,
     NativeInDesignProvenance, PRESS_PROFILE_MAX_BYTES, PUBLICATION_ARTWORK_SOURCE_MAX_BYTES,
     PreparedIdml, PublicationEditionFormat, PublicationEditionOptions, PublicationEditionReport,

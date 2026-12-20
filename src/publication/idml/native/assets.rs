@@ -204,6 +204,8 @@ fn legacy_link(index: &Index<'_>, uid: u32, pages: &[NativePage]) -> NativeResul
 
 fn asset(format: &str, name: String, placement: NativeAssetPlacement) -> IdmlLinkedAsset {
     IdmlLinkedAsset {
+        match_name: Some(name.clone()),
+        source_group: (placement.resource_uid != 0).then_some(placement.resource_uid),
         name,
         format: format.into(),
         embedded: false,

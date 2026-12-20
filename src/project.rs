@@ -1782,6 +1782,7 @@ pub enum ProjectEdit {
     PlacePenpot(Box<crate::PreparedPenpot>, bool),
     RefreshPenpotLibrary(Box<crate::PreparedPenpot>, bool),
     Batch(EditBatch),
+    RelinkPublicationBatch(crate::ArtworkSelection, String),
     PhotoAction(crate::photo_action::Edit),
     SimplifyPath(String, crate::SimplifyPathOptions),
     AudioKeys(crate::AudioKeyOptions, bool),
@@ -2807,6 +2808,50 @@ impl ProjectFile {
         )
     }
 
+    fn bind_artwork_review(
+        &self,
+        revision: u64,
+        reviewed: &mut crate::publication::ReviewedArtwork,
+    ) -> Result<String, ProjectError> {
+        use sha2::{Digest, Sha256};
+        let path = self
+            .path
+            .canonicalize()
+            .map_err(|_| ProjectError::InvalidPath("Artwork review project path is unavailable"))?;
+        reviewed.report["revision"] = serde_json::json!(revision);
+        let mut digest = Sha256::new();
+        digest.update(b"liris-publication-artwork-review-v1\0");
+        digest.update(path.as_os_str().as_encoded_bytes());
+        digest.update([0]);
+        digest.update(
+            serde_json::to_vec(&reviewed.report)
+                .map_err(|error| ProjectError::InvalidEdit(error.to_string()))?,
+        );
+        let token = format!("{:x}", digest.finalize());
+        reviewed.report["plan"] = serde_json::json!(token);
+        Ok(token)
+    }
+
+    /// Reviews exact file matches without saving any document changes.
+    pub fn preview_publication_artwork_batch(
+        &self,
+        revision: u64,
+        selection: &crate::ArtworkSelection,
+    ) -> Result<serde_json::Value, ProjectError> {
+        let snapshot = self.read()?;
+        if revision != snapshot.revision {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        let mut reviewed = snapshot
+            .document
+            .review_artwork_batch(selection)
+            .map_err(ProjectError::InvalidEdit)?;
+        self.bind_artwork_review(revision, &mut reviewed)?;
+        Ok(reviewed.report)
+    }
+
     pub fn update(
         &self,
         expected_revision: Option<u64>,
@@ -2868,6 +2913,32 @@ impl ProjectFile {
         let verified_episode_media = matches!(&edit, ProjectEdit::VerifiedEpisode(VerifiedEpisodeEdit(_, checked))
             if Some(*checked) == expected_revision);
         match edit {
+            ProjectEdit::RelinkPublicationBatch(selection, token) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Applying an artwork batch requires the reviewed revision".into(),
+                    ));
+                }
+                let mut reviewed = project
+                    .document
+                    .review_artwork_batch(&selection)
+                    .map_err(ProjectError::InvalidEdit)?;
+                let current = self.bind_artwork_review(project.revision, &mut reviewed)?;
+                if token != current {
+                    return Err(ProjectError::InvalidEdit(
+                        "Artwork selection or file content changed. Preview the batch again."
+                            .into(),
+                    ));
+                }
+                let document = reviewed.edited.ok_or_else(|| {
+                    ProjectError::InvalidEdit(
+                        "The artwork review has no applicable matches or contains a blocking issue"
+                            .into(),
+                    )
+                })?;
+                project.commit_document(document, revision);
+            }
+
             ProjectEdit::EditInspectionHypothesis(edit) => {
                 if expected_revision.is_none() {
                     return Err(ProjectError::InvalidEdit(

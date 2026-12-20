@@ -75,6 +75,19 @@ impl RecordingRoot {
             .collect())
     }
 
+    pub(crate) fn selected_entries(&self) -> io::Result<Vec<(String, Option<bool>)>> {
+        let mut entries = self.directory.entries_with_unsupported()?;
+        entries.retain(|(name, _)| name != "." && name != "..");
+        Ok(entries)
+    }
+
+    pub(crate) fn open_selected_file(&self, name: &str) -> io::Result<File> {
+        if !parts_for_name(name) {
+            return Err(unsafe_entry());
+        }
+        self.directory.open_file(name)
+    }
+
     pub(super) fn open_movie(&self, path: &str) -> io::Result<File> {
         let invalid = |reason: &str| io::Error::new(io::ErrorKind::InvalidInput, reason);
         let parts = parts(path, false).map_err(|reason| invalid(&reason))?;
@@ -390,6 +403,14 @@ mod platform {
         }
 
         pub(super) fn entries(&self) -> io::Result<Vec<(String, bool)>> {
+            Ok(self
+                .entries_with_unsupported()?
+                .into_iter()
+                .filter_map(|(name, kind)| kind.map(|directory| (name, directory)))
+                .collect())
+        }
+
+        pub(super) fn entries_with_unsupported(&self) -> io::Result<Vec<(String, Option<bool>)>> {
             struct Stream(*mut libc::DIR);
             impl Drop for Stream {
                 fn drop(&mut self) {
@@ -412,12 +433,16 @@ mod platform {
                     return Ok(entries);
                 }
                 let name = unsafe { CStr::from_ptr((*item).d_name.as_ptr()) };
-                let Ok(text) = name.to_str() else { continue };
-                match self.kind(name) {
-                    Ok(libc::S_IFDIR) => entries.push((text.to_owned(), true)),
-                    Ok(libc::S_IFREG) => entries.push((text.to_owned(), false)),
-                    _ => {}
-                }
+                let Ok(text) = name.to_str() else {
+                    entries.push(("Non-UTF-8 entry".into(), None));
+                    continue;
+                };
+                let kind = match self.kind(name) {
+                    Ok(libc::S_IFDIR) => Some(true),
+                    Ok(libc::S_IFREG) => Some(false),
+                    _ => None,
+                };
+                entries.push((text.to_owned(), kind));
             }
             Err(scan_limit())
         }
@@ -540,6 +565,14 @@ mod platform {
         }
 
         pub(super) fn entries(&self) -> io::Result<Vec<(String, bool)>> {
+            Ok(self
+                .entries_with_unsupported()?
+                .into_iter()
+                .filter_map(|(name, kind)| kind.map(|directory| (name, directory)))
+                .collect())
+        }
+
+        pub(super) fn entries_with_unsupported(&self) -> io::Result<Vec<(String, Option<bool>)>> {
             let mut entries = Vec::new();
             for (index, entry) in fs::read_dir(&self.path)?.enumerate() {
                 if index >= MAX_DIRECTORY_SCAN {
@@ -547,11 +580,11 @@ mod platform {
                 }
                 let entry = entry?;
                 let kind = entry.file_type()?;
-                if (kind.is_dir() || kind.is_file())
-                    && entry.metadata()?.file_attributes() & REPARSE_POINT == 0
-                    && let Ok(name) = entry.file_name().into_string()
-                {
-                    entries.push((name, kind.is_dir()));
+                let eligible = (kind.is_dir() || kind.is_file())
+                    && fs::symlink_metadata(entry.path())?.file_attributes() & REPARSE_POINT == 0;
+                match entry.file_name().into_string() {
+                    Ok(name) => entries.push((name, eligible.then_some(kind.is_dir()))),
+                    Err(_) => entries.push(("Non-UTF-8 entry".into(), None)),
                 }
             }
             Ok(entries)

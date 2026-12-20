@@ -126,6 +126,7 @@ pub(super) fn recover(bytes: &[u8]) -> NativeResult<(Layout, NativeInDesignProve
         warnings,
         recovered: true,
         linked_assets: Vec::new(),
+        linked_source_groups: Default::default(),
     };
     assets::inspect(&index, &document, &pages, &mut model);
     let mut provenance = NativeInDesignProvenance {

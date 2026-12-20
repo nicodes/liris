@@ -12,6 +12,14 @@ pub(crate) fn prepare_publication_artwork(
     turns: u8,
     pixels: &mut u64,
 ) -> Result<Image, String> {
+    let image = normalize_publication_artwork(bytes, pixels)?;
+    fit_publication_artwork(&image, aspect, turns)
+}
+
+pub(crate) fn normalize_publication_artwork(
+    bytes: &[u8],
+    pixels: &mut u64,
+) -> Result<Image, String> {
     let mut check = |width: u32, height: u32| {
         let count = u64::from(width) * u64::from(height);
         if count > MAX_SOURCE_PIXELS || pixels.saturating_add(count) > super::MAX_RASTER_EDIT_PIXELS
@@ -23,18 +31,25 @@ pub(crate) fn prepare_publication_artwork(
         *pixels += count;
         Ok(())
     };
-    let image = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        normalized_png_checked(bytes, check)?
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        normalized_png_checked(bytes, check)
     } else if bytes.starts_with(b"\xff\xd8\xff") {
         jpeg::normalized_jpeg_checked(bytes, |w, h, scan_pixels| {
             if scan_pixels > jpeg::MAX_SCAN_PIXELS {
                 return Err("Replacement JPEG exceeds the scan work limit".into());
             }
             check(w, h)
-        })?
+        })
     } else {
-        return Err("Replacement artwork must be a PNG or JPEG image".into());
-    };
+        Err("Replacement artwork must be a PNG or JPEG image".into())
+    }
+}
+
+pub(crate) fn fit_publication_artwork(
+    image: &Image,
+    aspect: f64,
+    turns: u8,
+) -> Result<Image, String> {
     let (source_width, source_height) = (image.width, image.height);
     let (width, height) = if turns.is_multiple_of(2) {
         (source_width, source_height)
@@ -48,7 +63,7 @@ pub(crate) fn prepare_publication_artwork(
         .round()
         .clamp(1.0, f64::from(height)) as u32;
     if turns == 0 && (width, height) == (cropped_width, cropped_height) {
-        return Ok(image);
+        return Ok(image.clone());
     }
     let (_, _, decoded) = decode_rgba(&image.png, true)?;
     let x = (width - cropped_width) / 2;

@@ -59,6 +59,10 @@ pub struct IdmlLinkedAsset {
     pub name: String,
     pub format: String,
     pub embedded: bool,
+    #[serde(skip)]
+    pub(crate) match_name: Option<String>,
+    #[serde(skip)]
+    pub(crate) source_group: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_placement: Option<NativeAssetPlacement>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -120,6 +124,7 @@ struct Layout {
     warnings: BTreeSet<String>,
     recovered: bool,
     linked_assets: Vec<IdmlLinkedAsset>,
+    linked_source_groups: std::collections::BTreeMap<String, u32>,
 }
 
 struct Template {

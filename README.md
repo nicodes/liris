@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 71cf13b5be6c6ac5b001aa373af29fd8a87471b1c075e4e0dd8737b50c4164dc -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 33c302b57c68e1672638cd2e21f64f484996dcaae28e72695891a60c8e5d362e -->
 
 # Liris
 
@@ -1270,6 +1270,17 @@ liris canvas export-proof book.json proof.pdf --if-revision 1
 ```
 
 Rotated artwork recovery supports straight rectangular frames and verified rotations or translations through ordinary groups. The full rotated frame must fit one page. The image uses a centered cover crop with any verified right-angle orientation. Skewed frames, curved corners and ambiguous page assignments stay unavailable for relink. Moving or resizing a resolved layer remains editable.
+
+### Relink multiple publication artwork files
+
+In a recovered Canvas publication, open **Project → Relink multiple artwork files**. Select local PNG or JPEG files and preview the matches. The review shows each verified placement and page, along with unmatched uses, files left unused, and conflicts. Apply the reviewed set in one edit.
+
+```text
+liris canvas preview-publication-relink-batch book.json --folder replacements --if-revision 7
+liris canvas apply-publication-relink-batch book.json --folder replacements --plan "$REVIEWED_PLAN" --if-revision 7
+```
+
+For the second command, set `REVIEWED_PLAN` to the `plan` value returned by the preview. Repeat `--file PATH` to choose individual files. Folder selection reads only immediate regular PNG or JPEG files and lists skipped entries. Filenames match exactly, including case. A shared source can fill multiple verified uses. Duplicate names or uncertain source identities need a revised selection. Preview again after changing the project or selected bytes. Undo restores all affected placements together.
 
 ### Format part of a manuscript
 

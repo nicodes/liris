@@ -4151,6 +4151,7 @@ enum Post {
     ImportIdml(bool, bool),
     PlaceIdml(Option<String>, u64, bool, bool),
     PublicationRelinkPreview(Option<String>, u64, String),
+    PublicationRelinkBatch(Option<String>, u64, bool),
     ImportLayeredPhoto(LayeredFormat),
     ImportRaster(RasterInput),
     ImportDepthPhoto,
@@ -4953,6 +4954,17 @@ impl Post {
                         revision,
                         library_only,
                         allow_loss,
+                    ));
+                }
+                if matches!(
+                    operation,
+                    "preview-publication-relink-batch" | "apply-publication-relink-batch"
+                ) {
+                    let revision = required_revision(query, "Artwork batch review")?;
+                    return Ok(Self::PublicationRelinkBatch(
+                        id.map(str::to_owned),
+                        revision,
+                        operation == "apply-publication-relink-batch",
                     ));
                 }
                 if operation == "publication-relink.png" {
@@ -7151,6 +7163,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/audio-capture-worklet.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/publication-artwork-batch.js" => (
+            include_bytes!("../studio/publication-artwork-batch.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/draw-scenes.js" => (
             include_bytes!("../studio/draw-scenes.js"),
             "text/javascript; charset=utf-8",
@@ -7719,6 +7735,11 @@ where
             PENPOT_MEDIA,
             liris::PENPOT_MAX_BYTES,
             "Choose a Penpot package of at most 16 MiB",
+        ),
+        Post::PublicationRelinkBatch(..) => (
+            JSON,
+            liris::ARTWORK_BATCH_MAX_BYTES.div_ceil(3) * 4 + 32 * 1024,
+            "Choose up to 12 local artwork files totaling 8 MiB",
         ),
         Post::PublicationRelinkPreview(..) => (
             "application/octet-stream",

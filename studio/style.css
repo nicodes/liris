@@ -4866,3 +4866,12 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #docs-find-hit,#docs-find-examples article{padding:.35rem .5rem;border:1px solid var(--line);border-radius:.35rem;margin:.35rem 0}
 .docs-find-excerpt{white-space:pre-wrap;unicode-bidi:isolate}
 .docs-find-excerpt mark{background:#ffeb9e;color:#231a05}
+
+#publication-artwork-batch-dialog{width:min(36rem,calc(100% - 2rem));max-height:calc(100dvh - 2rem);overflow:auto}
+#publication-artwork-batch-form{display:grid;gap:10px}
+#publication-artwork-batch-form label{display:grid;gap:5px}
+#publication-artwork-batch-form input{width:100%;min-width:0}
+#publication-artwork-batch-results{overflow-wrap:anywhere}
+#publication-artwork-batch-results ul{padding-inline-start:20px}
+#publication-artwork-batch-results li{margin-block:4px}
+#publication-artwork-batch-form .publication-actions{flex-wrap:wrap}

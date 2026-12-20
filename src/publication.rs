@@ -6,6 +6,10 @@ use serde_json::{Value, json};
 use crate::{Artboard, Document, presentation};
 
 mod artwork_relink;
+pub(crate) use artwork_relink::batch::ReviewedArtwork;
+pub use artwork_relink::batch::{
+    ARTWORK_BATCH_MAX_BYTES, ARTWORK_BATCH_MAX_FILES, ARTWORK_BATCH_MAX_USES, ArtworkSelection,
+};
 pub(crate) mod edition;
 pub use artwork_relink::PUBLICATION_ARTWORK_SOURCE_MAX_BYTES;
 mod idml;

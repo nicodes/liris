@@ -304,6 +304,7 @@ pub(super) fn read(bytes: &[u8], recover: bool) -> Result<Layout, String> {
         warnings,
         recovered: recover,
         linked_assets: Vec::new(),
+        linked_source_groups: Default::default(),
     };
     let mut parents = BTreeMap::new();
     let mut ids = BTreeSet::new();

@@ -71,6 +71,7 @@ impl Studio {
             | Post::ImportIdml(..)
             | Post::PlaceIdml(..)
             | Post::PublicationRelinkPreview(..)
+            | Post::PublicationRelinkBatch(..)
             | Post::ImportSvg
             | Post::ImportSheet(..)
             | Post::ImportDelimited(..)
@@ -1105,6 +1106,51 @@ impl Studio {
                     StatusCode::CREATED,
                     json!({"project": project, "report": report}),
                 ))
+            }
+            Post::PublicationRelinkBatch(project, revision, applying) => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct BatchRequest {
+                    files: Value,
+                    #[serde(default)]
+                    plan: Option<String>,
+                }
+                let payload: BatchRequest =
+                    serde_json::from_slice(&body).map_err(ApiError::invalid)?;
+                if payload.plan.is_some() != applying {
+                    return Err(ApiError::invalid(
+                        "Applying an artwork batch requires its reviewed plan",
+                    ));
+                }
+                let (_, path) = self.map_project(project.as_deref())?;
+                let _worker = Arc::clone(&self.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable(
+                            "Studio is processing another artwork proof. Try again.",
+                        )
+                    })?;
+                let selection =
+                    liris::ArtworkSelection::read_json(payload.files).map_err(ApiError::invalid)?;
+                let project = ProjectFile::new(path);
+                let report = if let Some(plan) = payload.plan {
+                    if plan.len() != 64 || !plan.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                        return Err(ApiError::invalid("Invalid reviewed artwork plan"));
+                    }
+                    let saved = project
+                        .update_cancellable(
+                            revision,
+                            ProjectEdit::RelinkPublicationBatch(selection, plan),
+                            || cancelled.load(Ordering::Relaxed),
+                        )
+                        .map_err(ApiError::edit)?;
+                    json!({"revision":saved.revision})
+                } else {
+                    project
+                        .preview_publication_artwork_batch(revision, &selection)
+                        .map_err(ApiError::edit)?
+                };
+                Ok(json_reply(StatusCode::OK, report))
             }
             Post::PublicationRelinkPreview(project, revision, id) => {
                 let (_, path) = self.map_project(project.as_deref())?;
