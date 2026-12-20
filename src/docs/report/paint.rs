@@ -60,7 +60,17 @@ pub(super) fn svg(report: &Report, page: &Page) -> Result<String, String> {
                 r##"<path d="M {x:.3} {y:.3} h 54" stroke="#20262c" stroke-width=".5"/>"##
             )?;
         }
-        for line in &page.lines {
+        for (index, line) in page.lines.iter().enumerate() {
+            let link = page.source_links.get(&index);
+            if let Some(url) = link {
+                // The URL validator rejects quotes and angle brackets.
+                write!(out, r#"<a href="{}">"#, url.replace('&', "&amp;"))?;
+                writeln!(
+                    out,
+                    r#"<rect x="{:.3}" y="{:.3}" width="{:.3}" height="{:.3}" fill="transparent"/>"#,
+                    line.x, line.y, line.width, line.height
+                )?;
+            }
             write!(out, "<g><title>")?;
             for ch in line.text.chars() {
                 match ch {
@@ -107,6 +117,9 @@ pub(super) fn svg(report: &Report, page: &Page) -> Result<String, String> {
                 }
             }
             writeln!(out, "</g>")?;
+            if link.is_some() {
+                writeln!(out, "</a>")?;
+            }
         }
         writeln!(out, "</svg>")?;
         String::from_utf8(out.bytes).map_err(io::Error::other)
@@ -238,6 +251,23 @@ pub(super) fn pdf(report: &Report, pagination: &Pagination) -> Result<Vec<u8>, S
                 file.object(annotation, format_args!(
                     "<< /Type /Annot /Subtype /Link /Rect [{:.3} {y0:.3} {x1:.3} {y1:.3}] /Border [0 0 0] /Dest [{target} 0 R /XYZ null {target_y:.3} null] >>",
                     link.x
+                ))?;
+                links.push(format!("{annotation} 0 R"));
+            }
+            for (index, url) in &page.source_links {
+                let line = &page.lines[*index];
+                let annotation = file.reserve();
+                let y0 = height - line.y - line.height;
+                let y1 = height - line.y;
+                let x1 = line.x + line.width;
+                let encoded = url
+                    .bytes()
+                    .map(|byte| format!("{byte:02X}"))
+                    .collect::<Vec<_>>()
+                    .join("");
+                file.object(annotation, format_args!(
+                    "<< /Type /Annot /Subtype /Link /Rect [{:.3} {y0:.3} {x1:.3} {y1:.3}] /Border [0 0 0] /A << /S /URI /URI <{encoded}> >> >>",
+                    line.x
                 ))?;
                 links.push(format!("{annotation} 0 R"));
             }

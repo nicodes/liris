@@ -78,6 +78,8 @@ pub(super) const VERBS: &[&str] = &[
     "read-report-structure",
     "preview-report-structure",
     "apply-report-structure",
+    "preview-report-sources",
+    "edit-report-sources",
     "read-workbook-macros",
     "preview-group-subtotals",
     "group-subtotals",

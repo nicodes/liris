@@ -40,6 +40,7 @@ const DocsReport = (() => {
           </details>
           ${DocsReportStructure.markup()}
           <div id="report-config" hidden>
+            ${DocsReportSources.markup()}
             <details id="report-watermark-panel">
               <summary>Text watermark</summary>
               <form id="report-watermark-form">
@@ -231,7 +232,7 @@ const DocsReport = (() => {
       el('paper-save').textContent = saved ? 'Save paper' : 'Start report'
       el('paper-panel').open = !saved
       el('download').disabled = !session.page
-      el('download-docx').hidden = !(saved?.contents || saved?.watermark)
+      el('download-docx').hidden = !((saved?.contents || saved?.watermark) && !saved?.source_registry)
       el('download-docx').disabled = !session.page
       for (const field of Object.keys(paperDefaults)) set(field, (saved?.paper || paperDefaults)[field])
     }
@@ -435,6 +436,7 @@ const DocsReport = (() => {
     function renderSettings(selections = {}) {
       renderHeader()
       if (!session.report) return
+      sourceControls.render(session.report, paragraphs(), selections.sources)
       const {styles, sections, tables, references, notes = {}} = session.report
       options('style-picker', Object.entries(styles).map(([id, style]) => [id, style.name]), selections.style, 'New style')
       options('assignment-paragraph', paragraphs(), selections.paragraph)
@@ -547,7 +549,7 @@ const DocsReport = (() => {
     function selected() {
       return {
         style: value('style-picker'), paragraph: value('assignment-paragraph'), section: value('section-picker'),
-        table: value('table-picker'), reference: value('reference-picker'), note: value('note-picker'),
+        table: value('table-picker'), reference: value('reference-picker'), note: value('note-picker'), sources: sourceControls.selection(),
       }
     }
 
@@ -582,6 +584,19 @@ const DocsReport = (() => {
       if (id) commit({kind: 'remove-' + name, id}, {...selected(), [name]: ''})
     })
 
+    const sourceControls = DocsReportSources.mount({
+      save: (edit, sources) => commit({kind:'edit-sources', edits:[edit]}, {...selected(),sources}),
+      preview: async edit => {
+        const active = session
+        if (!current(active) || active.busy) return
+        const result = await api.request(active.prefix + '/preview-edit', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({revision:active.revision,change:{op:'edit_report',edit:{kind:'edit-sources',edits:[edit]}}})
+        })
+        if (current(active) && result.revision===active.revision) return result
+      },
+    })
+
     click('open', () => {
       dialog.showModal()
       openFromSnapshot()
@@ -589,6 +604,7 @@ const DocsReport = (() => {
     click('close', () => dialog.close())
     dialog.addEventListener('close', () => {
       transfer?.abort()
+      sourceControls.clear()
       clearPreview()
       session = undefined
       structure.refresh(session)

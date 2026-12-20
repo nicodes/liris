@@ -46349,3 +46349,147 @@ fn stencil_placement_preserves_whole_pieces_holes_and_stock_assignments() {
         assert_eq!(sign(&mirror["shapes"][2]), -sign(&original["shapes"][0]));
     }
 }
+
+#[test]
+fn report_sources_render_revisioned_citations_and_linked_bibliography() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&[
+        "add-paragraph",
+        PROJECT,
+        "survey",
+        "--text",
+        "Survey route.",
+    ]);
+    docs(&[
+        "add-paragraph",
+        PROJECT,
+        "appendix",
+        "--text",
+        "Field appendix.",
+    ]);
+    let revision = docs(&["start-report", PROJECT])["revision"].to_string();
+    let baseline = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let edits = json!([
+        {"action":"set-source","id":"log","source":{"author":"Reed","year":2024,"title":"Inlet survey log",
+            "url":"https://example.org/survey?q=1&v=2"}},
+        {"action":"set-source","id":"chart","source":{"author":"North Lab","year":2022,"title":"Tide chart","short_title":"Chart"}},
+        {"action":"set-source","id":"unused","source":{"author":"Harbor Office","year":2020,"title":"Permit"}},
+        {"action":"set-citation","id":"b","citation":{"paragraph":"survey","source":"chart"}},
+        {"action":"set-citation","id":"a","citation":{"paragraph":"survey","source":"log","locator":"p. 7"}},
+        {"action":"set-bibliography","bibliography":{"title":"Field sources","after":"survey"}}
+    ]).to_string();
+    for verb in ["preview-report-sources", "edit-report-sources"] {
+        let described = docs(&["describe", verb]);
+        assert_eq!(described["requires_revision"], true);
+        assert_eq!(docs(&["help"])["commands"][verb], described["syntax"]);
+        reject(&[verb, PROJECT, "--edits", &edits]);
+    }
+    let preview = docs(&[
+        "preview-report-sources",
+        PROJECT,
+        "--edits",
+        &edits,
+        "--if-revision",
+        &revision,
+    ]);
+    assert_eq!(
+        preview["source_read"]["citations"],
+        json!({"a":"(Reed, 2024, p. 7)","b":"(North Lab, Chart, 2022)"})
+    );
+    assert_eq!(preview["source_read"]["bibliography"][0]["source"], "chart");
+    assert_eq!(preview["source_read"]["bibliography"][1]["source"], "log");
+    assert_eq!(
+        preview["source_read"]["bibliography"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), baseline);
+    let saved = docs(&[
+        "edit-report-sources",
+        PROJECT,
+        "--edits",
+        &edits,
+        "--if-revision",
+        &revision,
+    ])["revision"]
+        .to_string();
+    let report = docs(&["read-report", PROJECT, "--page", "1"]);
+    assert_eq!(report["source_read"], preview["source_read"]);
+    let blocks = report["page"]["blocks"].as_array().unwrap();
+    assert_eq!(
+        blocks[0]["lines"],
+        json!(["Survey route. (Reed, 2024, p. 7) (North Lab, Chart, 2022)"])
+    );
+    assert_eq!(blocks[1]["kind"], "bibliography-heading");
+    assert_eq!(blocks[4]["id"], "appendix");
+
+    docs(&["render-report-page", PROJECT, "report.svg", "--page", "1"]);
+    let svg = fs::read_to_string(workspace.0.join("report.svg")).unwrap();
+    assert!(svg.contains(r#"<a href="https://example.org/survey?q=1&amp;v=2">"#));
+    docs(&["export-report", PROJECT, "report.pdf"]);
+    let pdf = fs::read(workspace.0.join("report.pdf")).unwrap();
+    assert!(pdf.windows(b"/S /URI".len()).any(|part| part == b"/S /URI"));
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let remove = r#"[{"action":"remove-source","id":"log"}]"#;
+    let unsafe_url = r#"[{"action":"set-source","id":"unsafe","source":{"author":"Reed","year":2024,"title":"Log","url":"https://user@example.org"}}]"#;
+    reject(&[
+        "edit-report-sources",
+        PROJECT,
+        "--edits",
+        remove,
+        "--if-revision",
+        &saved,
+    ]);
+    reject(&[
+        "edit-report-sources",
+        PROJECT,
+        "--edits",
+        unsafe_url,
+        "--if-revision",
+        &saved,
+    ]);
+    reject(&[
+        "edit-report-sources",
+        PROJECT,
+        "--edits",
+        &edits,
+        "--if-revision",
+        &revision,
+    ]);
+    reject(&["remove-paragraph", PROJECT, "survey"]);
+    for extension in ["docx", "odt"] {
+        let name = format!("loss.{extension}");
+        reject(&["export", PROJECT, &name]);
+        assert!(!workspace.0.join(name).exists());
+    }
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+
+    let revised = r#"[{"action":"set-source","id":"log","source":{"author":"Reed","year":2025,"title":"Revised log"}}]"#;
+    docs(&[
+        "edit-report-sources",
+        PROJECT,
+        "--edits",
+        revised,
+        "--if-revision",
+        &saved,
+    ]);
+    let updated = docs(&["read-report", PROJECT, "--page", "1"]);
+    assert_eq!(
+        updated["source_read"]["citations"]["a"],
+        "(Reed, 2025, p. 7)"
+    );
+    assert_eq!(
+        updated["page"]["blocks"][3]["lines"],
+        json!(["Reed. (2025). Revised log"])
+    );
+    docs(&["undo", PROJECT]);
+    assert_eq!(
+        docs(&["read-report", PROJECT])["source_read"],
+        preview["source_read"]
+    );
+}

@@ -129,6 +129,13 @@ impl Document {
             return self.preview_photo_import(choice);
         }
         match &change {
+            Change::EditReport {
+                edit: crate::docs::report::ReportEdit::EditSources { .. },
+            } => {
+                let candidate = self.edited_ordinary_changes([Ok(change)])?;
+                return serde_json::to_value(candidate.read_report(None)?)
+                    .map_err(|error| error.to_string());
+            }
             Change::Component {
                 edit: crate::components::ComponentEdit::TransferOverrides(edit),
             } => return self.preview_role_transfer(edit),

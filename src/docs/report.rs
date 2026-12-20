@@ -8,8 +8,10 @@ use crate::Document;
 pub(super) mod exchange;
 mod layout;
 mod paint;
+mod sources;
 mod watermark;
 
+pub use sources::{Bibliography, ReportSources, SourceRead};
 pub use watermark::{ReportWatermark, WatermarkTypeface};
 
 pub use layout::{
@@ -300,6 +302,8 @@ pub struct Report {
     pub contents: Option<ReportContents>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watermark: Option<ReportWatermark>,
+    #[serde(default, skip_serializing_if = "ReportSources::is_empty")]
+    pub source_registry: ReportSources,
 }
 
 impl Report {
@@ -316,6 +320,7 @@ impl Report {
             notes: BTreeMap::new(),
             contents: None,
             watermark: None,
+            source_registry: ReportSources::default(),
         }
     }
 
@@ -324,6 +329,7 @@ impl Report {
         ids: &HashSet<&String>,
         paragraphs: &[Paragraph],
     ) -> Result<(), String> {
+        self.source_registry.validate(ids)?;
         let ReportPaper {
             width,
             height,
@@ -602,6 +608,9 @@ pub(crate) enum ReportEdit {
         watermark: ReportWatermark,
     },
     RemoveWatermark,
+    EditSources {
+        edits: Vec<sources::SourceEdit>,
+    },
 }
 
 impl Docs {
@@ -758,6 +767,9 @@ impl Document {
                 }
                 ReportEdit::SetWatermark { watermark } => {
                     report.watermark = Some(watermark);
+                }
+                ReportEdit::EditSources { edits } => {
+                    report.source_registry.edit(edits, &docs.review)?;
                 }
                 ReportEdit::RemoveWatermark => {
                     report

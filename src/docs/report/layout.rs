@@ -26,6 +26,8 @@ pub struct ReportRead {
     pub locations: ReportLocations,
     pub references: BTreeMap<String, ReportResolution>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_read: Option<super::SourceRead>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub contents: Option<ContentsRead>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<ReportPage>,
@@ -119,6 +121,7 @@ pub(super) struct Page {
     pub(super) lines: Vec<Line>,
     pub(super) cells: Vec<Cell>,
     pub(super) contents_links: Vec<ContentsLink>,
+    pub(super) source_links: BTreeMap<usize, String>,
 }
 
 struct PreparedNote {
@@ -158,6 +161,7 @@ impl Pagination {
             pages: self.pages.into_iter().map(|page| page.info).collect(),
             locations: self.locations,
             references: self.references,
+            source_read: report.source_registry.read(),
             contents: self.contents,
             page,
         })
@@ -368,6 +372,15 @@ impl<'a> Layouter<'a> {
                     self.table(id, table)?;
                 }
             }
+            if let Some(bibliography) = self
+                .report
+                .source_registry
+                .bibliography
+                .as_ref()
+                .filter(|b| b.after.as_deref() == Some(paragraph.id.as_str()))
+            {
+                self.render_bibliography(bibliography)?;
+            }
             self.next_page = paragraph.page_break_after;
         }
         if self.pages.is_empty() {
@@ -386,6 +399,15 @@ impl<'a> Layouter<'a> {
             );
             self.locations.notes.insert(id, self.pages.len());
             self.current().blocks.push(block);
+        }
+        if let Some(bibliography) = self
+            .report
+            .source_registry
+            .bibliography
+            .as_ref()
+            .filter(|b| b.after.is_none())
+        {
+            self.render_bibliography(bibliography)?;
         }
         for page in &mut self.pages {
             let mut y = self.bottom - page.footnote_height;
@@ -489,6 +511,7 @@ impl<'a> Layouter<'a> {
             lines,
             cells: Vec::new(),
             contents_links: Vec::new(),
+            source_links: BTreeMap::new(),
         });
         Ok(())
     }
@@ -613,6 +636,19 @@ impl<'a> Layouter<'a> {
                 },
             )
         }));
+        let citations = self
+            .report
+            .source_registry
+            .citations
+            .values()
+            .filter(|citation| citation.paragraph == paragraph.id)
+            .map(|citation| format!(" {}", self.report.source_registry.citation_text(citation)))
+            .collect::<Vec<_>>();
+        pieces.extend(
+            citations
+                .iter()
+                .map(|text| ParagraphPiece::Text(text, Marks::default())),
+        );
         let lines = self.fonts.paragraph_lines(pieces, style, self.width())?;
         let mut block = None::<(usize, ReportBlock)>;
         for line in lines {
@@ -669,6 +705,76 @@ impl<'a> Layouter<'a> {
             self.current().footnotes.extend(footnotes);
         }
         if let Some((page, block)) = block {
+            self.pages[page - 1].blocks.push(block);
+        }
+        self.y += style.after;
+        Ok(())
+    }
+
+    fn render_bibliography(&mut self, bibliography: &super::Bibliography) -> Result<(), String> {
+        self.bibliography_block(
+            "bibliography-heading",
+            "bibliography",
+            &bibliography.title,
+            None,
+        )?;
+        for (id, source) in self.report.source_registry.entries() {
+            self.bibliography_block(
+                "bibliography-entry",
+                id,
+                &super::ReportSources::entry_text(source),
+                source.url.as_deref(),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn bibliography_block(
+        &mut self,
+        kind: &'static str,
+        id: &str,
+        text: &str,
+        url: Option<&str>,
+    ) -> Result<(), String> {
+        let style = ReportStyle::default();
+        let marks = Marks {
+            bold: (kind == "bibliography-heading").then_some(true),
+            underline: url.map(|_| true),
+            ..Marks::default()
+        };
+        let width = self.width();
+        let lines =
+            self.fonts
+                .paragraph_lines(vec![ParagraphPiece::Text(text, marks)], &style, width)?;
+        let mut open: Option<(usize, ReportBlock)> = None;
+        for line in lines {
+            self.room(line.height)?;
+            let physical = self.pages.len();
+            if open.as_ref().is_some_and(|(page, _)| *page != physical) {
+                let (page, block) = open.take().expect("open bibliography block");
+                self.pages[page - 1].blocks.push(block);
+            }
+            let (_, block) = open.get_or_insert_with(|| {
+                (
+                    physical,
+                    ReportBlock {
+                        kind,
+                        id: id.to_owned(),
+                        row: None,
+                        repeated: false,
+                        y: self.y,
+                        height: 0.0,
+                        lines: Vec::new(),
+                    },
+                )
+            });
+            if let Some(url) = url {
+                let page = self.current();
+                page.source_links.insert(page.lines.len(), url.to_owned());
+            }
+            self.add_line(line, self.report.paper.margin, block);
+        }
+        if let Some((page, block)) = open {
             self.pages[page - 1].blocks.push(block);
         }
         self.y += style.after;

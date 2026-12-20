@@ -68,7 +68,7 @@ pub(crate) enum SlideLinkEdit {
     },
 }
 
-pub(super) fn validate_url(value: &str) -> Result<(), String> {
+pub(in crate::docs) fn validate_url(value: &str) -> Result<(), String> {
     let invalid =
         || "Slide links require an absolute HTTP or HTTPS URL without credentials".to_owned();
     if value.is_empty()

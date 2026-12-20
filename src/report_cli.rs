@@ -10,6 +10,8 @@ use crate::{Result, argument, option, write_binary_stdout};
 pub(super) const VERBS: &[&str] = &[
     "start-report",
     "read-report",
+    "preview-report-sources",
+    "edit-report-sources",
     "render-report-page",
     "export-report",
     "set-report-style",
@@ -40,6 +42,15 @@ pub(super) fn help() -> Value {
         "references":"References append text to a paragraph in insertion order. Set a stable paragraph or table target. Choose text for target prose or the table caption. Choose page for the live logical label or number for the table ordinal. The target paragraph’s own references stay out of its text label. Prefix and suffix are literal and include any desired spaces. Read-report gives the resolved value and its physical destination. Studio can jump to the destination. References print as text.",
         "notes":"Notes use stable IDs and zero-based Unicode scalar offsets in the paragraph. Footnotes use continuous decimal numbering and endnotes use continuous lower-Roman numbering. Use DOCX for editable note interchange. Moving or removing a note is required before deleting its anchor.",
         "contents":"A generated table of contents uses built-in heading styles up to the chosen level. Place it at the start or before a stable paragraph ID. It recomputes after every edit. Preview and PDF use final page labels, and PDF entries link to their headings. Use the print PDF to preserve the live table.",
+        "sources":"Save named sources with author, title, year, optional short title and HTTPS URL. Citations append to a stable paragraph in citation-ID order. An optional live bibliography lists only cited sources, sorted by case-insensitive author, year, title and source ID. It can go after a paragraph or at the end. PDF and SVG support bibliography links. DOCX and ODT refuse a saved registry.",
+        "source_edits":{
+            "set-source":{"action":"set-source","id":"guide","source":{"author":"Watershed Lab","title":"Survey Field Guide","year":2026,"short_title":"Guide","url":"https://example.org/guide"}},
+            "set-citation":{"action":"set-citation","id":"survey-note","citation":{"paragraph":"survey","source":"guide","locator":"p. 12"}},
+            "set-bibliography":{"action":"set-bibliography","bibliography":{"title":"Sources","after":"survey"}},
+            "remove-source":{"action":"remove-source","id":"guide"},
+            "remove-citation":{"action":"remove-citation","id":"survey-note"},
+            "remove-bibliography":{"action":"remove-bibliography"}
+        },
         "watermark":"One document-wide text watermark centered behind each page. Edit text, RGB color, opacity, and horizontal or diagonal orientation. Native SVG and PDF use bundled sans outlines. Editable DOCX retains the supported default-header text shape. ODT export refuses marked reports.",
         "scope":"Preview and PDF share one paginator. The report uses left-to-right flow with the bundled fonts. Pagination reports unsupported glyphs. Use docs inspect to read saved settings independently of pagination. The PDF has vector typography and a selectable text layer. Review overlays remain in the native project.",
         "limits":{"pages":256,"styles_sections_tables_references_each":128,"table_cells":8192,"table_utf8_bytes":524288,"table_columns":16,"paper_points":[144,2000]},
@@ -67,6 +78,12 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             ]),
             "FILE [--width PT] [--height PT] [--margin PT]",
             "field.json --width 360 --height 300 --margin 30",
+        ),
+        "preview-report-sources" | "edit-report-sources" => (
+            vec![file],
+            opts(&[("edits", "json-source-edit-array", true)]),
+            "FILE --edits JSON",
+            r#"field.json --edits '[{"action":"set-source","id":"guide","source":{"author":"Watershed Lab","title":"Survey Field Guide","year":2026}}]' --if-revision 2"#,
         ),
         "read-report" => (
             vec![file],
@@ -199,9 +216,20 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         "remove-report-watermark" => (vec![file], vec![], "FILE", "field.json"),
         _ => return None,
     };
-    options.push(option("if-revision", "nonnegative-integer", false));
+    let revision_required = matches!(verb, "preview-report-sources" | "edit-report-sources");
+    options.push(option(
+        "if-revision",
+        "nonnegative-integer",
+        revision_required,
+    ));
+    let revision_syntax = if revision_required {
+        "--if-revision N"
+    } else {
+        "[--if-revision N]"
+    };
     Some(json!({
-        "verb":verb, "syntax":format!("liris docs {verb} {syntax} [--if-revision N]"),
+        "verb":verb, "syntax":format!("liris docs {verb} {syntax} {revision_syntax}"),
+        "requires_revision":revision_required,
         "arguments":arguments, "options":options, "examples":[format!("liris docs {verb} {example}")],
         "report":help()
     }))
@@ -214,6 +242,8 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         verb,
         "start-report"
             | "read-report"
+            | "preview-report-sources"
+            | "edit-report-sources"
             | "set-report-contents"
             | "remove-report-contents"
             | "set-report-watermark"
@@ -235,6 +265,9 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         }
     }
     let expected = parse::<u64>(&mut flags, "--if-revision")?;
+    if matches!(verb, "preview-report-sources" | "edit-report-sources") && expected.is_none() {
+        return Err("--if-revision is required for report source edits".into());
+    }
     let project = ProjectFile::new(&args[0]);
     let snapshot = project.read().map_err(|error| error.to_string())?;
     if expected.is_some_and(|revision| revision != snapshot.revision) {
@@ -244,6 +277,26 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         .to_string());
     }
     match verb {
+        "preview-report-sources" | "edit-report-sources" => {
+            let edits = flags.remove("--edits").ok_or("--edits is required")?;
+            check(&flags)?;
+            if edits.len() > 128 * 1024 {
+                return Err("report source edits must fit in 128 KiB".into());
+            }
+            let edits = serde_json::from_str::<Value>(edits)
+                .map_err(|error| format!("Invalid report source edits: {error}"))?;
+            let change = json!({"op":"edit_report","edit":{"kind":"edit-sources","edits":edits}});
+            if verb == "preview-report-sources" {
+                let mut value = snapshot.document.preview_edit(change)?;
+                value["revision"] = json!(snapshot.revision);
+                return Ok(Some(value));
+            }
+            let batch = EditBatch::try_from(vec![change]).map_err(|error| error.to_string())?;
+            let saved = project
+                .update(Some(snapshot.revision), ProjectEdit::Batch(batch))
+                .map_err(|error| error.to_string())?;
+            Ok(Some(json!({"action":verb,"revision":saved.revision})))
+        }
         "read-report" => {
             let page = parse(&mut flags, "--page")?;
             check(&flags)?;

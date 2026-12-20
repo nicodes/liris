@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ca01583381d1fa999101d646f88ad784d990f9e48c717ad49060c9df11bfdf59 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fa01cf02164fa2f0b39ba9987b00fdbdc000a4ae39bd20d1dfe952e17c4a2895 -->
 
 # Liris
 
@@ -6551,6 +6551,22 @@ liris docs apply-report-structure report.json orchard --action move-down --if-re
 ```
 
 Use the stable heading paragraph ID from the read result. Body paragraphs keep their styles and travel with the subtree. Heading levels run from 1 to 3. Level changes preserve relationships outside the selection. Moves swap adjacent siblings with the same parent and level, and refuse to cross named section starts or an anchored table of contents. Pending tracked changes must be resolved on affected paragraphs first. ID-anchored comments, notes, references, tables and formatting stay with their original paragraphs. A saved table of contents is regenerated from the new heading order.
+
+### Cite sources in a report
+
+In **Docs → Report → Sources and bibliography**, add a source with a stable ID, an author or organization, a work title and a publication year. A short title and an HTTPS link are optional. Choose a saved source and a paragraph for each citation. The citation appears at the end of the paragraph and can include a locator such as **p. 7**.
+
+Set the bibliography title and place it after a chosen paragraph or at the end of the report. Preview each draft before saving, then open **Page text** to inspect the print layout. Edits to a source update every citation and its bibliography entry. Bibliography entries include only cited works, ordered by author, year, title and source ID.
+
+```text
+liris docs preview-report-sources notes.json --edits '[{"action":"set-source","id":"guide","source":{"author":"Watershed Lab","title":"Survey Field Guide","year":2026}}]' --if-revision 4
+liris docs edit-report-sources notes.json --edits '[{"action":"set-source","id":"guide","source":{"author":"Watershed Lab","title":"Survey Field Guide","year":2026}}]' --if-revision 4
+liris docs edit-report-sources notes.json --edits '[{"action":"set-citation","id":"guide-note","citation":{"paragraph":"survey","source":"guide","locator":"p. 7"}},{"action":"set-bibliography","bibliography":{"title":"Sources","after":"survey"}}]' --if-revision 5
+liris docs read-report notes.json --page 1 --if-revision 6
+liris docs export-report notes.json notes.pdf --if-revision 6
+```
+
+Use the stable paragraph ID from the saved Docs project and the current project revision. Source edits are undoable. Remove or update citations before removing a source they use. Remove or move citations and the bibliography before deleting their paragraph anchors. One report supports up to 64 sources, 128 citations and one bibliography. PDF and standalone SVG preserve visible citations and bibliography links. Keep the native project to retain editability. Editable DOCX and ODT refuse these report fields.
 
 ### Build a table of contents
 

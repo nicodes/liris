@@ -8366,6 +8366,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/docs-report-structure.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/docs-report-sources.js" => (
+            include_bytes!("../studio/docs-report-sources.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/docs-report.js" => (
             include_bytes!("../studio/docs-report.js"),
             "text/javascript; charset=utf-8",
