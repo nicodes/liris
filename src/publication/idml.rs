@@ -56,6 +56,21 @@ pub struct IdmlLinkedAsset {
     pub name: String,
     pub format: String,
     pub embedded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_placement: Option<NativeAssetPlacement>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct NativeAssetPlacement {
+    pub page: usize,
+    pub graphic_uid: u32,
+    pub frame_uid: u32,
+    pub resource_uid: u32,
+    pub link_uid: u32,
+    pub clip_x_mm: f64,
+    pub clip_y_mm: f64,
+    pub clip_width_mm: f64,
+    pub clip_height_mm: f64,
 }
 
 fn is_false(value: &bool) -> bool {

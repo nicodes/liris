@@ -59,6 +59,7 @@ pub(super) fn record_assets(root: Xml<'_, '_>, model: &mut Layout) {
             }),
             format: text(format.trim_start_matches("$ID/")),
             embedded: item.attribute("StoredState") == Some("Embedded"),
+            native_placement: None,
         });
     }
 }

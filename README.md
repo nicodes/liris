@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 59d259817d8e37e427396746cc0272526669b416bcb0399e2fd7433d49d68ff5 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1832454a7dc0c64c316fb3a1156a6cad73a3e036535fd0627c040fd952b2a648 -->
 
 # Liris
 
@@ -1145,6 +1145,12 @@ If the saved version cannot be identified reliably, obtain an IDML export from t
 ### Open text from a supported older InDesign file
 
 The same native recovery commands accept some big-endian InDesign 3 documents. Check `native_provenance.profile`, then compare text, page dimensions and frame positions with the original. Empty stories and repeated placements can be meaningful. Review the warnings and any text that has no verified frame before using the project.
+
+### Review omitted graphic links
+
+In a native text recovery report, expand the linked artwork list. Check each saved name, format, page and clipping rectangle before choosing replacement artwork. The corresponding CLI fields are under `report.linked_assets` in `canvas inspect-indd-stories`. A verified rectangle describes where a graphic was clipped. It does not recover the complete crop, the source file or its transform.
+
+Canvas leaves external links unopened. The original path is omitted from the link name.
 
 ### Format part of a manuscript
 

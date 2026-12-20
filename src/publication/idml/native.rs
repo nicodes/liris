@@ -1,5 +1,6 @@
 //! Bounded text and rectangular page recovery from active, typed INDD objects.
 
+mod assets;
 mod index;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -123,6 +124,7 @@ pub(super) fn recover(bytes: &[u8]) -> NativeResult<(Layout, NativeInDesignProve
         recovered: true,
         linked_assets: Vec::new(),
     };
+    assets::inspect(&index, &document, &pages, &mut model);
     let mut provenance = NativeInDesignProvenance {
         profile: match profile {
             Profile::Cs6 => "CS6 little-endian saved object map",
@@ -481,39 +483,16 @@ fn read_frame(
         return Err(BAD);
     }
     let [dx, dy] = profile.translation(profile.component(&top, 0x151)?)?;
-    let [group_x, group_y] = frame_ancestors(index, spread, top_id, profile.u32(top_tree, 4)?)?;
+    let [group_x, group_y] = frame_ancestors(
+        index,
+        spread,
+        top_id,
+        profile.u32(top_tree, 4)?,
+        profile == Profile::Legacy,
+    )?;
     let (dx, dy) = (dx + group_x, dy + group_y);
-    let path = profile.component(&top, 0x162b)?;
-    if path.len() != 90 || profile.u32(path, 0)? != 1 || profile.u32(path, 4)? != 4 {
-        return Err(BAD);
-    }
-    let mut points = Vec::new();
-    for i in 0..4 {
-        let pos = 8 + i * 20;
-        if profile.u32(path, pos)? != 2 {
-            return Err(BAD);
-        }
-        points.push((
-            profile.float(path, pos + 4)?,
-            profile.float(path, pos + 12)?,
-        ));
-    }
-    let x = points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
-    let y = points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
-    let right = points.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
-    let bottom = points.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
-    if right - x < PT_PER_MM
-        || bottom - y < PT_PER_MM
-        || ![(x, y), (x, bottom), (right, y), (right, bottom)]
-            .iter()
-            .all(|(x, y)| {
-                points
-                    .iter()
-                    .any(|(px, py)| approx(*x, *px) && approx(*y, *py))
-            })
-    {
-        return Err(BAD);
-    }
+    let Rect { x, y, w, h } = rectangle(profile, &top)?;
+    let (right, bottom) = (x + w, y + h);
     let page = pages
         .iter()
         .filter(|page| page.spread == spread)
@@ -554,11 +533,52 @@ fn read_frame(
     Ok((frame, source))
 }
 
+fn rectangle(profile: Profile, object: &[u8]) -> NativeResult<Rect> {
+    let path = profile.component(object, 0x162b)?;
+    if path.len() != 90 || profile.u32(path, 0)? != 1 || profile.u32(path, 4)? != 4 {
+        return Err(BAD);
+    }
+    let mut points = Vec::new();
+    for i in 0..4 {
+        let pos = 8 + i * 20;
+        if profile.u32(path, pos)? != 2 {
+            return Err(BAD);
+        }
+        points.push((
+            profile.float(path, pos + 4)?,
+            profile.float(path, pos + 12)?,
+        ));
+    }
+    let x = points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+    let y = points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    let right = points.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+    let bottom = points.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+    if right - x < PT_PER_MM
+        || bottom - y < PT_PER_MM
+        || ![(x, y), (x, bottom), (right, y), (right, bottom)]
+            .iter()
+            .all(|(x, y)| {
+                points
+                    .iter()
+                    .any(|(px, py)| approx(*x, *px) && approx(*y, *py))
+            })
+    {
+        return Err(BAD);
+    }
+    Ok(Rect {
+        x,
+        y,
+        w: right - x,
+        h: bottom - y,
+    })
+}
+
 fn frame_ancestors(
     index: &Index<'_>,
     spread: u32,
     mut child: u32,
     mut parent: u32,
+    allow_groups: bool,
 ) -> NativeResult<[f64; 2]> {
     let profile = index.profile;
     let mut offset = [0.0, 0.0];
@@ -584,7 +604,7 @@ fn frame_ancestors(
                 }
                 return Ok(offset);
             }
-            Some(GROUP) if profile == Profile::Legacy => {
+            Some(GROUP) if allow_groups => {
                 let group = index.object(parent, GROUP)?;
                 let tree = profile.component(&group, 0x15b)?;
                 if profile.u32(tree, 0)? != spread
@@ -594,10 +614,14 @@ fn frame_ancestors(
                 {
                     return Err(BAD);
                 }
-                if let Some(matrix) = profile.find_component(&group, 0x40d)? {
-                    let [x, y] = profile.translation(matrix)?;
-                    offset[0] += x;
-                    offset[1] += y;
+                match profile.find_component(&group, 0x40d)? {
+                    Some(matrix) => {
+                        let [x, y] = profile.translation(matrix)?;
+                        offset[0] += x;
+                        offset[1] += y;
+                    }
+                    None if profile == Profile::Legacy => {}
+                    None => return Err(BAD),
                 }
                 child = parent;
                 parent = profile.u32(tree, 4)?;

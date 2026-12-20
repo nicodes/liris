@@ -279,7 +279,7 @@ pub fn native_story_fixture() -> Vec<u8> {
     bytes
 }
 
-fn native_story_storage_fixture(legacy: bool) -> Vec<u8> {
+fn native_story_storage_fixture(legacy: bool, linked_asset: bool) -> Vec<u8> {
     const PAGE: usize = 4096;
     let mut source = vec![0; 13 * PAGE];
     for index in 0..=1 {
@@ -362,12 +362,16 @@ fn native_story_storage_fixture(legacy: bool) -> Vec<u8> {
         vec![0, 0],
     ]
     .concat();
+    let mut manifest = [chunk(0x501, words(&[1, 2])), chunk(0x222, words(&[1, 4]))].concat();
+    if linked_asset {
+        manifest.extend(if legacy {
+            chunk(0x8c01, words(&[2, 20, 25]))
+        } else {
+            chunk(0x8c91, words(&[1, 21, 2, 20, 25]))
+        });
+    }
     let mut objects = vec![
-        (
-            1,
-            0xe01,
-            [chunk(0x501, words(&[1, 2])), chunk(0x222, words(&[1, 4]))].concat(),
-        ),
+        (1, 0xe01, manifest),
         (
             2,
             0x501,
@@ -436,7 +440,7 @@ fn native_story_storage_fixture(legacy: bool) -> Vec<u8> {
             [
                 chunk(0x15b, words(&[2, if legacy { 12 } else { 11 }, 1, 9])),
                 chunk(0x151, doubles(&[1.0, 0.0, 0.0, 1.0, 12.0, 24.0])),
-                chunk(0x162b, shape),
+                chunk(0x162b, shape.clone()),
             ]
             .concat(),
         ),
@@ -468,6 +472,70 @@ fn native_story_storage_fixture(legacy: bool) -> Vec<u8> {
             ),
             (13, 0x301, chunk(0x303, words(&[2, 2, 1, 3]))),
             (14, 0x236, chunk(0x210, words(&[7, 4]))),
+        ]);
+    }
+    if linked_asset {
+        let mut graphic = chunk(0x15b, words(&[2, 23, 0]));
+        if legacy {
+            graphic.extend(chunk(0x8c1b, words(&[20])));
+            let mut link_metadata = vec![0; 20];
+            let name = b"proof-plate.tif";
+            link_metadata.extend(b"TIFF\x02");
+            link_metadata.extend(words(&[name.len() as u32]));
+            link_metadata.extend(short(0x4000 | name.len() as u16));
+            link_metadata.extend(name);
+            objects.extend([
+                (
+                    20,
+                    0x8c01,
+                    [chunk(0x8c2a, words(&[22])), chunk(0x8c04, link_metadata)].concat(),
+                ),
+                (25, 0x8c01, chunk(0x8c2a, words(&[99]))),
+            ]);
+        } else {
+            graphic.extend(chunk(0x8cbc, words(&[0x0101, 1, 20])));
+            let uri = b"file://fixture.invalid/private/graphics/proof-plate.png";
+            let format = b"Portable Network Graphics (PNG)";
+            let resource = [
+                vec![1],
+                words(&[uri.len() as u32]),
+                uri.to_vec(),
+                words(&[0x0101, 0, 0, 0, 0]),
+                short(0x4000),
+                vec![0; 16],
+                vec![1, 2, 0],
+                short(format.len() as u16),
+                short(0x4000 | format.len() as u16),
+                format.to_vec(),
+            ]
+            .concat();
+            objects.extend([
+                (20, 0x8c42, chunk(0x8c9b, words(&[0, 0x0101, 21, 1, 22]))),
+                (21, 0x8c41, chunk(0x8c92, resource)),
+                (25, 0x8c42, chunk(0x8c9b, words(&[0, 0x0101, 21, 1, 99]))),
+            ]);
+        }
+        objects.extend([
+            (22, 0x1702, graphic),
+            (
+                23,
+                0x6201,
+                [
+                    chunk(0x15b, words(&[2, 24, 1, 22])),
+                    chunk(0x151, doubles(&[1.0, 0.0, 0.0, 1.0, 54.0, 66.0])),
+                    chunk(0x162b, shape),
+                ]
+                .concat(),
+            ),
+            (
+                24,
+                0x301,
+                [
+                    chunk(0x303, words(&[2, 2, 1, 23])),
+                    chunk(0x151, doubles(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])),
+                ]
+                .concat(),
+            ),
         ]);
     }
     let mut leaf = storage_words(&[(2 * objects.len()) as u32]);
@@ -506,17 +574,21 @@ fn native_story_storage_fixture(legacy: bool) -> Vec<u8> {
 }
 
 pub fn native_dual_map_story_fixture(active_map: usize) -> Vec<u8> {
-    native_dual_map_story_variant(active_map, false)
+    native_dual_map_story_variant(active_map, false, false)
 }
 
 pub fn native_legacy_story_fixture(active_map: usize) -> Vec<u8> {
-    native_dual_map_story_variant(active_map, true)
+    native_dual_map_story_variant(active_map, true, false)
 }
 
-fn native_dual_map_story_variant(active_map: usize, legacy: bool) -> Vec<u8> {
+pub fn native_linked_story_fixture(legacy: bool) -> Vec<u8> {
+    native_dual_map_story_variant(8, legacy, true)
+}
+
+fn native_dual_map_story_variant(active_map: usize, legacy: bool, linked_asset: bool) -> Vec<u8> {
     const PAGE: usize = 4096;
     const COUNT: usize = 16;
-    let mut bytes = native_story_storage_fixture(legacy);
+    let mut bytes = native_story_storage_fixture(legacy, linked_asset);
     bytes.resize((COUNT + 1) * PAGE, 0);
     for master in 0..=1 {
         bytes[master * PAGE + 280..master * PAGE + 284]
@@ -581,7 +653,7 @@ fn native_dual_map_story_variant(active_map: usize, legacy: bool) -> Vec<u8> {
         page[text_offset + 4..text_offset + 8].copy_from_slice(&0x0001_0000_u32.to_le_bytes());
         page[text_offset + 8..text_offset + 12].copy_from_slice(&3_u32.to_le_bytes());
         page[text_offset + 12..text_offset + chained_length].copy_from_slice(first);
-        let record_offset = 1024;
+        let record_offset = 3000;
         page[4060..4064].copy_from_slice(&slot.to_le_bytes());
         let directory = 4060 - 4 * slot as usize;
         page[directory..directory + 4].copy_from_slice(&(record_offset as u32).to_le_bytes());

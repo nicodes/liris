@@ -39489,3 +39489,39 @@ fn canvas_native_legacy_indesign_preserves_big_endian_stories_and_group_position
     assert_eq!(stories["stories"][0]["text"], "Cove proof\nNext line\n");
     assert_eq!(fs::read(workspace.0.join("legacy.indd")).unwrap(), bytes);
 }
+
+#[test]
+fn canvas_native_indesign_reports_link_names_and_source_clipping_boxes() {
+    let workspace = Workspace::new();
+    for (legacy, name, format) in [
+        (false, "proof-plate.png", "Portable Network Graphics (PNG)"),
+        (true, "proof-plate.tif", "TIFF"),
+    ] {
+        let input = format!("graphics-{legacy}.indd");
+        fs::write(
+            workspace.0.join(&input),
+            support::idml::native_linked_story_fixture(legacy),
+        )
+        .unwrap();
+        let report = workspace.workspace_ok("canvas", &["inspect-indd-stories", &input]);
+        let assets = report["report"]["linked_assets"].as_array().unwrap();
+        assert_eq!(assets.len(), 1);
+        assert_eq!(assets[0]["name"], name);
+        assert_eq!(assets[0]["format"], format);
+        assert_eq!(assets[0]["embedded"], false);
+        let placement = &assets[0]["native_placement"];
+        assert_eq!(placement["page"], 1);
+        assert_eq!(placement["graphic_uid"], 22);
+        assert_eq!(placement["frame_uid"], 23);
+        assert_eq!(placement["link_uid"], 20);
+        assert!((placement["clip_x_mm"].as_f64().unwrap() - 54.0 * 25.4 / 72.0).abs() < 1e-8);
+        assert!((placement["clip_y_mm"].as_f64().unwrap() - 66.0 * 25.4 / 72.0).abs() < 1e-8);
+        assert_eq!(report["report"]["artwork"], 0);
+        assert!(
+            report["report"]["warnings"]
+                .to_string()
+                .contains("Omitted 1 native graphic link")
+        );
+        assert!(!report.to_string().contains("fixture.invalid"));
+    }
+}

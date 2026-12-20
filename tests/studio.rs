@@ -13072,6 +13072,17 @@ fn studio_canvas_indd_preview_is_read_only_and_idml_paragraph_edits_are_guarded(
     .assert_status(422);
     assert_eq!(studio.get("/state").json(), before);
 
+    let linked_story = support::idml::native_linked_story_fixture(false);
+    let review = post("/inspect-indd-stories", &linked_story, "Graphics.indt");
+    review.assert_status(200);
+    let review = review.json();
+    let assets = review["report"]["linked_assets"].as_array().unwrap();
+    assert_eq!(assets.len(), 1);
+    assert_eq!(assets[0]["name"], "proof-plate.png");
+    assert_eq!(assets[0]["native_placement"]["page"], 1);
+    assert_eq!(review["report"]["artwork"], 0);
+    assert_eq!(studio.get("/state").json(), before);
+
     let native_story = support::idml::native_story_fixture();
     let native_review = post("/inspect-indd-stories", &native_story, "Story.indt");
     native_review.assert_status(200);

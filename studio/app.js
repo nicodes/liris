@@ -6436,19 +6436,21 @@ function showIdmlReport(report) {
   const session = idmlSession
   session.report = report
   $('#idml-report').hidden = !report
+  const size = value => new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format(value)
   const assets = report?.linked_assets || []
   $('#idml-linked-assets').hidden = !assets.length
   $('#idml-linked-assets').open = false
   $('#idml-linked-list').replaceChildren(...assets.map(asset=>{
     const item = document.createElement('li')
-    item.textContent = `${asset.name} · ${asset.format} · ${asset.embedded ? 'Embedded' : 'Linked'}`
+    const placement = asset.native_placement
+    const position = placement ? ` · Source page ${placement.page} · Frame ${size(placement.clip_width_mm)} × ${size(placement.clip_height_mm)} mm at ${size(placement.clip_x_mm)}, ${size(placement.clip_y_mm)} mm` : ''
+    item.textContent = `${asset.name} · ${asset.format} · ${asset.embedded ? 'Embedded' : 'Linked'}${position}`
     return item
   }))
   $('#idml-consent').checked = false
   $('#idml-native').hidden = true
   $('#idml-native-preview').removeAttribute('src')
   if (!report) return
-  const size = value => new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format(value)
   const count = (value, singular, plural = singular + 's') => `${value} ${value === 1 ? singular : plural}`
   $('#idml-counts').textContent = [
     `${size(report.width_mm)} × ${size(report.height_mm)} mm`,
