@@ -7,6 +7,7 @@ use super::{
 };
 
 mod matching;
+mod periodic;
 mod structure;
 mod variants;
 

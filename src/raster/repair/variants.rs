@@ -38,6 +38,12 @@ impl Repair<'_> {
         if let Some(changed) = self.repeat_texture(bounds, output, opacity, work)? {
             return Ok(changed);
         }
+        if preserve_edges
+            && matches!(method, RepairMethod::Texture)
+            && let Some(changed) = self.continue_noisy_pattern(bounds, output, opacity, work)?
+        {
+            return Ok(changed);
+        }
         let small = self.mask.width.max(self.mask.height) <= FULL_PATCH;
         let guidance = match method {
             // Use one shared structural repair for multiple dabs so a drag

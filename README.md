@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ebb62398ecdf7c5e4da7ecd9c34128eb53924a6267a5c4d2d65629d93f3d24d3 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 724a79003e466244d074aaf7285c5bb45cb7a780fe54757f5ce8264784f52edf -->
 
 # Liris
 
@@ -1839,6 +1839,16 @@ liris photo render patch.json texture-repaired.png
 Spot repair uses surrounding pixels on that image. It works best on small marks with clean texture nearby. Check edges and fine details after the repair. Undo the stroke and try **Heal** to choose a sample yourself if the result looks wrong. Keep enough clean pixels around each mark. The brush can follow a consistent row or column of pixels, or look for matching patches up to 64 pixels away. The repair area and its border must fit 524,288 pixels. Each stroke allows up to 12 million search steps within the shared batch limit. Use a smaller brush or shorter strokes if a repair exceeds those limits.
 
 Use the same size, hardness, pressure, spacing, flow and opacity settings as the paint brush. Omit color, mode and sample coordinates. In an edit batch, use `{"op":"repair","id":"image","points":[[60,48]],"size":14}`.
+
+### Repair a repeating texture
+
+For a small mark on striped paper or cloth, choose **Create texture**, turn on **Preserve edges**, and set the brush just wider than the mark. Clean repetitions around the stroke help the repair continue the pattern. Use **Preview next stroke** to check the spacing and color of the repaired area against its surroundings.
+
+The earlier spot-repair example leaves `patch.json` at revision 2. This read-only command previews an additional point on that image.
+
+```sh
+liris photo preview-repair patch.json image repeat-preview.png --points '[[71,48]]' --size 14 --method texture --preserve-edges true --if-revision 2
+```
 
 ### Blend a sampled repair into an image
 

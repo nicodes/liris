@@ -401,3 +401,40 @@ fn texture_preserve_edges_recovers_a_two_color_corner_without_changing_legacy_te
     assert_ne!(original, clean);
     assert_eq!(run(Some(true)), clean);
 }
+
+#[test]
+fn texture_preserve_edges_continues_noisy_repeating_stripes() {
+    for vertical in [false, true] {
+        let (mut doc, clean) = surface(
+            |x, y| {
+                let normal = if vertical { x } else { y };
+                let tangent = if vertical { y } else { x };
+                let stripe = [40, 92, 51, 79, 45, 61, 48][normal % 7];
+                let pixel = (y * WIDTH + x) as u32;
+                let mixed = pixel.wrapping_mul(0x9e37_79b9);
+                let noise = ((mixed ^ (mixed >> 16)) % 13) as u8;
+                gray(stripe + tangent as u8 / 4 + noise)
+            },
+            spot,
+            gray(220),
+        );
+        let mut change = repair();
+        change["method"] = json!("texture");
+        change["preserve_edges"] = json!(true);
+        doc.edit(&[change]).unwrap();
+        let pixels = read(&doc);
+        for (i, (actual, expected)) in pixels
+            .chunks_exact(4)
+            .zip(clean.chunks_exact(4))
+            .enumerate()
+        {
+            let (x, y) = (i % WIDTH, i / WIDTH);
+            let distance = (x as f64 + 0.5 - 72.0).hypot(y as f64 + 0.5 - 32.0);
+            let tolerance = if distance < 10.0 { 13 } else { 0 };
+            assert!(
+                actual[0].abs_diff(expected[0]) <= tolerance,
+                "pixel {x},{y}"
+            );
+        }
+    }
+}
