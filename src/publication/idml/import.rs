@@ -654,6 +654,13 @@ impl Palette {
 
 fn geometry(node: Xml<'_, '_>, ellipse: bool) -> Result<Rect, String> {
     let [dx, dy] = translation(node)?;
+    let mut bounds = local_geometry(node, ellipse)?;
+    bounds.x += dx;
+    bounds.y += dy;
+    Ok(bounds)
+}
+
+fn local_geometry(node: Xml<'_, '_>, ellipse: bool) -> Result<Rect, String> {
     let paths: Vec<_> = node
         .descendants()
         .filter(|node| node.has_tag_name("GeometryPathType"))
@@ -728,8 +735,8 @@ fn geometry(node: Xml<'_, '_>, ellipse: bool) -> Result<Rect, String> {
         }
     }
     Ok(Rect {
-        x: min_x + dx,
-        y: min_y + dy,
+        x: min_x,
+        y: min_y,
         w: max_x - min_x,
         h: max_y - min_y,
     })

@@ -39,7 +39,7 @@ pub(super) const COMMANDS: &[Command] = &[
 pub(super) fn help() -> Value {
     json!({
         "scope":"Review recovered graphic records. Only verified page-local rectangular frames can be resolved. Imported attachment paths and cached proxies are never opened.",
-        "placement":"An explicit PNG or JPEG replaces the frame using centered cover, rounded to source pixel boundaries. Original artwork cropping, rotation, and image transform are not reconstructed. Relinking an existing replacement preserves its layer geometry.",
+        "placement":"An explicit PNG or JPEG replaces the frame using centered cover, rounded to source pixel boundaries. Verified IDML frame rotation and right-angle image orientation are kept. Original image crop, scale and effects are not reconstructed. Relinking an existing replacement preserves its layer geometry.",
         "limits":{"input_bytes":PUBLICATION_ARTWORK_SOURCE_MAX_BYTES,"source_pixels":4_000_000},
         "preview":"Renders the publication page with the replacement staged. Review and apply the same selected file with the same revision.",
         "export":"Resolved replacements are ordinary editable raster layers in the publication. Use PNG or PDF proof to include the resolved pixels. Editable IDML graphic exchange still requires loss acknowledgement."

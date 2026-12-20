@@ -7917,8 +7917,10 @@ function syncPublicationRelink() {
   else field('image').removeAttribute('src')
   const page=placement&&publicationPage(placement.page)
   const format=value=>new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format(value)
+  const orientation=placement?.rotation_degrees==null?'':` · Frame rotation ${format(placement.rotation_degrees)}°`
+  const imageOrientation=placement?.image_quarter_turns?` · Image rotation ${placement.image_quarter_turns*90}° inside frame`:''
   field('frame').textContent=placement?
-    `Page ${page?.index ?? placement.page} · ${chosen.source_frame ?? 'Source frame'} · ${format(placement.width_mm)} × ${format(placement.height_mm)} mm at ${format(placement.x_mm)}, ${format(placement.y_mm)} mm`:
+    `Page ${page?.index ?? placement.page} · ${chosen.source_frame ?? 'Source frame'} · ${format(placement.width_mm)} × ${format(placement.height_mm)} mm at ${format(placement.x_mm)}, ${format(placement.y_mm)} mm${orientation}${imageOrientation}`:
     'The import did not verify a rectangular page frame for this graphic.'
   field('status').textContent=state.message
 }

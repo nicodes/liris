@@ -6,6 +6,8 @@ use super::{
 };
 use crate::publication::idml::{IdmlAssetPlacement, IdmlLinkedAsset};
 
+mod placed_graphic;
+
 const MAX_LINK_REPORT: usize = 128;
 const MAX_RECOVERY_TEXT_BYTES: usize = 96 * 1024;
 const MAX_DEPTH: usize = 48;
@@ -56,7 +58,7 @@ pub(super) fn record_assets(
             .attribute("LinkResourceFormat")
             .unwrap_or("Unspecified");
         let idml_placement =
-            slots.and_then(|slots| recover_graphic_placement(root, item, slots, model));
+            slots.and_then(|slots| placed_graphic::placement(root, item, slots, model));
         model.linked_assets.push(IdmlLinkedAsset {
             name: text(if basename.is_empty() {
                 "Unnamed asset"
@@ -70,58 +72,6 @@ pub(super) fn record_assets(
             cached_rendition: None,
         });
     }
-}
-
-fn recover_graphic_placement(
-    root: Xml<'_, '_>,
-    link: Xml<'_, '_>,
-    slots: &[(String, Rect)],
-    model: &Layout,
-) -> Option<IdmlAssetPlacement> {
-    let content = link
-        .parent()
-        .filter(|node| matches!(node.tag_name().name(), "Image" | "PDF"))?;
-    let frame = content
-        .parent()
-        .filter(|node| node.has_tag_name("Rectangle") && node.parent() == Some(root))?;
-    if frame
-        .descendants()
-        .filter(|child| child.has_tag_name("Link"))
-        .count()
-        != 1
-        || !flag(frame, "Visible", true).ok()?
-        || flag(frame, "Nonprinting", false).ok()?
-        || frame
-            .children()
-            .filter(|child| {
-                matches!(
-                    child.tag_name().name(),
-                    "Image" | "PDF" | "EPS" | "SVG" | "PICT" | "ImportedPage"
-                )
-            })
-            .count()
-            != 1
-    {
-        return None;
-    }
-    let identity = id(frame).ok()?;
-    if identity.len() > 512 || identity.chars().any(char::is_control) {
-        return None;
-    }
-    let (page, rect) = local(geometry(frame, false).ok()?, slots).ok()?;
-    let ordinal = model
-        .pages
-        .iter()
-        .position(|candidate| candidate.id == page)?
-        + 1;
-    Some(IdmlAssetPlacement {
-        page: ordinal,
-        frame: identity,
-        clip_x_mm: rect.x / PT_PER_MM,
-        clip_y_mm: rect.y / PT_PER_MM,
-        clip_width_mm: rect.w / PT_PER_MM,
-        clip_height_mm: rect.h / PT_PER_MM,
-    })
 }
 
 fn record_frame(
@@ -214,7 +164,7 @@ impl SpreadItems<'_> {
                     .collect::<Vec<_>>()
             });
             if adjusted.is_none() {
-                self.model.warnings.insert("Transformed groups with unsupported geometry are omitted from the recovered pages.".into());
+                self.model.warnings.insert("Unsupported transformed text and artwork in groups are omitted. Verified linked frame placements are reviewed separately.".into());
             }
             for child in node.children().filter(Node::is_element) {
                 self.item(child, adjusted.as_deref(), depth + 1)?;

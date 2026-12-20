@@ -4,7 +4,10 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Document, Shape, groups::Hierarchy};
+use crate::{
+    Document, Shape,
+    groups::{Hierarchy, Matrix},
+};
 
 use super::{CSS_PX_PER_MM, Publication, idml::IdmlLinkedAsset};
 
@@ -33,18 +36,57 @@ struct Frame {
     y_mm: f64,
     width_mm: f64,
     height_mm: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rotation_degrees: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_quarter_turns: Option<u8>,
 }
 
 impl Frame {
     fn valid(&self, layout: &Publication) -> bool {
         let [x, y, w, h] = [self.x_mm, self.y_mm, self.width_mm, self.height_mm];
-        [x, y, w, h].into_iter().all(f64::is_finite)
-            && [w, h]
+        if ![x, y, w, h].into_iter().all(f64::is_finite)
+            || ![w, h]
                 .into_iter()
                 .all(|size| (0.25..=2400.0).contains(&size))
-            && layout.page_index(&self.page).is_ok()
-            && (0.0..layout.width_mm).contains(&(x + w * 0.5))
-            && (0.0..layout.height_mm).contains(&(y + h * 0.5))
+            || layout.page_index(&self.page).is_err()
+            || self
+                .image_quarter_turns
+                .is_some_and(|turns| !(1..=3).contains(&turns))
+            || self
+                .rotation_degrees
+                .is_some_and(|rotation| !rotation.is_finite() || rotation.abs() > 180.0)
+        {
+            return false;
+        }
+        if self.rotation_degrees.is_none() && self.image_quarter_turns.is_none() {
+            return (0.0..layout.width_mm).contains(&(x + w * 0.5))
+                && (0.0..layout.height_mm).contains(&(y + h * 0.5));
+        }
+        let (sin, cos) = self.rotation_degrees.unwrap_or(0.0).to_radians().sin_cos();
+        const EPSILON_MM: f64 = 0.000_1;
+        [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]
+            .into_iter()
+            .all(|(dx, dy)| {
+                let page_x = x + cos * dx - sin * dy;
+                let page_y = y + sin * dx + cos * dy;
+                (-EPSILON_MM..=layout.width_mm + EPSILON_MM).contains(&page_x)
+                    && (-EPSILON_MM..=layout.height_mm + EPSILON_MM).contains(&page_y)
+            })
+    }
+
+    fn raster_transform(&self, x: f64, y: f64) -> Option<Matrix> {
+        self.rotation_degrees.map(|degrees| {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            Matrix([
+                cos,
+                sin,
+                -sin,
+                cos,
+                x - cos * x + sin * y,
+                y - sin * x - cos * y,
+            ])
+        })
     }
 }
 
@@ -66,6 +108,8 @@ impl ArtworkSlot {
                                 place.clip_width_mm,
                                 place.clip_height_mm,
                             ],
+                            None,
+                            None,
                         )),
                     )
                 } else if let Some(place) = &asset.idml_placement {
@@ -79,21 +123,32 @@ impl ArtworkSlot {
                                 place.clip_width_mm,
                                 place.clip_height_mm,
                             ],
+                            place.rotation_degrees,
+                            place.image_quarter_turns,
                         )),
                     )
                 } else {
                     (None, None)
                 };
                 let placement = position
-                    .and_then(|(index, [x_mm, y_mm, width_mm, height_mm])| {
-                        Some(Frame {
-                            page: layout.pages.get(index.checked_sub(1)?)?.id.clone(),
-                            x_mm,
-                            y_mm,
-                            width_mm,
-                            height_mm,
-                        })
-                    })
+                    .and_then(
+                        |(
+                            index,
+                            [x_mm, y_mm, width_mm, height_mm],
+                            rotation_degrees,
+                            image_quarter_turns,
+                        )| {
+                            Some(Frame {
+                                page: layout.pages.get(index.checked_sub(1)?)?.id.clone(),
+                                x_mm,
+                                y_mm,
+                                width_mm,
+                                height_mm,
+                                rotation_degrees,
+                                image_quarter_turns,
+                            })
+                        },
+                    )
                     .filter(|frame| frame.valid(layout));
                 Self {
                     id: format!("imported-graphic-{}", index + 1),
@@ -281,7 +336,13 @@ impl Document {
                 return Err("The replacement was moved off its source page. Move it back or remove it to restore the recovered frame.".into());
             }
         }
-        let raster = crate::raster::prepare_publication_artwork(bytes, w / h, pixels)?;
+        let transform = frame.raster_transform(x, y);
+        let raster = crate::raster::prepare_publication_artwork(
+            bytes,
+            w / h,
+            frame.image_quarter_turns.unwrap_or(0),
+            pixels,
+        )?;
         let layer = if let Some(layer) = existing {
             self.replace_publication_raster(&layer, raster)?;
             layer
@@ -293,7 +354,7 @@ impl Document {
                         && !self.groups.iter().any(|group| &group.id == id)
                 })
                 .expect("publication layer IDs are bounded");
-            self.append_publication_raster(layer.clone(), name, [x, y, w, h], raster)?;
+            self.append_publication_raster(layer.clone(), name, [x, y, w, h], transform, raster)?;
             layer
         };
         let slot = self
@@ -318,7 +379,7 @@ mod tests {
     use super::*;
     use crate::{PreparedIdml, png_render::encode_png};
 
-    fn package() -> Vec<u8> {
+    fn package(extra: &str) -> Vec<u8> {
         let mut doc = Document::new(100, 100).unwrap();
         doc.edit(&[
             json!({"op":"publication","edit":{"action":"start","width_mm":70,"height_mm":55}}),
@@ -341,13 +402,16 @@ mod tests {
                   </PathPointArray></GeometryPathType></PathGeometry></Properties>
                   <Image Self="image-data"><Link Self="local-link" LinkResourceURI="file:///unopened/customer/artwork.png" LinkResourceFormat="$ID/PNG"/></Image>
                 </Rectangle>"#;
-                let rotated = rectangle
-                    .replace("source-rectangle", "rotated")
-                    .replace("1 0 0 1 0 0", "0 1 -1 0 0 0")
-                    .replace("image-data", "rotated-data")
-                    .replace("local-link", "rotated-link");
+                let sheared = rectangle
+                    .replace("source-rectangle", "sheared")
+                    .replace("1 0 0 1 0 0", "1 0.25 0 1 0 0")
+                    .replace("image-data", "sheared-data")
+                    .replace("local-link", "sheared-link");
                 bytes = spread
-                    .replace("</Spread>", &format!("{rectangle}{rotated}</Spread>"))
+                    .replace(
+                        "</Spread>",
+                        &format!("{rectangle}{sheared}{extra}</Spread>"),
+                    )
                     .into_bytes();
             }
             new.start_file(name, SimpleFileOptions::default()).unwrap();
@@ -358,7 +422,7 @@ mod tests {
 
     #[test]
     fn recovered_artwork_is_explicit_guarded_by_frame_and_preserved_as_raster() {
-        let prepared = PreparedIdml::read_with_recovery(&package(), true).unwrap();
+        let prepared = PreparedIdml::read_with_recovery(&package(""), true).unwrap();
         let report = prepared.report();
         assert_eq!(report.linked_assets.len(), 2);
         assert_eq!(report.linked_assets[0].name, "artwork.png");
@@ -435,5 +499,98 @@ mod tests {
             doc.publication_imported_artwork().unwrap()["artwork"][1]["status"],
             "unverified"
         );
+    }
+
+    #[test]
+    fn rotated_idml_relative_orientation_survives_preview_and_reopen() {
+        let graphic = r#"<Group Self="graphic-group" ItemTransform="0 1 -1 0 90 -60">
+          <Rectangle Self="portrait-frame" ItemTransform="1 0 0 1 6 5">
+            <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+              <PathPointType Anchor="0 0"/><PathPointType Anchor="42 0"/>
+              <PathPointType Anchor="42 30"/><PathPointType Anchor="0 30"/>
+            </PathPointArray></GeometryPathType></PathGeometry></Properties>
+            <Image Self="portrait" ItemTransform="0 2 -3 0 15 -6"><Link Self="portrait-link" LinkResourceURI="file:///unopened/portrait.png" LinkResourceFormat="$ID/PNG"/></Image>
+          </Rectangle>
+        </Group>"#;
+        let wrong_page = graphic
+            .replace("graphic-group", "other-group")
+            .replace("portrait", "other")
+            .replace("other-frame\"", "other-frame\" ParentPage=\"not-the-page\"");
+        let curved = graphic
+            .replace("graphic-group", "curved-group")
+            .replace("portrait", "curved")
+            .replace("Anchor=\"42 0\"", "Anchor=\"42 0\" LeftDirection=\"41 1\"");
+        let mixed = format!("{graphic}{wrong_page}{curved}");
+        let input = PreparedIdml::read_with_recovery(&package(&mixed), true).unwrap();
+        let report = input.report();
+        assert!(
+            report.linked_assets[1].idml_placement.is_none(),
+            "sheared reference accepted"
+        );
+        let placement = report.linked_assets[2].idml_placement.as_ref().unwrap();
+        assert_eq!(placement.page, 1);
+        assert_eq!(placement.rotation_degrees, Some(90.0));
+        assert_eq!(placement.image_quarter_turns, Some(1));
+        assert!(
+            report.linked_assets[3].idml_placement.is_none(),
+            "wrong page accepted"
+        );
+        assert!(
+            report.linked_assets[4].idml_placement.is_none(),
+            "curved frame accepted"
+        );
+        let mut doc = input.document(true).unwrap();
+        let source_colors = [
+            [208, 52, 58, 255],
+            [45, 151, 104, 255],
+            [79, 109, 207, 255],
+            [219, 169, 64, 255],
+        ];
+        let image = encode_png(
+            30,
+            42,
+            (0..42)
+                .flat_map(|y| {
+                    (0..30).flat_map(move |x| {
+                        source_colors[usize::from(x >= 15) + 2 * usize::from(y >= 21)]
+                    })
+                })
+                .collect(),
+        )
+        .unwrap();
+        let slot = "imported-graphic-3";
+        let preview = doc.preview_publication_relink(slot, &image).unwrap();
+        let unplaced = doc.render_png(Some("page-1"), 1, None).unwrap();
+        assert_ne!(preview, unplaced);
+        let mut reader = png::Decoder::new(Cursor::new(&preview))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let size = reader.next_frame(&mut pixels).unwrap();
+        // 90° group rotation maps the local top-left to (85, -54) points.
+        // The page's vertical trim starts at half its height above y=0.
+        let page_top: f64 = -(55.0 * 72.0 / 25.4) / 2.0;
+        for ((local_x, local_y), color) in [
+            ((10.0, 7.0), source_colors[2]),
+            ((32.0, 7.0), source_colors[0]),
+            ((10.0, 23.0), source_colors[3]),
+            ((32.0, 23.0), source_colors[1]),
+        ] {
+            let x = ((85.0 - local_y) * 4.0_f64 / 3.0).round() as usize;
+            let y = ((-54.0 + local_x - page_top) * 4.0 / 3.0).round() as usize;
+            let at = (y * size.width as usize + x) * 4;
+            assert_eq!(pixels[at..at + 4], color);
+        }
+        doc.edit(&[json!({"op":"relink_publication_artwork","id":slot,"image_data":STANDARD.encode(&image)})]).unwrap();
+        let saved = serde_json::to_value(&doc).unwrap();
+        let mut reopened: Document = serde_json::from_value(saved).unwrap();
+        assert_eq!(
+            reopened.render_png(Some("page-1"), 1, None).unwrap(),
+            preview
+        );
+        let original = reopened.layers[0].transform;
+        let alternate = encode_png(30, 42, [17, 78, 130, 255].repeat(30 * 42)).unwrap();
+        reopened.edit(&[json!({"op":"relink_publication_artwork","id":slot,"image_data":STANDARD.encode(alternate)})]).unwrap();
+        assert_eq!(reopened.layers[0].transform, original);
     }
 }

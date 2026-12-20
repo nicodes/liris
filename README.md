@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 935a82e135ffa98880e5cb83ee9b196bf1201296565340bd0b43d2a56553c920 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fcab6a4f6d2c5cf810e77b7b717f7e930dffd0c18aeeab8e2597730342da55ee -->
 
 # Liris
 
@@ -1246,6 +1246,19 @@ liris canvas read-publication-artwork book.json --if-revision 0
 liris canvas preview-publication-relink book.json imported-graphic-1 replacement.png review.png --if-revision 0
 liris canvas relink-publication-artwork book.json imported-graphic-1 replacement.png --if-revision 0
 ```
+
+### Resolve artwork in a rotated IDML frame
+
+Open the recovered IDML publication, then choose **Imported artwork…** in Canvas. Studio shows the source page, the verified frame angle and any right-angle image rotation. Choose a PNG or JPEG and preview the page before applying the replacement.
+
+```text
+liris canvas inspect-idml brochure.idml --recover true
+liris canvas preview-publication-relink book.json imported-graphic-1 replacement.png review.png --if-revision 0
+liris canvas relink-publication-artwork book.json imported-graphic-1 replacement.png --if-revision 0
+liris canvas export-proof book.json proof.pdf --if-revision 1
+```
+
+Rotated artwork recovery supports straight rectangular frames and verified rotations or translations through ordinary groups. The full rotated frame must fit one page. The image uses a centered cover crop with any verified right-angle orientation. Skewed frames, curved corners and ambiguous page assignments stay unavailable for relink. Moving or resizing a resolved layer remains editable.
 
 ### Format part of a manuscript
 

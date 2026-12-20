@@ -88,6 +88,12 @@ pub struct IdmlAssetPlacement {
     pub clip_y_mm: f64,
     pub clip_width_mm: f64,
     pub clip_height_mm: f64,
+    /// Clockwise rotation of the frame around its page-local top-left anchor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotation_degrees: Option<f64>,
+    /// Clockwise right-angle turns of the graphic inside the frame.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_quarter_turns: Option<u8>,
 }
 
 fn is_false(value: &bool) -> bool {
