@@ -684,7 +684,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             let (args, output) = if export {(vec![argument("output","png-file-or-stdout",true)]," roughness.png")} else {(vec![],"")};
             (args, options, syntax,format!("scene.json{output} --material Stone --tile 1001 --channel roughness{example}"))
         }
-        "add-texture-mask" | "set-texture-mask" | "copy-texture-mask" | "import-texture-mask" | "paint-texture-mask" | "invert-texture-mask"
+        "add-texture-mask" | "set-texture-mask" | "copy-texture-mask" | "import-texture-mask" | "paint-texture-mask" | "invert-texture-mask" | "invert-texture-mask-values"
         | "clear-texture-mask" | "remove-texture-mask" | "export-texture-mask" => {
             let mut options = vec![option("material","exact-material-name",true),option("tile","udim-integer",true),option("layer","texture-layer-id",true)];
             let mut args = vec![];
@@ -710,6 +710,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     options.push(option("value","number-0-through-1",false));
                     "--material NAME --tile UDIM --layer ID --points JSON [--value N] [--mode normal|erase] [--size N] [--opacity N] [--flow N] [--spacing N] [--hardness N] [--pressure MODE]"
                 }
+                "invert-texture-mask-values" => "--material NAME --tile UDIM --layer ID --if-revision N",
                 "export-texture-mask" => {
                     args.push(argument("output","png-file-or-stdout",true));
                     "OUTPUT.png|- --material NAME --tile UDIM --layer ID"
@@ -722,6 +723,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "import-texture-mask" => (" mask.png"," --if-revision 4"),
                 "paint-texture-mask" => (""," --points '[[4.5,4.5]]' --value 0.5"),
                 "export-texture-mask" => (" mask.png",""),
+                "invert-texture-mask-values" => (""," --if-revision 4"),
                 _ => ("",""),
             };
             (args,options,syntax,format!("scene.json{prefix} --material Stone --tile 1001 --layer base{suffix}"))
@@ -2520,6 +2522,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     | "inspect-path"
                     | "copy-texture-mask"
                     | "import-texture-mask"
+                    | "invert-texture-mask-values"
                     | "preview-split-placement"
             ),
         ));
@@ -3226,6 +3229,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         | "import-texture-mask"
         | "paint-texture-mask"
         | "invert-texture-mask"
+        | "invert-texture-mask-values"
         | "clear-texture-mask"
         | "remove-texture-mask"
         | "export-texture-mask" => {
@@ -5180,6 +5184,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             | "copy-texture-mask"
             | "paint-texture-mask"
             | "invert-texture-mask"
+            | "invert-texture-mask-values"
             | "clear-texture-mask"
             | "remove-texture-mask",
             flags,
@@ -6660,6 +6665,7 @@ fn run() -> Result<Option<Value>> {
             | "copy-texture-mask"
             | "paint-texture-mask"
             | "invert-texture-mask"
+            | "invert-texture-mask-values"
             | "fit-camera"
             | "clear-texture-mask"
             | "remove-texture-mask"

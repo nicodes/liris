@@ -101,6 +101,7 @@ pub(crate) struct CopyTextureMask {
 #[derive(Clone, Copy)]
 pub(crate) enum MaskEdit {
     Invert,
+    InvertValues,
     Clear,
     Remove,
 }
@@ -248,6 +249,14 @@ impl Document {
                     mask.background = mask.background.invert();
                     pixels
                 }
+                MaskEdit::InvertValues => {
+                    let mut pixels = decode_texture_png(&image.png)?;
+                    for pixel in pixels.chunks_exact_mut(4) {
+                        let value = u16::MAX - mask.amount(pixel);
+                        pack(pixel, value, u16::MAX);
+                    }
+                    pixels
+                }
                 MaskEdit::Remove => unreachable!("handled above"),
             };
             let image = encode_image(width, height, pixels)?;
@@ -356,6 +365,57 @@ mod tests {
         assert_eq!(mask(&doc, "light"), 57343);
         doc.edit(&[clear]).unwrap();
         assert_eq!(mask(&doc, "light"), 65535);
+    }
+
+    #[test]
+    fn invert_evaluated_mask_keeps_clear_color_for_asymmetric_bitmap_and_partial_coverage() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+        let mut document = Document::from_obj(crate::sculpt::texture::tests::CROSS).unwrap();
+        document.edit(&[
+            json!({"op":"create_texture","material":"A","tile":1001,"width":2,"height":2,"background":"#ffffff"}),
+        ]).unwrap();
+        let samples = [1u16, 731, 35391, 65535];
+        let bytes = samples.map(u16::to_be_bytes).concat();
+        let png = grayscale_png(2, 2, &bytes).unwrap();
+        let invert =
+            json!({"op":"invert_texture_mask_values","material":"A","tile":1001,"layer":"base"});
+        let clear = json!({"op":"clear_texture_mask","material":"A","tile":1001,"layer":"base"});
+        let background = |color| json!({"op":"set_texture_mask","material":"A","tile":1001,"layer":"base","background":color});
+        let decode = |doc: &Document| {
+            let png = doc.texture_mask_png("A", 1001, "base").unwrap();
+            let mut reader = png::Decoder::new(Cursor::new(png)).read_info().unwrap();
+            let mut bytes = [0; 8];
+            reader.next_frame(&mut bytes).unwrap();
+            std::array::from_fn(|index| {
+                u16::from_be_bytes([bytes[index * 2], bytes[index * 2 + 1]])
+            })
+        };
+        for (color, value) in [("black", 0), ("white", u16::MAX)] {
+            document.edit(&[
+                json!({"op":"import_texture_mask","material":"A","tile":1001,"layer":"base","image_data":STANDARD.encode(&png),"replace":true}),
+                background(color),
+                invert.clone(),
+            ]).unwrap();
+            let complement = samples.map(|value| u16::MAX - value);
+            assert_eq!(decode(&document), complement);
+            assert_eq!(
+                document.inspect()["sculpt"]["textures"][0]["layers"][0]["mask"]["background"],
+                color
+            );
+            document.edit(std::slice::from_ref(&clear)).unwrap();
+            assert_eq!(decode(&document), [value; 4]);
+        }
+        document.edit(&[
+            background("black"),
+            json!({"op":"paint_texture_mask","material":"A","tile":1001,"layer":"base","points":[[0.5,0.5]],"size":1,"flow":0.5,"value":0.5}),
+        ]).unwrap();
+        let before: [u16; 4] = decode(&document);
+        assert_eq!(before, [16384, 0, 0, 0]);
+        document.edit(&[invert, background("white")]).unwrap();
+        assert_eq!(decode(&document), before.map(|value| u16::MAX - value));
+        document.edit(&[clear]).unwrap();
+        assert_eq!(decode(&document), [u16::MAX; 4]);
     }
 
     #[test]

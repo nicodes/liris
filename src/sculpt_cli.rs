@@ -215,6 +215,7 @@ pub(super) const VERBS: &[&str] = &[
     "import-texture-mask",
     "paint-texture-mask",
     "invert-texture-mask",
+    "invert-texture-mask-values",
     "clear-texture-mask",
     "remove-texture-mask",
     "export-texture-mask",
@@ -1223,7 +1224,8 @@ pub(super) fn texture_mask_help() -> Value {
         "behavior":"A texture layer has at most one editable mask. Painting adds a scalar amount of white. Erase removes coverage and exposes the background. Disabled masks and hidden layers cannot be painted.",
         "copy":"Copy from another layer of the same material and tile. The source and destination keep independent edits. Packed 16-bit values, coverage, background and enabled state are preserved. An existing destination mask requires --replace true and every copy requires --if-revision.",
         "bitmap_import":"Import a grayscale PNG matching the tile dimensions, up to 16 MiB. Alpha, transparency, animation and embedded color profiles are unsupported. Row order and 16-bit codes are preserved, and 8-bit codes are multiplied by 257. A replacement keeps the destination mask background and enabled state. Requires --if-revision and --replace true if occupied.",
-        "inversion":"Inversion changes painted values and the background in one edit. Clear removes painted coverage while keeping the background.",
+        "inversion":"invert-texture-mask inverts painted values and the saved background in one edit. Clear removes coverage while keeping the saved background.",
+        "invert_values":"invert-texture-mask-values requires --if-revision. Inverts the evaluated whole tile into fully covered 16-bit samples and retains the saved background and enabled state. Erase and Clear reveal the retained background. Changing the background will affect future erasing and clearing without recoloring the fully covered samples.",
         "export":"Exports the evaluated whole tile as 16-bit grayscale PNG, including outside UV coverage. Disabled masks cannot be exported.",
         "route":"GET [PROJECT_PREFIX]/texture-mask.png?revision=N&material=NAME&tile=UDIM&layer=ID",
         "paint_example":{"op":"paint_texture_mask","material":"Stone","tile":1001,"layer":"base","points":[[4.5,4.5]],"value":0.5}

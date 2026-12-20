@@ -3897,6 +3897,15 @@ impl ProjectFile {
                     ));
                 }
                 if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::InvertTextureMaskValues { .. }))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Inverting texture mask values requires an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
                     && changes.iter().any(|change| {
                         matches!(
                             change,

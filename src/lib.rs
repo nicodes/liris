@@ -1704,6 +1704,11 @@ enum Change {
         tile: u32,
         layer: String,
     },
+    InvertTextureMaskValues {
+        material: String,
+        tile: u32,
+        layer: String,
+    },
     ClearTextureMask {
         material: String,
         tile: u32,
@@ -2358,6 +2363,7 @@ impl Change {
             | Self::RemoveTextureChannel { .. }
             | Self::PaintTextureMask(_)
             | Self::InvertTextureMask { .. }
+            | Self::InvertTextureMaskValues { .. }
             | Self::ClearTextureMask { .. }
             | Self::RemoveTextureMask { .. }
             | Self::PaintTexture(_)
@@ -3761,6 +3767,17 @@ impl Document {
                 tile,
                 &layer,
                 sculpt::texture::MaskEdit::Invert,
+                processed_pixels,
+            )?,
+            Change::InvertTextureMaskValues {
+                material,
+                tile,
+                layer,
+            } => self.edit_texture_mask(
+                &material,
+                tile,
+                &layer,
+                sculpt::texture::MaskEdit::InvertValues,
                 processed_pixels,
             )?,
             Change::ClearTextureMask {

@@ -32847,7 +32847,8 @@ function sculptMaskPanel() {
       <label class="sculpt-mask-enabled"><input type="checkbox" id="sculpt-mask-enabled"> Mask enabled</label>
       <label class="sculpt-layer-field">Paint target<select id="sculpt-mask-target"><option value="color">Layer color</option><option value="mask">Layer mask</option></select></label>
       <div class="sculpt-layer-actions">
-        <button type="button" id="sculpt-mask-invert">Invert</button>
+        <button type="button" id="sculpt-mask-invert-values" title="Invert the evaluated mask and keep the color used by Clear and Erase">Invert mask values</button>
+        <button type="button" id="sculpt-mask-invert">Invert mask and background</button>
         <button type="button" id="sculpt-mask-clear">Clear</button>
         <button type="button" id="sculpt-mask-remove">Remove</button>
         <button type="button" id="sculpt-mask-download" title="Save the evaluated mask as 16-bit grayscale PNG">Download mask</button>
@@ -32916,7 +32917,7 @@ function syncSculptMask(editor,layer,blocked) {
   background.disabled=blocked || !layer
   $('#sculpt-mask-enabled').checked=Boolean(pending?.enabled ?? mask?.enabled)
   $('#sculpt-mask-target').value=editor.maskTarget?'mask':'color'
-  for (const action of ['enabled','target','invert','clear','remove','download']) {
+  for (const action of ['enabled','target','invert','invert-values','clear','remove','download']) {
     const control=$('#sculpt-mask-'+action)
     control.disabled=blocked || !mask ||
       (['target','download'].includes(action) && !mask.enabled) ||
@@ -33018,13 +33019,13 @@ function setupSculptTextureMasks() {
       return
     }
     if (action==='download') {downloadSculptMask(editor,layer);return}
-    if (action==='add' ? Boolean(layer.mask) : !layer.mask || !['invert','clear','remove'].includes(action)) return
+    if (action==='add' ? Boolean(layer.mask) : !layer.mask || !['invert','invert-values','clear','remove'].includes(action)) return
     if (['clear','remove'].includes(action) && !window.confirm(action==='clear'?
       'Clear the mask strokes and keep its background? Undo restores the strokes.':
       'Remove this mask and keep the layer color? Undo restores the mask.')) return
     const fields=action==='add'?{background:$('#sculpt-mask-background').value}:{}
     editor.maskStatus=''
-    saveSculptPaint(editor,{op:action+'_texture_mask',material:editor.material,tile:editor.tile,layer:layer.id,...fields},
+    saveSculptPaint(editor,{op:action==='invert-values'?'invert_texture_mask_values':action+'_texture_mask',material:editor.material,tile:editor.tile,layer:layer.id,...fields},
       revision,undefined,()=>{
         if (action==='add') {editor.maskTarget=true;editor.composite=false}
         if (action==='remove') editor.maskTarget=false

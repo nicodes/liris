@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fa3e5b13958418b86dab6a8bce7da09f55fea6af5b66ede7378e99ca804cadf2 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3dffee97c785383f1a2aa798e6ee47cb8b8ae109371a702b19fc6d1ad2f6537f -->
 
 # Liris
 
@@ -5940,6 +5940,17 @@ liris sculpt export-texture-mask scene.json mask.png --material Stone --tile 100
 ```
 
 Use an 8-bit or 16-bit grayscale PNG up to 16 MiB. Liris keeps row order and exact 16-bit codes, and multiplies each 8-bit code by 257. It treats the values as scalar mask values without color conversion. Alpha, PNG transparency, animation, embedded color profiles and resizing are unsupported. A new mask is enabled with a black erase background. Replacement keeps the previous background and enabled setting. **Download mask** and the CLI exporter write the evaluated enabled mask as 16-bit grayscale, including pixels outside UV coverage. CLI export accepts a dash for stdout and refuses to overwrite an existing path.
+
+### Invert a texture mask while keeping its clear color
+
+In the texture layer mask controls, choose **Invert mask values** to invert the whole evaluated tile and keep the saved background. Each 16-bit code becomes 65,535 minus its previous value. The result has full coverage, including areas that were previously unpainted or partly painted. **Erase** and **Clear** reveal the saved background. Changing the background afterward changes what those controls reveal and leaves the fully covered samples intact.
+
+```text
+liris sculpt invert-texture-mask-values scene.json --material Stone --tile 1001 --layer base --if-revision 6
+liris sculpt clear-texture-mask scene.json --material Stone --tile 1001 --layer base --if-revision 7
+```
+
+Use **Invert mask and background** or the existing CLI verb **invert-texture-mask** when the background should also flip. Both inversions are undoable. The value-only CLI and batch edit require the current revision.
 
 ### Copy a texture layer mask
 
