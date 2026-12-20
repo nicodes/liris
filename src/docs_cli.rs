@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::{Result, read_source};
 
+pub(crate) mod arrange;
 pub(crate) mod chart;
 pub(crate) mod compare;
 pub(crate) mod distinct;
@@ -137,6 +138,8 @@ pub(super) const VERBS: &[&str] = &[
     "render-slide",
     "read-slide-masters",
     "read-slide-media",
+    "preview-slide-arrangement",
+    "apply-slide-arrangement",
     "read-slide-links",
     "set-slide-link",
     "remove-slide-link",

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::{Document, valid_layer_id};
 use crate::present;
 
+pub(crate) mod arrange;
 mod artwork;
 pub(super) mod footer;
 pub(crate) mod links;

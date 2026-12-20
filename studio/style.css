@@ -3659,6 +3659,8 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #slide-media-dialog label:has([type="checkbox"]) { display:flex; align-items:center; }
 #slide-media-preview { width:100%; aspect-ratio:16/9; object-fit:contain; }
 #slide-media-error { color:#ffa08f; }
+#slide-arrange-panel fieldset{min-inline-size:0;margin-block:.4rem}
+#slide-arrange-panel :is(label,li){overflow-wrap:anywhere}
 #studio-aaf-export-dialog{inline-size:min(37rem,calc(100vw - 1.5rem));max-block-size:calc(100dvh - 1.5rem);overflow:auto;overflow-wrap:anywhere}
 #studio-aaf-export-dialog header{display:flex;align-items:center;justify-content:space-between;gap:.5rem}
 #studio-aaf-export-dialog label:not([hidden]){display:flex;align-items:center;gap:.4rem;margin-block:.7rem}

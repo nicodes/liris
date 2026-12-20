@@ -1780,6 +1780,7 @@ impl Studio {
                 | "export.odt"
                 | "export.rtf"
                 | "slide-masters"
+                | "slide-arrangement"
                 | "slide-media"
                 | "slide-links"
                 | "slide-playback"
@@ -1882,6 +1883,48 @@ impl Studio {
                     data,
                     &export_filename(&info.filename, None, "-redacted.pdf"),
                 )
+            }
+            "slide-arrangement" => {
+                let (revision, mut fields) = revision_query_fields(query, "Slide arrangement")?;
+                let slide = fields
+                    .remove("slide")
+                    .ok_or_else(|| ApiError::invalid("Expected slide ID"))?;
+                let ids = fields
+                    .remove("objects")
+                    .filter(|value| value.len() <= 4096)
+                    .ok_or_else(|| ApiError::invalid("Expected an object ID list"))?;
+                let target = fields
+                    .remove("to")
+                    .ok_or_else(|| ApiError::invalid("Expected a target"))?;
+                let operation = match (fields.remove("align"), fields.remove("distribute")) {
+                    (Some(edge), None) => json!({"kind":"align","edge":edge}),
+                    (None, Some(axis)) => json!({"kind":"distribute","axis":axis}),
+                    _ => return Err(ApiError::invalid("Specify alignment or distribution")),
+                };
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected slide arrangement fields"));
+                }
+                let operation = serde_json::from_value(operation)
+                    .map_err(|_| ApiError::invalid("Unknown alignment or distribution option"))?;
+                let target = serde_json::from_value(json!(target))
+                    .map_err(|_| ApiError::invalid("Expected slide or selection target"))?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let ids: Vec<_> = ids.split(',').map(str::to_owned).collect();
+                let plan = snapshot
+                    .document
+                    .preview_slide_arrangement(&slide, &ids, operation, target)
+                    .map_err(render_error)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":revision,"plan":plan}),
+                ))
             }
             "slide-media" | "slide-links" | "slide-playback" | "slide-layer.png" | "slide-clip"
             | "slide-clip-poster" => {
@@ -8340,6 +8383,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/slide-playback.js" => (
             include_bytes!("../studio/slide-playback.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/slide-arrange.js" => (
+            include_bytes!("../studio/slide-arrange.js"),
             "text/javascript; charset=utf-8",
         ),
         "/slide-media.js" => (

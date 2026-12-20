@@ -75,6 +75,10 @@ pub use docs::compare::{
     DOCS_COMPARE_MAX_INPUT_BYTES, DOCS_COMPARE_MAX_WORK, DocsCompareFormat,
 };
 pub use docs::find as report_find;
+pub use docs::slides::arrange::{
+    SlideAlignEdge, SlideArrangeTarget, SlideArrangement, SlideArrangementObject,
+    SlideArrangementPlan, SlideDistributeAxis,
+};
 pub use docs::structure::{
     ReportStructureAction, ReportStructureBlock, ReportStructureLevel, ReportStructurePlan,
 };
@@ -1635,6 +1639,12 @@ enum Change {
     EditSlideLinks {
         edit: docs::SlideLinkEdit,
     },
+    ArrangeSlideObjects {
+        slide: String,
+        objects: Vec<String>,
+        operation: SlideArrangement,
+        target: SlideArrangeTarget,
+    },
     EditSlideMedia {
         edit: docs::MediaEdit,
     },
@@ -2342,6 +2352,7 @@ impl Change {
             | Self::ImportOutline(..)
             | Self::EditSlideMaster { .. }
             | Self::EditSlideLinks { .. }
+            | Self::ArrangeSlideObjects { .. }
             | Self::EditSlideMedia { .. }
             | Self::SetSlidePlayback { .. }
             | Self::EditSlideAv { .. }
@@ -3718,6 +3729,12 @@ impl Document {
             Change::RemoveSlide { id } => self.remove_slide(&id)?,
             Change::EditSlideMaster { edit } => self.edit_slide_master(edit)?,
             Change::EditSlideLinks { edit } => self.edit_slide_links(edit)?,
+            Change::ArrangeSlideObjects {
+                slide,
+                objects,
+                operation,
+                target,
+            } => self.apply_slide_arrangement(&slide, &objects, operation, target)?,
             Change::EditSlideMedia { edit } => self.edit_slide_media(edit)?,
             Change::EditSlideAv { edit } => self.edit_slide_av(edit)?,
             Change::SetSlidePlayback { id, playback } => self.set_slide_playback(&id, playback)?,

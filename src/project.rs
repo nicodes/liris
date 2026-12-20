@@ -3451,6 +3451,15 @@ impl ProjectFile {
                 if expected_revision.is_none()
                     && changes
                         .iter()
+                        .any(|change| matches!(change, Change::ArrangeSlideObjects { .. }))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Arranging slide objects requires an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
                         .any(|change| matches!(change, Change::EditReportStructure { .. }))
                 {
                     return Err(ProjectError::InvalidEdit(

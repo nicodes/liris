@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fa01cf02164fa2f0b39ba9987b00fdbdc000a4ae39bd20d1dfe952e17c4a2895 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 134a00efc9abba87393c6485793b5f1dd1e2449ca84d5ed144963bb420d058bc -->
 
 # Liris
 
@@ -6862,6 +6862,17 @@ liris docs export-slides observing.json observing.ppsx
 ```
 
 Bounds are x, y, width and height in points. Use `reset-slide-placeholder` to clear a local override. Use `reset-layout-placeholder` to remove a layout override. Inspect the effective slide after changing an ancestor. The theme, master and layout commands share revision checks with Studio.
+
+### Align and distribute slide objects
+
+Open **Slides → Slide objects → Arrange objects**, select the saved objects, then choose an alignment edge or distribution axis. Set the reference to **Selection** or **Slide**. **Review arrangement** shows the before and after rectangles in points. **Apply arrangement** saves one undoable edit.
+
+```text
+liris docs preview-slide-arrangement deck.json frame --objects map,key,caption --distribute horizontal --to selection --if-revision 7
+liris docs apply-slide-arrangement deck.json frame --objects map,key,caption --distribute horizontal --to selection --if-revision 7
+```
+
+Alignment uses the outside edges or center of the selected bounds or the slide. Distribution equalizes gaps between object edges, using selection order to break ties along the axis. With one or two objects, distribution uses the slide. An overlapping selection can produce a negative gap. Positions move while sizes, stack order, object IDs, links and animations stay in place. Select editable pictures, rectangles, charts or tables on one slide. Placeholders, master artwork and media clips are outside this selection. The new bounds must still fit the slide.
 
 ### Edit slide pictures and charts
 

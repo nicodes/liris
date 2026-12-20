@@ -36,7 +36,7 @@ pub(crate) mod report;
 mod review;
 pub(crate) mod structure;
 pub(crate) use review::{AddComment, DecideReview, ProposeParagraph, ReplyComment};
-mod slides;
+pub(crate) mod slides;
 pub use docx::DOCX_IMPORT_MAX_BYTES;
 use inline::{
     MAX_DOCS_RUNS, canonicalize, check_limit, deserialize_runs, format_runs, preserve_runs,

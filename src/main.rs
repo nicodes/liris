@@ -442,6 +442,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| docs_cli::fill::describe(verb))
             .or_else(|| docs_cli::sort::describe(verb))
             .or_else(|| docs_cli::distinct::describe(verb))
+            .or_else(|| docs_cli::arrange::describe(verb))
             .or_else(|| docs_cli::structure::describe(verb))
             .or_else(|| docs_cli::subtotals::describe(verb))
             .or_else(|| pdf_cli::describe(verb))
@@ -4341,6 +4342,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "set_slide_theme",
                 "edit_slide_master",
                 "edit_slide_media",
+                "arrange_slide_objects",
                 "set_slide_playback",
                 "edit_slide_av",
                 "add_sheet",
@@ -6047,6 +6049,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Docs && docs_cli::structure::VERBS.contains(&input[0].as_str()) {
         return docs_cli::structure::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Docs && docs_cli::arrange::VERBS.contains(&input[0].as_str()) {
+        return docs_cli::arrange::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Docs && docs_cli::distinct::VERBS.contains(&input[0].as_str()) {
         return docs_cli::distinct::run(&input[0], &input[1..]);

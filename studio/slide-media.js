@@ -12,6 +12,7 @@ const SlideMedia=(()=>{
       <label>Object stack<select id="slide-media-object"></select></label>
       <div class="master-editor-toolbar"><button id="slide-media-back">Send backward</button><button id="slide-media-front">Bring forward</button><button id="slide-media-remove">Remove selected</button></div>
     </section><section aria-label="Media controls">
+      ${SlideArrange.markup()}
       <details open><summary>Pictures</summary>
       ${form('picture','<label>PNG or JPEG <input id="slide-media-file" type="file" accept=".png,.jpg,.jpeg,image/png,image/jpeg" required></label><label><input id="slide-media-replace" type="checkbox"> Replace selected picture</label>','Place picture')}
       </details><details open><summary>Selected object</summary>
@@ -226,7 +227,7 @@ const SlideMedia=(()=>{
     async function load(id) {
       controller?.abort();controller=new AbortController()
       const active={prefix:api.prefix(),slide:api.slide(),revision:api.snapshot().revision,objects:[]}
-      state=active;stop();q('status').textContent='Loading saved slide…'
+      state=active;arrange.sync(active);stop();q('status').textContent='Loading saved slide…'
       q('preview').hidden=true
       q('preview').removeAttribute('src')
       previewStatus('')
@@ -240,6 +241,7 @@ const SlideMedia=(()=>{
         put('object',active.objects.some(item=>item.id===id)?id:'')
         q('status').textContent=`Revision ${read.revision} · ${read.objects.length} objects`
         fields()
+        arrange.sync(active)
         if (api.snapshot().revision===active.revision) preview(active,signal)
         else previewStatus('The saved slide changed. Reload to see its preview.')
       } catch(error) {
@@ -258,6 +260,7 @@ const SlideMedia=(()=>{
       } catch(error) {if(current(active)) stop(error.message)}
       finally {active.busy=false}
     }
+    const arrange=SlideArrange.mount({api,current,reload:()=>load(value('object'))})
     const fileData=async file=>{
       if (!file||file.size>4*1024*1024) throw Error('Choose one PNG or JPEG of 4 MiB or less.')
       const reader=new FileReader()
@@ -269,7 +272,7 @@ const SlideMedia=(()=>{
     }
     document.getElementById('open-slide-media').addEventListener('click',()=>{if(api.slide()){dialog.showModal();load()}})
     el('close','click',()=>dialog.close())
-    dialog.addEventListener('close',()=>{controller?.abort();q('preview').removeAttribute('src');document.getElementById('open-slide-media').focus({preventScroll:true})})
+    dialog.addEventListener('close',()=>{arrange.sync(undefined);controller?.abort();q('preview').removeAttribute('src');document.getElementById('open-slide-media').focus({preventScroll:true})})
     el('reload','click',async()=>{try{await api.reload();if(dialog.open) await load(value('object'))}catch(error){stop(error.message)}})
     el('object','change',()=>{tableCell=[0,0];trackIndex=0;fields()})
     for(const action of ['undo','redo']) el(action,'click',()=>update(()=>action))
@@ -342,6 +345,7 @@ const SlideMedia=(()=>{
         q('preview').hidden=true
         q('preview').removeAttribute('src')
         previewStatus('The saved slide changed. Reload to see its preview.')
+        arrange.invalidate()
       }
     }
   }
