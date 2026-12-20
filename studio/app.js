@@ -7184,7 +7184,7 @@ function prototypeEditor(board) {
       ${layers.map(item=>`<option value="${escape(item.id)}" ${item.id===layer.id?'selected':''}>${escape(title(item))}${item.visible?'':' (hidden)'}</option>`).join('')}
     </select></label>
     <label class="prototype-field">Trigger<select id="prototype-trigger">
-      ${[['click','Click'],['hover','Hover'],['press','Press']].map(([value,label])=>
+      ${[['click','Click'],['hover','Hover'],['press','Press'],['delay','After delay']].map(([value,label])=>
         `<option value="${value}" ${value===trigger?'selected':''}>${label}${prototypeSaved(board.id,layer.id,value)?' · linked':''}</option>`).join('')}
     </select></label>
     <form id="prototype-form" data-board="${escape(board.id)}" data-id="${escape(layer.id)}" data-trigger="${trigger}" data-revision="${draft?.revision ?? doc.revision}">
@@ -7198,6 +7198,8 @@ function prototypeEditor(board) {
           <option value="">Choose an artboard</option>
           ${targets.map(item=>`<option value="${escape(item.id)}" ${item.id===values.target?'selected':''}>${escape(item.name)}${item.id===board.id?' (current)':''}</option>`).join('')}
         </select></label>
+        ${trigger!=='click' ? `<label class="prototype-field">Delay (ms)<input id="prototype-delay" name="delay" type="number"
+          min="${trigger==='delay'?1:0}" max="600000" step="1" value="${escape(values.delay_ms ?? (trigger==='delay'?300:0))}" required></label>` : ''}
         <div class="prototype-actions">
           <button type="submit" id="prototype-save" ${!draft || stale ? 'disabled' : ''}>Save link</button>
           ${saved ? `<button type="button" id="prototype-clear" data-action="prototype-clear" ${draft?'disabled':''}>Clear link</button>` : ''}
@@ -7246,7 +7248,7 @@ function editPrototypeField(input) {
   if (!form || !input.name || busy) return Boolean(form)
   const {board,id,trigger,revision} = form.dataset, key = prototypeKey(board,id,trigger)
   const draft = prototypeDrafts.get(key) ?? {revision:Number(revision),fields:{}}
-  draft.fields = {action:form.elements.action.value,target:form.elements.target.value}
+  draft.fields = {action:form.elements.action.value,target:form.elements.target.value,delay_ms:form.elements.delay?.valueAsNumber}
   prototypeDrafts.set(key,draft)
   prototypeError = ''
   if (input.name === 'action') {
@@ -7272,9 +7274,10 @@ async function applyPrototypeLink(form,clear = false) {
   if (clear ? !saved || draft : !draft) return
   const change = {op:clear?'clear_interaction':'set_interaction',board,id,trigger}
   if (!clear) {
-    const {action,target} = {action:'navigate',...saved,...draft.fields}
+    const {action,target,delay_ms} = {action:'navigate',...saved,...draft.fields}
     if (action === 'navigate' && !artboards().some(item=>item.id===target)) return
     Object.assign(change,{action},action==='navigate'?{target}:{})
+    if (trigger==='delay' || delay_ms>0) change.delay_ms = delay_ms
   }
   prototypeError = ''
   if (await apply([change],Number(revision),error=>{prototypeError=error})) prototypeDrafts.delete(key)
@@ -7367,8 +7370,9 @@ function syncPrototypePreview() {
   const session = prototypeSession
   if (!session) return
   const stale = session.revision !== doc.revision || session.stale
-  const capped = session.events.length >= 128
+  const capped = session.events.length >= 128 || session.eventCount >= 128
   prototypePreviewInput.disabled(Boolean(session.read || stale || capped))
+  if (stale || capped) clearTimeout(session.timer)
   if (stale) prototypePreviewStatus('The project changed. Restart to preview the latest revision.')
   else if (capped) prototypePreviewStatus('128 events reached. Restart to continue.')
 }
@@ -7383,6 +7387,7 @@ function paintPrototypeHotspots(session, result) {
   })
   $('#prototype-preview-board').textContent = board.name
   prototypePreviewStatus(active ? `${active} interactive ${active===1?'layer':'layers'}.${hint}`
+    : result.next_delay_ms !== null ? 'A delayed action is pending.'
     : parent.childElementCount ? 'Back is available after visiting another artboard.' : 'No interactive layers on this artboard.')
   fitPrototypePreview()
   prototypePreviewInput.settlePointer()
@@ -7390,15 +7395,17 @@ function paintPrototypeHotspots(session, result) {
 
 async function runPrototypePreview(session, events) {
   session.read?.abort()
+  clearTimeout(session.timer)
   const controller = new AbortController()
   session.read = controller
   const current = () => prototypeSession===session && !controller.signal.aborted
   const sheet = $('#prototype-preview-sheet')
+  let accepted = false
   prototypePreviewStatus('Loading preview…')
   syncPrototypePreview()
   try {
     const response = await prototypeResponse('/prototype',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({revision:session.revision,start:session.start,events}),signal:controller.signal})
+      body:JSON.stringify({revision:session.revision,start:session.start,steps:events}),signal:controller.signal})
     const result = await response.json()
     if (!current()) return
     if (result.revision!==session.revision || !session.boards.has(result.board) || !Array.isArray(result.hotspots) || !Array.isArray(result.history))
@@ -7421,9 +7428,13 @@ async function runPrototypePreview(session, events) {
     }
     session.board = result.board
     session.events = events
+    session.eventCount = result.event_count
+    session.nextDelay = result.next_delay_ms
+    session.shownAt = performance.now()
     sheet.hidden = false
     paintPrototypeHotspots(session,result)
     $('#prototype-preview-heading').focus({preventScroll:true})
+    accepted = true
   } catch (error) {
     if (current()) {
       if (error.status===409) {
@@ -7434,6 +7445,14 @@ async function runPrototypePreview(session, events) {
   } finally {
     if (current()) {
       session.read = null
+      if (accepted && !session.stale && session.revision===doc.revision && session.events.length<128
+        && session.eventCount<128 && Number.isInteger(session.nextDelay)) {
+        session.timer = setTimeout(() => {
+          if (prototypeSession===session && !session.read && !session.stale && session.revision===doc.revision) {
+            runPrototypePreview(session,[...session.events,{wait_ms:session.nextDelay}])
+          }
+        },session.nextDelay)
+      }
       syncPrototypePreview()
     }
   }
@@ -7444,6 +7463,7 @@ function startPrototypePreview(opener, start = activeBoard().id) {
   const dialog = $('#prototype-dialog')
   const prior = prototypeSession
   prior?.read?.abort()
+  clearTimeout(prior?.timer)
   if (prior?.imageUrl) URL.revokeObjectURL(prior.imageUrl)
   if (!artboards().some(board=>board.id===start)) start = activeBoard().id
   const session = {start,revision:doc.revision,events:[],opener:opener ?? prior?.opener,
@@ -7467,13 +7487,19 @@ function setupPrototypePreview() {
   })
   prototypePreviewInput = prototypeInput(hotspots, (hit, trigger) => {
     const session = prototypeSession
-    if (!session || session.read || session.stale || session.revision!==doc.revision || session.events.length>=128) return
-    runPrototypePreview(session,[...session.events,{id:hit.id,trigger}])
+    if (!session || session.read || session.stale || session.revision!==doc.revision || session.events.length>=128 || session.eventCount>=128) return
+    const elapsed_ms = Number.isInteger(session.nextDelay) ? Math.trunc(performance.now()-session.shownAt) : 0
+    if (Number.isInteger(session.nextDelay) && elapsed_ms >= session.nextDelay) {
+      runPrototypePreview(session,[...session.events,{wait_ms:session.nextDelay}])
+    } else {
+      runPrototypePreview(session,[...session.events,{id:hit.id,trigger,elapsed_ms}])
+    }
   })
   dialog.addEventListener('close',()=>{
     const session = prototypeSession
     prototypeSession = null
     session?.read?.abort()
+    clearTimeout(session?.timer)
     if (session?.imageUrl) URL.revokeObjectURL(session.imageUrl)
     $('#prototype-board-image').removeAttribute('src')
     const opener = session?.opener?.getClientRects().length ? session.opener : $('#prototype-preview')
@@ -21662,7 +21688,7 @@ function setupSheetCharts() {
   $('#sheet-chart-download').addEventListener('click',downloadSheetChart)
 }
 
-let sheetValidationTarget
+let sheetValidationTarget, sheetListRead
 
 function sheetListRule(sheet, [col, row]) {
   return sheet?.list_validation?.find(rule => {
@@ -21679,7 +21705,12 @@ function sheetValidationDialog() {
     <form id="sheet-validation-form">
       <label id="sheet-validation-saved-label">Saved rules<select id="sheet-validation-saved"></select></label>
       <label>Range<input id="sheet-validation-range" required spellcheck="false" autocapitalize="characters"></label>
-      <label>Allowed values, one per line<textarea id="sheet-validation-values" rows="5" spellcheck="false" maxlength="4096"></textarea></label>
+      <label>List source<select id="sheet-validation-mode">
+        <option value="literal">Enter values</option><option value="range">Use a cell range</option>
+      </select></label>
+      <label id="sheet-validation-values-field">Allowed values, one per line<textarea id="sheet-validation-values" rows="5" spellcheck="false" maxlength="4096"></textarea></label>
+      <label data-validation-source hidden>Source sheet<select id="sheet-validation-source-sheet"></select></label>
+      <label data-validation-source hidden>Source range<input id="sheet-validation-source-range" spellcheck="false" autocapitalize="characters" placeholder="A2:A10"></label>
       <label>Invalid input<select id="sheet-validation-policy">
         <option value="stop">Stop invalid edits</option>
         <option value="warn">Warn and keep invalid input</option>
@@ -21696,32 +21727,97 @@ function sheetValidationDialog() {
   </dialog>`
 }
 
+function readSheetListChoices(sheet, cell, rule) {
+  const key = JSON.stringify([projectPrefix,doc.revision,sheet.id,cell,rule.source])
+  if (sheetListRead?.key===key) return sheetListRead
+  sheetListRead?.controller.abort()
+  const controller = new AbortController()
+  const read = {key,controller,prefix:projectPrefix,revision:doc.revision,sheet:sheet.id,cell}
+  sheetListRead = read
+  loadSheetListChoices(read)
+  return read
+}
+
+async function loadSheetListChoices(read) {
+  const {prefix,revision,sheet,cell,controller} = read
+  const current = () => sheetListRead===read && projectPrefix===prefix && doc.revision===revision
+    && currentSheet()?.id===sheet && sheetAddress(sheetActive)===cell
+  try {
+    const query = new URLSearchParams({revision,sheet,cell})
+    const response = await fetch(prefix + '/list-validation-options?' + query,{signal:controller.signal})
+    const result = await jsonReply(response)
+    if (!current()) return
+    if (result.revision!==revision || result.sheet!==sheet || result.cell!==cell ||
+        !Array.isArray(result.choices) || !result.choices.every(choice=>
+          typeof choice.value==='string' && typeof choice.input==='string')) {
+      throw new Error('Could not read choices for the selected cell.')
+    }
+    read.choices = result.choices
+  } catch (error) {
+    if (!current() || controller.signal.aborted) return
+    read.error = error.message || 'Could not read the list choices.'
+  }
+  if (current()) syncSheetEditor()
+}
+
 function syncSheetListPicker(sheet, cell, readOnly) {
   const invalid = sheet?.list_validation_invalid ?? []
   const rule = readOnly ? undefined : sheetListRule(sheet, sheetActive)
   const row = $('#sheet-validation-bar'), picker = $('#sheet-list-picker')
+  const address = sheetAddress(sheetActive)
+  const read = rule?.source ? readSheetListChoices(sheet,address,rule) : null
+  if (!read && sheetListRead) {
+    sheetListRead.controller.abort()
+    sheetListRead = undefined
+  }
   const choices = rule?.values ?? []
-  const key = JSON.stringify(choices)
+  const key = read ? read.key + ':' + Boolean(read.choices) : JSON.stringify(choices)
   if (picker.dataset.choices !== key) {
-    picker.replaceChildren(new Option('Choose a value', ''), ...choices.map(value => new Option(value, value)))
+    const options = read
+      ? (read.choices ?? []).map((item,index)=>new Option(item.value,String(index+1)))
+      : choices.map(value=>new Option(value,value))
+    picker.replaceChildren(new Option('Choose a value', ''), ...options)
     picker.dataset.choices = key
   }
   picker.dataset.revision = doc.revision
-  picker.disabled = sheetWorking || Boolean(selectedSheetDraft())
-  picker.value = choices.find(value => value === sheetCellDisplay(cell, false)) ?? ''
-  $('#sheet-list-picker-cell').textContent = sheetAddress(sheetActive)
+  picker.dataset.sheet = sheet?.id ?? ''
+  picker.dataset.cell = address
+  picker.disabled = sheetWorking || Boolean(selectedSheetDraft()) || Boolean(read && !read.choices?.length)
+  if (read) {
+    const value = typeof cell?.value==='boolean' ? (cell.value ? 'TRUE' : 'FALSE') : String(cell?.value ?? '')
+    const selected = read.choices?.findIndex(choice=>choice.value===value) ?? -1
+    picker.value = selected>=0 ? String(selected+1) : ''
+  } else picker.value = choices.find(value => value === sheetCellDisplay(cell, false)) ?? ''
+  $('#sheet-list-picker-cell').textContent = address
   $('#sheet-list-picker-label').hidden = !rule
-  $('#sheet-validation-issues').textContent = invalid.length
-    ? `${invalid.length} ${invalid.length === 1 ? 'cell is' : 'cells are'} outside list choices`
-    : ''
+  const details = []
+  if (read?.error) details.push(read.error)
+  else if (read && !read.choices) details.push('Loading list choices…')
+  else if (read && !read.choices.length) details.push('The source range has no choices.')
+  if (invalid.length) details.push(`${invalid.length} ${invalid.length === 1 ? 'cell is' : 'cells are'} outside list choices`)
+  $('#sheet-validation-issues').textContent = details.join(' · ')
   row.hidden = !rule && !invalid.length
+}
+
+function syncSheetValidationSource() {
+  const range = $('#sheet-validation-mode').value === 'range'
+  $('#sheet-validation-values-field').hidden = range
+  $('#sheet-validation-values').disabled = range
+  for (const field of document.querySelectorAll('[data-validation-source]')) field.hidden = !range
+  $('#sheet-validation-source-sheet').disabled = !range
+  $('#sheet-validation-source-range').disabled = !range
+  $('#sheet-validation-source-range').required = range
 }
 
 function fillSheetValidationRule(rule, range) {
   $('#sheet-validation-range').value = range
-  $('#sheet-validation-values').value = rule?.values.join('\n') ?? ''
+  $('#sheet-validation-values').value = rule?.values?.join('\n') ?? ''
+  $('#sheet-validation-mode').value = rule?.source ? 'range' : 'literal'
+  $('#sheet-validation-source-sheet').value = rule?.source?.sheet ?? currentSheet()?.id ?? ''
+  $('#sheet-validation-source-range').value = rule?.source?.range ?? ''
   $('#sheet-validation-policy').value = rule?.policy ?? 'stop'
   $('#sheet-validation-blank').checked = rule?.allow_blank ?? true
+  syncSheetValidationSource()
 }
 
 function loadSheetValidation() {
@@ -21732,6 +21828,7 @@ function loadSheetValidation() {
   const rule = rules.find(item => item.range === selected) ?? sheetListRule(sheet, sheetActive)
   const range = selected.includes(':') ? selected : rule?.range ?? selected
   const picker = $('#sheet-validation-saved')
+  $('#sheet-validation-source-sheet').replaceChildren(...workbookSheets().map(item=>new Option(item.name,item.id)))
   picker.replaceChildren(new Option('Select a saved range', ''),
     ...rules.map(item => new Option(`${item.range} · ${item.policy === 'warn' ? 'Warn' : 'Stop'}`, item.range)))
   picker.value = rule?.range ?? ''
@@ -21775,7 +21872,12 @@ async function saveSheetValidation(clear) {
   }
   const change = {op: clear ? 'clear_list_validation' : 'set_list_validation', sheet: target.sheet, range}
   if (!clear) {
-    change.values = $('#sheet-validation-values').value.replace(/\r?\n$/, '').split(/\r?\n/)
+    if ($('#sheet-validation-mode').value === 'range') {
+      change.source = {
+        sheet:$('#sheet-validation-source-sheet').value,
+        range:$('#sheet-validation-source-range').value.trim(),
+      }
+    } else change.values = $('#sheet-validation-values').value.replace(/\r?\n$/, '').split(/\r?\n/)
     change.policy = $('#sheet-validation-policy').value
     change.allow_blank = $('#sheet-validation-blank').checked
   }
@@ -21812,6 +21914,7 @@ function setupSheetValidation() {
     const rule = currentSheet()?.list_validation?.find(item => item.range === range)
     fillSheetValidationRule(rule, range || selectedSheetRange())
   })
+  $('#sheet-validation-mode').addEventListener('change', syncSheetValidationSource)
   $('#sheet-validation-reload').addEventListener('click', loadSheetValidation)
   $('#sheet-validation-form').addEventListener('submit', event => {
     event.preventDefault()
@@ -21822,8 +21925,14 @@ function setupSheetValidation() {
     const picker = event.target, sheet = currentSheet(), address = sheetAddress(sheetActive)
     const rule = sheetListRule(sheet, sheetActive)
     const revision = Number(picker.dataset.revision)
-    if (!rule?.values.includes(picker.value) || revision !== doc.revision || selectedSheetDraft()) return
-    const input = "'" + picker.value
+    if (!rule || revision !== doc.revision || selectedSheetDraft() ||
+        picker.dataset.sheet !== sheet?.id || picker.dataset.cell !== address || !picker.value) return
+    const read = sheetListRead
+    const input = rule.source
+      ? read?.revision===revision && read.sheet===sheet.id && read.cell===address
+        ? read.choices?.[Number(picker.value)-1]?.input : undefined
+      : rule.values.includes(picker.value) ? "'" + picker.value : undefined
+    if (input === undefined) return
     if (await sheetEdit([{op: 'set_cell', sheet: sheet.id, cell: address, input}], revision)) {
       $('#sheet-grid').focus({preventScroll: true})
     } else if (currentSheet()) syncSheetEditor()

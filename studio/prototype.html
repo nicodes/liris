@@ -69,9 +69,30 @@ __LIRIS_INPUT__
   if (!boards.has(data.start)) { status.textContent = 'The starting artboard is missing.'; return }
 
   const history = []
-  let current, events = 0
+  let current, events = 0, inputs = 0, pending = [], timer
   const limit = 128
-  const input = prototypeInput(hotspots, hit => {
+  const capped = () => events >= limit || inputs >= limit
+  const delayFor = hit => Number.isInteger(hit.delay_ms) && hit.delay_ms >= 1 && hit.delay_ms <= 600000
+    ? hit.delay_ms : 0
+  function clearPending() {
+    clearTimeout(timer)
+    pending = []
+  }
+  function arm() {
+    clearTimeout(timer)
+    if (capped()) { clearPending(); input.disabled(true); status.textContent = '128 events reached. Restart to continue.'; return }
+    if (!pending.length) return
+    let next = 0
+    for (let index=1; index<pending.length; index++) {
+      if (pending[index].due < pending[next].due) next = index
+    }
+    timer = setTimeout(() => {
+      const [entry] = pending.splice(next,1)
+      if (entry) fire(entry.hit)
+      arm()
+    },Math.max(0,pending[next].due-performance.now()))
+  }
+  function fire(hit) {
     if (events >= limit) return
     events++
     if (hit.action === 'back') goBack()
@@ -79,6 +100,14 @@ __LIRIS_INPUT__
       history.push(current.id)
       showBoard(hit.target)
     }
+  }
+  const input = prototypeInput(hotspots, hit => {
+    if (capped()) return
+    inputs++
+    const delay = delayFor(hit)
+    if (delay) pending.push({hit,due:performance.now()+delay})
+    else fire(hit)
+    arm()
   })
   function fit() {
     if (!current) return
@@ -94,7 +123,17 @@ __LIRIS_INPUT__
   function showBoard(id, focus = true) {
     const board = boards.get(id)
     if (!board) return
-    if (board !== current) art.src = board.image
+    if (board !== current) {
+      art.src = board.image
+      clearPending()
+      const entered = performance.now()
+      for (const hit of board.hotspots) {
+        const delay = delayFor(hit)
+        if (hit.trigger === 'delay' && delay && (hit.action === 'back' || hit.action === 'navigate' && boards.has(hit.target))) {
+          pending.push({hit,due:entered+delay})
+        }
+      }
+    }
     current = board
     screen.textContent = board.name
     document.title = board.name + ' · Prototype'
@@ -106,14 +145,16 @@ __LIRIS_INPUT__
       const action = isBack ? 'Go back' : 'Go to ' + target.name
       return {label:action + ' (' + hit.id + ')', available:!isBack || history.length !== 0}
     }, 'hotspot')
-    input.disabled(events >= limit)
-    status.textContent = events >= limit ? '128 events reached. Restart to continue.'
+    input.disabled(capped())
+    status.textContent = capped() ? '128 events reached. Restart to continue.'
       : active ? active + ' interactive ' + (active === 1 ? 'area.' : 'areas.') + hint
+      : pending.length ? 'A delayed action is pending.'
       : hotspots.childElementCount ? 'Back is available after visiting another artboard.' : 'No interactive areas on this artboard.'
     sheet.hidden = false
     fit()
     input.settlePointer()
     if (focus) screen.focus({preventScroll: true})
+    arm()
   }
 
   function goBack() {
@@ -123,6 +164,8 @@ __LIRIS_INPUT__
   get('restart').addEventListener('click', () => {
     history.length = 0
     events = 0
+    inputs = 0
+    current = null
     showBoard(data.start)
   })
   get('show').addEventListener('input', event => hotspots.classList.toggle('show', event.target.checked))

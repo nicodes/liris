@@ -797,6 +797,13 @@ impl<'a> Export<'a> {
 
     fn interactions(&mut self) {
         for entry in &self.document.interactions {
+            if entry.trigger == crate::PrototypeTrigger::Delay
+                || entry.delay_ms.is_some_and(|delay| delay > 0)
+            {
+                self.report
+                    .warn("Penpot export omitted timed Canvas prototype interactions");
+                continue;
+            }
             let Some(id) = self.paint_record_id(&entry.id) else {
                 self.report
                     .warn("Some Canvas prototype hotspots refer to omitted shapes");

@@ -127,8 +127,8 @@ pub use penpot::{LibraryRefreshReport, PENPOT_MAX_BYTES, PenpotReport, PreparedP
 use prototype::Interaction;
 pub use prototype::{
     PROTOTYPE_HTML_MAX_BOARDS, PROTOTYPE_HTML_MAX_BYTES, PROTOTYPE_HTML_MAX_PIXELS,
-    PROTOTYPE_MAX_CLICKS, PROTOTYPE_MAX_EVENTS, PROTOTYPE_MAX_INTERACTIONS, PrototypeEvent,
-    Trigger as PrototypeTrigger,
+    PROTOTYPE_MAX_CLICKS, PROTOTYPE_MAX_DELAY_MS, PROTOTYPE_MAX_EVENTS, PROTOTYPE_MAX_INTERACTIONS,
+    PrototypeEvent, PrototypeStep, Trigger as PrototypeTrigger,
 };
 use raster::depth::{DepthEdit, DepthPhoto};
 pub use raster::depth::{DepthExport, DepthFormat, PHOTO_DEPTH_MAX_BYTES};
@@ -2889,12 +2889,14 @@ impl Document {
             Change::AddTable(edit) => self.edit_table(edit, true, grid_recalculations)?,
             Change::SetTable(edit) => self.edit_table(edit, false, grid_recalculations)?,
             Change::RemoveTable { sheet, id } => self.remove_table(&sheet, &id)?,
-            Change::SetCell { sheet, cell, input } => self.set_cell(&sheet, &cell, input)?,
+            Change::SetCell { sheet, cell, input } => {
+                self.set_cell(&sheet, &cell, input, grid_recalculations)?
+            }
             Change::SetRange {
                 sheet,
                 start,
                 values,
-            } => self.set_range(&sheet, &start, values)?,
+            } => self.set_range(&sheet, &start, values, grid_recalculations)?,
             Change::AddPivot(edit) => self.edit_pivot(edit, true, grid_recalculations)?,
             Change::SetPivot(edit) => self.edit_pivot(edit, false, grid_recalculations)?,
             Change::RefreshPivot { sheet, id } => {
@@ -2917,7 +2919,9 @@ impl Document {
             Change::ClearListValidation { sheet, range } => {
                 self.clear_list_validation(&sheet, &range)?
             }
-            Change::ClearRange { sheet, range } => self.clear_range(&sheet, &range)?,
+            Change::ClearRange { sheet, range } => {
+                self.clear_range(&sheet, &range, grid_recalculations)?
+            }
             Change::AddParagraph {
                 id,
                 text,

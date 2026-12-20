@@ -228,6 +228,21 @@ enum Error {
     Circular,
 }
 
+impl Error {
+    fn text(self) -> &'static str {
+        match self {
+            Error::Division => "#DIV/0!",
+            Error::Value => "#VALUE!",
+            Error::Reference => "#REF!",
+            Error::Name => "#NAME?",
+            Error::Number => "#NUM!",
+            Error::Spill => "#SPILL!",
+            Error::Calc => "#CALC!",
+            Error::Circular => "#CIRC!",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 struct Cell {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -350,6 +365,7 @@ fn validate_sheets(sheets: &[Sheet]) -> Result<(), String> {
     table::validate(sheets)?;
     pivot::validate(sheets)?;
     highlight::validate_sheets(sheets)?;
+    validation::validate_sources(sheets)?;
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
     let mut input_count = 0;
@@ -546,7 +562,11 @@ impl Docs {
                     }
                     if !sheet.list_validation.is_empty() {
                         info["list_validation"] = json!(sheet.list_validation);
-                        info["list_validation_invalid"] = json!(sheet.invalid_list_cells(None));
+                        info["list_validation_invalid"] = json!(sheet.invalid_list_cells(
+                            None,
+                            &self.sheets,
+                            calculated.as_ref().ok().copied()
+                        ));
                     }
                     info
                 })
@@ -644,17 +664,19 @@ impl Document {
         sheet: &str,
         cell: &str,
         input: String,
+        recalculations: &mut usize,
     ) -> Result<(), String> {
         let address = Address::parse(cell)?;
         validate_input(&input)?;
         let docs = self.docs_mut()?;
         let index = docs.sheet_index(sheet)?;
         let range = Range::new(address, address);
+        let checks = docs.list_checks(index, range, recalculations)?;
         let sheet = &mut docs.sheets[index];
         sheet.require_unreserved_pivot_range(range)?;
         set_input(&mut sheet.cells, address, input);
         sheet.sync_table_headers(range)?;
-        sheet.require_list_inputs(range)?;
+        checks.require(sheet)?;
         docs.grid_dirty = true;
         Ok(())
     }
@@ -664,6 +686,7 @@ impl Document {
         sheet: &str,
         start: &str,
         values: Vec<Vec<Input>>,
+        recalculations: &mut usize,
     ) -> Result<(), String> {
         let start = Address::parse(start)?;
         let columns = values.first().map_or(0, Vec::len);
@@ -681,6 +704,7 @@ impl Document {
         range.check_size()?;
         let docs = self.docs_mut()?;
         let index = docs.sheet_index(sheet)?;
+        let checks = docs.list_checks(index, range, recalculations)?;
         let sheet = &mut docs.sheets[index];
         sheet.require_unreserved_pivot_range(range)?;
         for (address, value) in range.cells().zip(values.into_iter().flatten()) {
@@ -689,20 +713,26 @@ impl Document {
             set_input(&mut sheet.cells, address, input);
         }
         sheet.sync_table_headers(range)?;
-        sheet.require_list_inputs(range)?;
+        checks.require(sheet)?;
         docs.grid_dirty = true;
         Ok(())
     }
 
-    pub(crate) fn clear_range(&mut self, sheet: &str, range: &str) -> Result<(), String> {
+    pub(crate) fn clear_range(
+        &mut self,
+        sheet: &str,
+        range: &str,
+        recalculations: &mut usize,
+    ) -> Result<(), String> {
         let range = Range::parse(range)?;
         let docs = self.docs_mut()?;
         let index = docs.sheet_index(sheet)?;
+        let checks = docs.list_checks(index, range, recalculations)?;
         let sheet = &mut docs.sheets[index];
         sheet.require_unreserved_pivot_range(range)?;
         sheet.cells.retain(|&address, _| !range.contains(address));
         sheet.sync_table_headers(range)?;
-        sheet.require_list_inputs(range)?;
+        checks.require(sheet)?;
         docs.grid_dirty = true;
         Ok(())
     }

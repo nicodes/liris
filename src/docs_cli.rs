@@ -127,6 +127,7 @@ pub(super) const VERBS: &[&str] = &[
     "format-range",
     "read-range",
     "read-list-validation",
+    "read-list-validation-options",
     "read-highlight-rules",
     "add-highlight-rule",
     "clear-highlight-rules",
@@ -209,7 +210,7 @@ pub(super) fn spreadsheet_help() -> Value {
         "references":"Use A1 or absolute $ references on the current sheet. Refer to another sheet by its name, for example Source!A1 or 'Mira''s Café'!$B$2. Quote names with spaces or dashes and double apostrophes within quoted names. Plain names with underscores can remain unquoted. Sheet qualification also works for ranges and A1# spill references.",
         "formatting":sheet_format_help(),
         "highlights":"Add numeric conditional colors with add-highlight-rule. Inspect priority with read-highlight-rules and effective colors with read-range. Clear intersecting rules with clear-highlight-rules.",
-        "list_validation":"Use set-list-validation with a JSON array of literal choices, read-list-validation to inspect rules and saved violations, check-list-validation to test proposed input, and clear-list-validation to remove rules from a range. Stop is the default. Use Warn to retain invalid input for review.",
+        "list_validation":"Use set-list-validation with literal choices or a worksheet source range. Read saved rules and violations with read-list-validation, resolve choices with read-list-validation-options, and test prospective input with check-list-validation. Clear rules with clear-list-validation. Stop is the default. Use Warn to retain invalid input for review.",
         "computed_values":"Inspect docs.sheets to find sheets and their sparse cell maps. Use read-range for rectangular rows with null for blank cells. The range limit counts every cell in the rectangle, including blanks. Computed errors have null value and an error code. Spill children have spill_from and omit input."
     })
 }
@@ -336,6 +337,14 @@ pub(super) fn sheet_change(verb: &str, args: &[String]) -> Result<Value> {
                             .map(|values| json!(values))
                             .map_err(|error| format!("Invalid list validation choices: {error}"))?,
                     ),
+                    "--source" => {
+                        let (source, range) =
+                            value.split_once('!').unwrap_or((sheet.as_str(), value));
+                        if source.is_empty() || range.is_empty() {
+                            return Err("Expected --source [SHEET!]RANGE".into());
+                        }
+                        ("source", json!({"sheet":source,"range":range}))
+                    }
                     "--policy" if matches!(value, "stop" | "warn") => ("policy", json!(value)),
                     "--allow-blank" => (
                         "allow_blank",
@@ -349,8 +358,8 @@ pub(super) fn sheet_change(verb: &str, args: &[String]) -> Result<Value> {
                 };
                 data[name] = parsed;
             }
-            if data.get("values").is_none() {
-                return Err("Provide the list choices with --values JSON".into());
+            if data.get("values").is_some() == data.get("source").is_some() {
+                return Err("Provide either --values JSON or --source [SHEET!]RANGE".into());
             }
             Ok(data)
         }
@@ -422,6 +431,9 @@ pub(super) fn read_list_validation(
         ("read-list-validation", [sheet]) => doc.sheet_list_validation(sheet, None)?,
         ("read-list-validation", [sheet, range]) => {
             doc.sheet_list_validation(sheet, Some(range))?
+        }
+        ("read-list-validation-options", [sheet, cell]) => {
+            doc.list_validation_choices(sheet, cell)?
         }
         ("check-list-validation", [sheet, cell, flag, input]) if flag == "--input" => {
             doc.check_list_validation(sheet, cell, input)?
@@ -526,7 +538,7 @@ pub(super) const IMPORT_FORMATS: &[&str] = &[
 pub(super) const EXPORT_FORMATS: &[&str] = &[
     "txt", "md", "docx", "odt", "rtf", "pdf", "csv", "tsv", "xlsx", "xlsm",
 ];
-pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Export preserves direct bold, italic, single underline, strikethrough, RGB text and fill colors, horizontal alignment, and number, percent and dollar currency formatting. Supported live column, bar, line and area charts exchange as editable definitions. Chart styling and position are omitted. Pivot reports export as saved cells. Supported named tables retain ranges, styles, banding and emphasis. Import with --without-charts or --without-tables to skip either feature. Both options may be combined. Inline list validation with a dropdown and Stop or Warning behavior round-trips. Numeric conditional colors exchange as one rectangular range per rule, with explicit refusal of unsupported conditional formatting. Import refuses unsupported validation rules. Macros and external workbook resources are outside XLSX interchange.";
+pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Export preserves direct bold, italic, single underline, strikethrough, RGB text and fill colors, horizontal alignment, and number, percent and dollar currency formatting. Supported live column, bar, line and area charts exchange as editable definitions. Chart styling and position are omitted. Pivot reports export as saved cells. Supported named tables retain ranges, styles, banding and emphasis. Import with --without-charts or --without-tables to skip either feature. Both options may be combined. Literal and absolute range list validation with a dropdown and Stop or Warning behavior round-trips. Workbook names used by list rules resolve to their source ranges. Numeric conditional colors exchange as one rectangular range per rule, with explicit refusal of unsupported conditional formatting. Import refuses unsupported validation rules. Macros and external workbook resources are outside XLSX interchange.";
 pub(super) const IMPORT_SHEET_SCOPE: &str = "Adds a new sheet to an existing project as one undoable edit. The name defaults to its ID. Use a .csv or .tsv extension or specify --format, required for stdin. --as-text preserves fields such as 0012, 5.00, TRUE and leading apostrophes as literal text.";
 pub(super) const FIRST_SHEET_NAME: &str = "Sheet 1";
 pub(super) const DELIMITED_SCOPE: &str = "CSV and TSV import creates one editable sheet named Sheet 1 (sheet-1) and treats fields beginning with = or an apostrophe as literal text. CSV auto-detects comma, semicolon or tab and accepts a first-line sep= directive. CSV export retains the sheet’s separator. TSV always uses tab. Export writes only calculated values and errors as CRLF-terminated UTF-8 from A1 through the last used row and column. The rectangle is limited to 16,384 cells, including blanks. Export defaults to the first sheet. Use --sheet ID to select another sheet.";

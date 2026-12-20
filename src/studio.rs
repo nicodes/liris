@@ -4585,16 +4585,19 @@ impl Studio {
                     }));
                 }
                 let start = request.start.as_deref();
-                let output = match (request.clicks, request.events) {
-                    (None, Some(events)) => {
+                let output = match (request.clicks, request.events, request.steps) {
+                    (None, Some(events), None) => {
                         crate::canvas::preview_prototype_events(&snapshot, start, &events)
                     }
-                    (Some(clicks), None) => {
+                    (Some(clicks), None, None) => {
                         crate::canvas::preview_prototype(&snapshot, start, &clicks)
+                    }
+                    (None, None, Some(steps)) => {
+                        crate::canvas::preview_prototype_steps(&snapshot, start, &steps)
                     }
                     _ => {
                         return Err(ApiError::invalid(
-                            "Provide exactly one of clicks or events for a prototype preview.",
+                            "Provide exactly one of clicks, events or steps for a prototype preview.",
                         ));
                     }
                 }
@@ -4766,6 +4769,8 @@ struct PrototypeRequest {
     clicks: Option<Vec<String>>,
     #[serde(default, deserialize_with = "present_sequence")]
     events: Option<Vec<liris::PrototypeEvent>>,
+    #[serde(default, deserialize_with = "present_sequence")]
+    steps: Option<Vec<liris::PrototypeStep>>,
 }
 
 fn present_sequence<'de, T, D>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
@@ -8390,6 +8395,42 @@ where
                     })?;
                 return blocking(move || studio.mesh(project.as_deref(), revision, output, slot))
                     .await;
+            }
+            if endpoint == "list-validation-options" {
+                let (revision, mut fields) =
+                    revision_query_fields(parts.uri.query(), "List validation options")?;
+                let invalid =
+                    || ApiError::invalid("List options require revision=N, sheet=ID and cell=A1");
+                let sheet = fields
+                    .remove("sheet")
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(invalid)?;
+                let cell = fields
+                    .remove("cell")
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(invalid)?;
+                if !fields.is_empty() {
+                    return Err(invalid());
+                }
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    let (_, path) = studio.map_project(project.as_deref())?;
+                    let snapshot = ProjectFile::new(path)
+                        .read()
+                        .map_err(ApiError::unavailable)?;
+                    if snapshot.revision != revision {
+                        return Err(ApiError::edit(ProjectError::Conflict {
+                            current_revision: snapshot.revision,
+                        }));
+                    }
+                    let mut options = snapshot
+                        .document
+                        .list_validation_choices(&sheet, &cell)
+                        .map_err(render_error)?;
+                    options["revision"] = json!(revision);
+                    Ok(json_reply(StatusCode::OK, options))
+                })
+                .await;
             }
             if endpoint == "chart.svg" {
                 let (revision, mut fields) =

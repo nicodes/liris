@@ -17,6 +17,7 @@ use super::{
 pub const PROTOTYPE_MAX_EVENTS: usize = 128;
 pub const PROTOTYPE_MAX_CLICKS: usize = PROTOTYPE_MAX_EVENTS;
 pub const PROTOTYPE_MAX_INTERACTIONS: usize = 4096;
+pub const PROTOTYPE_MAX_DELAY_MS: u32 = 600_000;
 
 #[derive(
     Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
@@ -27,6 +28,7 @@ pub enum Trigger {
     Click,
     Hover,
     Press,
+    Delay,
 }
 
 impl Trigger {
@@ -38,8 +40,42 @@ impl Trigger {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrototypeEvent {
+    #[serde(deserialize_with = "deserialize_input_trigger")]
     pub trigger: Trigger,
     pub id: String,
+}
+
+fn deserialize_input_trigger<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Trigger, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    enum Input {
+        Click,
+        Hover,
+        Press,
+    }
+
+    Ok(match Input::deserialize(input)? {
+        Input::Click => Trigger::Click,
+        Input::Hover => Trigger::Hover,
+        Input::Press => Trigger::Press,
+    })
+}
+
+/// An input on the displayed board, or an explicit advance of prototype time.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum PrototypeStep {
+    Wait {
+        wait_ms: u32,
+    },
+    Input {
+        trigger: Trigger,
+        id: String,
+        #[serde(default)]
+        elapsed_ms: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -56,6 +92,8 @@ pub(super) struct Interaction {
     pub(super) id: String,
     pub(super) trigger: Trigger,
     pub(super) action: Action,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) delay_ms: Option<u32>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -71,6 +109,17 @@ impl Interaction {
         }
         if !layers.contains(self.id.as_str()) {
             return Err(format!("unknown interaction layer {:?}", self.id));
+        }
+        match (self.trigger, self.delay_ms) {
+            (Trigger::Delay, Some(1..=PROTOTYPE_MAX_DELAY_MS))
+            | (Trigger::Hover | Trigger::Press, Some(0..=PROTOTYPE_MAX_DELAY_MS))
+            | (Trigger::Click | Trigger::Hover | Trigger::Press, None) => {}
+            (Trigger::Click, Some(_)) => return Err("Click actions do not take a delay".into()),
+            _ => {
+                return Err(format!(
+                    "Prototype delay must be between 1 and {PROTOTYPE_MAX_DELAY_MS} milliseconds"
+                ));
+            }
         }
         match (self.action, self.target.as_deref()) {
             (Action::Navigate, Some(target)) if boards.contains(target) => Ok(()),
@@ -95,10 +144,102 @@ struct Hotspot<'a> {
     trigger: Trigger,
     action: Action,
     #[serde(skip_serializing_if = "Option::is_none")]
+    delay_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<&'a str>,
 }
 
 type Routes<'a> = HashMap<&'a str, Vec<Hotspot<'a>>>;
+
+struct Replay<'a, 'r> {
+    routes: &'r Routes<'a>,
+    board: &'a str,
+    history: Vec<&'a str>,
+    pending: Vec<(u32, &'r Hotspot<'a>)>,
+    elapsed: u32,
+    events: usize,
+}
+
+impl<'a, 'r> Replay<'a, 'r> {
+    fn hits(&self) -> &'r [Hotspot<'a>] {
+        self.routes.get(self.board).map_or(&[][..], Vec::as_slice)
+    }
+
+    fn arm_board(&mut self) {
+        self.pending = self
+            .hits()
+            .iter()
+            .filter(|hit| hit.trigger == Trigger::Delay)
+            .map(|hit| (self.elapsed + hit.delay_ms.unwrap_or(0), hit))
+            .collect();
+    }
+
+    fn fire(&mut self, hit: &Hotspot<'a>) {
+        self.events += 1;
+        let previous = self.board;
+        if let Some(target) = hit.target {
+            self.history.push(self.board);
+            self.board = target;
+        } else if let Some(prior) = self.history.pop() {
+            self.board = prior;
+        }
+        if self.board != previous {
+            self.arm_board();
+        }
+        if self.events >= PROTOTYPE_MAX_EVENTS {
+            self.pending.clear();
+        }
+    }
+
+    fn advance(&mut self, wait_ms: u32) -> Result<(), String> {
+        if wait_ms > PROTOTYPE_MAX_DELAY_MS {
+            return Err(format!(
+                "Prototype wait must be at most {PROTOTYPE_MAX_DELAY_MS} milliseconds"
+            ));
+        }
+        let until = self.elapsed + wait_ms;
+        while let Some((index, &(due, hit))) = self
+            .pending
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, (due, _))| *due)
+        {
+            if due > until {
+                break;
+            }
+            self.pending.remove(index);
+            self.elapsed = due;
+            self.fire(hit);
+        }
+        self.elapsed = until;
+        Ok(())
+    }
+
+    fn input(&mut self, trigger: Trigger, id: &str, index: usize) -> Result<(), String> {
+        let kind = match trigger {
+            Trigger::Click => "click",
+            Trigger::Hover => "hover",
+            Trigger::Press => "press",
+            Trigger::Delay => return Err("Advance prototype time to fire delayed triggers".into()),
+        };
+        let hit = self
+            .hits()
+            .iter()
+            .find(|hit| hit.trigger == trigger && hit.id == id)
+            .ok_or_else(|| {
+                format!(
+                    "{kind} {index}: inactive or unknown hotspot {id:?} on artboard {:?}",
+                    self.board
+                )
+            })?;
+        if let Some(delay) = hit.delay_ms.filter(|delay| *delay > 0) {
+            self.pending.push((self.elapsed + delay, hit));
+        } else {
+            self.fire(hit);
+        }
+        Ok(())
+    }
+}
 
 impl Document {
     pub(super) fn validate_interactions(&self, layers: &HashSet<&str>) -> Result<(), String> {
@@ -188,10 +329,18 @@ impl Document {
                 "prototype preview allows at most {PROTOTYPE_MAX_CLICKS} clicks"
             ));
         }
-        self.replay_prototype(start, clicks.iter().map(|id| (Trigger::Click, id.as_str())))
+        let steps = clicks
+            .iter()
+            .map(|id| PrototypeStep::Input {
+                trigger: Trigger::Click,
+                id: id.clone(),
+                elapsed_ms: 0,
+            })
+            .collect::<Vec<_>>();
+        self.replay_prototype(start, &steps, false)
     }
 
-    /// Replays explicit hotspot events in order, without writing project state.
+    /// Replays explicit hotspot events without advancing prototype time.
     pub fn preview_prototype_events(
         &self,
         start: Option<&str>,
@@ -202,60 +351,83 @@ impl Document {
                 "prototype preview allows at most {PROTOTYPE_MAX_EVENTS} events"
             ));
         }
-        self.replay_prototype(
-            start,
-            events
-                .iter()
-                .map(|event| (event.trigger, event.id.as_str())),
-        )
+        let steps = events
+            .iter()
+            .map(|event| PrototypeStep::Input {
+                trigger: event.trigger,
+                id: event.id.clone(),
+                elapsed_ms: 0,
+            })
+            .collect::<Vec<_>>();
+        self.replay_prototype(start, &steps, false)
     }
 
-    fn replay_prototype<'a>(
+    /// Replays input and explicit elapsed time without writing project state.
+    pub fn preview_prototype_steps(
         &self,
         start: Option<&str>,
-        events: impl ExactSizeIterator<Item = (Trigger, &'a str)>,
+        steps: &[PrototypeStep],
     ) -> Result<Value, String> {
-        let artboards = self.artboards();
-        let mut board = start.map_or(Ok(&artboards[0]), |start| find_board(&artboards, start))?;
-        if self.interactions.is_empty() && events.len() == 0 {
-            return Ok(json!({"board":board.id,"history":[],"hotspots":[]}));
+        self.replay_prototype(start, steps, true)
+    }
+
+    fn replay_prototype(
+        &self,
+        start: Option<&str>,
+        steps: &[PrototypeStep],
+        timed: bool,
+    ) -> Result<Value, String> {
+        if steps.len() > PROTOTYPE_MAX_EVENTS {
+            return Err(format!(
+                "prototype preview allows at most {PROTOTYPE_MAX_EVENTS} steps"
+            ));
         }
+        let artboards = self.artboards();
+        let initial = start.map_or(Ok(&artboards[0]), |start| find_board(&artboards, start))?;
         let boards: HashMap<_, _> = artboards
             .iter()
             .map(|board| (board.id.as_str(), board))
             .collect();
         let routes = self.prototype_routes(&boards)?;
-        let hotspots =
-            |board: &Artboard| routes.get(board.id.as_str()).map_or(&[][..], Vec::as_slice);
-        let mut history: Vec<&Artboard> = Vec::new();
-        for (index, (trigger, id)) in events.enumerate() {
-            let hotspot = hotspots(board)
-                .iter()
-                .find(|hotspot| hotspot.id == id && hotspot.trigger == trigger)
-                .ok_or_else(|| {
-                    let kind = match trigger {
-                        Trigger::Click => "click",
-                        Trigger::Hover => "hover",
-                        Trigger::Press => "press",
-                    };
-                    format!(
-                        "{kind} {}: inactive or unknown hotspot {id:?} on artboard {:?}",
-                        index + 1,
-                        board.id
-                    )
-                })?;
-            if let Some(target) = hotspot.target {
-                history.push(board);
-                board = boards[target];
-            } else if let Some(previous) = history.pop() {
-                board = previous;
+        let mut replay = Replay {
+            routes: &routes,
+            board: &initial.id,
+            history: Vec::new(),
+            pending: Vec::new(),
+            elapsed: 0,
+            events: 0,
+        };
+        replay.arm_board();
+        for (index, step) in steps.iter().enumerate() {
+            match step {
+                PrototypeStep::Wait { wait_ms } => replay.advance(*wait_ms)?,
+                PrototypeStep::Input {
+                    trigger,
+                    id,
+                    elapsed_ms,
+                } => {
+                    replay.advance(*elapsed_ms)?;
+                    if replay.events == PROTOTYPE_MAX_EVENTS {
+                        break;
+                    }
+                    replay.input(*trigger, id, index + 1)?;
+                }
             }
         }
-        Ok(json!({
-            "board":board.id,
-            "history":history.iter().map(|board| &board.id).collect::<Vec<_>>(),
-            "hotspots":hotspots(board),
-        }))
+        let mut result =
+            json!({"board":replay.board,"history":replay.history,"hotspots":replay.hits()});
+        if timed {
+            result["elapsed_ms"] = json!(replay.elapsed);
+            result["event_count"] = json!(replay.events);
+            result["next_delay_ms"] = json!(
+                replay
+                    .pending
+                    .iter()
+                    .map(|(due, _)| due.saturating_sub(replay.elapsed))
+                    .min()
+            );
+        }
+        Ok(result)
     }
 
     fn prototype_routes<'a>(
@@ -291,6 +463,7 @@ impl Document {
                         height: clipped.max[1] - clipped.min[1],
                         trigger: interaction.trigger,
                         action: interaction.action,
+                        delay_ms: interaction.delay_ms,
                         target: interaction.target.as_deref(),
                     },
                 ));

@@ -3,7 +3,11 @@ use std::collections::HashSet;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::{Value, json};
 
-use super::{Address, Document, GRID_MAX_CELLS, Range, Scalar, Sheet, evaluate, validate_input};
+use super::{
+    Address, CalculatedCells, Document, GRID_MAX_CELLS, Range, Scalar, Sheet, evaluate,
+    validate_input,
+};
+use crate::{docs::Docs, present};
 
 pub(super) const MAX_RULES: usize = 64;
 const MAX_VALUES: usize = 64;
@@ -25,7 +29,18 @@ pub(super) struct ListRule {
         deserialize_with = "deserialize_range"
     )]
     pub(super) range: Range,
-    pub(super) values: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) values: Option<Vec<String>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) source: Option<ListSource>,
     pub(super) allow_blank: bool,
     pub(super) policy: Policy,
 }
@@ -36,11 +51,35 @@ pub(crate) struct SetListValidation {
     sheet: String,
     #[serde(deserialize_with = "deserialize_range")]
     range: Range,
-    values: Vec<String>,
+    #[serde(default, deserialize_with = "present")]
+    values: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "present")]
+    source: Option<ListSource>,
     #[serde(default = "allow_blank")]
     allow_blank: bool,
     #[serde(default)]
     policy: Policy,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ListSource {
+    pub(super) sheet: String,
+    #[serde(
+        serialize_with = "serialize_range",
+        deserialize_with = "deserialize_range"
+    )]
+    pub(super) range: Range,
+}
+
+impl ListSource {
+    fn validate(&self) -> Result<(), String> {
+        self.range.check_size()?;
+        if self.range.start.row() != self.range.end.row() && self.range.cols() != 1 {
+            return Err("A list validation source must be a single row or column".into());
+        }
+        Ok(())
+    }
 }
 
 fn allow_blank() -> bool {
@@ -58,10 +97,19 @@ fn deserialize_range<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Range
 impl ListRule {
     fn validate(&self) -> Result<(), String> {
         self.range.check_size()?;
+        let values = match (&self.values, &self.source) {
+            (Some(values), None) => values,
+            (None, Some(source)) => return source.validate(),
+            _ => {
+                return Err(
+                    "Provide either literal values or a source range for list validation".into(),
+                );
+            }
+        };
         let mut distinct = HashSet::new();
-        if self.values.is_empty()
-            || self.values.len() > MAX_VALUES
-            || self.values.iter().any(|value| {
+        if values.is_empty()
+            || values.len() > MAX_VALUES
+            || values.iter().any(|value| {
                 value.trim().is_empty()
                     || value.contains([',', '"'])
                     || value
@@ -74,12 +122,11 @@ impl ListRule {
                 "A list validation rule requires 1 to {MAX_VALUES} distinct, nonblank choices without commas, quotes or control characters"
             ));
         }
-        let size = self
-            .values
+        let size = values
             .iter()
             .map(|value| value.encode_utf16().count())
             .sum::<usize>()
-            + self.values.len()
+            + values.len()
             - 1;
         if size > MAX_LIST_LENGTH {
             return Err(format!(
@@ -89,25 +136,96 @@ impl ListRule {
         Ok(())
     }
 
-    fn accepts(&self, input: &str) -> bool {
-        if input.is_empty() {
-            return self.allow_blank;
+    fn choices(&self, sheets: &[Sheet], calculated: Option<&[CalculatedCells]>) -> Vec<ListChoice> {
+        if let Some(values) = &self.values {
+            return values
+                .iter()
+                .map(|value| ListChoice::text(value.clone()))
+                .collect();
         }
+        let Some(source) = &self.source else {
+            return Vec::new();
+        };
+        let cells = calculated.and_then(|grid| {
+            sheets
+                .iter()
+                .position(|sheet| sheet.id == source.sheet)
+                .and_then(|index| grid.get(index))
+        });
+        let Some(cells) = cells else {
+            return Vec::new();
+        };
+        source
+            .range
+            .cells()
+            .filter_map(|address| {
+                let cell = cells.get(&address)?;
+                if let Some(error) = cell.error {
+                    return Some(ListChoice::text(error.text().to_owned()));
+                }
+                let value = scalar_text(&cell.value)?;
+                Some(if matches!(&cell.value, Scalar::Text(_)) {
+                    ListChoice::text(value)
+                } else {
+                    ListChoice {
+                        input: value.clone(),
+                        value,
+                    }
+                })
+            })
+            .filter(|choice| validate_input(&choice.input).is_ok())
+            .collect()
+    }
+
+    fn check(&self, sheets: &[Sheet], calculated: Option<&[CalculatedCells]>) -> ChoiceCheck {
+        ChoiceCheck {
+            values: self
+                .choices(sheets, calculated)
+                .into_iter()
+                .map(|choice| choice.value.to_ascii_lowercase())
+                .collect(),
+            allow_blank: self.allow_blank,
+        }
+    }
+}
+
+fn scalar_text(value: &Scalar) -> Option<String> {
+    match value {
+        Scalar::Number(number) => Some(number.to_string()),
+        Scalar::Text(text) if !text.is_empty() => Some(text.to_string()),
+        Scalar::Bool(value) => Some(if *value { "TRUE" } else { "FALSE" }.into()),
+        Scalar::Text(_) | Scalar::Empty => None,
+    }
+}
+
+#[derive(Serialize)]
+struct ListChoice {
+    value: String,
+    input: String,
+}
+
+impl ListChoice {
+    fn text(value: String) -> Self {
+        Self {
+            input: format!("'{value}"),
+            value,
+        }
+    }
+}
+
+struct ChoiceCheck {
+    values: HashSet<String>,
+    allow_blank: bool,
+}
+
+impl ChoiceCheck {
+    fn accepts(&self, input: &str) -> bool {
         if input.starts_with('=') {
             return false;
         }
-        let matches = |text: &str| {
-            self.values
-                .iter()
-                .any(|value| value.eq_ignore_ascii_case(text))
-        };
-        match evaluate::literal(input) {
-            Scalar::Number(value) => matches(&value.to_string()),
-            Scalar::Text(value) if value.is_empty() => self.allow_blank,
-            Scalar::Text(value) => matches(&value),
-            Scalar::Bool(value) => matches(if value { "TRUE" } else { "FALSE" }),
-            Scalar::Empty => self.allow_blank,
-        }
+        scalar_text(&evaluate::literal(input)).map_or(self.allow_blank, |text| {
+            self.values.contains(&text.to_ascii_lowercase())
+        })
     }
 }
 
@@ -183,6 +301,25 @@ pub(super) fn validate_rules(rules: &[ListRule]) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn validate_sources(sheets: &[Sheet]) -> Result<(), String> {
+    for sheet in sheets {
+        for rule in &sheet.list_validation {
+            if let Some(source) = &rule.source {
+                if !sheets.iter().any(|sheet| sheet.id == source.sheet) {
+                    return Err(format!(
+                        "Unknown validation source sheet {:?}",
+                        source.sheet
+                    ));
+                }
+                if source.sheet == sheet.id && intersection(rule.range, source.range).is_some() {
+                    return Err("The list validation source and destination cannot overlap".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Sheet {
     fn replace_validation(&mut self, range: Range, rule: Option<ListRule>) -> Result<(), String> {
         let mut rules: Vec<_> = self
@@ -204,7 +341,12 @@ impl Sheet {
         Ok(())
     }
 
-    pub(super) fn invalid_list_cells(&self, range: Option<Range>) -> Vec<Address> {
+    pub(super) fn invalid_list_cells(
+        &self,
+        range: Option<Range>,
+        sheets: &[Sheet],
+        calculated: Option<&[CalculatedCells]>,
+    ) -> Vec<Address> {
         let mut invalid = Vec::new();
         for rule in &self.list_validation {
             let Some(range) =
@@ -212,15 +354,16 @@ impl Sheet {
             else {
                 continue;
             };
+            let check = rule.check(sheets, calculated);
             if rule.allow_blank {
                 invalid.extend(self.cells.range(range.start..=range.end).filter_map(
                     |(&address, input)| {
-                        (range.contains(address) && !rule.accepts(input)).then_some(address)
+                        (range.contains(address) && !check.accepts(input)).then_some(address)
                     },
                 ));
             } else {
                 invalid.extend(range.cells().filter(|address| {
-                    !rule.accepts(
+                    !check.accepts(
                         self.cells
                             .get(address)
                             .map(String::as_str)
@@ -232,19 +375,17 @@ impl Sheet {
         invalid.sort_unstable();
         invalid
     }
+}
 
-    pub(super) fn require_list_inputs(&self, changed: Range) -> Result<(), String> {
-        for rule in self
-            .list_validation
-            .iter()
-            .filter(|rule| rule.policy == Policy::Stop)
-        {
-            let Some(range) = intersection(changed, rule.range) else {
-                continue;
-            };
-            if let Some(address) = range.cells().find(|address| {
-                !rule.accepts(
-                    self.cells
+pub(super) struct ListChecks(Vec<(Range, Range, ChoiceCheck)>);
+
+impl ListChecks {
+    pub(super) fn require(&self, sheet: &Sheet) -> Result<(), String> {
+        for (destination, changed, check) in &self.0 {
+            if let Some(address) = changed.cells().find(|address| {
+                !check.accepts(
+                    sheet
+                        .cells
                         .get(address)
                         .map(String::as_str)
                         .unwrap_or_default(),
@@ -252,7 +393,7 @@ impl Sheet {
             }) {
                 return Err(format!(
                     "Cell {address} must match the list validation choices for {}",
-                    rule.range.canonical()
+                    destination.canonical()
                 ));
             }
         }
@@ -260,15 +401,55 @@ impl Sheet {
     }
 }
 
+impl Docs {
+    pub(super) fn list_checks(
+        &mut self,
+        index: usize,
+        changed: Range,
+        recalculations: &mut usize,
+    ) -> Result<ListChecks, String> {
+        let needs_source = self.sheets[index].list_validation.iter().any(|rule| {
+            rule.policy == Policy::Stop
+                && rule.source.is_some()
+                && intersection(rule.range, changed).is_some()
+        });
+        let calculated = if needs_source {
+            self.calculate_grid_intermediate(recalculations, "Range-backed list validation")?;
+            Some(self.calculated_grid()?)
+        } else {
+            None
+        };
+        // Capture choices before applying the destination edit, including any pending source edits.
+        Ok(ListChecks(
+            self.sheets[index]
+                .list_validation
+                .iter()
+                .filter(|rule| rule.policy == Policy::Stop)
+                .filter_map(|rule| {
+                    intersection(rule.range, changed)
+                        .map(|changed| (rule.range, changed, rule.check(&self.sheets, calculated)))
+                })
+                .collect(),
+        ))
+    }
+}
+
 impl Document {
     pub(crate) fn set_list_validation(&mut self, edit: SetListValidation) -> Result<(), String> {
         let docs = self.docs_mut()?;
         let index = docs.sheet_index(&edit.sheet)?;
+        if let Some(source) = &edit.source {
+            docs.sheet_index(&source.sheet)?;
+            if source.sheet == edit.sheet && intersection(edit.range, source.range).is_some() {
+                return Err("The list validation source and destination cannot overlap".into());
+            }
+        }
         docs.sheets[index].replace_validation(
             edit.range,
             Some(ListRule {
                 range: edit.range,
                 values: edit.values,
+                source: edit.source,
                 allow_blank: edit.allow_blank,
                 policy: edit.policy,
             }),
@@ -295,7 +476,7 @@ impl Document {
         Ok(json!({
             "sheet": id,
             "rules": rules,
-            "invalid": sheet.invalid_list_cells(range),
+            "invalid": sheet.invalid_list_cells(range, &docs.sheets, docs.calculated_grid().ok()),
         }))
     }
 
@@ -314,17 +495,54 @@ impl Document {
             .list_validation
             .iter()
             .find(|rule| rule.range.contains(address));
-        let valid = rule.is_none_or(|rule| rule.accepts(input));
+        let calculated = if rule.is_some_and(|rule| rule.source.is_some()) {
+            Some(docs.calculated_grid()?)
+        } else {
+            None
+        };
+        let valid = rule.is_none_or(|rule| rule.check(&docs.sheets, calculated).accepts(input));
         Ok(json!({"sheet":id,"cell":address,"valid":valid,"rule":rule}))
+    }
+
+    /// Retrieves the current ordered choices for an active cell.
+    pub fn list_validation_choices(&self, id: &str, cell: &str) -> Result<Value, String> {
+        let address = Address::parse(cell)?;
+        let docs = self.docs.as_ref().ok_or("document has no Docs sheets")?;
+        let sheet = &docs.sheets[docs.sheet_index(id)?];
+        let rule = sheet
+            .list_validation
+            .iter()
+            .find(|rule| rule.range.contains(address));
+        let choices = if let Some(rule) = rule {
+            let calculated = if rule.source.is_some() {
+                Some(docs.calculated_grid()?)
+            } else {
+                None
+            };
+            rule.choices(&docs.sheets, calculated)
+        } else {
+            Vec::new()
+        };
+        Ok(json!({"sheet":id,"cell":address,"rule":rule,"choices":choices}))
     }
 
     /// Summarizes saved list-validation issues for edit responses.
     pub fn list_validation_issues(&self) -> Vec<Value> {
-        self.docs
+        let Some(docs) = &self.docs else {
+            return Vec::new();
+        };
+        if docs
+            .sheets
             .iter()
-            .flat_map(|docs| &docs.sheets)
+            .all(|sheet| sheet.list_validation.is_empty())
+        {
+            return Vec::new();
+        }
+        let calculated = docs.calculated_grid().ok();
+        docs.sheets
+            .iter()
             .filter_map(|sheet| {
-                let invalid = sheet.invalid_list_cells(None);
+                let invalid = sheet.invalid_list_cells(None, &docs.sheets, calculated);
                 (!invalid.is_empty()).then(|| {
                     json!({
                         "sheet": sheet.id,

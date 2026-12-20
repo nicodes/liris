@@ -16430,6 +16430,52 @@ fn studio_docs_paragraph_comparison_guards_reviewed_selections_and_preserves_con
 }
 
 #[test]
+fn studio_range_list_validation_options_guard_revision_and_destination() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"add_sheet","id":"orders","name":"Orders"},
+        {"op":"add_sheet","id":"stock","name":"Stock"},
+        {"op":"set_range","sheet":"stock","start":"A1","values":[["Ready"],["Hold"],[12]]},
+        {"op":"set_list_validation","sheet":"orders","range":"A1:A3","source":{"sheet":"stock","range":"A1:A3"}}
+    ]})).assert_status(200);
+    let url = "/list-validation-options?revision=1&sheet=orders&cell=A1";
+    let response = studio.get(url);
+    response.assert_status(200);
+    assert_eq!(response.json()["revision"], 1);
+    assert_eq!(
+        response.json()["choices"],
+        json!([
+            {"value":"Ready","input":"'Ready"},
+            {"value":"Hold","input":"'Hold"},
+            {"value":"12","input":"12"}
+        ])
+    );
+    studio
+        .get("/list-validation-options?revision=0&sheet=orders&cell=A1")
+        .assert_status(409);
+    studio
+        .get("/list-validation-options?revision=1&sheet=orders&cell=A1&cell=A2")
+        .assert_status(400);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[
+                {"op":"set_cell","sheet":"stock","cell":"A1","input":"Sent"}
+            ]}),
+        )
+        .assert_status(200);
+    studio.get(url).assert_status(409);
+    let updated = studio
+        .get("/list-validation-options?revision=2&sheet=orders&cell=A1")
+        .json();
+    assert_eq!(updated["choices"][0]["value"], "Sent");
+    assert_eq!(updated["sheet"], "orders");
+    assert_eq!(updated["cell"], "A1");
+}
+
+#[test]
 fn frame_rate_studio_guards_fraction_input_and_persists_numeric_timeline() {
     let workspace = Workspace::new();
     workspace.new_project("main.json");

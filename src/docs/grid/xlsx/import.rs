@@ -108,6 +108,15 @@ impl Document {
             return Err("external XLSX workbook links are unsupported".into());
         }
         let sheets = child(root, ns, "sheets")?.ok_or("XLSX workbook lacks sheets")?;
+        let validation_sources = super::validation::ImportSources::new(
+            sheets
+                .children()
+                .filter(Node::is_element)
+                .map(|sheet| sheet.attribute("name").unwrap_or_default().to_owned())
+                .collect(),
+            child(root, ns, "definedNames")?,
+            ns,
+        );
         let mut strings_parts = parts.values().filter(|part| part.kind == "sharedStrings");
         let strings = match strings_parts.next() {
             Some(part) => shared_strings(&package.read(&part.target, MAX_PART)?, ns)?,
@@ -179,8 +188,8 @@ impl Document {
                 &strings,
                 &styles,
                 &mut totals,
-                !without_charts,
-                !without_tables,
+                (!without_charts, !without_tables),
+                validation_sources.site(index),
             )
             .map_err(|error| format!("XLSX sheet {name:?}: {error}"))?;
             let sheet = &mut document.docs.as_mut().expect("new Docs project").sheets[index];

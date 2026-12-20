@@ -687,6 +687,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "SHEET [RANGE]",
             "story.json orders C2:C12".into(),
         ),
+        "read-list-validation-options" => (
+            vec![argument("sheet", "sheet-id", true), argument("cell", "cell-address", true)],
+            vec![],
+            "SHEET CELL",
+            "story.json orders C2".into(),
+        ),
         "check-list-validation" => (
             vec![argument("sheet", "sheet-id", true), argument("cell", "cell-address", true)],
             vec![option("input", "cell-input-string", true)],
@@ -695,8 +701,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "set-list-validation" => (
             vec![argument("sheet", "sheet-id", true), argument("range", "cell-range", true)],
-            vec![option("values", "literal-strings-json", true), option("policy", "stop|warn", false), option("allow-blank", "true|false", false)],
-            "SHEET RANGE --values JSON [--policy stop|warn] [--allow-blank BOOL]",
+            vec![option("values", "literal-strings-json", false), option("source", "worksheet-id-and-cell-range", false), option("policy", "stop|warn", false), option("allow-blank", "true|false", false)],
+            "SHEET RANGE (--values JSON | --source [SHEET!]RANGE) [--policy stop|warn] [--allow-blank BOOL]",
             r#"story.json orders C2:C12 --values '["Ready","Hold"]' --if-revision 2"#.into(),
         ),
         "add-highlight-rule" => (
@@ -1669,18 +1675,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "set-interaction" => (
             vec![layer()],
-            vec![option("board","board-id",true),option("trigger","click|hover|press",false),option("target","board-id",false),json!({"name":"--back","type":"switch","required":false})],
-            "ID --board BOARD [--trigger click|hover|press] (--target BOARD | --back)",
+            vec![option("board","board-id",true),option("trigger","click|hover|press|delay",false),option("target","board-id",false),option("delay-ms","milliseconds",false),json!({"name":"--back","type":"switch","required":false})],
+            "ID --board BOARD [--trigger click|hover|press|delay] [--delay-ms MS] (--target BOARD | --back)",
             "drawing.json open --board main --target detail".into(),
         ),
         "clear-interaction" => (
-            vec![layer()], vec![option("board","board-id",true),option("trigger","click|hover|press",false)],
-            "ID --board BOARD [--trigger click|hover|press]", "drawing.json open --board main".into(),
+            vec![layer()], vec![option("board","board-id",true),option("trigger","click|hover|press|delay",false)],
+            "ID --board BOARD [--trigger click|hover|press|delay]", "drawing.json open --board main".into(),
         ),
         "preview" => (
             vec![],
-            std::iter::once(option("start","board-id",false)).chain(["--click","--hover","--press"].map(|name| json!({"name":name,"type":"layer-id","required":false,"repeatable":true,"maximum_count":liris::PROTOTYPE_MAX_EVENTS}))).collect(),
-            "[--start BOARD] [--click ID | --hover ID | --press ID]...",
+            std::iter::once(option("start","board-id",false)).chain(["--click","--hover","--press"].map(|name| json!({"name":name,"type":"layer-id","required":false,"repeatable":true,"maximum_count":liris::PROTOTYPE_MAX_EVENTS}))).chain(std::iter::once(json!({"name":"--wait","type":"milliseconds","required":false,"repeatable":true,"maximum":liris::PROTOTYPE_MAX_DELAY_MS}))).collect(),
+            "[--start BOARD] [--click ID | --hover ID | --press ID | --wait MS]...",
             "drawing.json --start main --click open --click home".into(),
         ),
         "export-prototype" => (
@@ -2860,11 +2866,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             }
         }
         "read-list-validation"
+        | "read-list-validation-options"
         | "check-list-validation"
         | "set-list-validation"
         | "clear-list-validation" => {
             description["behavior"] = json!(
-                "Inline list choices match literal cell values without ASCII case sensitivity. Stop rejects an invalid edit. Warn allows the edit and reports saved violations. Changing rules leaves values, formulas and styles intact."
+                "Choices match without ASCII case sensitivity. Range sources resolve calculated values in worksheet order, skip empty cells and offer error values as text. Stop rejects invalid edits, and Warn reports saved violations."
             );
         }
         "add-pivot" | "set-pivot" | "refresh-pivot" | "remove-pivot" | "read-pivot"
@@ -5676,6 +5683,7 @@ fn run() -> Result<Option<Value>> {
             | "boards"
             | "read-range"
             | "read-list-validation"
+            | "read-list-validation-options"
             | "read-highlight-rules"
             | "check-list-validation"
     );
@@ -5787,7 +5795,7 @@ fn run() -> Result<Option<Value>> {
             "photos" => photo::library::read(&snapshot, args).map(Some),
             "read-smart" | "export-smart" => photo::read_smart(&snapshot, &op, args),
             "font-collections" => fonts_cli::collections(&snapshot, args).map(Some),
-            "read-list-validation" | "check-list-validation" => {
+            "read-list-validation" | "read-list-validation-options" | "check-list-validation" => {
                 docs_cli::read_list_validation(&snapshot, &op, args).map(Some)
             }
             "read-highlight-rules" => docs_cli::read_highlight_rules(&snapshot, args).map(Some),

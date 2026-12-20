@@ -575,9 +575,9 @@ mod tests {
     #[test]
     fn exports_calculated_values_and_rejects_dense_sparse_expansion() {
         let mut doc = Document::from_delimited(b"2\t3\n", Delimiter::Tsv, "Table").unwrap();
-        doc.set_cell(FIRST_SHEET_ID, "A2", "=A1*B1".to_owned())
+        doc.set_cell(FIRST_SHEET_ID, "A2", "=A1*B1".to_owned(), &mut 0)
             .unwrap();
-        doc.set_cell(FIRST_SHEET_ID, "B2", "=1/0".to_owned())
+        doc.set_cell(FIRST_SHEET_ID, "B2", "=1/0".to_owned(), &mut 0)
             .unwrap();
         doc.docs.as_mut().unwrap().calculate_grid().unwrap();
         assert_eq!(
@@ -586,7 +586,7 @@ mod tests {
         );
         let cells = &doc.docs.as_ref().unwrap().calculated_grid().unwrap()[0];
         assert!(write_sheet(cells, b',', 7).is_err());
-        doc.set_cell(FIRST_SHEET_ID, "IV65536", "last".to_owned())
+        doc.set_cell(FIRST_SHEET_ID, "IV65536", "last".to_owned(), &mut 0)
             .unwrap();
         doc.docs.as_mut().unwrap().calculate_grid().unwrap();
         assert!(doc.export_delimited(Delimiter::Tsv, None).is_err());

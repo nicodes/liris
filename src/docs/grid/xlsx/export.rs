@@ -68,7 +68,10 @@ impl Document {
             plain_xml(&mut workbook, name);
             write!(workbook, r#"" sheetId="{number}" r:id="rId{number}"/>"#).unwrap();
         }
-        workbook.push_str(r#"</sheets><calcPr calcId="191029"/></workbook>"#);
+        workbook.push_str("</sheets>");
+        let validation_sources = super::validation::ExportSources::new(&docs.sheets);
+        validation_sources.write_names(&mut workbook, &docs.sheets)?;
+        workbook.push_str(r#"<calcPr calcId="191029"/></workbook>"#);
 
         let workbook_type = if xlsm {
             "application/vnd.ms-excel.sheet.macroEnabled.main+xml".to_owned()
@@ -91,6 +94,7 @@ impl Document {
                 sheet,
                 &mut styles,
                 macros.and_then(|macros| macros.sheet_code(index)),
+                &validation_sources,
             )?;
             has_dynamic |= dynamic;
             entry(
@@ -233,6 +237,7 @@ fn worksheet<'a>(
     sheet: &'a Sheet,
     style_table: &mut Styles<'a>,
     code_name: Option<&str>,
+    validation_sources: &super::validation::ExportSources<'_>,
 ) -> Result<(String, bool), String> {
     let sheet_name = &sheet.name;
     let styles = &sheet.styles;
@@ -315,7 +320,7 @@ fn worksheet<'a>(
         let style = style_table.add_differential(&rule.colors);
         super::conditional::write_rule(&mut xml, rule, index + 1, style);
     }
-    super::validation::write(&mut xml, &sheet.list_validation)?;
+    super::validation::write(&mut xml, sheet, validation_sources)?;
     if has_drawing {
         xml.push_str(r#"<drawing r:id="rId1"/>"#);
     }

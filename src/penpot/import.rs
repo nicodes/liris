@@ -1191,6 +1191,7 @@ impl Build {
                     board: board.clone(),
                     id: id.clone(),
                     trigger: Trigger::Click,
+                    delay_ms: None,
                     action,
                     target,
                 });

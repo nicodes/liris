@@ -32439,6 +32439,215 @@ fn docs_slide_jumps_preserve_stable_destinations_through_powerpoint_and_undo() {
 }
 
 #[test]
+fn docs_range_list_validation_tracks_source_values_and_round_trips_xlsx() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"add_sheet","id":"orders","name":"Orders"},
+        {"op":"add_sheet","id":"stock","name":"Stock Codes"},
+        {"op":"set_range","sheet":"stock","start":"A1","values":[["Red"],["Blue"],["Red"],[null],[12],["=A2"],["Écru"],["=1/0"]]},
+        {"op":"set_range","sheet":"orders","start":"D1","values":[["Local","Other"]]}
+    ]"#,
+    ]);
+    docs(&[
+        "set-list-validation",
+        PROJECT,
+        "orders",
+        "A1:A3",
+        "--source",
+        "stock!A1:A8",
+        "--if-revision",
+        "1",
+    ]);
+    docs(&[
+        "set-list-validation",
+        PROJECT,
+        "orders",
+        "B1",
+        "--source",
+        "D1:E1",
+        "--if-revision",
+        "2",
+    ]);
+    let options =
+        |project, sheet, cell| docs(&["read-list-validation-options", project, sheet, cell]);
+    let values = |options: &Value| {
+        options["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|choice| choice["value"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let original = options(PROJECT, "orders", "A1");
+    assert_eq!(
+        values(&original),
+        ["Red", "Blue", "Red", "12", "Blue", "Écru", "#DIV/0!"]
+    );
+    assert_eq!(original["choices"][0]["input"], "'Red");
+    assert_eq!(original["choices"][3]["input"], "12");
+    assert_eq!(
+        original["rule"]["source"],
+        json!({"sheet":"stock","range":"A1:A8"})
+    );
+    assert_eq!(
+        values(&options(PROJECT, "orders", "B1")),
+        ["Local", "Other"]
+    );
+    assert_eq!(
+        docs(&[
+            "check-list-validation",
+            PROJECT,
+            "orders",
+            "A1",
+            "--input",
+            "écru"
+        ])["valid"],
+        false
+    );
+    assert_eq!(
+        docs(&[
+            "check-list-validation",
+            PROJECT,
+            "orders",
+            "A1",
+            "--input",
+            "Écru"
+        ])["valid"],
+        true
+    );
+    let snapshot = fs::read(workspace.0.join(PROJECT)).unwrap();
+    fails(&["set-cell", PROJECT, "orders", "A1", "--input", "Unknown"]);
+    fails(&[
+        "set-cell",
+        PROJECT,
+        "orders",
+        "A1",
+        "--input",
+        "Blue",
+        "--if-revision",
+        "2",
+    ]);
+    fails(&[
+        "set-list-validation",
+        PROJECT,
+        "orders",
+        "D1",
+        "--source",
+        "D1:E1",
+    ]);
+    fails(&[
+        "set-list-validation",
+        PROJECT,
+        "orders",
+        "B1",
+        "--source",
+        "missing!A1",
+    ]);
+    fails(&[
+        "set-list-validation",
+        PROJECT,
+        "orders",
+        "B1",
+        "--source",
+        "stock!A1:B2",
+    ]);
+    fails(&[
+        "read-list-validation-options",
+        PROJECT,
+        "orders",
+        "A1",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), snapshot);
+
+    docs(&[
+        "set-cell",
+        PROJECT,
+        "orders",
+        "A1",
+        "--input",
+        "Blue",
+        "--if-revision",
+        "3",
+    ]);
+    docs(&[
+        "set-cell",
+        PROJECT,
+        "stock",
+        "A2",
+        "--input",
+        "Green",
+        "--if-revision",
+        "4",
+    ]);
+    let current = options(PROJECT, "orders", "A1");
+    assert_eq!(
+        values(&current),
+        ["Red", "Green", "Red", "12", "Green", "Écru", "#DIV/0!"]
+    );
+    assert_eq!(
+        docs(&["read-list-validation", PROJECT, "orders"])["invalid"],
+        json!(["A1"])
+    );
+    docs(&["undo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(values(&options(PROJECT, "orders", "A1")), values(&original));
+    docs(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"rename_sheet","id":"stock","name":"Pack's Codes"}]"#,
+    ]);
+    assert_eq!(
+        options(PROJECT, "orders", "A1")["rule"]["source"],
+        original["rule"]["source"]
+    );
+    fails(&["apply", PROJECT, r#"[{"op":"remove_sheet","id":"stock"}]"#]);
+
+    docs(&["export", PROJECT, "list.xlsx"]);
+    docs(&["import", "roundtrip.json", "list.xlsx"]);
+    let recovered = options("roundtrip.json", "sheet-1", "A1");
+    assert_eq!(
+        recovered["rule"]["source"],
+        json!({"sheet":"sheet-2","range":"A1:A8"})
+    );
+    assert_eq!(values(&recovered), values(&original));
+    assert_eq!(
+        values(&options("roundtrip.json", "sheet-1", "B1")),
+        ["Local", "Other"]
+    );
+    docs(&[
+        "set-cell",
+        "roundtrip.json",
+        "sheet-2",
+        "A2",
+        "--input",
+        "Green",
+    ]);
+    assert_eq!(
+        values(&options("roundtrip.json", "sheet-1", "A1")),
+        values(&current)
+    );
+    docs(&[
+        "apply",
+        "roundtrip.json",
+        r#"[
+        {"op":"set_cell","sheet":"sheet-2","cell":"A2","input":"Amber"},
+        {"op":"set_cell","sheet":"sheet-1","cell":"A1","input":"Amber"}
+    ]"#,
+    ]);
+    assert_eq!(
+        docs(&["read-range", "roundtrip.json", "sheet-1", "A1"])["rows"][0][0]["value"],
+        "Amber"
+    );
+}
+
+#[test]
 fn docs_inline_list_validation_rejects_or_reports_writes_and_round_trips_xlsx() {
     let workspace = Workspace::new();
     let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
@@ -34394,4 +34603,74 @@ fn video_level_controls_reuse_edit_and_unlink_preserves_native_keys() {
     edit(json!({"action":"unlink","layer":"other","property":"opacity"}));
     edit(json!({"action":"remove","id":"beat"}));
     assert_eq!(read()["controls"], json!({}));
+}
+
+#[test]
+fn canvas_prototype_timed_wait_mixes_triggers_cancels_departed_actions_and_caps_cycles() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    canvas(&["new", PROJECT, "--width", "192", "--height", "128"]);
+    canvas(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"add_board","id":"bell","name":"Bell tower","x":240,"y":0,"width":192,"height":128},
+        {"op":"add_board","id":"jetty","name":"Jetty","x":480,"y":0,"width":192,"height":128},
+        {"op":"create","id":"beacon","kind":"rectangle","x":14,"y":12,"width":46,"height":32},
+        {"op":"create","id":"hidden","kind":"rectangle","x":62,"y":14,"width":46,"height":32},
+        {"op":"set","id":"hidden","visible":false},
+        {"op":"create","id":"return","kind":"rectangle","x":254,"y":12,"width":42,"height":30},
+        {"op":"set_interaction","id":"beacon","board":"main","trigger":"delay","delay_ms":260,"action":"navigate","target":"bell"},
+        {"op":"set_interaction","id":"hidden","board":"main","trigger":"delay","delay_ms":40,"action":"navigate","target":"jetty"},
+        {"op":"set_interaction","id":"beacon","board":"main","trigger":"hover","delay_ms":140,"action":"navigate","target":"jetty"},
+        {"op":"set_interaction","id":"beacon","board":"main","trigger":"click","action":"navigate","target":"bell"},
+        {"op":"set_interaction","id":"return","board":"bell","trigger":"delay","delay_ms":180,"action":"back"}]"#,
+    ]);
+    let file = workspace.0.join(PROJECT);
+    let original = fs::read(&file).unwrap();
+    let before = canvas(&["preview", PROJECT, "--wait", "259"]);
+    assert_eq!(before["board"], "main");
+    assert_eq!(before["next_delay_ms"], 1);
+    let due = canvas(&["preview", PROJECT, "--wait", "260"]);
+    assert_eq!(due["board"], "bell");
+    assert_eq!(due["next_delay_ms"], 180);
+    let reentered = canvas(&["preview", PROJECT, "--wait", "440"]);
+    assert_eq!(reentered["board"], "main");
+    assert_eq!(reentered["event_count"], 2);
+    assert_eq!(reentered["next_delay_ms"], 260);
+    let hovered = canvas(&["preview", PROJECT, "--hover", "beacon", "--wait", "140"]);
+    assert_eq!(hovered["board"], "jetty");
+    assert_eq!(hovered["next_delay_ms"], Value::Null);
+    let canceled = canvas(&[
+        "preview", PROJECT, "--hover", "beacon", "--wait", "100", "--click", "beacon", "--wait",
+        "150",
+    ]);
+    assert_eq!(canceled["board"], "bell");
+    assert_eq!(canceled["event_count"], 1);
+    assert_eq!(canceled["next_delay_ms"], 30);
+
+    let bounded = canvas(&["preview", PROJECT, "--wait", "600000"]);
+    assert_eq!(bounded["event_count"], 128);
+    assert_eq!(bounded["next_delay_ms"], Value::Null);
+    let legacy = canvas(&["preview", PROJECT, "--click", "beacon"]);
+    assert_eq!(legacy["board"], "bell");
+    assert!(legacy.get("elapsed_ms").is_none());
+    workspace.workspace_fails("canvas", &["preview", PROJECT, "--wait", "600001"]);
+    workspace.workspace_fails(
+        "canvas",
+        &[
+            "set-interaction",
+            PROJECT,
+            "beacon",
+            "--board",
+            "main",
+            "--trigger",
+            "delay",
+            "--delay-ms",
+            "0",
+            "--target",
+            "jetty",
+        ],
+    );
+    assert_eq!(fs::read(file).unwrap(), original);
 }

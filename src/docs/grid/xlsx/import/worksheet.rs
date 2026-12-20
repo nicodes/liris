@@ -88,15 +88,15 @@ pub(super) fn parse_sheet(
     strings: &[String],
     styles: &Styles,
     totals: &mut Totals,
-    with_charts: bool,
-    with_tables: bool,
+    (with_charts, with_tables): (bool, bool),
+    validation: super::super::validation::ImportSite<'_>,
 ) -> Result<ImportedSheet, String> {
     let xml = parse_xml(xml, MAX_NODES)?;
     let root = xml.root_element();
     if !root.has_tag_name((ns, "worksheet")) {
         return Err("invalid worksheet XML".into());
     }
-    let list_validation = super::super::validation::read(root, ns)?;
+    let list_validation = super::super::validation::read(root, ns, validation)?;
     let highlight_rules = super::super::conditional::read_rules(root, ns, &styles.differential)?;
     let data = child(root, ns, "sheetData")?.ok_or("worksheet lacks sheetData")?;
     let mut physical = BTreeMap::new();

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c21740fa1bfbedd1cdc5327139c2c929150360c030ddfc4a7372b366e5599f9e -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 952af54001434721d28f3c416205ed4e33ad7dc095beb54810ed8fca47bc7ffb -->
 
 # Liris
 
@@ -1156,6 +1156,21 @@ liris canvas clear-interaction tour.json home --board detail --trigger press
 ```
 
 The three events open the detail board, go back and open it again. Omitting `--trigger` when creating a link selects click.
+
+### Advance a prototype on a timer
+
+Select **Artboard → Prototype → Trigger → After delay**, enter the delay in milliseconds, select a destination and save the link. Both Studio preview and the downloaded player start the timer when the artboard appears. Leaving the board cancels its pending actions.
+
+```sh
+liris canvas set-interaction tour.json open --board main --trigger delay --delay-ms 1800 --target detail
+liris canvas preview tour.json --start main --wait 1799
+liris canvas preview tour.json --start main --wait 1800
+liris canvas preview tour.json --start main --wait 1800 --click home --wait 700
+liris canvas export-prototype tour.json timed-tour.html --start main
+liris canvas clear-interaction tour.json open --board main --trigger delay
+```
+
+`--wait` advances the preview clock immediately. The first preview reports one millisecond remaining. The second reaches the detail screen. The third returns home and leaves 1,100 milliseconds on the new timer. Use delays from 1 to 600,000 milliseconds. **Hover** and **Press** also accept a delay after the gesture. The preview limits automatic loops to 128 events.
 
 ### Download an offline prototype
 
@@ -3386,6 +3401,26 @@ Set `--bold`, `--italic`, `--underline` or `--strike` to `true` or `false`. Use 
 
 Use `--clear true` alone to remove all formatting from a range. The separate `clear-range` command removes contents and leaves styles in place. A workbook can hold 16,384 styled cells across all sheets. A batch of `format_range` operations may visit up to 65,536 positions, counting overlapping ranges each time.
 
+### Keep a dropdown in sync with a sheet
+
+Use one row or column of cells as the choice list. In **Docs → Sheets → Validation**, set **List source** to **Use a cell range**, select a sheet and enter the addresses. To use a range on the current sheet, pass `--source D1:D6`. For another sheet, include its ID.
+
+```sh
+liris docs new bookings.json
+liris docs add-sheet bookings.json trips --name 'Trips'
+liris docs add-sheet bookings.json stops --name 'Possible stops'
+liris docs set-range bookings.json stops A1 --values '[["Jetty"],["Cove"],["Ridge"]]'
+liris docs set-list-validation bookings.json trips B2:B9 --source 'stops!A1:A3' --if-revision 3
+liris docs read-list-validation-options bookings.json trips B2 --if-revision 4
+liris docs set-cell bookings.json trips B2 --input Cove --if-revision 4
+liris docs set-cell bookings.json stops A2 --input Beach --if-revision 5
+liris docs read-list-validation bookings.json trips B2:B9 --if-revision 6
+liris docs set-cell bookings.json trips B2 --input Beach --if-revision 6
+liris docs export bookings.json bookings.xlsx --if-revision 7
+```
+
+The cell keeps its old value when the source changes. Review the invalid cells, then decide which ones to update. `read-list-validation-options` returns choices in source order, omitting empty cells and retaining duplicates. Use each choice’s `input` to preserve its type. XLSX exports use an absolute range or a workbook name that points to the other sheet.
+
 ### Choose cell values from a list
 
 Open **Docs → Sheets → Validation**. Select a range and enter the choices. **Stop** rejects an invalid change, including a multi-cell paste. **Warn** keeps the edit and marks the cells to review. To check a value without saving it, use `check-list-validation`.
@@ -3408,7 +3443,7 @@ liris docs clear-list-validation packing.json gear B6 --if-revision 6
 
 Rules leave existing cells intact. Compare literal values without regard to ASCII case. Use `--allow-blank false` to require an entry. Clearing part of a range preserves the rest. Review the invalid cells before distributing a sheet.
 
-XLSX and XLSM carry inline lists with visible dropdowns and Stop or Warning alerts. Each list allows up to 64 distinct, nonempty strings and 255 UTF-16 units including separators. Commas, double quotes and control characters are excluded. Each sheet supports up to 64 nonoverlapping rectangles covering 16,384 cells in total. Other validation types, cell references as the choice source, custom alerts and hidden dropdowns prevent import. CSV and TSV carry values only.
+XLSX and XLSM carry inline lists with visible dropdowns and Stop or Warning alerts. Each list allows up to 64 distinct, nonempty strings and 255 UTF-16 units including separators. Commas, double quotes and control characters are excluded. Each sheet supports up to 64 nonoverlapping rectangles covering 16,384 cells in total. Other validation types, unsupported source formulas, custom alerts and hidden dropdowns prevent import. CSV and TSV carry values only.
 
 ### Turn a range into a named table
 

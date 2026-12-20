@@ -9,19 +9,6 @@ use crate::docs::grid::{
     Scalar, evaluate,
 };
 
-fn error_text(error: Error) -> &'static str {
-    match error {
-        Error::Division => "#DIV/0!",
-        Error::Value => "#VALUE!",
-        Error::Reference => "#REF!",
-        Error::Name => "#NAME?",
-        Error::Number => "#NUM!",
-        Error::Spill => "#SPILL!",
-        Error::Calc => "#CALC!",
-        Error::Circular => "#CIRC!",
-    }
-}
-
 fn literal(value: &str) -> String {
     if value.starts_with(['=', '\'']) || evaluate::inferred_scalar(value).is_some() {
         format!("'{value}")
@@ -41,7 +28,7 @@ enum Key {
 
 fn key(cell: Option<&Cell>) -> Key {
     if let Some(error) = cell.and_then(|c| c.error) {
-        return Key::Error(error_text(error));
+        return Key::Error(error.text());
     }
     match cell.map(|c| &c.value) {
         Some(Scalar::Number(n)) => {
@@ -74,7 +61,7 @@ fn grouping_input(key: &Key, cell: Option<&Cell>) -> String {
 
 pub(super) fn static_input(cell: &Cell) -> Option<String> {
     if let Some(error) = cell.error {
-        return Some(format!("={}", error_text(error)));
+        return Some(format!("={}", error.text()));
     }
     match &cell.value {
         Scalar::Empty => None,
@@ -87,7 +74,7 @@ pub(super) fn static_input(cell: &Cell) -> Option<String> {
 
 fn filter_label(cell: Option<&Cell>) -> String {
     if let Some(error) = cell.and_then(|cell| cell.error) {
-        return error_text(error).to_lowercase();
+        return error.text().to_lowercase();
     }
     match cell.map(|cell| &cell.value) {
         Some(Scalar::Text(text)) if !text.is_empty() => text.to_lowercase(),
@@ -170,7 +157,7 @@ impl Aggregate {
     fn input(&self, function: Function) -> String {
         match self.value(function) {
             Ok(value) => number(value),
-            Err(error) => format!("={}", error_text(error)),
+            Err(error) => format!("={}", error.text()),
         }
     }
 }

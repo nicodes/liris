@@ -600,12 +600,15 @@ pub(super) fn prototype_help() -> Value {
     json!({
         "state":"interactions",
         "trigger":"click",
-        "triggers":["click","hover","press"],
+        "triggers":["click","hover","press","delay"],
         "actions":["navigate","back"],
         "scope":"Each board and layer pair may have one interaction per trigger. Hover uses pointer entry and press uses primary pointer down. Preview starts on the first board by default. Back with empty history stays on the current board. The event limit applies to the combined sequence.",
         "hotspots":"Visible hotspots are clipped to the board and returned in bottom-to-top paint order using board-local coordinates.",
         "maximum_clicks":liris::PROTOTYPE_MAX_CLICKS,
         "maximum_events":liris::PROTOTYPE_MAX_EVENTS,
+        "maximum_delay_ms":liris::PROTOTYPE_MAX_DELAY_MS,
+        "timed_request":{"revision":0,"start":"main","steps":[{"trigger":"hover","id":"open"},{"wait_ms":400}]},
+        "timing":"A delay trigger fires once per board entry. Hover and press can defer their action. Pending actions are canceled on departure. Wait advances a simulated clock.",
         "maximum_interactions":liris::PROTOTYPE_MAX_INTERACTIONS,
         "route":"POST [PROJECT_PREFIX]/prototype",
         "request":{"revision":0,"start":"main","clicks":["open"]},
@@ -623,6 +626,7 @@ pub(super) fn interaction(verb: &str, args: &[String]) -> Result<Value> {
     let mut board = None;
     let mut trigger = None;
     let mut target = None;
+    let mut delay = None;
     let mut back = false;
     let mut flags = flags.iter();
     let setting = verb == "set-interaction";
@@ -633,13 +637,18 @@ pub(super) fn interaction(verb: &str, args: &[String]) -> Result<Value> {
             }
             "--trigger" if trigger.is_none() => {
                 let value = flags.next().ok_or("Missing --trigger value")?;
-                if !matches!(value.as_str(), "click" | "hover" | "press") {
-                    return Err("Interaction trigger must be click, hover or press".into());
+                if !matches!(value.as_str(), "click" | "hover" | "press" | "delay") {
+                    return Err("Interaction trigger must be click, hover, press or delay".into());
                 }
                 trigger = Some(value);
             }
             "--target" if setting && target.is_none() => {
                 target = Some(flags.next().ok_or("Missing --target value")?)
+            }
+            "--delay-ms" if setting && delay.is_none() => {
+                delay = Some(prototype_duration(
+                    flags.next().ok_or("Missing --delay-ms value")?,
+                )?);
             }
             "--back" if setting && !back => back = true,
             _ => return Err(format!("Unknown or repeated interaction flag {flag}")),
@@ -650,13 +659,17 @@ pub(super) fn interaction(verb: &str, args: &[String]) -> Result<Value> {
     if !setting {
         return Ok(json!({"id":id,"board":board,"trigger":trigger}));
     }
-    match (target, back) {
+    let mut interaction = match (target, back) {
         (Some(target), false) => {
-            Ok(json!({"id":id,"board":board,"trigger":trigger,"action":"navigate","target":target}))
+            json!({"id":id,"board":board,"trigger":trigger,"action":"navigate","target":target})
         }
-        (None, true) => Ok(json!({"id":id,"board":board,"trigger":trigger,"action":"back"})),
-        _ => Err("Provide exactly one of --target BOARD and --back".into()),
+        (None, true) => json!({"id":id,"board":board,"trigger":trigger,"action":"back"}),
+        _ => return Err("Provide exactly one of --target BOARD and --back".into()),
+    };
+    if let Some(delay) = delay {
+        interaction["delay_ms"] = json!(delay);
     }
+    Ok(interaction)
 }
 
 pub(crate) fn preview_prototype(
@@ -679,17 +692,49 @@ pub(crate) fn preview_prototype_events(
     Ok(preview)
 }
 
+pub(crate) fn preview_prototype_steps(
+    snapshot: &Snapshot,
+    start: Option<&str>,
+    steps: &[liris::PrototypeStep],
+) -> Result<Value> {
+    let mut preview = snapshot.document.preview_prototype_steps(start, steps)?;
+    preview["revision"] = json!(snapshot.revision);
+    Ok(preview)
+}
+
+fn prototype_duration(value: &str) -> Result<u32> {
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|value| *value <= liris::PROTOTYPE_MAX_DELAY_MS)
+        .ok_or_else(|| {
+            format!(
+                "Duration must be an integer from 0 to {} milliseconds",
+                liris::PROTOTYPE_MAX_DELAY_MS
+            )
+        })
+}
+
 pub(super) fn prototype_args(snapshot: &Snapshot, flags: &[String]) -> Result<Value> {
     if !flags.len().is_multiple_of(2) {
         return Err("Provide a value for each preview option".into());
     }
     let mut start = None;
     let mut events = Vec::new();
+    let mut steps = Vec::new();
+    let mut timed = false;
     for [flag, value] in flags.as_chunks::<2>().0 {
-        use liris::PrototypeTrigger;
+        use liris::{PrototypeStep, PrototypeTrigger};
         let trigger = match flag.as_str() {
             "--start" if start.is_none() => {
                 start = Some(value.as_str());
+                continue;
+            }
+            "--wait" => {
+                timed = true;
+                steps.push(PrototypeStep::Wait {
+                    wait_ms: prototype_duration(value)?,
+                });
                 continue;
             }
             "--click" => PrototypeTrigger::Click,
@@ -701,8 +746,15 @@ pub(super) fn prototype_args(snapshot: &Snapshot, flags: &[String]) -> Result<Va
             trigger,
             id: value.clone(),
         });
+        steps.push(PrototypeStep::Input {
+            trigger,
+            id: value.clone(),
+            elapsed_ms: 0,
+        });
     }
-    if events
+    if timed {
+        preview_prototype_steps(snapshot, start, &steps)
+    } else if events
         .iter()
         .all(|event| event.trigger == liris::PrototypeTrigger::Click)
     {
@@ -717,7 +769,7 @@ pub(super) fn prototype_export_help() -> Value {
     json!({
         "route":"GET [PROJECT_PREFIX]/prototype.html?revision=N[&start=BOARD]",
         "media_type":"text/html; charset=utf-8",
-        "scope":"Exports a single offline HTML player. Every board, including unlinked boards, is included as an embedded PNG with its click, hover and press hotspots. The first board opens by default.",
+        "scope":"Exports a single offline HTML player. Every board, including unlinked boards, is included as an embedded PNG with its click, hover, press and delayed hotspots. The first board opens by default.",
         "maximum_boards":liris::PROTOTYPE_HTML_MAX_BOARDS,
         "maximum_total_pixels":liris::PROTOTYPE_HTML_MAX_PIXELS,
         "maximum_output_bytes":liris::PROTOTYPE_HTML_MAX_BYTES,
