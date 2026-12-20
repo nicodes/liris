@@ -199,6 +199,12 @@ const PROGRESS_LIMITS: std::ops::RangeInclusive<f64> = -0.5..=1.5;
 #[serde(deny_unknown_fields)]
 pub(super) struct ProgressCurve {
     points: Box<[[f64; 2]]>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    handles: Option<Box<[[[f64; 2]; 2]]>>,
 }
 
 impl ProgressCurve {
@@ -215,17 +221,74 @@ impl ProgressCurve {
             }
             previous = time;
         }
+        if let Some(handles) = &self.handles {
+            if handles.len() != self.points.len() + 1 {
+                return Err(
+                    "Easing needs one outgoing and incoming handle pair per segment".into(),
+                );
+            }
+            let mut from = 0.0;
+            let ends = self
+                .points
+                .iter()
+                .map(|point| point[0])
+                .chain(std::iter::once(1.0));
+            for (to, &[[x1, y1], [x2, y2]]) in ends.zip(handles.iter()) {
+                if !(from <= x1
+                    && x1 <= x2
+                    && x2 <= to
+                    && PROGRESS_LIMITS.contains(&y1)
+                    && PROGRESS_LIMITS.contains(&y2))
+                {
+                    return Err("Easing handle times must be ordered within their segment and progress must be from -0.5 to 1.5".into());
+                }
+                from = to;
+            }
+        }
         Ok(())
     }
 
+    fn progress_values(&self) -> impl Iterator<Item = f64> {
+        self.points
+            .iter()
+            .chain(
+                self.handles
+                    .iter()
+                    .flat_map(|segments| segments.iter())
+                    .flatten(),
+            )
+            .map(|point| point[1])
+    }
+
     fn at(&self, time: f64) -> f64 {
+        if time == 0.0 {
+            return 0.0;
+        }
         let index = self.points.partition_point(|point| point[0] < time);
         let [from, start] = index.checked_sub(1).map_or([0.0, 0.0], |i| self.points[i]);
         let [to, end] = self.points.get(index).copied().unwrap_or([1.0, 1.0]);
         if time == to {
             return end;
         }
-        (end - start).mul_add((time - from) / (to - from), start)
+        let duration = to - from;
+        let time = (time - from) / duration;
+        let Some(handles) = &self.handles else {
+            return (end - start).mul_add(time, start);
+        };
+        let [[time1, progress1], [time2, progress2]] = handles[index];
+        let unit1 = (time1 - from) / duration;
+        let unit2 = (time2 - from) / duration;
+        let parameter = cubic_time(time, unit1, unit2);
+        let at = |a: f64, b: f64| (b - a).mul_add(parameter, a);
+        let (a, b, c) = (
+            at(start, progress1),
+            at(progress1, progress2),
+            at(progress2, end),
+        );
+        at(at(a, b), at(b, c)).clamp(
+            start.min(end).min(progress1).min(progress2),
+            start.max(end).max(progress1).max(progress2),
+        )
     }
 }
 
@@ -256,26 +319,31 @@ impl TimingCurve {
         if x1 == y1 && x2 == y2 {
             return None;
         }
-        let cubic = |t: f64, a: f64, b: f64| {
-            let u = 1.0 - t;
-            t * (3.0 * u * (u * a + t * b) + t * t)
-        };
-        // Unit-square controls yield a monotone time coordinate even if x1 > x2.
-        let (mut lo, mut hi) = (0.0, 1.0);
-        for _ in 0..52 {
-            let mid = (lo + hi) * 0.5;
-            let x = cubic(mid, x1, x2);
-            if x == time {
-                return Some(cubic(mid, y1, y2));
-            }
-            if x < time {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        Some(cubic((lo + hi) * 0.5, y1, y2))
+        Some(unit_cubic(cubic_time(time, x1, x2), y1, y2))
     }
+}
+
+fn unit_cubic(t: f64, a: f64, b: f64) -> f64 {
+    let u = 1.0 - t;
+    t * (3.0 * u * (u * a + t * b) + t * t)
+}
+
+fn cubic_time(time: f64, x1: f64, x2: f64) -> f64 {
+    // Unit-square controls yield a monotone time coordinate even if x1 > x2.
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..52 {
+        let mid = (lo + hi) * 0.5;
+        let x = unit_cubic(mid, x1, x2);
+        if x == time {
+            return mid;
+        }
+        if x < time {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    (lo + hi) * 0.5
 }
 
 fn omit_curve(value: &Option<TimingCurve>) -> bool {
@@ -702,7 +770,8 @@ fn validate_progress_segments(layer: &Layer) -> Result<(), String> {
         };
         for to in keys {
             if let Some(TimingCurve::Points(curve)) = property.easing(from.0) {
-                for &[_, progress] in &curve.points {
+                // The whole Bézier leg stays within the hull of knots and handles.
+                for progress in curve.progress_values() {
                     if !position_fits(
                         interpolate_position(from.1, to.1, progress),
                         length,
@@ -1743,6 +1812,91 @@ mod tests {
             assert_eq!(doc.sample_frame(0).unwrap()["layers"][0]["x"], 8.0);
             assert_eq!(doc.sample_frame(15).unwrap()["layers"][0]["x"], 104.0);
         }
+    }
+
+    #[test]
+    fn explicit_position_handles_shape_each_side_without_changing_the_knots() {
+        let left = json!([[0.1666666716337204, 0.1666666716337204], [0.5, 1.25]]);
+        let right = json!([[0.74, 1.42], [0.8333333730697632, 0.8333333730697632]]);
+        let mut doc = document();
+        let wire = json!({"points":[[0.5,1.25]],"handles":[left,right]});
+        doc.edit(&[
+            timeline(),
+            json!({"op":"set_key","id":"badge","frame":0,"x":14,"y":13,"easing":{"x":wire}}),
+            json!({"op":"set_key","id":"badge","frame":8,"x":88}),
+        ])
+        .unwrap();
+        let inspected = doc.inspect();
+        let (_, reopened) = native_roundtrip(&doc, &inspected);
+        let values = |document: &Document| -> Vec<f64> {
+            (0..=8)
+                .map(|frame| {
+                    document.sample_frame(frame).unwrap()["layers"][0]["x"]
+                        .as_f64()
+                        .unwrap()
+                })
+                .collect()
+        };
+        let initial = values(&reopened);
+        let reference = [
+            14.0, 29.787384, 52.278599, 78.142822, 106.5, 108.308235, 100.138084, 88.118515, 88.0,
+        ];
+        assert!(
+            initial
+                .iter()
+                .zip(reference)
+                .all(|(actual, expected)| (actual - expected).abs() < 1e-4)
+        );
+        let mut edited = wire.clone();
+        edited["handles"][1][0] = json!([0.5, 1.25]);
+        doc.edit(&[json!({"op":"set_key","id":"badge","frame":0,"easing":{"x":edited}})])
+            .unwrap();
+        let after = values(&doc);
+        assert_eq!(initial[..5], after[..5]);
+        assert_eq!(initial[8], after[8]);
+        assert!(initial[5] - after[5] > 11.5);
+        assert_eq!(
+            doc.inspect()["layers"][0]["keyframes"][0]["easing"]["x"]["handles"][0],
+            left
+        );
+    }
+
+    #[test]
+    fn explicit_handles_validate_counts_time_extrema_and_coordinates() {
+        let mut doc = document();
+        doc.edit(&[
+            timeline(),
+            json!({"op":"set_key","id":"badge","frame":0,"x":0}),
+            json!({"op":"set_key","id":"badge","frame":8,"x":1.6e308}),
+        ])
+        .unwrap();
+        let before = doc.inspect();
+        for malformed in [
+            json!({"points":[],"handles":[[[0.2,0],[0.7,1]]]}),
+            json!({"points":[[0.5,0.5]],"handles":[]}),
+            json!({"points":[[0.5,0.5]],"handles":null}),
+            json!({"points":[[0.5,0.5]],"handles":[[[0.35,0.3],[0.25,0.5]],[[0.6,0.7],[0.8,0.9]]]}),
+            json!({"points":[[0.5,0.5]],"handles":[[[0.2,0.3],[0.53,0.5]],[[0.6,0.7],[0.8,0.9]]]}),
+            json!({"points":[[0.5,0.5]],"handles":[[[0.2,-0.51],[0.4,0.5]],[[0.6,0.7],[0.8,0.9]]]}),
+            json!({"points":[[0.5,0.5]],"handles":[[[0.2,0.3],[0.4,0.5]],[[0.6,0.7],[0.8,1.5]]]}),
+        ] {
+            assert!(
+                doc.edit(&[
+                    json!({"op":"set_key","id":"badge","frame":0,"easing":{"x":malformed}})
+                ])
+                .is_err(),
+                "{malformed}"
+            );
+            assert_eq!(doc.inspect(), before);
+        }
+        let curve: ProgressCurve = serde_json::from_value(json!({"points":[[0.5,1.25]],
+            "handles":[[[0.,0.],[0.,0.]],[[1.,1.],[1.,1.]]]}))
+        .unwrap();
+        curve.validate().unwrap();
+        for (time, expected) in [(0., 0.), (0.5, 1.25), (1., 1.)] {
+            assert_eq!(curve.at(time), expected);
+        }
+        assert!(curve.at(0.75).is_finite());
     }
 
     #[test]

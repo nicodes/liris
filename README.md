@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5bf27b0166f1bd624f4c0fbf6cd5329f26b8ed38559247ef927b6214ad0e8ddd -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fdc619e6cd16b04229a8678eabb62338ba4bc8dedde0e186c3c9e9fe1cbf14dc -->
 
 # Liris
 
@@ -294,6 +294,16 @@ liris video edit-episode-caption-pass episode.json --spec - --if-revision 7 < ap
 The approval document uses `action: apply`, the exact `pass` specification and the preview’s `review` token. A pass lists a clip and its ordered cues, each with an ID, start, end and text. Overlapping or out-of-clip cues fail. Acknowledge uncovered generated timing with `allow_uncovered` and list any correction IDs to keep dormant in `acknowledge_corrections`. Clear the saved pass to restore the generated cues and their corrections.
 
 The pass feeds subtitle export, package sidecars and burned captions. Source timing or transcript changes can stale a pass. Re-review or clear it before delivering captions.
+
+### Adjust Bézier handles on position easing
+
+In **Draw → Edit position easing → Curve points**, choose **Edit Bézier handles**. Each segment has an outgoing handle on its left point and an incoming handle on its right point. Edit their absolute normalized time and progress to change the tangent near either end. Handle times must stay in the segment and in order. Progress may range from −0.5 to 1.5. The handles move independently. Align tangents on either side of a point for a smooth join.
+
+```text
+liris draw set-key motion.json dot --frame 0 --easing '{"x":{"points":[[0.5,1.25]],"handles":[[[0.18,0.32],[0.35,1.05]],[[0.66,1.48],[0.84,1.12]]]}}' --if-revision 4
+```
+
+Supply one outgoing and incoming control pair for every segment, including the first and last segments. Each control is a time and progress pair. Choose **Use straight segments** to remove handles or to change the number of points. Apply to save the draft, or Undo to restore the previous curve. Moving selected keys or stretching their scene keeps the normalized handles attached to the outgoing key.
 
 ### Leave a project note
 

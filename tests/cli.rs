@@ -42599,3 +42599,50 @@ fn draw_position_curve_requires_current_revision_and_undo_restores_prior_easing(
     let held = draw(&["sample", PROJECT, "--frame", "4", "--if-revision", "3"]);
     assert_eq!(held["layers"][0]["x"], 8.0);
 }
+
+#[test]
+fn draw_explicit_handle_pairs_follow_shifted_keys_and_undo() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    draw(&["new", PROJECT, "--width", "144", "--height", "96"]);
+    draw(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"set_timeline","fps":12,"frames":12},
+        {"op":"create","kind":"rectangle","id":"block","x":8,"y":8,"width":12,"height":10,"fill":"#c84c36"},
+        {"op":"set_key","id":"block","frame":1,"x":8,"y":8},
+        {"op":"set_key","id":"block","frame":9,"x":82}
+    ]"##,
+        "--if-revision",
+        "0",
+    ]);
+    let definition = r#"{"x":{"points":[[0.5,1.25]],"handles":[[[0.16,0.16],[0.5,1.25]],[[0.74,1.42],[0.83,0.83]]]}}"#;
+    draw(&[
+        "set-key",
+        PROJECT,
+        "block",
+        "--frame",
+        "1",
+        "--easing",
+        definition,
+        "--if-revision",
+        "1",
+    ]);
+    let before = draw(&["sample", PROJECT, "--frame", "6"]);
+    let edits =
+        r#"{"id":"block","by":1,"keys":[{"frame":1,"property":"x"},{"frame":9,"property":"x"}]}"#;
+    draw(&["shift-keys", PROJECT, edits, "--if-revision", "2"]);
+    let shifted = draw(&["sample", PROJECT, "--frame", "7"]);
+    assert_eq!(before["layers"][0]["x"], shifted["layers"][0]["x"]);
+    let stored = draw(&["inspect", PROJECT]);
+    assert_eq!(
+        stored["layers"][0]["keyframes"][1]["easing"],
+        serde_json::from_str::<Value>(definition).unwrap()
+    );
+    draw(&["undo", PROJECT, "--if-revision", "3"]);
+    assert_eq!(
+        draw(&["sample", PROJECT, "--frame", "6"])["layers"][0]["x"],
+        before["layers"][0]["x"]
+    );
+}
