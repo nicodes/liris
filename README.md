@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fcab6a4f6d2c5cf810e77b7b717f7e930dffd0c18aeeab8e2597730342da55ee -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fa3240f909d2434edf7afcc8694d7d9c13e98709fb6490b01a2f34de5d795484 -->
 
 # Liris
 
@@ -3359,6 +3359,19 @@ liris video transcribe-recording interview.json main-camera --if-revision 4 --wh
 ```
 
 To process an excerpt, add `--start-us` and `--end-us`. Rerun the same request to reuse completed 30-second chunks after an interruption. The cache contains transcript text. Liris saves to the project once the request succeeds. To replace existing text, supply `--replace` and the latest project revision. Review recognition errors before using the words as edit points.
+
+### Retry oversized speech timestamps
+
+When local whisper.cpp emits valid speech timings more than two seconds beyond an audio window, retry with shorter windows by adding `--retry-overhang`. The tool and model still need to be explicitly selected local files.
+
+```text
+mkdir -p transcript-cache
+liris video transcribe-recording interview.json main-camera --if-revision 4 --whisper /opt/whisper/bin/whisper-cli --model /opt/whisper/models/ggml-base.bin --cache-dir "$PWD/transcript-cache" --retry-overhang
+```
+
+Recovery splits a window at its midpoint up to two levels and accepts speech only within the usual two-second tolerance. A terminal standalone `[BLANK_AUDIO]` or `>> [BLANK_AUDIO]` marker can be removed when its text and words agree. This marker is what the recognizer emitted. Check the source audio when a passage matters.
+
+The response lists retried source ranges in `overhang_recovery.retries` and removed markers in `overhang_recovery.removed_sentinels`. Marker ranges may extend past the audio window. Retry mode has its own checkpoints, so repeating the same range, source, tool and model reuses completed windows and their diagnostics. A failed window is decoded again. The mode permits up to 128 splits for the request and 30 minutes of extra process time per run. Invalid timestamps and unresolved overhangs still fail before saving a transcript.
 
 ### Check recording chunk boundaries
 

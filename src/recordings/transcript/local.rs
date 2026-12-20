@@ -3,6 +3,7 @@ use std::{
     io::{Read, Seek},
     path::{Path, PathBuf},
     process::Command,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -19,8 +20,14 @@ use crate::{
 };
 
 mod alignment;
+mod retry;
 pub use alignment::{
     ALIGNMENT_MAX_WINDOW_US, ALIGNMENT_PRESETS, LocalAlignmentPreview, preview_alignment,
+};
+use retry::Window;
+pub use retry::{
+    RETRY_EXTRA_SECONDS, RETRY_MAX_DEPTH, RETRY_MAX_SPLITS, RETRY_MIN_WINDOW_US,
+    RETRY_RAW_TIMESTAMP_LIMIT_US, Recovery as TranscriptionRecovery,
 };
 
 const CHUNK_US: u64 = 30_000_000;
@@ -94,6 +101,10 @@ struct Cached {
     segments: Vec<Segment>,
     #[serde(default, skip_serializing_if = "TranscriptionAdjustments::is_empty")]
     adjustments: TranscriptionAdjustments,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery: Option<retry::Recovery>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mixed_language: bool,
 }
 
 fn regular_absolute(path: &Path) -> Result<PathBuf, String> {
@@ -165,6 +176,25 @@ pub fn transcribe_with_report(
     source: &RecordingSource,
     options: &LocalTranscription,
 ) -> Result<(Transcript, TranscriptionAdjustments), String> {
+    let (transcript, adjustments, _) = transcribe_mode(root, source, options, false)?;
+    Ok((transcript, adjustments))
+}
+
+/// Decodes with bounded overhang recovery and separate resumable checkpoints.
+pub fn transcribe_retry_overhang(
+    root: &RecordingRoot,
+    source: &RecordingSource,
+    options: &LocalTranscription,
+) -> Result<(Transcript, TranscriptionAdjustments, TranscriptionRecovery), String> {
+    transcribe_mode(root, source, options, true)
+}
+
+fn transcribe_mode(
+    root: &RecordingRoot,
+    source: &RecordingSource,
+    options: &LocalTranscription,
+    recover: bool,
+) -> Result<(Transcript, TranscriptionAdjustments, TranscriptionRecovery), String> {
     let end_us = options.end_us.unwrap_or(source.duration_us);
     let stream = source
         .audio
@@ -191,7 +221,7 @@ pub fn transcribe_with_report(
     let executable_meta = fs::metadata(&executable).map_err(io_error)?;
     let model_meta = fs::metadata(&model).map_err(io_error)?;
     let identity = Identity {
-        version: 2,
+        version: if recover { 3 } else { 2 },
         source: &source.sha256,
         bytes: source.byte_length,
         duration_us: source.duration_us,
@@ -213,6 +243,9 @@ pub fn transcribe_with_report(
     let mut language = None;
     let mut mixed_language = false;
     let mut adjustments = TranscriptionAdjustments::default();
+    let mut recovery = retry::Recovery::default();
+    let mut extra_elapsed = Duration::ZERO;
+    let mut leaf_count = 0u64;
     let codecs = CodecTools::discover()?;
     for start in (options.start_us..end_us).step_by(CHUNK_US as usize) {
         let end = end_us.min(start.saturating_add(CHUNK_US));
@@ -220,39 +253,80 @@ pub fn transcribe_with_report(
         let cached = match fs::symlink_metadata(&target) {
             Ok(_) => checkpoint(&target, &key, start, end)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                file.rewind().map_err(io_error)?;
-                let scratch = Scratch::new()?;
-                let wav = codecs.transcription_wav(&scratch, &file, stream, start, end - start)?;
-                let prefix = scratch.path("speech-result");
-                let output = prefix.with_extension("json");
-                let mut command = Command::new(&executable);
-                command
-                    .args(["-t", "1", "-l", "auto", "-ojf", "-m"])
-                    .arg(&model)
-                    .arg("-f")
-                    .arg(wav)
-                    .arg("-of")
-                    .arg(prefix);
-                scratch.run(
-                    &mut command,
-                    None,
-                    Some((&output, MAX_TRANSCRIPT_INPUT as u64)),
-                    &mut || false,
-                )?;
-                let result = serde_json::from_slice(&bounded(&output)?)
-                    .map_err(|error| format!("Invalid speech engine JSON: {error}"))?;
-                let (language, mut segments) = whisper_output(&result, true)?;
-                let adjustment =
-                    normalize_fresh_chunk(source, &language, &mut segments, start, end)?;
-                let cached = Cached {
-                    key: key.clone(),
+                let window = Window {
                     start_us: start,
                     end_us: end,
-                    language,
-                    segments,
-                    adjustments: adjustment,
                 };
-                validate_chunk(source, &cached)?;
+                let mut decode = |attempt| {
+                    verified_inputs(
+                        &file,
+                        &source_meta,
+                        &executable,
+                        &executable_meta,
+                        &model,
+                        &model_meta,
+                    )?;
+                    let retry = attempt != window;
+                    let started = Instant::now();
+                    let scratch = if retry {
+                        let remaining =
+                            Duration::from_secs(RETRY_EXTRA_SECONDS).saturating_sub(extra_elapsed);
+                        if remaining.is_zero() {
+                            return Err("Transcription exceeded the extra retry time budget. Resume from the completed windows.".into());
+                        }
+                        // FFmpeg and whisper.cpp run serially with one timeout each.
+                        Scratch::with_timeout((remaining / 2).min(Duration::from_secs(90)))?
+                    } else {
+                        Scratch::new()?
+                    };
+                    let result = decode_window(
+                        &codecs,
+                        &mut file,
+                        stream,
+                        &executable,
+                        &model,
+                        attempt,
+                        &scratch,
+                    );
+                    if retry {
+                        extra_elapsed += started.elapsed();
+                    }
+                    result
+                };
+                let cached = if recover {
+                    let result = retry::recover(
+                        source,
+                        window,
+                        RETRY_MAX_SPLITS - recovery.retries.len(),
+                        |window| retry::decode(source, &decode(window)?, window),
+                    )?;
+                    Cached {
+                        key: key.clone(),
+                        start_us: start,
+                        end_us: end,
+                        language: result.language,
+                        mixed_language: result.mixed_language,
+                        segments: result.segments,
+                        adjustments: result.adjustments,
+                        recovery: Some(result.recovery),
+                    }
+                } else {
+                    let result = decode(window)?;
+                    let (language, mut segments) = whisper_output(&result, true)?;
+                    let adjustments =
+                        normalize_fresh_chunk(source, &language, &mut segments, start, end)?;
+                    Cached {
+                        key: key.clone(),
+                        start_us: start,
+                        end_us: end,
+                        language,
+                        segments,
+                        adjustments,
+                        recovery: None,
+                        mixed_language: false,
+                    }
+                };
+                validate_chunk(source, &cached, recover)?;
                 verified_inputs(
                     &file,
                     &source_meta,
@@ -270,7 +344,18 @@ pub fn transcribe_with_report(
             }
             Err(error) => return Err(io_error(error)),
         };
-        estimated_bytes += validate_chunk(source, &cached)?;
+        let (chunk_bytes, leaves) = validate_chunk(source, &cached, recover)?;
+        leaf_count += leaves as u64;
+        estimated_bytes += chunk_bytes;
+        mixed_language |= cached.mixed_language;
+        if let Some(current) = cached.recovery {
+            if recovery.retries.len() + current.retries.len() > RETRY_MAX_SPLITS {
+                return Err(format!(
+                    "Transcription exceeds the limit of {RETRY_MAX_SPLITS} window splits. Choose a shorter range."
+                ));
+            }
+            recovery.append(current);
+        }
         adjustments.accumulate(cached.adjustments);
         words += cached
             .segments
@@ -284,7 +369,7 @@ pub fn transcribe_with_report(
         // Each estimated chunk includes its own header. The final result has a single header.
         if segments.len() + cached.segments.len() > MAX_SEGMENTS
             || words > MAX_WORDS
-            || estimated_bytes > MAX_TRANSCRIPT_BYTES + MAX_CHUNKS as usize * 256
+            || estimated_bytes > MAX_TRANSCRIPT_BYTES + MAX_CHUNKS.max(leaf_count) as usize * 256
         {
             return Err(
                 "Transcription exceeds the saved transcript limits. Choose a shorter audio range"
@@ -318,7 +403,44 @@ pub fn transcribe_with_report(
     }
     let transcript =
         Transcript::from_segments(source, language.filter(|_| !mixed_language), segments)?;
-    Ok((transcript, adjustments))
+    Ok((transcript, adjustments, recovery))
+}
+
+fn decode_window(
+    codecs: &CodecTools,
+    file: &mut File,
+    stream: u32,
+    executable: &Path,
+    model: &Path,
+    window: Window,
+    scratch: &Scratch,
+) -> Result<serde_json::Value, String> {
+    file.rewind().map_err(io_error)?;
+    let wav = codecs.transcription_wav(
+        scratch,
+        file,
+        stream,
+        window.start_us,
+        window.end_us - window.start_us,
+    )?;
+    let prefix = scratch.path("speech-result");
+    let output = prefix.with_extension("json");
+    let mut command = Command::new(executable);
+    command
+        .args(["-t", "1", "-l", "auto", "-ojf", "-m"])
+        .arg(model)
+        .arg("-f")
+        .arg(wav)
+        .arg("-of")
+        .arg(prefix);
+    scratch.run(
+        &mut command,
+        None,
+        Some((&output, MAX_TRANSCRIPT_INPUT as u64)),
+        &mut || false,
+    )?;
+    serde_json::from_slice(&bounded(&output)?)
+        .map_err(|error| format!("Invalid speech engine JSON: {error}"))
 }
 
 fn normalize_fresh_chunk(
@@ -405,23 +527,55 @@ fn retained_text(segment: &Segment) -> String {
     segment.text[..cursor].trim_end().into()
 }
 
-fn validate_chunk(source: &RecordingSource, cached: &Cached) -> Result<usize, String> {
+fn validate_chunk(
+    source: &RecordingSource,
+    cached: &Cached,
+    recover: bool,
+) -> Result<(usize, usize), String> {
+    let length = cached.end_us - cached.start_us;
     if cached
         .segments
         .iter()
-        .any(|segment| segment.end_us > cached.end_us - cached.start_us)
+        .any(|segment| segment.end_us > length)
     {
         return Err("Transcription timestamp exceeds its audio chunk range".into());
     }
-    if cached.adjustments.clipped_segments > cached.segments.len().min(MAX_SEGMENTS)
-        || cached.adjustments.dropped_segments > MAX_SEGMENTS - cached.adjustments.clipped_segments
-        || cached.adjustments.clipped_words > MAX_WORDS
-        || cached.adjustments.dropped_words > MAX_WORDS - cached.adjustments.clipped_words
+    let leaves = if recover {
+        retry::validate(
+            cached
+                .recovery
+                .as_ref()
+                .ok_or("Transcription checkpoint lacks recovery diagnostics")?,
+            Window {
+                start_us: cached.start_us,
+                end_us: cached.end_us,
+            },
+            &cached.segments,
+            cached.mixed_language,
+            cached.language.as_deref(),
+        )?
+    } else {
+        if cached.mixed_language || cached.recovery.is_some() {
+            return Err("Strict transcription checkpoint contains recovery diagnostics".into());
+        }
+        1
+    };
+    let word_count: usize = cached
+        .segments
+        .iter()
+        .map(|segment| segment.words.len())
+        .sum();
+    let adjustments = cached.adjustments;
+    if adjustments.clipped_segments > cached.segments.len().min(MAX_SEGMENTS)
+        || adjustments.dropped_segments > MAX_SEGMENTS * leaves - adjustments.clipped_segments
+        || adjustments.clipped_words > MAX_WORDS
+        || recover && adjustments.clipped_words > word_count
+        || adjustments.dropped_words > MAX_WORDS * leaves - adjustments.clipped_words
     {
         return Err("Invalid transcription checkpoint edge adjustments".into());
     }
     Transcript::from_segments(source, cached.language.clone(), cached.segments.clone())
-        .map(|transcript| transcript.encoded_len())
+        .map(|transcript| (transcript.encoded_len(), leaves))
 }
 
 fn verified_inputs(
@@ -522,13 +676,15 @@ mod tests {
             language,
             segments,
             adjustments,
+            mixed_language: false,
+            recovery: None,
         };
         let serialized = serde_json::to_vec(&resumed).unwrap();
         let mut reopened: Cached = serde_json::from_slice(&serialized).unwrap();
         assert_eq!(reopened.adjustments, adjustments);
-        assert!(validate_chunk(&source, &reopened).is_ok());
+        assert!(validate_chunk(&source, &reopened, false).is_ok());
         reopened.segments[0].end_us += 1;
-        assert!(validate_chunk(&source, &reopened).is_err());
+        assert!(validate_chunk(&source, &reopened, false).is_err());
     }
 
     #[test]
@@ -585,6 +741,6 @@ mod tests {
         }))
         .unwrap();
         assert!(old.adjustments.is_empty());
-        assert!(validate_chunk(&source, &old).is_ok());
+        assert!(validate_chunk(&source, &old, false).is_ok());
     }
 }

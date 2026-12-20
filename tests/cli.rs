@@ -41468,3 +41468,60 @@ fn report_find_replace_is_guarded_styled_anchor_safe_and_undoable() {
         );
     }
 }
+
+#[test]
+fn speech_retry_is_discovered_as_an_opt_in_native_transcription_flag() {
+    let workspace = Workspace::new();
+    let show = workspace.workspace_ok("video", &["describe", "transcribe-recording"]);
+    assert_eq!(
+        show,
+        workspace.workspace_ok("video", &["transcribe-recording", "--help"])
+    );
+    let retry = show["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "--retry-overhang")
+        .expect("transcription advertises the opt-in flag");
+    assert_eq!(retry["type"], "flag");
+    assert_eq!(retry["required"], false);
+    assert_eq!(
+        show["retry_overhang"]["limits"]["speech_overhang_us"],
+        2_000_000
+    );
+    let examples = show["examples"].as_array().unwrap();
+    assert!(
+        examples
+            .iter()
+            .any(|example| example.as_str().unwrap().contains("--retry-overhang"))
+    );
+    assert!(
+        examples
+            .iter()
+            .any(|example| !example.as_str().unwrap().contains("--retry-overhang"))
+    );
+    for args in [
+        vec![
+            "transcribe-recording",
+            PROJECT,
+            "take",
+            "--retry-overhang",
+            "--retry-overhang",
+        ],
+        vec!["read-transcript", PROJECT, "take", "--retry-overhang"],
+        vec![
+            "import-transcript",
+            PROJECT,
+            "take",
+            "data.json",
+            "--retry-overhang",
+        ],
+    ] {
+        let output = workspace
+            .workspace_command("video", &args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Invalid arguments"));
+    }
+}

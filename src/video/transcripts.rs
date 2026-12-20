@@ -11,7 +11,9 @@ use liris::{
         RecordingEdit, RecordingRoot,
         transcript::{
             ALIGNMENT_MAX_WINDOW_US, ALIGNMENT_PRESETS, LocalAlignmentPreview, LocalTranscription,
-            MAX_TRANSCRIPT_INPUT, Transcript, preview_alignment, transcribe_with_report,
+            MAX_TRANSCRIPT_INPUT, RETRY_EXTRA_SECONDS, RETRY_MAX_DEPTH, RETRY_MAX_SPLITS,
+            RETRY_MIN_WINDOW_US, RETRY_RAW_TIMESTAMP_LIMIT_US, Transcript, preview_alignment,
+            transcribe_retry_overhang, transcribe_with_report,
         },
     },
 };
@@ -188,10 +190,11 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     });
     let mut options = vec![option("if-revision", "nonnegative-integer", edit)];
     if verb == "transcribe-recording" {
-        syntax.push_str(" --whisper EXE --model MODEL --cache-dir DIR [--media-root DIR] [--start-us N] [--end-us N]");
+        syntax.push_str(" --whisper EXE --model MODEL --cache-dir DIR [--media-root DIR] [--start-us N] [--end-us N] [--retry-overhang]");
         for name in ["whisper", "model", "cache-dir", "media-root"] {
             options.push(option(name, "local-path", name != "media-root"));
         }
+        options.push(option("retry-overhang", "flag", false));
         for name in ["start-us", "end-us"] {
             options.push(option(name, "integer-microseconds", false));
         }
@@ -200,13 +203,28 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         syntax.push_str(" [--replace]");
         options.push(option("replace", "flag", false));
     }
-    Some(
-        json!({"verb":verb,"syntax":syntax,"examples":[format!("liris video {verb} {example}")],"arguments":arguments,"options":options,"behavior":behavior,
-            "timebase":"Integer microseconds from the recording origin. Start is inclusive and end is exclusive.",
-        "format":"Native JSON format 1 stores source SHA-256, duration, audio stream, language, segment and word IDs, and available speaker labels and confidences. Import also accepts Whisper seconds or whisper.cpp millisecond offsets.",
-            "limits":{"input_bytes":MAX_TRANSCRIPT_INPUT,"saved_bytes":liris::recordings::transcript::MAX_TRANSCRIPT_BYTES},
-        }),
-    )
+    let example = format!("liris video {verb} {example}");
+    let mut examples = vec![example.clone()];
+    if verb == "transcribe-recording" {
+        examples.push(format!("{example} --retry-overhang"));
+    }
+    let mut help = json!({"verb":verb,"syntax":syntax,"examples":examples,"arguments":arguments,"options":options,"behavior":behavior,
+        "timebase":"Integer microseconds from the recording origin. Start is inclusive and end is exclusive.",
+    "format":"Native JSON format 1 stores source SHA-256, duration, audio stream, language, segment and word IDs, and available speaker labels and confidences. Import also accepts Whisper seconds or whisper.cpp millisecond offsets.",
+        "limits":{"input_bytes":MAX_TRANSCRIPT_INPUT,"saved_bytes":liris::recordings::transcript::MAX_TRANSCRIPT_BYTES},
+    });
+    if verb == "transcribe-recording" {
+        help["retry_overhang"] = json!({
+            "scope":"Explicit fresh whisper.cpp mode. Valid raw timing overhang can split the window at its midpoint. Remove only a trailing standalone [BLANK_AUDIO] segment with optional >> speaker prefix and matching words or no words. The marker describes engine output rather than confirmed silence.",
+            "limits":{"speech_overhang_us":2_000_000,"maximum_depth":RETRY_MAX_DEPTH,
+                "maximum_extra_decodes_per_window":2*((1 << RETRY_MAX_DEPTH)-1),
+                "maximum_splits_per_request":RETRY_MAX_SPLITS,"extra_process_seconds_per_run":RETRY_EXTRA_SECONDS,
+                "minimum_child_us":RETRY_MIN_WINDOW_US,"raw_validation_timestamp_us":RETRY_RAW_TIMESTAMP_LIMIT_US},
+            "checkpoints":"Separate recovery cache identity. Completed standard windows, including their recovery diagnostics, are reused only within the same exact mode and request. A failed window is decoded again on resume.",
+            "response":"overhang_recovery gives split and removed sentinel counts, full source window ranges, overhangs, and engine-reported sentinel ranges in source microseconds. chunk_edge_adjustments reports bounded normalization on retained leaves."
+        });
+    }
+    Some(help)
 }
 
 pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
@@ -224,6 +242,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     }
     let mut flags = BTreeMap::new();
     let mut replace = false;
+    let mut retry_overhang = false;
     let mut remaining = args[count..].iter().map(String::as_str);
     while let Some(key) = remaining.next() {
         match key {
@@ -231,6 +250,9 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                 if !replace && matches!(verb, "transcribe-recording" | "import-transcript") =>
             {
                 replace = true
+            }
+            "--retry-overhang" if !retry_overhang && verb == "transcribe-recording" => {
+                retry_overhang = true
             }
             "--if-revision" => {
                 if flags
@@ -283,6 +305,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let snapshot = guarded(&project, revision).map_err(|error| error.to_string())?;
     let source = snapshot.document.recording(id)?;
     let mut edge_adjustments = None;
+    let mut recovery = None;
     let edit = match verb {
         "read-transcript" => {
             return Ok(Some(json!({"revision":snapshot.revision,"id":id,
@@ -366,17 +389,21 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                 Some(path) => RecordingRoot::new(Path::new(path)),
                 None => RecordingRoot::from_env(),
             }?;
-            let (transcript, adjustments) = transcribe_with_report(
-                &root,
-                source,
-                &LocalTranscription {
-                    executable: path("--whisper")?,
-                    model: path("--model")?,
-                    cache: path("--cache-dir")?,
-                    start_us: numeric("--start-us")?.unwrap_or(0),
-                    end_us: numeric("--end-us")?,
-                },
-            )?;
+            let options = LocalTranscription {
+                executable: path("--whisper")?,
+                model: path("--model")?,
+                cache: path("--cache-dir")?,
+                start_us: numeric("--start-us")?.unwrap_or(0),
+                end_us: numeric("--end-us")?,
+            };
+            let (transcript, adjustments) = if retry_overhang {
+                let (transcript, adjustments, report) =
+                    transcribe_retry_overhang(&root, source, &options)?;
+                recovery = Some(report);
+                (transcript, adjustments)
+            } else {
+                transcribe_with_report(&root, source, &options)?
+            };
             if !adjustments.is_empty() {
                 edge_adjustments = Some(adjustments);
             }
@@ -398,6 +425,13 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let mut report = json!({"revision":snapshot.revision,"id":id});
     if let Some(adjustments) = edge_adjustments {
         report["chunk_edge_adjustments"] = json!(adjustments);
+    }
+    if let Some(recovery) = recovery {
+        report["overhang_recovery"] = json!({
+            "split_count":recovery.retries.len(),"extra_decodes":recovery.retries.len()*2,
+            "removed_sentinel_count":recovery.removed_sentinels.len(),
+            "retries":recovery.retries,"removed_sentinels":recovery.removed_sentinels
+        });
     }
     Ok(Some(report))
 }

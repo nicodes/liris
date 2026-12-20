@@ -10,7 +10,9 @@ mod local;
 mod storage;
 pub use local::{
     ALIGNMENT_MAX_WINDOW_US, ALIGNMENT_PRESETS, LocalAlignmentPreview, LocalTranscription,
-    TranscriptionAdjustments, preview_alignment, transcribe, transcribe_with_report,
+    RETRY_EXTRA_SECONDS, RETRY_MAX_DEPTH, RETRY_MAX_SPLITS, RETRY_MIN_WINDOW_US,
+    RETRY_RAW_TIMESTAMP_LIMIT_US, TranscriptionAdjustments, TranscriptionRecovery,
+    preview_alignment, transcribe, transcribe_retry_overhang, transcribe_with_report,
 };
 pub(crate) use storage::{MAX_POOL_INFLATED, MAX_POOL_RECORDS, StoredTranscript};
 
