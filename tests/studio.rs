@@ -13083,6 +13083,28 @@ fn studio_canvas_indd_preview_is_read_only_and_idml_paragraph_edits_are_guarded(
     assert_eq!(review["report"]["artwork"], 0);
     assert_eq!(studio.get("/state").json(), before);
 
+    let (cached_source, expected) = support::idml::native_cached_raster_story_fixture();
+    let cached_download = post(
+        "/export-indd-rendition?graphic=22",
+        &cached_source,
+        "Graphics.indt",
+    );
+    cached_download.assert_status(200);
+    assert_eq!(cached_download.body, expected);
+    post(
+        "/export-indd-rendition?graphic=28",
+        &cached_source,
+        "Graphics.indt",
+    )
+    .assert_status(422);
+    post(
+        "/export-indd-rendition?graphic=22&graphic=28",
+        &cached_source,
+        "Graphics.indt",
+    )
+    .assert_status(400);
+    assert_eq!(studio.get("/state").json(), before);
+
     let native_story = support::idml::native_story_fixture();
     let native_review = post("/inspect-indd-stories", &native_story, "Story.indt");
     native_review.assert_status(200);

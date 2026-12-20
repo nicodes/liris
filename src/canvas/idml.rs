@@ -35,6 +35,17 @@ pub(super) const COMMANDS: &[Command] = &[
         example: "book.indd page.png --page 2",
     },
     Command {
+        verb: "export-indd-rendition",
+        action: "export-cached-rendition",
+        arguments: &[
+            ("source", "indd-or-indt-file-or-stdin"),
+            ("graphic", "verified-native-graphic-uid"),
+            ("output", "jpeg-or-tiff-file-or-stdout"),
+        ],
+        flags: &[],
+        example: "book.indd 1746 cached-graphic.jpg",
+    },
+    Command {
         verb: "place-indd-preview",
         action: "place-preview",
         arguments: &[
@@ -106,11 +117,28 @@ pub(crate) fn help() -> Value {
         "media_type":MEDIA,
         "scope":"Editable IDML publication pages, facing spreads, simple parent artwork, ordered text threads, named paragraph styles, uniform paragraph formatting, editable story tables, and top-level rectangle and ellipse artwork. INDD and INDT inspection reads bounded document XMP and lists embedded page previews. Recover a selected page as PNG or place it as a flattened raster reference. A separate explicitly approved native story recovery handles verified CS6 and InDesign 3 saves whose saved document metadata identifies one object map. Its preflight lists verified graphic links and source clipping boxes without opening asset locations.",
         "losses":"Inspect source or project first. If the report contains warnings, exchange requires --allow-loss true. Normal exchange refuses unsupported graphics and thread links. Review --recover true to keep bounded editable text and supported page items while reporting losses and linked asset metadata. No external URI is opened. Unsafe ZIP paths are always refused.",
+        "cached_renditions":"Export a verified page graphic by UID from the native story report. Cached JPEG/TIFF bytes may be reduced proxies and include pixels outside the frame or embedded metadata. The command never fetches the linked original.",
         "revision":"Placing IDML into an existing project is one undoable revision. The project must have no publication. Import creates a new project and output paths never overwrite existing files."
     })
 }
 
 pub(crate) fn inspect(verb: &str, args: &[String]) -> Result<Option<Value>> {
+    if verb == "export-indd-rendition" {
+        let [source, graphic, output] = args else {
+            return Err(
+                "Expected liris canvas export-indd-rendition INPUT|- GRAPHIC_UID OUTPUT|-".into(),
+            );
+        };
+        let raster =
+            liris::extract_indesign_cached_raster(&read_source(source)?, graphic_uid(graphic)?)?;
+        if output == "-" {
+            return crate::write_binary_stdout(&raster.into_bytes());
+        }
+        raster.write_file(Path::new(output))?;
+        return Ok(Some(
+            json!({"output":output,"cached_rendition":raster.info()}),
+        ));
+    }
     if matches!(verb, "inspect-indd" | "export-indd-preview") {
         let positional = if verb == "inspect-indd" { 1 } else { 2 };
         let page = match args.get(positional..) {
@@ -165,6 +193,17 @@ pub(crate) fn inspect(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let prepared = load(source, recover)?;
     prepared.validate()?;
     Ok(Some(json!(prepared.report())))
+}
+
+pub(crate) fn graphic_uid(value: &str) -> Result<u32> {
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("Expected one positive native graphic UID".into());
+    }
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|uid| *uid != 0)
+        .ok_or_else(|| "Expected one positive native graphic UID".into())
 }
 
 pub(crate) fn preview_page(value: &str) -> Result<u32> {

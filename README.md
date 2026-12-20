@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6296475044175e7b5564715d594e13a8da896bbb89377235d82022835961196b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0c99380cc8afedb7bff5c4bff1c0a6e931765e77fb82b1bcae08c4d8e2f820e0 -->
 
 # Liris
 
@@ -1151,6 +1151,19 @@ The same native recovery commands accept some big-endian InDesign 3 documents. C
 In a native text recovery report, expand the linked artwork list. Check each saved name, format, page and clipping rectangle before choosing replacement artwork. The corresponding CLI fields are under `report.linked_assets` in `canvas inspect-indd-stories`. A verified rectangle describes where a graphic was clipped. It does not recover the complete crop, the source file or its transform.
 
 Canvas leaves external links unopened. The original path is omitted from the link name.
+
+### Export a cached picture from a native document
+
+Choose **Review native text recovery**, inspect a listed graphic, then use **Download cached JPEG** or **Download cached TIFF** when available. Compare the saved dimensions with the original. A reduced preview may be too small for print.
+
+Use the `graphic_uid` and image type under `report.linked_assets[].cached_rendition`. For example, if graphic 22 has a verified TIFF cache, run these commands with your file.
+
+```text
+liris canvas inspect-indd-stories issue.indt
+liris canvas export-indd-rendition issue.indt 22 proof.tiff
+```
+
+The download preserves all saved bytes, including pixels outside the visible frame and any embedded metadata. Inspect it before sharing. Export requires the matching extension and a new destination. Text recovery does not automatically place cached pictures.
 
 ### Format part of a manuscript
 

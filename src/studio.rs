@@ -977,6 +977,7 @@ pub(super) fn help() -> Value {
         "place":"POST [PROJECT_PREFIX]/place-idml?revision=N[&allow_loss=true]",
         "inspect_export":"GET [PROJECT_PREFIX]/idml-info?revision=N",
         "inspect_native_stories":"POST /inspect-indd-stories",
+        "export_native_rendition":"POST /export-indd-rendition?graphic=UID",
         "import_native_stories":"POST /import-indd-stories?allow_loss=true",
         "export":"GET [PROJECT_PREFIX]/export.idml?revision=N[&allow_loss=true]",
         "upload_media": IDML_MEDIA
@@ -3937,6 +3938,7 @@ enum Post {
     DrawAnimation(draw_animation::Request),
     InspectIdml(Option<u32>, bool),
     NativeIdmlStories(bool),
+    NativeIdmlRendition(u32),
     InspectPenpot,
     SketchDesign(Option<bool>),
     ImportPenpot(bool),
@@ -4535,6 +4537,15 @@ impl Post {
                     Ok(Self::InspectIdml(Some(page), false))
                 }
             },
+            "/export-indd-rendition" => {
+                let graphic = query
+                    .and_then(|query| query.strip_prefix("graphic="))
+                    .ok_or_else(|| {
+                        ApiError::invalid("Cached rendition export requires one graphic UID")
+                    })?;
+                let uid = crate::canvas::idml::graphic_uid(graphic).map_err(ApiError::invalid)?;
+                Ok(Self::NativeIdmlRendition(uid))
+            }
             "/inspect-indd-stories" if query.is_none() => Ok(Self::NativeIdmlStories(false)),
             "/import-indd-stories" if query == Some("allow_loss=true") => {
                 Ok(Self::NativeIdmlStories(true))
@@ -7373,7 +7384,8 @@ where
         Post::InspectIdml(..)
         | Post::ImportIdml(..)
         | Post::PlaceIdml(..)
-        | Post::NativeIdmlStories(_) => (
+        | Post::NativeIdmlStories(_)
+        | Post::NativeIdmlRendition(_) => (
             IDML_MEDIA,
             liris::IDML_MAX_BYTES,
             "Choose an IDML package of at most 16 MiB",

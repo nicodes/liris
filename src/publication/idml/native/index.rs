@@ -267,12 +267,21 @@ impl<'a> Index<'a> {
     }
 
     pub(super) fn object(&self, uid: u32, kind: u32) -> NativeResult<Vec<u8>> {
+        self.object_limited(uid, kind, 256 * 1024)
+    }
+
+    pub(super) fn object_limited(
+        &self,
+        uid: u32,
+        kind: u32,
+        limit: usize,
+    ) -> NativeResult<Vec<u8>> {
         if self.kind(uid) != Some(kind) {
             return Err(BAD);
         }
         let parts = self.extents.get(&uid).ok_or(BAD)?;
         let size: usize = parts.values().flatten().map(Range::len).sum();
-        if size > 256 * 1024 {
+        if size > limit {
             return Err(BAD);
         }
         let mut object = Vec::with_capacity(size);

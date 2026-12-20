@@ -39525,3 +39525,59 @@ fn canvas_native_indesign_reports_link_names_and_source_clipping_boxes() {
         assert!(!report.to_string().contains("fixture.invalid"));
     }
 }
+
+#[test]
+fn canvas_native_indesign_exports_only_verified_cached_renditions() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let fails = |args: &[&str]| workspace.workspace_fails("canvas", args);
+    let (source, expected) = support::idml::native_cached_raster_story_fixture();
+    fs::write(workspace.0.join("graphics.indt"), &source).unwrap();
+    let report = canvas(&["inspect-indd-stories", "graphics.indt"]);
+    let cached = &report["report"]["linked_assets"][0]["cached_rendition"];
+    assert_eq!(cached["graphic_uid"], 22);
+    assert_eq!(cached["width"], 2);
+    assert_eq!(cached["height"], 1);
+    assert_eq!(cached["source_width"], 4);
+    assert_eq!(cached["source_height"], 2);
+    assert_eq!(cached["media_type"], "image/tiff");
+    assert_eq!(cached["reduced_proxy"], true);
+    fails(&["export-indd-rendition", "graphics.indt", "22", "wrong.jpg"]);
+    fails(&[
+        "export-indd-rendition",
+        "graphics.indt",
+        "28",
+        "unverified.tiff",
+    ]);
+    assert!(!workspace.0.join("wrong.jpg").exists());
+    assert!(!workspace.0.join("unverified.tiff").exists());
+    let result = canvas(&[
+        "export-indd-rendition",
+        "graphics.indt",
+        "22",
+        "cached.tiff",
+    ]);
+    assert_eq!(&result["cached_rendition"], cached);
+    assert_eq!(fs::read(workspace.0.join("cached.tiff")).unwrap(), expected);
+    fails(&[
+        "export-indd-rendition",
+        "graphics.indt",
+        "22",
+        "cached.tiff",
+    ]);
+    assert_eq!(fs::read(workspace.0.join("graphics.indt")).unwrap(), source);
+    let mut corrupt = source;
+    let start = corrupt
+        .windows(expected.len())
+        .position(|bytes| bytes == expected)
+        .unwrap();
+    corrupt[start + 122..start + expected.len()].fill(0);
+    fs::write(workspace.0.join("corrupt.indt"), corrupt).unwrap();
+    fails(&[
+        "export-indd-rendition",
+        "corrupt.indt",
+        "22",
+        "corrupt.tiff",
+    ]);
+    assert!(!workspace.0.join("corrupt.tiff").exists());
+}

@@ -46,7 +46,30 @@ pub(super) fn normalized_mov_jpeg(bytes: &[u8], dimensions: (u32, u32)) -> Resul
     normalize(jpeg)
 }
 
+pub(crate) fn validate_cached_jpeg(
+    bytes: &[u8],
+    dimensions: (u32, u32),
+    decode: bool,
+) -> Result<(), String> {
+    let jpeg = Jpeg::parse_profile(bytes, true, true)?;
+    if (jpeg.width as u32, jpeg.height as u32) != dimensions
+        || u64::from(dimensions.0) * u64::from(dimensions.1) * jpeg.scans as u64 > MAX_SCAN_PIXELS
+    {
+        return Err("JPEG does not match the cached rendition dimensions".into());
+    }
+    if decode {
+        decode_samples(&jpeg)?;
+    }
+    Ok(())
+}
+
 fn normalize(jpeg: Jpeg) -> Result<Image, String> {
+    let pixels = decode_samples(&jpeg)?;
+    let (width, height, rgba) = oriented_rgba(&jpeg, &pixels);
+    encode_image(width as u32, height as u32, rgba)
+}
+
+fn decode_samples(jpeg: &Jpeg) -> Result<Vec<u8>, String> {
     let output = if jpeg.channels == 1 {
         ColorSpace::Luma
     } else {
@@ -78,8 +101,7 @@ fn normalize(jpeg: Jpeg) -> Result<Image, String> {
     decoder
         .decode_into(&mut pixels)
         .map_err(|error| format!("invalid JPEG: {error}"))?;
-    let (width, height, rgba) = oriented_rgba(&jpeg, &pixels);
-    encode_image(width as u32, height as u32, rgba)
+    Ok(pixels)
 }
 
 struct Jpeg {
@@ -98,6 +120,10 @@ impl Jpeg {
     }
 
     fn parse_with_icc(bytes: &[u8], allow_icc: bool) -> Result<Self, String> {
+        Self::parse_profile(bytes, allow_icc, false)
+    }
+
+    fn parse_profile(bytes: &[u8], allow_icc: bool, indesign_cache: bool) -> Result<Self, String> {
         if bytes.len() > JPEG_IMPORT_MAX_BYTES {
             return Err("JPEG exceeds the 16 MiB import limit".into());
         }
@@ -196,11 +222,24 @@ impl Jpeg {
                     profile.extend_from_slice(body);
                 }
                 0xee if segment.starts_with(b"Adobe") => {
-                    if saw_adobe || scans != 0 || segment.len() != 12 || segment[11] > 2 {
+                    let cached_suffix =
+                        indesign_cache && segment.get(12..) == Some(b"\x05\x00\x02ID");
+                    if saw_adobe
+                        || scans != 0
+                        || (!cached_suffix && segment.len() != 12)
+                        || segment[11] > 2
+                    {
                         return Err("invalid or duplicate JPEG Adobe color-space marker".into());
                     }
                     saw_adobe = true;
-                    filtered.extend_from_slice(&bytes[start..cursor]);
+                    if cached_suffix {
+                        // The InDesign extension follows the standard Adobe fields.
+                        // Only the validation decoder gets the standard-length marker.
+                        filtered.extend_from_slice(b"\xff\xee\x00\x0e");
+                        filtered.extend_from_slice(&segment[..12]);
+                    } else {
+                        filtered.extend_from_slice(&bytes[start..cursor]);
+                    }
                 }
                 0xda => {
                     let (width, height, _) = frame.ok_or("JPEG scan precedes its frame")?;

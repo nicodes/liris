@@ -62,6 +62,7 @@ impl Studio {
             | Post::PlacePenpot(..)
             | Post::InspectIdml(..)
             | Post::NativeIdmlStories(_)
+            | Post::NativeIdmlRendition(_)
             | Post::ImportIdml(..)
             | Post::PlaceIdml(..)
             | Post::ImportSvg
@@ -950,6 +951,13 @@ impl Studio {
                         json!({"revision":revision,"report":report,"collisions":collisions}),
                     ))
                 }
+            }
+            Post::NativeIdmlRendition(uid) => {
+                let raster =
+                    liris::extract_indesign_cached_raster(&body, uid).map_err(render_error)?;
+                let info = raster.info();
+                let name = format!("indd-cached-{uid}.{}", info.extension());
+                attachment(info.media_type, raster.into_bytes(), &name)
             }
             Post::NativeIdmlStories(save) => {
                 let (prepared, provenance) =

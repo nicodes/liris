@@ -11,7 +11,10 @@ mod indesign;
 mod press;
 pub use edition::{PublicationEditionFormat, PublicationEditionOptions, PublicationEditionReport};
 mod proof;
-pub use idml::{IDML_MAX_BYTES, IdmlReport, NativeInDesignProvenance, PreparedIdml};
+pub use idml::{
+    IDML_MAX_BYTES, IdmlReport, NativeCachedRaster, NativeCachedRasterInfo,
+    NativeInDesignProvenance, PreparedIdml, extract_indesign_cached_raster,
+};
 pub use indesign::{
     InDesignInspection, inspect_indesign, inspect_indesign_page, is_indesign_binary,
 };

@@ -211,6 +211,101 @@ fn slice(bytes: &[u8], offset: usize, len: usize) -> Result<&[u8], String> {
         .ok_or_else(|| "truncated TIFF field".into())
 }
 
+/// Validate the single-image, 8-bit strip layout of an extracted cached raster.
+pub(crate) fn validate_cached_tiff(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    decode: bool,
+) -> Result<(), String> {
+    let invalid = "unsupported cached TIFF strip layout";
+    let tiff = Reader::new(bytes)?;
+    let mode = tiff.scalar(COMPRESSION, Some(1))?;
+    let predictor = tiff.scalar(PREDICTOR, Some(1))?;
+    let samples = tiff.scalar(CHANNELS, Some(1))?;
+    let rows = tiff.scalar(ROWS_PER_STRIP, Some(height))?;
+    if width == 0
+        || height == 0
+        || tiff.scalar(WIDTH, None)? != width
+        || tiff.scalar(HEIGHT, None)? != height
+        || !matches!(mode, 1 | 5)
+        || !matches!((mode, predictor), (1, 1) | (5, 1 | 2))
+        || tiff.scalar(PLANAR, Some(1))? != 1
+        || tiff.scalar(ORIENTATION, Some(1))? != 1
+        || rows == 0
+        || !matches!(
+            (tiff.scalar(PHOTOMETRIC, None)?, samples),
+            (1, 1) | (2, 3 | 4)
+        )
+        || [322, 323, 324, 325, 330, 37724]
+            .iter()
+            .any(|tag| tiff.fields.contains_key(tag))
+    {
+        return Err(invalid.into());
+    }
+    let bits = tiff.values(BITS, 4)?.ok_or(invalid)?;
+    if !matches!(bits.len(), 1) && bits.len() != samples as usize
+        || bits.iter().any(|bits| *bits != 8)
+        || tiff
+            .values(SAMPLE_FORMAT, 4)?
+            .is_some_and(|values| values.iter().any(|value| *value != 1))
+        || !matches!(
+            (samples, tiff.values(EXTRA, 1)?.as_deref()),
+            (4, Some(&[2])) | (1 | 3, None)
+        )
+    {
+        return Err(invalid.into());
+    }
+    let strips = height.div_ceil(rows) as usize;
+    let offsets = tiff.values(STRIP_OFFSETS, strips)?.ok_or(invalid)?;
+    let lengths = tiff.values(BYTE_COUNTS, strips)?.ok_or(invalid)?;
+    if offsets.len() != strips || lengths.len() != strips {
+        return Err(invalid.into());
+    }
+    let mut seen = Vec::with_capacity(strips);
+    let mut output = Vec::new();
+    for (i, (start, length)) in offsets.into_iter().zip(lengths).enumerate() {
+        let start = start as usize;
+        let length = length as usize;
+        let input = slice(bytes, start, length)?;
+        let region = start..start + length;
+        if start < 8
+            || length == 0
+            || overlap(&tiff.directory, &region)
+            || seen.iter().any(|other| overlap(other, &region))
+        {
+            return Err(invalid.into());
+        }
+        seen.push(region);
+        let required =
+            u64::from(width) * u64::from(samples) * u64::from(rows.min(height - (i as u32) * rows));
+        let required = usize::try_from(required).map_err(|_| invalid)?;
+        if mode == 1 && required != input.len() {
+            return Err(invalid.into());
+        }
+        if decode && mode == 5 {
+            output.resize(required.checked_add(1).ok_or(invalid)?, 0);
+            validate_lzw_strip(input, &mut output)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_lzw_strip(mut input: &[u8], mut output: &mut [u8]) -> Result<(), String> {
+    let mut decoder = weezl::decode::Decoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8);
+    loop {
+        let step = decoder.decode_bytes(input, output);
+        input = &input[step.consumed_in..];
+        output = &mut output[step.consumed_out..];
+        match step.status {
+            Ok(weezl::LzwStatus::Done) if input.is_empty() && output.len() == 1 => return Ok(()),
+            Ok(weezl::LzwStatus::Ok)
+                if step.consumed_in + step.consumed_out != 0 && !output.is_empty() => {}
+            _ => return Err("cached TIFF compressed strip is incomplete".into()),
+        }
+    }
+}
+
 pub(super) fn read(bytes: &[u8]) -> Result<Original, String> {
     let tiff = Reader::new(bytes)?;
     let width = tiff.scalar(WIDTH, None)?;

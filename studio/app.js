@@ -6417,6 +6417,9 @@ function syncIdmlDialog() {
   $('#idml-file').disabled = session.mutating
   $('#idml-native-page').disabled = session.mutating
   $('#idml-native-download').disabled = session.working || session.mutating
+  for (const button of $('#idml-linked-list').querySelectorAll('button')) {
+    button.disabled = session.working || session.mutating
+  }
   $('#idml-native-stories').hidden = session.action !== 'open'
   $('#idml-native-stories').disabled = session.working || session.mutating
   $('#idml-recover').hidden = !session.file || !session.error || Boolean(session.native)
@@ -6445,6 +6448,19 @@ function showIdmlReport(report) {
     const placement = asset.native_placement
     const position = placement ? ` · Source page ${placement.page} · Frame ${size(placement.clip_width_mm)} × ${size(placement.clip_height_mm)} mm at ${size(placement.clip_x_mm)}, ${size(placement.clip_y_mm)} mm` : ''
     item.textContent = `${asset.name} · ${asset.format} · ${asset.embedded ? 'Embedded' : 'Linked'}${position}`
+    const cached = asset.cached_rendition
+    if (cached) {
+      const format = cached.media_type === 'image/jpeg' ? 'JPEG' : 'TIFF'
+      const dimensions = document.createElement('p')
+      dimensions.textContent = `${cached.reduced_proxy ? 'Reduced proxy' : 'Cached rendition'} · ${cached.width} × ${cached.height} px · Source dimensions ${cached.source_width} × ${cached.source_height} px`
+      const download = document.createElement('button')
+      download.type = 'button'
+      download.textContent = `Download cached ${format}`
+      download.addEventListener('click', () => downloadIdmlRendition(session, cached))
+      const metadata = document.createElement('p')
+      metadata.textContent = 'Downloads include cached pixels outside the frame and may retain embedded metadata.'
+      item.append(dimensions, download, metadata)
+    }
     return item
   }))
   $('#idml-consent').checked = false
@@ -6526,6 +6542,40 @@ function openIdmlDialog(action, control) {
 function idmlUpload(file, signal) {
   return {method:'POST', signal, body:file,
     headers:{'Content-Type':idmlMedia,'X-Liris-Filename':encodeURIComponent(file.name)}}
+}
+
+async function downloadIdmlRendition(session, cached) {
+  if (idmlSession !== session || !session.nativeStories || !session.file || session.working) return
+  const uid = cached.graphic_uid
+  const jpeg = cached.media_type === 'image/jpeg'
+  if (!Number.isInteger(uid) || uid <= 0 || uid > 0xffffffff ||
+      (!jpeg && cached.media_type !== 'image/tiff')) return
+  const controller = new AbortController()
+  session.controller = controller
+  session.working = true
+  session.error = ''
+  syncIdmlDialog()
+  try {
+    const response = await fetch(`/export-indd-rendition?graphic=${uid}`, idmlUpload(session.file, controller.signal))
+    if (!response.ok) await jsonReply(response)
+    if (response.headers.get('Content-Type')?.split(';')[0] !== cached.media_type) {
+      throw Error('The cached rendition format changed after preflight.')
+    }
+    const blob = await response.blob()
+    if (blob.size !== cached.bytes || blob.size > 2097152) {
+      throw Error('The cached rendition size changed after preflight.')
+    }
+    if (idmlSession !== session || controller.signal.aborted) return
+    saveDownload(blob,`indd-cached-${uid}.${jpeg ? 'jpg' : 'tiff'}`)
+    $('#idml-status').textContent = 'Cached rendition downloaded.'
+  } catch (error) {
+    if (idmlSession === session && !controller.signal.aborted) session.error = error.message
+  } finally {
+    if (idmlSession === session && session.controller === controller && !controller.signal.aborted) {
+      session.working = false
+      syncIdmlDialog()
+    }
+  }
 }
 
 async function preflightIdml() {

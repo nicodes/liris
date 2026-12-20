@@ -279,7 +279,11 @@ pub fn native_story_fixture() -> Vec<u8> {
     bytes
 }
 
-fn native_story_storage_fixture(legacy: bool, linked_asset: bool) -> Vec<u8> {
+fn native_story_storage_fixture(
+    legacy: bool,
+    linked_asset: bool,
+    cached_tiff: Option<&[u8]>,
+) -> Vec<u8> {
     const PAGE: usize = 4096;
     let mut source = vec![0; 13 * PAGE];
     for index in 0..=1 {
@@ -515,6 +519,28 @@ fn native_story_storage_fixture(legacy: bool, linked_asset: bool) -> Vec<u8> {
                 (25, 0x8c42, chunk(0x8c9b, words(&[0, 0x0101, 21, 1, 99]))),
             ]);
         }
+        if let Some(bytes) = cached_tiff {
+            let dimensions = |width, height| {
+                [
+                    words(&[2, 0x64, 4]),
+                    vec![0],
+                    words(&[width, 0x65, 4]),
+                    vec![0],
+                    words(&[height, 0]),
+                ]
+                .concat()
+            };
+            graphic.extend(chunk(0x1708, dimensions(4, 2)));
+            graphic.extend(chunk(0x170d, words(&[27])));
+            objects.extend([
+                (
+                    27,
+                    0x1708,
+                    [chunk(0x1708, dimensions(2, 1)), chunk(0x119, words(&[28]))].concat(),
+                ),
+                (28, 0x0129, bytes.to_vec()),
+            ]);
+        }
         objects.extend([
             (22, 0x1702, graphic),
             (
@@ -574,21 +600,57 @@ fn native_story_storage_fixture(legacy: bool, linked_asset: bool) -> Vec<u8> {
 }
 
 pub fn native_dual_map_story_fixture(active_map: usize) -> Vec<u8> {
-    native_dual_map_story_variant(active_map, false, false)
+    native_dual_map_story_variant(active_map, false, false, None)
 }
 
 pub fn native_legacy_story_fixture(active_map: usize) -> Vec<u8> {
-    native_dual_map_story_variant(active_map, true, false)
+    native_dual_map_story_variant(active_map, true, false, None)
 }
 
 pub fn native_linked_story_fixture(legacy: bool) -> Vec<u8> {
-    native_dual_map_story_variant(8, legacy, true)
+    native_dual_map_story_variant(8, legacy, true, None)
 }
 
-fn native_dual_map_story_variant(active_map: usize, legacy: bool, linked_asset: bool) -> Vec<u8> {
+pub fn native_cached_raster_story_fixture() -> (Vec<u8>, Vec<u8>) {
+    let pixels = weezl::encode::Encoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8)
+        .encode(&[51, 185])
+        .unwrap();
+    let fields = [
+        (256_u16, 3_u16, 2_u32),
+        (257, 3, 1),
+        (258, 3, 8),
+        (259, 3, 5),
+        (262, 3, 1),
+        (273, 4, 122),
+        (277, 3, 1),
+        (278, 3, 1),
+        (279, 4, pixels.len() as u32),
+    ];
+    let mut tiff = b"II\x2a\0\x08\0\0\0".to_vec();
+    tiff.extend((fields.len() as u16).to_le_bytes());
+    for (tag, kind, value) in fields {
+        tiff.extend(tag.to_le_bytes());
+        tiff.extend(kind.to_le_bytes());
+        tiff.extend(1_u32.to_le_bytes());
+        tiff.extend(value.to_le_bytes());
+    }
+    tiff.extend(0_u32.to_le_bytes());
+    tiff.extend(pixels);
+    (
+        native_dual_map_story_variant(8, false, true, Some(&tiff)),
+        tiff,
+    )
+}
+
+fn native_dual_map_story_variant(
+    active_map: usize,
+    legacy: bool,
+    linked_asset: bool,
+    cached_tiff: Option<&[u8]>,
+) -> Vec<u8> {
     const PAGE: usize = 4096;
     const COUNT: usize = 16;
-    let mut bytes = native_story_storage_fixture(legacy, linked_asset);
+    let mut bytes = native_story_storage_fixture(legacy, linked_asset, cached_tiff);
     bytes.resize((COUNT + 1) * PAGE, 0);
     for master in 0..=1 {
         bytes[master * PAGE + 280..master * PAGE + 284]

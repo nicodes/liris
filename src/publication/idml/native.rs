@@ -2,6 +2,9 @@
 
 mod assets;
 mod index;
+mod raster;
+
+pub use raster::{NativeCachedRaster, NativeCachedRasterInfo, extract_indesign_cached_raster};
 
 use std::collections::{BTreeMap, BTreeSet};
 

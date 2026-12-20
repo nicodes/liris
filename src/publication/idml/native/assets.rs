@@ -20,14 +20,17 @@ pub(super) fn inspect(
     pages: &[NativePage],
     model: &mut Layout,
 ) {
-    let candidates = match index.profile {
-        Profile::Cs6 => cs6_links(index, document, pages),
-        Profile::Legacy => legacy_links(index, document, pages),
-    };
-    let Ok((assets, omitted)) = candidates else {
+    let Ok((mut assets, omitted)) = scan(index, document, pages) else {
         model.warnings.insert("Native graphic link metadata exceeds the verified recovery profile. Graphic assets are omitted.".into());
         return;
     };
+    for asset in &mut assets {
+        if let Some(placement) = &asset.native_placement
+            && let Ok(raster) = super::raster::read(index, placement.graphic_uid, false)
+        {
+            asset.cached_rendition = Some(raster.info().clone());
+        }
+    }
     if !assets.is_empty() {
         model.warnings.insert("Verified page graphic links are listed with their source frame bounds. The graphics are omitted from the editable project. Asset locations are never opened.".into());
     }
@@ -37,6 +40,17 @@ pub(super) fn inspect(
         ));
     }
     model.linked_assets = assets;
+}
+
+pub(super) fn scan(
+    index: &Index<'_>,
+    document: &[u8],
+    pages: &[NativePage],
+) -> NativeResult<(Vec<IdmlLinkedAsset>, usize)> {
+    match index.profile {
+        Profile::Cs6 => cs6_links(index, document, pages),
+        Profile::Legacy => legacy_links(index, document, pages),
+    }
 }
 
 fn cs6_links(
@@ -194,6 +208,7 @@ fn asset(format: &str, name: String, placement: NativeAssetPlacement) -> IdmlLin
         format: format.into(),
         embedded: false,
         native_placement: Some(placement),
+        cached_rendition: None,
     }
 }
 

@@ -5457,7 +5457,11 @@ fn run() -> Result<Option<Value>> {
     if workspace == Workspace::Canvas
         && matches!(
             input[0].as_str(),
-            "inspect-idml" | "inspect-indd" | "inspect-indd-stories" | "export-indd-preview"
+            "inspect-idml"
+                | "inspect-indd"
+                | "inspect-indd-stories"
+                | "export-indd-preview"
+                | "export-indd-rendition"
         )
     {
         return canvas::idml::inspect(&input[0], &input[1..]);

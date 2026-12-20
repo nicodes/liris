@@ -14,7 +14,10 @@ mod export;
 mod import;
 mod native;
 
-pub use native::NativeInDesignProvenance;
+pub use native::{
+    NativeCachedRaster, NativeCachedRasterInfo, NativeInDesignProvenance,
+    extract_indesign_cached_raster,
+};
 mod package;
 mod table;
 
@@ -58,6 +61,8 @@ pub struct IdmlLinkedAsset {
     pub embedded: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_placement: Option<NativeAssetPlacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_rendition: Option<NativeCachedRasterInfo>,
 }
 
 #[derive(Clone, Debug, Serialize)]

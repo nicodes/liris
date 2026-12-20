@@ -613,6 +613,7 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "uuid",
+ "weezl",
  "zeroize",
  "zip",
  "zune-core",
