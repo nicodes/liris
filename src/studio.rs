@@ -5328,6 +5328,22 @@ impl Post {
             "/import-docx" | "/import-odt" | "/import-rtf" | "/import-doc" => Err(
                 ApiError::invalid("Document import does not take query options"),
             ),
+            "/import-animated-scene-glb" => {
+                let fps = query
+                    .map(|query| {
+                        let value = query
+                            .strip_prefix("fps=")
+                            .filter(|text| !text.contains('&'))
+                            .ok_or_else(|| {
+                                ApiError::invalid("Animated GLB import accepts only fps")
+                            })?;
+                        let text = decode_form_query_field(value, "animated GLB")?;
+                        crate::sculpt_cli::animated_glb_import_rate(&text)
+                            .map_err(ApiError::invalid)
+                    })
+                    .transpose()?;
+                Ok(Self::ImportMesh(MeshInput::AnimatedSceneGlb(fps)))
+            }
             "/import-scene-glb" if query.is_none() => Ok(Self::ImportMesh(MeshInput::SceneGlb)),
             "/import-scene-glb" => Err(ApiError::invalid(
                 "Scene GLB import does not take query options",
@@ -8327,8 +8343,11 @@ where
             OBJ_IMPORT_MAX_BYTES,
             "Choose an OBJ file of at most 8 MiB",
         ),
-        Post::ImportMesh(MeshInput::Glb | MeshInput::SceneGlb)
-        | Post::PlaceMesh(MeshInput::Glb | MeshInput::SceneGlb, ..) => (
+        Post::ImportMesh(MeshInput::Glb | MeshInput::SceneGlb | MeshInput::AnimatedSceneGlb(_))
+        | Post::PlaceMesh(
+            MeshInput::Glb | MeshInput::SceneGlb | MeshInput::AnimatedSceneGlb(_),
+            ..,
+        ) => (
             crate::sculpt_cli::GLB_MEDIA_TYPE,
             MeshInput::Glb.maximum(),
             "Choose a GLB file of at most 32 MiB",

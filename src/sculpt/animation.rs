@@ -6,7 +6,7 @@ use super::{Document, scene::SceneTransform};
 
 pub use super::camera::{Pose as SculptCameraPose, Projection as SculptProjection};
 
-const MAX_KEYS: usize = 4096;
+pub(super) const MAX_KEYS: usize = 4096;
 
 /// Local translation in meters, a quaternion in XYZW order, and positive axis scales.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]

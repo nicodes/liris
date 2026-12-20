@@ -20,16 +20,16 @@ pub struct GlbPlacement {
     colors: Vec<Option<Point>>,
 }
 
-struct Rows<'a> {
+pub(super) struct Rows<'a> {
     data: &'a [u8],
     stride: usize,
-    count: usize,
+    pub(super) count: usize,
     size: usize,
-    component: u32,
+    pub(super) component: u32,
 }
 
 impl<'a> Rows<'a> {
-    fn new(
+    pub(super) fn new(
         root: &Root,
         bin: &'a [u8],
         index: usize,
@@ -88,7 +88,7 @@ impl<'a> Rows<'a> {
         &self.data[offset..offset + self.size]
     }
 
-    fn floating<const N: usize>(&self, index: usize) -> [f64; N] {
+    pub(super) fn floating<const N: usize>(&self, index: usize) -> [f64; N] {
         let floats = self.row(index);
         std::array::from_fn(|i| {
             f64::from(f32::from_le_bytes(
@@ -121,6 +121,9 @@ fn accessor(root: &Root, index: usize) -> Result<&Accessor, String> {
 }
 
 fn validate_scene(root: &Root) -> Result<(), String> {
+    if !root.animations.is_empty() {
+        return Err("Animated GLB requires import-animated-scene-glb to preserve motion".into());
+    }
     if root.scene != 0
         || root.scenes.len() != 1
         || root.scenes[0].nodes != [0]

@@ -744,6 +744,15 @@ impl Document {
         self.object_geometry(sculpt, transform)?.evaluate()
     }
 
+    pub(super) fn validate_sculpt_object_surface(
+        &self,
+        state: &Sculpt,
+        world: SceneTransform,
+    ) -> Result<(), String> {
+        self.object_geometry(state, world)?.surface()?;
+        Ok(())
+    }
+
     fn object_geometry<'a>(
         &'a self,
         sculpt: &'a Sculpt,

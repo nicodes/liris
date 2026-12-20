@@ -137,6 +137,7 @@ pub(super) const VERBS: &[&str] = &[
     "export-scene-glb",
     "export-animated-scene-glb",
     "import-scene-glb",
+    "import-animated-scene-glb",
     "edit-scene",
     "object-mesh",
     "import",
@@ -211,20 +212,21 @@ pub(crate) enum MeshInput {
     Obj,
     Glb,
     SceneGlb,
+    AnimatedSceneGlb(Option<f64>),
 }
 
 impl MeshInput {
     pub(crate) fn extension(self) -> &'static str {
         match self {
             Self::Obj => ".obj",
-            Self::Glb | Self::SceneGlb => ".glb",
+            Self::Glb | Self::SceneGlb | Self::AnimatedSceneGlb(_) => ".glb",
         }
     }
 
     pub(crate) fn maximum(self) -> usize {
         match self {
             Self::Obj => OBJ_IMPORT_MAX_BYTES,
-            Self::Glb | Self::SceneGlb => liris::GLB_MAX_BYTES,
+            Self::Glb | Self::SceneGlb | Self::AnimatedSceneGlb(_) => liris::GLB_MAX_BYTES,
         }
     }
 
@@ -233,6 +235,9 @@ impl MeshInput {
             Self::Obj => Document::from_obj(bytes),
             Self::Glb => Document::from_glb(bytes),
             Self::SceneGlb => Document::from_scene_glb(bytes),
+            Self::AnimatedSceneGlb(fps) => {
+                Document::from_animated_scene_glb(bytes, fps).map(|(doc, _)| doc)
+            }
         }
     }
 
@@ -243,7 +248,7 @@ impl MeshInput {
         match self {
             Self::Obj => ProjectEdit::place_obj(bytes),
             Self::Glb => ProjectEdit::place_glb(bytes),
-            Self::SceneGlb => Err(liris::ProjectError::InvalidEdit(
+            Self::SceneGlb | Self::AnimatedSceneGlb(_) => Err(liris::ProjectError::InvalidEdit(
                 "A scene GLB opens as a new Sculpt project".into(),
             )),
         }
@@ -288,6 +293,55 @@ pub(super) fn import_scene_glb(project: &ProjectFile, args: &[String]) -> Result
     Document::from_scene_glb(&bytes)
 }
 
+pub(crate) fn animated_glb_import_rate(text: &str) -> Result<f64> {
+    let text = text.trim();
+    let rate = match text.split_once('/') {
+        Some((numerator, denominator)) => numerator
+            .parse::<u32>()
+            .ok()
+            .zip(denominator.parse::<u32>().ok())
+            .map(|(numerator, denominator)| f64::from(numerator) / f64::from(denominator)),
+        None => text.parse::<f64>().ok(),
+    };
+    rate.filter(|rate| (1.0..=240.0).contains(rate))
+        .ok_or_else(|| "Enter a sampling rate from 1 to 240 as a decimal or fraction".into())
+}
+
+pub(super) fn import_animated_scene_glb(
+    project: &ProjectFile,
+    args: &[String],
+) -> Result<(Document, Value)> {
+    let (source, fps) = match args {
+        [source] => (source, None),
+        [source, flag, rate] if flag == "--fps" => (source, Some(animated_glb_import_rate(rate)?)),
+        _ => {
+            return Err(
+                "Expected liris sculpt import-animated-scene-glb PROJECT SOURCE.glb|- [--fps RATE]"
+                    .into(),
+            );
+        }
+    };
+    project
+        .check_new_destination()
+        .map_err(|error| error.to_string())?;
+    let (format, bytes) = read_mesh(source)?;
+    if !matches!(format, MeshInput::Glb) {
+        return Err("Expected a binary glTF 2.0 animated scene file".into());
+    }
+    let (doc, summary) = Document::from_animated_scene_glb(&bytes, fps)?;
+    Ok((doc, json!(summary)))
+}
+
+pub(super) fn animated_glb_import_help() -> Value {
+    json!({
+        "route":"POST /import-animated-scene-glb[?fps=RATE]",
+        "creates_project":true,
+        "timing":"Use the checked embedded Liris frame clock and rebase the exported half-open range to zero. Other GLBs need --fps RATE. The last source time must fall on the selected frame clock and becomes a visible final frame. Source duration and the saved timeline duration are both reported.",
+        "scope":"Samples one LINEAR or STEP local TRS clip to editable keys at integer frames. Keeps mesh-node hierarchy and static local transforms in Y-up meters. Clip targets need positive axis scales. Evaluation between sampled frames can differ from the source. Refuses transform-only parents, multiple clips, rigs, morphs, cubic channels, external resources and unsupported materials.",
+        "limits":{"maximum_bytes":liris::GLB_MAX_BYTES,"nodes":128,"frames":4096,"keys":4096}
+    })
+}
+
 pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
     let [source] = args else {
         return Err(
@@ -319,7 +373,7 @@ fn read_mesh(source: &str) -> Result<(MeshInput, Vec<u8>)> {
         if bytes.len() > maximum {
             return Err(match format {
                 MeshInput::Obj => "OBJ input exceeds 8 MiB".into(),
-                MeshInput::Glb | MeshInput::SceneGlb => {
+                MeshInput::Glb | MeshInput::SceneGlb | MeshInput::AnimatedSceneGlb(_) => {
                     format!("GLB input exceeds {maximum} bytes")
                 }
             });

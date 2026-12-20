@@ -796,6 +796,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "SOURCE.glb|-",
             "scene.json scene.glb".into(),
         ),
+        "import-animated-scene-glb" if workspace == Workspace::Sculpt => (
+            vec![argument("source","glb-file-or-stdin",true)],
+            vec![option("fps","decimal-or-positive-fraction",false)],
+            "SOURCE.glb|- [--fps RATE]",
+            "opening.json exported-motion.glb".into(),
+        ),
         "export-animated-scene-glb" if workspace == Workspace::Sculpt => (
             vec![argument("output","glb-file-or-stdout",true)],
             vec![option("start","nonnegative-integer",true),option("end","nonnegative-integer",true)],
@@ -3105,6 +3111,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "read-lighting" | "edit-lighting" | "set-environment" if workspace == Workspace::Sculpt => {
             description["lighting"] = sculpt_cli::lighting::help();
+        }
+        "import-animated-scene-glb" if workspace == Workspace::Sculpt => {
+            description["animated_glb"] = sculpt_cli::animated_glb_import_help();
         }
         "export-animated-scene-glb" if workspace == Workspace::Sculpt => {
             description["animated_glb"] = sculpt_cli::animated_glb_help();
@@ -6547,7 +6556,10 @@ fn run() -> Result<Option<Value>> {
             | "read-highlight-rules"
             | "check-list-validation"
     );
-    let creates_project = matches!(op.as_str(), "new" | "import" | "import-scene-glb");
+    let creates_project = matches!(
+        op.as_str(),
+        "new" | "import" | "import-scene-glb" | "import-animated-scene-glb"
+    );
     if expected.is_some() && creates_project {
         return Err("Revision checks require an existing project".into());
     }
@@ -6577,7 +6589,11 @@ fn run() -> Result<Option<Value>> {
         } else if workspace == Workspace::Audio {
             audio::import(&project, args)?
         } else if workspace == Workspace::Sculpt {
-            if op == "import-scene-glb" {
+            if op == "import-animated-scene-glb" {
+                let (document, details) = sculpt_cli::import_animated_scene_glb(&project, args)?;
+                report = Some(details);
+                document
+            } else if op == "import-scene-glb" {
                 sculpt_cli::import_scene_glb(&project, args)?
             } else {
                 sculpt_cli::import(&project, args)?

@@ -5153,3 +5153,22 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #audio-waveform-sync-dialog :is(input,select){width:100%;min-width:0}
 #audio-waveform-sync-dialog :is(p,h2){margin:0;overflow-wrap:anywhere}
 .waveform-sync-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.45rem}
+
+
+#sculpt-motion-import {
+  width: min(440px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+}
+
+#sculpt-motion-import-form {
+  display: grid;
+  gap: 8px;
+}
+
+#sculpt-motion-import-form :is(p, input) {
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+}

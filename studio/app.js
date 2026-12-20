@@ -509,6 +509,7 @@ function mount() {
         <button type="button" id="project-open-pptx" data-action="slides-open-pptx">${icon('monitor')}Open PowerPoint as project…</button>
         <button type="button" data-action="sheet-open-delimited">${icon('grid-2x2')}Open CSV, TSV, XLSX, XLSM or ODS…</button>
         <small class="muted docs-file-scope">${docxScope}</small>
+        <button type="button" data-action="sculpt-open-motion" aria-haspopup="dialog">${icon('boxes')}Open animated GLB as project…</button>
         <button type="button" data-action="sculpt-open-scene">${icon('boxes')}Open GLB scene as project…</button>
         <button type="button" data-action="sculpt-open">${icon('boxes')}Open OBJ or GLB as project…</button>
         <button type="button" data-action="sculpt-place">${icon('plus')}Place OBJ or GLB…</button>
@@ -914,6 +915,22 @@ function mount() {
       </div>
     </form>
   </dialog>
+  <dialog id="sculpt-motion-import" aria-labelledby="sculpt-motion-import-title">
+    <h2 id="sculpt-motion-import-title">Open animated GLB</h2>
+    <form id="sculpt-motion-import-form">
+      <p>Open a new project with one editable object motion clip and its mesh hierarchy. Motion is sampled to frame keys. Rigs, morphs and transform-only groups are unsupported.</p>
+      <label for="sculpt-motion-import-file">Animated GLB file</label>
+      <input type="file" id="sculpt-motion-import-file" accept=".glb,model/gltf-binary" required>
+      <label for="sculpt-motion-import-fps">Sampling rate (fps)</label>
+      <input type="text" id="sculpt-motion-import-fps" maxlength="24" aria-describedby="sculpt-motion-import-rate-help" placeholder="24 or 30000/1001">
+      <p id="sculpt-motion-import-rate-help">Leave blank for the embedded Liris clock. Other GLBs need a rate that puts the clip end on a frame.</p>
+      <p id="sculpt-motion-import-status" role="status" aria-live="polite" hidden></p>
+      <div class="line between">
+        <button type="button" id="sculpt-motion-import-close">Cancel</button>
+        <button type="submit" class="cta" id="sculpt-motion-import-submit">Open project</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="video-open-timeline-dialog" aria-labelledby="video-open-timeline-title">
     <h2 id="video-open-timeline-title">Open a timeline ZIP</h2>
     <div class="timeline-import-body" tabindex="0" role="region" aria-label="Timeline ZIP details">
@@ -1265,6 +1282,11 @@ function mount() {
     save:(edit,revision,onError)=>apply([{op:'edit_texture_decal',edit}],revision,onError),
     reply:jsonReply,
     latest:async()=>{const state=await readState(stateTag);if(state&&state.next.revision>doc.revision)acceptState(state)}
+  })
+  $('#sculpt-motion-import-form').addEventListener('submit', importSculptMotion)
+  $('#sculpt-motion-import-close').addEventListener('click', () => $('#sculpt-motion-import').close())
+  $('#sculpt-motion-import').addEventListener('cancel', event => {
+    if ($('#sculpt-motion-import-submit').disabled) event.preventDefault()
   })
   $('#open-scene-glb-file').addEventListener('change', event => importSculptMesh(event, false, true))
   $('#open-obj-file').addEventListener('change', event => importSculptMesh(event, false))
@@ -32207,6 +32229,63 @@ function chooseSculptMesh(action) {
   $(place ? '#place-obj-file' : action === 'sculpt-open-scene' ? '#open-scene-glb-file' : '#open-obj-file').click()
 }
 
+function openSculptMotionImport() {
+  if (busy || importing) return
+  if (hasMediaImportDrafts()) {
+    setSculptError('Save or discard your unsaved drafts before opening a new project.')
+    return
+  }
+  const menu = $('#project-menu')
+  if (menu.matches(':popover-open')) menu.hidePopover()
+  $('#sculpt-motion-import-form').reset()
+  $('#sculpt-motion-import-status').hidden = true
+  $('#sculpt-motion-import').showModal()
+}
+
+async function importSculptMotion(event) {
+  event.preventDefault()
+  if (busy || importing) return
+  const dialog = $('#sculpt-motion-import')
+  const fileInput = $('#sculpt-motion-import-file')
+  const rateInput = $('#sculpt-motion-import-fps')
+  const file = fileInput.files[0]
+  const fps = rateInput.value.trim()
+  const status = $('#sculpt-motion-import-status')
+  status.hidden = false
+  if (hasMediaImportDrafts()) {
+    status.textContent = 'Save or discard your unsaved drafts before opening a new project.'
+    return
+  }
+  if (!file || !/\.glb$/i.test(file.name) || !file.size || file.size > 32 * 1024 * 1024) {
+    status.textContent = 'Choose a nonempty GLB file of at most 32 MiB.'
+    return
+  }
+  importing = true
+  const prefix = projectPrefix
+  const controls = [fileInput, rateInput, $('#sculpt-motion-import-close'), $('#sculpt-motion-import-submit')]
+  for (const control of controls) control.disabled = true
+  status.textContent = 'Validating geometry and motion…'
+  try {
+    const query = fps ? '?' + new URLSearchParams({fps}) : ''
+    const created = await request('/import-animated-scene-glb' + query, {
+      method: 'POST',
+      headers: {'Content-Type':'model/gltf-binary', 'X-Liris-Filename':encodeURIComponent(file.name)},
+      body:file
+    })
+    if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
+    if (!dialog.open || prefix !== projectPrefix || hasMediaImportDrafts()) {
+      status.textContent = 'The imported animation is in Projects.'
+      return
+    }
+    location.assign(created.url + boardHash('sculpt'))
+  } catch (error) {
+    status.textContent = error.message
+  } finally {
+    importing = false
+    for (const control of controls) control.disabled = false
+  }
+}
+
 async function importSculptMesh(event, place, scene = false) {
   const input = event.currentTarget, file = input.files[0], placement = sculptPlace
   input.value = ''
@@ -32341,6 +32420,7 @@ async function exportSculptModel(format, range) {
 }
 
 async function sculptAction(action, value) {
+  if (action === 'sculpt-open-motion') { openSculptMotionImport(); return }
   if (['sculpt-open', 'sculpt-open-scene', 'sculpt-place'].includes(action)) { chooseSculptMesh(action); return }
   if (mode !== 'sculpt') return
   if (action === 'sculpt-tab' && ['transform', 'textures', 'geometry'].includes(value)) {

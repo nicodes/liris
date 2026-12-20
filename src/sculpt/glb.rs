@@ -6,6 +6,8 @@ use super::{Document, EvaluatedMesh, Point, cross, normalize, sub};
 use crate::bounded_output::LimitedOutput;
 
 mod animated;
+mod motion_import;
+pub use motion_import::AnimatedGlbImportSummary;
 mod import;
 mod read;
 mod scene;
@@ -685,6 +687,44 @@ mod tests {
             rotations
                 .chunks_exact(4)
                 .all(|value| value == [0.0, 0.0, q as f32, q as f32])
+        );
+        let (import, report) = Document::from_animated_scene_glb(&export.bytes, None).unwrap();
+        assert_eq!(report.source_start_frame, Some(1));
+        assert_eq!(report.clock, export.summary.clock);
+        assert_eq!(report.duration_numerator, 4004);
+        assert_eq!(report.editable_keys, 4);
+        assert!(Document::from_animated_scene_glb(&export.bytes, Some(24.0)).is_err());
+        assert!(Document::from_scene_glb(&export.bytes).is_err());
+        assert!(Document::from_glb(&export.bytes).is_err());
+        let imported: Document =
+            serde_json::from_value(serde_json::to_value(import).unwrap()).unwrap();
+        let track = &imported.sculpt_animation().unwrap().objects["object-2"];
+        assert_eq!(
+            track[1].interpolation,
+            crate::sculpt::animation::SculptInterpolation::Hold
+        );
+        for frame in 0..4 {
+            let old = doc.sample_sculpt_animation(frame + 1).unwrap();
+            let new = imported.sample_sculpt_animation(frame).unwrap();
+            for i in 0..2 {
+                let world = |value: &Value| {
+                    serde_json::from_value::<[[f64; 4]; 3]>(
+                        value["scene"]["objects"][i]["world"].clone(),
+                    )
+                    .unwrap()
+                };
+                for (a, b) in world(&old)
+                    .into_iter()
+                    .flatten()
+                    .zip(world(&new).into_iter().flatten())
+                {
+                    assert!((a - b).abs() < 1e-6);
+                }
+            }
+        }
+        assert_eq!(
+            imported.inspect_sculpt_scene().unwrap().objects[1].parent,
+            Some("object-1")
         );
         assert!(
             doc.export_animated_scene_glb(AnimatedGlbRange { start: 0, end: 6 })

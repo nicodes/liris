@@ -96,6 +96,8 @@ pub(super) struct Root {
     pub(super) scenes: Vec<Scene>,
     pub(super) nodes: Vec<Node>,
     pub(super) meshes: Vec<Mesh>,
+    #[serde(default)]
+    pub(super) animations: Vec<Animation>,
     pub(super) accessors: Vec<Accessor>,
     pub(super) buffer_views: Vec<View>,
     buffers: Vec<Buffer>,
@@ -137,6 +139,43 @@ pub(super) struct Scene {
     pub(super) nodes: Vec<usize>,
     #[serde(rename = "name")]
     _name: Option<String>,
+    pub(super) extras: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Animation {
+    pub(super) name: Option<String>,
+    pub(super) channels: Vec<Channel>,
+    pub(super) samplers: Vec<AnimationSampler>,
+    #[serde(flatten)]
+    _extras: Extras,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AnimationSampler {
+    pub(super) input: usize,
+    pub(super) output: usize,
+    pub(super) interpolation: Option<String>,
+    #[serde(flatten)]
+    _extras: Extras,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Channel {
+    pub(super) sampler: usize,
+    pub(super) target: Target,
+    #[serde(flatten)]
+    _extras: Extras,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Target {
+    pub(super) node: usize,
+    pub(super) path: String,
     #[serde(flatten)]
     _extras: Extras,
 }
@@ -266,7 +305,7 @@ pub(super) struct Material {
     #[serde(rename = "alphaCutoff")]
     _alpha_cutoff: Option<f64>,
     #[serde(rename = "doubleSided")]
-    _double_sided: Option<bool>,
+    pub(super) double_sided: Option<bool>,
     emissive_factor: Option<[f64; 3]>,
     #[serde(rename = "normalTexture")]
     normal: Option<IgnoredTexture>,
@@ -373,9 +412,9 @@ pub(super) struct Sampler {
     pub(super) wrap_s: Option<u32>,
     pub(super) wrap_t: Option<u32>,
     #[serde(rename = "magFilter")]
-    _mag: Option<u32>,
+    pub(super) mag_filter: Option<u32>,
     #[serde(rename = "minFilter")]
-    _min: Option<u32>,
+    pub(super) min_filter: Option<u32>,
     #[serde(rename = "name")]
     _name: Option<String>,
     #[serde(flatten)]

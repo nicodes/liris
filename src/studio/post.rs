@@ -2696,6 +2696,16 @@ impl Studio {
                 Ok(json_reply(StatusCode::OK, result))
             }
             Post::ImportMesh(format) => {
+                if let MeshInput::AnimatedSceneGlb(fps) = format {
+                    let (document, report) =
+                        Document::from_animated_scene_glb(&body, fps).map_err(render_error)?;
+                    let info = self
+                        .library
+                        .create(imported_title(filename, ".glb"), document)?;
+                    let mut value = json!(info);
+                    value["report"] = json!(report);
+                    return Ok(json_reply(StatusCode::CREATED, value));
+                }
                 let document = format.open(&body).map_err(render_error)?;
                 let info = self
                     .library

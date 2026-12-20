@@ -297,19 +297,31 @@ fn determinant(matrix: SceneTransform) -> f64 {
 impl Document {
     /// Opens a bounded static GLB scene containing editable triangle mesh nodes.
     pub fn from_scene_glb(bytes: &[u8]) -> Result<Self, String> {
-        use super::{GlbPlacement, read};
+        let (root, bin) = super::read::read(bytes)?;
+        if !root.animations.is_empty() {
+            return Err(
+                "Animated GLB requires import-animated-scene-glb to preserve motion".into(),
+            );
+        }
+        Self::from_parsed_scene_glb(&root, bin)
+    }
+
+    pub(super) fn from_parsed_scene_glb(
+        root: &super::read::Root,
+        bin: &[u8],
+    ) -> Result<Self, String> {
+        use super::GlbPlacement;
         use crate::sculpt::{
             MAX_TRIANGLES, MAX_VERTICES, SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_PIXELS,
             scene::{ImportedSceneMesh, MAX_OBJECTS},
         };
 
-        let (root, bin) = read::read(bytes)?;
         if root.scene != 0
             || root.scenes.len() != 1
             || !(1..=MAX_OBJECTS).contains(&root.nodes.len())
             || !(1..=root.nodes.len()).contains(&root.meshes.len())
         {
-            return Err("Scene GLB requires one static scene with 1–128 mesh nodes".into());
+            return Err("Scene GLB requires one scene with 1–128 mesh nodes".into());
         }
         for material in &root.materials {
             material.validate_scene_maps()?;
@@ -367,7 +379,7 @@ impl Document {
                 .clone()
                 .unwrap_or_else(|| format!("Object {}", index + 1));
             doc.apply_glb(GlbPlacement::from_mesh(
-                &root,
+                root,
                 bin,
                 node.mesh.expect("validated mesh node"),
             )?)?;
@@ -404,7 +416,7 @@ impl Document {
     }
 }
 
-fn read_local_transform(node: &super::read::Node) -> Result<SceneTransform, String> {
+pub(super) fn read_local_transform(node: &super::read::Node) -> Result<SceneTransform, String> {
     use crate::sculpt::animation::SculptPose;
     let local = if let Some(matrix) = node.matrix {
         if node.translation.is_some()

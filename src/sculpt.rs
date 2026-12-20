@@ -31,8 +31,8 @@ pub use mesh_map::{
 };
 mod obj;
 pub use glb::{
-    AnimatedGlbRange, AnimatedSceneGlbExport, AnimatedSceneGlbSummary, GLB_MAX_BYTES, GlbPlacement,
-    SceneGlbExport, SceneGlbSummary,
+    AnimatedGlbImportSummary, AnimatedGlbRange, AnimatedSceneGlbExport, AnimatedSceneGlbSummary,
+    GLB_MAX_BYTES, GlbPlacement, SceneGlbExport, SceneGlbSummary,
 };
 pub(crate) mod procedural;
 mod render;

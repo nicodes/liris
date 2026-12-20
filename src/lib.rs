@@ -310,17 +310,17 @@ pub use sculpt::physics as sculpt_physics;
 pub use sculpt::rigging as sculpt_rigging;
 pub use sculpt::scene as sculpt_scene;
 pub use sculpt::{
-    AnimatedGlbRange, AnimatedSceneGlbExport, AnimatedSceneGlbSummary, DECAL_SOURCE_MAX_BYTES,
-    GLB_MAX_BYTES, GlbPlacement, MeshMapPlacement, OBJ_IMPORT_MAX_BYTES, ObjPlacement,
-    SCULPT_BAKE_DEFAULT_RAYS, SCULPT_BAKE_DEFAULT_SIZE, SCULPT_BAKE_DETAIL_DEFAULT_DISTANCE,
-    SCULPT_BAKE_MAX_DISTANCE, SCULPT_BAKE_MAX_RAYS, SCULPT_BAKE_MAX_SIZE, SCULPT_BAKE_MIN_SIZE,
-    SCULPT_BAKE_RAY_BUDGET, SCULPT_MESH_MAP_MAX_BYTES, SCULPT_MESH_MAP_MAX_COUNT,
-    SCULPT_MESH_MAP_MAX_DIMENSION, SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS,
-    SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION, SCULPT_TEXTURE_MAX_LAYERS,
-    SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, SceneGlbExport, SceneGlbSummary,
-    SculptBakeCoverage, SculptBakeMap, SculptBakeOptions, SculptBakeProjection, SculptCameraFit,
-    SculptDetailSource, SculptMeshMap, SculptRenderOptions, TexturePlacement, USD_MAX_BYTES,
-    USDZ_MAX_BYTES, is_valid_sculpt_material_name,
+    AnimatedGlbImportSummary, AnimatedGlbRange, AnimatedSceneGlbExport, AnimatedSceneGlbSummary,
+    DECAL_SOURCE_MAX_BYTES, GLB_MAX_BYTES, GlbPlacement, MeshMapPlacement, OBJ_IMPORT_MAX_BYTES,
+    ObjPlacement, SCULPT_BAKE_DEFAULT_RAYS, SCULPT_BAKE_DEFAULT_SIZE,
+    SCULPT_BAKE_DETAIL_DEFAULT_DISTANCE, SCULPT_BAKE_MAX_DISTANCE, SCULPT_BAKE_MAX_RAYS,
+    SCULPT_BAKE_MAX_SIZE, SCULPT_BAKE_MIN_SIZE, SCULPT_BAKE_RAY_BUDGET, SCULPT_MESH_MAP_MAX_BYTES,
+    SCULPT_MESH_MAP_MAX_COUNT, SCULPT_MESH_MAP_MAX_DIMENSION, SCULPT_PNG_MAX_DIMENSION,
+    SCULPT_PNG_MAX_PIXELS, SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION,
+    SCULPT_TEXTURE_MAX_LAYERS, SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, SceneGlbExport,
+    SceneGlbSummary, SculptBakeCoverage, SculptBakeMap, SculptBakeOptions, SculptBakeProjection,
+    SculptCameraFit, SculptDetailSource, SculptMeshMap, SculptRenderOptions, TexturePlacement,
+    USD_MAX_BYTES, USDZ_MAX_BYTES, is_valid_sculpt_material_name,
 };
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 use timeline::captions::CaptionTracks;

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 897aad0e7ff9b2520a15d38221323c0ab6d1de49bd7b1396ef03fa95161258d9 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 79f4c801f916a2c64dc46f47089a200629ef477007fea12edbae064242f81b71 -->
 
 # Liris
 
@@ -527,6 +527,20 @@ liris video preview-episode-caption edit.json --if-revision 9 --frame 24 --burn 
 ```
 
 Encoded keeps the existing gradual mix of encoded picture values and reaches full incoming on the final included frame. Linear light uses the verified sRGB or BT.709 transfer and reaches full incoming at the exclusive end. Both use the same centered edit, timing and sound. Linear light requires matching tagged square-pixel SDR recordings with BT.709 primaries. For compatible untagged material from one recording, choose Encoded. You can also normalize and verify the source color tags before attaching new copies. Episode graphics keep their existing alpha compositing after the picture blend.
+
+### Open editable object motion from GLB
+
+In Studio, open **Projects → Open animated GLB as project**. Leave the sampling rate blank to use the saved clock from a Liris animated GLB. For a GLB from another tool, enter a decimal or fractional rate that puts the clip end on a frame. Review and edit the imported keys under **Sculpt → Motion → Animation**.
+
+```text
+liris sculpt import-animated-scene-glb reopened.json saved-motion.glb
+liris sculpt import-animated-scene-glb opened.json object-clip.glb --fps 24
+liris sculpt sample-animation reopened.json 0 --if-revision 0
+```
+
+Import creates a new project. Liris exports retain the exact fractional clock and duration and restart at frame zero. Other files include the terminal pose as a visible frame. The command reports both source seconds and saved duration. Each animated object receives editable local TRS frame keys. Parent placement and nonuniform positive scale are composed in world space. Motion between frame samples can differ from the original.
+
+Supported files contain one self-contained triangle scene and one LINEAR or STEP transform clip, with position, normal and UV0 attributes and compatible double-sided materials. Use 32 MiB or less and up to 4,096 editable keys. Rigs, morphs, transform-only group nodes, cubic channels, and materials requiring unsupported maps or texture sampling are refused.
 
 ### Leave a project note
 
