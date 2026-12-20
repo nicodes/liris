@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 134a00efc9abba87393c6485793b5f1dd1e2449ca84d5ed144963bb420d058bc -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f27b3afdfb5005b4db5bce6b5a6e68fbf29931beba17b44d655271d00410af6f -->
 
 # Liris
 
@@ -6972,6 +6972,18 @@ liris docs export-slides footpaths.json short-walk.pptx --slides 3,1 --if-revisi
 ```
 
 Links follow slide IDs as you reorder the deck. Deleting a destination also deletes links to it. Undo restores both. A PowerPoint subset uses one-based slide numbers and reports omitted jumps when you leave out a destination.
+
+### Copy or clear slide object timing
+
+In **Docs → Slides**, open **Playback → Copy or clear timing**. Choose a source object with saved effects and select destinations on the same slide. Preview both schedules, then apply one undoable edit.
+
+```text
+spec='{"slide":"opening","action":{"kind":"copy","source":"chart","targets":["caption"]}}'
+liris docs preview-slide-timing deck.json --spec "$spec" --if-revision 5
+liris docs edit-slide-timing deck.json --spec "$spec" --if-revision 5
+```
+
+A copy replaces a destination’s contiguous effects in their existing slot. New destinations append in the supplied order. Each copy retains supported effect kinds, durations, delays and start modes. Retiming an unselected effect or moving the time of an existing relative trigger is refused. A new destination needs a click-started source. Interleaved targets and source runs that rely on an intervening object are unsupported. Choose **Clear all slide effects**, or use `"action":{"kind":"clear"}`, to remove the entire slide sequence while keeping its transition, artwork and clips.
 
 ### Time a slide and add a sound cue
 

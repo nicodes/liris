@@ -52,7 +52,7 @@ pub use slides::{
     SLIDE_GIF_MAX_WIDTH, SLIDE_GIF_MIN_SECONDS, SLIDE_GIF_MIN_WIDTH, SLIDE_IMAGE_MAX_SCALE,
     SLIDE_IMAGES_MAX_BYTES, SLIDE_IMAGES_MAX_PIXELS, SLIDE_PICTURE_MAX_BYTES, SlideGifInfo,
     SlideGifOptions, SlideImageFormat, SlideImagesOptions, SlidePaper, SlidePdfInfo,
-    SlidePdfLayout, SlidePdfOptions,
+    SlidePdfLayout, SlidePdfOptions, SlideTimingEdit,
 };
 pub(crate) use slides::{
     MasterEdit, MediaEdit, OutlineImport, Playback, SlideAvEdit, SlidePatch, SlideTheme,

@@ -19,14 +19,15 @@ const SlidePlayback = (() => {
   <form id="slide-playback-upload"><label>16-bit PCM WAV or VP8/VP9 WebM (up to 4 MiB)<input type="file" id="slide-playback-file" accept=".wav,.webm,audio/wav,video/webm" required></label>
     <button>Attach clip</button></form>
   </section>
-  <section><h3>Object effects</h3><ol id="slide-playback-effects"></ol><form id="slide-playback-effect">
+  <section><h3>Object effects</h3><button type="button" id="slide-timing-open" aria-haspopup="dialog" disabled>Copy or clear timing…</button><ol id="slide-playback-effects"></ol><form id="slide-playback-effect">
     <label>Slide object<select id="slide-playback-object" required></select></label>
     <label>Effect<select id="slide-playback-effect-kind">${options(effects)}</select></label>
     <label>Start<select id="slide-playback-start">${options(starts)}</select></label>
     <label>Duration (ms)<input id="slide-playback-effect-duration" type="number" min="0" max="10000" value="400"></label>
     <label>Delay (ms)<input id="slide-playback-delay" type="number" min="0" max="10000" value="0"></label>
     <button>Add effect</button></form></section>
-  </div></dialog>`
+  </div></dialog>
+  ${SlideTiming.markup()}`
 
   function mount(api) {
     const dialog=field('dialog')
@@ -42,6 +43,7 @@ const SlidePlayback = (() => {
     }
     function render(active) {
       const {playback,clips}=active.plan, t=playback.transition
+      document.getElementById('slide-timing-open').disabled=!playback.effects.length
       field('kind').value=t.kind;field('duration').value=t.duration_ms
       field('click').checked=t.on_click;field('after').value=t.advance_after_ms??''
       const objectName=id=>active.objects.find(obj=>obj.id===id)?.name||id
@@ -70,6 +72,7 @@ const SlidePlayback = (() => {
     async function load() {
       const active=target()
       edit=active
+      document.getElementById('slide-timing-open').disabled=true
       setStatus('Loading playback…')
       try {
         const [plan,media]=await Promise.all([request(active,'slide-playback'),request(active,'slide-media')])
@@ -81,7 +84,7 @@ const SlidePlayback = (() => {
         if(live(active)) setStatus(error.message)
       }
     }
-    async function save(operation) {
+    async function save(operation,report=setStatus) {
       const active=edit
       if(!active?.plan||active.busy||!live(active)) return
       active.busy=true
@@ -89,13 +92,20 @@ const SlidePlayback = (() => {
         const change=await operation()
         if(!live(active))return
         if(api.snapshot().revision!==active.revision) throw Error('The project changed. Reload the saved slide.')
-        if(await api.apply([change],active.revision,setStatus)&&live(active)) await load()
-      } catch(error) { if(live(active))setStatus(error.message) }
+        const saved=await api.apply([change],active.revision,report)
+        if(saved&&live(active)) await load()
+        return saved
+      } catch(error) { if(live(active))report(error.message) }
       finally { active.busy=false }
     }
     function commit(playback) {
       return save(()=>({op:'set_slide_playback',id:edit.slide,playback}))
     }
+    SlideTiming.mount({
+      active:()=>edit?.plan&&live(edit)?edit:null,
+      current:()=>({slide:api.slide(),revision:api.snapshot().revision,prefix:api.prefix()}),
+      request:api.request,save:(change,report)=>save(()=>change,report),
+    })
     document.getElementById('open-slide-playback').addEventListener('click',()=>{
       if(api.slide()){dialog.showModal();load()}
     })

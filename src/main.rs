@@ -301,6 +301,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     {
         return Ok(description);
     }
+    if workspace == Workspace::Docs
+        && let Some(description) = docs_cli::deck_timing::describe(verb)
+    {
+        return Ok(description);
+    }
     if workspace == Workspace::Photo && photo::export_presets::VERBS.contains(&verb) {
         return Ok(photo::export_presets::describe(verb));
     }
@@ -6344,6 +6349,9 @@ fn run() -> Result<Option<Value>> {
         && docs_cli::merge_recipients::VERBS.contains(&input[0].as_str())
     {
         return docs_cli::merge_recipients::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Docs && docs_cli::deck_timing::VERBS.contains(&input[0].as_str()) {
+        return docs_cli::deck_timing::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Sculpt && stencil_cli::VERBS.contains(&input[0].as_str()) {
         return stencil_cli::run(&input[0], &input[1..]);

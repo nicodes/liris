@@ -6,8 +6,10 @@ use serde_json::{Value, json};
 use super::{Document, Slide};
 
 pub(super) mod av;
+mod painter;
 pub use av::SLIDE_AV_MAX_BYTES;
 pub(crate) use av::SlideAvEdit;
+pub use painter::SlideTimingEdit;
 
 const MAX_EFFECTS: usize = 32;
 const MAX_DURATION_MS: u32 = 10_000;
@@ -61,7 +63,7 @@ pub(super) enum EffectKind {
     Pulse,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Effect {
     pub(super) object: String,

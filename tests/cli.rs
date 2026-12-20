@@ -12029,6 +12029,68 @@ fn docs_recipient_selection_cli_binds_review_and_does_not_clobber() {
 }
 
 #[test]
+fn docs_slide_timing_cli_guards_preview_undo_and_clear() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("docs", args);
+    for verb in ["preview-slide-timing", "edit-slide-timing"] {
+        assert_eq!(docs(&["describe", verb]), docs(&[verb, "--help"]));
+    }
+    docs(&["new", PROJECT]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"add_slide","id":"opening","layout":"blank"},
+        {"op":"edit_slide_links","edit":{"action":"add-rectangle","slide":"opening","id":"src","name":"Source","bounds":[20,20,90,60],"fill":"#226799"}},
+        {"op":"edit_slide_links","edit":{"action":"add-rectangle","slide":"opening","id":"dst","name":"Destination","bounds":[140,20,90,60],"fill":"#884256"}},
+        {"op":"set_slide_playback","id":"opening","playback":{"transition":{"kind":"fade","duration_ms":100},"effects":[{"object":"src","kind":"appear","start":"on-click","duration_ms":0}]}}
+    ]"##,
+        "--if-revision",
+        "0",
+    ]);
+    let initial = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let copy = r#"{"slide":"opening","action":{"kind":"copy","source":"src","targets":["dst"]}}"#;
+    let plan = docs(&[
+        "preview-slide-timing",
+        PROJECT,
+        "--spec",
+        copy,
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(plan["after"]["events"][1]["object"], "dst");
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), initial);
+    let edit = [
+        "edit-slide-timing",
+        PROJECT,
+        "--spec",
+        copy,
+        "--if-revision",
+        "1",
+    ];
+    assert_eq!(docs(&edit)["after"], plan["after"]);
+    reject(&edit);
+    docs(&["undo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(
+        docs(&["read-slide-playback", PROJECT, "opening"])["playback"]["effects"],
+        plan["before"]["effects"]
+    );
+    docs(&["redo", PROJECT, "--if-revision", "3"]);
+    let clear = r#"{"slide":"opening","action":{"kind":"clear"}}"#;
+    let cleared = docs(&[
+        "edit-slide-timing",
+        PROJECT,
+        "--spec",
+        clear,
+        "--if-revision",
+        "4",
+    ]);
+    assert_eq!(cleared["after"]["effects"], json!([]));
+    assert_eq!(cleared["transition"], plan["transition"]);
+}
+
+#[test]
 fn docs_mail_merge_previews_numbered_records_and_exports_without_editing_the_project() {
     let workspace = Workspace::new();
     let docs = |args: &[&str]| workspace.workspace_ok("docs", args);

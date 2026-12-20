@@ -37309,6 +37309,7 @@ function update(next) {
   }
   if (doc?.revision!==next.revision) SlidePreviews.invalidate()
   doc = next
+  SlideTiming.sync()
   StencilRegistration.sync()
   StencilPlacement.sync()
   StencilPrintProof.sync()

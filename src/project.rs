@@ -3448,6 +3448,15 @@ impl ProjectFile {
                 project.commit_document(candidate, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
+                if changes
+                    .iter()
+                    .any(|change| matches!(change, Change::EditSlideTiming { .. }))
+                    && (expected_revision.is_none() || changes.len() != 1)
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Slide timing requires an expected revision and one standalone edit".into(),
+                    ));
+                }
                 if expected_revision.is_none()
                     && changes
                         .iter()

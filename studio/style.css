@@ -5928,3 +5928,18 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #merge-recipients-dialog fieldset > button { margin-top: 8px; }
 #merge-recipients-letter { border: 1px solid var(--line); padding: 10px; margin-block: 10px; }
 #merge-recipients-dialog [hidden] { display: none !important; }
+
+#slide-timing-dialog {
+  width: min(760px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#slide-timing-dialog h2 { margin: 0; }
+#slide-timing-form, #slide-timing-copy, #slide-timing-targets { display: grid; gap: 8px; }
+#slide-timing-form fieldset { min-width: 0; }
+#slide-timing-dialog :is(input, select, button) { max-width: 100%; }
+#slide-timing-dialog .timing-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+#slide-timing-dialog .timing-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 12px; }
+#slide-timing-dialog ol { padding-inline-start: 22px; }
+#slide-timing-dialog [hidden] { display: none !important; }

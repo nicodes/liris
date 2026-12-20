@@ -271,7 +271,7 @@ pub use docs::{
     SLIDE_GIF_MIN_SECONDS, SLIDE_GIF_MIN_WIDTH, SLIDE_IMAGE_MAX_SCALE, SLIDE_IMAGES_MAX_BYTES,
     SLIDE_IMAGES_MAX_PIXELS, SLIDE_PICTURE_MAX_BYTES, SlideGifInfo, SlideGifOptions,
     SlideImageFormat, SlideImagesOptions, SlidePaper, SlidePdfInfo, SlidePdfLayout,
-    SlidePdfOptions, TXT_IMPORT_MAX_BYTES, XLSX_IMPORT_MAX_BYTES,
+    SlidePdfOptions, SlideTimingEdit, TXT_IMPORT_MAX_BYTES, XLSX_IMPORT_MAX_BYTES,
 };
 use docs::{Docs, GridInput, Marks, ParagraphStyle, Run};
 pub use docs::{PhotoContactSheetOptions, PhotoContactSheetPaper, PhotoContactSheetPlan};
@@ -1651,6 +1651,9 @@ enum Change {
     EditSlideAv {
         edit: docs::SlideAvEdit,
     },
+    EditSlideTiming {
+        edit: docs::SlideTimingEdit,
+    },
     SetSlidePlayback {
         id: String,
         playback: docs::Playback,
@@ -2355,6 +2358,7 @@ impl Change {
             | Self::ArrangeSlideObjects { .. }
             | Self::EditSlideMedia { .. }
             | Self::SetSlidePlayback { .. }
+            | Self::EditSlideTiming { .. }
             | Self::EditSlideAv { .. }
             | Self::SetSlideFooter { .. }
             | Self::SetSlideTheme { .. }
@@ -3737,6 +3741,7 @@ impl Document {
             } => self.apply_slide_arrangement(&slide, &objects, operation, target)?,
             Change::EditSlideMedia { edit } => self.edit_slide_media(edit)?,
             Change::EditSlideAv { edit } => self.edit_slide_av(edit)?,
+            Change::EditSlideTiming { edit } => self.edit_slide_timing(&edit)?,
             Change::SetSlidePlayback { id, playback } => self.set_slide_playback(&id, playback)?,
             Change::SetSlideFooter { footer } => self.set_slide_footer(footer)?,
             Change::SetSlideTheme { theme } => self.set_slide_theme(theme),

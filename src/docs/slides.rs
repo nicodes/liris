@@ -16,8 +16,8 @@ mod playback;
 pub(crate) use masters::MasterEdit;
 pub use media::IMAGE_MAX_BYTES as SLIDE_PICTURE_MAX_BYTES;
 pub(crate) use media::MediaEdit;
-pub use playback::SLIDE_AV_MAX_BYTES;
 pub(crate) use playback::{Playback, SlideAvEdit};
+pub use playback::{SLIDE_AV_MAX_BYTES, SlideTimingEdit};
 mod gif;
 mod selection;
 pub use gif::{

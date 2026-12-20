@@ -13,6 +13,7 @@ use crate::{Result, read_source};
 pub(crate) mod arrange;
 pub(crate) mod chart;
 pub(crate) mod compare;
+pub(crate) mod deck_timing;
 pub(crate) mod distinct;
 pub(crate) mod fill;
 pub(crate) mod filter;
@@ -145,6 +146,8 @@ pub(super) const VERBS: &[&str] = &[
     "remove-slide-link",
     "add-slide-rectangle",
     "read-slide-playback",
+    "preview-slide-timing",
+    "edit-slide-timing",
     "set-slide-playback",
     "place-slide-clip",
     "remove-slide-clip",

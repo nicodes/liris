@@ -498,6 +498,9 @@ pub(super) fn help() -> Value {
         json!("GET [PROJECT_PREFIX]/slide-masters?revision=N[&slide=ID]");
     help["slide_media"] = crate::slide_media_cli::help();
     help["slide_media"]["read"] = json!("GET [PROJECT_PREFIX]/slide-media?revision=N&slide=ID");
+    help["slide_timing"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-slide-timing",
+        "edit":"POST [PROJECT_PREFIX]/apply with revision and edit_slide_timing",
+        "commands":crate::docs_cli::deck_timing::VERBS});
     help["slide_links"] = json!({"read":"GET [PROJECT_PREFIX]/slide-links?revision=N&slide=ID","edit":"POST [PROJECT_PREFIX]/apply with revision and edit_slide_links","commands":crate::slide_links_cli::VERBS});
     help["path_simplification"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-simplify-path",
@@ -4738,6 +4741,7 @@ struct StrokeOutlineRequest {
 enum Post {
     DocsCompare(Option<String>, bool),
     MergeRecipients(Option<String>, merge_recipients::Action),
+    SlideTimingPreview(Option<String>),
     DocsFind(Option<String>, docs_find::Action),
     ArtworkFind(Option<String>, artwork_find::Action),
     GradientPresets(Option<String>),
@@ -6005,6 +6009,14 @@ impl Post {
                         return Err(ApiError::invalid("Recipient review accepts JSON options"));
                     }
                     return Ok(Self::MergeRecipients(id.map(str::to_owned), action));
+                }
+                if operation == "preview-slide-timing" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid(
+                            "Slide timing preview accepts JSON options",
+                        ));
+                    }
+                    return Ok(Self::SlideTimingPreview(id.map(str::to_owned)));
                 }
                 if matches!(operation, "stencil-print-proof" | "stencil-print-proof.png") {
                     if query.is_some() {
@@ -8381,6 +8393,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/slide-previews.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/slide-timing.js" => (
+            include_bytes!("../studio/slide-timing.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/slide-playback.js" => (
             include_bytes!("../studio/slide-playback.js"),
             "text/javascript; charset=utf-8",
@@ -8716,6 +8732,11 @@ where
             JSON,
             crate::docs_cli::merge_recipients::MAX_BODY,
             "Expected recipient query JSON of at most 32 KiB",
+        ),
+        Post::SlideTimingPreview(..) => (
+            JSON,
+            crate::docs_cli::deck_timing::MAX_BODY,
+            "Expected slide timing review JSON of at most 8 KiB",
         ),
         Post::SculptTextureStackPreview(..) => (
             JSON,

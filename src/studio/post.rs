@@ -58,6 +58,30 @@ impl Studio {
             Post::MergeRecipients(project, action) => {
                 self.post_merge_recipients(project, action, body)
             }
+            Post::SlideTimingPreview(project) => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Request {
+                    revision: u64,
+                    edit: liris::SlideTimingEdit,
+                }
+                let request: Request = decode(&body, "Invalid slide timing request")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != request.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let mut plan = snapshot
+                    .document
+                    .preview_slide_timing(&request.edit)
+                    .map_err(render_error)?;
+                plan["revision"] = json!(snapshot.revision);
+                Ok(json_reply(StatusCode::OK, plan))
+            }
             Post::DocsCompare(..)
             | Post::ArtworkFind(..)
             | Post::DocsFind(..)
