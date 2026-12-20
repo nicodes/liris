@@ -392,6 +392,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         return Ok(description);
     }
     if workspace == Workspace::Canvas
+        && let Some(description) = canvas::brand::describe(verb)
+    {
+        return Ok(description);
+    }
+    if workspace == Workspace::Canvas
         && let Some(description) = canvas::publication::describe(verb)
     {
         return Ok(description);
@@ -5344,6 +5349,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Video && video::speech::VERBS.contains(&input[0].as_str()) {
         return video::speech::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Canvas && canvas::brand::VERBS.contains(&input[0].as_str()) {
+        return canvas::brand::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Video && video::episode_audio::VERBS.contains(&input[0].as_str()) {
         return video::episode_audio::run(&input[0], &input[1..]);

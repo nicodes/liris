@@ -1,5 +1,6 @@
 //! Non-destructive source choices and the independently approved episode program.
 pub mod audio;
+pub mod brand;
 pub mod graphics;
 mod publication;
 mod speech;
@@ -134,6 +135,8 @@ pub(crate) struct Episode {
     publication: Option<publication::Publication>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     graphics: Vec<graphics::EpisodeGraphic>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    brand: Option<brand::InstalledBrand>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -205,6 +208,21 @@ impl EpisodeResolution {
     pub fn clip_at_sample(&self, sample: u64) -> Option<&ResolvedEpisodeClip> {
         self.clips
             .get(self.clips.partition_point(|item| item.end_sample <= sample))
+    }
+}
+
+impl Episode {
+    fn is_empty(&self) -> bool {
+        self.draft.is_none()
+            && self.program.is_none()
+            && self.audio.is_none()
+            && self.publication.is_none()
+            && self.brand.is_none()
+            && self.graphics.is_empty()
+    }
+
+    pub(crate) fn brand_fonts(&self) -> impl Iterator<Item = &str> {
+        self.brand.iter().flat_map(brand::InstalledBrand::font_ids)
     }
 }
 
@@ -286,6 +304,13 @@ impl Document {
 
     pub(crate) fn validate_episode(&self) -> Result<(), String> {
         self.validate_episode_graphics()?;
+        if let Some(brand) = self
+            .episode
+            .as_deref()
+            .and_then(|episode| episode.brand.as_ref())
+        {
+            brand.validate(&self.font_assets)?;
+        }
         if let Some(settings) = self.episode_audio() {
             settings.validate()?;
         }

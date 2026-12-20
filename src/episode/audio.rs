@@ -220,11 +220,7 @@ impl Document {
         }
         let mut episode = self.episode.as_deref().cloned().unwrap_or_default();
         episode.audio = settings;
-        self.episode = (episode.draft.is_some()
-            || episode.program.is_some()
-            || episode.audio.is_some()
-            || episode.publication.is_some())
-        .then(|| Arc::new(episode));
+        self.episode = (!episode.is_empty()).then(|| Arc::new(episode));
         Ok(())
     }
 }

@@ -634,6 +634,11 @@ pub(super) fn help() -> Value {
         "preview":{"action":"preview","first_sample":0,"duration_ms":1000},
         "time":"Program samples use the approved 48 kHz audio clock.",
     });
+    help["brand_kit"] = json!({
+        "endpoint":"POST [PROJECT_PREFIX]/brand-kit?revision=N",
+        "actions":["read","pack","preview","apply","overrides","clear","export"],
+        "workspace":"Canvas",
+    });
     help["episode"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode?revision=N","actions":["read","preview","edit"],"workflow":"Preview a proposal, save a draft, review its choices and apply the accepted program."});
     help["speech"] = json!({"endpoint":"POST [PROJECT_PREFIX]/speech?revision=N","actions":["search","preview","correct"],"cli_describe":"liris video describe preview-speech-range"});
     help["episode_render"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode-render","actions":["queue","list","run","cancel","inspect","remove"],"workflow":"Queue by revision and local MP4 basename. Run or resume from verified originals and checkpoints. The master is published beside the project."});
@@ -3756,6 +3761,7 @@ enum Post {
     RecordingProxy(Option<String>, u64),
     Transcripts(Option<String>, u64),
     Episode(Option<String>, u64),
+    EpisodeBrand(Option<String>, u64),
     EpisodeAudio(Option<String>, u64),
     EpisodePublication(Option<String>, u64),
     EpisodeGraphics(Option<String>, u64),
@@ -3995,6 +4001,12 @@ impl Post {
             return Ok(Self::EpisodeAudio(
                 project.map(str::to_owned),
                 required_revision(query, "Episode audio")?,
+            ));
+        }
+        if endpoint == "brand-kit" {
+            return Ok(Self::EpisodeBrand(
+                project.map(str::to_owned),
+                required_revision(query, "Brand kit")?,
             ));
         }
         if endpoint == "episode" {
@@ -6612,6 +6624,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/video-episode-graphics.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/brand-kit.js" => (
+            include_bytes!("../studio/brand-kit.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/video-episode.js" => (
             include_bytes!("../studio/video-episode.js"),
             "text/javascript; charset=utf-8",
@@ -6908,6 +6924,11 @@ where
             JSON,
             crate::video::episode_audio::MAX_BODY as usize,
             "Expected bounded episode audio settings or preview options",
+        ),
+        Post::EpisodeBrand(..) => (
+            JSON,
+            liris::episode::brand::BRAND_KIT_MAX_BYTES + 128 * 1024,
+            "Expected a bounded portable brand kit or style operation",
         ),
         Post::Episode(..) => (
             JSON,

@@ -1,4 +1,6 @@
+mod branding;
 mod render;
+pub use branding::{GraphicBrandBinding, GraphicBrandReference, GraphicStyleOverrides};
 pub use render::EpisodeGraphicsCompositor;
 
 use std::{collections::BTreeSet, sync::Arc};
@@ -14,7 +16,7 @@ impl super::Episode {
     pub(crate) fn graphic_fonts(&self) -> impl Iterator<Item = &str> {
         self.graphics
             .iter()
-            .filter_map(|item| item.spec.style.font.as_deref())
+            .flat_map(|item| item.spec.local_fonts())
     }
 }
 
@@ -27,6 +29,8 @@ pub struct GraphicSpec {
     pub placement: Option<GraphicBox>,
     #[serde(default)]
     pub style: GraphicStyle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand: Option<GraphicBrandBinding>,
     #[serde(default)]
     pub keys: Vec<GraphicKey>,
 }
@@ -173,6 +177,9 @@ pub struct GraphicStatus {
     pub item: EpisodeGraphic,
     pub range: Option<GraphicRange>,
     pub placement: GraphicBox,
+    pub resolved_style: GraphicStyle,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_brand: Option<GraphicBrandReference>,
     pub diagnostics: Vec<String>,
 }
 
@@ -207,6 +214,9 @@ impl GraphicSpec {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if let Some(brand) = &self.brand {
+            brand.validate()?;
+        }
         let text = |text: &str, limit| {
             !text.trim().is_empty() && text.len() <= limit && !text.chars().any(char::is_control)
         };
@@ -382,8 +392,9 @@ fn inspect(
     item: &EpisodeGraphic,
     captions: &[(u64, u64)],
 ) -> GraphicStatus {
-    let placement = item.spec.box_at_creation();
     let mut diagnostics = Vec::new();
+    let (placement, resolved_style, resolved_brand) =
+        item.spec.resolve_brand(doc, &mut diagnostics);
     let range = match item.pin {
         Some(pin) => {
             let clipped = GraphicRange {
@@ -443,6 +454,8 @@ fn inspect(
         item: item.clone(),
         range,
         placement,
+        resolved_style,
+        resolved_brand,
         diagnostics,
     }
 }
@@ -504,7 +517,7 @@ impl Document {
         let mut ids = BTreeSet::new();
         for item in items {
             item.spec.validate()?;
-            if let Some(font) = &item.spec.style.font {
+            for font in item.spec.local_fonts() {
                 self.font_assets.require_font(font)?;
             }
             if item.original_range.start_frame >= item.original_range.end_frame

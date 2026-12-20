@@ -88,6 +88,7 @@ impl Studio {
             | Post::RecordingProxy(..)
             | Post::Transcripts(..)
             | Post::Episode(..)
+            | Post::EpisodeBrand(..)
             | Post::EpisodeAudio(..)
             | Post::EpisodePublication(..)
             | Post::EpisodeGraphics(..)
@@ -1247,6 +1248,14 @@ impl Studio {
                     &mut || cancelled.load(std::sync::atomic::Ordering::Relaxed),
                 )
                 .map_err(ApiError::edit)?;
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::EpisodeBrand(project, revision) => {
+                let request = serde_json::from_slice(&body).map_err(ApiError::invalid)?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let result =
+                    crate::canvas::brand::execute(&ProjectFile::new(path), Some(revision), request)
+                        .map_err(ApiError::edit)?;
                 Ok(json_reply(StatusCode::OK, result))
             }
             Post::Episode(project, revision) => {

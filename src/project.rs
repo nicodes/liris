@@ -1713,6 +1713,7 @@ pub enum ProjectEdit {
     AssetLink(Box<crate::AssetLinkEdit>),
     Recording(crate::recordings::RecordingEdit),
     Episode(Box<crate::episode::EpisodeEdit>),
+    EpisodeBrand(crate::episode::brand::BrandEdit),
     EpisodeAudio(Option<Box<crate::episode::audio::EpisodeAudioSettings>>),
     EpisodePublication(crate::episode::PublicationEdit),
     EpisodeGraphics(crate::episode::graphics::GraphicEdit),
@@ -2835,6 +2836,17 @@ impl ProjectFile {
                 edited
                     .edit_episode_audio(settings.map(|settings| *settings))
                     .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::EpisodeBrand(edit) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Brand kit edits require an expected revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited.edit_brand(edit).map_err(ProjectError::InvalidEdit)?;
+                edited.validate().map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }
             ProjectEdit::Episode(edit) => {

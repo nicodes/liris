@@ -101,8 +101,10 @@ impl<'a> EpisodeGraphicsCompositor<'a> {
         for item in document.episode_graphics() {
             let status = inspect(document, program, item, &[]);
             if let Some(range) = status.range {
+                let mut spec = status.item.spec;
+                spec.style = status.resolved_style;
                 items.push(TimedGraphic {
-                    spec: status.item.spec,
+                    spec,
                     range,
                     placement: status.placement,
                 });

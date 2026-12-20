@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6630fcafbadaff8c8d5ad0afd81dd0fa0c7e386b1f6632e86082463c8855571b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e5b0bb991c268301919ab6563b3954fc1fe8ef24b611db9a9ea48dbc6fc577e0 -->
 
 # Liris
 
@@ -3051,6 +3051,26 @@ liris video preview-episode-graphics episode.json --if-revision 9 --frame 12 --w
 ```
 
 The preview returns a base64 PNG in `png`. The end frame is excluded. Animation time and opacity run from 0 to 1000. Placement and translation use thousandths of the picture dimensions. For diagrams, supply named nodes, optional reveal times and links by ID. Pin a graphic to keep the current output interval through a later edit. Read the resolved intervals after revising the cut, then queue a new render to include the changes.
+
+### Use one channel style across projects
+
+A Canvas brand kit has a stable ID, a version, three base colors and optional named colors, layouts, a font and a logo. For example, save the following in `coast.json`.
+
+```json
+{"id":"coast","version":1,"palette":{"foreground":"#fcf6e6","background":"#173e52","accent":"#f6a747"},"layouts":[{"id":"speaker","role":"lower_third","x_bp":600,"y_bp":7200,"width_bp":6000,"height_bp":1800}]}
+```
+
+Layout coordinates are measured in ten-thousandths of the picture. Pack the kit once. Preview it against the project revision before installing it.
+
+```text
+liris canvas pack-brand-kit coast-kit.json --input coast.json
+liris canvas preview-brand-kit episode.json coast-kit.json --if-revision 8
+liris canvas apply-brand-kit episode.json coast-kit.json --if-revision 8
+liris canvas read-brand-kit episode.json
+liris canvas export-brand-kit episode.json copy.json --if-revision 9
+```
+
+Use `--font` and `--logo` with `pack-brand-kit` to embed a supported font and a PNG logo. In Studio open **Brand kit** from the project menu. Select **Use channel style** when adding a graphic in Video. The equivalent graphic specification includes `"brand":{"layout":"speaker"}` for a lower third. Set a project override to keep a local color when updating the kit. The portable export contains the original kit. Project overrides stay in the project.
 
 ### Open a short QuickTime movie
 

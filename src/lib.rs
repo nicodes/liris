@@ -586,6 +586,7 @@ impl DocumentData {
         }
         if let Some(episode) = &data.episode {
             font_assets.retain_required(stores.font_assets, episode.graphic_fonts())?;
+            font_assets.retain_required(stores.font_assets, episode.brand_fonts())?;
         }
         typography.validate(&mut data.layers, &font_assets)?;
         let raw_assets = stores.raw_assets.referenced_by(
@@ -2372,6 +2373,7 @@ impl Document {
         }
         if let Some(episode) = &candidate.episode {
             font_assets.retain_required(&candidate.font_assets, episode.graphic_fonts())?;
+            font_assets.retain_required(&candidate.font_assets, episode.brand_fonts())?;
         }
         candidate.font_assets = font_assets;
         candidate.validate_publication_wrap_flow()?;

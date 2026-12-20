@@ -162,14 +162,18 @@ pub(crate) fn execute(
     let snapshot = file.read()?;
     guard(snapshot.revision)?;
     match request {
-        Request::Read => Ok(
-            json!({"revision":revision,"graphics":snapshot.document.inspect_episode_graphics().map_err(invalid)?}),
-        ),
+        Request::Read => Ok(json!({
+            "revision":revision,
+            "graphics":snapshot.document.inspect_episode_graphics().map_err(invalid)?,
+            "brand":snapshot.document.resolved_brand_style(),
+        })),
         Request::Edit { edit } => {
             let saved = file.update(Some(revision), ProjectEdit::EpisodeGraphics(edit))?;
-            Ok(
-                json!({"revision":saved.revision,"graphics":saved.document.inspect_episode_graphics().map_err(invalid)?}),
-            )
+            Ok(json!({
+                "revision":saved.revision,
+                "graphics":saved.document.inspect_episode_graphics().map_err(invalid)?,
+                "brand":saved.document.resolved_brand_style(),
+            }))
         }
         Request::Preview {
             frame,

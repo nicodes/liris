@@ -1,3 +1,4 @@
+pub(crate) mod brand;
 pub(crate) mod component_cli;
 pub(crate) mod idml;
 pub(crate) mod penpot;
@@ -15,6 +16,13 @@ use crate::Result;
 
 pub(super) const VERBS: &[&str] = &[
     "new",
+    "pack-brand-kit",
+    "read-brand-kit",
+    "preview-brand-kit",
+    "apply-brand-kit",
+    "set-brand-overrides",
+    "clear-brand-kit",
+    "export-brand-kit",
     "import",
     "inspect",
     "boards",
