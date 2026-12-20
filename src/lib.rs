@@ -53,6 +53,7 @@ use draw_appearance::{
     pattern::{PatternFill, PatternTile},
 };
 pub use draw_appearance::{MAX_DRAW_EFFECTS, MAX_DRAW_PATTERNS};
+pub use envelope::MAX_ENVELOPE_PINS;
 mod color_tokens;
 pub use codecs::{
     CODEC_INPUT_MAX_BYTES, CodecAudio, CodecMovie, CodecTools, ProResOptions, ProResProfile,

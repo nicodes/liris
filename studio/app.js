@@ -4686,7 +4686,7 @@ function reviewLayerGeometry(form, discard) {
 }
 
 const envelopeHandles = ['right', 'left', 'down', 'up']
-let envelopeGuide, envelopeSource, envelopeControl, envelopeDraft, envelopeDrag, envelopeError = ''
+let envelopeGuide, envelopeSource, envelopeControl, envelopeDraft, envelopeDrag, envelopePin, envelopeError = ''
 
 function envelopeFor(layer) { return doc?.draw_envelopes?.[layer?.id] }
 
@@ -4695,6 +4695,34 @@ function envelopeLayer(layer) {
   if (!mesh || mode === 'draw' && envelopeSource === layer.id && doc.selection === layer.id) return layer
   const source = layers.get(layer.id) ?? layer
   return {...layer, kind:'path', d:mesh.path, view_width:source.width, view_height:source.height}
+}
+
+function envelopePinForms(layer, mesh, disabled) {
+  const pins = mesh.pins ?? []
+  const selected = pins.find(pin=>envelopePin?.id===layer.id && envelopePin.pin===pin.id) ?? pins[0]
+  const pinId = Array.from({length:8}, (_,index)=>`pin-${index+1}`).find(id=>!pins.some(pin=>pin.id===id))
+  const attr = `data-id="${escape(layer.id)}" data-revision="${doc.revision}"`
+  return `<section class="envelope-pin-controls" aria-label="Interior pins">
+    <h4>Interior pins</h4>
+    ${selected ? `<form id="envelope-pin-move" ${attr}>
+      <fieldset ${disabled?'disabled':''}>
+        <label>Pin<select name="pin">
+          ${pins.map(pin=>`<option value="${escape(pin.id)}" ${pin.id===selected.id?'selected':''}>${escape(pin.id)}</option>`).join('')}
+        </select></label>
+        <div class="pair"><label>Pin X<input name="x" type="number" step="any" required value="${selected.target[0]}"></label>
+          <label>Pin Y<input name="y" type="number" step="any" required value="${selected.target[1]}"></label></div>
+        <div class="compound-action-row"><button type="submit">Move pin</button><button type="button" data-action="envelope-remove-pin">Remove pin</button></div>
+      </fieldset>
+    </form>` : ''}
+    ${pins.length<8 ? `<form id="envelope-pin-add" ${attr}>
+      <fieldset ${disabled?'disabled':''}>
+        <label>New pin ID<input name="pin" required maxlength="48" pattern="[A-Za-z_][A-Za-z0-9_.\\-]*" value="${pinId}"></label>
+        <div class="pair"><label>Source U (0–1)<input name="u" type="number" min="0" max="1" required step="any" value="${pins.length ? 0.65 : 0.35}"></label>
+          <label>Source V (0–1)<input name="v" type="number" min="0" max="1" required step="any" value="0.5"></label></div>
+        <button type="submit">Add pin</button>
+      </fieldset>
+    </form>` : '<p class="muted">8 pins in this envelope.</p>'}
+  </section>`
 }
 
 function envelopeInspector(layer) {
@@ -4725,7 +4753,7 @@ function envelopeInspector(layer) {
       <label>Mesh Y <input id="envelope-y" name="y" type="number" step="any" required value="${escape(draft?.y ?? roundCoordinate(y))}" ${disabled?'disabled':''}></label></div>
       ${stale ? '<p role="status">The drawing changed. Review the latest mesh before applying.</p><button type="button" data-action="envelope-review">Review latest mesh</button>' : ''}
       <button type="submit" id="envelope-apply" ${disabled||stale?'disabled':''}>Apply control</button>
-    </form>` : ''}
+    </form>${envelopePinForms(layer,mesh,disabled)}` : ''}
     <label><input type="checkbox" id="envelope-release-outline" ${disabled?'disabled':''}> Keep outline on release</label>
     <div class="compound-action-row"><button type="button" data-action="envelope-release" ${disabled?'disabled':''}>Release envelope</button>
       <button type="button" data-action="envelope-expand" ${disabled?'disabled':''}>Expand envelope</button></div>${status}</section>`
@@ -5598,11 +5626,16 @@ function drawEnvelopeGuide(art, layer) {
   const group = svgEl('g', {'data-envelope-guide':'', 'aria-hidden':'true', transform:svgMatrix(matrixValues(world))})
   group.append(svgEl('path', {d:mesh.grid, transform:`translate(${layer.x} ${layer.y})`, fill:'none', stroke:'#8061E5',
     'stroke-width':1.5,'vector-effect':'non-scaling-stroke','pointer-events':'none'}))
+  if (mesh.pin_perimeter) group.append(svgEl('path',{d:mesh.pin_perimeter,transform:`translate(${layer.x} ${layer.y})`,
+    fill:'none',stroke:'#19a894','stroke-width':1.6,'vector-effect':'non-scaling-stroke','pointer-events':'none'}))
   const unit = activeBoard().width / $('#sheet').getBoundingClientRect().width / Math.max(0.0001,Math.hypot(world.a,world.b))
   const current = envelopeControl?.id === layer.id ? envelopeControl.index : 0
-  const add = (index, handle, x, y) => {
-    const dot = svgEl('circle', {cx:x,cy:y,r:unit*(handle?4:5),fill:handle?'#8061E5':'#FFFFFF',stroke:'#8061E5',
-      'stroke-width':1.5,'vector-effect':'non-scaling-stroke','data-envelope-node':index,'data-envelope-handle':handle})
+  const add = (index, handle, x, y, pin) => {
+    const picked = pin && envelopePin?.id===layer.id && envelopePin.pin===pin
+    const dot = svgEl('circle', {cx:x,cy:y,r:unit*(pin?6:handle?4:5),
+      fill:pin?(picked?'#087362':'#B3F4E9'):(handle?'#8061E5':'#FFFFFF'),stroke:pin?'#087362':'#8061E5',
+      'stroke-width':1.5,'vector-effect':'non-scaling-stroke',
+      ...(pin?{'data-envelope-pin':pin}:{'data-envelope-node':index,'data-envelope-handle':handle})})
     if (!itemLocked(layer)) {
       dot.style.cursor = 'move'
       dot.style.touchAction = 'none'
@@ -5613,9 +5646,10 @@ function drawEnvelopeGuide(art, layer) {
         if (!ctm) return
         const stage = $('#stage')
         const inverse = DOMMatrix.fromMatrix(ctm).inverse()
-        envelopeControl = {id:layer.id,index,handle}
+        if (pin) envelopePin = {id:layer.id,pin}
+        else envelopeControl = {id:layer.id,index,handle}
         envelopeDraft = null
-        envelopeDrag = {index,handle,id:layer.id,revision:doc.revision,pointer:event.pointerId,inverse,dot}
+        envelopeDrag = {index,handle,pin,id:layer.id,revision:doc.revision,pointer:event.pointerId,inverse,dot}
         stage.setPointerCapture(event.pointerId)
       })
     }
@@ -5630,6 +5664,7 @@ function drawEnvelopeGuide(art, layer) {
     })
     add(node.index,'',node.x,node.y)
   }
+  for (const pin of mesh.pins ?? []) add(null,'',...pin.actual,pin.id)
   art.append(group)
 }
 
@@ -5641,8 +5676,10 @@ function finishEnvelopeGuide(event, commit) {
   if (stage.hasPointerCapture(event.pointerId)) stage.releasePointerCapture(event.pointerId)
   if (!commit) { draw(); return }
   const {x,y} = control.inverse.transformPoint({x:event.clientX,y:event.clientY})
-  applyEnvelope({action:'set_point',id:control.id,index:control.index,handle:control.handle||null,
-    x:roundCoordinate(x),y:roundCoordinate(y)},control.revision)
+  const point = {id:control.id,x:roundCoordinate(x),y:roundCoordinate(y)}
+  const edit = control.pin ? {action:'move_pin',pin:control.pin,...point}
+    : {action:'set_point',index:control.index,handle:control.handle||null,...point}
+  applyEnvelope(edit,control.revision)
 }
 
 function properties(layer) {
@@ -32672,6 +32709,16 @@ document.addEventListener('input', event => {
 })
 
 document.addEventListener('submit', async event => {
+  if (event.target.matches('#envelope-pin-add,#envelope-pin-move')) {
+    event.preventDefault()
+    const form = event.target, {dataset,elements} = form
+    const pin = elements.pin.value, id = dataset.id, adding = form.id === 'envelope-pin-add'
+    const edit = adding ? {action:'add_pin',id,pin,u:elements.u.valueAsNumber,v:elements.v.valueAsNumber}
+      : {action:'move_pin',id,pin,x:elements.x.valueAsNumber,y:elements.y.valueAsNumber}
+    envelopePin = {id,pin}
+    if (await applyEnvelope(edit,Number(dataset.revision))) focusControl($('#envelope-pin-move [name=x]'))
+    return
+  }
   if (event.target.id === 'draw-envelope-form') {
     event.preventDefault()
     const {dataset,elements} = event.target
@@ -33630,6 +33677,12 @@ document.addEventListener('click', async event => {
     } else if (envelopeAction === 'envelope-source') {
       envelopeSource = envelopeSource === layer.id ? null : layer.id
       setTool(envelopeSource ? 'direct' : 'select'); panels()
+    } else if (envelopeAction === 'envelope-remove-pin') {
+      const form = event.target.closest('form')
+      if (await applyEnvelope({action:'remove_pin',id:layer.id,pin:form.elements.pin.value},Number(form.dataset.revision))) {
+        envelopePin = null
+        focusControl($('#envelope-pin-move [name=pin]')) || focusControl($('#envelope-pin-add [name=pin]'))
+      }
     } else if (envelopeAction === 'envelope-review') {
       envelopeDraft = null; envelopeError = ''; panels()
       focusControl($('#draw-envelope-form input[name=x]'))
@@ -33923,6 +33976,12 @@ document.addEventListener('pointerup',event=>finishEnvelopeGuide(event,true))
 document.addEventListener('pointercancel',event=>finishEnvelopeGuide(event,false))
 
 document.addEventListener('change', event => {
+  if (event.target.matches('#envelope-pin-move select')) {
+    envelopePin = {id:event.target.form.dataset.id,pin:event.target.value}
+    panels(); draw()
+    focusControl($('#envelope-pin-move select'))
+    return
+  }
   if (event.target.matches('#draw-envelope-form select')) {
     const {dataset,elements} = event.target.form
     envelopeControl = {id:dataset.id,index:Number(elements.index.value),handle:event.target.name==='index'?'':elements.handle.value}

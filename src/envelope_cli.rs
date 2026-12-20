@@ -8,6 +8,21 @@ use crate::Result;
 const COMMANDS: &[(&str, &str, &str)] = &[
     ("read-envelope", "ID", "drawing.json badge"),
     (
+        "add-envelope-pin",
+        "ID PIN --u U --v V",
+        "drawing.json badge anchor --u 0.25 --v 0.5 --if-revision 2",
+    ),
+    (
+        "move-envelope-pin",
+        "ID PIN --x X --y Y",
+        "drawing.json badge anchor --x 44 --y 34 --if-revision 3",
+    ),
+    (
+        "remove-envelope-pin",
+        "ID PIN",
+        "drawing.json badge anchor --if-revision 4",
+    ),
+    (
         "make-envelope",
         "ID [--rows N] [--columns N]",
         "drawing.json badge --rows 2 --columns 2",
@@ -33,6 +48,7 @@ pub(crate) fn help() -> Value {
     json!({"commands":verbs().collect::<Vec<_>>(),"rows":{"minimum":1,"maximum":4,"default":2},
         "columns":{"minimum":1,"maximum":4,"default":2},
         "scope":"A static solid-filled rectangle, ellipse or vector path without strokes or effects.",
+        "pins":{"maximum":liris::MAX_ENVELOPE_PINS,"source":"Strictly interior U and V in the original artwork bounds. A new pin holds the evaluated position at its source.","target":"Same pre-transform drawing units as mesh controls. Read returns both target and actual. Targets stay fixed when other pins move. The evaluated perimeter may bend.","scope":"Static vector envelopes. Pin writes require a revision and reject invalid sources, unstable interpolation and folding."},
         "control_space":"Zero-based row-major control indices. X and Y are drawing units before the layer and group matrices. Move a handle endpoint with right, left, down or up.",
         "source":"Normal path editing changes the source without removing the envelope. The inspection response includes both the source and its projected path. SVG and PNG include the projected artwork.",
         "release":"Restore the same editable source. Optionally keep the perimeter as a separate outline.",
@@ -46,7 +62,18 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         crate::argument("project", "project-file", true),
         crate::argument("id", "layer-id", true),
     ];
-    let mut options = vec![crate::option("if-revision", "nonnegative-integer", false)];
+    let pin_edit = matches!(
+        verb,
+        "add-envelope-pin" | "move-envelope-pin" | "remove-envelope-pin"
+    );
+    let mut options = vec![crate::option(
+        "if-revision",
+        "nonnegative-integer",
+        pin_edit,
+    )];
+    if pin_edit {
+        arguments.push(crate::argument("pin", "envelope-pin-id", true));
+    }
     match verb {
         "make-envelope" => {
             options.extend([
@@ -59,11 +86,20 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             options.extend([crate::option("x", "number", true), crate::option("y", "number", true),
                 json!({"name":"--handle","type":"enum","values":["right","left","down","up"],"required":false})]);
         }
+        "add-envelope-pin" => options.extend([
+            crate::option("u", "number-strictly-between-0-and-1", true),
+            crate::option("v", "number-strictly-between-0-and-1", true),
+        ]),
+        "move-envelope-pin" => options.extend([
+            crate::option("x", "number", true),
+            crate::option("y", "number", true),
+        ]),
         "release-envelope" => options.push(crate::option("outline", "new-layer-id", false)),
         _ => {}
     }
     Some(
-        json!({"verb":verb,"syntax":format!("PROJECT {syntax} [--if-revision N]"),"arguments":arguments,"options":options,
+        json!({"verb":verb,"syntax":if pin_edit { format!("PROJECT {syntax} --if-revision N") }
+            else { format!("PROJECT {syntax} [--if-revision N]") },"arguments":arguments,"options":options,
         "examples":[format!("liris draw {verb} {example}")],"envelopes":help()}),
     )
 }
@@ -103,7 +139,28 @@ pub(crate) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
         result["revision"] = json!(snapshot.revision);
         return Ok(Some(result));
     }
+    let coordinate = |flags: &mut BTreeMap<&str, &str>, key: &str| -> Result<f64> {
+        flags
+            .remove(key)
+            .ok_or_else(|| format!("{key} is required"))?
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| format!("{key} must be finite"))
+    };
+    if matches!(
+        verb,
+        "add-envelope-pin" | "move-envelope-pin" | "remove-envelope-pin"
+    ) && revision.is_none()
+    {
+        return Err("Envelope pin edits require --if-revision".into());
+    }
     let edit = match (verb, positional) {
+        ("add-envelope-pin", [id, pin]) => json!({"action":"add_pin","id":id,"pin":pin,
+            "u":coordinate(&mut flags,"--u")?,"v":coordinate(&mut flags,"--v")?}),
+        ("move-envelope-pin", [id, pin]) => json!({"action":"move_pin","id":id,"pin":pin,
+            "x":coordinate(&mut flags,"--x")?,"y":coordinate(&mut flags,"--y")?}),
+        ("remove-envelope-pin", [id, pin]) => json!({"action":"remove_pin","id":id,"pin":pin}),
         ("make-envelope", [id]) => {
             let axis = |value: Option<&str>| {
                 value
@@ -116,16 +173,10 @@ pub(crate) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
             json!({"action":"create","id":id,"rows":rows,"columns":columns})
         }
         ("set-envelope-point", [id, index]) => {
-            let mut coordinate = |key| -> Result<f64> {
-                flags
-                    .remove(key)
-                    .ok_or_else(|| format!("{key} is required"))?
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|number| number.is_finite())
-                    .ok_or_else(|| format!("{key} must be finite"))
-            };
-            let (x, y) = (coordinate("--x")?, coordinate("--y")?);
+            let (x, y) = (
+                coordinate(&mut flags, "--x")?,
+                coordinate(&mut flags, "--y")?,
+            );
             json!({"action":"set_point","id":id,"index":index.parse::<usize>().map_err(|_| "INDEX must be a nonnegative integer")?,
                 "x":x,"y":y,"handle":flags.remove("--handle")})
         }

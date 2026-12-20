@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ddb7793178a0b055abca1c328da30fddbd7b9f0d8aac5a0accf12226fc195597 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b9beb83c80f3b3e40be4ab72eee759a227426e9dabd4fd5cca71c265a54f5100 -->
 
 # Liris
 
@@ -455,6 +455,18 @@ liris draw outline-stroke art.json mark --if-revision 1
 ```
 
 Edit the resulting filled paths or use Undo to return to the original stroke.
+
+### Pin part of a Draw envelope
+
+Open the envelope editor for an existing shape. Place a pin inside the mesh, then drag it or enter a target coordinate. A newly added pin keeps the current shape. A second pin can hold an adjacent part in place.
+
+```text
+liris draw add-envelope-pin art.json panel bend --u 0.6 --v 0.5 --if-revision 1
+liris draw move-envelope-pin art.json panel bend --x 100 --y 60 --if-revision 2
+liris draw read-envelope art.json panel --if-revision 3
+```
+
+Source coordinates are normalized across the shape. Targets use project coordinates before the layer transform. Draw rejects stability violations and sampled folds.
 
 ### Put text on a path
 

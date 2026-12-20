@@ -6,6 +6,10 @@ use serde_json::{Value, json};
 
 use crate::{Blend, Document, FillRule, Layer, Matrix, PathData, Shape, groups::Hierarchy};
 
+mod pins;
+pub use pins::MAX_ENVELOPE_PINS;
+use pins::{Pin, PinField};
+
 const MAX_AXIS: usize = 4;
 const MAX_SOURCE_SEGMENTS: usize = 128;
 const MAX_RESULT_SEGMENTS: usize = 4_096;
@@ -18,6 +22,8 @@ pub(super) struct Envelope {
     rows: usize,
     columns: usize,
     points: Vec<MeshPoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pins: Vec<Pin>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -64,6 +70,22 @@ pub(super) enum EnvelopeEdit {
         y: f64,
         handle: Option<Handle>,
     },
+    AddPin {
+        id: String,
+        pin: String,
+        u: f64,
+        v: f64,
+    },
+    MovePin {
+        id: String,
+        pin: String,
+        x: f64,
+        y: f64,
+    },
+    RemovePin {
+        id: String,
+        pin: String,
+    },
     Release {
         id: String,
         outline: Option<String>,
@@ -74,10 +96,20 @@ pub(super) enum EnvelopeEdit {
 }
 
 impl EnvelopeEdit {
+    pub(super) fn edits_pins(&self) -> bool {
+        matches!(
+            self,
+            Self::AddPin { .. } | Self::MovePin { .. } | Self::RemovePin { .. }
+        )
+    }
+
     pub(super) fn id_mut(&mut self) -> &mut String {
         match self {
             Self::Create { id, .. }
             | Self::SetPoint { id, .. }
+            | Self::AddPin { id, .. }
+            | Self::MovePin { id, .. }
+            | Self::RemovePin { id, .. }
             | Self::Release { id, .. }
             | Self::Expand { id } => id,
         }
@@ -178,14 +210,38 @@ impl Document {
                     .ok_or("layer has no Draw envelope")?;
                 envelope.set_point(point, position, handle)?;
             }
+            EnvelopeEdit::AddPin { pin, u, v, .. } => {
+                self.layers[index]
+                    .envelope
+                    .as_mut()
+                    .ok_or("layer has no Draw envelope")?
+                    .add_pin(pin, [u, v])?;
+            }
+            EnvelopeEdit::MovePin { pin, x, y, .. } => {
+                if !bounded(x) || !bounded(y) {
+                    return Err("Envelope pin target exceeds the allowed coordinate range".into());
+                }
+                let position = [(x - layer.x) / layer.width, (y - layer.y) / layer.height];
+                self.layers[index]
+                    .envelope
+                    .as_mut()
+                    .ok_or("layer has no Draw envelope")?
+                    .move_pin(&pin, position)?;
+            }
+            EnvelopeEdit::RemovePin { pin, .. } => {
+                self.layers[index]
+                    .envelope
+                    .as_mut()
+                    .ok_or("layer has no Draw envelope")?
+                    .remove_pin(&pin)?;
+            }
             EnvelopeEdit::Release { id, outline } => {
                 let envelope = layer
                     .envelope
                     .as_ref()
                     .ok_or("layer has no Draw envelope")?;
                 if let Some(outline) = outline {
-                    let mut frame =
-                        projected_layer(layer, path_data(&envelope.perimeter(), layer)?);
+                    let mut frame = projected_layer(layer, envelope.projected_perimeter(layer)?);
                     frame.id = outline.clone();
                     frame.name = None;
                     frame.fill = "none".into();
@@ -242,6 +298,9 @@ impl Layer {
         if let Some(envelope) = &self.envelope {
             envelope.validate(self)?;
             envelope.project(self)?;
+            if !envelope.pins.is_empty() {
+                envelope.projected_perimeter(self)?;
+            }
         }
         Ok(())
     }
@@ -341,6 +400,7 @@ impl Envelope {
             rows,
             columns,
             points,
+            pins: Vec::new(),
         })
     }
 
@@ -389,6 +449,73 @@ impl Envelope {
                 }
             }
         }
+        if !self.pins.is_empty() {
+            for pin in &self.pins {
+                pins::validate_target(layer, point(pin.position))?;
+            }
+            let warp = self.warp()?;
+            const SAMPLES: usize = 24;
+            let cells = (0..=SAMPLES).flat_map(|row| {
+                (0..=SAMPLES).map(move |col| {
+                    Point::new(col as f64 / SAMPLES as f64, row as f64 / SAMPLES as f64)
+                })
+            });
+            let pin_neighborhoods = self.pins.iter().flat_map(|pin| {
+                let [u, v] = pin.source;
+                [-0.02_f64, 0.0, 0.02].into_iter().flat_map(move |dy| {
+                    [-0.02_f64, 0.0, 0.02].into_iter().map(move |dx| {
+                        Point::new((u + dx).clamp(0.0, 1.0), (v + dy).clamp(0.0, 1.0))
+                    })
+                })
+            });
+            for sample in cells.chain(pin_neighborhoods) {
+                let (u, v) = (sample.x, sample.y);
+                pins::validate_target(layer, warp.eval(sample))?;
+                let dx = warp.eval(Point::new((u + step).min(1.0), v))
+                    - warp.eval(Point::new((u - step).max(0.0), v));
+                let dy = warp.eval(Point::new(u, (v + step).min(1.0)))
+                    - warp.eval(Point::new(u, (v - step).max(0.0)));
+                if dx.cross(dy) <= 1e-16 {
+                    return Err("Envelope pin edit folds or collapses the mesh".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn add_pin(&mut self, id: String, source: [f64; 2]) -> Result<(), String> {
+        if self.pins.len() >= MAX_ENVELOPE_PINS {
+            return Err(format!(
+                "An envelope supports at most {MAX_ENVELOPE_PINS} pins"
+            ));
+        }
+        pins::validate_pin_id(&id)?;
+        pins::validate_source(source)?;
+        let position = pair(self.warp()?.eval(point(source)));
+        self.pins.push(Pin {
+            id,
+            source,
+            position,
+        });
+        Ok(())
+    }
+
+    fn pin_index(&self, id: &str) -> Result<usize, String> {
+        self.pins
+            .iter()
+            .position(|pin| pin.id == id)
+            .ok_or_else(|| format!("Unknown envelope pin {id:?}"))
+    }
+
+    fn move_pin(&mut self, id: &str, position: [f64; 2]) -> Result<(), String> {
+        let index = self.pin_index(id)?;
+        self.pins[index].position = position;
+        Ok(())
+    }
+
+    fn remove_pin(&mut self, id: &str) -> Result<(), String> {
+        let index = self.pin_index(id)?;
+        self.pins.remove(index);
         Ok(())
     }
 
@@ -514,20 +641,54 @@ impl Envelope {
         path
     }
 
-    fn project(&self, layer: &Layer) -> Result<PathData, String> {
-        let source = source_path(layer)?;
-        let bounds = path_bounds(&source)?;
+    fn warp(&self) -> Result<Warp<'_>, String> {
         let patches = (0..self.rows)
             .flat_map(|row| (0..self.columns).map(move |column| self.patch(row, column)))
             .collect::<Vec<_>>();
+        let field = PinField::new(&self.pins, |point| {
+            eval_patches(&patches, self.rows, self.columns, point)
+        })?;
+        Ok(Warp {
+            patches,
+            rows: self.rows,
+            columns: self.columns,
+            field,
+        })
+    }
+
+    fn projected_perimeter(&self, layer: &Layer) -> Result<PathData, String> {
+        if self.pins.is_empty() {
+            return path_data(&self.perimeter(), layer);
+        }
+        let projected = self.warp()?;
+        let warp = |p| projected.eval(p);
+        let mut fitter = CurveFit {
+            path: BezPath::new(),
+            warp,
+            pixel_scale: Vec2::new(layer.width, layer.height),
+        };
+        let corners = [
+            Point::ORIGIN,
+            Point::new(1.0, 0.0),
+            Point::new(1.0, 1.0),
+            Point::new(0.0, 1.0),
+        ];
+        fitter.path.move_to(warp(corners[0]));
+        for i in 0..corners.len() {
+            fitter.line(corners[i], corners[(i + 1) % corners.len()])?;
+        }
+        fitter.path.close_path();
+        path_data(&fitter.path, layer)
+    }
+
+    fn project(&self, layer: &Layer) -> Result<PathData, String> {
+        let source = source_path(layer)?;
+        let bounds = path_bounds(&source)?;
+        let projection = self.warp()?;
         let warp = |p: Point| {
-            let px = ((p.x - bounds.x0) / bounds.width()).clamp(0.0, 1.0) * self.columns as f64;
-            let py = ((p.y - bounds.y0) / bounds.height()).clamp(0.0, 1.0) * self.rows as f64;
-            let (col, row) = (
-                (px as usize).min(self.columns - 1),
-                (py as usize).min(self.rows - 1),
-            );
-            patches[row * self.columns + col].eval(px - col as f64, py - row as f64)
+            let u = ((p.x - bounds.x0) / bounds.width()).clamp(0.0, 1.0);
+            let v = ((p.y - bounds.y0) / bounds.height()).clamp(0.0, 1.0);
+            projection.eval(Point::new(u, v))
         };
         let mut fitter = CurveFit {
             path: BezPath::new(),
@@ -580,12 +741,47 @@ impl Envelope {
                 json!({"index":index,"x":x,"y":y,"handles":handles})
             })
             .collect();
-        Ok(
-            json!({"id":layer.id,"rows":self.rows,"columns":self.columns,"points":points,
+        let mut report = json!({"id":layer.id,"rows":self.rows,"columns":self.columns,"points":points,
             "grid":path_data(&self.grid(),layer)?,"path":self.project(layer)?,
-            "source_kind":layer.kind,"source_path":layer.d}),
-        )
+            "source_kind":layer.kind,"source_path":layer.d});
+        if !self.pins.is_empty() {
+            let warp = self.warp()?;
+            report["pins"] = json!(
+                self.pins
+                    .iter()
+                    .map(|pin| {
+                        json!({"id":pin.id,"source":pin.source,
+                    "target":display_point(layer, point(pin.position)),
+                    "actual":display_point(layer, warp.eval(point(pin.source)))})
+                    })
+                    .collect::<Vec<_>>()
+            );
+            report["pin_perimeter"] = json!(self.projected_perimeter(layer)?);
+        }
+        Ok(report)
     }
+}
+
+struct Warp<'a> {
+    rows: usize,
+    columns: usize,
+    patches: Vec<Patch>,
+    field: PinField<'a>,
+}
+
+impl Warp<'_> {
+    fn eval(&self, uv: Point) -> Point {
+        self.field
+            .apply(uv, eval_patches(&self.patches, self.rows, self.columns, uv))
+    }
+}
+
+fn eval_patches(patches: &[Patch], rows: usize, columns: usize, uv: Point) -> Point {
+    let px = uv.x * columns as f64;
+    let py = uv.y * rows as f64;
+    let col = (px as usize).min(columns - 1);
+    let row = (py as usize).min(rows - 1);
+    patches[row * columns + col].eval(px - col as f64, py - row as f64)
 }
 
 fn display_point(layer: &Layer, p: Point) -> [f64; 2] {
@@ -719,5 +915,119 @@ mod tests {
         assert_eq!(doc.svg().unwrap(), svg);
         apply(&mut doc, json!({"action":"release","id":"signal"})).unwrap();
         assert_eq!(doc.svg().unwrap(), original);
+    }
+}
+
+#[cfg(test)]
+mod pin_tests {
+    use super::*;
+
+    fn edit(doc: &mut Document, change: Value) -> Result<(), String> {
+        doc.edit(&[json!({"op":"envelope","edit":change})])
+    }
+
+    fn specimen() -> Document {
+        let mut doc = Document::new(168, 126).unwrap();
+        doc.edit(&[
+            json!({"op":"create","kind":"rectangle","id":"panel","x":12,"y":24,
+                "width":96,"height":72,"fill":"#e5625a"}),
+            json!({"op":"envelope","edit":{"action":"create","id":"panel","rows":3,"columns":4}}),
+        ])
+        .unwrap();
+        doc
+    }
+
+    #[test]
+    fn pins_interpolate_exactly_and_addition_does_not_change_the_warp() {
+        let mut doc = specimen();
+        let original = doc.svg().unwrap();
+        edit(
+            &mut doc,
+            json!({"action":"add_pin","id":"panel","pin":"hold","u":0.25,"v":0.5}),
+        )
+        .unwrap();
+        edit(
+            &mut doc,
+            json!({"action":"add_pin","id":"panel","pin":"bend","u":0.625,"v":0.5}),
+        )
+        .unwrap();
+        assert_eq!(doc.svg().unwrap(), original);
+        edit(
+            &mut doc,
+            json!({"action":"move_pin","id":"panel","pin":"bend","x":72,"y":38}),
+        )
+        .unwrap();
+        let bent = doc.svg().unwrap();
+        assert_ne!(bent, original);
+        let report = doc.draw_envelope("panel").unwrap();
+        let held = report["pins"][0]["target"].as_array().unwrap();
+        assert_eq!(held.len(), 2);
+        // The nominal point comes from evaluating a cubic mesh patch.
+        for (coordinate, expected) in held.iter().zip([36.0, 60.0]) {
+            let coordinate = coordinate.as_f64().unwrap();
+            assert!((coordinate - expected).abs() <= 2.0 * f64::EPSILON * expected);
+        }
+        assert_eq!(report["pins"][1]["target"], json!([72.0, 38.0]));
+        assert_eq!(report["pins"][0]["actual"], report["pins"][0]["target"]);
+        assert_eq!(report["pins"][1]["actual"], report["pins"][1]["target"]);
+
+        edit(
+            &mut doc,
+            json!({"action":"add_pin","id":"panel","pin":"hold-bend","u":0.72,"v":0.66}),
+        )
+        .unwrap();
+        assert_eq!(doc.svg().unwrap(), bent);
+        edit(
+            &mut doc,
+            json!({"action":"remove_pin","id":"panel","pin":"hold-bend"}),
+        )
+        .unwrap();
+        assert_eq!(doc.svg().unwrap(), bent);
+
+        doc.edit(&[json!({"op":"transform","id":"panel","matrix":[0.84,0.13,-0.12,0.93,16,7]})])
+            .unwrap();
+        let transformed = doc.svg().unwrap();
+        let pixels = doc.render_png(None, 1, None).unwrap();
+        let serialized = serde_json::to_vec(&doc).unwrap();
+        let mut reopened: Document = serde_json::from_slice(&serialized).unwrap();
+        let reloaded = reopened.draw_envelope("panel").unwrap();
+        assert_eq!(reloaded["pins"], report["pins"]);
+        assert_eq!(reopened.svg().unwrap(), transformed);
+        edit(&mut reopened, json!({"action":"expand","id":"panel"})).unwrap();
+        assert_eq!(reopened.svg().unwrap(), transformed);
+        assert_eq!(reopened.render_png(None, 1, None).unwrap(), pixels);
+    }
+
+    #[test]
+    fn folded_and_conflicting_pin_edits_leave_previous_geometry_intact() {
+        let mut doc = specimen();
+        edit(
+            &mut doc,
+            json!({"action":"add_pin","id":"panel","pin":"hold","u":0.25,"v":0.5}),
+        )
+        .unwrap();
+        let original = serde_json::to_vec(&doc).unwrap();
+        for (change, message) in [
+            (
+                json!({"action":"add_pin","id":"panel","pin":"edge","u":0,"v":0.5}),
+                "interior",
+            ),
+            (
+                json!({"action":"add_pin","id":"panel","pin":"hold","u":0.85,"v":0.5}),
+                "Duplicate",
+            ),
+            (
+                json!({"action":"add_pin","id":"panel","pin":"nearby","u":0.26,"v":0.51}),
+                "too close",
+            ),
+            (
+                json!({"action":"move_pin","id":"panel","pin":"hold","x":36,"y":-1000}),
+                "folds",
+            ),
+        ] {
+            let error = edit(&mut doc, change).unwrap_err();
+            assert!(error.contains(message), "{error}");
+            assert_eq!(serde_json::to_vec(&doc).unwrap(), original);
+        }
     }
 }

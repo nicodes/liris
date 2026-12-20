@@ -279,8 +279,12 @@ dialog button{background:#ffffff0d}
 .layerlist .row .pick span{overflow:hidden;text-overflow:ellipsis}
 .group-inspector p,.affine-editor p{margin-bottom:7px;line-height:1.4}
 .group-inspector button,.relationship button{background:var(--input);padding:6px 8px}
-#draw-envelope-form .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
-#draw-envelope-form :is(input,select){width:100%;min-width:0}
+#draw-envelope-form .pair,.envelope-pin-controls .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+#draw-envelope-form :is(input,select),.envelope-pin-controls :is(input,select){width:100%;min-width:0}
+.envelope-pin-controls{margin:9px 0;border-top:1px solid var(--line)}
+.envelope-pin-controls h4{font-size:12px;margin:6px 0}
+.envelope-pin-controls fieldset{border:0;margin:0 0 6px;padding:0;min-width:0;display:grid;gap:4px}
+.envelope-pin-controls label{display:grid;min-width:0}
 .group-inspector .pair{gap:3px;margin-top:7px}
 .group-inspector .pair button{font-size:11px}
 .relationship small{display:block;color:var(--muted);margin-top:7px}
