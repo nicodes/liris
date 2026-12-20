@@ -867,6 +867,7 @@ function mount() {
     </div>
   </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationPackageStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   ${pathEndpointsDialog()}
+  ${pathAnchorsDialog()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -1333,6 +1334,7 @@ function mount() {
   setupSelectionTransfer()
   setupPathSimplify()
   setupPathEndpoints()
+  setupPathAnchors()
   setupStrokeOutline()
   setupCanvasFrames()
   setupLayoutSuggestion()
@@ -5382,6 +5384,7 @@ const finderButtons = {
   'vector-compounds': ['[data-action="draw-compounds-open"]','#draw-compound-dialog'],
   'simplify-path': ['#path-simplify-open','#path-simplify-dialog'],
   'outline-stroke': ['#stroke-outline-open','#stroke-outline-dialog'],
+  'path-anchors': ['#path-anchors-open','#path-anchors-dialog'],
   'sheet-tables': ['#sheet-tables-open','#sheet-table-dialog'],
   'sheet-pivots': ['#sheet-pivots-open','#sheet-pivot-dialog'],
   'sheet-charts': ['#sheet-charts-open','#sheet-chart-dialog'],
@@ -6088,6 +6091,7 @@ function properties(layer) {
       id="draw-open-shape-hints" data-action="open-shape-hints">${icon('spline')}Edit shape hints in Video</button></div>` : ''}
     ${mode === 'draw' && typePanelLayer(layer) ? (layer.typography ? typeInspector(layer) : ordinaryPathTypeInspector(layer)) : ''}
     ${mode === 'draw' && layer.kind === 'path' && !layer.typography && !layer.guide ? `<div class="block cluster"><button type="button" id="path-simplify-open" data-action="path-simplify" ${itemLocked(layer)?'disabled':''}>Simplify path…</button>
+      <button type="button" id="path-anchors-open" data-action="path-anchors" aria-haspopup="dialog" ${itemLocked(layer)?'disabled':''}>Insert anchors…</button>
       <button type="button" id="path-endpoints-open" data-action="path-endpoints" aria-haspopup="dialog" ${itemLocked(layer)||parents.has(layer.id)?'disabled':''}>Edit endpoints…</button>
       ${layer.stroke!=='none' && layer.stroke_width>0 ? `<button type="button" id="stroke-outline-open" data-action="stroke-outline" aria-haspopup="dialog" ${itemLocked(layer)?'disabled':''}>Outline stroke…</button>` : ''}
     </div>` : ''}
@@ -36932,6 +36936,7 @@ function update(next) {
   checkSelectionTransferRevision()
   syncPathSimplify()
   syncPathEndpoints()
+  syncPathAnchors()
   syncStrokeOutline()
   if (midiImport) syncMidiImport()
   if (!doc.sculpt && !sculptDraft) sculptFrameAsset = null
@@ -38113,6 +38118,157 @@ function invalidatePathSimplify(message = '') {
   $('#path-simplify-status').textContent = message
 }
 
+let pathAnchorsSession
+const pathAnchorLabels={L:'Line',Q:'Quadratic',C:'Cubic',Z:'Closing edge'}
+
+function pathAnchorsDialog() {
+  return `<dialog id="path-anchors-dialog" aria-labelledby="path-anchors-title">
+    <div class="between"><h2 id="path-anchors-title">Insert path anchors</h2>
+      <form method="dialog"><button type="submit">Close</button></form>
+    </div>
+    <p id="path-anchors-layer"></p>
+    <form id="path-anchors-form">
+      <label>Segment<select name="segment" autofocus></select></label>
+      <label>Path parameter<input name="parameter" type="number" min="0" max="1" step="any" value="0.5" required></label>
+      <small>Use a value strictly between 0 and 1. Bézier parameter and distance along a curve can differ.</small>
+      <div class="cluster">
+        <button type="submit">Preview anchors</button>
+        <button type="button" id="path-anchors-save" class="cta" disabled>Apply anchors</button>
+        <button type="button" id="path-anchors-reload" hidden>Review latest path</button>
+      </div>
+    </form>
+    <p id="path-anchors-status" role="status"></p>
+    <svg id="path-anchors-preview" role="img" aria-label="Proposed anchors in path coordinates" hidden></svg>
+  </dialog>`
+}
+
+function pathAnchorChoices(form,layer) {
+  const commands=layer.d.match(/[MLQCZ]/g) || []
+  form.elements.segment.replaceChildren(new Option('All usable segments',''),
+    ...commands.flatMap((command,index)=>pathAnchorLabels[command]
+      ? [new Option(`${pathAnchorLabels[command]} · ${index}`,String(index))] : []))
+}
+
+function clearPathAnchors(message='') {
+  if (pathAnchorsSession) {pathAnchorsSession.ticket++; pathAnchorsSession.plan=null}
+  $('#path-anchors-preview').setAttribute('hidden','')
+  $('#path-anchors-save').disabled=true
+  $('#path-anchors-status').textContent=message
+}
+
+function openPathAnchors() {
+  const layer=displayedLayer()
+  if (busy || drag || pen || mode!=='draw' || layer?.kind!=='path' || !layer.visible || itemLocked(layer)) return
+  const form=$('#path-anchors-form')
+  pathAnchorsSession={prefix:projectPrefix,id:layer.id,revision:doc.revision,source:layer.d,ticket:0,plan:null}
+  pathAnchorChoices(form,layer)
+  form.reset()
+  form.querySelector('[type=submit]').disabled=false
+  $('#path-anchors-reload').hidden=true
+  $('#path-anchors-layer').textContent=nodeTitle(layer)
+  clearPathAnchors()
+  $('#path-anchors-dialog').showModal()
+}
+
+function syncPathAnchors() {
+  const session=pathAnchorsSession
+  if (!session || session.saving || !$('#path-anchors-dialog').open) return
+  if (session.prefix!==projectPrefix || mode!=='draw') {
+    $('#path-anchors-dialog').close()
+  } else if (session.revision!==doc.revision) {
+    clearPathAnchors('The project changed. Review the latest path before applying.')
+    $('#path-anchors-form [type=submit]').disabled=true
+    $('#path-anchors-reload').hidden=false
+  }
+}
+
+function setupPathAnchors() {
+  const dialog=$('#path-anchors-dialog'), form=$('#path-anchors-form')
+  const save=$('#path-anchors-save'), reload=$('#path-anchors-reload')
+  const preview=form.querySelector('[type=submit]')
+  dialog.addEventListener('close',()=>{
+    pathAnchorsSession=null
+    focusControl($('#path-anchors-open')) || focusControl($('#stage'))
+  })
+  form.addEventListener('input',()=>clearPathAnchors())
+  form.addEventListener('submit',async event=>{
+    event.preventDefault()
+    const session=pathAnchorsSession
+    if (!session || busy || session.saving || session.revision!==doc.revision) return
+    const parameter=form.elements.parameter.valueAsNumber
+    const segment=form.elements.segment.value
+    if (!(parameter>0 && parameter<1)) {clearPathAnchors('Use a parameter strictly between 0 and 1.');return}
+    const edit={id:session.id,parameter,...(segment===''?{}:{segment:Number(segment)})}
+    const change={op:'insert_path_anchors',edit}
+    clearPathAnchors('Checking path geometry…')
+    const ticket=session.ticket
+    try {
+      const response=await fetch(session.prefix+'/preview-edit',{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:session.revision,change}),
+      })
+      if (session!==pathAnchorsSession || ticket!==session.ticket) return
+      if (response.status===409) {
+        clearPathAnchors('The project changed. Review the latest path before applying.')
+        reload.hidden=false
+        preview.disabled=true
+        return
+      }
+      const plan=await jsonReply(response)
+      if (session!==pathAnchorsSession || ticket!==session.ticket || session.revision!==doc.revision) return
+      const svg=$('#path-anchors-preview'), [x,y,w,h]=plan.bounds
+      const span=Math.max(w,h,1), pad=span*.08, r=span*.017
+      svg.setAttribute('viewBox',[x-pad,y-pad,w+pad*2,h+pad*2].join(' '))
+      svg.replaceChildren(svgEl('path',{d:plan.path,fill:'none',stroke:'#dfc5ff','vector-effect':'non-scaling-stroke'}),
+        ...plan.anchors.map(({point:[cx,cy]})=>svgEl('circle',{cx,cy,r,fill:'#fbba6e'})))
+      svg.removeAttribute('hidden')
+      const skipped=plan.skipped_segments.length
+      $('#path-anchors-status').textContent=`Preview ready. ${plan.before_anchors} → ${plan.after_anchors} anchors.`
+        +(skipped?` Skipped ${skipped} unusable segments.`:'')
+      session.plan=change
+      save.disabled=false
+    } catch (error) {
+      if (session===pathAnchorsSession && ticket===session.ticket) clearPathAnchors(error.message)
+    }
+  })
+  save.addEventListener('click',async()=>{
+    const session=pathAnchorsSession
+    if (!session?.plan || busy || session.saving || session.revision!==doc.revision) return
+    session.saving=true
+    preview.disabled=save.disabled=true
+    const saved=await apply([session.plan],session.revision,message=>clearPathAnchors(message))
+    if (session!==pathAnchorsSession) return
+    session.saving=false
+    if (saved) dialog.close()
+    else {
+      preview.disabled=false
+      syncPathAnchors()
+    }
+  })
+  reload.addEventListener('click',async()=>{
+    const session=pathAnchorsSession
+    if (!session || busy || session.saving) return
+    try {
+      await reloadState()
+      if (session!==pathAnchorsSession || session.prefix!==projectPrefix) return
+      const layer=layers.get(session.id)
+      if (!layer?.visible || layer.kind!=='path' || itemLocked(layer)) {
+        clearPathAnchors('The selected path is no longer editable.')
+        return
+      }
+      if (layer.d!==session.source) pathAnchorChoices(form,layer)
+      session.source=layer.d
+      session.revision=doc.revision
+      $('#path-anchors-layer').textContent=nodeTitle(layer)
+      clearPathAnchors('Latest path loaded. Preview again before applying.')
+      reload.hidden=true
+      preview.disabled=false
+      focusControl(preview)
+    } catch (error) {
+      if (session===pathAnchorsSession) clearPathAnchors(error.message)
+    }
+  })
+}
+
 let pathEndpointsSession
 
 function pathEndpointsDialog() {
@@ -38424,6 +38580,10 @@ function setupStrokeOutline() {
 document.addEventListener('click', async event => {
   if (event.target.closest('[data-action="stroke-outline"]')) {
     openStrokeOutline()
+    return
+  }
+  if (event.target.closest('[data-action="path-anchors"]')) {
+    openPathAnchors()
     return
   }
   if (event.target.closest('[data-action="path-endpoints"]')) {

@@ -135,6 +135,8 @@ const DRAW_VERBS: &[&str] = &[
     "preview-outline-stroke",
     "outline-stroke",
     "preview-path-endpoints",
+    "preview-insert-path-anchors",
+    "insert-path-anchors",
     "edit-path-endpoints",
     "read-perspective",
     "preview-perspective",
@@ -6184,7 +6186,8 @@ fn run() -> Result<Option<Value>> {
     if workspace == Workspace::Draw
         && (path_cli::SIMPLIFY_VERBS.contains(&op.as_str())
             || path_cli::OUTLINE_VERBS.contains(&op.as_str())
-            || path_cli::ENDPOINT_VERBS.contains(&op.as_str()))
+            || path_cli::ENDPOINT_VERBS.contains(&op.as_str())
+            || path_cli::ANCHOR_VERBS.contains(&op.as_str()))
     {
         return path_cli::run(&project, &op, &input).map(Some);
     }

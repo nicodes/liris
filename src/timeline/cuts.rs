@@ -128,6 +128,10 @@ impl Document {
         match &change {
             Change::RenderClipGain { id } => return self.preview_render_clip_gain(id),
             Change::EditPathEndpoints { edit } => return self.preview_path_endpoints(edit),
+            Change::InsertPathAnchors { edit } => {
+                return serde_json::to_value(self.preview_insert_path_anchors(edit)?)
+                    .map_err(|error| error.to_string());
+            }
             Change::RepeatAudioClip(edit) => return self.preview_repeat_audio_clip(edit),
             Change::PrintAudioTrack(edit) => return self.preview_audio_track_print(edit),
             Change::WriteMixRange(edit) => return self.preview_mix_range(edit),

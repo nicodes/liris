@@ -5,9 +5,25 @@ use crate::{Result, argument, option};
 
 pub(crate) const SIMPLIFY_VERBS: &[&str] = &["preview-simplify-path", "simplify-path"];
 pub(crate) const ENDPOINT_VERBS: &[&str] = &["preview-path-endpoints", "edit-path-endpoints"];
+pub(crate) const ANCHOR_VERBS: &[&str] = &["preview-insert-path-anchors", "insert-path-anchors"];
 pub(crate) const OUTLINE_VERBS: &[&str] = &["preview-outline-stroke", "outline-stroke"];
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
+    if ANCHOR_VERBS.contains(&verb) {
+        return Some(json!({
+            "verb":verb,
+            "syntax":format!("liris draw {verb} PROJECT ID [--segment N] [--parameter T] --if-revision N"),
+            "arguments":[argument("file","project-file",true),argument("id","path-id-or-@selection",true)],
+            "options":[option("segment","zero-based-path-command",false),option("parameter","number-in-open-unit-interval",false),option("if-revision","nonnegative-integer",true)],
+            "requires_revision":true,
+            "behavior":"Insert anchors without moving the contour. Choose one L, Q, C or Z command by its zero-based index (counting M) or subdivide all usable segments. The default parameter is 0.5. The Bézier parameter measures progress along its parametric curve, which can differ from arc length. A real closing edge retains the Z command.",
+            "limits":{"source_commands":liris::MAX_SUBDIVISION_SOURCE_COMMANDS,"output_commands":liris::MAX_SUBDIVISION_OUTPUT_COMMANDS},
+            "scope":"Visible editable paths with solid strokes or no stroke. Refuses shape tween geometry, motion guides, dashed strokes, components, live compounds, effects, masks, and locked artwork.",
+            "examples":[format!("liris draw {verb} cutout.json @selection --segment 1 --parameter 0.5 --if-revision 3")],
+            "batch_example":[{"op":"insert_path_anchors","edit":{"id":"curve","segment":1,"parameter":0.5}}],
+        }));
+    }
+
     if ENDPOINT_VERBS.contains(&verb) {
         let example = json!({"action":"average_join","first":"left","first_end":"last","second":"right","second_end":"first","seam":"preserve"});
         return Some(json!({
@@ -56,6 +72,10 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
 }
 
 pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<Value> {
+    if ANCHOR_VERBS.contains(&verb) {
+        return insert_anchors(project, verb, args);
+    }
+
     if ENDPOINT_VERBS.contains(&verb) {
         let mut pairs = args.chunks_exact(2);
         let (mut source, mut revision) = (None, None);
@@ -186,4 +206,58 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
         )
         .map_err(|error| error.to_string())?;
     Ok(json!({"revision":saved.revision,"action":verb}))
+}
+
+fn insert_anchors(project: &ProjectFile, verb: &str, args: &[String]) -> Result<Value> {
+    let (id, flags) = args
+        .split_first()
+        .ok_or("Provide a path ID or @selection.")?;
+    let mut pairs = flags.chunks_exact(2);
+    if !pairs.remainder().is_empty() {
+        return Err("Anchor insertion options require values.".into());
+    }
+    let (mut segment, mut parameter, mut revision) = (None, None, None);
+    for pair in &mut pairs {
+        match pair[0].as_str() {
+            "--segment" if segment.is_none() => {
+                segment = Some(
+                    pair[1]
+                        .parse::<usize>()
+                        .map_err(|_| "Invalid segment index.")?,
+                );
+            }
+            "--parameter" if parameter.is_none() => {
+                parameter = Some(crate::finite_number(&pair[1], "--parameter")?);
+            }
+            "--if-revision" if revision.is_none() => {
+                revision = Some(pair[1].parse::<u64>().map_err(|_| "Invalid revision.")?);
+            }
+            other => {
+                return Err(format!(
+                    "Unknown or repeated anchor insertion option {other}."
+                ));
+            }
+        }
+    }
+    let revision = revision.ok_or("Specify --if-revision for anchor insertion.")?;
+    let edit = json!({"id":id,"segment":segment,"parameter":parameter.unwrap_or(0.5)});
+    let snapshot = project.read().map_err(|error| error.to_string())?;
+    if snapshot.revision != revision {
+        return Err(liris::ProjectError::Conflict {
+            current_revision: snapshot.revision,
+        }
+        .to_string());
+    }
+    let change = json!({"op":"insert_path_anchors","edit":edit});
+    let plan = snapshot.document.preview_edit(change.clone())?;
+    let revision = if verb == "insert-path-anchors" {
+        let batch = liris::EditBatch::try_from(vec![change]).map_err(|error| error.to_string())?;
+        project
+            .update(Some(revision), ProjectEdit::Batch(batch))
+            .map_err(|error| error.to_string())?
+            .revision
+    } else {
+        revision
+    };
+    Ok(json!({"revision":revision,"anchors":plan}))
 }

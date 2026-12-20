@@ -6,9 +6,14 @@ use serde_json::{Value, json};
 mod endpoints;
 mod outline;
 mod simplify;
+mod subdivide;
 pub use endpoints::{MAX_ENDPOINT_COMMANDS, PathEndpointEdit};
 pub use outline::{MAX_OUTLINE_OUTPUT_COMMANDS, MAX_OUTLINE_SOURCE_COMMANDS, StrokeOutline};
 pub use simplify::{MAX_SIMPLIFY_PATH_COMMANDS, PathSimplification, SimplifyPathOptions};
+pub use subdivide::{
+    MAX_SUBDIVISION_OUTPUT_COMMANDS, MAX_SUBDIVISION_SOURCE_COMMANDS, PathAnchorInsertion,
+    PathAnchorPlan,
+};
 
 /// Path text checked against the supported subset of SVG path syntax.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -101,6 +106,7 @@ impl TryFrom<String> for PathData {
 }
 
 pub(super) struct Segment {
+    span: Range<usize>,
     pub(super) command: u8,
     pub(super) coordinates: Vec<Coordinate>,
 }
@@ -126,6 +132,7 @@ fn parse_with_limit(data: &str, maximum: usize) -> Result<Vec<Segment>, String> 
     let mut has_segment = false;
     let mut segments = Vec::new();
     while let Some(command) = path.take() {
+        let start = path.position - 1;
         if segments.len() == maximum {
             return Err(format!(
                 "path exceeds the {maximum}-command simplification limit"
@@ -148,6 +155,7 @@ fn parse_with_limit(data: &str, maximum: usize) -> Result<Vec<Segment>, String> 
             coordinates.push(path.number()?);
         }
         segments.push(Segment {
+            span: start..path.position,
             command,
             coordinates,
         });

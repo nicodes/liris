@@ -267,7 +267,8 @@ pub use jpeg_render::{JPEG_DEFAULT_QUALITY, JPEG_MAX_BYTES};
 use path::PathData;
 pub use path::{
     MAX_ENDPOINT_COMMANDS, MAX_OUTLINE_OUTPUT_COMMANDS, MAX_OUTLINE_SOURCE_COMMANDS,
-    MAX_SIMPLIFY_PATH_COMMANDS, PathEndpointEdit, PathSimplification, SimplifyPathOptions,
+    MAX_SIMPLIFY_PATH_COMMANDS, MAX_SUBDIVISION_OUTPUT_COMMANDS, MAX_SUBDIVISION_SOURCE_COMMANDS,
+    PathAnchorInsertion, PathAnchorPlan, PathEndpointEdit, PathSimplification, SimplifyPathOptions,
     StrokeOutline,
 };
 pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES};
@@ -1242,6 +1243,9 @@ enum Change {
     EditPathEndpoints {
         edit: PathEndpointEdit,
     },
+    InsertPathAnchors {
+        edit: PathAnchorInsertion,
+    },
     OutlineStroke {
         id: String,
     },
@@ -2063,6 +2067,7 @@ impl Change {
     fn layer_or_group_id_mut(&mut self) -> Option<&mut String> {
         match self {
             Self::Envelope { edit } => Some(edit.id_mut()),
+            Self::InsertPathAnchors { edit } => Some(edit.id_mut()),
             Self::Create { id, .. }
             | Self::SetText(SetText { id, .. })
             | Self::TextOnPath(TextOnPath { id, .. })
@@ -3194,6 +3199,7 @@ impl Document {
             Change::TextOnPath(args) => self.text_on_path(args, text_work)?,
             Change::OutlineText { id } => self.outline_text(&id)?,
             Change::EditPathEndpoints { edit } => self.edit_path_endpoints(&edit)?,
+            Change::InsertPathAnchors { edit } => self.insert_path_anchors(&edit)?,
             Change::OutlineStroke { id } => self.outline_stroke(&id)?,
             Change::SetAdjustment { id, patch } => self.set_video_adjustment(&id, patch)?,
             Change::Create {

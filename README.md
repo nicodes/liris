@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4f5d99fe4d3e8379395a25ad01729e4993104cd02043f29455d1d3fde506c970 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 69e55a2acfa4e7a2b05ff8b596477b13811a75b57433fa74e563086c1a073230 -->
 
 # Liris
 
@@ -746,6 +746,19 @@ liris canvas inspect layout.json badge --if-revision 8
 ```
 
 Move-only rules apply to ordinary translation-only static layers. Stretch and Scale apply to rectangles and ellipses. An edit that would move a locked child, create nonpositive dimensions or change unsupported geometry is refused as a whole. Set an axis to `fixed` to remove its resize rule, or turn off Absolute to return the item to flow. Native projects retain the rules. Penpot's export review reports that the current geometry is retained while the resize rules are omitted.
+
+### Insert anchors on a path
+
+In Draw, select a path and choose **Insert anchors** in its path controls. Choose **All usable segments** or a single drawing command, enter a parameter, and preview the anchor locations. Apply inserts the points into the original editable contour while retaining its style and placement. Undo restores the original path data.
+
+```text
+liris draw preview-insert-path-anchors badge.json @selection --segment 1 --parameter 0.5 --if-revision 3
+liris draw insert-path-anchors badge.json @selection --segment 1 --parameter 0.5 --if-revision 3
+```
+
+Segment numbers match the zero-based path commands returned by **Points**, including each move command in the numbering. Omit the segment to subdivide all usable lines, quadratics, cubics and closing edges. Use a parameter strictly between zero and one. The default 0.5 is a parametric midpoint, so it can differ from halfway by distance. Bulk insertion skips zero edges and stationary split points. Closing edges retain their close command. Subdivision preserves the curve. Antialiasing can change at some stroke edges.
+
+Use clean, visible path artwork with a solid stroke or no stroke. The preview refuses a locked path, dashed stroke, shape tween geometry, live effect, envelope, guide, mask, or other protected artwork. Regular position animation can continue using the same path.
 
 ### Leave a project note
 

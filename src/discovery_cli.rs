@@ -197,6 +197,12 @@ const STUDIO_LINKS: &[StudioLink] = &[
     ),
     StudioLink::new(
         &[Draw],
+        &["preview-insert-path-anchors", "insert-path-anchors"],
+        "path-anchors",
+        "Insert path anchors",
+    ),
+    StudioLink::new(
+        &[Draw],
         &["preview-outline-stroke"],
         "outline-stroke",
         "Outline stroke",
