@@ -252,7 +252,7 @@ fn validate_value(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn same_color(a: &str, b: &str) -> bool {
+pub(super) fn same_color(a: &str, b: &str) -> bool {
     fn rgb(value: &str) -> [u8; 6] {
         let hex = &value.as_bytes()[1..];
         std::array::from_fn(|index| {

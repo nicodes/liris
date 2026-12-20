@@ -43859,3 +43859,63 @@ fn canvas_publication_package_refuses_other_active_workspaces() {
     );
     assert!(report.get("plan").is_none());
 }
+
+#[test]
+fn draw_find_similar_ids_feed_one_guarded_edit_and_undo() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    draw(&["new", PROJECT, "--width", "96", "--height", "64"]);
+    let artwork = json!([
+        {"op":"create","kind":"rectangle","id":"front","x":4,"y":4,"width":12,"height":8,"fill":"#a73"},
+        {"op":"create","kind":"ellipse","id":"back","x":20,"y":4,"width":12,"height":8,"fill":"#aa7733"},
+        {"op":"create","kind":"rectangle","id":"other","x":36,"y":4,"width":12,"height":8,"fill":"#fff"},
+        {"op":"select","id":"front"},
+    ]);
+    let prepared = draw(&["apply", PROJECT, &artwork.to_string(), "--if-revision", "0"]);
+    assert_eq!(prepared["revision"], 1);
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    let found = draw(&[
+        "find-similar",
+        PROJECT,
+        "@selection",
+        "--by",
+        "fill",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(found["ids"], json!(["front", "back"]));
+    assert_eq!(found["revision"], 1);
+    assert_eq!(before, fs::read(&path).unwrap());
+    let edit = found["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| json!({"op":"set","id":id,"opacity":0.75}))
+        .collect::<Vec<_>>();
+    draw(&[
+        "apply",
+        PROJECT,
+        &json!(edit).to_string(),
+        "--if-revision",
+        "1",
+    ]);
+    for (id, opacity) in [("front", 0.75), ("back", 0.75), ("other", 1.)] {
+        assert_eq!(draw(&["inspect", PROJECT, id])["opacity"], opacity);
+    }
+    workspace.workspace_fails(
+        "draw",
+        &[
+            "find-similar",
+            PROJECT,
+            "front",
+            "--by",
+            "fill",
+            "--if-revision",
+            "1",
+        ],
+    );
+    draw(&["undo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(draw(&["inspect", PROJECT, "front"])["opacity"], 1.0);
+    assert_eq!(draw(&["inspect", PROJECT, "back"])["opacity"], 1.0);
+}

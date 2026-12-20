@@ -145,11 +145,13 @@ pub use publication::{
 use publication::{IndexEdit, Publication, PublicationEdit, StoryEdit};
 pub use publication::{PUBLICATION_PACKAGE_MAX_BYTES, PublicationPackageOptions};
 mod draw_perspective;
+mod draw_similar;
 use draw_perspective::DrawPerspective;
 pub use draw_perspective::{
     DrawPerspectiveEdit, DrawPerspectiveGrid, DrawPlane, DrawProjection,
     MAX_PERSPECTIVE_PATH_COMMANDS,
 };
+pub use draw_similar::DRAW_SIMILAR_CRITERIA;
 mod design_sketch;
 pub use design_sketch::{PreparedSketchDesign, SKETCH_DESIGN_MAX_BYTES, SketchDesignReport};
 mod penpot;

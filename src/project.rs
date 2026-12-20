@@ -2480,6 +2480,27 @@ impl StoredProjectData {
 }
 
 impl ProjectFile {
+    /// Queries saved Draw layers against a pinned revision without opening a write transaction.
+    pub fn find_similar_draw_layers(
+        &self,
+        basis: &str,
+        criterion: &str,
+        revision: u64,
+    ) -> Result<Value, ProjectError> {
+        let snapshot = self.read()?;
+        if snapshot.revision != revision {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        let mut result = snapshot
+            .document
+            .find_similar_draw_layers(basis, criterion)
+            .map_err(ProjectError::InvalidEdit)?;
+        result["revision"] = serde_json::json!(revision);
+        Ok(result)
+    }
+
     /// The project path used by this handle.
     pub fn path(&self) -> &Path {
         &self.path

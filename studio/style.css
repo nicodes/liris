@@ -5029,3 +5029,7 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #episode-caption-warnings{color:var(--muted)}
 #episode-caption-advanced{min-width:0}
 #episode-caption-advanced textarea{margin-block:5px}
+
+#draw-similar-dialog{width:min(420px,calc(100% - 24px));max-height:calc(100dvh - 24px);overflow:auto;overflow-wrap:anywhere}
+#draw-similar-dialog label{display:grid;gap:4px}
+#draw-similar-dialog ul{margin:4px 0;padding-inline-start:20px}

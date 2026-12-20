@@ -246,6 +246,7 @@ window.addEventListener('hashchange', restoreView)
 const selected = () => doc.layers.find(layer => layer.id === (drag?.id || doc.selection))
 let groups, layers, parents, roots, worldMatrices, lockedNodes
 let focusedGroup, grouping = false, groupPicks = new Set(), booleanError = ''
+let drawSimilarSession, drawSimilarPicksRevision
 const booleanModes = [
   ['union', 'Union', 'Keep the area covered by either shape'],
   ['intersect', 'Intersect', 'Keep only the overlap'],
@@ -850,7 +851,7 @@ function mount() {
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
       <button type="button" data-action="artwork-views-open" aria-haspopup="dialog"><span>Saved views…</span></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationPackageStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationPackageStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -978,6 +979,7 @@ function mount() {
     focus:()=>focusControl($('[data-action="audio-sample-browser"]')),
   })
   setupArrange()
+  setupDrawSimilar()
   setupPublication()
   setupTextWrap()
   setupPublicationTables()
@@ -1491,12 +1493,144 @@ function groupTools() {
       : problem || 'Ready to group the selected items.'
   return `<div class="group-tools">
     <button type="button" data-action="group-mode" aria-pressed="${grouping}">${icon('layers-3')}${grouping ? 'Done' : 'Select multiple'}</button>
+    ${mode==='draw' ? `<button type="button" data-action="draw-find-similar" aria-haspopup="dialog" ${!doc.selection || focusedGroup ? 'disabled' : ''}>Find similar…</button>` : ''}
     ${grouping ? `${canGroup ? `<button type="button" data-action="group-create" title="${escape(problem || 'Group selected items')}" ${problem ? 'disabled' : ''}>Group</button>` : ''}
       ${mode === 'canvas' ? `<button type="button" id="canvas-frame-create" data-action="canvas-frame-create" title="${escape(problem || 'Arrange selected items in a frame')}" ${problem ? 'disabled' : ''}>Create frame</button>` : ''}
       ${mode === 'canvas' ? `<button type="button" data-action="canvas-layout-suggest" aria-haspopup="dialog" ${problem ? 'disabled' : ''}>Suggest layout…</button>` : ''}
       ${supportsArrange() ? `<button type="button" data-action="arrange-open" aria-haspopup="dialog" ${count ? '' : 'disabled'}>Arrange…</button>` : ''}${drawTools}
       <p class="muted" role="status">${escape(hint)}</p>` : ''}
   </div>${operands ? booleanTools(operands) : ''}`
+}
+
+function drawSimilarDialog() {
+  return `<dialog id="draw-similar-dialog" aria-labelledby="draw-similar-title">
+    <div class="between">
+      <h2 id="draw-similar-title">Find similar layers</h2>
+      <form method="dialog"><button type="submit">Close</button></form>
+    </div>
+    <p id="draw-similar-reference"></p>
+    <form id="draw-similar-form">
+      <label>Match by <select name="criterion" autofocus>
+        <option value="fill">Fill color</option><option value="stroke">Stroke color</option>
+        <option value="stroke-weight">Stroke weight</option><option value="fill-and-stroke">Fill and stroke colors</option>
+        <option value="shape">Shape type</option><option value="opacity">Opacity</option>
+        <option value="blend">Blend mode</option>
+      </select></label>
+      <p class="muted">Matches saved layer properties. Group appearance and rendered stroke scale are separate.</p>
+      <div class="group-tools">
+        <button type="submit">Preview matches</button>
+        <button type="button" id="draw-similar-use" disabled>Use as multi-selection</button>
+      </div>
+    </form>
+    <p id="draw-similar-status" role="status"></p>
+    <details id="draw-similar-matches" hidden><summary>Matching layer IDs</summary><ul></ul></details>
+    <details id="draw-similar-skipped" hidden><summary>Skipped matching layers</summary><ul></ul></details>
+  </dialog>`
+}
+
+function clearDrawSimilar(message = '') {
+  if (drawSimilarSession) {
+    drawSimilarSession.preview = null
+    drawSimilarSession.ticket++
+  }
+  $('#draw-similar-status').textContent = message
+  for (const list of ['matches','skipped']) {
+    $(`#draw-similar-${list}`).hidden = true
+    $(`#draw-similar-${list} ul`).replaceChildren()
+  }
+  $('#draw-similar-use').disabled = true
+}
+
+function openDrawSimilar(control) {
+  if (busy || drag || pen || mode!=='draw' || focusedGroup || !layers.has(doc.selection)) return
+  const id = doc.selection
+  drawSimilarSession = {id,prefix:projectPrefix,revision:doc.revision,ticket:0,panel:control.closest("#inspector") ? "#inspector" : "#layers"}
+  $('#draw-similar-reference').textContent = `Reference: ${nodeTitle(layers.get(id))} (${id})`
+  $('#draw-similar-form button[type=submit]').disabled = false
+  clearDrawSimilar()
+  $('#draw-similar-dialog').showModal()
+}
+
+function syncDrawSimilar() {
+  if (drawSimilarPicksRevision != null && drawSimilarPicksRevision !== doc.revision) {
+    drawSimilarPicksRevision = null
+    grouping = false
+    groupPicks.clear()
+    say('The project changed. Find similar layers again to review the new matches.')
+  }
+  const session = drawSimilarSession
+  if (!session) return
+  if (mode!=='draw' || projectPrefix!==session.prefix) {
+    $('#draw-similar-dialog').close()
+    return
+  }
+  if (doc.revision!==session.revision) {
+    clearDrawSimilar('The project changed. Close and reopen to check the saved revision.')
+    $('#draw-similar-form button[type=submit]').disabled = true
+  }
+}
+
+function setupDrawSimilar() {
+  const dialog = $('#draw-similar-dialog')
+  const form = $('#draw-similar-form')
+  const use = $('#draw-similar-use')
+  dialog.addEventListener('close',()=>{
+    const panel = drawSimilarSession?.panel
+    drawSimilarSession = undefined
+    clearDrawSimilar()
+    if (panel && !grouping) $(panel)?.querySelector('[data-action="draw-find-similar"]')?.focus({preventScroll:true})
+  })
+  form.elements.criterion.addEventListener('change',()=>clearDrawSimilar())
+  form.addEventListener('submit',async event=>{
+    event.preventDefault()
+    const session = drawSimilarSession
+    if (!session || busy || doc.revision!==session.revision) return
+    clearDrawSimilar('Checking the saved artwork…')
+    const ticket = session.ticket, by = form.elements.criterion.value
+    const query = new URLSearchParams({id:session.id,by,revision:session.revision})
+    try {
+      const result = await request(session.prefix+'/draw-find-similar?'+query,{cache:'no-store'})
+      if (session!==drawSimilarSession || ticket!==session.ticket || doc.revision!==result.revision) return
+      const excluded = result.unsupported_layers ? ` · ${result.unsupported_layers} unsupported for this query` : ''
+      $('#draw-similar-status').textContent = `${result.matched} eligible · ${result.skipped.length} hidden or locked${excluded}. Includes the reference layer.`
+      const descriptions = {hidden:'Hidden',hidden_ancestor:'Inside a hidden group',locked:'Locked'}
+      const displayRows = (section,rows) => {
+        const details = $(`#draw-similar-${section}`)
+        const list = details.querySelector('ul')
+        const shown = rows.slice(0,20)
+        if (rows.length > shown.length) shown.push(`… and ${rows.length - shown.length} more`)
+        list.replaceChildren(...shown.map(text=>{
+          const item = document.createElement('li')
+          item.textContent = text
+          return item
+        }))
+        details.hidden = !rows.length
+      }
+      displayRows('matches',result.ids)
+      displayRows('skipped',result.skipped.map(row=>`${row.id} · ${descriptions[row.reason] || row.reason}`))
+      session.preview = result
+      use.disabled = !result.ids.length
+    } catch(error) {
+      if (session===drawSimilarSession && ticket===session.ticket) clearDrawSimilar(error.message)
+    }
+  })
+  use.addEventListener('click',()=>{
+    const session = drawSimilarSession
+    if (!session?.preview || busy || drag || pen || mode!=='draw' || projectPrefix!==session.prefix
+        || session.revision!==doc.revision || session.id!==doc.selection || focusedGroup) return
+    grouping = true
+    groupPicks = new Set(session.preview.ids)
+    drawSimilarPicksRevision = doc.revision
+    for (const id of groupPicks) {
+      for (let parent=parents.get(id); parent; parent=parents.get(parent)) collapsed.delete(parent)
+    }
+    booleanError = ''
+    dialog.close()
+    panels()
+    draw()
+    const focus = $(session.panel)?.querySelector('[data-action="group-mode"]')
+    focus?.focus({preventScroll:true})
+  })
 }
 
 const arrangeLines = {
@@ -5898,6 +6032,7 @@ function properties(layer) {
 
 function syncWorkspace() {
   const name = workspaceTitle()
+  if (doc) syncDrawSimilar()
   $('#editor').dataset.workspace = mode
   $('#workspace-name').textContent = name
   $('#font-collections-open').hidden=!supportsType()
@@ -34334,6 +34469,7 @@ function update(next) {
   }
   if (doc?.revision!==next.revision) SlidePreviews.invalidate()
   doc = next
+  syncDrawSimilar()
   openPluginBounce?.checkSource()
   slideMediaPanel?.syncPreview()
   slidePlayer?.sync()
@@ -35905,9 +36041,11 @@ document.addEventListener('click', async event => {
   }
   else if (['add-board', 'lock-board', 'earlier-board', 'later-board', 'remove-board', 'review-board', 'discard-board'].includes(action)) boardAction(action)
   else if (action === 'layer') layerChange(value)
+  else if (action === 'draw-find-similar') openDrawSimilar(control)
   else if (action === 'group-mode') {
     if (busy) return
     grouping = !grouping
+    drawSimilarPicksRevision = null
     groupPicks.clear()
     booleanError = ''
     panels()

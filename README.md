@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7fdaddb2a8a16e4f030b6bc7d1a9113a68c6da222c2f1410834d304431a48ffb -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4f8b3cf63e56726035c52d5f696ffe7dc45e2ff8b42ca7d304d90032943bd510 -->
 
 # Liris
 
@@ -384,6 +384,19 @@ liris video verify-episode-delivery episode.json JOB_ID
 ```
 
 Mastering is off by default. Short or silent unmeasurable programs receive peak protection without estimated loudness makeup. The job reports PCM levels before AAC encoding and reserves 0.5 dB for encoder headroom. **Verify delivery** measures the separate encoded movie and alerts you if encoding raises the true peak above the delivery target. The short mix preview cannot predict full-program mastering.
+
+### Find similar Draw layers
+
+In **Draw → Layers**, select a reference layer and choose **Find similar**. Preview matches by saved fill color, stroke color, stroke weight, fill and stroke colors, shape type, opacity or blend mode. Hidden and locked matches are listed separately. **Use as multi-selection** loads the eligible IDs into the regular multi-selection controls.
+
+```sh
+liris draw find-similar poster.json @selection --by fill --if-revision 4 > matches.json
+python3 -c 'import json; print(json.dumps([{"op":"set","id":layer,"opacity":0.75} for layer in json.load(open("matches.json"))["ids"]]))' > edit.json
+liris draw apply poster.json - --if-revision 4 < edit.json
+liris draw undo poster.json --if-revision 5
+```
+
+The query includes its reference and returns eligible IDs in stack order from back to front. Paint matching uses supported solid colors or None. Opacity and blend use saved leaf properties, and stroke width is the stored value. Group appearance and render transforms can change how those properties look. Guides, masks, instances and compound parts are excluded.
 
 ### Leave a project note
 

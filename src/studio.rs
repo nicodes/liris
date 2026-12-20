@@ -405,6 +405,7 @@ pub(super) fn help() -> Value {
             "cli_describe":["liris draw describe align","liris canvas describe distribute"]
         },
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N[&revision=N][&burn_captions=TRACK]",
+        "draw_find_similar":"GET [PROJECT_PREFIX]/draw-find-similar?revision=N&id=ID&by=CRITERION",
         "draw_scenes":{"stretch_preview":"GET [PROJECT_PREFIX]/draw-scene-stretch?revision=N&id=ID&frames=N[&frame=LOCAL]","read":"GET [PROJECT_PREFIX]/draw-scenes?revision=N[&id=ID][&step=previous|next]","preview":"GET [PROJECT_PREFIX]/symbols.svg?revision=N&frame=N","edits":"POST [PROJECT_PREFIX]/apply","example":{"op":"edit_draw_scene","edit":{"action":"create","id":"intro","name":"Intro","frames":12}}},
         "compositions":{"read":"GET [PROJECT_PREFIX]/compositions?revision=N","scope":"GET [PROJECT_PREFIX]/composition?revision=N&id=ID","preview":"GET [PROJECT_PREFIX]/symbols.svg?revision=N&symbol=ID&frame=N","edits":"POST [PROJECT_PREFIX]/apply","supports":crate::video::compositions::help()},
         "symbols":{"read":"GET [PROJECT_PREFIX]/symbols?revision=N","scope":"GET [PROJECT_PREFIX]/symbol?revision=N&id=ID","preview":"GET [PROJECT_PREFIX]/symbols.svg?revision=N[&symbol=ID][&frame=N][&board=ID]","edits":"POST [PROJECT_PREFIX]/apply","supports":crate::video::symbols::help()},
@@ -1537,6 +1538,7 @@ impl Studio {
                 | "video-lanes"
                 | "video-seek"
                 | "symbols"
+                | "draw-find-similar"
                 | "draw-scenes"
                 | "draw-scene-stretch"
                 | "compositions"
@@ -2068,6 +2070,23 @@ impl Studio {
                     .preview_draw_scene_stretch(&id, frames)
                     .map_err(render_error)?;
                 result["revision"] = json!(revision);
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            "draw-find-similar" => {
+                let (revision, mut fields) =
+                    revision_query_fields(query, "Draw similarity request")?;
+                let id = fields
+                    .remove("id")
+                    .ok_or_else(|| ApiError::invalid("Choose a reference layer ID"))?;
+                let by = fields
+                    .remove("by")
+                    .ok_or_else(|| ApiError::invalid("Choose a similarity criterion"))?;
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected Draw similarity argument"));
+                }
+                let result = ProjectFile::new(path)
+                    .find_similar_draw_layers(&id, &by, revision)
+                    .map_err(ApiError::edit)?;
                 Ok(json_reply(StatusCode::OK, result))
             }
             "draw-scenes" => {
