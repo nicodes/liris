@@ -460,6 +460,9 @@ impl Document {
             }
             rig.apply(operation, &edit.expected_asset)?;
         }
+        if rig.bound() && self.has_sculpt_strokes(&edit.object) {
+            return Err("Bake or clear the brush strokes before binding the skin".into());
+        }
         rig.validate(&edit.expected_asset, mesh)?;
         if rig.deforms() {
             let skeleton = pose::Skeleton::new(&rig)?;

@@ -171,6 +171,9 @@ impl MeshPool {
             self.get(recipe.asset())?;
         }
         if let Some(rig) = &sculpt.rig {
+            if rig.bound() && sculpt.organic_enabled() {
+                return Err("A bound skin cannot carry unbaked brush strokes".into());
+            }
             rig.validate(&sculpt.asset, &asset.mesh)?;
         }
         let mut summary = (*asset.summary).clone();

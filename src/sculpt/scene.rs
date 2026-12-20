@@ -841,6 +841,11 @@ impl Document {
         if updated.rig.as_ref().is_some_and(|rig| rig.bound()) {
             return Err("Unbind the skin before replacing its base mesh".into());
         }
+        if updated.organic_enabled() {
+            return Err(
+                "Bake or clear the saved brush strokes before replacing their base mesh".into(),
+            );
+        }
         let before = self.mesh_assets.get(&updated.asset)?;
         let center = asset.summary.bounds.center();
         let old_origin = updated

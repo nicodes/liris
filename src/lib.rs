@@ -273,6 +273,7 @@ pub use sculpt::density as sculpt_density;
 pub use sculpt::geometry as sculpt_geometry;
 pub use sculpt::lighting as sculpt_lighting;
 pub use sculpt::modifiers as sculpt_modifiers;
+pub use sculpt::organic as sculpt_organic;
 pub use sculpt::rigging as sculpt_rigging;
 pub use sculpt::scene as sculpt_scene;
 pub use sculpt::{
@@ -3639,6 +3640,7 @@ impl Document {
         self.validate_sculpt_scene()?;
         self.validate_sculpt_lighting()?;
         self.validate_sculpt_modifiers()?;
+        self.validate_sculpt_organic()?;
         self.validate_typography_budget()?;
         self.font_assets.referenced_by(
             &self.layers,

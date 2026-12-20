@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d291a7310f59be86e45dadcdaaccabfe2651cafd5c624c7430cb544b1dd18adb -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 9fae690a02ddd8cd5af948a233b821c5dfed92fa08b0c656072cd3d7c2a0c730 -->
 
 # Liris
 
@@ -3878,6 +3878,26 @@ liris sculpt edit-rig reed.json --spec "$spec" --if-revision 1
 liris sculpt read-rig reed.json --object stem --if-revision 2
 liris sculpt render reed.json bent.png --width 240 --height 320
 ```
+
+### Capture a sculpt brush stroke for review
+
+Choose **Sculpt brushes…** in the project menu, select a brush and set its radius. Use a pointer gesture or **Try brush at center**. Inspect the preview before saving. Local refinement adds triangles near the stroke. Draw, grab, smooth and mask strokes remain individually editable until you bake the stack.
+
+A CLI agent can use normalized view coordinates. This example captures a mirrored indentation, checks the resulting object-space samples, then previews and saves that exact edit.
+
+```sh
+liris sculpt new pebble.json
+liris sculpt edit-scene pebble.json '{"operations":[{"action":"create_primitive","id":"stone","name":"Stone","primitive":{"kind":"sphere","diameter":1}}]}' --if-revision 0
+liris sculpt read-sculpt-strokes pebble.json --if-revision 1 > pebble-base.json
+spec=$(python3 -c 'import json; target=json.load(open("pebble-base.json"))["review"]["target"]; profile=dict(radius=0.15,strength=0.48,symmetry=[True,False,False],brush=dict(kind="draw",inward=True)); samples=[dict(position=[0.38,0.46],pressure_bp=8400)]; print(json.dumps(dict(target=target,gesture=dict(id="dimples",view="front",profile=profile,samples=samples))))')
+liris sculpt capture-sculpt-stroke pebble.json --spec "$spec" --if-revision 1 > dimples.json
+spec=$(python3 -c 'import json; print(json.dumps(json.load(open("dimples.json"))["edit"]))')
+liris sculpt preview-sculpt-stroke pebble.json --spec "$spec" --if-revision 1 > dimples-preview.json
+liris sculpt apply-sculpt-stroke pebble.json --spec "$spec" --if-revision 1
+liris sculpt read-sculpt-strokes pebble.json --if-revision 2
+```
+
+Use `front`, `right` or `three_quarter` for capture. Pressure ranges from 0 to 10,000. Strokes accept up to 128 samples. The stack holds up to 96 strokes, with a separate limit on the work needed to replay them.
 
 ### Render a mesh preview
 

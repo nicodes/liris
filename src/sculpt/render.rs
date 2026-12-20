@@ -258,16 +258,21 @@ impl Document {
     }
 }
 
+pub(super) fn sculpt_fitted_bounds(bounds: Bounds) -> (Point, f64) {
+    let center = bounds.center();
+    let half: Point = std::array::from_fn(|axis| bounds.max[axis] * 0.5 - bounds.min[axis] * 0.5);
+    let radius = half[0].hypot(half[1]).hypot(half[2]);
+    let radius = if radius > 0.0 { radius } else { 1.0 };
+    (center, radius)
+}
+
 fn surface_triangles(
     mesh: &EvaluatedMesh<'_>,
     bounds: Bounds,
     material_offset: usize,
     config: &Config,
 ) -> Vec<Triangle> {
-    let center = bounds.center();
-    let half: Point = std::array::from_fn(|axis| bounds.max[axis] * 0.5 - bounds.min[axis] * 0.5);
-    let radius = half[0].hypot(half[1]).hypot(half[2]);
-    let radius = if radius > 0.0 { radius } else { 1.0 };
+    let (center, radius) = sculpt_fitted_bounds(bounds);
     let (sy, cy) = config.yaw.sin_cos();
     let (sp, cp) = config.pitch.sin_cos();
     let right = [cy, 0.0, -sy];

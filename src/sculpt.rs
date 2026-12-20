@@ -48,6 +48,7 @@ pub use texture::{
 };
 pub mod components;
 pub mod modifiers;
+pub mod organic;
 mod pool;
 pub mod scene;
 use pool::MeshAsset;
@@ -283,6 +284,8 @@ pub(super) struct Sculpt {
     material_colors: Vec<Option<Point>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     modifiers: Vec<modifiers::Modifier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    organic: Option<organic::OrganicStack>,
     #[serde(skip)]
     hidden_in_evaluation: bool,
 }
@@ -307,6 +310,7 @@ impl Sculpt {
             mesh_maps: Vec::new(),
             material_colors: Vec::new(),
             modifiers: Vec::new(),
+            organic: None,
             hidden_in_evaluation: false,
         }
     }

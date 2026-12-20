@@ -4637,3 +4637,11 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   .sculpt-rig-workbench { grid-template-columns: minmax(0, 1fr); }
   .sculpt-rig-workbench > section { position: static; grid-row: 1; }
 }
+#sculpt-organic-dialog { box-sizing:border-box; inline-size:min(45rem,calc(100vw - 1.5rem)); max-block-size:calc(100dvh - 1.5rem); overflow:auto; }
+#sculpt-organic-dialog input[type=number], #sculpt-organic-dialog select { inline-size:100%; min-inline-size:0; box-sizing:border-box; }
+#sculpt-organic-picture { display:block; inline-size:min(100%,480px); block-size:auto; background:#202633; outline:1px solid var(--border,#596471); touch-action:none; user-select:none; }
+#sculpt-organic-picture.painting { cursor:crosshair; }
+#sculpt-organic-picture:not([src]) { display:none; }
+.sculpt-organic-symmetry { display:flex; gap:.7rem; margin:.65rem 0; }
+#sculpt-organic-strokes { padding-inline-start:1.4rem; }
+#sculpt-organic-strokes input { max-inline-size:5rem; }

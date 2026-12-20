@@ -133,7 +133,7 @@ impl Document {
         let state = self.sculpt_object_state(object)?;
         let asset = self.mesh_assets.get(&state.asset)?;
         let base = geometry(state.asset.clone(), &asset.mesh)?;
-        let result = if state.modifiers.iter().any(|item| item.enabled) {
+        let result = if state.organic_enabled() || state.modifiers.iter().any(|item| item.enabled) {
             Evaluator::new(self).object(object, 0).and_then(|mesh| {
                 let (digest, _) = MeshAsset::new_checked((*mesh).clone())?;
                 geometry(digest, &mesh)
@@ -170,7 +170,9 @@ impl Document {
             return Err("Choose an existing stack position and a page of 1–256 edges".into());
         }
         let asset = self.mesh_assets.get(&state.asset)?;
-        let mut mesh = Arc::clone(&asset.mesh);
+        let mut mesh = state
+            .organic_mesh(&asset.mesh)?
+            .map_or_else(|| Arc::clone(&asset.mesh), Arc::new);
         let mut evaluator = Evaluator::new(self);
         for modifier in state.modifiers[..position]
             .iter()
@@ -203,10 +205,9 @@ impl Document {
         if let Some(posed) = self.posed_sculpt_scene()? {
             return posed.with_sculpt_evaluation(action);
         }
-        if !self
-            .sculpt_states()
-            .any(|state| state.modifiers.iter().any(|modifier| modifier.enabled))
-        {
+        if !self.sculpt_states().any(|state| {
+            state.organic_enabled() || state.modifiers.iter().any(|modifier| modifier.enabled)
+        }) {
             return action(self);
         }
         self.validate_sculpt_modifiers()?;
@@ -229,11 +230,8 @@ impl Document {
                     hidden_operands.insert(operand.clone());
                 }
             }
-            if self
-                .sculpt_modifier_stack(object.id)?
-                .iter()
-                .any(|modifier| modifier.enabled)
-            {
+            let state = self.sculpt_object_state(object.id)?;
+            if state.organic_enabled() || state.modifiers.iter().any(|modifier| modifier.enabled) {
                 let mesh = evaluator.object(object.id, 0)?;
                 let difference = mesh.triangles.len() as i64 - object.triangles as i64;
                 replacements.push((
@@ -248,7 +246,9 @@ impl Document {
         replacements.sort_by_key(|entry| entry.0);
         let mut resolved = self.clone();
         for (_, id, base, mesh) in replacements {
-            resolved.sculpt_modifier_state_mut(&id)?.modifiers.clear();
+            let state = resolved.sculpt_modifier_state_mut(&id)?;
+            state.modifiers.clear();
+            state.organic = None;
             resolved.replace_sculpt_object_mesh(&id, &base, (*mesh).clone())?;
         }
         for id in hidden_operands {
@@ -290,6 +290,12 @@ impl Document {
             }
             let mut evaluator = Evaluator::new(self);
             let state = self.sculpt_object_state(id)?;
+            if state.organic_enabled() {
+                return Err(
+                    "Bake or clear the organic strokes before applying a modifier to the base mesh"
+                        .into(),
+                );
+            }
             let asset = self.mesh_assets.get(&state.asset)?;
             let mesh = evaluator.effect(id, state, &asset.mesh, &first.effect, 0)?;
             self.replace_sculpt_object_mesh(id, &edit.target.base_asset, mesh)?;
@@ -416,7 +422,9 @@ impl<'a> Evaluator<'a> {
         }
         let state = self.document.sculpt_object_state(id)?;
         let asset = self.document.mesh_assets.get(&state.asset)?;
-        let mut mesh = Arc::clone(&asset.mesh);
+        let mut mesh = state
+            .organic_mesh(&asset.mesh)?
+            .map_or_else(|| Arc::clone(&asset.mesh), Arc::new);
         for modifier in state.modifiers.iter().filter(|modifier| modifier.enabled) {
             mesh = Arc::new(self.effect(id, state, &mesh, &modifier.effect, depth)?);
         }

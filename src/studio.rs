@@ -3802,6 +3802,7 @@ enum Post {
     SculptRig(Option<String>, u64),
     SculptModifiers(Option<String>, u64),
     SculptGeometry(Option<String>, u64),
+    SculptOrganic(Option<String>, u64),
     EpisodeAudio(Option<String>, u64),
     EpisodePublication(Option<String>, u64),
     EpisodeGraphics(Option<String>, u64),
@@ -4071,6 +4072,12 @@ impl Post {
                 project.map(str::to_owned),
                 revision,
                 setup,
+            ));
+        }
+        if endpoint == "sculpt-organic" {
+            return Ok(Self::SculptOrganic(
+                project.map(str::to_owned),
+                required_revision(query, "Sculpt brush")?,
             ));
         }
         if endpoint == "sculpt-modifiers" {
@@ -6784,6 +6791,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/sculpt-density.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/sculpt-organic.js" => (
+            include_bytes!("../studio/sculpt-organic.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/sculpt-modifiers.js" => (
             include_bytes!("../studio/sculpt-modifiers.js"),
             "text/javascript; charset=utf-8",
@@ -7107,6 +7118,7 @@ where
             "Expected bounded episode audio settings or preview options",
         ),
         Post::EpisodeThumbnail(..) => (JSON, 4096, "Expected bounded thumbnail options"),
+        Post::SculptOrganic(..) => (JSON, 32 * 1024, "Expected a bounded Sculpt brush request"),
         Post::SculptModifiers(..) => (JSON, 8192, "Expected a bounded Sculpt modifier request"),
         Post::SculptPath(..) => (JSON, 8192, "Expected bounded Sculpt path render settings"),
         Post::SculptDense { .. } => (

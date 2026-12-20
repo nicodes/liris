@@ -1737,6 +1737,7 @@ pub enum ProjectEdit {
     SculptEnvironment(Box<crate::sculpt_lighting::EnvironmentPlacement>),
     SculptDense(Box<crate::sculpt_density::PreparedDenseMesh>),
     SculptModifiers(Box<crate::sculpt_modifiers::ModifierEdit>),
+    SculptOrganic(Box<crate::sculpt_organic::OrganicEdit>),
     PlaceGlb(GlbPlacement),
     SetTexture(TexturePlacement),
     SetMeshMap(crate::MeshMapPlacement),
@@ -3092,6 +3093,18 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .set_sculpt_environment(*placement)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::SculptOrganic(edit) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Sculpt brush edits require an expected project revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .edit_sculpt_strokes(*edit)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }

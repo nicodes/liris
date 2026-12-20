@@ -21,6 +21,7 @@ pub(crate) mod density;
 pub(crate) mod geometry;
 pub(crate) mod lighting;
 pub(crate) mod modifiers;
+pub(crate) mod organic;
 pub(crate) mod rigging;
 
 pub(super) const VERBS: &[&str] = &[
@@ -43,6 +44,10 @@ pub(super) const VERBS: &[&str] = &[
     "read-geometry",
     "preview-geometry",
     "edit-geometry",
+    "read-sculpt-strokes",
+    "capture-sculpt-stroke",
+    "preview-sculpt-stroke",
+    "apply-sculpt-stroke",
     "set-detail-source",
     "clear-detail-source",
     "import-sbs",
