@@ -332,7 +332,16 @@ pub(super) fn import_run(
     text: &mut String,
     page_break_after: &mut bool,
 ) -> Result<Marks, String> {
-    import_run_content(node, ns, text, page_break_after, false, None)
+    import_run_content(node, ns, text, page_break_after, false, None, false)
+}
+
+pub(super) fn import_run_after_leading_page_break(
+    node: Node<'_, '_>,
+    ns: &str,
+    text: &mut String,
+    page_break_after: &mut bool,
+) -> Result<Marks, String> {
+    import_run_content(node, ns, text, page_break_after, false, None, true)
 }
 
 fn import_run_content<'a>(
@@ -342,6 +351,7 @@ fn import_run_content<'a>(
     page_break_after: &mut bool,
     deleted: bool,
     ignored: Option<Node<'a, 'a>>,
+    ignore_initial_page_break: bool,
 ) -> Result<Marks, String> {
     let mut marks = Marks::default();
     for (index, child) in elements(node).enumerate() {
@@ -366,7 +376,14 @@ fn import_run_content<'a>(
                 None | Some("textWrapping") => {
                     append_text(text, SOFT_LINE_BREAK.encode_utf8(&mut [0; 4]))?;
                 }
-                Some("page") => *page_break_after = true,
+                Some("page") => {
+                    let initial = index == 0
+                        || (index == 1
+                            && node
+                                .first_element_child()
+                                .is_some_and(|item| item.has_tag_name((ns, "rPr"))));
+                    *page_break_after = !(ignore_initial_page_break && initial);
+                }
                 _ => return Err("unsupported DOCX break type".into()),
             }
         } else if child.has_tag_name((ns, if deleted { "delText" } else { "t" })) {

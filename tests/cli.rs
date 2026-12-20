@@ -26687,9 +26687,15 @@ fn docs_report_contents_preserves_destinations_and_guarded_history() {
     let original = fs::read(workspace.0.join(PROJECT)).unwrap();
     reject(&["set-report-contents", PROJECT, "--levels", "4"]);
     reject(&["remove-report-contents", PROJECT, "--if-revision", "0"]);
-    reject(&["export", PROJECT, "unsupported.docx"]);
+    reject(&["export", PROJECT, "unsupported.odt"]);
+    docs(&["export", PROJECT, "editable.docx"]);
+    docs(&["import", "reopened-contents.json", "editable.docx"]);
+    let reopened = docs(&["read-report", "reopened-contents.json"]);
+    assert_eq!(reopened["report"]["contents"]["levels"], 2);
+    assert_eq!(reopened["contents"]["entries"][1]["title"], "Crossing");
+    assert_eq!(reopened["contents"]["entries"][1]["label"], "iv");
     assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), original);
-    assert!(!workspace.0.join("unsupported.docx").exists());
+    assert!(!workspace.0.join("unsupported.odt").exists());
 
     docs(&["remove-report-contents", PROJECT]);
     assert!(docs(&["read-report", PROJECT]).get("contents").is_none());
@@ -35894,4 +35900,127 @@ fn sculpt_sketch_corners_keep_exact_native_geometry_and_guard_edits() {
     point(&plan["plan"]["connector"]["to"], [-9.6, 10.2]);
     run("apply-sketch-corner", &chamfer, &rev());
     assert_eq!(read()["resolved"][2]["geometry"]["kind"], "line");
+}
+
+#[test]
+fn photo_layer_comps_preview_restore_fields_and_skip_reused_ids() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    fs::write(
+        workspace.0.join("ink.png"),
+        support::clone_png_row(&[[25, 60, 130, 255]; 4]),
+    )
+    .unwrap();
+    photo(&["new", PROJECT, "--width", "32", "--height", "16"]);
+    photo(&["place", PROJECT, "ink", "ink.png", "--x", "2", "--y", "1"]);
+    let edit = |change: Value| {
+        let report = photo(&["layer-comps", PROJECT]);
+        photo(&[
+            "edit-layer-comps",
+            PROJECT,
+            &change.to_string(),
+            "--if-revision",
+            &report["revision"].to_string(),
+        ])
+    };
+    let state = || photo(&["inspect", PROJECT, "ink"]);
+    edit(json!({"action":"capture","id":"day","name":"Day","comment":"Original artwork"}));
+    photo(&[
+        "set",
+        PROJECT,
+        "ink",
+        "--visible",
+        "false",
+        "--opacity",
+        "0.4",
+        "--blend",
+        "multiply",
+    ]);
+    photo(&["move", PROJECT, "ink", "--x", "5", "--y", "3"]);
+    edit(json!({"action":"capture","id":"night","name":"Night"}));
+    photo(&[
+        "set",
+        PROJECT,
+        "ink",
+        "--visible",
+        "true",
+        "--opacity",
+        "0.8",
+        "--blend",
+        "screen",
+    ]);
+    photo(&["move", PROJECT, "ink", "--x", "8", "--y", "7"]);
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let revision = photo(&["layer-comps", PROJECT])["revision"].to_string();
+    let preview = photo(&[
+        "preview-layer-comp",
+        PROJECT,
+        "night",
+        "--if-revision",
+        &revision,
+        "--output",
+        "night.png",
+    ]);
+    assert_eq!(preview["report"]["changed"], 1);
+    assert!(workspace.0.join("night.png").exists());
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    edit(json!({"action":"apply","id":"day"}));
+    edit(json!({"action":"previous"}));
+    let night = state();
+    assert_eq!(night["x"], 5.0);
+    assert_eq!(night["y"], 3.0);
+    assert_eq!(night["visible"], false);
+    assert_eq!(night["opacity"], 0.4);
+    photo(&["set", PROJECT, "ink", "--opacity", "0.6"]);
+    photo(&["move", PROJECT, "ink", "--x", "14", "--y", "3"]);
+    let revision = photo(&["layer-comps", PROJECT])["revision"].to_string();
+    let restore = photo(&[
+        "preview-layer-comp",
+        PROJECT,
+        "@working",
+        "--if-revision",
+        &revision,
+    ]);
+    assert_eq!(
+        restore["report"]["preserved"],
+        json!([{"id":"ink","fields":["x","opacity"]}])
+    );
+    edit(json!({"action":"restore"}));
+    let restored = state();
+    assert_eq!(restored["x"], 14.0);
+    assert_eq!(restored["y"], 7.0);
+    assert_eq!(restored["visible"], true);
+    assert_eq!(restored["opacity"], 0.6);
+    assert_eq!(restored["blend"], "screen");
+    photo(&["set", PROJECT, "ink", "--locked", "true"]);
+    let revision = photo(&["layer-comps", PROJECT])["revision"].to_string();
+    let preview = photo(&[
+        "preview-layer-comp",
+        PROJECT,
+        "night",
+        "--if-revision",
+        &revision,
+    ]);
+    assert_eq!(preview["report"]["locked"], json!(["ink"]));
+    let locked = fs::read(workspace.0.join(PROJECT)).unwrap();
+    workspace.workspace_fails(
+        "photo",
+        &[
+            "edit-layer-comps",
+            PROJECT,
+            r#"{"action":"apply","id":"night"}"#,
+            "--if-revision",
+            &revision,
+        ],
+    );
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), locked);
+    photo(&["set", PROJECT, "ink", "--locked", "false"]);
+    photo(&["delete", PROJECT, "ink"]);
+    photo(&["place", PROJECT, "ink", "ink.png", "--x", "10", "--y", "4"]);
+    let retained = state();
+    let saved = edit(json!({"action":"apply","id":"night"}));
+    assert_eq!(saved["comps"][1]["missing_layers"], json!(["ink"]));
+    let reapplied = state();
+    assert_eq!(reapplied["x"], retained["x"]);
+    assert_eq!(reapplied["visible"], retained["visible"]);
 }

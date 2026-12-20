@@ -2,10 +2,10 @@ use std::collections::{BTreeMap, HashSet};
 
 use roxmltree::Node;
 
-use super::{CAPTION, CONTENT, OFFICE, RELS, TYPES, WORD, notes};
+use super::{CAPTION, CONTENT, OFFICE, RELS, TYPES, WORD, contents, notes};
 use crate::docs::{
     Docs, ParagraphStyle,
-    docx::import_run,
+    docx::{import_run, import_run_after_leading_page_break},
     report::{
         ReportAlign, ReportFont, ReportNoteKind, ReportNumbering, ReportPaper,
         ReportReferenceFormat, ReportSection, ReportStyle, ReportTable,
@@ -30,24 +30,23 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
         _ => return Err("unsupported DOCX document namespace".into()),
     };
     let body = child(doc.root_element(), ns, "body").ok_or("missing DOCX main body")?;
-    if has_contents_field(body, ns) {
-        return Err(
-            "live DOCX table-of-contents fields are unsupported for editable import".into(),
-        );
-    }
-    if !body.descendants().any(|node| {
-        node.is_element()
-            && node.tag_name().namespace() == Some(ns)
-            && matches!(
-                node.tag_name().name(),
-                "tbl"
-                    | "headerReference"
-                    | "footerReference"
-                    | "fldSimple"
-                    | "footnoteReference"
-                    | "endnoteReference"
-            )
-    }) && !archive.contains("word/footnotes.xml")
+    let imported_contents = contents::scan(body, ns)?;
+    let has_contents = imported_contents.is_some();
+    if !has_contents
+        && !body.descendants().any(|node| {
+            node.is_element()
+                && node.tag_name().namespace() == Some(ns)
+                && matches!(
+                    node.tag_name().name(),
+                    "tbl"
+                        | "headerReference"
+                        | "footerReference"
+                        | "fldSimple"
+                        | "footnoteReference"
+                        | "endnoteReference"
+                )
+        })
+        && !archive.contains("word/footnotes.xml")
         && !archive.contains("word/endnotes.xml")
     {
         return Ok(None);
@@ -111,7 +110,7 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
     }
     let mut geometries = layouts
         .into_iter()
-        .map(|section| read_section(section, ns, &running))
+        .map(|section| read_section(section, ns, &running, has_contents))
         .collect::<Result<Vec<_>, _>>()?;
     if geometries.is_empty() {
         geometries.push((ReportPaper::default(), ReportSection::default()));
@@ -128,10 +127,20 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
     let mut geometries = geometries.into_iter();
     report.section(geometries.next().expect("main section").1, None)?;
     let mut start_section = false;
+    let mut place_contents = false;
+    let mut contents_before = None;
+    let mut contents_bookmarks = BTreeMap::new();
     let mut blocks = elements(body).peekable();
     while let Some(block) = blocks.next() {
         if block.tag_name().namespace() != Some(ns) {
             return Err("unsupported namespace in DOCX story".into());
+        }
+        if imported_contents
+            .as_ref()
+            .is_some_and(|contents| contents.node == block)
+        {
+            place_contents = true;
+            continue;
         }
         match block.tag_name().name() {
             "p" => {
@@ -141,6 +150,9 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
                 if parsed.caption {
                     if !parsed.notes.is_empty() {
                         return Err("DOCX note anchors in table captions are unsupported".into());
+                    }
+                    if place_contents {
+                        return Err("DOCX table of contents must precede a body paragraph".into());
                     }
                     if start_section || boundary {
                         return Err("DOCX section cannot start at a table caption".into());
@@ -161,13 +173,50 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
                     && parsed.content.bookmarks.is_empty()
                     && parsed.notes.is_empty()
                 {
+                    if place_contents {
+                        return Err(
+                            "DOCX table of contents cannot precede a standalone section break"
+                                .into(),
+                        );
+                    }
                     start_section = true;
                     continue;
+                }
+                if has_contents {
+                    let level = parsed.content.style.heading_level();
+                    if parsed.content.named.is_some()
+                        && level.is_some()
+                        && imported_contents
+                            .as_ref()
+                            .is_some_and(|contents| !contents.includes_outline)
+                    {
+                        return Err(
+                            "DOCX contents that exclude named outline headings are unsupported"
+                                .into(),
+                        );
+                    }
+                    for bookmark in parsed.contents_bookmarks {
+                        if contents_bookmarks.insert(bookmark, level).is_some() {
+                            return Err("duplicate DOCX report bookmark".into());
+                        }
+                    }
+                }
+                let is_start = report.previous().is_none() && !start_section;
+                if parsed.page_before && place_contents {
+                    return Err(
+                        "DOCX table of contents cannot precede a paragraph-level page break".into(),
+                    );
                 }
                 if parsed.page_before && report.previous().is_some() {
                     report.page_break()?;
                 }
                 let id = report.paragraph(parsed.content)?;
+                if place_contents {
+                    if !is_start {
+                        contents_before = Some(id.clone());
+                    }
+                    place_contents = false;
+                }
                 for (offset, kind, number) in parsed.notes {
                     let text = note_bodies
                         .remove(&(kind, number))
@@ -186,6 +235,9 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
                 start_section = boundary;
             }
             "tbl" => {
+                if place_contents {
+                    return Err("DOCX table of contents must precede a body paragraph".into());
+                }
                 if start_section {
                     return Err("DOCX section cannot start at a table".into());
                 }
@@ -207,21 +259,15 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
     if !note_bodies.is_empty() {
         return Err("DOCX note body has no supported main-text anchor".into());
     }
+    if let Some(mut contents) = imported_contents {
+        if place_contents {
+            return Err("DOCX table of contents must have a following body paragraph".into());
+        }
+        contents.validate_targets(&contents_bookmarks)?;
+        contents.settings.before = contents_before;
+        report.contents(contents.settings);
+    }
     Ok(Some(report.finish(true)?))
-}
-
-fn has_contents_field(body: Node<'_, '_>, ns: &str) -> bool {
-    let is_contents = |instruction: &str| {
-        instruction
-            .split_whitespace()
-            .next()
-            .is_some_and(|name| name.eq_ignore_ascii_case("TOC"))
-    };
-    body.descendants().any(|node| {
-        (node.has_tag_name((ns, "fldSimple"))
-            && node.attribute((ns, "instr")).is_some_and(is_contents))
-            || (node.has_tag_name((ns, "instrText")) && node.text().is_some_and(is_contents))
-    })
 }
 
 fn allowed(name: &str) -> bool {
@@ -447,6 +493,7 @@ fn read_section(
     node: Node<'_, '_>,
     ns: &str,
     running: &BTreeMap<&str, String>,
+    preserve_logical_labels: bool,
 ) -> Result<(ReportPaper, ReportSection), String> {
     let mut paper = ReportPaper::default();
     let mut section = ReportSection::default();
@@ -517,7 +564,9 @@ fn read_section(
             }
         }
     }
-    if !section.header.contains("{page}") && !section.footer.contains("{page}") {
+    if preserve_logical_labels {
+        section.hide_automatic_page_number = !section.footer.contains("{page}");
+    } else if !section.header.contains("{page}") && !section.footer.contains("{page}") {
         section.numbering = ReportNumbering::None;
     }
     Ok((paper, section))
@@ -528,6 +577,7 @@ struct Parsed {
     caption: bool,
     page_before: bool,
     notes: Vec<(usize, ReportNoteKind, i32)>,
+    contents_bookmarks: Vec<String>,
 }
 
 fn parse_paragraph(
@@ -608,7 +658,41 @@ fn parse_paragraph(
                     continue;
                 }
                 let mut run = String::new();
-                let marks = import_run(item, ns, &mut run, &mut content.page_break)?;
+                let mut run_items = elements(item).filter(|part| !part.has_tag_name((ns, "rPr")));
+                let starts_with_break = run_items.next().is_some_and(|part| {
+                    part.has_tag_name((ns, "br")) && part.attribute((ns, "type")) == Some("page")
+                });
+                let leading_break = content.text.is_empty()
+                    && content.fields.is_empty()
+                    && note_refs.is_empty()
+                    && starts_with_break
+                    && (run_items.next().is_some()
+                        || node
+                            .children()
+                            .skip_while(|candidate| *candidate != item)
+                            .skip(1)
+                            .filter(|candidate| candidate.has_tag_name((ns, "r")))
+                            .any(|run| {
+                                elements(run).any(|part| {
+                                    part.has_tag_name((ns, "t")) || part.has_tag_name((ns, "tab"))
+                                })
+                            }));
+                let marks = if leading_break {
+                    if page_before {
+                        return Err(
+                            "multiple leading DOCX paragraph page breaks are unsupported".into(),
+                        );
+                    }
+                    page_before = true;
+                    import_run_after_leading_page_break(
+                        item,
+                        ns,
+                        &mut run,
+                        &mut content.page_break,
+                    )?
+                } else {
+                    import_run(item, ns, &mut run, &mut content.page_break)?
+                };
                 content.push(&run, marks)?;
             }
             "bookmarkStart" => {
@@ -633,6 +717,7 @@ fn parse_paragraph(
     if starts.len() != ends.len() || starts.keys().any(|start| !ends.contains(start)) {
         return Err("editable DOCX bookmarks must start and end in one paragraph".into());
     }
+    let contents_bookmarks = starts.values().map(|name| (*name).to_owned()).collect();
     content.bookmarks = starts
         .into_values()
         .filter(|name| !name.starts_with('_'))
@@ -643,6 +728,7 @@ fn parse_paragraph(
         caption,
         page_before,
         notes: note_refs,
+        contents_bookmarks,
     })
 }
 

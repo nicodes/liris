@@ -214,6 +214,7 @@ impl StoryReview {
                     &mut page_break,
                     false,
                     changed.map(|(node, _)| node),
+                    false,
                 )?;
                 let old_marks = if let Some((tracked, previous)) = changed {
                     self.change(tracked, ns, &mut source)?;
@@ -233,8 +234,15 @@ impl StoryReview {
                         return Err(unsupported(run));
                     }
                     let mut text = String::new();
-                    let marks =
-                        import_run_content(run, ns, &mut text, &mut page_break, deleted, None)?;
+                    let marks = import_run_content(
+                        run,
+                        ns,
+                        &mut text,
+                        &mut page_break,
+                        deleted,
+                        None,
+                        false,
+                    )?;
                     if page_break {
                         return Err("tracked DOCX page breaks are unsupported".into());
                     }

@@ -110,8 +110,9 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
                 ("footer", "text", false),
                 ("numbering", NUMBERING, false),
                 ("start-number", "positive-integer", false),
+                ("hide-automatic-page-number", "true|false", false),
             ]),
-            "FILE ID [--start PARAGRAPH] [--header TEXT] [--footer TEXT] [--numbering FORMAT] [--start-number N]",
+            "FILE ID [--start PARAGRAPH] [--header TEXT] [--footer TEXT] [--numbering FORMAT] [--start-number N] [--hide-automatic-page-number BOOL]",
             "field.json appendix --start method --header 'Methods' --footer 'Appendix {page}' --start-number 7",
         ),
         "remove-report-section" => (vec![file, id()], vec![], "FILE ID", "field.json appendix"),
@@ -299,7 +300,8 @@ fn edit(verb: &str, id: &str, flags: &mut Flags<'_>) -> Result<Value> {
         "remove-report-style" => json!({"kind":"remove-style","id":id}),
         "set-report-section" => json!({"kind":"set-section","id":id,"section":{
             "start":flags.remove("--start"),"header":flags.remove("--header").unwrap_or(""),"footer":flags.remove("--footer").unwrap_or(""),
-            "numbering":flags.remove("--numbering").unwrap_or("decimal"),"start_number":parse::<usize>(flags,"--start-number")?
+            "numbering":flags.remove("--numbering").unwrap_or("decimal"),"start_number":parse::<usize>(flags,"--start-number")?,
+            "hide_automatic_page_number":parse::<bool>(flags,"--hide-automatic-page-number")?.unwrap_or(false)
         }}),
         "remove-report-section" => json!({"kind":"remove-section","id":id}),
         "set-report-table" => {

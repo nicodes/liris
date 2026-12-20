@@ -442,6 +442,7 @@ function mount() {
         <button type="button" id="photo-depth-edit-menu" data-action="photo-depth-edit" hidden>Exposure and crop…</button>
         <button type="button" data-action="open-png" title="JPEG, PNG, OpenRaster, PSD or PSB">${icon('image')}Open image as project…</button>
         <button type="button" data-action="place-png" title="JPEG or PNG">${icon('plus')}Place image…</button>
+        <button type="button" data-action="photo-layer-comps" aria-haspopup="dialog" hidden>Layer compositions…</button>
         <button type="button" data-action="place-smart-stack" hidden>${icon('layers-3')}Stack exposures…</button>
         <button type="button" data-action="place-smart" hidden>${icon('layers-3')}Place Smart Object…</button>
         <button type="button" id="project-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open movie as project…</button>
@@ -792,7 +793,7 @@ function mount() {
       <button type="button" data-action="view-fit:artboard"><span>Fit artboard</span><kbd>0</kbd></button>
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -5383,7 +5384,7 @@ function syncWorkspace() {
   $('#project-menu [data-action="plugin-bounce-open"]').hidden = mode !== 'audio'
   $('#copy-selection').hidden = $('#paste-selection').hidden = !hasArtworkViewport()
   $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
-  for (const action of ['place-smart', 'place-smart-stack']) $('#project-menu [data-action="' + action + '"]').hidden = !photo
+  for (const action of ['place-smart', 'place-smart-stack', 'photo-layer-comps']) $('#project-menu [data-action="' + action + '"]').hidden = !photo
   $('#project-menu [data-action="draw-compounds-open"]').hidden = mode !== 'draw'
   $('#project-menu [data-action="artwork-guides-open"]').hidden = !['draw','canvas'].includes(mode)
   $('#project-menu [data-action="draw-perspective-open"]').hidden = mode !== 'draw'
@@ -19465,6 +19466,7 @@ function setupPhotoLibrary() {
   setupPhotoSlides()
   setupPhotoContact()
   PhotoPrint.bind()
+  PhotoLayerComps.bind()
   setupPhotoXmp()
   const dialog=$('#photo-library-dialog'), files=$('#photo-library-files')
   $('#photo-library-open').addEventListener('click',openPhotoLibrary)
@@ -20071,6 +20073,7 @@ function photoTools() {
     <button type="button" class="cta" data-action="place-png" aria-description="Place JPEG or PNG as a layer">${icon('plus')}Place image…</button>
     <button type="button" data-action="photo-new-layer">${icon('layers-3')}New layer…</button>
     <button type="button" data-action="place-smart-stack">Stack exposures…</button>
+    <button type="button" data-action="photo-layer-comps" aria-haspopup="dialog">Layer compositions…</button>
     <button type="button" data-action="place-smart">${icon('layers-3')}Place Smart Object…</button>
     <small class="photo-formats muted">JPEG, PNG, ORA, PSD, PSB</small>
   </div>`
@@ -30885,6 +30888,7 @@ function update(next) {
   syncPhotoSlides()
   syncPhotoContact()
   PhotoPrint.sync()
+  PhotoLayerComps.sync()
   syncVideoTracks()
   syncTimelineMarkerRail()
   syncPrototypePreview()
@@ -32245,6 +32249,7 @@ document.addEventListener('click', async event => {
   else if (['penpot-open','penpot-place','penpot-refresh','penpot-export'].includes(action)) canvasPenpotPanel?.open(action.slice(7),control)
   else if (action==='canvas-components-open') canvasComponentsPanel?.open(control)
   else if (['idml-open','idml-place','idml-export'].includes(action)) openIdmlDialog(action.slice(5),control)
+  else if (action === 'photo-layer-comps') PhotoLayerComps.open(control)
   else if (action === 'place-smart' || action === 'place-smart-stack') chooseSmartSource(control, action === 'place-smart-stack')
   else if (action === 'photo-smart-open') openSmartContents(control)
   else if (action === 'type-on-path') openTypeEditor(null, displayedLayer(), control, true)

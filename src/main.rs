@@ -428,6 +428,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         && let Some(description) = photo::dimensions::describe(verb)
             .or_else(|| photo::depth::describe(verb))
             .or_else(|| photo::stack_modes::describe(verb))
+            .or_else(|| photo::layer_comps::describe(verb))
     {
         return Ok(description);
     }
@@ -5334,6 +5335,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Photo && photo::dimensions::VERBS.contains(&input[0].as_str()) {
         return photo::dimensions::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Photo && photo::layer_comps::VERBS.contains(&input[0].as_str()) {
+        return photo::layer_comps::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Photo && photo::stack_modes::VERBS.contains(&input[0].as_str()) {
         return photo::stack_modes::run(&input[0], &input[1..]);

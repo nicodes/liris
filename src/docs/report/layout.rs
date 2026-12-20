@@ -425,7 +425,10 @@ impl<'a> Layouter<'a> {
         self.next_page = false;
         self.y = self.report.paper.margin;
         let label = self.section.numbering.label(self.next_number);
-        let footer = if label.is_empty() || self.section.footer.contains("{page}") {
+        let footer = if label.is_empty()
+            || self.section.hide_automatic_page_number
+            || self.section.footer.contains("{page}")
+        {
             self.section.footer.replace("{page}", &label)
         } else if self.section.footer.is_empty() {
             label.clone()

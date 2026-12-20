@@ -189,6 +189,8 @@ pub struct ReportSection {
     pub footer: String,
     pub numbering: ReportNumbering,
     pub start_number: Option<usize>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_automatic_page_number: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -246,7 +248,7 @@ pub struct ReportNote {
     pub text: String,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ContentsLeader {
     #[default]

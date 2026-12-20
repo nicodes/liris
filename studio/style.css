@@ -2733,6 +2733,31 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 .photo-smart-header p{margin-top:4px!important}
 #photo-smart-dialog :is(#photo-smart-status,#photo-smart-error,#photo-smart-refresh){margin-top:10px}
 #photo-smart-error{color:#ffc1cd}
+#photo-comp-dialog{width:min(740px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:16px}
+#photo-comp-dialog h2{font-size:17px;margin:0}
+#photo-comp-dialog :is([role=status],[role=alert]){font-size:12px;margin:6px 0}
+#photo-comp-dialog [role=alert]{color:#ffc1cd}
+.photo-comp-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;margin-top:10px}
+.photo-comp-list,#photo-comp-fields,.photo-comp-options{display:grid;align-content:start;gap:7px;min-width:0}
+#photo-comp-fields,.photo-comp-options{border:0;margin:0;padding:0}
+#photo-comp-dialog label,.photo-comp-options legend{display:grid;gap:3px;font-size:11px;color:var(--muted)}
+#photo-comp-dialog :is(select,textarea,input:not([type=checkbox])){width:100%;min-width:0;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--input);color:var(--ink);font:inherit;color-scheme:dark}
+#photo-comp-choice option{padding:4px}
+#photo-comp-dialog button{min-height:34px}
+.photo-comp-options{display:flex;flex-wrap:wrap;gap:10px}
+.photo-comp-options label{display:flex!important;align-items:center;gap:4px}
+.photo-comp-options input{margin:0}
+.photo-comp-actions{display:flex;flex-wrap:wrap;align-items:end;gap:6px}
+.photo-comp-list p.muted{margin:0;font-size:11px;overflow-wrap:anywhere}
+#photo-comp-proof{display:grid;gap:4px;margin:0}
+#photo-comp-image{width:100%;max-height:220px;object-fit:contain;border:1px solid var(--line);border-radius:6px;background:repeating-conic-gradient(var(--input) 0% 25%,var(--surface) 0% 50%) 0/18px 18px}
+#photo-comp-report{font-size:11px;overflow-wrap:anywhere}
+#photo-comp-manage{border-top:1px solid var(--line);padding-top:7px}
+#photo-comp-manage .photo-comp-actions{margin-top:6px}
+@media (max-width:560px){
+  .photo-comp-layout{grid-template-columns:minmax(0,1fr)}
+  #photo-comp-image{max-height:145px}
+}
 .photo-smart-workbench,.photo-smart-actions,.photo-smart-confirm{margin-top:14px}
 .photo-smart-workbench{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
 .photo-smart-workbench figure{display:grid;grid-template-rows:minmax(0,1fr) auto;gap:6px;margin:0;min-width:0}

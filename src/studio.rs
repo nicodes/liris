@@ -15,6 +15,7 @@ mod animation_exchange;
 mod audio_recording;
 mod gradient_presets;
 mod inspection;
+mod layer_comps;
 mod library;
 mod material;
 mod organizations;
@@ -803,6 +804,13 @@ pub(super) fn help() -> Value {
         "preview":"POST [PROJECT_PREFIX]/preview-repair with revision, optional board, and change",
         "coordinates":crate::photo::PAINT_COORDINATES,
         "cli_describe":"liris photo describe repair"
+    });
+    help["layer_comps"] = json!({
+        "list":"GET [PROJECT_PREFIX]/layer-comps?revision=N",
+        "preview":"GET [PROJECT_PREFIX]/layer-comp-preview.json?id=ID&revision=N",
+        "preview_png":"GET [PROJECT_PREFIX]/layer-comp-preview.png?id=ID&revision=N",
+        "edit":"POST [PROJECT_PREFIX]/apply with revision and an edit_layer_comps change",
+        "cli_describe":"liris photo describe edit-layer-comps"
     });
     help["smart_objects"] = crate::photo::smart_help();
     help["smart_object_routes"] = json!({
@@ -6336,6 +6344,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/photo-perspective.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/photo-layer-comps.js" => (
+            include_bytes!("../studio/photo-layer-comps.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/photo-print.js" => (
             include_bytes!("../studio/photo-print.js"),
             "text/javascript; charset=utf-8",
@@ -7711,6 +7723,14 @@ where
                     )
                 })
                 .await;
+            }
+            if matches!(
+                endpoint,
+                "layer-comps" | "layer-comp-preview.json" | "layer-comp-preview.png"
+            ) {
+                return layer_comps::Request::parse(project, endpoint, parts.uri.query())?
+                    .serve(studio)
+                    .await;
             }
             if endpoint == "smart-stack-preview.png" {
                 let (revision, id, mode) = smart_stack_query(parts.uri.query())?;

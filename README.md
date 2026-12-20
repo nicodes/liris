@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d6cbce029774e421e93f7369e7f8937102b22528a2f8e554615333fa7cc2ff92 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 152adad7e17956c33e864d20590f6219b6fab23d2fab2547638bdbd6245a78e6 -->
 
 # Liris
 
@@ -1456,6 +1456,26 @@ Photo accepts 8-bit baseline or progressive grayscale, YCbCr and RGB JPEGs. It a
 Use static 8-bit RGB or RGBA PNGs in sRGB. Liris treats untagged images as sRGB and rejects embedded ICC profiles, cICP tags and animation. The 16 MiB limit applies to both input and normalized PNG data. The same per-image dimensions and pixel limits apply as for rendering. Visible images together can use up to 36 million source pixels per render, counting each placement.
 
 Liris embeds each distinct normalized PNG once across the project and its history. The asset pool allows up to 128 ordinary images and 1,024 additional PNGs used only for footage, with a combined limit of 72 million source pixels. The project size limit still applies. Inspection returns the asset identifier and original dimensions. Bounds include transparent margins. SVG export embeds visible images. Keep the project file for editing because the SVG importer does not accept embedded images.
+
+## Save alternate views of the same layers
+
+In Photo, open **Layer compositions**, name a view and choose **Capture current**. Select which properties to recall. **Preview** shows the result without applying it. **Restore working state** returns to the arrangement from before you applied a composition, keeping later changes to individual properties.
+
+```sh
+liris draw new window-views.json --width 360 --height 176
+liris draw create window-views.json rectangle sky --x 0 --y 0 --width 360 --height 176 --fill '#326683'
+liris draw create window-views.json ellipse sun --x 36 --y 40 --width 72 --height 72 --fill '#ffcb78'
+liris photo edit-layer-comps window-views.json '{"action":"capture","id":"early","name":"East window"}' --if-revision 2
+liris draw move window-views.json sun --x 232 --y 67
+liris photo edit-layer-comps window-views.json '{"action":"capture","id":"late","name":"West window"}' --if-revision 4
+liris photo layer-comps window-views.json
+liris photo preview-layer-comp window-views.json early --if-revision 5 --output east-window.png
+liris photo edit-layer-comps window-views.json '{"action":"apply","id":"early"}' --if-revision 5
+liris photo edit-layer-comps window-views.json '{"action":"restore"}' --if-revision 6
+liris photo render window-views.json west-window.png
+```
+
+A view can recall visibility, position, and opacity and blend settings. Resizing an object keeps its new size. The preview report lists missing objects, blocked edits and positions managed by a layout. A locked change stops the apply. A replacement with a deleted object's ID stays separate. Keep the native project to preserve these views.
 
 ## Organize photos before placing them
 
@@ -3993,10 +4013,15 @@ liris docs set-report-section soundings.json south --start reach --numbering low
 liris docs set-report-contents soundings.json --before bank --title 'Stations' --levels 2 --leader dot --if-revision 7
 liris docs read-report soundings.json --page 1 --if-revision 8
 liris docs export-report soundings.json stations.pdf --if-revision 8
+liris docs export soundings.json stations.docx --if-revision 8
+liris docs import revised-stations.json stations.docx
+liris docs read-report revised-stations.json --page 1
 liris docs remove-report-contents soundings.json --if-revision 8
 ```
 
-The table updates after edits. The first two entries use page iv and the last uses v. Click an entry in the PDF to jump to its heading. Omit `--before` to place the table first. Use `--page-numbers false` to keep the links and hide the labels. To export this version to DOCX or ODT, remove the generated table first.
+The table updates after edits. The first two entries use page iv and the last uses v. Click an entry in the PDF to jump to its heading. Omit `--before` to place the table first. Use `--page-numbers false` to keep the links and hide the labels. For an editable copy, select **Download editable DOCX** in Report. Refresh the table in the receiving editor after changing a heading. On import, Liris rebuilds the entries from the headings.
+
+The DOCX table supports heading levels 1 through 3, a single leader style and a common page number setting. **Show automatic page number** controls the running page number separately. Locked fields, custom switches and mixed label ranges are unsupported. Remove the generated table before exporting to ODT.
 
 ### Exchange text and reports
 

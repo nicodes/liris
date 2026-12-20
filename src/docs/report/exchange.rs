@@ -76,6 +76,7 @@ struct ReportSource<'a> {
     paragraph_marks: BTreeMap<&'a str, String>,
     table_marks: BTreeMap<&'a str, String>,
     reference_values: BTreeMap<String, super::ReportResolution>,
+    contents: Option<super::ContentsRead>,
 }
 
 impl<'a> ReportSource<'a> {
@@ -115,13 +116,14 @@ impl<'a> ReportSource<'a> {
         }) {
             return Err("editable report exchange cannot put a page field in a section with hidden page labels".into());
         }
-        let reference_values = if report.references.is_empty() {
-            BTreeMap::new()
+        let resolved = if report.references.is_empty() && report.contents.is_none() {
+            None
         } else {
-            super::layout::paginate(report, &docs.paragraphs)?
-                .read(report, None)?
-                .references
+            Some(super::layout::paginate(report, &docs.paragraphs)?.read(report, None)?)
         };
+        let (reference_values, contents) = resolved
+            .map(|report| (report.references, report.contents))
+            .unwrap_or_default();
         let paragraph_marks = docs
             .paragraphs
             .iter()
@@ -140,6 +142,7 @@ impl<'a> ReportSource<'a> {
             paragraph_marks,
             table_marks,
             reference_values,
+            contents,
         })
     }
 

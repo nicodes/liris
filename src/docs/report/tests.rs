@@ -314,10 +314,21 @@ fn report_contents_uses_final_logical_pages_and_tracks_heading_edits() {
             .count(),
         3
     );
-    assert!(
-        doc.export_docx()
-            .unwrap_err()
-            .contains("live report table of contents")
+    let docx = doc.export_docx().unwrap();
+    let reopened = Document::from_docx(&docx)
+        .unwrap()
+        .read_report(None)
+        .unwrap();
+    assert_eq!(reopened.report.contents.as_ref().unwrap().levels, 2);
+    assert_eq!(
+        reopened
+            .contents
+            .unwrap()
+            .entries
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect::<Vec<_>>(),
+        ["iv", "iv", "IX"]
     );
     assert!(
         doc.export_odt()

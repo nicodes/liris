@@ -193,7 +193,8 @@ impl StoredProject {
         })
     }
 
-    pub(super) fn commit_document(&mut self, document: Document, next: u64) {
+    pub(super) fn commit_document(&mut self, mut document: Document, next: u64) {
+        document.reconcile_layer_comps();
         let review = self.review_mut();
         review
             .past

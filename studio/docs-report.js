@@ -12,6 +12,7 @@ const DocsReport = (() => {
         <button type="button" id="report-undo">Undo</button>
         <button type="button" id="report-redo">Redo</button>
         <button type="button" id="report-download" class="cta">Download print PDF</button>
+        <button type="button" id="report-download-docx" hidden>Download editable DOCX</button>
       </div>
       <p class="report-message" id="report-status" role="status"></p>
       <p class="report-message" id="report-error" role="alert" hidden></p>
@@ -90,6 +91,7 @@ const DocsReport = (() => {
                 <label>Running header <input id="report-section-header" maxlength="256"></label>
                 <label>Running footer <input id="report-section-footer" maxlength="256"></label>
                 <small>Type {page} to insert the page label.</small>
+                <label class="report-check"><input id="report-section-automatic-page-number" type="checkbox"> Show automatic page number</label>
                 <div class="report-fields">
                   <label>Numbering <select id="report-section-numbering">${formatOptions(['decimal', 'lower-roman', 'upper-roman', 'lower-letter', 'upper-letter', 'none'])}</select></label>
                   <label>Restart at <input id="report-section-start-number" type="number" min="1" max="32767" placeholder="Continue"></label>
@@ -213,6 +215,8 @@ const DocsReport = (() => {
       el('paper-save').textContent = saved ? 'Save paper' : 'Start report'
       el('paper-panel').open = !saved
       el('download').disabled = !session.page
+      el('download-docx').hidden = !saved?.contents
+      el('download-docx').disabled = !session.page
       for (const field of Object.keys(paperDefaults)) set(field, (saved?.paper || paperDefaults)[field])
     }
 
@@ -242,6 +246,7 @@ const DocsReport = (() => {
       for (const field of ['header', 'footer', 'numbering', 'start-number']) {
         set('section-' + field, section?.[field.replace('-', '_')] ?? (field === 'numbering' ? 'decimal' : ''))
       }
+      el('section-automatic-page-number').checked = !section?.hide_automatic_page_number
       el('section-remove').disabled = !id || id === 'main'
     }
 
@@ -430,6 +435,7 @@ const DocsReport = (() => {
       el('preview').removeAttribute('src')
       for (const id of ['navigation', 'page-content', 'paper-preview']) el(id).hidden = true
       el('download').disabled = true
+      el('download-docx').disabled = true
     }
 
     async function responseBlob(endpoint, signal) {
@@ -469,6 +475,7 @@ const DocsReport = (() => {
         el('previous').disabled = page <= 1
         el('next').disabled = page === info.pages.length
         el('download').disabled = false
+        el('download-docx').disabled = false
         const lines = [info.page.header, ...info.page.blocks.flatMap(block => block.lines), info.page.footer].filter(Boolean)
         el('page-text').replaceChildren(...lines.map(text => {
           const line = document.createElement('div')
@@ -580,20 +587,22 @@ const DocsReport = (() => {
       const resolved = own(session.read.references, value('reference-picker'))
       if (resolved) loadPage(session, resolved.physical)
     })
-    click('download', async () => {
+    async function downloadReport(endpoint, extension) {
       const active = session
       if (transfer || !active.page) return
       const controller = new AbortController()
       transfer = controller
       problem('')
       try {
-        const blob = await responseBlob(url(active, 'report.pdf'), controller.signal)
+        const blob = await responseBlob(url(active, endpoint), controller.signal)
         if (!await api.isCurrent(active.revision, () => current(active) && !controller.signal.aborted)) return
-        api.download(blob, api.filename())
+        api.download(blob, api.filename().replace(/\.pdf$/u, extension))
       } catch (error) {
         if (current(active) && !controller.signal.aborted) problem(error.message)
       } finally { if (transfer === controller) transfer = undefined }
-    })
+    }
+    click('download', () => downloadReport('report.pdf', '.pdf'))
+    click('download-docx', () => downloadReport('export.docx', '.docx'))
     submit('paper', () => commit({kind: 'set-paper', paper: {
       width: number('width'), height: number('height'), margin: number('margin'),
     }}))
@@ -616,6 +625,7 @@ const DocsReport = (() => {
       commit({kind: 'set-section', id, section: {
         start: id === 'main' ? null : value('section-start') || null,
         header: value('section-header'), footer: value('section-footer'), numbering: value('section-numbering'),
+        hide_automatic_page_number: !el('section-automatic-page-number').checked,
         start_number: value('section-start-number') ? number('section-start-number') : null,
       }}, {...selected(), section: id})
     })

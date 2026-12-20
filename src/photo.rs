@@ -2,6 +2,7 @@ pub(crate) mod contact_sheet;
 pub(crate) mod depth;
 pub(crate) mod development;
 pub(crate) mod dimensions;
+pub(crate) mod layer_comps;
 pub(crate) mod library;
 pub(crate) mod print_layout;
 pub(crate) mod sidecar;
@@ -41,6 +42,9 @@ pub(super) const VERBS: &[&str] = &[
     "import",
     "place",
     "place-smart",
+    "layer-comps",
+    "edit-layer-comps",
+    "preview-layer-comp",
     "place-smart-stack",
     "preview-smart-stack",
     "set-smart-stack-mode",

@@ -12,6 +12,7 @@ use crate::docs::{
     docx::{WORD, write_run},
 };
 
+mod contents;
 mod notes;
 mod read;
 pub(in crate::docs) use read::read_docx;
@@ -23,13 +24,17 @@ const TYPES: &str = "application/vnd.openxmlformats-officedocument.wordprocessin
 const CAPTION: &str = "LirisTableCaption";
 
 pub(in crate::docs) fn write_docx(docs: &Docs) -> Result<Vec<u8>, String> {
-    if docs.report()?.contents.is_some() {
-        return Err("DOCX export cannot preserve a live report table of contents. Export the report PDF or remove the table of contents first.".into());
-    }
     let source = ReportSource::new(docs)?;
     let mut xml =
         format!("{XML_HEADER}<w:document xmlns:w=\"{WORD}\" xmlns:r=\"{OFFICE}\"><w:body>");
     let mut styles = style_sheet(&source)?;
+    let contents = contents::PreparedContents::new(&source);
+    if let Some(contents) = &contents {
+        contents::declare_styles(&mut styles);
+        if contents.settings.before.is_none() {
+            contents.write(&mut xml)?;
+        }
+    }
     let mut parts = Vec::new();
     let mut rels = format!(
         "{XML_HEADER}<Relationships xmlns=\"{RELS}\"><Relationship Id=\"styles\" Type=\"{OFFICE}/styles\" Target=\"styles.xml\"/>"
@@ -102,6 +107,11 @@ pub(in crate::docs) fn write_docx(docs: &Docs) -> Result<Vec<u8>, String> {
             xml.push_str("</w:pPr></w:p>");
             section_index += 1;
         }
+        if let Some(contents) = &contents
+            && contents.settings.before.as_deref() == Some(&paragraph.id)
+        {
+            contents.write(&mut xml)?;
+        }
         let mut style = source
             .style(paragraph)
             .map(style_id)
@@ -118,11 +128,18 @@ pub(in crate::docs) fn write_docx(docs: &Docs) -> Result<Vec<u8>, String> {
         }
         let _ = write!(xml, "<w:p><w:pPr><w:pStyle w:val=\"{style}\"/></w:pPr>");
         begin_mark(&mut xml, source.anchor(paragraph), &mut counter);
+        let paragraph_mark = counter;
+        let heading_mark = contents
+            .as_ref()
+            .and_then(|contents| contents.heading_bookmark(&mut xml, &paragraph.id, &mut counter));
         let refs = note_refs
             .get(paragraph.id.as_str())
             .map_or(&[][..], Vec::as_slice);
         paragraph_body(&mut xml, paragraph, refs)?;
-        end_mark(&mut xml, counter);
+        if let Some(heading_mark) = heading_mark {
+            end_mark(&mut xml, heading_mark);
+        }
+        end_mark(&mut xml, paragraph_mark);
         for (reference, target, cached) in source.references(paragraph) {
             write_run(&mut xml, &reference.prefix, Marks::default())?;
             let code = if matches!(reference.format, ReportReferenceFormat::Page) {
@@ -235,7 +252,10 @@ fn field(xml: &mut String, code: &str, result: &str) -> Result<(), String> {
 }
 
 pub(super) fn footer(section: &ReportSection) -> String {
-    if matches!(section.numbering, ReportNumbering::None) || section.footer.contains("{page}") {
+    if matches!(section.numbering, ReportNumbering::None)
+        || section.hide_automatic_page_number
+        || section.footer.contains("{page}")
+    {
         section.footer.clone()
     } else if section.footer.is_empty() {
         "{page}".into()

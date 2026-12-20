@@ -153,6 +153,20 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Renders and atomically writes a proposed Layer Comp to a new PNG file.
+    pub fn write_layer_comp_png(
+        &self,
+        path: &Path,
+        id: Option<&str>,
+    ) -> Result<usize, ProjectError> {
+        let png = self
+            .document
+            .preview_layer_comp_png(id)
+            .map_err(ProjectError::InvalidEdit)?;
+        store(path, &png, false)?;
+        Ok(png.len())
+    }
+
     /// Writes a rendered Smart Object stack preview to a new file.
     pub fn write_smart_stack_preview(&self, path: &Path, png: &[u8]) -> Result<(), ProjectError> {
         store(path, png, false)

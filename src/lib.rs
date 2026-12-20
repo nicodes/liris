@@ -20,6 +20,9 @@ pub use draw_animation_import::{
 };
 mod arrange;
 mod artboards;
+mod layer_comps;
+pub use layer_comps::LayerCompReport;
+use layer_comps::LayerComps;
 mod artwork_guides;
 use artwork_guides::ArtworkGuides;
 pub use artwork_guides::{
@@ -341,6 +344,7 @@ pub struct Document {
     level_controls: Arc<std::collections::BTreeMap<String, LevelControl>>,
     draw_perspective: Option<DrawPerspective>,
     artwork_guides: Arc<ArtworkGuides>,
+    layer_comps: Arc<LayerComps>,
     expression_blur: std::collections::BTreeMap<String, f64>,
     selection: Option<String>,
     assets: Assets,
@@ -419,6 +423,8 @@ struct DocumentData {
     draw_perspective: Option<DrawPerspective>,
     #[serde(default)]
     artwork_guides: ArtworkGuides,
+    #[serde(default)]
+    layer_comps: LayerComps,
     selection: Option<String>,
     #[serde(default)]
     assets: Vec<AssetRecord>,
@@ -588,6 +594,7 @@ impl DocumentData {
             level_controls: Arc::new(data.level_controls),
             draw_perspective: data.draw_perspective,
             artwork_guides: Arc::new(data.artwork_guides),
+            layer_comps: Arc::new(data.layer_comps),
             expression_blur: Default::default(),
             selection: data.selection,
             assets,
@@ -614,6 +621,7 @@ impl DocumentData {
             project_preferences: data.project_preferences,
         };
         document.refresh_loaded_compounds()?;
+        document.reconcile_layer_comps();
         if let Some(evidence) = document.inspection() {
             evidence.validate_saved()?;
         }
@@ -678,6 +686,8 @@ struct DocumentView<'a> {
     draw_perspective: Option<&'a DrawPerspective>,
     #[serde(skip_serializing_if = "ArtworkGuides::is_empty")]
     artwork_guides: &'a ArtworkGuides,
+    #[serde(skip_serializing_if = "LayerComps::is_empty")]
+    layer_comps: &'a LayerComps,
     selection: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assets: Option<&'a Assets>,
@@ -1063,6 +1073,9 @@ enum Change {
     },
     Select {
         id: String,
+    },
+    EditLayerComps {
+        edit: layer_comps::Edit,
     },
     EditSmart {
         id: String,
@@ -1940,7 +1953,8 @@ impl Change {
             | Self::EditDepthPhoto { .. }
             | Self::EditPhotoDimensions { .. }
             | Self::EditMotion { .. }
-            | Self::EditExpression { .. } => None,
+            | Self::EditExpression { .. }
+            | Self::EditLayerComps { .. } => None,
         }
     }
 }
@@ -2009,6 +2023,7 @@ impl Document {
             level_controls: Default::default(),
             draw_perspective: None,
             artwork_guides: Default::default(),
+            layer_comps: Default::default(),
             selection: None,
             assets: Vec::new(),
             audio: None,
@@ -2190,6 +2205,8 @@ impl Document {
                         | Change::Ripple { .. }
                 );
                 let affects_frames = change.affects_frames();
+                let prior_layers = candidate.layers.len();
+                let prior_groups = candidate.groups.len();
                 let absolute_anchor = match &change {
                     Change::SetFrameItem(args) => args.absolute_anchor(&candidate)?,
                     _ => None,
@@ -2225,6 +2242,12 @@ impl Document {
                 if component_boundary {
                     component_guard = candidate.component_guard()?;
                 }
+                if affects_tracks
+                    || prior_layers != candidate.layers.len()
+                    || prior_groups != candidate.groups.len()
+                {
+                    candidate.reconcile_layer_comps();
+                }
                 Ok(())
             });
             result.map_err(|error| format!("change {}: {error}", index + 1))?;
@@ -2237,6 +2260,7 @@ impl Document {
             candidate.reflow_frames(&mut frame_work)?;
             candidate.validate_hierarchy()?;
         }
+        candidate.reconcile_layer_comps();
         candidate.retain_publication_wraps();
         if let Some(layout) = &candidate.publication {
             layout.validate(&candidate)?;
@@ -2344,6 +2368,7 @@ impl Document {
             level_controls: &self.level_controls,
             draw_perspective: self.draw_perspective.as_ref(),
             artwork_guides: &self.artwork_guides,
+            layer_comps: &self.layer_comps,
             selection: self.selection.as_deref(),
             assets: (include_assets && !self.assets.is_empty()).then_some(&self.assets),
             audio: self.audio.as_ref(),
@@ -2864,6 +2889,7 @@ impl Document {
                 self.layer_index(&id)?;
                 self.selection = Some(id);
             }
+            Change::EditLayerComps { edit } => self.edit_layer_comps(edit)?,
             Change::EditSmart { id, changes } => {
                 self.edit_smart_object(&id, &changes, processed_pixels)?
             }
@@ -3400,6 +3426,7 @@ impl Document {
         self.validate_level_controls()?;
         self.validate_draw_perspective()?;
         self.validate_artwork_guides()?;
+        self.layer_comps.validate()?;
         self.validate_timeline()?;
         if let Some(audio) = &self.audio {
             audio.validate()?;

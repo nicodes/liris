@@ -126,6 +126,10 @@ impl ImportedReport {
         Ok(())
     }
 
+    pub fn contents(&mut self, contents: crate::docs::report::ReportContents) {
+        self.report.contents = Some(contents);
+    }
+
     pub fn previous(&self) -> Option<&str> {
         self.docs
             .paragraphs
