@@ -1047,6 +1047,7 @@ fn to_layer(
         guide: false,
         locked: false,
         track_locked: false,
+        editorial_label: None,
     })
 }
 

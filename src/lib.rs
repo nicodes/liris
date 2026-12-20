@@ -937,6 +937,8 @@ struct Layer {
         skip_serializing_if = "Option::is_none"
     )]
     name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    editorial_label: Option<timeline::clip_labels::ClipLabel>,
     #[serde(default = "Blend::normal", skip_serializing_if = "Blend::is_normal")]
     blend: Blend,
     x: f64,
@@ -1737,6 +1739,7 @@ enum Change {
         id: String,
         track: String,
     },
+    SetClipLabel(timeline::clip_labels::SetClipLabel),
     SetSpan {
         id: String,
         start: u32,
@@ -2172,6 +2175,7 @@ impl Change {
             | Self::ClearHighlightRules { .. }
             | Self::SetListValidation(_)
             | Self::SetFreezePanes(_)
+            | Self::SetClipLabel(_)
             | Self::ClearListValidation { .. }
             | Self::AddParagraph { .. }
             | Self::SetParagraph { .. }
@@ -3187,6 +3191,7 @@ impl Document {
                     guide: false,
                     locked,
                     track_locked: false,
+                    editorial_label: None,
                 })?;
             }
             Change::Move { id, x, y } => {
@@ -3718,6 +3723,7 @@ impl Document {
             Change::SetTrack(edit) => self.set_video_track(edit)?,
             Change::RemoveTrack { id } => self.remove_video_track(&id)?,
             Change::MoveToTrack { id, track } => self.move_to_video_track(&id, &track)?,
+            Change::SetClipLabel(edit) => self.set_clip_label(edit)?,
             Change::SetSpan { id, start, end } => {
                 self.set_span(&id, timeline::LayerSpan { start, end })?
             }

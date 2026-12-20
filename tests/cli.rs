@@ -44354,3 +44354,189 @@ fn docs_freeze_panes_round_trip_named_sheets_and_preserve_formula_state() {
     assert_eq!(read(PROJECT, "sales", "5")["anchor"], "C3");
     assert_eq!(read(PROJECT, "report", "5")["anchor"], "A2");
 }
+
+#[test]
+fn video_clip_labels_are_atomic_inherited_metadata_without_render_changes() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", PROJECT, "--width", "32", "--height", "24"]);
+    let setup = json!([
+        {"op":"set_timeline","fps":24,"frames":48},
+        {"op":"create","id":"cut","kind":"rectangle","x":2,"y":2,"width":16,"height":14,"fill":"#346579"},
+        {"op":"set_span","id":"cut","start":3,"end":15},
+        {"op":"create","id":"overlay","kind":"ellipse","x":7,"y":2,"width":12,"height":10,"fill":"#889956"},
+        {"op":"set_span","id":"overlay","start":5,"end":16},
+        {"op":"set","id":"overlay","locked":true},
+        {"op":"create","id":"untimed","kind":"rectangle","x":2,"y":2,"width":4,"height":4,"fill":"#ffe"}
+    ]);
+    video(&["apply", PROJECT, &setup.to_string(), "--if-revision", "0"]);
+    fs::write(workspace.0.join("tone.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    workspace.workspace_ok(
+        "audio",
+        &["place", PROJECT, "cut", "tone.wav", "--start", "6000"],
+    );
+    let render = |revision| {
+        let output = workspace
+            .workspace_command(
+                "video",
+                &[
+                    "render",
+                    PROJECT,
+                    "-",
+                    "--frame",
+                    "7",
+                    "--if-revision",
+                    revision,
+                ],
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let bounce = |revision| {
+        let output = workspace
+            .workspace_command(
+                "video",
+                &[
+                    "bounce",
+                    PROJECT,
+                    "-",
+                    "--bit-depth",
+                    "32f",
+                    "--if-revision",
+                    revision,
+                ],
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let original = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let pixels = render("2");
+    let samples = bounce("2");
+    let read = |label, revision| {
+        video(&[
+            "read-clip-labels",
+            PROJECT,
+            "--label",
+            label,
+            "--if-revision",
+            revision,
+        ])
+    };
+    assert_eq!(read("rose", "2")["ids"], json!([]));
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), original);
+    workspace.workspace_fails(
+        "video",
+        &[
+            "set-clip-label",
+            PROJECT,
+            "rose",
+            "video:overlay",
+            "audio:cut",
+            "--if-revision",
+            "2",
+        ],
+    );
+    workspace.workspace_fails(
+        "video",
+        &[
+            "set-clip-label",
+            PROJECT,
+            "rose",
+            "video:untimed",
+            "--if-revision",
+            "2",
+        ],
+    );
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), original);
+    assert_eq!(
+        video(&[
+            "set-clip-label",
+            PROJECT,
+            "rose",
+            "video:cut",
+            "audio:cut",
+            "--if-revision",
+            "2"
+        ])["revision"],
+        3
+    );
+    assert_eq!(read("rose", "3")["ids"], json!(["video:cut", "audio:cut"]));
+    assert_eq!(read("rose", "3")["clips"][1]["start_sample"], 6000);
+    assert_eq!(render("3"), pixels);
+    assert_eq!(bounce("3"), samples);
+    workspace.workspace_fails(
+        "video",
+        &[
+            "set-clip-label",
+            PROJECT,
+            "blue",
+            "video:cut",
+            "--if-revision",
+            "2",
+        ],
+    );
+
+    video(&[
+        "move-span",
+        PROJECT,
+        "cut",
+        "--start",
+        "4",
+        "--if-revision",
+        "3",
+    ]);
+    video(&[
+        "set-span",
+        PROJECT,
+        "cut",
+        "--start",
+        "5",
+        "--end",
+        "13",
+        "--if-revision",
+        "4",
+    ]);
+    video(&[
+        "split-layer",
+        PROJECT,
+        "cut",
+        "tail",
+        "--frame",
+        "9",
+        "--if-revision",
+        "5",
+    ]);
+    let split = read("rose", "6");
+    assert_eq!(
+        split["ids"],
+        json!(["audio:cut", "video:cut", "video:tail"])
+    );
+    assert_eq!(split["clips"][1]["start_frame"], 5);
+    assert_eq!(split["clips"][1]["end_frame"], 9);
+    assert_eq!(split["clips"][2]["end_frame"], 13);
+    video(&["undo", PROJECT, "--if-revision", "6"]);
+    assert_eq!(read("rose", "7")["clips"][1]["end_frame"], 13);
+    video(&[
+        "set-clip-label",
+        PROJECT,
+        "none",
+        "video:cut",
+        "--if-revision",
+        "7",
+    ]);
+    assert_eq!(read("rose", "8")["ids"], json!(["audio:cut"]));
+    video(&["undo", PROJECT, "--if-revision", "8"]);
+    assert_eq!(read("rose", "9")["ids"], json!(["audio:cut", "video:cut"]));
+}

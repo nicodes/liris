@@ -128,6 +128,7 @@ impl Document {
             guide: false,
             locked: false,
             track_locked: false,
+            editorial_label: None,
         };
         layer.validate()?;
         self.interactions.retain(|interaction| {

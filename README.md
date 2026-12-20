@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4e24405557c252df62c7233ae1157e5181d46d1dab094a378cc7df980e4519ec -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fc9fb13aa9ed972d04d6a2e900f614cc0edc7323e9ccc97baa47e581d8969fc8 -->
 
 # Liris
 
@@ -445,6 +445,18 @@ liris docs clear-freeze-panes budget.json sheet-1 --if-revision 9
 ```
 
 Workbook notes and cell inputs stay unchanged. Each sheet saves its own boundary, and A1 clears both axes. XLSX exchanges ordinary frozen panes. If an imported worksheet has a split, combined split and frozen, or ambiguous pane layout, the cells open with a diagnostic and the unsupported view is omitted.
+
+### Label and find timeline clips
+
+In **Video → Timeline lanes → Clip labels**, choose a label or kind to find matching clips. Use **Previous match** or **Next match** to navigate, or pick unlocked clips and choose an editorial color. Clear a label from the same controls.
+
+```text
+liris video read-clip-labels edit.json --label rose --if-revision 4
+liris video set-clip-label edit.json rose video:cutaway audio:ambience --if-revision 4
+liris video set-clip-label edit.json none video:cutaway --if-revision 5
+```
+
+Labels belong to timed picture layers and individual waveform clips, including each member of a linked pair independently. Matching IDs carry a video or audio prefix. Results use frame ranges with exclusive ends and include sample positions for sound. Move and trim preserve labels, and split passes the label to both pieces. Labels affect timeline organization only, leaving grading and the saved mix unchanged.
 
 ### Leave a project note
 

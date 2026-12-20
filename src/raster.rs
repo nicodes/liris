@@ -591,6 +591,7 @@ impl Raster {
             guide: false,
             locked: false,
             track_locked: false,
+            editorial_label: None,
         }
     }
 

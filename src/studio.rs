@@ -406,6 +406,7 @@ pub(super) fn help() -> Value {
         },
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N[&revision=N][&burn_captions=TRACK]",
         "freeze_panes":{"read":"GET [PROJECT_PREFIX]/state (docs.sheets[].freeze_panes)","edit":"POST [PROJECT_PREFIX]/apply with revision","example":{"op":"set_freeze_panes","sheet":"sheet-1","anchor":"B2"}},
+        "video_clip_labels":{"read":"GET [PROJECT_PREFIX]/video-clip-labels?revision=N[&label=rose][&kind=video]","edit":"POST [PROJECT_PREFIX]/apply","example":{"op":"set_clip_label","clips":["video:cutaway"],"label":"rose"}},
         "draw_find_similar":"GET [PROJECT_PREFIX]/draw-find-similar?revision=N&id=ID&by=CRITERION",
         "preview_draw_object_blend":"POST [PROJECT_PREFIX]/preview-draw-object-blend with revision, edit and optional board",
         "draw_scenes":{"stretch_preview":"GET [PROJECT_PREFIX]/draw-scene-stretch?revision=N&id=ID&frames=N[&frame=LOCAL]","read":"GET [PROJECT_PREFIX]/draw-scenes?revision=N[&id=ID][&step=previous|next]","preview":"GET [PROJECT_PREFIX]/symbols.svg?revision=N&frame=N","edits":"POST [PROJECT_PREFIX]/apply","example":{"op":"edit_draw_scene","edit":{"action":"create","id":"intro","name":"Intro","frames":12}}},
@@ -1545,6 +1546,7 @@ impl Studio {
                 | "mix-strip-preset"
                 | "monitor-filter-plan"
                 | "video-lanes"
+                | "video-clip-labels"
                 | "video-seek"
                 | "symbols"
                 | "draw-find-similar"
@@ -2261,6 +2263,28 @@ impl Studio {
                     text,
                     &export_filename(&info.filename, Some(track), extension),
                 )
+            }
+            "video-clip-labels" => {
+                let (revision, mut fields) = revision_query_fields(query, "Video clip labels")?;
+                let label = fields.remove("label");
+                let kind = fields.remove("kind");
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected clip label filter"));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let mut report = snapshot
+                    .document
+                    .read_clip_labels(label.as_deref(), kind.as_deref())
+                    .map_err(render_error)?;
+                report["revision"] = json!(revision);
+                Ok(json_reply(StatusCode::OK, report))
             }
             "video-lanes" => {
                 let revision = query

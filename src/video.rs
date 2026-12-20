@@ -1,6 +1,7 @@
 pub(super) mod adjustment;
 pub(crate) mod animation_exchange;
 pub(crate) mod captions;
+pub(crate) mod clip_labels;
 pub(crate) mod compositions;
 pub(crate) mod episode;
 pub(crate) mod episode_audio;
@@ -47,6 +48,8 @@ pub(super) const VERBS: &[&str] = &[
     "import-animation",
     "read-aaf",
     "read-timeline",
+    "read-clip-labels",
+    "set-clip-label",
     "preview-scene-detection",
     "apply-scene-detection",
     "point-track-frame",

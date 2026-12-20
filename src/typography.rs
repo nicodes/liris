@@ -786,6 +786,7 @@ impl Document {
             guide: false,
             locked: false,
             track_locked: false,
+            editorial_label: None,
             envelope: None,
             shape_cache: Default::default(),
             instance: None,

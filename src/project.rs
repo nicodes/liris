@@ -3157,6 +3157,15 @@ impl ProjectFile {
                         "Editing freeze panes requires an expected revision".into(),
                     ));
                 }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::SetClipLabel(_)))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Editing timeline clip labels requires an expected revision".into(),
+                    ));
+                }
                 if changes
                     .iter()
                     .any(|change| matches!(change, Change::EditPhotoCatalogFields { .. }))

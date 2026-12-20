@@ -10,6 +10,8 @@ use crate::Document;
 pub(crate) struct VideoLane<'a> {
     pub(crate) lane: usize,
     pub(crate) id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) label: Option<super::clip_labels::ClipLabel>,
     pub(crate) start: u32,
     pub(crate) end: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -32,7 +34,7 @@ impl Document {
         let mut value = json!({
             "frames":timeline.frames,"fps":timeline.fps,
             "sample_rate":self.audio.as_ref().map(|audio| audio.sample_rate),
-            "video":video,"audio":audio,
+            "video":video,"audio":audio,"label_palette":super::clip_labels::palette(),
         });
         if let Some(tracks) = &self.tracks {
             value["tracks"] = tracks.view();
@@ -95,6 +97,7 @@ impl Document {
             video.push(VideoLane {
                 lane,
                 id: &layer.id,
+                label: layer.editorial_label,
                 start: span.start,
                 end: span.end,
                 source_in,

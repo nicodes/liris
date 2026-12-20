@@ -26,6 +26,7 @@ pub use level_controls::{
     LevelCapture, LevelControl, LevelControlEdit, LevelLink, LevelProperty, MAX_LEVEL_CONTROL_ROWS,
     MAX_LEVEL_CONTROLS,
 };
+pub(crate) mod clip_labels;
 mod lanes;
 mod navigation;
 pub use navigation::{VideoSeekMatch, VideoSeekOptions, VideoSeekResult, VideoSeekTarget};
@@ -894,6 +895,9 @@ impl Document {
         };
         let edit = self.plan_linked_audio(index, span, None)?;
         self.layers[index].span = span;
+        if span.is_none() {
+            self.layers[index].editorial_label = None;
+        }
         self.apply_linked_audio(edit);
         Ok(())
     }

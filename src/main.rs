@@ -472,6 +472,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| video::proxy::describe(verb))
             .or_else(|| video::transcripts::describe(verb))
             .or_else(|| video::episode::describe(verb))
+            .or_else(|| video::clip_labels::describe(verb))
             .or_else(|| video::episode_audio::describe(verb))
             .or_else(|| video::speech::describe(verb))
             .or_else(|| video::episode_render::describe(verb))
@@ -4065,6 +4066,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "set_keep_area",
                 "set_key",
                 "set_span",
+                "set_clip_label",
                 "clear_span",
                 "move_span",
                 "split_layer",
@@ -5923,6 +5925,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Video && video::episode_audio::VERBS.contains(&input[0].as_str()) {
         return video::episode_audio::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Video && video::clip_labels::VERBS.contains(&input[0].as_str()) {
+        return video::clip_labels::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Video && video::episode::VERBS.contains(&input[0].as_str()) {
         return video::episode::run(&input[0], &input[1..]);

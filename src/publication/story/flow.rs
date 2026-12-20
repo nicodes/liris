@@ -210,6 +210,7 @@ fn append_paint(
         guide: false,
         locked: false,
         track_locked: false,
+        editorial_label: None,
     })
 }
 

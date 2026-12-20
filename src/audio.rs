@@ -132,6 +132,8 @@ struct Clip {
         skip_serializing_if = "Option::is_none"
     )]
     name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    editorial_label: Option<crate::timeline::clip_labels::ClipLabel>,
     asset: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retime_source: Option<String>,
@@ -173,6 +175,26 @@ struct Clip {
         skip_serializing_if = "Option::is_none"
     )]
     fade_out: Option<Fade>,
+}
+
+impl Audio {
+    pub(crate) fn clip_label_target(
+        &self,
+        id: &str,
+    ) -> Result<(usize, Option<crate::timeline::clip_labels::ClipLabel>), String> {
+        let index = self.clip_index(id)?;
+        let clip = &self.clips[index];
+        clip.require_unlocked()?;
+        Ok((index, clip.editorial_label))
+    }
+
+    pub(crate) fn set_clip_editorial_label(
+        &mut self,
+        index: usize,
+        label: Option<crate::timeline::clip_labels::ClipLabel>,
+    ) {
+        self.clips[index].editorial_label = label;
+    }
 }
 
 impl Clip {
@@ -449,6 +471,7 @@ impl WavPlacement {
             muted: false,
             locked: false,
             track_locked: false,
+            editorial_label: None,
             linked_layer: None,
             bwf,
             external_bounce: None,
@@ -802,6 +825,7 @@ impl Document {
                 muted: false,
                 locked: false,
                 track_locked: false,
+                editorial_label: None,
                 linked_layer: None,
                 bwf: None,
                 external_bounce: None,

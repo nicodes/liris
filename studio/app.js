@@ -852,7 +852,7 @@ function mount() {
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
       <button type="button" data-action="artwork-views-open" aria-haspopup="dialog"><span>Saved views…</span></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationPackageStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationPackageStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   ${pathEndpointsDialog()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
@@ -12058,11 +12058,225 @@ function setupVideoTracks() {
   })
 }
 
+let videoClipLabelSession
+const videoClipLabelPageSize = 12
+
+function videoClipLabelsDialog() {
+  return `<dialog id="video-clip-labels-dialog" aria-labelledby="video-clip-labels-title">
+    <div class="between"><h2 id="video-clip-labels-title">Timeline clip labels</h2>
+      <form method="dialog"><button type="submit">Close</button></form>
+    </div>
+    <form id="video-clip-labels-query">
+      <label>Find label <select name="label" autofocus></select></label>
+      <label>Clip kind <select name="kind"><option value="">Picture and sound</option><option value="video">Picture</option><option value="audio">Sound</option></select></label>
+      <button type="submit">Find clips</button>
+    </form>
+    <p id="video-clip-labels-status" role="status"></p>
+    <div class="video-label-actions">
+      <button type="button" data-label-action="previous">Previous match</button>
+      <button type="button" data-label-action="next">Next match</button>
+      <button type="button" data-label-action="pick">Pick all matches</button>
+    </div>
+    <div class="video-label-actions" aria-label="Match pages">
+      <button type="button" data-label-action="page-back">Previous page</button>
+      <button type="button" data-label-action="page-next">Next page</button>
+    </div>
+    <ul id="video-clip-labels-list" aria-label="Timeline label matches"></ul>
+    <form id="video-clip-labels-edit">
+      <label>Label for picked clips <select name="label"></select></label>
+      <button type="submit" class="cta">Apply label</button>
+    </form>
+    <p class="muted">Labels organize the timeline. Picture and sound stay unchanged.</p>
+  </dialog>`
+}
+
+function syncVideoClipLabels() {
+  const session = videoClipLabelSession
+  if (!session) return
+  if (mode!=='video' || projectPrefix!==session.prefix) {
+    $('#video-clip-labels-dialog').close()
+    return
+  }
+  if (!session.pending && session.result && session.result.revision!==doc.revision) {
+    session.result = null
+    session.picks.clear()
+    paintVideoClipLabels('The timeline changed. Find clips again to review the current revision.')
+  }
+}
+
+function paintVideoClipLabels(message='') {
+  const session = videoClipLabelSession
+  if (!session) return
+  const {result,picks,pending,page,cursor} = session
+  const count = result?.clips.length ?? 0
+  const first = page * videoClipLabelPageSize
+  const last = Math.min(count,first + videoClipLabelPageSize)
+  const choices = result?.clips.slice(first,last) ?? []
+  const eligible = result?.clips.filter(clip=>!clip.locked) ?? []
+  const available = Boolean(result && !pending && result.revision===doc.revision)
+  const navigable = result?.clips.filter(clip=>!clip.outside_picture_timeline) ?? []
+  const actions = $('#video-clip-labels-dialog')
+  const names = new Map(session.palette.map(label=>[label.id,label.name]))
+  const list = $('#video-clip-labels-list')
+  if (!message && result) message = count ? `${count} ${count===1?'match':'matches'} · ${picks.size} picked · ${first+1}–${last}` : 'No clips match this filter.'
+  if (cursor && result?.clips.some(clip=>clip.ref===cursor)) message += ` · At ${cursor}`
+  $('#video-clip-labels-status').textContent = message
+  list.replaceChildren(...choices.map(clip=>{
+    const row = document.createElement('li')
+    const pick = document.createElement('input')
+    pick.type = 'checkbox'
+    pick.checked = picks.has(clip.ref)
+    pick.disabled = !available || clip.locked
+    pick.setAttribute('aria-label',`Pick ${clip.name} (${clip.ref})`)
+    pick.dataset.clipLabelPick = clip.ref
+    const jump = document.createElement('button')
+    jump.type = 'button'
+    jump.dataset.clipLabelJump = clip.ref
+    jump.disabled = !available || Boolean(clip.outside_picture_timeline)
+    jump.textContent = clip.name
+    jump.title = clip.ref
+    jump.setAttribute('aria-label',`Go to ${clip.name} (${clip.ref})`)
+    if (cursor===clip.ref) jump.setAttribute('aria-current','true')
+    const details = document.createElement('span')
+    details.textContent = `${clip.kind==='video'?'V':'A'}${clip.lane} · ${videoSpanLabel({start:clip.start_frame,end:clip.end_frame})} · ${names.get(clip.label)||'Unlabelled'}${clip.locked?' · Locked':''}`
+    row.append(pick,jump,details)
+    return row
+  }))
+  const enable = (action, active)=>{actions.querySelector(`[data-label-action="${action}"]`).disabled = !available || !active}
+  enable('pick',eligible.length>0 && eligible.length<=128)
+  enable('page-back',page>0)
+  enable('page-next',last<count)
+  enable('previous',navigable.length)
+  enable('next',navigable.length)
+  $('#video-clip-labels-edit button').disabled = !available || !picks.size
+  for (const field of $('#video-clip-labels-query').elements) field.disabled = Boolean(pending)
+}
+
+async function readVideoClipLabels(session, picked) {
+  const form = $('#video-clip-labels-query')
+  const revision = doc.revision
+  const query = new URLSearchParams({revision})
+  if (form.elements.label.value) query.set('label',form.elements.label.value)
+  if (form.elements.kind.value) query.set('kind',form.elements.kind.value)
+  session.result = null
+  session.picks.clear()
+  session.pending = true
+  try {
+    paintVideoClipLabels('Reading saved clip labels…')
+    const result = await request(session.prefix+'/video-clip-labels?'+query,{cache:'no-store'})
+    if (session!==videoClipLabelSession) return
+    if (revision!==doc.revision || result.revision!==revision) throw Error('The timeline changed. Find clips again.')
+    session.result = result
+    session.page = Math.max(0,Math.floor(result.clips.findIndex(clip=>clip.ref===session.cursor)/videoClipLabelPageSize))
+    if (picked && result.clips.some(clip=>clip.ref===picked && !clip.locked)) session.picks.add(picked)
+    session.pending = false
+    paintVideoClipLabels()
+  } catch (error) {
+    if (session===videoClipLabelSession) {
+      session.pending = false
+      paintVideoClipLabels(error.message)
+    }
+  }
+}
+
+function setupVideoClipLabels() {
+  const dialog = $('#video-clip-labels-dialog'), query = $('#video-clip-labels-query'), edit = $('#video-clip-labels-edit')
+  $('#video-clip-labels-open').addEventListener('click',()=>{
+    if (mode!=='video' || busy || videoLanes.projection?.revision!==doc.revision) return
+    const palette = videoLanes.projection.label_palette ?? []
+    const selected = videoNavigationClip || (videoLayer()?.id ? 'video:'+videoLayer().id : null)
+    const current = videoLanes.items.get(selected)
+    const options = ()=>palette.map(label=>new Option(label.name,label.id))
+    query.elements.label.replaceChildren(new Option('All clips',''),new Option('Unlabelled','none'),...options())
+    edit.elements.label.replaceChildren(...options(),new Option('Clear label','none'))
+    query.elements.kind.value = ''
+    query.elements.label.value = current?.label ?? ''
+    edit.elements.label.value = current?.label ?? 'rose'
+    const session = {prefix:projectPrefix,palette,picks:new Set(),cursor:selected,page:0,result:null,pending:false}
+    videoClipLabelSession = session
+    dialog.showModal()
+    readVideoClipLabels(session,selected)
+  })
+  dialog.addEventListener('close',()=>{
+    videoClipLabelSession = null
+    focusControl($('#video-clip-labels-open')) || focusControl($('#video-lanes-summary'))
+  })
+  query.addEventListener('change',()=>{
+    const session = videoClipLabelSession
+    if (!session || session.pending) return
+    session.result = null
+    session.picks.clear()
+    paintVideoClipLabels('Find clips to review this label group.')
+  })
+  query.addEventListener('submit',event=>{
+    event.preventDefault()
+    const session = videoClipLabelSession
+    if (session && !session.pending) readVideoClipLabels(session)
+  })
+  dialog.addEventListener('change',event=>{
+    const reference = event.target.dataset.clipLabelPick
+    const session = videoClipLabelSession
+    if (!reference || !session?.result || session.pending) return
+    if (event.target.checked && session.picks.size<128) session.picks.add(reference)
+    else session.picks.delete(reference)
+    paintVideoClipLabels()
+    dialog.querySelector(`[data-clip-label-pick="${CSS.escape(reference)}"]`)?.focus({preventScroll:true})
+  })
+  dialog.addEventListener('click',async event=>{
+    const action = event.target.closest('[data-label-action]')?.dataset.labelAction
+    const jump = event.target.closest('[data-clip-label-jump]')?.dataset.clipLabelJump
+    const session = videoClipLabelSession, result = session?.result
+    if (!result || session.pending || result.revision !== doc.revision || (!jump && !action)) return
+    if (action==='pick') {
+      session.picks = new Set(result.clips.filter(clip=>!clip.locked).map(clip=>clip.ref))
+      paintVideoClipLabels()
+    } else if (action==='page-back' || action==='page-next') {
+      session.page += action==='page-back' ? -1 : 1
+      paintVideoClipLabels()
+    } else {
+      const clips = result.clips.filter(clip=>!clip.outside_picture_timeline)
+      const index = clips.findIndex(clip=>clip.ref===session.cursor)
+      const step = action==='previous'?-1:1
+      const clip = jump ? clips.find(clip=>clip.ref===jump)
+        : clips[index<0 ? (step<0 ? clips.length-1 : 0) : (index+step+clips.length)%clips.length]
+      if (!clip) return
+      session.pending = true
+      const selected = await navigateVideoLabelClip(clip,clip.start_frame,result.revision)
+      if (session!==videoClipLabelSession) return
+      session.pending = false
+      if (selected) {
+        session.cursor = clip.ref
+        await readVideoClipLabels(session,clip.ref)
+        dialog.querySelector(`[data-clip-label-jump="${CSS.escape(clip.ref)}"]`)?.focus({preventScroll:true})
+      } else syncVideoClipLabels()
+    }
+  })
+  edit.addEventListener('submit',async event=>{
+    event.preventDefault()
+    const session = videoClipLabelSession, revision = session?.result?.revision
+    if (!session?.picks.size || session.pending || revision!==doc.revision || busy) return
+    session.pending = true
+    const clips = [...session.picks], value = edit.elements.label.value
+    const change = {op:'set_clip_label',clips,label:value==='none'?null:value}
+    let error = ''
+    paintVideoClipLabels('Saving editorial labels…')
+    const saved = await apply([change],revision,message=>{error=message})
+    if (session!==videoClipLabelSession) return
+    session.pending = false
+    if (saved) await readVideoClipLabels(session,session.cursor)
+    else {
+      syncVideoClipLabels()
+      paintVideoClipLabels(error || 'The label change could not be saved.')
+    }
+  })
+}
+
 function videoLanesPanel() {
   return `<details id="video-lanes-view" hidden>
     <summary id="video-lanes-summary"><strong>Timeline lanes</strong><span id="video-lanes-count"></span></summary>
     <div class="video-lane-utilities">
       <button type="button" id="video-tracks-open" aria-haspopup="dialog">Tracks</button>
+      <button type="button" id="video-clip-labels-open" aria-haspopup="dialog">Clip labels…</button>
       <label class="video-lanes-zoom-control" for="video-lanes-zoom">Zoom<select id="video-lanes-zoom">
         <option value="1">Fit</option><option value="4">4×</option><option value="16">16×</option>
       </select></label>
@@ -12128,6 +12342,7 @@ function renderVideoLaneTicks(frames) {
 
 function renderVideoLanes(projection) {
   const {video, audio, frames, tracks} = projection
+  const labels = new Map((projection.label_palette ?? []).map(label=>[label.id,label]))
   $('#video-lanes-grid').toggleAttribute('data-saved-tracks',Boolean(tracks))
   const rowFocus=document.activeElement?.dataset.trackId
   const scroll = $('#video-lanes-scroll'), focused = document.activeElement?.closest('[data-video-lane-id]')
@@ -12166,15 +12381,16 @@ function renderVideoLanes(projection) {
             const range = videoSpanLabel({start, end})
             const source = Number.isInteger(item.source_in) && Number.isInteger(item.source_out)
               ? `Source ${videoSpanLabel({start:item.source_in, end:item.source_out}).toLowerCase()}` : ''
-            const description = [name, caption, range, source, linked, trackLocked?'Track locked':locked?'Clip locked':'',
+            const label = labels.get(item.label)
+            const description = [name, caption, range, source, linked, label && `Label: ${label.name}`, trackLocked?'Track locked':locked?'Clip locked':'',
               muted ? 'Muted' : '', visible === false ? 'Hidden' : ''].filter(Boolean).join(' · ')
             videoLanes.items.set(`${kind}:${id}`, item)
             const canEdit = kind === 'video' && !locked && !trackLocked && !itemLocked(linkedAudioForLayer(id))
-            return `<button type="button" class="video-lane-clip${linked_layer ? ' linked' : ''}${muted || visible === false ? ' subdued' : ''}"
+            return `<button type="button" class="video-lane-clip${label?' has-clip-label':''}${linked_layer ? ' linked' : ''}${muted || visible === false ? ' subdued' : ''}"
               data-video-lane-kind="${kind}" data-video-lane-id="${escape(id)}"
               ${canEdit ? 'data-video-span-editable aria-description="Drag the clip to move it, or an edge to trim. Use Layer timing for keyboard edits."' : ''}
               aria-label="${escape(description)}" title="${escape(description)}"
-              style="--clip-start:${videoLanePosition(start, frames)}%;--clip-width:${videoLanePosition(end - start, frames)}%">
+              style="--clip-start:${videoLanePosition(start, frames)}%;--clip-width:${videoLanePosition(end - start, frames)}%${label?`;--editorial-label:${label.color}`:''}">
               ${canEdit ? '<span data-video-span-grip="start" aria-hidden="true"></span>' : ''}
               <span class="video-lane-clip-name">${escape(name)}</span>
               ${canEdit ? '<span data-video-span-grip="end" aria-hidden="true"></span>' : ''}
@@ -12293,6 +12509,7 @@ function syncVideoLanes() {
   const revision = doc?.revision, fresh = videoLanes.projection?.revision === revision
   $('#video-navigation-track').disabled = !available || !fresh
   panel.hidden = !available
+  syncVideoClipLabels()
   if (available && !videoLanes.initialized) {
     videoLanes.initialized = true
     panel.open = !matchMedia('(max-height: 500px)').matches
@@ -12303,6 +12520,7 @@ function syncVideoLanes() {
     endVideoSpanGesture('The timeline changed. Try the timing edit again.', true)
   }
   const failed = videoLanes.failed?.revision === revision ? videoLanes.failed : null
+  $('#video-clip-labels-open').disabled = !fresh
   panel.toggleAttribute('data-stale', !fresh)
   $('#video-lanes-retry').hidden = !failed
   if (!fresh && !failed && videoLanes.read?.revision !== revision) readVideoLanes(revision)
@@ -12338,17 +12556,23 @@ async function activateVideoLane(event) {
   if (!item) return
   const frame = event.detail ? Math.max(item.start, Math.min(item.end - 1,
     videoLanePointerFrame(event, track, projection.frames))) : item.start
+  await navigateVideoLabelClip({kind,id,linked_layer:item.linked_layer},frame,projection.revision)
+}
+
+async function navigateVideoLabelClip(item,frame,revision) {
+  const {kind,id} = item
   const layer = kind === 'video' ? id : item.linked_layer
+  if (mode!=='video' || doc.revision!==revision || busy || drag || !doc.timeline || frame>=doc.timeline.frames) return false
   if (!layer) {
     videoNavigationClip = `${kind}:${id}`
     seekVideo(frame)
-    return
+    return true
   }
-  if (!layers.has(layer)) return
+  if (!layers.has(layer)) return false
   if (doc.selection !== layer) {
     stopVideo(false)
-    if (!await apply([{op: 'select', id: layer}], projection.revision)) return
-    if (mode !== 'video' || doc.selection !== layer || doc.revision !== projection.revision + 1) return
+    if (!await apply([{op: 'select', id: layer}], revision)) return false
+    if (mode !== 'video' || doc.selection !== layer || doc.revision !== revision + 1) return false
   }
   if (focusedGroup) {
     focusedGroup = null
@@ -12357,6 +12581,7 @@ async function activateVideoLane(event) {
   videoNavigationClip = kind === 'audio' ? `audio:${id}` : undefined
   seekVideo(frame)
   syncVideoLaneSelection()
+  return true
 }
 
 let videoSpanGesture, suppressVideoLaneClick = false
@@ -12602,6 +12827,7 @@ function setupVideoSpanGestures(scroll) {
 
 
 function setupVideoLanes() {
+  setupVideoClipLabels()
   setupVideoTracks()
   const panel = $('#video-lanes-view'), scroll = $('#video-lanes-scroll')
   setupVideoSpanGestures(scroll)
