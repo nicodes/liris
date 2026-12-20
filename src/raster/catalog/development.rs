@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Document, JPEG_DEFAULT_QUALITY, JPEG_MAX_BYTES, jpeg_render::encode_jpeg, present};
 
 use super::{
-    Optics, Photo, PhotoOpticsEdit, PhotoToneCurve, digest,
+    Crop, Optics, Photo, PhotoCatalogCropEdit, PhotoOpticsEdit, PhotoToneCurve, digest,
     local_masks::{LocalExposure, PhotoLocalMask, optional_masks, validate_masks},
 };
 use crate::raster::{Image, MAX_RASTER_EDIT_PIXELS, decode_rgba, dng, encode_image};
@@ -84,6 +84,12 @@ pub struct PhotoDevelopmentEdit {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) optics: Option<PhotoOpticsEdit>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) crop: Option<PhotoCatalogCropEdit>,
 }
 
 struct EffectiveDevelopment<'a> {
@@ -91,6 +97,7 @@ struct EffectiveDevelopment<'a> {
     masks: &'a [PhotoLocalMask],
     curve: Option<&'a PhotoToneCurve>,
     optics: Optics,
+    crop: Option<Crop>,
 }
 
 impl PhotoDevelopmentEdit {
@@ -100,7 +107,8 @@ impl PhotoDevelopmentEdit {
             || self.tint.is_some()
             || self.masks.is_some()
             || self.master_curve.is_some()
-            || self.optics.is_some();
+            || self.optics.is_some()
+            || self.crop.is_some();
         if let Some(reset) = self.reset {
             if !reset || has_controls {
                 return Err("photo development reset must be true and supplied by itself".into());
@@ -110,11 +118,12 @@ impl PhotoDevelopmentEdit {
                 masks: &[],
                 curve: None,
                 optics: Optics::default(),
+                crop: None,
             });
         }
         if !has_controls {
             return Err(
-                "photo development requires an exposure, temperature, tint, masks, a master curve, optics or reset".into(),
+                "photo development requires an exposure, temperature, tint, masks, a master curve, optics, a crop or reset".into(),
             );
         }
         let current = photo.development.unwrap_or(Development::NEUTRAL);
@@ -133,11 +142,15 @@ impl PhotoDevelopmentEdit {
             .filter(|curve| !curve.is_empty());
         let optics = photo.optics.unwrap_or_default();
         let optics = self.optics.map_or(Ok(optics), |edit| edit.apply(optics))?;
+        let crop = self
+            .crop
+            .map_or(Ok(photo.crop), |edit| edit.resolve(photo.source_size()))?;
         Ok(EffectiveDevelopment {
             global: next,
             masks,
             curve,
             optics,
+            crop,
         })
     }
 }
@@ -163,21 +176,23 @@ impl Document {
             masks,
             curve,
             optics,
+            crop,
         } = *settings;
-        let pixels = u64::from(photo.width) * u64::from(photo.height);
+        let [width, height] = photo.source_size();
         *work = work
-            .checked_add(pixels * (1 + optics.passes()))
+            .checked_add(photo.render_cost(optics, crop))
             .filter(|&total| total <= MAX_RASTER_EDIT_PIXELS)
             .ok_or_else(|| {
                 format!("photo development exceeds the {MAX_RASTER_EDIT_PIXELS} pixel batch limit")
             })?;
-        let local = LocalExposure::new(photo.width, photo.height, masks, mask_work)?;
+        let local = LocalExposure::new(width, height, masks, mask_work)?;
         let base = self
             .assets
             .image(photo.source_digest())
             .ok_or("missing original photo PNG")?;
         if global == Development::NEUTRAL
             && optics == Optics::default()
+            && crop.is_none()
             && local.is_empty()
             && curve.is_none_or(PhotoToneCurve::is_identity)
         {
@@ -187,6 +202,7 @@ impl Document {
             && photo.local_masks == masks
             && photo.master_curve.as_ref() == curve
             && photo.optics.unwrap_or_default() == optics
+            && photo.crop == crop
         {
             return self
                 .assets
@@ -210,7 +226,7 @@ impl Document {
             let (_, _, mut rgba) = decode_rgba(&base.png, true)?;
             dng::adjust_rgba_local(
                 &mut rgba,
-                (photo.width, photo.height),
+                (width, height),
                 global.exposure,
                 global.temperature,
                 global.tint,
@@ -219,8 +235,13 @@ impl Document {
             )?;
             rgba
         };
-        let rgba = optics.render(rgba, photo.width, photo.height)?;
-        encode_image(photo.width, photo.height, rgba)
+        let rgba = optics.render(rgba, width, height)?;
+        if let Some(crop) = crop {
+            let [width, height] = crop.result_size();
+            encode_image(width, height, crop.extract(&rgba)?)
+        } else {
+            encode_image(width, height, rgba)
+        }
     }
 
     pub(crate) fn develop_photo(
@@ -237,12 +258,17 @@ impl Document {
         let curve = settings.curve.cloned();
         let global = settings.global;
         let optics = settings.optics;
+        let crop = settings.crop;
         let asset = digest(&image.png);
         let source = photo.source_digest().to_owned();
+        let (width, height) = (image.width, image.height);
         self.assets.insert(asset.clone(), image);
         let photo = &mut self.photo_library.photos[index];
         photo.source_asset = (source != asset).then_some(source);
         photo.asset = asset;
+        photo.width = width;
+        photo.height = height;
+        photo.crop = crop;
         photo.local_masks = masks;
         photo.master_curve = curve;
         photo.development = (global != Development::NEUTRAL).then_some(global);
@@ -384,6 +410,119 @@ mod tests {
 
     fn photo(doc: &Document) -> Value {
         doc.inspect()["photo_library"]["photos"][0].clone()
+    }
+
+    #[test]
+    fn catalog_crop_extracts_exact_rgba_and_keeps_virtual_copy_source_coordinates() {
+        let mut doc = Document::new(30, 30).unwrap();
+        let data = (0..77)
+            .flat_map(|i| [i as u8, 100, 75, 20 + (i as u8) * 3])
+            .collect::<Vec<_>>();
+        let input = encode_png(11, 7, data).unwrap();
+        doc.edit(&[add("shot", &input)]).unwrap();
+        let original = doc
+            .export_photo("shot", PhotoExportFormat::Png, None)
+            .unwrap();
+        let (_, _, pixels) = decode_rgba(&original, true).unwrap();
+        let crop = json!({"crop":{"x":2,"y":1,"width":5,"height":3}});
+        let preview = doc.preview_development(patch(crop.clone())).unwrap();
+        let (w, h, cropped) = decode_rgba(&preview, true).unwrap();
+        assert_eq!((w, h), (5, 3));
+        assert_eq!(
+            cropped,
+            pixels
+                .chunks_exact(44)
+                .skip(1)
+                .take(3)
+                .flat_map(|row| row[8..28].iter().copied())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            doc.export_photo("shot", PhotoExportFormat::Png, None)
+                .unwrap(),
+            original
+        );
+        doc.edit(&[edit(crop),json!({"op":"create_virtual_copy","source":"shot","id":"variant","name":"Different frame"}),
+            json!({"op":"place_photo","id":"variant","layer":"placed"})]).unwrap();
+        let saved = photo(&doc);
+        assert_eq!(saved["crop"]["source_size"], json!([11, 7]));
+        assert_eq!(saved["width"], 5);
+        assert_eq!(saved["height"], 3);
+        let placed = doc.inspect()["layers"][0].clone();
+        assert_eq!(placed["raster"]["asset"], saved["asset"]);
+        assert_eq!(placed["width"], 5.0);
+        assert_eq!(placed["height"], 3.0);
+        let mut doc: Document = serde_json::from_slice(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert_eq!(
+            doc.export_photo("variant", PhotoExportFormat::Png, None)
+                .unwrap(),
+            preview
+        );
+        doc.edit(&[edit(json!({"crop":{"reset":true}}))]).unwrap();
+        assert_eq!(
+            doc.export_photo("shot", PhotoExportFormat::Png, None)
+                .unwrap(),
+            original
+        );
+        assert_eq!(
+            doc.export_photo("variant", PhotoExportFormat::Png, None)
+                .unwrap(),
+            preview
+        );
+        assert_eq!(photo(&doc)["width"], 11);
+        for rect in [
+            json!({"x":4294967295_u32,"y":0,"width":2,"height":1}),
+            json!({"x":9,"y":0,"width":3,"height":1}),
+            json!({"x":0,"y":0,"width":0,"height":1}),
+            json!({"reset":false}),
+        ] {
+            assert!(doc.edit(&[edit(json!({"crop":rect}))]).is_err());
+        }
+        assert_eq!(
+            doc.export_photo("shot", PhotoExportFormat::Png, None)
+                .unwrap(),
+            original
+        );
+    }
+
+    #[test]
+    fn a_crop_keeps_masks_in_full_source_coordinates_and_applies_after_optics() {
+        let mut doc = Document::new(20, 16).unwrap();
+        let source = encode_png(
+            17,
+            13,
+            (0..221)
+                .flat_map(|i| [50 + (i % 80) as u8, 45, 25, 255])
+                .collect(),
+        )
+        .unwrap();
+        doc.edit(&[
+            add("shot", &source),
+            edit(json!({"optics":{"distortion":-30}})),
+            edit(json!({"crop":{"x":2,"y":3,"width":9,"height":5}})),
+        ])
+        .unwrap();
+        let masks = json!([{"id":"local","name":"Shade","exposure":0.6,"components":[
+            {"kind":"linear","start":[0.75,0],"end":[1,0]}]}]);
+        let full = doc
+            .preview_development(patch(json!({"crop":{"reset":true},"masks":masks})))
+            .unwrap();
+        let crop = doc
+            .preview_development(patch(json!({"masks":masks})))
+            .unwrap();
+        let (_, _, full) = decode_rgba(&full, true).unwrap();
+        let (_, _, cropped) = decode_rgba(&crop, true).unwrap();
+        assert_eq!(
+            cropped,
+            full.chunks_exact(68)
+                .skip(3)
+                .take(5)
+                .flat_map(|row| row[8..44].iter().copied())
+                .collect::<Vec<_>>()
+        );
+        doc.edit(&[edit(json!({"masks":masks}))]).unwrap();
+        assert_eq!(photo(&doc)["optics"]["distortion"], -30.0);
+        assert_eq!(photo(&doc)["crop"]["rect"]["x"], 2);
     }
 
     #[test]

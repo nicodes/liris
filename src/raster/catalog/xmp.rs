@@ -444,6 +444,7 @@ impl Document {
                         masks: None,
                         master_curve: None,
                         optics: None,
+                        crop: None,
                     },
                     pixels,
                     &mut work.mask_work,

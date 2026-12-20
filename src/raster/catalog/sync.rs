@@ -105,7 +105,7 @@ impl Document {
                 }
             }
             if !patch.is_empty() {
-                pixels += u64::from(photo.width) * u64::from(photo.height);
+                pixels += photo.render_cost(photo.optics.unwrap_or_default(), photo.crop);
                 if pixels > MAX_RASTER_EDIT_PIXELS {
                     return Err(format!(
                         "Photo catalog sync exceeds the {MAX_RASTER_EDIT_PIXELS} pixel batch limit"
@@ -116,7 +116,8 @@ impl Document {
                 } else {
                     &photo.local_masks
                 };
-                LocalExposure::new(photo.width, photo.height, masks, &mut mask_work)?;
+                let [width, height] = photo.source_size();
+                LocalExposure::new(width, height, masks, &mut mask_work)?;
                 patch.insert("id".into(), json!(target));
                 // Use the ordinary development patch decoder so future unselected fields are omitted.
                 edits.push(

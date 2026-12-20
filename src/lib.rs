@@ -280,12 +280,12 @@ pub use raster::{
     PHOTO_MAX_MASK_WORK, PHOTO_MAX_NAME_CHARS, PHOTO_MAX_PHOTOS, PHOTO_MAX_TONE_POINTS,
     PHOTO_PRINT_MAX_CELLS, PHOTO_PRINT_MAX_PAGES, PHOTO_PRINT_MAX_TEMPLATES,
     PHOTO_PRINT_TEMPLATE_MAX_BYTES, PHOTO_XMP_MAX_BYTES, PHOTO_XMP_MAX_TARGETS,
-    PNG_IMPORT_MAX_BYTES, PNG_MAX_FOOTAGE_ASSETS, PNG_MAX_STATIC_ASSETS, PhotoDevelopmentEdit,
-    PhotoExportFormat, PhotoLocalMask, PhotoOpticsEdit, PhotoPrintCell, PhotoPrintEdit,
-    PhotoPrintFit, PhotoPrintLayout, PhotoPrintMargins, PhotoPrintPaper, PhotoPrintRect,
-    PhotoPrintSettings, PhotoPrintStack, PhotoPrintTemplate, PhotoQuery, PhotoToneCurve,
-    PhotoXmpEdit, PhotoXmpScope, SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS,
-    SEQUENCE_MIN_FRAMES,
+    PNG_IMPORT_MAX_BYTES, PNG_MAX_FOOTAGE_ASSETS, PNG_MAX_STATIC_ASSETS, PhotoCatalogCropEdit,
+    PhotoDevelopmentEdit, PhotoExportFormat, PhotoLocalMask, PhotoOpticsEdit, PhotoPrintCell,
+    PhotoPrintEdit, PhotoPrintFit, PhotoPrintLayout, PhotoPrintMargins, PhotoPrintPaper,
+    PhotoPrintRect, PhotoPrintSettings, PhotoPrintStack, PhotoPrintTemplate, PhotoQuery,
+    PhotoToneCurve, PhotoXmpEdit, PhotoXmpScope, SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES,
+    SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
 };
 pub use raster::{
     PHOTO_FIELD_CAPTION_LIMIT, PHOTO_FIELD_KEYWORD_LIMIT, PHOTO_FIELD_TEXT_LIMIT,

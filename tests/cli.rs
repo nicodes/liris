@@ -43600,3 +43600,63 @@ fn audio_mixer_thinning_is_guarded_and_undoes_and_redoes_as_one_edit() {
     ]);
     assert_eq!(read("read-mixer")["tracks"], thinned_mix["tracks"]);
 }
+
+#[test]
+fn photo_catalog_crop_cli_requires_revision_and_round_trips_raw_source_size() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    photo(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    fs::write(workspace.0.join("source.dng"), support::tiny_linear_dng()).unwrap();
+    photo(&["add-photo", PROJECT, "frame", "source.dng"]);
+    let original = photo(&["photos", PROJECT])["photos"][0].clone();
+    let (w, h) = (
+        original["width"].as_u64().unwrap(),
+        original["height"].as_u64().unwrap(),
+    );
+    assert!(w >= 2 && h >= 2);
+    let opts = ["--crop", "1,0,1,1"];
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    photo(
+        &[
+            &["preview-development", PROJECT, "frame", "preview.png"][..],
+            &opts,
+            &["--if-revision", "1"],
+        ]
+        .concat(),
+    );
+    let edit = [&["develop", PROJECT, "frame"][..], &opts].concat();
+    workspace.workspace_fails("photo", &edit);
+    workspace.workspace_fails(
+        "photo",
+        &[edit.as_slice(), &["--if-revision", "0"]].concat(),
+    );
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    photo(&[edit.as_slice(), &["--if-revision", "1"]].concat());
+    photo(&[
+        "export-photo",
+        PROJECT,
+        "frame",
+        "export.png",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(
+        fs::read(workspace.0.join("preview.png")).unwrap(),
+        fs::read(workspace.0.join("export.png")).unwrap()
+    );
+    assert_eq!(
+        photo(&["photos", PROJECT])["photos"][0]["crop"]["source_size"],
+        json!([w, h])
+    );
+    photo(&[
+        "develop",
+        PROJECT,
+        "frame",
+        "--clear-crop",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(photo(&["photos", PROJECT])["photos"][0], original);
+    photo(&["undo", PROJECT, "--if-revision", "3"]);
+    assert_eq!(photo(&["photos", PROJECT])["photos"][0]["width"], 1);
+}

@@ -4988,3 +4988,13 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #photo-catalog-optics[open]>:not(summary){margin-top:6px}
 #photo-catalog-optics label{display:grid;gap:3px;min-width:0;font-size:11px;color:var(--muted)}
 #photo-catalog-optics input{width:100%;min-width:0;padding:4px 6px;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:4px}
+
+#photo-catalog-crop{min-width:0;padding:7px;border:1px solid var(--line);border-radius:6px}
+#photo-catalog-crop summary{cursor:pointer;font-size:12px;font-weight:650}
+#photo-catalog-crop[open]>:not(summary){margin-top:6px}
+#photo-catalog-crop label{display:grid;gap:3px;min-width:0;font-size:11px;color:var(--muted)}
+#photo-catalog-crop :is(input,select){width:100%;min-width:0;padding:4px 6px;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:4px}
+#photo-crop-fit{align-self:end}
+#photo-crop-overlay{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);touch-action:none;cursor:crosshair}
+.photo-crop-shade{fill:#0008}
+.photo-crop-outline{fill:none;stroke:#fff;stroke-width:1.5;stroke-dasharray:4 2;vector-effect:non-scaling-stroke}

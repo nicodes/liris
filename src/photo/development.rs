@@ -20,6 +20,13 @@ pub(crate) fn help() -> Value {
         "dng":"Classic TIFF DNG with a single full-image directory, uncompressed stripped 16-bit unsigned RGB LinearRaw or one of four Bayer layouts, standard orientation, black and white levels, ColorMatrix1 and AsShotNeutral. Dimensions 2–16,384 per axis and at most 9 million pixels. Other RAW formats are outside scope.",
         "privacy":"DNG imports embed the original file, including its metadata, in the saved project. Photo queries, inspect and Studio assets expose only normalized PNGs or digests.",
         "limits":{"maximum_batch_import_bytes":liris::PHOTO_IMPORT_MAX_BATCH_BYTES,"maximum_project_bytes":liris::MAX_FILE_BYTES},
+        "crop":{
+            "input":"--crop X,Y,WIDTH,HEIGHT in integer pixels. Use --clear-crop to preview or restore the full frame without removing other adjustments.",
+            "coordinates":"Half-open rectangle relative to the top-left of the full developed canvas, after manual optics. Masks remain in original source coordinates.",
+            "behavior":"No scaling or rotation. The saved width/height refer to the committed result. Crop metadata records the retained source size. Future placement, exports and print use the result.",
+            "example":[16,9,87,67],
+            "revision":"Pass --if-revision when saving or clearing the crop."
+        },
         "optics":{
             "controls":{
                 "distortion":{"minimum":-100,"maximum":100,"default":0},
@@ -55,6 +62,7 @@ pub(crate) fn help() -> Value {
             "develop":{"op":"develop_photo","id":"frame","exposure":1.25,"temperature":7200,"tint":-12},
             "masks":{"op":"develop_photo","id":"frame","masks":[{"id":"sky","name":"Sky","exposure":-1,"components":[{"kind":"linear","start":[0,0],"end":[0,0.6]}]}]},
             "curve":{"op":"develop_photo","id":"frame","master_curve":[[0,0],[0.25,0.35],[1,1]]},
+            "crop":{"op":"develop_photo","id":"frame","crop":{"x":16,"y":9,"width":87,"height":67}},
             "optics":{"op":"develop_photo","id":"frame","optics":{"distortion":-35,"vignetting":45}},
             "reset":{"op":"develop_photo","id":"frame","reset":true}
         }
@@ -72,6 +80,8 @@ pub(crate) fn options() -> Vec<Value> {
         json!({"name":"--clear-master-curve","type":"switch","required":false,"conflicts_with":["--reset","--master-curve"]}),
         json!({"name":"--distortion","type":"number","minimum":-100,"maximum":100,"required":false,"conflicts_with":["--reset-optics"]}),
         json!({"name":"--vignetting","type":"number","minimum":-100,"maximum":100,"required":false,"conflicts_with":["--reset-optics"]}),
+        json!({"name":"--crop","type":"x,y,width,height-integer-pixels","required":false,"conflicts_with":["--clear-crop","--reset"]}),
+        json!({"name":"--clear-crop","type":"switch","required":false,"conflicts_with":["--crop","--reset"]}),
         json!({"name":"--reset-optics","type":"switch","required":false,"conflicts_with":["--distortion","--vignetting"]}),
         json!({"name":"--reset","type":"switch","required":false,"exclusive":true}),
     ]
@@ -81,7 +91,11 @@ pub(crate) fn revision_index(args: &[String], mut index: usize) -> Option<usize>
     while let Some(option) = args.get(index).map(String::as_str) {
         match option {
             "--if-revision" => return Some(index),
-            "--reset" | "--clear-masks" | "--clear-master-curve" | "--reset-optics" => index += 1,
+            "--reset"
+            | "--clear-masks"
+            | "--clear-master-curve"
+            | "--reset-optics"
+            | "--clear-crop" => index += 1,
             _ => index += 2,
         }
     }
@@ -129,11 +143,16 @@ fn patch(id: &str, flags: &[String]) -> Result<PhotoDevelopmentEdit> {
                 "--temperature" => "temperature",
                 "--masks" | "--clear-masks" => "masks",
                 "--master-curve" | "--clear-master-curve" => "master_curve",
+                "--crop" | "--clear-crop" => "crop",
                 "--reset" => return Err("--reset must be used alone".into()),
                 _ => return Err(format!("Unknown development option {flag}")),
             };
             if patch.get(field).is_some() {
                 return Err(format!("Repeated or conflicting development option {flag}"));
+            }
+            if flag == "--clear-crop" {
+                patch[field] = json!({"reset":true});
+                continue;
             }
             if matches!(flag, "--clear-masks" | "--clear-master-curve") {
                 patch[field] = json!([]);
@@ -161,6 +180,15 @@ fn patch(id: &str, flags: &[String]) -> Result<PhotoDevelopmentEdit> {
                         .map_err(|error| format!("Invalid photo master curve JSON: {error}"))?;
                     json!(curve)
                 }
+                "--crop" => {
+                    let values=value.split(',').map(|part|part.trim().parse::<u32>()
+                        .map_err(|_|"--crop requires X,Y,WIDTH,HEIGHT as nonnegative integer pixels"))
+                        .collect::<std::result::Result<Vec<_>,_>>()?;
+                    let [x, y, width, height] = values.as_slice() else {
+                        return Err("--crop requires X,Y,WIDTH,HEIGHT".into());
+                    };
+                    json!({"x":x,"y":y,"width":width,"height":height})
+                }
                 "--masks" => {
                     let bytes =
                         crate::read_source(value, MASK_INPUT_MAX_BYTES, "Photo masks JSON")?;
@@ -179,6 +207,7 @@ pub(crate) fn requires_revision(change: &Value) -> bool {
     change["op"] == "develop_photo"
         && (change.get("master_curve").is_some()
             || change.get("optics").is_some()
+            || change.get("crop").is_some()
             || change["masks"].as_array().is_some_and(|masks| {
                 masks
                     .iter()

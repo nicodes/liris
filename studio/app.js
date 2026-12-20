@@ -20299,7 +20299,8 @@ function syncPhotoLocalMasks(session,photo,blocked) {
 
 function photoMaskOverlay(session,photo) {
   const svg=$('#photo-develop-mask-overlay'), frame=svg.parentElement, part=photoMaskPart(session,photo)
-  const visible=Boolean(photo && part && session.handles && !session.original && !photoOpticsValues(session,photo).distortion &&
+  const visible=Boolean(photo && part && session.handles && !session.original && !session.cropFrame &&
+    !photoIsCropped(session,photo) && !photoOpticsValues(session,photo).distortion &&
     $('#photo-develop-masks').open)
   svg.toggleAttribute('hidden',!visible)
   if (!visible) return
@@ -20422,7 +20423,7 @@ function setupPhotoLocalMasks() {
     const handle=event.target.dataset.photoMaskHandle, session=photoDevelopSession
     if (!handle || event.button!==0 || !session || session.applying || session.revision!==doc.revision) return
     event.preventDefault()
-    const previous={masks:session.masks&&structuredClone(session.masks),curve:session.curve,optics:session.optics,reset:session.reset,patch:{...session.patch}}
+    const previous={masks:session.masks&&structuredClone(session.masks),curve:session.curve,optics:session.optics,crop:session.crop,reset:session.reset,patch:{...session.patch}}
     session.maskDrag={id:event.pointerId,handle,previous,moved:false}
     overlay.setPointerCapture(event.pointerId)
   })
@@ -20479,15 +20480,17 @@ function expandPhotoDevelopReset(session) {
   session.masks=[]
   session.curve=[]
   session.optics={reset:true}
+  session.crop={reset:true}
   session.reset=false
 }
 
 function reviewPhotoDevelopRevision(session,photo) {
-  if (photoMaskConflict(session,photo) || photoCurveConflict(session,photo) || photoCatalogOpticsConflict(session,photo)) return false
+  if (photoMaskConflict(session,photo) || photoCurveConflict(session,photo) || photoCatalogOpticsConflict(session,photo) || photoCropConflict(session,photo)) return false
   session.revision=doc.revision
   session.maskBase=photoMasksSignature(photo)
   session.curveBase=photoCurveSignature(photo)
   session.opticsBase=savedPhotoOptics(photo)
+  session.cropBase=photoCropSignature(photo)
   return true
 }
 
@@ -20651,13 +20654,175 @@ function setupPhotoCatalogOptics() {
   })
 }
 
+const photoCropFields={x:'Left (px)',y:'Top (px)',width:'Width (px)',height:'Height (px)'}
+const photoFullSize=photo=>photo?.crop?.source_size ?? [photo?.width ?? 1,photo?.height ?? 1]
+const photoCropSignature=photo=>JSON.stringify(photo?.crop?.rect ?? null)
+
+function photoCropRect(session,photo) {
+  const [width,height]=photoFullSize(photo)
+  const crop=session.reset || session.crop?.reset ? undefined : session.crop ?? photo?.crop?.rect
+  return crop ?? {x:0,y:0,width,height}
+}
+
+function photoIsCropped(session,photo) {
+  const [width,height]=photoFullSize(photo)
+  const crop=photoCropRect(session,photo)
+  return crop.width!==width || crop.height!==height || crop.x!==0 || crop.y!==0
+}
+
+function photoCropProblem(rect,photo) {
+  if (!rect || rect.reset) return ''
+  const [width,height]=photoFullSize(photo)
+  return Object.values(rect).some(value=>!Number.isSafeInteger(value)) ||
+    rect.x<0 || rect.y<0 || rect.width<1 || rect.height<1 ||
+    rect.x+rect.width>width || rect.y+rect.height>height
+    ? 'Use a positive whole-pixel rectangle inside the full developed frame.' : ''
+}
+
+function photoCropConflict(session,photo) {
+  return (session.reset || session.crop!==undefined) && session.cropBase!==photoCropSignature(photo)
+}
+
+function photoCatalogCropEditor() {
+  return `<details id="photo-catalog-crop"><summary>Crop photo</summary>
+    <p class="muted" id="photo-crop-frame-info"></p>
+    <div class="photo-local-grid">${Object.entries(photoCropFields).map(([key,label])=>`
+      <label>${label}<input id="photo-crop-${key}" data-crop-field="${key}" type="number"
+        min="${key==='width'||key==='height'?1:0}" step="1"></label>`).join('')}
+    </div>
+    <div class="photo-local-grid">
+      <label>Fit aspect inside selection<select id="photo-crop-ratio">
+        <option value="1,1">Square</option><option value="4,3">4:3</option><option value="3,4">3:4</option><option value="16,9">16:9</option>
+      </select></label>
+      <button type="button" id="photo-crop-fit">Fit aspect</button>
+    </div>
+    <div class="photo-local-mask-actions">
+      <button type="button" id="photo-crop-frame-toggle" aria-pressed="false">Edit on full frame</button>
+      <button type="button" id="photo-crop-reset">Clear crop</button>
+    </div>
+    <p class="muted">Crop after optics without scaling. Clear crop restores the outside pixels and keeps the other adjustments.</p>
+  </details>`
+}
+
+function syncPhotoCatalogCrop(session,photo,blocked,frameReady) {
+  const [width,height]=photoFullSize(photo), crop=photoCropRect(session,photo)
+  for (const [key,value] of Object.entries(crop)) {
+    const input=$('#photo-crop-'+key)
+    input.max=key==='x'?width-1:key==='y'?height-1:key==='width'?width:height
+    if (input!==document.activeElement) input.value=Number.isFinite(value)?String(value):''
+    input.disabled=blocked
+  }
+  $('#photo-crop-frame-info').textContent=`Full developed frame ${width} × ${height} px. Measure from its top-left.`
+  const toggle=$('#photo-crop-frame-toggle')
+  toggle.textContent=session.cropFrame?'Review cropped result':'Edit on full frame'
+  toggle.setAttribute('aria-pressed',String(Boolean(session.cropFrame)))
+  toggle.disabled=blocked
+  $('#photo-crop-reset').disabled=blocked || !photoIsCropped(session,photo)
+  $('#photo-crop-ratio').disabled=$('#photo-crop-fit').disabled=blocked || Boolean(photoCropProblem(crop,photo))
+  const svg=$('#photo-crop-overlay'), image=$('#photo-develop-image')
+  const visible=Boolean(photo && session.cropFrame && frameReady && image.complete &&
+    image.naturalWidth===width && image.naturalHeight===height && !blocked)
+  svg.toggleAttribute('hidden',!visible)
+  if (!visible) return
+  const frame=svg.parentElement,scale=Math.min(frame.clientWidth/width,frame.clientHeight/height)
+  if (!(scale>0)) return
+  Object.assign(svg.style,{width:`${width*scale}px`,height:`${height*scale}px`})
+  svg.setAttribute('viewBox',`0 0 ${width} ${height}`)
+  const drawn=session.cropDrag?.draft ?? (photoCropProblem(crop,photo)?null:crop)
+  svg.replaceChildren()
+  if (drawn) {
+    const {x,y,width:w,height:h}=drawn
+    const shade=svgEl('path',{d:`M0 0 H${width} V${height} H0 Z M${x} ${y} h${w} v${h} h${-w} Z`,
+      'fill-rule':'evenodd',class:'photo-crop-shade'})
+    svg.append(shade,svgEl('rect',{x,y,width:w,height:h,class:'photo-crop-outline'}))
+  }
+}
+
+function setupPhotoCatalogCrop() {
+  const panel=$('#photo-catalog-crop'), overlay=$('#photo-crop-overlay')
+  const edit=change=>{
+    const session=photoDevelopSession,photo=session&&libraryPhoto(session.id)
+    if (!photo || session.applying || session.revision!==doc.revision) return
+    expandPhotoDevelopReset(session)
+    session.crop=change(photoCropRect(session,photo),photo)
+    session.original=false
+    session.message=''
+    if (session.cropFrame && session.result?.frame && session.result.revision===doc.revision) syncPhotoDevelop()
+    else schedulePhotoDevelopPreview()
+  }
+  panel.addEventListener('input',event=>{
+    const key=event.target.dataset.cropField
+    if (key) edit(rect=>({...rect,[key]:event.target.valueAsNumber}))
+  })
+  $('#photo-crop-frame-toggle').addEventListener('click',()=>{
+    const session=photoDevelopSession
+    session.cropFrame=!session.cropFrame
+    session.original=false
+    session.cropDrag=undefined
+    schedulePhotoDevelopPreview(0)
+  })
+  $('#photo-crop-reset').addEventListener('click',()=>edit(()=>({reset:true})))
+  $('#photo-crop-fit').addEventListener('click',()=>{
+    const [w,h]=$('#photo-crop-ratio').value.split(',').map(Number)
+    const session=photoDevelopSession, photo=libraryPhoto(session.id), rect=photoCropRect(session,photo)
+    const scale=Math.floor(Math.min(rect.width/w,rect.height/h))
+    if (!scale) {
+      session.message='This selection is too small for that aspect ratio.'
+      syncPhotoDevelop()
+      return
+    }
+    edit(()=>({x:rect.x+Math.floor((rect.width-w*scale)/2),y:rect.y+Math.floor((rect.height-h*scale)/2),
+      width:w*scale,height:h*scale}))
+  })
+  $('#photo-crop-discard-conflict').addEventListener('click',()=>{
+    const session=photoDevelopSession,photo=libraryPhoto(session.id)
+    expandPhotoDevelopReset(session)
+    session.crop=undefined
+    session.cropBase=photoCropSignature(photo)
+    reviewPhotoDevelopRevision(session,photo)
+    session.message='Using the saved crop. Other draft settings were kept.'
+    schedulePhotoDevelopPreview(0)
+  })
+  const point=(event,photo)=>{
+    const [width,height]=photoFullSize(photo), bounds=overlay.getBoundingClientRect()
+    return [Math.round(Math.max(0,Math.min(1,(event.clientX-bounds.x)/bounds.width))*width),
+      Math.round(Math.max(0,Math.min(1,(event.clientY-bounds.y)/bounds.height))*height)]
+  }
+  overlay.addEventListener('pointerdown',event=>{
+    const session=photoDevelopSession,photo=session&&libraryPhoto(session.id)
+    if (!photo || event.button!==0 || overlay.hasAttribute('hidden') || session.cropDrag || session.revision!==doc.revision) return
+    event.preventDefault()
+    session.cropDrag={id:event.pointerId,start:point(event,photo)}
+    overlay.setPointerCapture(event.pointerId)
+  })
+  overlay.addEventListener('pointermove',event=>{
+    const session=photoDevelopSession,drag=session?.cropDrag,photo=session&&libraryPhoto(session.id)
+    if (!photo || drag?.id!==event.pointerId || session.revision!==doc.revision) return
+    const [x,y]=point(event,photo),[left,top]=drag.start
+    drag.draft={x:Math.min(x,left),y:Math.min(y,top),width:Math.abs(x-left),height:Math.abs(y-top)}
+    syncPhotoDevelop()
+  })
+  const end=(event,cancel)=>{
+    const session=photoDevelopSession,drag=session?.cropDrag
+    if (drag?.id!==event.pointerId) return
+    session.cropDrag=undefined
+    if (!cancel && drag.draft?.width && drag.draft?.height) edit(()=>drag.draft)
+    else syncPhotoDevelop()
+  }
+  overlay.addEventListener('pointerup',event=>end(event,false))
+  overlay.addEventListener('pointercancel',event=>end(event,true))
+  overlay.addEventListener('lostpointercapture',event=>end(event,true))
+  $('#photo-develop-image').addEventListener('load',()=>{if (photoDevelopSession?.cropFrame) syncPhotoDevelop()})
+  new ResizeObserver(()=>{if (photoDevelopSession?.cropFrame)syncPhotoDevelop()}).observe(overlay.parentElement)
+}
+
 function photoDevelopDialog() {
   return `<dialog id="photo-develop-dialog" aria-labelledby="photo-develop-heading">
     <header class="photo-library-heading"><div><h2 id="photo-develop-heading">Develop photo</h2><p id="photo-develop-name" class="muted"></p></div>
       <button type="button" id="photo-develop-cancel">Close</button></header>
     <div class="photo-develop-body">
       <div class="photo-develop-visual">
-        <div class="photo-develop-frame"><img id="photo-develop-image" alt=""><svg id="photo-develop-mask-overlay" aria-hidden="true" hidden></svg></div>
+        <div class="photo-develop-frame"><img id="photo-develop-image" alt=""><svg id="photo-develop-mask-overlay" aria-hidden="true" hidden></svg><svg id="photo-crop-overlay" aria-hidden="true" hidden></svg></div>
         <div class="photo-library-actions">
           <button type="button" id="photo-develop-original" aria-pressed="false">Compare original</button>
           <button type="button" id="photo-mask-handles" aria-pressed="true" hidden>Hide handles</button>
@@ -20670,11 +20835,12 @@ function photoDevelopDialog() {
           <input type="number" id="photo-develop-${key}" data-develop-field="${key}" min="${min}" max="${max}" step="${key==='temperature'?1:'any'}" value="${base}">
           <input type="range" id="photo-develop-${key}-slider" data-develop-field="${key}" aria-label="${name} slider" min="${min}" max="${max}" step="${step}" value="${base}">
         </div>`).join('')}
+        ${photoCatalogCropEditor()}
         ${photoCatalogOpticsEditor()}
         ${photoToneCurveEditor()}
         ${photoLocalMaskEditor()}
         <button type="button" id="photo-develop-reset">Reset development</button>
-        <p class="muted">Adjustments use the library original. Changes apply to future placements.</p>
+        <p class="muted">Adjustments use the library original. Reset development also clears the crop. Changes apply to future placements.</p>
       </form>
     </div>
     <footer class="photo-develop-footer">
@@ -20682,6 +20848,7 @@ function photoDevelopDialog() {
       <div class="photo-library-actions">
         <button type="submit" form="photo-develop-form" id="photo-develop-apply" class="cta">Apply adjustments</button>
         <button type="button" id="photo-develop-review" hidden>Review latest</button>
+        <button type="button" id="photo-crop-discard-conflict" hidden>Use saved crop</button>
         <button type="button" id="photo-optics-discard-conflict" hidden>Use saved optics</button>
         <button type="button" id="photo-master-curve-discard-conflict" hidden>Use saved curve</button>
         <button type="button" id="photo-local-mask-discard-conflict" hidden>Use saved masks</button>
@@ -20696,14 +20863,14 @@ function savedPhotoDevelopment(photo) {
 }
 
 function pendingPhotoDevelopment(session) {
-  return session.reset || session.masks!==undefined || session.curve!==undefined || session.optics!==undefined || Object.keys(session.patch).length>0
+  return session.reset || session.masks!==undefined || session.curve!==undefined || session.optics!==undefined || session.crop!==undefined || Object.keys(session.patch).length>0
 }
 
 function photoDevelopValues(session,photo) {
   return {...savedPhotoDevelopment(session.reset?null:photo),...session.patch}
 }
 
-function photoDevelopPatch(session) {
+function photoDevelopPatch(session,ignoreCrop=false) {
   if (session.reset) return {reset:true}
   const patch={}
   for (const [key,value] of Object.entries(session.patch)) {
@@ -20722,6 +20889,10 @@ function photoDevelopPatch(session) {
   if (session.optics!==undefined) {
     if (!session.optics.reset && Object.values(session.optics).some(value=>!Number.isFinite(value) || Math.abs(value)>100)) return null
     patch.optics=session.optics
+  }
+  if (!ignoreCrop && session.crop!==undefined) {
+    if (photoCropProblem(session.crop,libraryPhoto(session.id))) return null
+    patch.crop=session.crop
   }
   return patch
 }
@@ -20743,6 +20914,8 @@ function syncPhotoDevelop() {
   const conflict=Boolean(stale && photo && photoMaskConflict(session,photo))
   const curveConflict=Boolean(stale && photo && photoCurveConflict(session,photo))
   const opticsConflict=Boolean(stale && photo && photoCatalogOpticsConflict(session,photo))
+  const cropConflict=Boolean(stale && photo && photoCropConflict(session,photo))
+  const cropped=photoIsCropped(session,photo)
   const distorted=Boolean(photoOpticsValues(session,photo).distortion)
 
   const patch=photoDevelopPatch(session)
@@ -20750,9 +20923,9 @@ function syncPhotoDevelop() {
   syncPhotoToneCurve(session,photo,blocked)
   syncPhotoCatalogOptics(session,photo,blocked)
   const handles=$('#photo-mask-handles')
-  handles.hidden=distorted || !photoMaskPart(session,photo)
-  $('#photo-mask-source-coordinates').textContent=distorted
-    ? 'Mask positions refer to the original. Image handles are hidden while distortion is active.'
+  handles.hidden=distorted || cropped || session.cropFrame || !photoMaskPart(session,photo)
+  $('#photo-mask-source-coordinates').textContent=distorted || cropped || session.cropFrame
+    ? 'Mask positions refer to the original canvas. Use the numeric controls while reviewing a crop or distortion.'
     : 'Drag the points on the photo or enter positions from 0 to 1. Radii use the longer side as 1.'
   handles.disabled=session.original
   handles.setAttribute('aria-pressed',String(session.handles))
@@ -20767,23 +20940,27 @@ function syncPhotoDevelop() {
     input.disabled=slider.disabled=blocked
   }
   const toggle=$('#photo-develop-original')
-  toggle.disabled=!photo
+  toggle.disabled=!photo || session.cropFrame
   toggle.textContent=session.original?'Show adjustments':'Compare original'
   toggle.setAttribute('aria-pressed',String(session.original))
   const image=$('#photo-develop-image')
-  const preview=session.result?.revision===doc.revision && session.result.key===JSON.stringify(patch)?session.result.url:''
-  const url=session.original?libraryAsset(photo?.source_asset ?? photo?.asset):preview || libraryAsset(photo?.asset)
+  const preview=session.result?.revision===doc.revision && !session.result.frame && session.result.key===JSON.stringify(patch)?session.result.url:''
+  const fullFrame=session.cropFrame && session.result?.frame && session.result.revision===doc.revision ? session.result.url : ''
+  const url=session.cropFrame ? fullFrame : session.original ? libraryAsset(photo?.source_asset ?? photo?.asset) : preview || libraryAsset(photo?.asset)
   image.hidden=!url
   if (url && image.getAttribute('src')!==url) image.src=url
   else if (!url) image.removeAttribute('src')
-  image.alt=photo?`${photo.name}, ${session.original?'original':preview?'preview':'saved development'}`:''
-  $('#photo-develop-apply').disabled=blocked || !dirty || !patch || !preview || Boolean(session.preview || session.maskDrag)
-  $('#photo-develop-reset').disabled=blocked || (!dirty&&!photo?.development&&!photo?.master_curve&&!photo?.optics&&!photo?.local_masks?.length)
+  image.alt=photo?`${photo.name}, ${session.cropFrame?'full developed frame':session.original?'original':preview?'preview':'saved development'}`:''
+  syncPhotoCatalogCrop(session,photo,blocked,Boolean(fullFrame))
+  $('#photo-develop-apply').disabled=blocked || session.cropFrame || !dirty || !patch || !preview || Boolean(session.preview || session.maskDrag)
+  $('#photo-develop-reset').disabled=blocked || (!dirty&&!photo?.development&&!photo?.master_curve&&!photo?.optics&&!photo?.crop&&!photo?.local_masks?.length)
   $('#photo-develop-cancel').disabled=session.applying
   $('#photo-develop-cancel').textContent=dirty?'Cancel':'Close'
-  $('#photo-develop-retry').hidden=!session.error || stale || !dirty || !patch
+  $('#photo-develop-retry').hidden=!session.error || stale || (!dirty && !session.cropFrame) || (!patch && !session.cropFrame)
   $('#photo-develop-retry').disabled=blocked || Boolean(session.preview)
-  $('#photo-develop-review').hidden=!stale || !photo || conflict || curveConflict || opticsConflict
+  $('#photo-develop-review').hidden=!stale || !photo || conflict || curveConflict || opticsConflict || cropConflict
+  $('#photo-crop-discard-conflict').hidden=!cropConflict
+  $('#photo-crop-discard-conflict').disabled=session.applying
   $('#photo-optics-discard-conflict').hidden=!opticsConflict
   $('#photo-optics-discard-conflict').disabled=session.applying
   $('#photo-master-curve-discard-conflict').hidden=!curveConflict
@@ -20796,12 +20973,13 @@ function syncPhotoDevelop() {
   const status=$('#photo-develop-status')
   const saved=savedPhotoDevelopment(photo)
   status.textContent=!photo?'This photo was removed. Close or discard the draft.'
+    : cropConflict?'The saved crop changed while you were editing. Use the saved crop to keep other draft settings, or discard the draft.'
     : opticsConflict?'The saved optics changed while you were editing. Use saved optics to keep the other draft settings, or discard the draft.'
     : curveConflict?'The saved curve changed while you were editing. Use the saved curve to keep other draft settings, or discard the whole draft.'
     : conflict?'The saved masks changed while you were editing. Use the saved masks to keep other draft settings, or discard the whole draft.'
       : stale?`The photo changed. Saved settings are ${saved.exposure} EV, ${saved.temperature} K and tint ${saved.tint}. Review to keep only your changes.`
       : !patch?(session.curve && photoCurveProblem(session.curve) || session.masks && photoLocalMaskProblem(session.masks) || 'Enter values within the ranges shown. Temperature must be a whole number.')
-        : session.error || (session.preview?'Preparing preview…':session.message)
+        : session.error || (session.preview?'Preparing preview…':session.message || (session.cropFrame?'Drag a new rectangle or enter coordinates, then review the cropped result.':''))
   status.hidden=!status.textContent
 }
 
@@ -20828,8 +21006,9 @@ function schedulePhotoDevelopPreview(delay=270) {
   const session=photoDevelopSession
   clearPhotoDevelopPreview(session)
   session.error=''
-  const patch=photoDevelopPatch(session)
-  if (!patch || !pendingPhotoDevelopment(session) || session.revision!==doc.revision || !libraryPhoto(session.id)) {
+  const frame=Boolean(session.cropFrame), patch=photoDevelopPatch(session,frame)
+  if (patch && frame && !patch.reset) patch.crop={reset:true}
+  if (!patch || (!pendingPhotoDevelopment(session) && !frame) || session.revision!==doc.revision || !libraryPhoto(session.id)) {
     syncPhotoDevelop()
     return
   }
@@ -20839,7 +21018,7 @@ function schedulePhotoDevelopPreview(delay=270) {
     try {
       const {blob}=await postPhotoLibraryImage('/preview-development',{revision:preview.revision,id:session.id,...patch},preview.controller.signal,'image/png')
       if (photoDevelopSession!==session || session.preview!==preview || doc.revision!==preview.revision || preview.controller.signal.aborted) return
-      session.result={revision:preview.revision,key:preview.key,url:URL.createObjectURL(blob)}
+      session.result={revision:preview.revision,key:preview.key,frame,url:URL.createObjectURL(blob)}
     } catch(error) {
       if (photoDevelopSession===session && session.preview===preview && !preview.controller.signal.aborted) session.error=error.message || 'Could not preview these settings.'
     } finally {
@@ -20861,6 +21040,8 @@ function photoDevelopmentChanged() {
       session.maskBase=photoMasksSignature(libraryPhoto(session.id))
       session.curveBase=photoCurveSignature(libraryPhoto(session.id))
       session.opticsBase=savedPhotoOptics(libraryPhoto(session.id))
+      session.cropBase=photoCropSignature(libraryPhoto(session.id))
+      if (session.cropFrame) schedulePhotoDevelopPreview(0)
     }
   }
   syncPhotoDevelop()
@@ -20870,10 +21051,11 @@ function openPhotoDevelop() {
   const library=photoLibrarySession, photo=libraryPhoto(library?.photo)
   if (mode!=='photo' || !photo || library.draft || library.saving || busy || photoDevelopSession) return
   photoDevelopSession={id:photo.id,revision:doc.revision,patch:{},message:'',error:'',original:false,
-    maskBase:photoMasksSignature(photo),curveBase:photoCurveSignature(photo),opticsBase:savedPhotoOptics(photo),handles:true}
+    maskBase:photoMasksSignature(photo),curveBase:photoCurveSignature(photo),opticsBase:savedPhotoOptics(photo),cropBase:photoCropSignature(photo),handles:true}
   $('#photo-develop-masks').open=Boolean(photo.local_masks?.length)
   $('#photo-master-curve').open=Boolean(photo.master_curve?.length)
   $('#photo-catalog-optics').open=Boolean(photo.optics)
+  $('#photo-catalog-crop').open=Boolean(photo.crop)
   syncPhotoDevelop()
   $('#photo-develop-dialog').showModal()
   $('#photo-develop-exposure').focus()
@@ -20883,7 +21065,7 @@ async function applyPhotoDevelopment(event) {
   event.preventDefault()
   const session=photoDevelopSession, patch=session&&photoDevelopPatch(session)
   if (!session || !patch || busy || session.applying || session.revision!==doc.revision || !libraryPhoto(session.id) ||
-    session.preview || session.maskDrag || session.result?.revision!==doc.revision || session.result?.key!==JSON.stringify(patch)) return
+    session.preview || session.maskDrag || session.cropFrame || session.result?.revision!==doc.revision || session.result?.key!==JSON.stringify(patch)) return
   session.applying=true
   session.message='Saving adjustments…'
   syncPhotoDevelop()
@@ -20894,9 +21076,11 @@ async function applyPhotoDevelopment(event) {
       session.masks=undefined
       session.curve=undefined
       session.optics=undefined
+      session.crop=undefined
       session.maskBase=photoMasksSignature(libraryPhoto(session.id))
       session.curveBase=photoCurveSignature(libraryPhoto(session.id))
       session.opticsBase=savedPhotoOptics(libraryPhoto(session.id))
+      session.cropBase=photoCropSignature(libraryPhoto(session.id))
       session.reset=false
       session.revision=doc.revision
       session.original=false
@@ -20914,6 +21098,7 @@ function setupPhotoDevelopment() {
   setupPhotoLocalMasks()
   setupPhotoToneCurve()
   setupPhotoCatalogOptics()
+  setupPhotoCatalogCrop()
   const dialog=$('#photo-develop-dialog'),form=$('#photo-develop-form')
   $('#photo-library-develop').addEventListener('click',openPhotoDevelop)
   form.addEventListener('input',event=>{
@@ -20931,6 +21116,8 @@ function setupPhotoDevelopment() {
     photoDevelopSession.masks=undefined
     photoDevelopSession.curve=undefined
     photoDevelopSession.optics=undefined
+    photoDevelopSession.crop=undefined
+    photoDevelopSession.cropFrame=false
     photoDevelopSession.reset=true
     photoDevelopSession.original=false
     schedulePhotoDevelopPreview()
@@ -20952,9 +21139,12 @@ function setupPhotoDevelopment() {
     session.masks=undefined
     session.curve=undefined
     session.optics=undefined
+    session.crop=undefined
+    session.cropFrame=false
     session.maskBase=photoMasksSignature(libraryPhoto(session.id))
     session.curveBase=photoCurveSignature(libraryPhoto(session.id))
     session.opticsBase=savedPhotoOptics(libraryPhoto(session.id))
+    session.cropBase=photoCropSignature(libraryPhoto(session.id))
     session.reset=false
     session.original=false
     session.revision=doc.revision

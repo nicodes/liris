@@ -52,7 +52,7 @@ pub use catalog::{
     PHOTO_MAX_LOCAL_COMPONENTS, PHOTO_MAX_LOCAL_MASKS, PHOTO_MAX_MASK_COMPONENTS,
     PHOTO_MAX_MASK_WORK, PhotoDevelopmentEdit, PhotoExportFormat, PhotoLocalMask,
 };
-pub use catalog::{PHOTO_MAX_TONE_POINTS, PhotoOpticsEdit, PhotoToneCurve};
+pub use catalog::{PHOTO_MAX_TONE_POINTS, PhotoCatalogCropEdit, PhotoOpticsEdit, PhotoToneCurve};
 pub use catalog::{PHOTO_SYNC_MAX_TARGETS, PhotoCatalogSync};
 pub use catalog::{PHOTO_XMP_MAX_BYTES, PHOTO_XMP_MAX_TARGETS, PhotoXmpEdit, PhotoXmpScope};
 mod clone_stamp;

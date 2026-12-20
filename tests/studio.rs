@@ -18334,3 +18334,49 @@ fn studio_catalog_optics_uses_checked_preview_and_committed_export() {
     saved.assert_status(200);
     assert_eq!(review.body, saved.body);
 }
+
+#[test]
+fn studio_photo_crop_and_full_frame_preview_match_revisioned_exports() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"add_photo","id":"frame","name":"Frame",
+        "image_data":STANDARD.encode(support::tiny_linear_dng())}]}),
+        )
+        .assert_status(200);
+    let full = studio.post("/export-photo", json!({"revision":1,"id":"frame"}));
+    full.assert_status(200);
+    let crop = json!({"x":1,"y":0,"width":1,"height":1});
+    studio
+        .post(
+            "/preview-development",
+            json!({"revision":0,"id":"frame","crop":crop}),
+        )
+        .assert_status(409);
+    let result = studio.post(
+        "/preview-development",
+        json!({"revision":1,"id":"frame","crop":crop}),
+    );
+    result.assert_status(200);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"develop_photo","id":"frame","crop":crop}]}),
+        )
+        .assert_status(200);
+    let rendered = studio.post("/export-photo", json!({"revision":2,"id":"frame"}));
+    rendered.assert_status(200);
+    assert_eq!(result.body, rendered.body);
+    let before = fs::read(&studio.project).unwrap();
+    let frame = studio.post(
+        "/preview-development",
+        json!({"revision":2,"id":"frame","crop":{"reset":true}}),
+    );
+    frame.assert_status(200);
+    assert_eq!(frame.body, full.body);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+}

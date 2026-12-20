@@ -11,6 +11,7 @@ use super::{
     validate_dimensions,
 };
 
+mod crop;
 mod development;
 mod fields;
 pub use fields::{
@@ -24,6 +25,8 @@ mod sync;
 mod tone_curve;
 mod xmp;
 use super::dng;
+use crop::Crop;
+pub use crop::PhotoCatalogCropEdit;
 use development::Development;
 pub use development::{PhotoDevelopmentEdit, PhotoExportFormat};
 pub(crate) use local_masks::LocalExposure;
@@ -222,6 +225,12 @@ pub(crate) struct Photo {
         skip_serializing_if = "Vec::is_empty"
     )]
     local_masks: Vec<PhotoLocalMask>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    crop: Option<Crop>,
     pub(crate) width: u32,
     pub(crate) height: u32,
     #[serde(default, skip_serializing_if = "fields::Editorial::is_empty")]
@@ -232,6 +241,16 @@ pub(crate) struct Photo {
 }
 
 impl Photo {
+    fn source_size(&self) -> [u32; 2] {
+        self.crop
+            .map_or([self.width, self.height], |crop| crop.source_size)
+    }
+
+    fn render_cost(&self, optics: Optics, crop: Option<Crop>) -> u64 {
+        let [width, height] = self.source_size();
+        u64::from(width) * u64::from(height) * (1 + optics.passes()) + crop.map_or(0, Crop::pixels)
+    }
+
     fn source_digest(&self) -> &str {
         self.source_asset.as_deref().unwrap_or(&self.asset)
     }
@@ -445,12 +464,21 @@ impl PhotoLibrary {
                 if origin.copy_of.is_some()
                     || origin.source_digest() != photo.source_digest()
                     || origin.raw_asset != photo.raw_asset
-                    || (origin.width, origin.height) != (photo.width, photo.height)
+                    || origin.source_size() != photo.source_size()
                 {
                     return Err(format!("invalid origin for virtual copy {:?}", photo.id));
                 }
             }
             validate_dimensions(photo.width, photo.height)?;
+            if let Some(crop) = photo.crop {
+                crop.validate()?;
+                if crop.result_size() != [photo.width, photo.height] || photo.source_asset.is_none()
+                {
+                    return Err(
+                        "Catalog crop dimensions or retained source are inconsistent".into(),
+                    );
+                }
+            }
             check_rating(photo.rating)?;
             photo.editorial.validate()?;
             if !valid_digest(&photo.asset) {
@@ -466,7 +494,8 @@ impl PhotoLibrary {
                         || (photo.development.is_none()
                             && photo.master_curve.is_none()
                             && photo.optics.is_none()
-                            && photo.local_masks.is_empty())
+                            && photo.local_masks.is_empty()
+                            && photo.crop.is_none())
                 })
             {
                 return Err("invalid retained photo source metadata".into());
@@ -522,16 +551,21 @@ impl PhotoLibrary {
 
     pub(super) fn assets(&self) -> impl Iterator<Item = (&str, u32, u32)> {
         self.photos.iter().flat_map(|photo| {
-            std::iter::once(photo.asset.as_str())
-                .chain(photo.source_asset.as_deref())
-                .map(|asset| (asset, photo.width, photo.height))
+            let [width, height] = photo.source_size();
+            std::iter::once((photo.asset.as_str(), photo.width, photo.height)).chain(
+                photo
+                    .source_asset
+                    .as_deref()
+                    .map(|asset| (asset, width, height)),
+            )
         })
     }
 
     pub(super) fn raw_assets(&self) -> impl Iterator<Item = (&str, u32, u32)> {
-        self.photos
-            .iter()
-            .filter_map(|photo| Some((photo.raw_asset.as_deref()?, photo.width, photo.height)))
+        self.photos.iter().filter_map(|photo| {
+            let [width, height] = photo.source_size();
+            Some((photo.raw_asset.as_deref()?, width, height))
+        })
     }
 
     fn photo_index(&self, id: &str) -> Result<usize, String> {
@@ -742,6 +776,7 @@ impl Document {
             local_masks: Vec::new(),
             master_curve: None,
             optics: None,
+            crop: None,
             width: image.width,
             height: image.height,
             editorial: fields::Editorial::default(),

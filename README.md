@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 521ee4d038e0fb79b97ba7ac05e509c16e334be71cca5660b6e4e85f38a023ca -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 67c955614d8d79c8c00dc2b3cbf65de2453e1d803797965d7367b222b3d49b72 -->
 
 # Liris
 
@@ -341,6 +341,18 @@ liris photo develop catalog.json ridge --reset-optics --if-revision 4
 ```
 
 Existing mask positions refer to the original photo, so the interactive placement handles are hidden while distortion is active. Numeric positions remain editable. Resetting optics retains exposure, white balance, curves and local adjustments. Normal image exports include the rendered result. XMP omits the catalog lens settings.
+
+### Crop a catalog photo without losing the original
+
+In **Photo library → Develop → Crop photo**, enter a whole-pixel rectangle or choose **Edit on full frame** and drag a crop. **Fit aspect** centers the chosen ratio within the current rectangle. Choose **Review cropped result** before applying. **Clear crop** restores the full frame with other adjustments still applied.
+
+```text
+liris photo preview-development catalog.json grid review.png --crop 16,9,87,67 --if-revision 2
+liris photo develop catalog.json grid --crop 16,9,87,67 --if-revision 2
+liris photo develop catalog.json grid --clear-crop --if-revision 3
+```
+
+Coordinates are left, top, width and height in pixels from the top-left of the full developed frame after optics. Cropping copies pixels without resizing. Mask positions stay in original source coordinates. Future placements, photo export, contact sheets, slides and print use the saved crop. Earlier placed layers keep their original pixels. A virtual copy can keep a different crop of the same source. Use the editable project to recover outside pixels.
 
 ### Leave a project note
 

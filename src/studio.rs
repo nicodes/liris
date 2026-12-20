@@ -3950,6 +3950,12 @@ struct PhotoDevelopmentRequest {
         skip_serializing_if = "Option::is_none"
     )]
     optics: Option<liris::PhotoOpticsEdit>,
+    #[serde(
+        default,
+        deserialize_with = "present_photo_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    crop: Option<liris::PhotoCatalogCropEdit>,
 }
 
 impl PhotoDevelopmentRequest {
