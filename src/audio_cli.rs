@@ -828,8 +828,10 @@ pub(super) fn note_tool_help() -> Value {
             {"kind":"transpose","semitones":12},
             {"kind":"legato"},
             {"kind":"staccato","factor":0.5},
-            {"kind":"set-length","length":24}
+            {"kind":"set-length","length":24},
+            {"kind":"arpeggiate","grid":12,"direction":"up","range":1}
         ],
+        "arpeggiate":"Select a simultaneous chord with distinct pitches. Grid is in ticks, direction is up, down or up-down, and range is 1–4 octaves. The last step ends with the longest selected note. Additional notes are reported in added. Original IDs are retained on their first step, along with source velocity and pan.",
         "boundary":"Notes stay inside the fixed pattern duration. Transpose applies one shift to the whole selection and reports the applied shift. Review clamped note IDs in the reply.",
         "batch":{"op":"note_tool","pattern":"intro","notes":["first","second"],"tool":{"kind":"quantize","grid":24,"strength":0.5}}
     })

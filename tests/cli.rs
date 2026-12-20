@@ -27546,6 +27546,195 @@ fn audio_note_tools_preview_and_apply_selected_ids_and_preserve_midi_undo() {
 }
 
 #[test]
+fn audio_arpeggio_previews_and_applies_a_chord_without_touching_other_notes() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    audio(&["new", PROJECT]);
+    audio(&["add-pattern", PROJECT, "phrase", "--bars", "1"]);
+    for (id, voice, start, length, key, velocity, pan) in [
+        ("high", "keys", "24", "66", "67", "0.8", "0.2"),
+        ("low", "keys", "24", "72", "60", "0.4", "-0.3"),
+        ("middle", "keys", "24", "72", "64", "0.6", "0"),
+        ("arp-1", "keys", "130", "17", "80", "0.2", "0.4"),
+        ("bass", "bass", "24", "67", "49", "0.5", "-0.2"),
+        ("edge-low", "keys", "360", "24", "60", "0.7", "0.1"),
+        ("edge-high", "keys", "360", "24", "124", "0.9", "-0.2"),
+    ] {
+        audio(&[
+            "add-note",
+            PROJECT,
+            "phrase",
+            id,
+            "--voice",
+            voice,
+            "--start",
+            start,
+            "--length",
+            length,
+            "--key",
+            key,
+            "--velocity",
+            velocity,
+            "--pan",
+            pan,
+        ]);
+    }
+    let state = audio(&["inspect", PROJECT]);
+    let revision = state["revision"].as_u64().unwrap().to_string();
+    let file = workspace.0.join(PROJECT);
+    let original = fs::read(&file).unwrap();
+    let selected = r#"["high","low","middle"]"#;
+    let run = |verb, notes, tool| {
+        audio(&[
+            verb,
+            PROJECT,
+            "phrase",
+            "--notes",
+            notes,
+            "--tool",
+            tool,
+            "--if-revision",
+            &revision,
+        ])
+    };
+    let entries = |plan: &Value| {
+        let mut notes = plan["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|change| change["after"].clone())
+            .chain(plan["added"].as_array().into_iter().flatten().cloned())
+            .collect::<Vec<_>>();
+        notes.sort_by_key(|note| note["start"].as_u64().unwrap());
+        notes
+    };
+    let tool = r#"{"kind":"arpeggiate","grid":12}"#;
+    let preview = run("preview-note-tool", selected, tool);
+    let notes = entries(&preview);
+    let authored = [
+        (24, 60, 0.4, -0.3),
+        (36, 64, 0.6, 0.0),
+        (48, 67, 0.8, 0.2),
+        (60, 60, 0.4, -0.3),
+        (72, 64, 0.6, 0.0),
+        (84, 67, 0.8, 0.2),
+    ];
+    for (note, (tick, key, velocity, pan)) in notes.iter().zip(authored) {
+        assert_eq!(
+            (
+                note["start"].as_u64(),
+                note["key"].as_u64(),
+                note["length"].as_u64()
+            ),
+            (Some(tick), Some(key), Some(12))
+        );
+        assert_eq!(
+            (note["velocity"].as_f64(), note["pan"].as_f64()),
+            (Some(velocity), Some(pan))
+        );
+    }
+    assert_eq!(notes.len(), authored.len());
+    assert_eq!(
+        notes
+            .iter()
+            .map(|note| note["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["low", "middle", "high", "arp-2", "arp-3", "arp-4"]
+    );
+    for (kind, expected) in [
+        (
+            r#"{"kind":"arpeggiate","grid":12,"direction":"down","range":2}"#,
+            [79, 76, 72, 67, 64, 60],
+        ),
+        (
+            r#"{"kind":"arpeggiate","grid":12,"direction":"up-down"}"#,
+            [60, 64, 67, 64, 60, 64],
+        ),
+    ] {
+        let plan = run("preview-note-tool", selected, kind);
+        assert_eq!(
+            entries(&plan)
+                .iter()
+                .map(|note| note["key"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+    let edge = run(
+        "preview-note-tool",
+        r#"["edge-low","edge-high"]"#,
+        r#"{"kind":"arpeggiate","grid":7,"range":2}"#,
+    );
+    assert_eq!(edge["clamped"], json!(["edge-high"]));
+    assert_eq!(entries(&edge).last().unwrap()["length"], 3);
+    assert_eq!(entries(&edge).last().unwrap()["start"], 381);
+    for (selection, settings) in [
+        (r#"["high"]"#, tool),
+        (r#"["high","edge-high"]"#, tool),
+        (r#"["high","bass"]"#, tool),
+        (selected, r#"{"kind":"arpeggiate","grid":72}"#),
+        (selected, r#"{"kind":"arpeggiate","grid":12,"range":5}"#),
+    ] {
+        workspace.workspace_fails(
+            "audio",
+            &[
+                "note-tool",
+                PROJECT,
+                "phrase",
+                "--notes",
+                selection,
+                "--tool",
+                settings,
+                "--if-revision",
+                &revision,
+            ],
+        );
+    }
+    assert_eq!(fs::read(&file).unwrap(), original);
+    let saved = run("note-tool", selected, tool);
+    assert_eq!(entries(&saved), notes);
+    let revised = audio(&["inspect", PROJECT]);
+    let pattern = |value: &Value| {
+        value["audio"]["sequence"]["patterns"][0]["notes"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let old = pattern(&state);
+    let new = pattern(&revised);
+    for untouched in old
+        .iter()
+        .filter(|note| !["high", "low", "middle"].contains(&note["id"].as_str().unwrap()))
+    {
+        assert!(new.contains(untouched));
+    }
+    for planned in notes {
+        assert!(new.contains(&planned));
+    }
+    workspace.workspace_fails(
+        "audio",
+        &[
+            "note-tool",
+            PROJECT,
+            "phrase",
+            "--notes",
+            selected,
+            "--tool",
+            tool,
+            "--if-revision",
+            &revision,
+        ],
+    );
+    audio(&[
+        "undo",
+        PROJECT,
+        "--if-revision",
+        &saved["revision"].to_string(),
+    ]);
+    assert_eq!(pattern(&audio(&["inspect", PROJECT])), old);
+}
+
+#[test]
 fn beats_two_cli_discovers_instruments_and_round_trips_tempo_midi() {
     let workspace = Workspace::new();
     workspace.create_project();

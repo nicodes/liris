@@ -16261,7 +16261,8 @@ function beatNoteToolDialog() {
       <h2 id="beats-note-tool-title">Note tools</h2>
       <label><span id="beats-note-tool-voice">Notes</span><select name="notes" multiple size="6" required></select></label>
       <label>Operation<select name="kind"><option value="quantize">Quantize</option><option value="transpose">Transpose</option>
-        <option value="legato">Legato</option><option value="staccato">Staccato</option><option value="set-length">Set length</option></select></label>
+        <option value="legato">Legato</option><option value="staccato">Staccato</option><option value="set-length">Set length</option>
+        <option value="arpeggiate">Arpeggiate</option></select></label>
       <fieldset data-note-tool-fields="quantize">
         ${beatInput('grid','Grid (ticks)',24,1,6144)}
         ${beatInput('strength','Strength (%)',100,0,100,'any')}
@@ -16270,6 +16271,13 @@ function beatNoteToolDialog() {
       <fieldset data-note-tool-fields="transpose" hidden>${beatInput('semitones','Semitones',12,-127,127)}</fieldset>
       <fieldset data-note-tool-fields="staccato" hidden>${beatInput('factor','Length (%)',50,0,100,'any')}</fieldset>
       <fieldset data-note-tool-fields="set-length" hidden>${beatInput('length','Length (ticks)',24,1,6144)}</fieldset>
+      <fieldset data-note-tool-fields="arpeggiate" hidden>
+        ${beatInput('arpGrid','Step (ticks)',24,1,6144)}
+        <label>Direction<select name="arpDirection">
+          <option value="up">Up</option><option value="down">Down</option><option value="up-down">Up and down</option>
+        </select></label>
+        ${beatInput('arpRange','Octaves',1,1,4)}
+      </fieldset>
       <p id="beats-note-tool-status" role="status"></p>
       <ul id="beats-note-tool-changes" hidden></ul>
       <div class="png-actions">
@@ -16290,6 +16298,7 @@ function beatNoteToolChange(form,session) {
   if(kind==='transpose') tool.semitones=number('semitones')
   if(kind==='staccato') tool.factor=number('factor')/100
   if(kind==='set-length') tool.length=number('length')
+  if(kind==='arpeggiate') Object.assign(tool,{grid:number('arpGrid'),direction:fields.arpDirection.value,range:number('arpRange')})
   return {op:'note_tool',pattern:session.pattern,notes,tool}
 }
 
@@ -16328,7 +16337,9 @@ function syncBeatNoteTool() {
   const change=beatNoteToolChange(form,session)
   const pending=beatDraft('pattern',session.pattern) || change.notes.some(id=>beatDraft('note',beatDraftKey(session.pattern,id)))
   const current=sequenceState().patterns.find(pattern=>pattern.id===session.pattern)
-  const valid=!stale && !pending && Boolean(current) && form.checkValidity() && change.notes.length>0
+  const arpeggio=change.tool.kind==='arpeggiate'
+  const minimum=arpeggio ? 2 : 1
+  const valid=!stale && !pending && Boolean(current) && form.checkValidity() && change.notes.length>=minimum
   const report=valid && session.signature===JSON.stringify(change)?session.preview:null
   form.elements.kind.disabled=form.elements.notes.disabled=Boolean(session.working)
   $('#beats-note-tool-close').disabled=Boolean(session.working)
@@ -16336,18 +16347,25 @@ function syncBeatNoteTool() {
   review.hidden=!stale || !current
   review.disabled=Boolean(session.working)
   $('#beats-note-tool-preview').disabled=!valid || Boolean(session.working)
-  $('#beats-note-tool-apply').disabled=!report?.changes.length || Boolean(session.working)
+  const added=report?.added ?? []
+  const changes=report?.changes ?? []
+  $('#beats-note-tool-apply').disabled=!(changes.length || added.length) || Boolean(session.working)
   const status=$('#beats-note-tool-status')
+  const addedText=added.length ? ` · ${added.length} added` : ''
+  const limited=arpeggio?'tones above MIDI range omitted':'limited by range'
   status.textContent=stale?'The project changed. Review the latest revision before editing.':
     pending?'Apply or discard pending note and pattern edits first.':session.error ||
-    (report?`${report.changes.length} changed · ${report.clamped.length} limited by range${report.applied_semitones==null?'':` · Applied shift: ${report.applied_semitones} semitones`}`:
-      `${change.notes.length} selected`)
+    (report?`${changes.length} changed${addedText} · ${report.clamped.length} ${limited}${report.applied_semitones==null?'':` · Applied shift: ${report.applied_semitones} semitones`}`:
+      arpeggio && change.notes.length<minimum?'Select at least two notes that start together.':`${change.notes.length} selected`)
   const list=$('#beats-note-tool-changes')
-  list.hidden=!report?.changes.length
-  list.replaceChildren(...(report?.changes ?? []).map(change=>{
+  const entries=[...changes, ...added.map(note => ({id:note.id,after:note}))]
+  if(arpeggio) entries.sort((a,b)=>a.after.start-b.after.start)
+  list.hidden=!entries.length
+  list.replaceChildren(...entries.map(change=>{
     const row=document.createElement('li')
     const format=note=>`${beatPitch(note.key)} at ${note.start} for ${note.length} ticks`
-    row.textContent=`${change.id}: ${format(change.before)} → ${format(change.after)}`
+    row.textContent=change.before ? `${change.id}: ${format(change.before)} → ${format(change.after)}`
+      : `${change.id}: Add ${format(change.after)}`
     return row
   }))
 }

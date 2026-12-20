@@ -4,7 +4,9 @@ use std::ops::Bound::{Excluded, Unbounded};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Note, SEQUENCE_MAX_BARS, SEQUENCE_MAX_NOTES, SEQUENCE_TICKS_PER_BAR, Sequence, Voice};
+use super::{
+    Note, Pattern, SEQUENCE_MAX_BARS, SEQUENCE_MAX_NOTES, SEQUENCE_TICKS_PER_BAR, Sequence, Voice,
+};
 use crate::Document;
 
 const MAX_TICKS: u32 = SEQUENCE_MAX_BARS * SEQUENCE_TICKS_PER_BAR;
@@ -31,6 +33,28 @@ pub(crate) enum NoteTool {
     SetLength {
         length: u32,
     },
+    Arpeggiate {
+        #[serde(default = "default_grid")]
+        grid: u32,
+        #[serde(default)]
+        direction: ArpeggioDirection,
+        #[serde(default = "one_octave")]
+        range: u8,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ArpeggioDirection {
+    #[default]
+    Up,
+    Down,
+    #[serde(alias = "updown")]
+    UpDown,
+}
+
+fn one_octave() -> u8 {
+    1
 }
 
 fn default_grid() -> u32 {
@@ -62,6 +86,14 @@ impl NoteTool {
             Self::SetLength { length } if !(1..=MAX_TICKS).contains(&length) => {
                 Err("note length must be between 1 and 6144 ticks".into())
             }
+            Self::Arpeggiate { grid, range, .. }
+                if !(1..=MAX_TICKS).contains(&grid) || !(1..=4).contains(&range) =>
+            {
+                Err(
+                    "arpeggiate requires a 1–6144 tick grid and an octave range between 1 and 4"
+                        .into(),
+                )
+            }
             _ => Ok(()),
         }
     }
@@ -85,6 +117,8 @@ pub(super) struct ToolReport {
     applied_semitones: Option<i32>,
     clamped: Vec<String>,
     changes: Vec<NoteChange>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    added: Vec<Note>,
 }
 
 fn nearest(value: u32, grid: u32) -> u32 {
@@ -112,6 +146,16 @@ impl Sequence {
             return Err("note selection contains duplicate IDs".into());
         }
         let index = self.pattern_index(pattern_id)?;
+        let available = if matches!(tool, NoteTool::Arpeggiate { .. }) {
+            SEQUENCE_MAX_NOTES.saturating_sub(
+                self.patterns
+                    .iter()
+                    .map(|pattern| pattern.notes.len())
+                    .sum::<usize>(),
+            )
+        } else {
+            0
+        };
         let pattern = &mut self.patterns[index];
         let indexes: Vec<_> = pattern
             .notes
@@ -142,7 +186,25 @@ impl Sequence {
             applied_semitones: None,
             clamped: Vec::new(),
             changes: Vec::new(),
+            added: Vec::new(),
         };
+        if let NoteTool::Arpeggiate {
+            grid,
+            direction,
+            range,
+        } = tool
+        {
+            arpeggiate(
+                pattern,
+                &indexes,
+                grid,
+                direction,
+                range,
+                available,
+                &mut report,
+            )?;
+            return Ok(report);
+        }
         if let NoteTool::Transpose { semitones } = tool {
             let (low, high) = indexes
                 .iter()
@@ -198,6 +260,7 @@ impl Sequence {
                     note.length = shortened.max(1);
                     shortened == 0
                 }
+                NoteTool::Arpeggiate { .. } => unreachable!("arpeggios are planned as a group"),
                 NoteTool::SetLength { length } => {
                     note.length = length.min(ticks - note.start);
                     note.length != length
@@ -216,6 +279,111 @@ impl Sequence {
         }
         Ok(report)
     }
+}
+
+fn arpeggiate(
+    pattern: &mut Pattern,
+    indexes: &[usize],
+    grid: u32,
+    direction: ArpeggioDirection,
+    octaves: u8,
+    available: usize,
+    report: &mut ToolReport,
+) -> Result<(), String> {
+    let first = pattern.notes[indexes[0]].start;
+    if indexes.len() < 2
+        || indexes
+            .iter()
+            .any(|&index| pattern.notes[index].start != first)
+    {
+        return Err("arpeggiate requires at least two notes starting at the same tick".into());
+    }
+    let end = indexes
+        .iter()
+        .map(|&index| {
+            let note = &pattern.notes[index];
+            note.start + note.length
+        })
+        .max()
+        .expect("nonempty validated chord");
+    let steps = (end - first).div_ceil(grid) as usize;
+    if steps.saturating_sub(indexes.len()) > available {
+        return Err(format!(
+            "arpeggio exceeds the {SEQUENCE_MAX_NOTES} note limit"
+        ));
+    }
+
+    let mut tones = Vec::new();
+    for &index in indexes {
+        let note = &pattern.notes[index];
+        for octave in 0..octaves {
+            let key = u16::from(note.key) + 12 * u16::from(octave);
+            if key <= 127 {
+                tones.push((key as u8, index));
+            } else {
+                report.clamped.push(note.id.clone());
+                break;
+            }
+        }
+    }
+    tones.sort_unstable_by_key(|&(key, _)| key);
+    if tones.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(
+            "arpeggio pitches overlap; select distinct pitches or reduce the octave range".into(),
+        );
+    }
+    let count = tones.len();
+    let tone_at = |step: usize| match direction {
+        ArpeggioDirection::Up => step % count,
+        ArpeggioDirection::Down => count - 1 - step % count,
+        ArpeggioDirection::UpDown => {
+            let period = 2 * (count - 1);
+            let step = step % period;
+            step.min(period - step)
+        }
+    };
+    let heard: BTreeSet<_> = (0..steps).map(|step| tones[tone_at(step)].1).collect();
+    if heard.len() != indexes.len() {
+        return Err(
+            "arpeggio grid is too coarse to keep every selected pitch; choose a smaller grid"
+                .into(),
+        );
+    }
+
+    let mut used: BTreeSet<_> = pattern.notes.iter().map(|note| note.id.clone()).collect();
+    let mut next_id = 1..;
+    let mut replaced = BTreeSet::new();
+    let mut changed_indexes = Vec::new();
+    for step in 0..steps {
+        let (key, index) = tones[tone_at(step)];
+        let before = &pattern.notes[index];
+        let mut after = before.clone();
+        after.key = key;
+        after.start = first + step as u32 * grid;
+        after.length = grid.min(end - after.start);
+        if replaced.insert(index) {
+            if after != *before {
+                changed_indexes.push(index);
+                report.changes.push(NoteChange {
+                    id: after.id.clone(),
+                    before: before.clone(),
+                    after,
+                });
+            }
+        } else {
+            after.id = next_id
+                .by_ref()
+                .map(|id| format!("arp-{id}"))
+                .find(|id| used.insert(id.clone()))
+                .expect("bounded note IDs");
+            report.added.push(after);
+        }
+    }
+    for (index, change) in changed_indexes.into_iter().zip(&report.changes) {
+        pattern.notes[index] = change.after.clone();
+    }
+    pattern.notes.extend(report.added.iter().cloned());
+    Ok(())
 }
 
 impl Document {

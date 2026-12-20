@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b9beb83c80f3b3e40be4ab72eee759a227426e9dabd4fd5cca71c265a54f5100 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a5a601bef6420d7b1bcc150e1a2adc6fc4e3cf89a6d38cf556fa699bff851dc7 -->
 
 # Liris
 
@@ -2724,6 +2724,17 @@ liris audio export-midi phrase.json phrase.mid --pattern bar --timing written --
 ```
 
 Each operation covers a single voice in one pattern. Quantizing starts alone preserves lengths. Quantizing ends also snaps their absolute positions, targeting at least one grid interval at full strength. A transpose keeps the intervals between notes. Legato extends to the next selected onset, staccato multiplies durations by a factor and `set-length` uses ticks. Review `clamped` for notes affected by pitch or pattern boundaries.
+
+### Turn selected chord notes into an arpeggio
+
+In **Audio → Beats → Note tools**, select two or more notes from one voice that start together. Choose **Arpeggiate**, then set the step in ticks, the direction and the number of octaves. Preview the proposed note changes and apply after reading the pitch and timing details. Undo restores the original chord.
+
+```text
+liris audio preview-note-tool song.json phrase --notes '["low","middle","high"]' --tool '{"kind":"arpeggiate","grid":12,"direction":"up","range":1}' --if-revision 4
+liris audio note-tool song.json phrase --notes '["low","middle","high"]' --tool '{"kind":"arpeggiate","grid":12,"direction":"up","range":1}' --if-revision 4
+```
+
+Each resulting note carries its source pitch's velocity and pan. The pattern stays the same length, and the final step can be shorter to fit the chord's latest ending. Other notes stay in place. Liris refuses staggered or duplicate pitches, overlapping octave expansions, and timing that would drop a selected pitch. The preview reports any expanded pitches omitted above MIDI key 127.
 
 ### Audition and place a sample
 
