@@ -295,6 +295,9 @@ fn stroke_style_help() -> Value {
 }
 
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
+    if workspace == Workspace::Photo && photo::collection_export::VERBS.contains(&verb) {
+        return Ok(photo::collection_export::describe(verb));
+    }
     if matches!(workspace, Workspace::Draw | Workspace::Video)
         && let Some(description) = position_velocity_cli::describe(workspace.name(), verb)
     {
@@ -5937,6 +5940,10 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Docs && docs_cli::freeze::VERBS.contains(&input[0].as_str()) {
         return docs_cli::freeze::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Photo && photo::collection_export::VERBS.contains(&input[0].as_str())
+    {
+        return photo::collection_export::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Draw && draw_detach_cli::VERBS.contains(&input[0].as_str()) {
         return draw_detach_cli::run(&input[0], &input[1..]);

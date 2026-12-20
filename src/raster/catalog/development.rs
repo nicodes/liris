@@ -291,13 +291,7 @@ impl Document {
         format: PhotoExportFormat,
         quality: Option<u8>,
     ) -> Result<Vec<u8>, String> {
-        if format == PhotoExportFormat::Png && quality.is_some() {
-            return Err("photo export quality applies only to JPEG".into());
-        }
-        let quality = quality.unwrap_or(JPEG_DEFAULT_QUALITY);
-        if !(1..=100).contains(&quality) {
-            return Err("JPEG quality must be an integer from 1 to 100".into());
-        }
+        let quality = photo_export_quality(format, quality)?;
         let photo = &self.photo_library.photos[self.photo_library.photo_index(id)?];
         let image = self
             .assets
@@ -307,16 +301,39 @@ impl Document {
             return Ok(image.png.as_ref().clone());
         }
 
-        let (width, height, mut rgba) = decode_rgba(&image.png, true)?;
-        for pixel in rgba.chunks_exact_mut(4) {
-            let alpha = u16::from(pixel[3]);
-            for channel in &mut pixel[..3] {
-                *channel = ((u16::from(*channel) * alpha + 255 * (255 - alpha) + 127) / 255) as u8;
-            }
-            pixel[3] = 255;
-        }
-        encode_jpeg(width, height, rgba, quality, JPEG_MAX_BYTES)
+        let (width, height, rgba) = decode_rgba(&image.png, true)?;
+        encode_photo_jpeg(width, height, rgba, quality)
     }
+}
+
+pub(super) fn photo_export_quality(
+    format: PhotoExportFormat,
+    quality: Option<u8>,
+) -> Result<u8, String> {
+    if format == PhotoExportFormat::Png && quality.is_some() {
+        return Err("photo export quality applies only to JPEG".into());
+    }
+    let quality = quality.unwrap_or(JPEG_DEFAULT_QUALITY);
+    if !(1..=100).contains(&quality) {
+        return Err("JPEG quality must be an integer from 1 to 100".into());
+    }
+    Ok(quality)
+}
+
+pub(super) fn encode_photo_jpeg(
+    width: u32,
+    height: u32,
+    mut rgba: Vec<u8>,
+    quality: u8,
+) -> Result<Vec<u8>, String> {
+    for pixel in rgba.chunks_exact_mut(4) {
+        let alpha = u16::from(pixel[3]);
+        for channel in &mut pixel[..3] {
+            *channel = ((u16::from(*channel) * alpha + 255 * (255 - alpha) + 127) / 255) as u8;
+        }
+        pixel[3] = 255;
+    }
+    encode_jpeg(width, height, rgba, quality, JPEG_MAX_BYTES)
 }
 
 #[cfg(test)]

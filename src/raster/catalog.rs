@@ -11,6 +11,12 @@ use super::{
     validate_dimensions,
 };
 
+mod collection_export;
+pub use collection_export::{
+    PHOTO_COLLECTION_MAX_BYTES, PHOTO_COLLECTION_MAX_EDGE, PHOTO_COLLECTION_MAX_OUTPUT_PIXELS,
+    PHOTO_COLLECTION_MAX_PHOTOS, PHOTO_COLLECTION_MAX_SOURCE_PIXELS, PhotoCollectionReview,
+    PhotoCollectionRow, PhotoCollectionSpec, PhotoCollectionStatus,
+};
 mod crop;
 mod development;
 mod fields;

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 33c9a4235ec70015de09ab022000a8648e476ca8fbb2da3761192c905b6adc4b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 20eec89a80f90afbea32d71cf0d1a5e8911b0f3cc19e1f6f60de1c0a2c594a78 -->
 
 # Liris
 
@@ -371,6 +371,19 @@ liris photo develop catalog.json ridge --reset-optics --if-revision 4
 ```
 
 Existing mask positions refer to the original photo, so the interactive placement handles are hidden while distortion is active. Numeric positions remain editable. Resetting optics retains exposure, white balance, curves and local adjustments. Normal image exports include the rendered result. XMP omits the catalog lens settings.
+
+### Export a numbered collection of developed photos
+
+Open **Photo library → Export collection…**. Add photos in the delivery order, choose the filename prefix, starting number, minimum digits and maximum side, then **Preview export** and **Download ZIP**. Review each filename and both image sizes before downloading. The file list follows the order you set.
+
+```text
+spec='{"ids":["cedar","dune"],"prefix":"proof","start":7,"padding":2,"max_edge":1200,"format":"png"}'
+liris photo preview-collection-export collection.json --spec "$spec" --if-revision 3 --directory proofs
+liris photo export-collection collection.json --spec "$spec" --if-revision 3 --directory proofs --skip-existing
+liris photo export-collection collection.json --spec "$spec" --if-revision 3 --zip proofs.zip
+```
+
+Use an existing directory for loose files. Existing names block export by default. **--skip-existing** preserves an occupied name and continues with the original numbering. ZIP output requires a new name. Export uses committed developed pixels, including crop, and preserves aspect ratio without enlarging images. PNG preserves alpha and JPEG uses a white matte. One batch accepts up to 32 items, with output and source pixel limits.
 
 ### Crop a catalog photo without losing the original
 

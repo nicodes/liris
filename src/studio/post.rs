@@ -151,6 +151,7 @@ impl Studio {
             | Post::PreviewCatalogSync(..)
             | Post::PreviewCatalogFields(..)
             | Post::ExportPhoto(..)
+            | Post::PhotoCollection { .. }
             | Post::PreviewXmp(..)
             | Post::ExportXmp(..)
             | Post::ExportLayerComps(..)
@@ -2019,6 +2020,39 @@ impl Studio {
                     .map_err(render_error)?;
                 let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
                 Ok(response(StatusCode::OK, PNG, body))
+            }
+            Post::PhotoCollection { project, export } => {
+                let request: PhotoCollectionRequest =
+                    decode(&body, "Invalid Photo collection request")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                if !export {
+                    let review = snapshot
+                        .review_photo_collection(&request.spec, None, false)
+                        .map_err(ApiError::edit)?;
+                    return Ok(json_reply(StatusCode::OK, json!(review)));
+                }
+                let slot = Arc::clone(&self.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let bytes = snapshot
+                    .photo_collection_zip(&request.spec, || cancelled.load(Ordering::Relaxed))
+                    .map_err(ApiError::edit)?;
+                let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                attachment(
+                    "application/zip",
+                    body,
+                    &format!("{}.zip", request.spec.prefix),
+                )
             }
             Post::ExportPhoto(project) => {
                 let request: PhotoExportRequest = decode(&body, "Invalid photo export request")?;

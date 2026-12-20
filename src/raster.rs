@@ -41,6 +41,11 @@ pub(crate) use catalog::{
 };
 pub(crate) use catalog::{LocalExposure, ToneLut};
 pub use catalog::{
+    PHOTO_COLLECTION_MAX_BYTES, PHOTO_COLLECTION_MAX_EDGE, PHOTO_COLLECTION_MAX_OUTPUT_PIXELS,
+    PHOTO_COLLECTION_MAX_PHOTOS, PHOTO_COLLECTION_MAX_SOURCE_PIXELS, PhotoCollectionReview,
+    PhotoCollectionRow, PhotoCollectionSpec, PhotoCollectionStatus,
+};
+pub use catalog::{
     PHOTO_FIELD_CAPTION_LIMIT, PHOTO_FIELD_KEYWORD_LIMIT, PHOTO_FIELD_TEXT_LIMIT,
     PHOTO_FIELDS_MAX_KEYWORDS, PHOTO_FIELDS_MAX_TARGETS, PhotoCatalogFieldEdit,
 };

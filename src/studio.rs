@@ -773,6 +773,8 @@ pub(super) fn help() -> Value {
     help["photo_development"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-development",
         "export":"POST [PROJECT_PREFIX]/export-photo",
+        "collection_review":"POST [PROJECT_PREFIX]/preview-collection-export",
+        "collection_zip":"POST [PROJECT_PREFIX]/export-collection",
         "preview_example":{"revision":3,"id":"frame","exposure":1.25},
         "mask_preview_example":mask_preview,
         "export_example":{"revision":3,"id":"frame","format":"jpeg","quality":85},
@@ -4409,6 +4411,13 @@ impl PhotoSlidesRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PhotoCollectionRequest {
+    revision: u64,
+    spec: liris::PhotoCollectionSpec,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PhotoExportRequest {
     revision: u64,
     id: String,
@@ -4674,6 +4683,10 @@ enum Post {
     Prototype(Option<String>),
     Photos(Option<String>),
     PreviewDevelopment(Option<String>),
+    PhotoCollection {
+        project: Option<String>,
+        export: bool,
+    },
     PreviewCatalogSync(Option<String>),
     PreviewCatalogFields(Option<String>),
     ExportPhoto(Option<String>),
@@ -5758,6 +5771,17 @@ impl Post {
                         ));
                     }
                     return Ok(Self::PreviewOutline(id.map(str::to_owned)));
+                }
+                if matches!(operation, "preview-collection-export" | "export-collection") {
+                    if query.is_some() {
+                        return Err(ApiError::invalid(
+                            "Photo collection export takes JSON options",
+                        ));
+                    }
+                    return Ok(Self::PhotoCollection {
+                        project: id.map(str::to_owned),
+                        export: operation == "export-collection",
+                    });
                 }
                 if matches!(operation, "preview-development" | "export-photo") {
                     if query.is_some() {
@@ -7761,6 +7785,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/revision-review.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/photo-collection-export.js" => (
+            include_bytes!("../studio/photo-collection-export.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/photo-catalog-fields.js" => (
             include_bytes!("../studio/photo-catalog-fields.js"),
             "text/javascript; charset=utf-8",
@@ -8681,7 +8709,8 @@ where
             PHOTO_XMP_PREVIEW_LIMIT,
             "Expected photo XMP preview JSON within the request byte limit",
         ),
-        Post::Photos(..)
+        Post::PhotoCollection { .. }
+        | Post::Photos(..)
         | Post::PreviewCatalogSync(..)
         | Post::ExportPhoto(..)
         | Post::ExportXmp(..)

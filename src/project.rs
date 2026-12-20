@@ -37,6 +37,7 @@ use crate::{
 };
 
 mod handoff;
+mod photo_collection;
 mod png_cache;
 pub use handoff::{PROJECT_HANDOFF_MAX_BYTES, ProjectHandoff};
 pub use png_cache::ProjectPngCache;
