@@ -8,6 +8,7 @@ use super::{ManualMat, Stencil, StencilEdit, validate_sheet};
 
 mod exchange;
 mod geometry;
+pub(super) use geometry::print_bleed;
 mod sheet_map;
 pub use sheet_map::{
     MAX_STENCIL_MAP_COLUMNS, MAX_STENCIL_MAP_SVG_BYTES, STENCIL_MAP_DEFAULT_COLUMNS,

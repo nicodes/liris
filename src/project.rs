@@ -2657,6 +2657,23 @@ impl ProjectFile {
         self.load().map(StoredProject::into_snapshot)
     }
 
+    /// Publishes reviewed print proof bytes under the project revision lock.
+    pub fn write_stencil_print_proof(
+        &self,
+        expected: u64,
+        path: &Path,
+        png: &[u8],
+    ) -> Result<(), ProjectError> {
+        let _lock = self.lock()?;
+        let snapshot = self.read()?;
+        if snapshot.revision != expected {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        store(path, png, false)
+    }
+
     /// Finds literal matches within saved artwork text layers.
     pub fn find_artwork_text(
         &self,

@@ -27653,6 +27653,56 @@ fn photo_depth_cli_preserves_hdr_and_requires_loss_acceptance() {
 }
 
 #[test]
+fn stencil_print_proof_cli_guards_existing_files_and_project() {
+    let workspace = Workspace::new();
+    let run = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("sculpt", args);
+    for verb in ["read-stencil-print-proof", "export-stencil-print-proof"] {
+        assert_eq!(run(&["describe", verb]), run(&[verb, "--help"]));
+    }
+    fs::write(workspace.0.join("print.svg"),r#"<svg xmlns="http://www.w3.org/2000/svg"
+      width="50mm" height="40mm" viewBox="0 0 50 40"><rect x="10" y="10" width="20" height="20"/></svg>"#).unwrap();
+    let revision = run(&["import-stencil", PROJECT, "print.svg"])["revision"].to_string();
+    let spec =
+        r##"{"paper":"letter","dpi":50,"bleed_mm":1.4,"marks":true,"default_color":"#984621"}"##;
+    let original = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let plan = run(&[
+        "read-stencil-print-proof",
+        PROJECT,
+        "--spec",
+        spec,
+        "--if-revision",
+        &revision,
+    ]);
+    let export = [
+        "export-stencil-print-proof",
+        PROJECT,
+        "proof.png",
+        "--spec",
+        spec,
+        "--if-revision",
+        &revision,
+    ];
+    let written = run(&export);
+    assert_eq!(written["pixel_size"], plan["pixel_size"]);
+    let pixels = fs::read(workspace.0.join("proof.png")).unwrap();
+    assert!(pixels.starts_with(b"\x89PNG\r\n\x1a\n"));
+    reject(&export);
+    assert_eq!(fs::read(workspace.0.join("proof.png")).unwrap(), pixels);
+    reject(&[
+        "export-stencil-print-proof",
+        PROJECT,
+        "stale.png",
+        "--spec",
+        spec,
+        "--if-revision",
+        "8",
+    ]);
+    assert!(!workspace.0.join("stale.png").exists());
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), original);
+}
+
+#[test]
 fn sculpt_stencil_cli_reopens_outline_edits_and_exports_physical_svg() {
     let workspace = Workspace::new();
     let cut = |args: &[&str]| workspace.workspace_ok("sculpt", args);

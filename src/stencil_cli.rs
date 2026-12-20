@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::{Result, argument, finite_number, option, read_source, write_binary_stdout};
 
 mod placement;
+pub(crate) mod print_proof;
 mod production;
 mod registration;
 
@@ -26,6 +27,8 @@ pub(crate) const VERBS: &[&str] = &[
     "export-stencil-registration",
     "preview-stencil-placement",
     "apply-stencil-placement",
+    "read-stencil-print-proof",
+    "export-stencil-print-proof",
     "set-stencil-production",
     "set-stencil-mat",
     "remove-stencil-mat",
@@ -66,6 +69,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     if let Some(value) = placement::describe(verb)
         .or_else(|| registration::describe(verb))
         .or_else(|| production::describe(verb))
+        .or_else(|| print_proof::describe(verb))
     {
         return Some(value);
     }
@@ -140,6 +144,9 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
 pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     if placement::VERBS.contains(&verb) {
         return placement::run(verb, args);
+    }
+    if print_proof::VERBS.contains(&verb) {
+        return print_proof::run(verb, args);
     }
     if registration::VERBS.contains(&verb) {
         return registration::run(verb, args);

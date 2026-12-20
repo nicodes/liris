@@ -5818,3 +5818,18 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 .stencil-copy-proposed { stroke: #00737c; }
 
 #stencil-placement-dialog [hidden] { display: none !important; }
+#stencil-print-proof-dialog {
+  width: min(680px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+}
+#stencil-print-proof-dialog h2 { margin: 0; }
+#stencil-print-proof-form { display: grid; gap: 10px; }
+#stencil-print-proof-form p { margin: 0; }
+#stencil-print-proof-form fieldset { min-width: 0; }
+#stencil-print-proof-form .stencil-fields { flex-wrap: wrap; }
+#stencil-print-proof-form .stencil-fields > * { min-width: 0; max-width: 100%; }
+#stencil-print-proof-form :is(input[type=number], select) { max-width: min(100%, 11rem); }
+#stencil-print-proof-pieces { margin-block: 8px; }
+#stencil-print-proof-image { width: min(100%, 400px); height: auto; border: 1px solid var(--line); }
+#stencil-print-proof-dialog [hidden] { display: none !important; }

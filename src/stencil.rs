@@ -7,9 +7,11 @@ use serde_json::{Value, json};
 use crate::{Document, FillRule, PathData};
 
 pub(crate) mod placement;
+mod print_proof;
 mod production;
 mod raster;
 mod registration;
+pub use print_proof::StencilPrintProofSpec;
 pub use production::{
     MAX_STENCIL_KERF_MM, MAX_STENCIL_KERF_VERTICES, MAX_STENCIL_MAP_COLUMNS,
     MAX_STENCIL_MAP_SVG_BYTES, MAX_STENCIL_SHEETS, STENCIL_FLATTEN_MM, STENCIL_MAP_DEFAULT_COLUMNS,

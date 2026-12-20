@@ -30,6 +30,7 @@ const StencilEditor = (() => {
               <button id="stencil-placement-open" type="button" aria-haspopup="dialog">Place copies…</button>
               <button id="stencil-download" type="button">Download SVG</button>
               <button id="stencil-registration-open" type="button" aria-haspopup="dialog">Manual registration…</button>
+              <button id="stencil-print-proof-open" type="button" aria-haspopup="dialog">Print proof…</button>
             </div>
           </section>
           <section class="stencil-geometry" aria-label="Stencil geometry">
@@ -68,7 +69,8 @@ const StencilEditor = (() => {
     </dialog>
     ${StencilProductionEditor.markup()}
     ${StencilRegistration.markup()}
-    ${StencilPlacement.markup()}`
+    ${StencilPlacement.markup()}
+    ${StencilPrintProof.markup()}`
 
   function mount(api) {
     const dialog = element('dialog')
@@ -207,6 +209,7 @@ const StencilEditor = (() => {
     StencilProductionEditor.mount(api, () => during(load))
     StencilRegistration.mount(api)
     StencilPlacement.mount(api, () => stencil, () => selected, () => during(load))
+    StencilPrintProof.mount(api, () => stencil)
 
     const commit = change => during(async () => {
       if (await api.commit([change], snapshot.revision, report)) {

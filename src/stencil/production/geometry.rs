@@ -86,6 +86,41 @@ pub(super) fn cut_paths_for(
     Ok((paths, changes))
 }
 
+pub(in crate::stencil) fn print_bleed(
+    stencil: &Stencil,
+    radius: f64,
+) -> Result<Vec<BezPath>, String> {
+    let mut budget = MAX_STENCIL_KERF_VERTICES;
+    let mut shapes = Vec::with_capacity(stencil.shapes.len());
+    for shape in &stencil.shapes {
+        let mut rings = Vec::with_capacity(shape.contours.len());
+        for contour in &shape.contours {
+            let points = flatten(&decode_path(&contour.path)?, &mut budget)?;
+            if points.len() < 3 {
+                return Err("A contour is below the print bleed precision".into());
+            }
+            rings.push(points);
+        }
+        shapes.push((shape.rule, rings));
+    }
+    let boundaries = source_boundaries(shapes)?;
+    let mut budget = MAX_OFFSET_EDGES;
+    boundaries
+        .into_iter()
+        .map(|rings| {
+            let expansion = offset(rings.iter().map(Vec::as_slice), radius)?;
+            let mut path = BezPath::new();
+            for ring in expansion {
+                budget = budget
+                    .checked_sub(ring.len())
+                    .ok_or("Print bleed exceeds the total geometry budget")?;
+                append_ring(&mut path, &ring);
+            }
+            Ok(path)
+        })
+        .collect()
+}
+
 fn order(rings: &mut [Vec<Point>]) {
     // A contained path always has smaller area than its enclosure.
     rings.sort_by(|a, b| area(a).abs().total_cmp(&area(b).abs()));

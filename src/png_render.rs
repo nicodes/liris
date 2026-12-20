@@ -296,7 +296,7 @@ pub(super) fn encode_png(width: u32, height: u32, rgba: Vec<u8>) -> Result<Vec<u
     encode_png_with_density(width, height, rgba, None)
 }
 
-fn encode_png_with_density(
+pub(crate) fn encode_png_with_density(
     width: u32,
     height: u32,
     rgba: Vec<u8>,

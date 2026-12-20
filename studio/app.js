@@ -37198,6 +37198,7 @@ function update(next) {
   doc = next
   StencilRegistration.sync()
   StencilPlacement.sync()
+  StencilPrintProof.sync()
   syncAudioClipGain()
   syncDrawSimilar()
   DrawSelectionSets.sync()

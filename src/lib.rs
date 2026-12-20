@@ -209,7 +209,7 @@ pub use stencil::{
     MAX_STENCIL_KERF_VERTICES, MAX_STENCIL_MAP_COLUMNS, MAX_STENCIL_MAP_SVG_BYTES,
     MAX_STENCIL_PIXELS, MAX_STENCIL_SHEETS, MAX_STENCIL_SVG_BYTES, STENCIL_DEFAULT_DPI,
     STENCIL_DEFAULT_THRESHOLD, STENCIL_FLATTEN_MM, STENCIL_MAP_DEFAULT_COLUMNS, StencilKerfMode,
-    StencilProduction, StencilTiles,
+    StencilPrintProofSpec, StencilProduction, StencilTiles,
 };
 use stencil::{Stencil, StencilEdit};
 mod stroke_style;

@@ -631,6 +631,9 @@ pub(super) fn help() -> Value {
         "scope":crate::stencil_cli::help(),
         "placement":{"preview":"POST [PROJECT_PREFIX]/preview-edit with revision and edit_stencil place_copies",
                      "apply":"POST [PROJECT_PREFIX]/apply with the same guarded edit"},
+        "print_proof":{"review":"POST [PROJECT_PREFIX]/stencil-print-proof",
+            "png":"POST [PROJECT_PREFIX]/stencil-print-proof.png",
+            "body":{"revision":1,"spec":{"paper":"letter","dpi":50,"bleed_mm":1.4,"marks":true}}},
         "manual_registration":{"inspection":"GET [PROJECT_PREFIX]/stencil-registration?revision=N",
            "svg":"GET [PROJECT_PREFIX]/stencil-registration.svg?revision=N",
            "purpose":"Original artwork, three manual alignment marks and a 12 mm print inset. Print at 100%."},
@@ -4780,6 +4783,10 @@ enum Post {
     Photos(Option<String>),
     PreviewDevelopment(Option<String>),
     PreviewPhotoMaskEffect(Option<String>),
+    StencilPrintProof {
+        project: Option<String>,
+        png: bool,
+    },
     PhotoCollection {
         project: Option<String>,
         export: bool,
@@ -5874,6 +5881,15 @@ impl Post {
                         return Err(ApiError::invalid("Mask effect review takes JSON options"));
                     }
                     return Ok(Self::PreviewPhotoMaskEffect(id.map(str::to_owned)));
+                }
+                if matches!(operation, "stencil-print-proof" | "stencil-print-proof.png") {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Stencil print proof takes JSON options"));
+                    }
+                    return Ok(Self::StencilPrintProof {
+                        project: id.map(str::to_owned),
+                        png: operation.ends_with(".png"),
+                    });
                 }
                 if matches!(operation, "preview-collection-export" | "export-collection") {
                     if query.is_some() {
@@ -8193,6 +8209,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/stencil-placement.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/stencil-print-proof.js" => (
+            include_bytes!("../studio/stencil-print-proof.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/stencil-registration.js" => (
             include_bytes!("../studio/stencil-registration.js"),
             "text/javascript; charset=utf-8",
@@ -8851,6 +8871,11 @@ where
             JSON,
             PHOTO_XMP_PREVIEW_LIMIT,
             "Expected photo XMP preview JSON within the request byte limit",
+        ),
+        Post::StencilPrintProof { .. } => (
+            JSON,
+            crate::stencil_cli::print_proof::MAX_SPEC_BYTES,
+            "Expected stencil print proof JSON of at most 128 KiB",
         ),
         Post::PreviewPhotoMaskEffect(..)
         | Post::PhotoCollection { .. }

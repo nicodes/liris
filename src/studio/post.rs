@@ -177,6 +177,7 @@ impl Studio {
             | Post::MaterialSbs { .. }
             | Post::ApplyMaterial(..)
             | Post::SculptComponents(..)
+            | Post::StencilPrintProof { .. }
             | Post::SculptDense { .. }
             | Post::SculptRig(..)
             | Post::SculptModifiers(..)
@@ -2438,6 +2439,43 @@ impl Studio {
         cancelled: &AtomicBool,
     ) -> ApiResult<Reply> {
         match action {
+            Post::StencilPrintProof { project, png } => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Request {
+                    revision: u64,
+                    spec: liris::StencilPrintProofSpec,
+                }
+                let request: Request = decode(&body, "Invalid stencil print proof request")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != request.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                if png {
+                    let slot = Arc::clone(&self.png_exports)
+                        .try_acquire_owned()
+                        .map_err(|_| {
+                            ApiError::unavailable("Studio is rendering another export. Try again.")
+                        })?;
+                    let (_, bytes) = snapshot
+                        .document
+                        .export_stencil_print_proof(&request.spec)
+                        .map_err(render_error)?;
+                    let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                    return attachment(PNG, body, "stencil-print-proof.png");
+                }
+                let mut plan = snapshot
+                    .document
+                    .inspect_stencil_print_proof(&request.spec)
+                    .map_err(render_error)?;
+                plan["revision"] = json!(snapshot.revision);
+                Ok(json_reply(StatusCode::OK, plan))
+            }
             Post::SetMeshMap(project, request) => {
                 let (_, path) = self.map_project(project.as_deref())?;
                 let edit =

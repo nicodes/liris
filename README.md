@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 07a63ca0d2e7a89a08cd84cde0b589f9c5048bb8c691bcdea22e3b86ecaea15d -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2849a770c82374f3cc6cfd7374dc2ac4c42435d4963690fea0f36716ad5fee4a -->
 
 # Liris
 
@@ -5164,6 +5164,17 @@ liris sculpt export-stencil-sheet-map stencil.json sheet-map.svg --columns 2 --i
 ```
 
 Each sheet keeps its local millimetre coordinates and common scale. Column wrapping changes only the overview layout. Open-path summaries count two endpoints per open path. A corner contributes to both of its sides. Download the map as a review SVG and use the individual sheet exports for cut geometry. Export requires the reviewed revision and a new filename.
+
+### Make a colored stencil print proof
+
+In **Sculpt → Stencil → Print proof**, choose US Letter or A4, set the DPI and review the page with the source centered or at an explicit top-left position in millimetres. Choose a default fill and override individual pieces as needed. Select **Preview print proof**, confirm the position and download the density-tagged PNG. Print at actual size (100%) for hand alignment. The optional marks are manual guides.
+
+```text
+liris sculpt read-stencil-print-proof stencil.json --spec '{"paper":"letter","dpi":50,"bleed_mm":1.4,"marks":true,"default_color":"#984621"}' --if-revision 0
+liris sculpt export-stencil-print-proof stencil.json proof.png --spec '{"paper":"letter","dpi":50,"bleed_mm":1.4,"marks":true,"default_color":"#984621"}' --if-revision 0
+```
+
+The proof retains the saved artwork’s original size and positions. A 4 mm page margin must contain the artwork, bleed and marks. Bleed can shrink holes and bridge narrow gaps, so review them before downloading. Kerf compensation, tiling, mats and cutting devices remain separate. Export requires the reviewed revision and a new filename.
 
 ### Print a manual stencil alignment sheet
 
