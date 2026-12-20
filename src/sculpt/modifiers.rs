@@ -200,6 +200,9 @@ impl Document {
         &self,
         action: impl FnOnce(&Document) -> Result<T, String>,
     ) -> Result<T, String> {
+        if let Some(posed) = self.posed_sculpt_scene()? {
+            return posed.with_sculpt_evaluation(action);
+        }
         if !self
             .sculpt_states()
             .any(|state| state.modifiers.iter().any(|modifier| modifier.enabled))

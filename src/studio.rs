@@ -260,6 +260,8 @@ fn sculpt_routes_help() -> Value {
         "mesh":"GET [PROJECT_PREFIX]/mesh.json?revision=N",
         "geometry":{"route":"POST [PROJECT_PREFIX]/sculpt-geometry?revision=N","actions":["read","preview","apply"],
                     "cli_describe":"liris sculpt describe edit-geometry"},
+        "rigging":{"route":"POST [PROJECT_PREFIX]/sculpt-rig?revision=N","actions":["read","preview","apply"],
+                   "cli_describe":"liris sculpt describe edit-rig"},
         "export":"GET [PROJECT_PREFIX]/export.obj?revision=N",
         "png":"GET [PROJECT_PREFIX]/sculpt.png?revision=N[&width=N&height=N&view=shaded|color|wire|uv|material|roughness|metallic&camera=NAME or projection=ortho|perspective&yaw=DEGREES&pitch=DEGREES&zoom=FACTOR&target=X,Y,Z&distance=RADII&background=transparent|%23RRGGBB]",
         "png_media_type":PNG,
@@ -3797,6 +3799,7 @@ enum Post {
         memory: usize,
         import: Option<crate::sculpt_cli::density::ImportOptions>,
     },
+    SculptRig(Option<String>, u64),
     SculptModifiers(Option<String>, u64),
     SculptGeometry(Option<String>, u64),
     EpisodeAudio(Option<String>, u64),
@@ -4120,6 +4123,12 @@ impl Post {
             return Ok(Self::SculptGeometry(
                 project.map(str::to_owned),
                 required_revision(query, "Sculpt geometry nodes")?,
+            ));
+        }
+        if endpoint == "sculpt-rig" {
+            return Ok(Self::SculptRig(
+                project.map(str::to_owned),
+                required_revision(query, "Sculpt rig")?,
             ));
         }
         if endpoint == "brand-kit" {
@@ -6787,6 +6796,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/sculpt-geometry.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/sculpt-rig.js" => (
+            include_bytes!("../studio/sculpt-rig.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/brand-kit.js" => (
             include_bytes!("../studio/brand-kit.js"),
             "text/javascript; charset=utf-8",
@@ -7106,6 +7119,11 @@ where
             JSON,
             crate::sculpt_cli::geometry::MAX_BODY,
             "Expected a bounded Sculpt geometry request",
+        ),
+        Post::SculptRig(..) => (
+            JSON,
+            crate::sculpt_cli::rigging::MAX_BODY,
+            "Expected a bounded Sculpt rig request",
         ),
         Post::EpisodeBrand(..) => (
             JSON,

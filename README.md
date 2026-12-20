@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f2af20042417be94254a6d27301a535560a67b528535780717445388a21381e3 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d291a7310f59be86e45dadcdaaccabfe2651cafd5c624c7430cb544b1dd18adb -->
 
 # Liris
 
@@ -3861,6 +3861,23 @@ liris sculpt render turn.json turn-midpoint.png --frame 2 --width 384 --height 2
 ```
 
 Object keys store translation in metres, a rotation quaternion in XYZW order and three positive scale factors. Linear keys use the shortest rotation path. Use `"interpolation":"hold"` on a key to keep the pose until the next one.
+
+### Rig and pose a flexible form
+
+In **Motion → Rigging**, choose a mesh and select **Create two-bone chain**. Adjust the lower bone’s rotation, then preview and save the pose. Inspect the rest bounds and posed bounds separately. You can edit individual weights, set rotation limits or use a two-bone target. In **Animation**, key a bone pose to move it on the shared timeline.
+
+The example builds a joint chain along a reed’s local Y axis. It binds the mesh to the nearest bones, previews the bend and commits all four operations as one edit.
+
+```sh
+liris sculpt new reed.json
+liris sculpt edit-scene reed.json '{"operations":[{"action":"create_primitive","id":"stem","name":"Stem","primitive":{"kind":"cylinder","diameter":0.16,"height":1}}]}' --if-revision 0
+liris sculpt read-rig reed.json --object stem --if-revision 1 > stem.json
+spec=$(python3 -c 'import json; rig=json.load(open("stem.json"))["rig"]; pose=lambda y,z,w:dict(translation=[0,y,0],rotation_xyzw=[0,0,z,w],scale=[1,1,1]); upper=dict(id="upper",name="Base",length=0.5,rest=pose(-0.5,0,1)); lower=dict(id="lower",name="Tip",length=0.5,parent="upper",rest=pose(0.5,0,1)); ops=[dict(action="set_bone",bone=upper),dict(action="set_bone",bone=lower),dict(action="bind",automatic=dict(kind="nearest")),dict(action="set_pose",bone="lower",pose=pose(0,0.3826834323650898,0.9238795325112867))]; print(json.dumps(dict(object="stem",expected_asset=rig["asset"],operations=ops)))')
+liris sculpt preview-rig reed.json --spec "$spec" --if-revision 1 > bent-preview.json
+liris sculpt edit-rig reed.json --spec "$spec" --if-revision 1
+liris sculpt read-rig reed.json --object stem --if-revision 2
+liris sculpt render reed.json bent.png --width 240 --height 320
+```
 
 ### Render a mesh preview
 

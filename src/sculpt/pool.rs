@@ -170,6 +170,9 @@ impl MeshPool {
             recipe.validate()?;
             self.get(recipe.asset())?;
         }
+        if let Some(rig) = &sculpt.rig {
+            rig.validate(&sculpt.asset, &asset.mesh)?;
+        }
         let mut summary = (*asset.summary).clone();
         if sculpt.transform != MeshTransform::default() {
             summary.bounds = asset

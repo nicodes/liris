@@ -6080,6 +6080,119 @@ fn sculpt_geometry_preserves_other_objects_texture_history_and_guarded_base() {
 }
 
 #[test]
+fn sculpt_rig_binds_welded_vertices_poses_native_mesh_and_restores_history() {
+    let workspace = Workspace::new();
+    let project = workspace.0.join(PROJECT);
+    fs::write(workspace.0.join("limb.obj"),
+        "o Arm\nv -0.1 0 0\nv 0.1 0 0\nv 0.1 1 0\nv -0.1 1 0\nv 0.1 2 0\nv -0.1 2 0\nf 1 2 3 4\nf 4 3 5 6\n").unwrap();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    sculpt(&["import", PROJECT, "limb.obj"]);
+    let revision = || sculpt(&["read-scene", PROJECT])["revision"].to_string();
+    let read = || sculpt(&["read-rig", PROJECT]);
+    let base = read()["rig"]["asset"].clone();
+    let edit = |verb: &str, operations: Value| {
+        sculpt(&[
+            verb,
+            PROJECT,
+            "--if-revision",
+            &revision(),
+            "--spec",
+            &json!({"object":"object","expected_asset":base,"operations":operations}).to_string(),
+        ])
+    };
+    let create = json!([
+        {"action":"set_bone","bone":{"id":"upper","name":"Upper","length":1}},
+        {"action":"set_bone","bone":{"id":"lower","name":"Lower","parent":"upper","length":1,
+            "rest":{"translation":[0,1,0],"rotation_xyzw":[0,0,0,1],"scale":[1,1,1]}}},
+        {"action":"bind","automatic":{"kind":"root","bone":"upper"}},
+    ]);
+    let original = fs::read(&project).unwrap();
+    let preview = edit("preview-rig", create.clone());
+    assert_eq!(
+        preview["rig"]["joints"][1]["rest_tip"],
+        json!([0.0, 2.0, 0.0])
+    );
+    assert_eq!(fs::read(&project).unwrap(), original);
+    let initial = edit("edit-rig", create)["rig"].clone();
+    let vertices = sculpt(&["read-rig", PROJECT, "--vertices", "[0,1,2,3,4,5]"]);
+    let tip = vertices["rig"]["vertices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["rest"][1] == 2.0)
+        .unwrap()["vertex"]
+        .clone();
+    let half = std::f64::consts::PI / 12.0;
+    let pose = json!([
+        {"action":"set_weights","rows":[{"vertex":tip,"influences":[{"bone":"lower","weight":1}]}]},
+        {"action":"set_pose","bone":"lower","pose":{"translation":[0,0,0],
+            "rotation_xyzw":[0,0,half.sin(),half.cos()],"scale":[1,1,1]}},
+    ]);
+    let proof = edit("preview-rig", pose.clone());
+    assert_ne!(proof["png"], preview["png"]);
+    let saved = edit("edit-rig", pose)["rig"].clone();
+    assert_eq!(saved["asset"], base);
+    assert_eq!(saved["weighted_overrides"], 1);
+    assert_eq!(saved["joints"][1]["rest_tip"], json!([0.0, 2.0, 0.0]));
+    assert!(saved["joints"][1]["posed_tip"][0].as_f64().unwrap() < -0.4);
+    let sampled = sculpt(&["read-rig", PROJECT, "--vertices", &json!([tip]).to_string()]);
+    assert_ne!(
+        sampled["rig"]["vertices"][0]["rest"],
+        sampled["rig"]["vertices"][0]["posed"]
+    );
+    assert_eq!(
+        sampled["rig"]["vertices"][0]["weights"],
+        json!([{"bone":"lower","weight":1.0}])
+    );
+    assert_eq!(read()["rig"], saved);
+    sculpt(&["undo", PROJECT]);
+    assert_eq!(read()["rig"], initial);
+    sculpt(&["redo", PROJECT]);
+    assert_eq!(read()["rig"], saved);
+    let before = fs::read(&project).unwrap();
+    for operations in [
+        json!([{"action":"set_weights","rows":[{"vertex":tip,"influences":[{"bone":"lower","weight":0.7}]}]}]),
+        json!([{"action":"set_pose","bone":"missing","pose":null}]),
+        json!([{"action":"set_ik","constraint":{"id":"loop","upper":"lower","lower":"upper","target":[1,1,0],"pole":[0,0,1],"enabled":true}}]),
+    ] {
+        let bad =
+            json!({"object":"object","expected_asset":base,"operations":operations}).to_string();
+        workspace.workspace_fails(
+            "sculpt",
+            &[
+                "edit-rig",
+                PROJECT,
+                "--if-revision",
+                &revision(),
+                "--spec",
+                &bad,
+            ],
+        );
+        assert_eq!(fs::read(&project).unwrap(), before);
+    }
+    let mesh = json!({"target":{"object":"object","base_asset":base},
+        "operation":{"action":"move_vertices","ids":[0],"offset":[0.01,0,0]}});
+    workspace.workspace_fails(
+        "sculpt",
+        &[
+            "apply-component-edit",
+            PROJECT,
+            "--if-revision",
+            &revision(),
+            "--spec",
+            &mesh.to_string(),
+        ],
+    );
+    assert_eq!(fs::read(&project).unwrap(), before);
+    edit(
+        "edit-rig",
+        json!([{"action":"set_ik","constraint":{"id":"arm","upper":"upper","lower":"lower",
+        "target":[1,1,0],"pole":[0,0,1],"enabled":true}}]),
+    );
+    assert_eq!(read()["rig"]["ik"][0]["reached"], true);
+}
+
+#[test]
 fn sculpt_scene_primitives_are_guarded_editable_and_undoable() {
     let workspace = Workspace::new();
     let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);

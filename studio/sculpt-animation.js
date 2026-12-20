@@ -31,6 +31,19 @@ const SculptAnimationStudio = (() => {
             <button type="button" id="sculpt-animation-remove-object">Remove object key</button>
           </div>
         </form>
+        <form id="sculpt-animation-bone" hidden>
+          <h3>Bone pose</h3>
+          <label>Rigged object<select name="object"></select></label>
+          <label>Bone<select name="bone"></select></label>
+          <fieldset><legend>Pose translation (m)</legend>${componentFields('position','Bone translation',[0,0,0])}</fieldset>
+          <fieldset><legend>Pose rotation (XYZW)</legend>${componentFields('rotation','Bone quaternion',[0,0,0,1])}</fieldset>
+          <label>Bone interpolation<select name="interpolation">${trackOptions}</select></label>
+          <div class="sculpt-camera-actions">
+            <button type="submit">Set bone key</button>
+            <button type="button" id="sculpt-animation-remove-bone">Remove bone key</button>
+            <button type="button" id="sculpt-animation-clear-bone">Clear bone track</button>
+          </div>
+        </form>
         <form id="sculpt-animation-camera">
           <h3>Saved camera</h3>
           <label>Camera to key<select name="camera"></select></label>
@@ -59,7 +72,8 @@ const SculptAnimationStudio = (() => {
   const notice = message => { get('status').textContent = message || '' }
   const timeline = () => doc.timeline
   const scene = () => doc.sculpt_scene || (doc.sculpt ? {
-    active:'object',objects:[{id:'object',name:'Mesh',local:[[1,0,0,0],[0,1,0,0],[0,0,1,0]]}],
+    active:'object',objects:[{id:'object',name:'Mesh',local:[[1,0,0,0],[0,1,0,0],[0,0,1,0]],
+      rig_bones:doc.sculpt.rig?.bones?.map(item=>({...item,pose:doc.sculpt.rig.poses?.[item.id]})) || []}],
   } : {active:'',objects:[]})
   const select = (field, values, current = field.value) => {
     field.replaceChildren(...values.map(([name,value])=>new Option(name,value)))
@@ -96,6 +110,24 @@ const SculptAnimationStudio = (() => {
     cameraFields.interpolation.value=cameraKey?.interpolation || 'linear'
     get('remove-object').disabled=!key
     get('remove-camera').disabled=!cameraKey
+    const boneFields=get('bone').elements
+    const object=scene().objects.find(item=>item.id===boneFields.object.value)
+    const bones=object?.rig_bones ?? []
+    select(boneFields.bone,bones.map(bone=>[bone.name,bone.id]))
+    const bone=bones.find(item=>item.id===boneFields.bone.value)
+    const tracks=doc.sculpt_animation?.bones
+    const objectTracks=object && tracks && Object.hasOwn(tracks,object.id) ? tracks[object.id] : null
+    const track=bone && objectTracks && Object.hasOwn(objectTracks,bone.id) ? objectTracks[bone.id] : null
+    const boneKey=track?.find(item=>item.frame===frame())
+    if(bone) {
+      const pose=boneKey?.pose ?? bone.pose ?? {translation:[0,0,0],rotation_xyzw:[0,0,0,1]}
+      for (const [name,values] of [['position',pose.translation],['rotation',pose.rotation_xyzw]]) {
+        for (const [i,value] of values.entries()) boneFields[name+i].value=value
+      }
+      boneFields.interpolation.value=boneKey?.interpolation ?? 'linear'
+    }
+    get('remove-bone').disabled=!boneKey
+    get('clear-bone').disabled=!track?.length
   }
 
   function syncPreview() {
@@ -127,6 +159,10 @@ const SculptAnimationStudio = (() => {
     get('object').hidden=!objects.objects.length
     const objectSelect=get('object').elements.object
     select(objectSelect,objects.objects.map(object=>[object.name,object.id]),objectSelect.value||objects.active)
+    const rigged=objects.objects.filter(object=>object.rig_bones?.length)
+    get('bone').hidden=!rigged.length
+    const rigSelect=get('bone').elements.object
+    select(rigSelect,rigged.map(object=>[object.name,object.id]),rigSelect.value||objects.active)
     const cameras=doc.sculpt_cameras||[]
     get('camera').hidden=!cameras.length
     select(get('camera').elements.camera,cameras.map(camera=>[camera.name,camera.name]))
@@ -177,9 +213,27 @@ const SculptAnimationStudio = (() => {
       const fields=event.target.elements
       change({action:'set_camera_key',camera:fields.camera.value,key:{frame:frame(),pose:sculptCameraPose(),interpolation:fields.interpolation.value}})
     })
+    get('bone').addEventListener('submit',event=>{
+      event.preventDefault(); event.stopPropagation()
+      const fields=event.target.elements
+      const values=(name,length)=>Array.from({length},(_,i)=>fields[name+i].valueAsNumber)
+      const pose={translation:values('position',3),rotation_xyzw:values('rotation',4),scale:[1,1,1]}
+      change({action:'set_bone_key',object:fields.object.value,bone:fields.bone.value,
+        key:{frame:frame(),pose,interpolation:fields.interpolation.value}})
+    })
+    get('remove-bone').addEventListener('click',()=>{
+      const fields=get('bone').elements
+      change({action:'remove_bone_key',object:fields.object.value,bone:fields.bone.value,frame:frame()})
+    })
+    get('clear-bone').addEventListener('click',()=>{
+      const fields=get('bone').elements
+      change({action:'clear_bone_track',object:fields.object.value,bone:fields.bone.value})
+    })
     get('remove-object').addEventListener('click',()=>change({action:'remove_object_key',object:get('object').elements.object.value,frame:frame()}))
     get('remove-camera').addEventListener('click',()=>change({action:'remove_camera_key',camera:get('camera').elements.camera.value,frame:frame()}))
     get('object').elements.object.addEventListener('change',syncKeys)
+    get('bone').elements.object.addEventListener('change',syncKeys)
+    get('bone').elements.bone.addEventListener('change',syncKeys)
     get('camera').elements.camera.addEventListener('change',syncKeys)
     get('frame').addEventListener('change',syncKeys)
     get('preview').addEventListener('click',()=>{

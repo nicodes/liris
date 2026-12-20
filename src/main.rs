@@ -390,6 +390,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         && let Some(description) = sculpt_cli::describe_detail(verb)
             .or_else(|| sculpt_cli::components::describe(verb))
             .or_else(|| sculpt_cli::density::describe(verb))
+            .or_else(|| sculpt_cli::rigging::describe(verb))
             .or_else(|| sculpt_cli::modifiers::describe(verb))
             .or_else(|| sculpt_cli::geometry::describe(verb))
     {
@@ -3846,6 +3847,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     json!("sculpt_camera"),
                     json!("sculpt_scene"),
                     json!("sculpt_geometry"),
+                    json!("sculpt_rig"),
                 ]);
                 description["stencil"] = stencil_cli::help();
             }
@@ -4144,6 +4146,7 @@ fn help(workspace: Workspace) -> Value {
             "template":"liris sculpt geometry-template","read":"liris sculpt read-geometry",
             "preview":"liris sculpt preview-geometry","edit":"liris sculpt edit-geometry",
         });
+        help["rigging"] = json!({"read":"liris sculpt read-rig","preview":"liris sculpt preview-rig","edit":"liris sculpt edit-rig"});
         help["sketch"] = sketch_cli::help();
         help["dxf"] = sketch_dxf_cli::help();
         help["dwg"] = sketch_dxf_cli::dwg_help();
@@ -5485,6 +5488,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Sculpt && sculpt_cli::geometry::VERBS.contains(&input[0].as_str()) {
         return sculpt_cli::geometry::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Sculpt && sculpt_cli::rigging::VERBS.contains(&input[0].as_str()) {
+        return sculpt_cli::rigging::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Canvas && canvas::brand::VERBS.contains(&input[0].as_str()) {
         return canvas::brand::run(&input[0], &input[1..]);

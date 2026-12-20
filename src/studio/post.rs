@@ -133,6 +133,7 @@ impl Studio {
             | Post::ApplyMaterial(..)
             | Post::SculptComponents(..)
             | Post::SculptDense { .. }
+            | Post::SculptRig(..)
             | Post::SculptModifiers(..)
             | Post::SculptGeometry(..)
             | Post::ImportMesh(..)
@@ -2168,6 +2169,17 @@ impl Studio {
                 let (_, path) = self.map_project(project.as_deref())?;
                 let request = decode(&body, "Invalid Sculpt geometry request")?;
                 let result = crate::sculpt_cli::geometry::execute(
+                    &ProjectFile::new(path),
+                    Some(revision),
+                    request,
+                )
+                .map_err(ApiError::edit)?;
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::SculptRig(project, revision) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let request = decode(&body, "Invalid Sculpt rig request")?;
+                let result = crate::sculpt_cli::rigging::execute(
                     &ProjectFile::new(path),
                     Some(revision),
                     request,

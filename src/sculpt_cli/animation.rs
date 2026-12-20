@@ -65,6 +65,8 @@ pub(crate) fn help() -> Value {
         "interpolation":{"linear":"Linear translation and scale, shortest-path quaternion rotation.","hold":"Hold this pose to the next key."},
         "example":{"operations":[{"action":"set_object_key","object":"arm","key":{
             "frame":24,"pose":{"translation":[1,0,0],"rotation_xyzw":[0,0,FRAC_1_SQRT_2,FRAC_1_SQRT_2],"scale":[1,1,1]}}}]},
+        "bone_example":{"operations":[{"action":"set_bone_key","object":"arm","bone":"lower","key":{
+            "frame":24,"interpolation":"linear","pose":{"translation":[0,0,0],"rotation_xyzw":[0,0,FRAC_1_SQRT_2,FRAC_1_SQRT_2],"scale":[1,1,1]}}}]},
         "sample":"liris sculpt sample-animation PROJECT 12",
         "render":"liris sculpt render PROJECT preview.png --frame 12",
         "sequence":"liris sculpt path-sequence PROJECT frames 0 24 - --if-revision 3"

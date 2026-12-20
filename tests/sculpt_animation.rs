@@ -231,3 +231,169 @@ fn sculpt_quaternion_interpolation_accepts_antipodes_and_holds() {
     assert_eq!(sample_sculpt_pose(&samples, 8).unwrap(), Some(right));
     assert!(sample_sculpt_pose(&[samples[1], samples[0]], 2).is_err());
 }
+
+#[test]
+fn sculpt_rig_animation_samples_exact_frames_and_keeps_the_bound_base() {
+    let work = Work::new();
+    let project = "limb.json";
+    fs::write(work.0.join("limb.obj"),
+        "v -0.1 0 0\nv 0.1 0 0\nv 0.1 1 0\nv -0.1 1 0\nv 0.1 2 0\nv -0.1 2 0\nf 1 2 3 4\nf 4 3 5 6\n").unwrap();
+    work.ok(&["sculpt", "import", project, "limb.obj"]);
+    let base = work.ok(&["sculpt", "read-rig", project])["rig"]["asset"].clone();
+    let rig = json!({"object":"object","expected_asset":base,"operations":[
+        {"action":"set_bone","bone":{"id":"upper","name":"Upper","length":1}},
+        {"action":"set_bone","bone":{"id":"lower","name":"Lower","parent":"upper","length":1,
+            "rest":{"translation":[0,1,0],"rotation_xyzw":[0,0,0,1],"scale":[1,1,1]}}},
+        {"action":"bind","automatic":{"kind":"nearest"}},
+    ]});
+    work.ok(&[
+        "sculpt",
+        "edit-rig",
+        project,
+        "--spec",
+        &rig.to_string(),
+        "--if-revision",
+        "0",
+    ]);
+    work.ok(&[
+        "sculpt",
+        "set-timeline",
+        project,
+        "--fps",
+        "30000/1001",
+        "--frames",
+        "5",
+        "--if-revision",
+        "1",
+    ]);
+    let first = |interpolation| {
+        json!({"action":"set_bone_key","object":"object","bone":"lower",
+        "key":{"frame":0,"interpolation":interpolation,"pose":SculptPose::default()}})
+    };
+    let pose = SculptPose {
+        rotation_xyzw: [
+            0.0,
+            0.0,
+            std::f64::consts::FRAC_1_SQRT_2,
+            std::f64::consts::FRAC_1_SQRT_2,
+        ],
+        ..SculptPose::default()
+    };
+    let last = json!({"action":"set_bone_key","object":"object","bone":"lower","key":{"frame":4,"pose":pose}});
+    work.ok(&[
+        "sculpt",
+        "edit-animation",
+        project,
+        &json!({"operations":[first("linear"),last]}).to_string(),
+        "--if-revision",
+        "2",
+    ]);
+    let sample = |frame: &str| work.ok(&["sculpt", "sample-animation", project, frame]);
+    let middle = sample("2");
+    assert_eq!(
+        middle["timestamp"],
+        json!({"numerator":2002,"denominator":30000})
+    );
+    let tip = &middle["rigs"]["object"]["joints"][1]["posed_tip"];
+    assert!((tip[0].as_f64().unwrap() + std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-9);
+    assert!((tip[1].as_f64().unwrap() - 1.0 - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-9);
+    assert_eq!(middle["rigs"]["object"]["asset"], base);
+    assert_eq!(
+        work.ok(&["sculpt", "read-rig", project])["rig"]["joints"][1]["posed_tip"],
+        json!([0.0, 2.0, 0.0])
+    );
+    for (name, frame) in [("rest.png", "0"), ("bent.png", "2")] {
+        let output = work.run(&[
+            "sculpt",
+            "render",
+            project,
+            name,
+            "--width",
+            "80",
+            "--height",
+            "80",
+            "--frame",
+            frame,
+            "--if-revision",
+            "3",
+        ]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert_ne!(
+        fs::read(work.0.join("rest.png")).unwrap(),
+        fs::read(work.0.join("bent.png")).unwrap()
+    );
+
+    let original = fs::read(work.0.join(project)).unwrap();
+    for operations in [
+        json!([{"action":"unbind"},{"action":"remove_bone","bone":"lower"}]),
+        json!([{"action":"unbind"},{"action":"set_bone","bone":{"id":"upper","name":"Upper","parent":"lower","length":1}}]),
+    ] {
+        let orphan =
+            json!({"object":"object","expected_asset":base,"operations":operations}).to_string();
+        assert!(
+            !work
+                .run(&[
+                    "sculpt",
+                    "edit-rig",
+                    project,
+                    "--spec",
+                    &orphan,
+                    "--if-revision",
+                    "3"
+                ])
+                .status
+                .success()
+        );
+        assert_eq!(fs::read(work.0.join(project)).unwrap(), original);
+    }
+    let invalid = json!({"operations":[{"action":"set_bone_key","object":"object","bone":"missing","key":{"frame":2,"pose":pose}}]});
+    assert!(
+        !work
+            .run(&[
+                "sculpt",
+                "edit-animation",
+                project,
+                &invalid.to_string(),
+                "--if-revision",
+                "3"
+            ])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(work.0.join(project)).unwrap(), original);
+
+    let hold = json!({"operations":[first("hold")]});
+    work.ok(&[
+        "sculpt",
+        "edit-animation",
+        project,
+        &hold.to_string(),
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(
+        sample("2")["rigs"]["object"]["joints"][1]["posed_tip"],
+        json!([0.0, 2.0, 0.0])
+    );
+    work.ok(&["sculpt", "undo", project]);
+    assert_eq!(
+        sample("2")["rigs"]["object"]["joints"][1]["posed_tip"],
+        tip.clone()
+    );
+    let clear =
+        json!({"operations":[{"action":"clear_bone_track","object":"object","bone":"lower"}]});
+    work.ok(&[
+        "sculpt",
+        "edit-animation",
+        project,
+        &clear.to_string(),
+        "--if-revision",
+        "5",
+    ]);
+    assert!(work.ok(&["sculpt", "read-animation", project])["animation"].is_null());
+}

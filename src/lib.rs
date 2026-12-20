@@ -273,6 +273,7 @@ pub use sculpt::density as sculpt_density;
 pub use sculpt::geometry as sculpt_geometry;
 pub use sculpt::lighting as sculpt_lighting;
 pub use sculpt::modifiers as sculpt_modifiers;
+pub use sculpt::rigging as sculpt_rigging;
 pub use sculpt::scene as sculpt_scene;
 pub use sculpt::{
     GLB_MAX_BYTES, GlbPlacement, MeshMapPlacement, OBJ_IMPORT_MAX_BYTES, ObjPlacement,
@@ -1433,6 +1434,9 @@ enum Change {
     SculptScene {
         edit: sculpt_scene::SceneEdit,
     },
+    SculptRig {
+        edit: sculpt_rigging::RigEdit,
+    },
     SculptAnimation {
         edit: sculpt_animation::SculptAnimationEdit,
     },
@@ -2012,6 +2016,7 @@ impl Change {
             | Self::SetMesh(..)
             | Self::SculptScene { .. }
             | Self::SculptGeometry { .. }
+            | Self::SculptRig { .. }
             | Self::SculptAnimation { .. }
             | Self::SculptLighting { .. }
             | Self::RemoveMesh {}
@@ -3214,6 +3219,7 @@ impl Document {
 
             Change::SetMesh(patch) => self.set_mesh(patch)?,
             Change::SculptScene { edit } => self.edit_sculpt_scene(edit)?,
+            Change::SculptRig { edit } => self.edit_sculpt_rig(edit)?,
             Change::SculptAnimation { edit } => self.edit_sculpt_animation(edit)?,
             Change::SculptLighting { edit } => self.edit_sculpt_lighting(edit)?,
             Change::SculptGeometry { edit } => self.edit_sculpt_geometry(edit)?,

@@ -64,6 +64,84 @@ fn studio_sculpt_geometry_previews_guarded_typed_edits_and_rejects_malformed_gra
 }
 
 #[test]
+fn studio_sculpt_rig_guards_preview_and_saved_joint_binding() {
+    let workspace = Workspace::new();
+    fs::write(
+        workspace.0.join("arm.obj"),
+        "v 0 0 0\nv 0.2 0 0\nv 0 2 0\nf 1 2 3\n",
+    )
+    .unwrap();
+    let output = workspace
+        .liris()
+        .args(["sculpt", "import", "rig.json", "arm.obj"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let studio = workspace.serve(&["rig.json"]);
+    let get = studio.post(
+        "/sculpt-rig?revision=0",
+        json!({"action":"read","object":"object"}),
+    );
+    get.assert_status(200);
+    let asset = get.json()["rig"]["asset"].clone();
+    let build = json!({"object":"object","expected_asset":asset,"operations":[
+        {"action":"set_bone","bone":{"id":"root","name":"Root","length":1}},
+        {"action":"bind","automatic":{"kind":"root","bone":"root"}}
+    ]});
+    let before = fs::read(workspace.0.join("rig.json")).unwrap();
+    studio
+        .post(
+            "/sculpt-rig?revision=9",
+            json!({"action":"preview","edit":build}),
+        )
+        .assert_status(409);
+    let preview = studio.post(
+        "/sculpt-rig?revision=0",
+        json!({"action":"preview","edit":build}),
+    );
+    preview.assert_status(200);
+    assert!(preview.json()["png"].as_str().unwrap().starts_with("iVBOR"));
+    assert_eq!(fs::read(workspace.0.join("rig.json")).unwrap(), before);
+    let saved = studio.post(
+        "/sculpt-rig?revision=0",
+        json!({"action":"apply","edit":build}),
+    );
+    saved.assert_status(200);
+    assert_eq!(saved.json()["revision"], 1);
+    assert_eq!(
+        saved.json()["rig"]["joints"],
+        preview.json()["rig"]["joints"]
+    );
+    studio
+        .post(
+            "/sculpt-rig?revision=1",
+            json!({"action":"read","object":"object","vertices":[0]}),
+        )
+        .assert_status(200);
+    let key = |frame, translation| {
+        json!({"action":"set_bone_key","object":"object","bone":"root",
+        "key":{"frame":frame,"pose":{"translation":translation,"rotation_xyzw":[0,0,0,1],"scale":[1,1,1]}}})
+    };
+    studio
+        .post(
+            "/apply",
+            json!({"revision":1,"changes":[{"op":"set_timeline","fps":"30000/1001","frames":5},
+        {"op":"sculpt_animation","edit":{"operations":[key(0,[0,0,0]),key(4,[0,2,0])]}}]}),
+        )
+        .assert_status(200);
+    let sampled = studio.get("/sculpt-animation?revision=2&frame=2");
+    sampled.assert_status(200);
+    assert_eq!(
+        sampled.json()["rigs"]["object"]["joints"][0]["posed_head"],
+        json!([0.0, 1.0, 0.0])
+    );
+}
+
+#[test]
 fn studio_episode_package_requires_saved_revision_and_registered_thumbnail() {
     let workspace = Workspace::new();
     workspace.new_project("delivery.json");

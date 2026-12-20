@@ -33,6 +33,7 @@ mod obj;
 pub use glb::{GLB_MAX_BYTES, GlbPlacement};
 pub(crate) mod procedural;
 mod render;
+pub mod rigging;
 mod usdz;
 pub(crate) use usdz::usd_texture_directory;
 pub use usdz::{USD_MAX_BYTES, USDZ_MAX_BYTES};
@@ -258,6 +259,8 @@ pub(super) struct Sculpt {
     asset: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     geometry: Option<geometry::GeometryRecipe>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rig: Option<Arc<rigging::Rig>>,
     transform: MeshTransform,
     summary: Summary,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -295,6 +298,7 @@ impl Sculpt {
         Self {
             asset: digest,
             geometry: None,
+            rig: None,
             transform: MeshTransform::default(),
             summary: (*asset.summary).clone(),
             bake_source: None,

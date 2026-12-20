@@ -223,6 +223,8 @@ pub struct ObjectInspection<'a> {
     pub vertices: usize,
     pub triangles: usize,
     pub has_textures: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rig_bones: Vec<super::rigging::RigBoneTrackInfo<'a>>,
     pub bounds: SceneBounds,
 }
 
@@ -580,6 +582,11 @@ impl<'a> ObjectGeometry<'a> {
             vertices: self.asset.summary.vertices,
             triangles: self.asset.summary.triangles,
             has_textures: !self.sculpt.textures.is_empty(),
+            rig_bones: self
+                .sculpt
+                .rig
+                .as_ref()
+                .map_or_else(Vec::new, |rig| rig.track_bones()),
             bounds: if self.world == SceneTransform::default() {
                 self.sculpt.summary.bounds
             } else {
@@ -830,6 +837,9 @@ impl Document {
         let (digest, asset) = MeshAsset::new_checked(mesh)?;
         if digest == expected_asset {
             return Ok(digest);
+        }
+        if updated.rig.as_ref().is_some_and(|rig| rig.bound()) {
+            return Err("Unbind the skin before replacing its base mesh".into());
         }
         let before = self.mesh_assets.get(&updated.asset)?;
         let center = asset.summary.bounds.center();

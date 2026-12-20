@@ -21,6 +21,7 @@ pub(crate) mod density;
 pub(crate) mod geometry;
 pub(crate) mod lighting;
 pub(crate) mod modifiers;
+pub(crate) mod rigging;
 
 pub(super) const VERBS: &[&str] = &[
     "read-sbs",
@@ -31,6 +32,9 @@ pub(super) const VERBS: &[&str] = &[
     "apply-component-edit",
     "preflight-dense-mesh",
     "import-dense-mesh",
+    "read-rig",
+    "preview-rig",
+    "edit-rig",
     "read-modifiers",
     "read-modifier-edges",
     "preview-modifier-edit",

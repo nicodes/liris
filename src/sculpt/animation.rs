@@ -159,6 +159,8 @@ pub struct SculptAnimation {
     pub objects: BTreeMap<String, Vec<SculptTransformKey>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cameras: BTreeMap<String, Vec<SculptCameraKey>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bones: BTreeMap<String, BTreeMap<String, Vec<SculptTransformKey>>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -191,6 +193,20 @@ pub enum SculptAnimationOperation {
     },
     ClearCameraTrack {
         camera: String,
+    },
+    SetBoneKey {
+        object: String,
+        bone: String,
+        key: SculptTransformKey,
+    },
+    RemoveBoneKey {
+        object: String,
+        bone: String,
+        frame: u32,
+    },
+    ClearBoneTrack {
+        object: String,
+        bone: String,
     },
 }
 
@@ -316,7 +332,7 @@ fn check_keys<K: FrameKey>(keys: &[K], timeline: crate::timeline::Timeline) -> R
 
 impl SculptAnimation {
     fn is_empty(&self) -> bool {
-        self.objects.is_empty() && self.cameras.is_empty()
+        self.objects.is_empty() && self.cameras.is_empty() && self.bones.is_empty()
     }
 
     fn validate(&self, document: &Document) -> Result<(), String> {
@@ -326,6 +342,11 @@ impl SculptAnimation {
             .values()
             .map(Vec::len)
             .chain(self.cameras.values().map(Vec::len))
+            .chain(
+                self.bones
+                    .values()
+                    .flat_map(|tracks| tracks.values().map(Vec::len)),
+            )
             .sum::<usize>();
         if count > MAX_KEYS || count == 0 {
             return Err("Sculpt animation must have between 1 and 4096 keys".into());
@@ -344,6 +365,17 @@ impl SculptAnimation {
                 key.pose.validate()?;
             }
         }
+        for (object, tracks) in &self.bones {
+            if tracks.is_empty() {
+                return Err("A Sculpt bone track set cannot be empty".into());
+            }
+            for (bone, keys) in tracks {
+                check_keys(keys, timeline)?;
+                for key in keys {
+                    document.validate_sculpt_bone_pose(object, bone, key.pose)?;
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -353,13 +385,28 @@ impl Document {
     pub fn sample_sculpt_animation(&self, frame: u32) -> Result<serde_json::Value, String> {
         let clock = self.timeline_clock().ok_or("document has no timeline")?;
         let sampled = self.at_frame(frame)?;
-        Ok(serde_json::json!({
+        let mut result = serde_json::json!({
             "frame":frame,
             "timestamp":{"numerator":u64::from(frame)*u64::from(clock.denominator),"denominator":clock.numerator},
             "clock":clock,
             "scene":sampled.inspect_sculpt_scene()?,
             "cameras":sampled.sculpt_cameras,
-        }))
+        });
+        if let Some(animation) = self.sculpt_animation()
+            && !animation.bones.is_empty()
+        {
+            let rigs = animation
+                .bones
+                .keys()
+                .map(|object| {
+                    sampled
+                        .inspect_sculpt_rig(object, &[])
+                        .map(|rig| (object, rig))
+                })
+                .collect::<Result<BTreeMap<_, _>, String>>()?;
+            result["rigs"] = serde_json::json!(rigs);
+        }
+        Ok(result)
     }
 
     pub fn sculpt_animation(&self) -> Option<&SculptAnimation> {
@@ -408,6 +455,36 @@ impl Document {
                         .remove(&camera)
                         .ok_or_else(|| format!("no Sculpt animation track for {camera:?}"))?;
                 }
+                SculptAnimationOperation::SetBoneKey { object, bone, key } => {
+                    self.validate_sculpt_bone_pose(&object, &bone, key.pose)?;
+                    set(animation.bones.entry(object).or_default(), bone, key);
+                }
+                SculptAnimationOperation::RemoveBoneKey {
+                    object,
+                    bone,
+                    frame,
+                } => {
+                    let tracks = animation
+                        .bones
+                        .get_mut(&object)
+                        .ok_or_else(|| format!("No Sculpt bone tracks for object {object:?}"))?;
+                    remove(tracks, &bone, frame)?;
+                    if tracks.is_empty() {
+                        animation.bones.remove(&object);
+                    }
+                }
+                SculptAnimationOperation::ClearBoneTrack { object, bone } => {
+                    let tracks = animation
+                        .bones
+                        .get_mut(&object)
+                        .ok_or_else(|| format!("No Sculpt bone tracks for object {object:?}"))?;
+                    tracks
+                        .remove(&bone)
+                        .ok_or_else(|| format!("No Sculpt animation track for bone {bone:?}"))?;
+                    if tracks.is_empty() {
+                        animation.bones.remove(&object);
+                    }
+                }
             }
         }
         if !animation.is_empty() {
@@ -432,7 +509,9 @@ impl Document {
         let Some(animation) = self.sculpt_animation.clone() else {
             return Ok(());
         };
-        if !animation.objects.is_empty() && self.sculpt_frame_bounds.is_none() {
+        if (!animation.objects.is_empty() || !animation.bones.is_empty())
+            && self.sculpt_frame_bounds.is_none()
+        {
             self.sculpt_frame_bounds = Some(self.with_sculpt_evaluation(|document| {
                 let objects = document.evaluated_sculpt_scene()?;
                 super::Bounds::of(
@@ -452,6 +531,13 @@ impl Document {
             })
             .collect::<Result<Vec<_>, String>>()?;
         self.apply_sculpt_sampled_transforms(&transforms)?;
+        for (object, tracks) in &animation.bones {
+            for (bone, keys) in tracks {
+                let pose = sample_sculpt_pose(keys, frame)?
+                    .ok_or_else(|| format!("Empty Sculpt animation track for bone {bone:?}"))?;
+                self.apply_sampled_sculpt_bone_pose(object, bone, pose)?;
+            }
+        }
         for camera in &mut self.sculpt_cameras {
             if let Some(keys) = animation.cameras.get(&camera.name)
                 && let Some(pose) = camera_at(keys, frame)
