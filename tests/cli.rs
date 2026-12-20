@@ -40808,3 +40808,138 @@ fn docs_split_column_previews_literal_rows_and_keeps_guarded_history() {
         "\"Zürich, CH\",0009,=3+4,"
     );
 }
+
+#[test]
+fn photo_actions_transfer_and_commit_one_guarded_edit_after_exact_preview() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("photo", args);
+    for (name, rgb) in [
+        ("first", [33, 133, 187, 221]),
+        ("second", [190, 65, 41, 241]),
+    ] {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&rgb)
+                .unwrap();
+        }
+        fs::write(workspace.0.join(format!("{name}.png")), bytes).unwrap();
+        photo(&[
+            "import",
+            &format!("{name}.json"),
+            &format!("{name}.png"),
+            "--id",
+            "raster",
+        ]);
+    }
+    let spec = r#"{"version":1,"id":"proof","name":"Evening proof","steps":[{"kind":"exposure","stops":0.5},{"kind":"invert"}]}"#;
+    photo(&[
+        "save-action",
+        "first.json",
+        "--spec",
+        spec,
+        "--if-revision",
+        "0",
+    ]);
+    let portable = photo(&["read-action", "first.json", "proof", "--if-revision", "1"]).to_string();
+    photo(&[
+        "save-action",
+        "second.json",
+        "--spec",
+        &portable,
+        "--if-revision",
+        "0",
+    ]);
+    let before = fs::read(workspace.0.join("second.json")).unwrap();
+    fail(&[
+        "replay-action",
+        "second.json",
+        "proof",
+        "raster",
+        "--if-revision",
+        "0",
+    ]);
+    fail(&[
+        "save-action",
+        "second.json",
+        "--spec",
+        r#"{"version":1,"id":"proof","name":"Invalid","steps":[{"kind":"invert"},{"kind":"posterize","levels":1}]}"#,
+        "--replace",
+        "true",
+        "--if-revision",
+        "1",
+    ]);
+    photo(&[
+        "preview-action",
+        "second.json",
+        "proof",
+        "raster",
+        "before.png",
+        "--view",
+        "before",
+        "--if-revision",
+        "1",
+    ]);
+    photo(&[
+        "preview-action",
+        "second.json",
+        "proof",
+        "raster",
+        "after.png",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(fs::read(workspace.0.join("second.json")).unwrap(), before);
+    let original = fs::read(workspace.0.join("before.png")).unwrap();
+    let result = fs::read(workspace.0.join("after.png")).unwrap();
+    assert_ne!(original, result);
+    photo(&[
+        "replay-action",
+        "second.json",
+        "proof",
+        "raster",
+        "--if-revision",
+        "1",
+    ]);
+    photo(&[
+        "preview-action",
+        "second.json",
+        "proof",
+        "raster",
+        "current.png",
+        "--view",
+        "before",
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(fs::read(workspace.0.join("current.png")).unwrap(), result);
+    photo(&["undo", "second.json", "--if-revision", "2"]);
+    photo(&[
+        "preview-action",
+        "second.json",
+        "proof",
+        "raster",
+        "restored.png",
+        "--view",
+        "before",
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(
+        fs::read(workspace.0.join("restored.png")).unwrap(),
+        original
+    );
+    assert_eq!(
+        photo(&["list-actions", "second.json", "--if-revision", "3"])["actions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}

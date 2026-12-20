@@ -411,6 +411,7 @@ function mount() {
         <button type="button" id="project-handoff-open" aria-haspopup="dialog">${icon('file-text')}Handoff note…</button>
         <button type="button" id="revision-review-open" aria-haspopup="dialog">${icon('undo-2')}Revision history…</button>
         <button type="button" id="project-versions-open" aria-haspopup="dialog">${icon('bookmark')}Named versions…</button>
+        <button type="button" id="photo-action-open" aria-haspopup="dialog" hidden>${icon('book-open')}Photo actions…</button>
         <button type="button" id="action-recipe-open" aria-haspopup="dialog" hidden>${icon('book-open')}Editing actions…</button>
         <button type="button" id="asset-link-open" aria-haspopup="dialog" hidden>${icon('image')}Linked assets…</button>
         <button type="button" id="organization-open" aria-haspopup="dialog" hidden>Organization projects…</button>
@@ -815,7 +816,7 @@ function mount() {
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
       <button type="button" data-action="artwork-views-open" aria-haspopup="dialog"><span>Saved views…</span></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -1103,6 +1104,7 @@ function mount() {
   $('#project-versions-open').addEventListener('click',ProjectVersionsStudio.open)
   $('#revision-review-open').addEventListener('click',RevisionReviewStudio.open)
   ActionRecipesStudio.mount()
+  PhotoActionsStudio.mount()
   setupStoryEditor()
   setupPrototypePreview()
   setupPaletteImport()
@@ -5135,6 +5137,7 @@ const finderButtons = {
   'slide-outline': ['#slides-outline-open','#slides-outline-dialog'],
   'docs-compare': ['#docs-compare-open','#docs-compare-dialog'],
   'photo-library': ['#photo-library-open','#photo-library-dialog'],
+  'photo-actions': ['#photo-action-open','#photo-action-dialog'],
   'photo-dimensions': ['#photo-dimensions-open','#photo-dimensions-dialog'],
   'photo-perspective': ['#photo-perspective-open','#photo-perspective-dialog'],
   'photo-lens': ['#photo-lens-open','#photo-lens-dialog'],
@@ -5857,6 +5860,7 @@ function syncWorkspace() {
   $('#font-collections-open').hidden=!supportsType()
   ExtensionsStudio.sync()
   ActionRecipesStudio.sync()
+  PhotoActionsStudio.sync()
   AssetLinksStudio.sync()
   BrandKitStudio.sync()
   ThumbnailStudio.sync()
@@ -33674,6 +33678,7 @@ function update(next) {
   draw()
   syncIdmlDialog()
   ActionRecipesStudio.sync()
+  PhotoActionsStudio.sync()
   AssetLinksStudio.sync()
   syncTextWrapDialog()
   syncPublicationTable()

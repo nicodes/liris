@@ -492,6 +492,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| photo::depth::describe(verb))
             .or_else(|| photo::stack_modes::describe(verb))
             .or_else(|| photo::layer_comps::describe(verb))
+            .or_else(|| photo::actions::describe(verb))
     {
         return Ok(description);
     }
@@ -5890,6 +5891,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Sculpt && material_sbs_cli::VERBS.contains(&input[0].as_str()) {
         return material_sbs_cli::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Photo && photo::actions::VERBS.contains(&input[0].as_str()) {
+        return photo::actions::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Photo && photo::thumbnail::VERBS.contains(&input[0].as_str()) {
         return photo::thumbnail::run(&input[0], &input[1..]);

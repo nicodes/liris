@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3de076e9b9df3a22c5e69bdea1a5f8a92fcb92e9dd119d4967c5f76c9052d3a4 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2988b50e65d61ecd9df34cca6f3afbd163e4ecbd347457209c8909baa763ea20 -->
 
 # Liris
 
@@ -2081,6 +2081,18 @@ liris photo preview-repair edge.json image proposed.png --method guided-arc --po
 ```
 
 The example uses the circular sign recipe. Use `--view before` for the saved artboard and `--view areas` for the marked source crop. Apply the same options with `liris photo repair` and the reviewed revision. The optional context padding is 32–64 source pixels.
+
+### Save and replay a Photo action
+
+In Photo, open **Projects → Photo actions**. Give the action a name and stable ID, add adjustments in order, then save the definition. Choose an editable raster layer and preview its saved and proposed pixels. **Apply reviewed action** writes one undoable edit. Use the move buttons to revise the order and save changes. Use **Transfer action JSON** to carry the definition to another project.
+
+```text
+liris photo save-action photo.json --spec '{"version":1,"id":"dusk","name":"Dusk proof","steps":[{"kind":"exposure","stops":-0.5},{"kind":"posterize","levels":8}]}' --if-revision 0
+liris photo preview-action photo.json dusk image proof.png --if-revision 1
+liris photo replay-action photo.json dusk image --if-revision 1
+```
+
+Use `list-actions` to discover the project’s saved actions and `read-action` to retrieve one portable definition. Pass the JSON to `save-action --spec -` in another project. Revisions require `--replace true` and the same stable ID. The steps are Exposure, Posterize, Threshold, Desaturate and Invert. Each definition holds at most 12 steps.
 
 ### Blend a sampled repair into an image
 

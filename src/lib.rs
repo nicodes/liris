@@ -112,6 +112,8 @@ pub use openraster::ORA_MAX_BYTES;
 use openraster::OpenRasterInfo;
 pub use otio::OTIO_MAX_BYTES;
 mod action_recipe;
+pub mod photo_action;
+pub use project::write_photo_action_preview;
 mod extensions;
 mod jpeg_render;
 mod local_path;
@@ -419,6 +421,7 @@ pub struct Document {
     photo_library: raster::PhotoLibrary,
     inspection: Option<Arc<inspection::Evidence>>,
     project_preferences: preferences::ProjectPreferences,
+    photo_actions: Arc<photo_action::Library>,
 }
 
 #[derive(Deserialize)]
@@ -542,6 +545,8 @@ struct DocumentData {
     inspection: Option<inspection::Evidence>,
     #[serde(default)]
     project_preferences: preferences::ProjectPreferences,
+    #[serde(default)]
+    photo_actions: photo_action::Library,
 }
 
 struct AssetStores<'a> {
@@ -751,6 +756,7 @@ impl DocumentData {
             photo_library: data.photo_library,
             inspection: data.inspection.map(Arc::new),
             project_preferences: data.project_preferences,
+            photo_actions: Arc::new(data.photo_actions),
         };
         document.refresh_loaded_compounds()?;
         document.reconcile_layer_comps();
@@ -887,6 +893,8 @@ struct DocumentView<'a> {
     inspection: Option<&'a inspection::Evidence>,
     #[serde(skip_serializing_if = "preferences::ProjectPreferences::is_default")]
     project_preferences: preferences::ProjectPreferences,
+    #[serde(skip_serializing_if = "photo_action::Library::is_empty")]
+    photo_actions: &'a photo_action::Library,
 }
 
 impl Serialize for Document {
@@ -2325,6 +2333,7 @@ impl Document {
             photo_library: raster::PhotoLibrary::default(),
             inspection: None,
             project_preferences: preferences::ProjectPreferences::default(),
+            photo_actions: photo_action::Library::default(),
         })
     }
 
@@ -2707,6 +2716,7 @@ impl Document {
             photo_library: &self.photo_library,
             inspection: self.inspection(),
             project_preferences: self.project_preferences,
+            photo_actions: &self.photo_actions,
         }
     }
 
@@ -3882,6 +3892,7 @@ impl Document {
                 .map(|source| source.source.as_str()),
         )?;
         self.validate_depth_photo()?;
+        self.photo_actions.validate()?;
         self.smart_assets.referenced_by(&self.layers)?;
         if !self.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());

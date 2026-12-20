@@ -603,7 +603,7 @@ impl Raster {
             .map_or(self.asset.as_str(), String::as_str)
     }
 
-    fn require_editable_pixels(&self) -> Result<(), String> {
+    pub(crate) fn require_editable_pixels(&self) -> Result<(), String> {
         self.require_static_pixels()?;
         if self.smart.is_some() {
             return Err("edit the Smart Object contents or rasterize the layer first".into());

@@ -14,7 +14,7 @@ pub(crate) enum Adjustment {
 }
 
 impl Adjustment {
-    fn validate(self) -> Result<(), String> {
+    pub(crate) fn validate(self) -> Result<(), String> {
         match self {
             Self::Exposure { stops } if !(-20.0..=20.0).contains(&stops) => {
                 Err("exposure stops must be finite and between -20 and 20".into())

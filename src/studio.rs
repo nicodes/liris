@@ -4048,6 +4048,7 @@ enum Post {
     SketchCorner(Option<String>, bool),
     SketchOffset(Option<String>, bool),
     ActionRecipe(action_recipes::Request),
+    PhotoActions(Option<String>),
     PdfUnlock(Option<String>),
     PdfProtect(Option<String>),
     PdfSign(Option<String>),
@@ -4617,6 +4618,12 @@ impl Post {
                 project.map(str::to_owned),
                 endpoint == "revision-comment",
             ));
+        }
+        if endpoint == "photo-actions" {
+            if query.is_some() {
+                return Err(ApiError::invalid("Photo actions take a guarded JSON body"));
+            }
+            return Ok(Self::PhotoActions(project.map(str::to_owned)));
         }
         if let Some(request) = action_recipes::Request::parse(project, endpoint, query) {
             return request.map(Self::ActionRecipe);
@@ -6995,6 +7002,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/revision-review.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/photo-actions.js" => (
+            include_bytes!("../studio/photo-actions.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/action-recipes.js" => (
             include_bytes!("../studio/action-recipes.js"),
             "text/javascript; charset=utf-8",
@@ -7879,6 +7890,11 @@ where
         Post::Extension(request) => (JSON, request.max_bytes(), "Expected bounded extension JSON"),
         Post::ProjectSync(_) => (JSON, 4096, "Expected bounded sync JSON"),
         Post::Organizations(_) => (JSON, 4096, "Expected bounded organization JSON"),
+        Post::PhotoActions(..) => (
+            JSON,
+            crate::photo::actions::MAX_BODY,
+            "Expected bounded Photo action JSON",
+        ),
         Post::ActionRecipe(..) => (
             JSON,
             liris::ACTION_MAX_BYTES + 16 * 1024,

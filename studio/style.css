@@ -4823,3 +4823,19 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #sheet-split-result th,#sheet-split-result td{border:1px solid var(--line);padding:4px;overflow-wrap:anywhere;white-space:pre-wrap}
 #sheet-split-result td:empty{min-width:16px}
 #sheet-split-form .sheet-dialog-actions{flex-wrap:wrap}
+#photo-action-dialog{width:min(660px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:16px}
+#photo-action-dialog[open]{display:flex;flex-direction:column;gap:9px}
+#photo-action-dialog header,.photo-action-controls,.photo-action-step-buttons{display:flex;gap:6px;align-items:end;flex-wrap:wrap}
+#photo-action-dialog header{justify-content:space-between}
+.photo-action-body{overflow:auto;min-height:0;display:grid;gap:10px}
+#photo-action-dialog label{display:grid;gap:3px;min-width:0}
+#photo-action-dialog :is(input,select,textarea){min-width:0;width:100%;max-width:100%;color:var(--ink);background:var(--input)}
+.photo-action-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:6px}
+#photo-action-steps{display:grid;gap:6px;padding:0;list-style:none}
+.photo-action-step{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,86px) auto;gap:5px;align-items:end}
+.photo-action-step label[hidden]{display:none}
+#photo-action-compare:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+#photo-action-compare figure{margin:0;min-width:0}
+#photo-action-compare img{width:100%;height:clamp(75px,24vh,170px);object-fit:contain;background:var(--input)}
+#photo-action-error{color:#ffc6ab;overflow-wrap:anywhere}
+@media (max-width:430px){.photo-action-step{grid-template-columns:repeat(2,minmax(0,1fr))}.photo-action-step-buttons{grid-column:1/-1}}

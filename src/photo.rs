@@ -1,3 +1,4 @@
+pub(crate) mod actions;
 pub(crate) mod contact_sheet;
 pub(crate) mod depth;
 pub(crate) mod development;
@@ -26,6 +27,12 @@ use serde_json::{Value, json};
 use crate::{Result, finite_number, numbers, props};
 
 pub(super) const VERBS: &[&str] = &[
+    "list-actions",
+    "read-action",
+    "save-action",
+    "remove-action",
+    "preview-action",
+    "replay-action",
     "preview-thumbnail",
     "create-thumbnail",
     "read-thumbnail",

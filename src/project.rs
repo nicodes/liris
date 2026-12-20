@@ -71,6 +71,11 @@ pub struct Snapshot {
     pub document: Document,
 }
 
+/// Writes a Photo action preview atomically to a new PNG path.
+pub fn write_photo_action_preview(path: &Path, png: &[u8]) -> Result<(), ProjectError> {
+    store(path, png, false)
+}
+
 impl Snapshot {
     /// Writes an explicitly requested publication artwork preview without replacing existing files.
     pub fn write_publication_relink_preview(
@@ -1777,6 +1782,7 @@ pub enum ProjectEdit {
     PlacePenpot(Box<crate::PreparedPenpot>, bool),
     RefreshPenpotLibrary(Box<crate::PreparedPenpot>, bool),
     Batch(EditBatch),
+    PhotoAction(crate::photo_action::Edit),
     SimplifyPath(String, crate::SimplifyPathOptions),
     AudioKeys(crate::AudioKeyOptions, bool),
     PointTrack(crate::PointTrackRequest),
@@ -2904,6 +2910,18 @@ impl ProjectFile {
                     .apply(&mut edited, allow_loss)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
+            }
+            ProjectEdit::PhotoAction(edit) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Photo action changes require an expected revision".into(),
+                    ));
+                }
+                let candidate = project
+                    .document
+                    .apply_photo_action_edit(edit)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(candidate, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
                 if expected_revision.is_none()

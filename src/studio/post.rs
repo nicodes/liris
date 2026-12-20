@@ -43,6 +43,7 @@ impl Studio {
             | Post::ProjectSync(..)
             | Post::Organizations(..)
             | Post::ActionRecipe(..)
+            | Post::PhotoActions(..)
             | Post::Inspection(..)
             | Post::New => self.post_project(action, body),
             Post::GradientPresets(..)
@@ -622,6 +623,36 @@ impl Studio {
             Post::ProjectSync(request) => request.run(self, &body),
             Post::Organizations(request) => request.run(self, &body),
             Post::ActionRecipe(request) => request.run(self, &body),
+            Post::PhotoActions(project) => {
+                use crate::photo::actions::{Operation, Output, Request};
+                let request: Request = decode(&body, "Invalid Photo action request")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let slot = if matches!(&request.operation, Operation::Preview { .. }) {
+                    Some(
+                        Arc::clone(&self.png_exports)
+                            .try_acquire_owned()
+                            .map_err(|_| {
+                                ApiError::unavailable(
+                                    "Studio is rendering another export. Try again.",
+                                )
+                            })?,
+                    )
+                } else {
+                    None
+                };
+                match crate::photo::actions::execute(&ProjectFile::new(path), request)
+                    .map_err(ApiError::edit)?
+                {
+                    Output::Json(value) => Ok(json_reply(StatusCode::OK, value)),
+                    Output::Png(bytes) => {
+                        let body = Bytes::from_owner(SlottedBody {
+                            bytes,
+                            _slot: slot.expect("preview slot"),
+                        });
+                        Ok(response(StatusCode::OK, PNG, body))
+                    }
+                }
+            }
             Post::Inspection(request) => request.execute(self, &body),
             Post::New => {
                 let payload: NewProject =
