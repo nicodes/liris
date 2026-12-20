@@ -3,6 +3,7 @@ mod asset_links;
 mod desktop;
 mod docs_compare;
 mod draw_animation;
+mod episode_download;
 mod extensions;
 mod project_handoff;
 mod revisions;
@@ -43,7 +44,8 @@ use std::{
     time::Duration,
 };
 
-use http_body_util::{BodyExt, Full, Limited};
+use episode_download::download_episode;
+use http_body_util::{BodyExt, Full, Limited, combinators::UnsyncBoxBody};
 use hyper::{
     Method, Request, Response, StatusCode,
     body::{Body, Bytes},
@@ -114,7 +116,7 @@ const WAV: &str = "audio/wav";
 const HTML: &str = "text/html; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 const INDEX: &[u8] = include_bytes!("../studio/index.html");
-type Reply = Response<Full<Bytes>>;
+type Reply = Response<UnsyncBoxBody<Bytes, std::io::Error>>;
 type ApiResult<T> = Result<T, ApiError>;
 
 struct Options {
@@ -636,6 +638,7 @@ pub(super) fn help() -> Value {
     help["speech"] = json!({"endpoint":"POST [PROJECT_PREFIX]/speech?revision=N","actions":["search","preview","correct"],"cli_describe":"liris video describe preview-speech-range"});
     help["episode_render"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode-render","actions":["queue","list","run","cancel","inspect","remove"],"workflow":"Queue by revision and local MP4 basename. Run or resume from verified originals and checkpoints. The master is published beside the project."});
     help["episode_publication"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode-publication?revision=N","actions":["read","edit","caption_file","metadata_file","frame"],"cli_describe":"liris video describe read-episode-publication"});
+    help["episode_delivery"] = json!({"verify":"POST [PROJECT_PREFIX]/episode-delivery","download":"GET [PROJECT_PREFIX]/episode-delivery/JOB_ID","preset":liris::render_queue::episode::delivery_preset()});
     help["multicam"] = json!({
         "read":"GET [PROJECT_PREFIX]/state",
         "preview":"GET [PROJECT_PREFIX]/multicam.png?revision=N&frame=N[&angle=SOURCE_LAYER_ID]",
@@ -3789,6 +3792,7 @@ enum Post {
     },
     RenderQueue(Option<String>),
     EpisodeRender(Option<String>),
+    EpisodeDelivery(Option<String>),
     Aaf(aaf::Request),
     AnimationExchange(animation_exchange::Request),
     New,
@@ -4016,6 +4020,14 @@ impl Post {
                 ));
             }
             return Ok(Self::EpisodeRender(project.map(str::to_owned)));
+        }
+        if endpoint == "episode-delivery" {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Episode delivery verification takes JSON options",
+                ));
+            }
+            return Ok(Self::EpisodeDelivery(project.map(str::to_owned)));
         }
         if let Some(request) = asset_links::Request::parse(project, endpoint, query) {
             return request.map(Self::AssetLink);
@@ -6714,7 +6726,11 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
 }
 
 fn response(status: StatusCode, media: &'static str, bytes: impl Into<Bytes>) -> Reply {
-    let mut reply = Response::new(Full::new(bytes.into()));
+    let mut reply = Response::new(
+        Full::new(bytes.into())
+            .map_err(|never| match never {})
+            .boxed_unsync(),
+    );
     *reply.status_mut() = status;
     let headers = reply.headers_mut();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static(media));
@@ -6863,6 +6879,11 @@ where
         Post::New => (JSON, NEW_LIMIT, "Expected new project details"),
         Post::RenderQueue(_) => (JSON, 4096, "Expected a render queue action"),
         Post::EpisodeRender(_) => (JSON, 4096, "Expected an episode render action"),
+        Post::EpisodeDelivery(_) => (
+            JSON,
+            crate::video::episode_delivery::MAX_CAPTION_BYTES,
+            "Expected bounded episode delivery options",
+        ),
         Post::Recordings(..) => (JSON, 8192, "Expected a recording browser operation"),
         Post::RecordingPreview(..) => (JSON, 4096, "Expected bounded recording preview options"),
         Post::RecordingProxy(..) => (JSON, 2048, "Expected a recording proxy operation"),
@@ -7300,6 +7321,30 @@ where
                 return Ok(response(StatusCode::OK, media, bytes));
             }
             let (project, endpoint) = project_route(path);
+            if let Some(id) = endpoint.strip_prefix("episode-delivery/") {
+                if parts.uri.query().is_some() {
+                    return Err(ApiError::invalid(
+                        "Episode downloads do not take query options",
+                    ));
+                }
+                let slot = studio
+                    .render_jobs
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is already processing a render or download")
+                    })?;
+                let id = id.to_owned();
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    let (_, path) = studio.map_project(project.as_deref())?;
+                    let queue = liris::render_queue::episode::EpisodeRenderQueue::new(&path)
+                        .map_err(render_error)?;
+                    let file = queue.delivery_download(&id).map_err(render_error)?;
+                    download_episode(file, slot)
+                })
+                .await;
+            }
             if matches!(
                 endpoint,
                 "inspection" | "inspection-sample.json" | "inspection-handoff.zip"

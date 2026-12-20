@@ -82,6 +82,7 @@ impl Studio {
             | Post::Aaf(..)
             | Post::RenderQueue(..)
             | Post::EpisodeRender(..)
+            | Post::EpisodeDelivery(..)
             | Post::Recordings(..)
             | Post::RecordingPreview(..)
             | Post::RecordingProxy(..)
@@ -1244,6 +1245,16 @@ impl Studio {
                 )
                 .map_err(ApiError::edit)?;
                 Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::EpisodeDelivery(project) => {
+                let request = decode(&body, "Invalid episode delivery request")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let _slot = self.render_jobs.clone().try_acquire_owned().map_err(|_| {
+                    ApiError::unavailable("Studio is already processing a render or download")
+                })?;
+                let verified = crate::video::episode_delivery::execute(&path, request, None, None)
+                    .map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, verified))
             }
             Post::EpisodeRender(project) => {
                 let request = decode(&body, "Invalid episode render request")?;

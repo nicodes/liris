@@ -2,6 +2,7 @@
 mod decode;
 mod encode;
 pub(crate) mod episode;
+pub(crate) mod episode_delivery;
 pub(crate) mod process;
 mod prores;
 mod proxy;

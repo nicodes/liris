@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: eadda98af42ad08c6689f1e0d6a3d4bf4cab88e085fc320473841de9ffedb94c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 95516931ffe4da9ac0dfb28b74bc587b900a52cc1efb84047030013d6b188703 -->
 
 # Liris
 
@@ -3011,6 +3011,20 @@ liris video export-episode-metadata episode.json publication.json --if-revision 
 ```
 
 The title, description, chapters and show notes start with excerpts from approved speech and clip boundaries. Choose any additional public chapter markers explicitly. Check missing transcripts and revise the suggested copy before sharing. For example, use `{"action":"caption","id":"CUE_ID","text":"The lights come on."}` with the returned cue ID and current revision. Set the text to `null` to clear that correction. Changes to the edit or transcript can make corrections stale. Resolve any affected items before exporting. Files are written locally.
+
+### Check the delivery copy
+
+Inspect the local encoding preset, then verify a completed render with its job ID. Studio offers **Verify delivery** and **Download MP4** in **Render episode**. You can repeat the check on the downloaded copy.
+
+```text
+liris video episode-delivery-preset
+liris video verify-episode-delivery episode.json JOB_ID --media-root ./recordings
+liris video verify-episode-delivery episode.json JOB_ID --media-root ./recordings --candidate ./downloads/crossing.mp4
+```
+
+Check the report’s `ready` field, individual checks, warnings and revision. Verification compares source identities and the file digest, then checks decoded picture and sound against the approved timing and the progressive H.264 and 48 kHz stereo AAC-LC preset. A queued revision can differ from the current project.
+
+To check subtitle timing as well, supply `--caption-timing timing.json` with an array of cue IDs, starts and ends in microseconds. A single entry looks like `[{"id":"opening","start_us":100000,"end_us":800000}]`. Use the cue ranges for the pinned cut. This timing check does not review spelling or meaning. Listen to the result and inspect the picture before sharing.
 
 ### Open a short QuickTime movie
 

@@ -3,6 +3,7 @@ pub(crate) mod captions;
 pub(crate) mod compositions;
 pub(crate) mod episode;
 pub(crate) mod episode_audio;
+pub(crate) mod episode_delivery;
 pub(crate) mod episode_publication;
 pub(crate) mod episode_render;
 pub(crate) mod expression;
@@ -86,6 +87,8 @@ pub(super) const VERBS: &[&str] = &[
     "cancel-episode-render",
     "inspect-episode-render",
     "remove-episode-render",
+    "episode-delivery-preset",
+    "verify-episode-delivery",
     "recording-status",
     "preview-relink-recording",
     "relink-recording",

@@ -10,6 +10,133 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const PROJECT: &str = "drawing.json";
 
 #[test]
+#[ignore = "requires FFmpeg with MJPEG, libx264, native AAC and FFprobe"]
+fn episode_full_range_quicktime_round_trips_into_delivery_preset() {
+    let workspace = Workspace::new();
+    let ffmpeg = std::env::var_os("LIRIS_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+    // JPEG-based QuickTime files carry full-range YUV. Conversion must scale
+    // the levels as well as changing the output range metadata.
+    let ff = |args: &[&str]| {
+        let result = Command::new(&ffmpeg)
+            .current_dir(&workspace.0)
+            .args(["-nostdin", "-v", "error", "-threads", "1"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    ff(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "color=black:s=96x64:r=24:d=1,drawbox=x=32:y=0:w=32:h=64:color=gray:t=fill,drawbox=x=64:y=0:w=32:h=64:color=white:t=fill",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=48000:duration=1",
+        "-c:v",
+        "mjpeg",
+        "-threads:v",
+        "1",
+        "-pix_fmt",
+        "yuvj444p",
+        "-c:a",
+        "pcm_s16le",
+        "levels.mov",
+    ]);
+    let media = workspace.0.to_str().unwrap();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["new", PROJECT, "--width", "96", "--height", "64"]);
+    video(&["set-timeline", PROJECT, "--fps", "24", "--frames", "24"]);
+    video(&[
+        "attach-recording",
+        PROJECT,
+        "levels.mov",
+        "--id",
+        "host",
+        "--media-root",
+        media,
+        "--if-revision",
+        "1",
+    ]);
+    let proposal = json!({
+        "brief":{"audience":"Review","target_duration_us":1_000_000},
+        "clips":[{"id":"test","source":{"recording":"host","start_us":0,"end_us":1_000_000},
+            "reason":"Keep the three reference values"}]
+    });
+    video(&[
+        "save-episode-draft",
+        PROJECT,
+        "--spec",
+        &proposal.to_string(),
+        "--if-revision",
+        "2",
+    ]);
+    video(&[
+        "edit-episode-choice",
+        PROJECT,
+        "--spec",
+        r#"{"action":"decide","id":"test","decision":"accepted"}"#,
+        "--if-revision",
+        "3",
+    ]);
+    video(&["apply-episode", PROJECT, "--if-revision", "4"]);
+    let queued = video(&[
+        "queue-episode-render",
+        PROJECT,
+        "--filename",
+        "levels.mp4",
+        "--if-revision",
+        "5",
+    ]);
+    let id = queued["job"]["id"].as_str().unwrap();
+    video(&["run-episode-render", PROJECT, id, "--media-root", media]);
+    let checked = video(&[
+        "verify-episode-delivery",
+        PROJECT,
+        id,
+        "--media-root",
+        media,
+    ]);
+    assert_eq!(checked["ready"], true, "{checked}");
+    assert_eq!(checked["decode"]["pixel_format"], "yuv420p");
+    let image = |file: &str| {
+        ff(&[
+            "-i",
+            file,
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
+    };
+    let before = image("levels.mov");
+    let after = image("levels.mp4");
+    assert_eq!(before.len(), 96 * 64 * 3);
+    assert_eq!(after.len(), before.len());
+    for (x, level) in [(16, 0_u8), (48, 128), (80, 255)] {
+        let at = (32 * 96 + x) * 3;
+        for i in at..at + 3 {
+            assert!(before[i].abs_diff(level) < 6);
+            assert!(
+                after[i].abs_diff(before[i]) < 6,
+                "sample {i} changed from {} to {}",
+                before[i],
+                after[i]
+            );
+        }
+    }
+}
+
+#[test]
 fn episode_publication_retimes_approved_speech_and_flags_independent_copy_overrides() {
     let workspace = Workspace::new();
     workspace.create_project();

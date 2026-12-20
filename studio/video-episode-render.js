@@ -16,6 +16,10 @@ const EpisodeRenderStudio = (() => {
         <button type="submit">Queue approved cut</button>
       </form>
       <div id="episode-render-jobs" aria-label="Render jobs"></div>
+      <section id="episode-render-delivery" aria-labelledby="episode-render-delivery-title" hidden>
+        <h3 id="episode-render-delivery-title">Delivery verification</h3>
+        <div id="episode-render-checks"></div>
+      </section>
       <p id="episode-render-status" role="status"></p>
     </dialog>`
   }
@@ -65,11 +69,28 @@ const EpisodeRenderStudio = (() => {
       }
       if (job.status==='queued' || job.status==='running') actions.append(button('Cancel','cancel'))
       if (job.status==='cancelled' || job.status==='failed' || job.status==='done') actions.append(button('Remove job','remove'))
+      if (job.status==='done') {
+        const link = node('a','Download MP4')
+        link.href = `${session.prefix}/episode-delivery/${encodeURIComponent(job.id)}`
+        link.download = job.filename
+        actions.append(button('Verify delivery','verify'),link)
+      }
       card.append(actions)
       current.append(card)
     }
     if (focused) [...current.querySelectorAll('[data-episode-job-button]')]
       .find(button=>button.dataset.episodeJobButton===focused)?.focus({preventScroll:true})
+  }
+
+  function verification(data) {
+    const content = el('checks')
+    const checks = [...data.checks,...(data.decode?.checks ?? [])]
+    const result = node('p', data.ready ? `Verified master from revision ${data.revision}.`
+      : `A delivery check failed for revision ${data.revision}.`)
+    const list = node('ul')
+    list.append(...checks.map(check=>node('li',`${check.passed?'Passed':'Failed'} · ${check.detail}`)))
+    content.replaceChildren(result,list,...data.warnings.map(warning=>node('p',warning)))
+    el('delivery').hidden = false
   }
 
   async function request(input) {
@@ -82,12 +103,21 @@ const EpisodeRenderStudio = (() => {
     pending = origin
     if (input.action!=='list') el('status').textContent = ''
     try {
-      const send = body => fetch(`${origin.prefix}/episode-render`,{
+      const send = (body, endpoint='episode-render') => fetch(`${origin.prefix}/${endpoint}`,{
         method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),
       })
-      const response = await send(input)
+      const checking = input.action==='verify'
+      if (checking) el('status').textContent = 'Decoding the finished movie…'
+      const response = await (checking ? send({id:input.id},'episode-delivery') : send(input))
       if (response.status===409) await reloadState()
       const data = await jsonReply(response)
+      if (checking) {
+        if (session===origin) {
+          el('status').textContent = ''
+          verification(data)
+        }
+        return
+      }
       const list = input.action==='list' ? data : await jsonReply(await send({action:'list'}))
       if (session===origin) render(list.jobs)
     } catch (error) {
@@ -102,6 +132,7 @@ const EpisodeRenderStudio = (() => {
       session = {prefix:projectPrefix}
       signature = null
       el('status').textContent = ''
+      el('delivery').hidden = true
       el('jobs').replaceChildren()
       el('dialog').showModal()
       request({action:'list'})

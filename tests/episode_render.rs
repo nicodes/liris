@@ -187,6 +187,54 @@ fn episode_render_resumes_verified_originals_without_replacing_output() {
     assert_eq!(inspect["job"], *job);
     let bytes = fs::read(&destination).unwrap();
     assert_eq!(&bytes[4..8], b"ftyp");
+    let preset = workspace.ok(&["episode-delivery-preset"]);
+    assert_eq!(preset["audio"]["codec"], "AAC-LC");
+    let downloaded = workspace.0.join("downloaded.mp4");
+    fs::copy(&destination, &downloaded).unwrap();
+    let captions = workspace.0.join("captions.json");
+    fs::write(
+        &captions,
+        r#"[{"id":"arrival","start_us":50000,"end_us":300000}]"#,
+    )
+    .unwrap();
+    let verify = || {
+        workspace.ok(&[
+            "verify-episode-delivery",
+            project,
+            id,
+            "--candidate",
+            "downloaded.mp4",
+            "--caption-timing",
+            "captions.json",
+        ])
+    };
+    let report = verify();
+    assert_eq!(report["ready"], true, "{report}");
+    assert_eq!(report["revision"], 7);
+    assert_eq!(report["project_revision"], 8);
+    assert_eq!(report["decode"]["audio_profile"], "LC");
+    assert_eq!(report["decode"]["decoded_frames"], 60);
+    assert_eq!(report["decode"]["declared_samples"], 96_096);
+    assert_eq!(report["captions"]["checked"], 1);
+    fs::write(
+        &captions,
+        r#"[{"id":"late","start_us":3000000,"end_us":4000000}]"#,
+    )
+    .unwrap();
+    let invalid = verify();
+    assert_eq!(invalid["ready"], false);
+    assert_eq!(invalid["captions"]["invalid"], json!(["late"]));
+    let mut modified = bytes.clone();
+    *modified.last_mut().unwrap() ^= 1;
+    fs::write(&downloaded, modified).unwrap();
+    let invalid = verify();
+    let identity = invalid["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["id"] == "output_identity")
+        .unwrap();
+    assert_eq!(identity["passed"], false);
     assert!(
         !workspace
             .run(&[

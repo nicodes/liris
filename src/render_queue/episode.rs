@@ -1,4 +1,5 @@
 //! Checkpointed episode export. Only verified originals feed the master.
+mod delivery;
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -21,6 +22,10 @@ use crate::{
 };
 
 pub use crate::codecs::episode::EpisodeMediaInspection;
+pub use crate::codecs::episode_delivery::{DeliveryCheck, DeliveryDecode};
+pub use delivery::{
+    DeliveryCaptionCue, DeliveryCaptionReport, DeliveryDownload, DeliveryReport, delivery_preset,
+};
 
 const MAX_JOBS: usize = 16;
 const CHUNK_FRAMES: u32 = 120;
