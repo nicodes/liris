@@ -8,7 +8,7 @@ use super::RecordingSource;
 
 mod local;
 mod storage;
-pub use local::{LocalTranscription, transcribe};
+pub use local::{LocalTranscription, TranscriptionAdjustments, transcribe, transcribe_with_report};
 pub(crate) use storage::{MAX_POOL_INFLATED, MAX_POOL_RECORDS, StoredTranscript};
 
 pub const MAX_TRANSCRIPT_BYTES: usize = 4 * 1024 * 1024;
@@ -268,8 +268,16 @@ impl Transcript {
     fn from_segments(
         source: &RecordingSource,
         language: Option<String>,
-        mut segments: Vec<Segment>,
+        segments: Vec<Segment>,
     ) -> Result<Self, String> {
+        Self::new(Self::segment_data(source, language, segments)?)
+    }
+
+    fn segment_data(
+        source: &RecordingSource,
+        language: Option<String>,
+        mut segments: Vec<Segment>,
+    ) -> Result<Data, String> {
         let audio = source
             .audio
             .as_ref()
@@ -284,7 +292,7 @@ impl Transcript {
         {
             word.id = WordId(index as u32 + 1);
         }
-        Self::new(Data {
+        Ok(Data {
             format: 1,
             source_sha256: source.sha256.clone(),
             duration_us: source.duration_us,
@@ -360,7 +368,12 @@ fn offsets(value: &Value, key: &str) -> Result<u64, String> {
 }
 
 fn whisper(value: &Value) -> Result<(Option<String>, Vec<Segment>), String> {
+    whisper_output(value, false)
+}
+
+fn whisper_output(value: &Value, fresh: bool) -> Result<(Option<String>, Vec<Segment>), String> {
     let cpp = value.get("transcription").is_some();
+    let vocabulary = value["model"]["vocab"].as_u64();
     let (items, language) = if cpp {
         (
             &value["transcription"],
@@ -382,10 +395,12 @@ fn whisper(value: &Value) -> Result<(Option<String>, Vec<Segment>), String> {
             continue;
         }
         let (start_us, end_us, words) = if cpp {
+            let start = offsets(item, "from")?;
+            let end = offsets(item, "to")?;
             (
-                offsets(item, "from")?,
-                offsets(item, "to")?,
-                cpp_words(item)?,
+                start,
+                end,
+                cpp_words(item, text, vocabulary, fresh.then_some((start, end)))?,
             )
         } else {
             (
@@ -434,7 +449,60 @@ fn python_words(segment: &Value) -> Result<Vec<Word>, String> {
         .collect()
 }
 
-fn cpp_words(segment: &Value) -> Result<Vec<Word>, String> {
+fn cpp_control(token: &Value, text: &str, segment_text: &str, vocabulary: Option<u64>) -> bool {
+    let id = token["id"].as_u64();
+    let bases = [50_363, 50_364, 50_365]
+        .into_iter()
+        .filter(|base| vocabulary.is_none_or(|size| size == base + 1501));
+    let timestamp_index = text
+        .strip_prefix("[_TT_")
+        .and_then(|suffix| suffix.strip_suffix(']'));
+    if let Some(raw) = timestamp_index {
+        if raw.is_empty() || raw.starts_with('0') || !raw.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return false;
+        }
+        let Some(index) = raw
+            .parse::<u64>()
+            .ok()
+            .filter(|index| (1..=1500).contains(index))
+        else {
+            return false;
+        };
+        return bases.into_iter().any(|base| id == Some(base + index)) && cpp_control_point(token);
+    }
+    if text == "[_BEG_]" || text == "<|startoftranscript|>" {
+        // Older tool output can omit token IDs. Only accept a bare start marker
+        // if the tool describes a point and the segment does not contain it as text.
+        let start = if text == "[_BEG_]" {
+            bases.into_iter().any(|base| id == Some(base))
+        } else {
+            bases.into_iter().any(|base| id == Some(base - 106))
+        };
+        return (start || token.get("id").is_none() && !segment_text.contains(text))
+            && cpp_control_point(token);
+    }
+    // Older full JSON can contain other named controls. A control-shaped token
+    // with a normal vocabulary ID remains real dialogue.
+    let named = text.starts_with("[_") && text.ends_with("_]")
+        || text.starts_with("<|") && text.ends_with("|>");
+    named
+        && cpp_control_point(token)
+        && bases
+            .into_iter()
+            .any(|base| id.is_some_and(|id| (base - 107..base).contains(&id)))
+}
+
+fn cpp_control_point(token: &Value) -> bool {
+    matches!((offsets(token, "from"), offsets(token, "to")), (Ok(start), Ok(end)) if start == end)
+}
+
+fn cpp_words(
+    segment: &Value,
+    segment_text: &str,
+    vocabulary: Option<u64>,
+    segment_bounds: Option<(u64, u64)>,
+) -> Result<Vec<Word>, String> {
     let Some(tokens) = segment.get("tokens").filter(|value| !value.is_null()) else {
         return Ok(Vec::new());
     };
@@ -443,18 +511,22 @@ fn cpp_words(segment: &Value) -> Result<Vec<Word>, String> {
         .filter(|items| items.len() <= MAX_WORDS)
         .ok_or("whisper.cpp tokens must be a bounded array")?;
     let mut words: Vec<Word> = Vec::new();
+    let mut previous = None;
     for token in tokens {
         let text = token["text"]
             .as_str()
             .ok_or("Missing whisper.cpp token text")?;
         let trimmed = text.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with("[_") && trimmed.ends_with("_]")
-            || trimmed.starts_with("<|") && trimmed.ends_with("|>")
-        {
+        if trimmed.is_empty() || cpp_control(token, trimmed, segment_text, vocabulary) {
             continue;
         }
         let (start_us, end_us) = (offsets(token, "from")?, offsets(token, "to")?);
+        if let Some((start, end)) = segment_bounds {
+            if start_us < previous.unwrap_or(start) || start_us > end_us || end_us > end {
+                return Err("Invalid fresh whisper.cpp token timing".into());
+            }
+            previous = Some(start_us);
+        }
         let confidence = confidence(token, "p")?;
         if let Some(word) = words
             .last_mut()
@@ -474,4 +546,92 @@ fn cpp_words(segment: &Value) -> Result<Vec<Word>, String> {
         }
     }
     Ok(words)
+}
+
+#[cfg(test)]
+mod cpp_control_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn accepts_only_canonical_timestamp_controls_with_consistent_ids() {
+        let marker = |id| json!({"id":id,"offsets":{"from":500,"to":500}});
+        for (vocab, base) in [(51_864, 50_363), (51_865, 50_364), (51_866, 50_365)] {
+            assert!(cpp_control(&marker(base + 17), "[_TT_17]", "", Some(vocab)));
+            assert!(cpp_control(
+                &marker(base + 1500),
+                "[_TT_1500]",
+                "",
+                Some(vocab)
+            ));
+            for literal in [
+                "[_TT_017]",
+                "[_TT_+17]",
+                "[_TT_17_]",
+                "[_TT_17 ]",
+                "[_TT_0]",
+            ] {
+                assert!(!cpp_control(&marker(base + 17), literal, "", Some(vocab)));
+            }
+            assert!(!cpp_control(
+                &marker(base + 18),
+                "[_TT_17]",
+                "",
+                Some(vocab)
+            ));
+            assert!(!cpp_control(
+                &marker(base + 1501),
+                "[_TT_1501]",
+                "",
+                Some(vocab)
+            ));
+            assert!(!cpp_control(&marker(123), "[_TT_17]", "", Some(vocab)));
+        }
+        assert!(!cpp_control(&marker(50380), "[_TT_17]", "", Some(51865)));
+        assert!(!cpp_control(
+            &json!({"offsets":{"from":500,"to":500}}),
+            "[_TT_17]",
+            "[_TT_17]",
+            None
+        ));
+        assert!(!cpp_control(
+            &json!({"id":50380,"offsets":{"from":500,"to":510}}),
+            "[_TT_17]",
+            "",
+            Some(51864)
+        ));
+    }
+
+    #[test]
+    fn whisper_cpp_retains_literal_dialogue_and_word_confidence() {
+        let fixture = json!({"model":{"vocab":51864},"result":{"language":"en"},"transcription":[{
+            "text":"Turn left. [_TT_17] [_BEG_]",
+            "offsets":{"from":0,"to":500},
+            "tokens":[
+                {"text":"[_BEG_]","id":50363,"offsets":{"from":0,"to":0},"p":1.0},
+                {"text":" Turn","id":122,"offsets":{"from":10,"to":60},"p":0.8},
+                {"text":" left","id":123,"offsets":{"from":60,"to":160},"p":0.9},
+                {"text":".","id":14,"offsets":{"from":160,"to":160},"p":0.7},
+                {"text":" [_TT_17]","id":124,"offsets":{"from":180,"to":250},"p":0.9},
+                {"text":" [_BEG_]","id":125,"offsets":{"from":260,"to":370},"p":0.9},
+                {"text":"[_TT_25]","id":50388,"offsets":{"from":500,"to":500},"p":0.1}
+            ]
+        }]});
+        let (_, imported) = whisper(&fixture).unwrap();
+        let (_, fresh) = whisper_output(&fixture, true).unwrap();
+        assert_eq!(fresh, imported);
+        let segment = &fresh[0];
+        assert_eq!(segment.text, "Turn left. [_TT_17] [_BEG_]");
+        assert_eq!(
+            segment
+                .words
+                .iter()
+                .map(|word| word.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Turn", "left.", "[_TT_17]", "[_BEG_]"]
+        );
+        assert_eq!(segment.words[1].confidence, Some(0.7));
+        assert_eq!(segment.words[3].end_us, 370000);
+        assert_eq!(segment.words[3].confidence, Some(0.9));
+    }
 }

@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     MAX_SAFE_TIME, MAX_SEGMENTS, MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_INPUT, MAX_WORDS, Segment,
-    Transcript, whisper,
+    Transcript, whisper_output,
 };
 use crate::{
     CodecTools, ProjectError,
@@ -20,6 +20,8 @@ use crate::{
 
 const CHUNK_US: u64 = 30_000_000;
 const MAX_CHUNKS: u64 = 720;
+// Whisper may timestamp the decoded padding at the end of a short audio window.
+const MAX_EDGE_OVERHANG_US: u64 = 2_000_000;
 
 /// Host-selected paths to a local whisper.cpp executable and its model.
 pub struct LocalTranscription {
@@ -49,6 +51,34 @@ fn io_error(error: std::io::Error) -> String {
     format!("Local transcription I/O error: {error}")
 }
 
+/// Changes made to keep fresh speech timestamps inside their decoded audio windows.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TranscriptionAdjustments {
+    /// Segments whose ending time was shortened.
+    pub clipped_segments: usize,
+    /// Segments omitted because they had no retained timed content.
+    pub dropped_segments: usize,
+    /// Retained words whose ending time was shortened.
+    pub clipped_words: usize,
+    /// Words omitted from the result.
+    pub dropped_words: usize,
+}
+
+impl TranscriptionAdjustments {
+    /// Whether any speech engine output was changed at a chunk boundary.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn accumulate(&mut self, chunk: Self) {
+        self.clipped_segments += chunk.clipped_segments;
+        self.dropped_segments += chunk.dropped_segments;
+        self.clipped_words += chunk.clipped_words;
+        self.dropped_words += chunk.dropped_words;
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Cached {
@@ -57,6 +87,8 @@ struct Cached {
     end_us: u64,
     language: Option<String>,
     segments: Vec<Segment>,
+    #[serde(default, skip_serializing_if = "TranscriptionAdjustments::is_empty")]
+    adjustments: TranscriptionAdjustments,
 }
 
 fn regular_absolute(path: &Path) -> Result<PathBuf, String> {
@@ -119,6 +151,15 @@ pub fn transcribe(
     source: &RecordingSource,
     options: &LocalTranscription,
 ) -> Result<Transcript, String> {
+    transcribe_with_report(root, source, options).map(|(transcript, _)| transcript)
+}
+
+/// Generates a portable transcript and reports bounded speech-engine edge adjustments.
+pub fn transcribe_with_report(
+    root: &RecordingRoot,
+    source: &RecordingSource,
+    options: &LocalTranscription,
+) -> Result<(Transcript, TranscriptionAdjustments), String> {
     let end_us = options.end_us.unwrap_or(source.duration_us);
     let stream = source
         .audio
@@ -145,7 +186,7 @@ pub fn transcribe(
     let executable_meta = fs::metadata(&executable).map_err(io_error)?;
     let model_meta = fs::metadata(&model).map_err(io_error)?;
     let identity = Identity {
-        version: 1,
+        version: 2,
         source: &source.sha256,
         bytes: source.byte_length,
         duration_us: source.duration_us,
@@ -166,6 +207,7 @@ pub fn transcribe(
     let mut words = 0;
     let mut language = None;
     let mut mixed_language = false;
+    let mut adjustments = TranscriptionAdjustments::default();
     let codecs = CodecTools::discover()?;
     for start in (options.start_us..end_us).step_by(CHUNK_US as usize) {
         let end = end_us.min(start.saturating_add(CHUNK_US));
@@ -192,16 +234,18 @@ pub fn transcribe(
                     Some((&output, MAX_TRANSCRIPT_INPUT as u64)),
                     &mut || false,
                 )?;
-                let (language, segments) = whisper(
-                    &serde_json::from_slice(&bounded(&output)?)
-                        .map_err(|error| format!("Invalid speech engine JSON: {error}"))?,
-                )?;
+                let result = serde_json::from_slice(&bounded(&output)?)
+                    .map_err(|error| format!("Invalid speech engine JSON: {error}"))?;
+                let (language, mut segments) = whisper_output(&result, true)?;
+                let adjustment =
+                    normalize_fresh_chunk(source, &language, &mut segments, start, end)?;
                 let cached = Cached {
                     key: key.clone(),
                     start_us: start,
                     end_us: end,
                     language,
                     segments,
+                    adjustments: adjustment,
                 };
                 validate_chunk(source, &cached)?;
                 verified_inputs(
@@ -222,6 +266,7 @@ pub fn transcribe(
             Err(error) => return Err(io_error(error)),
         };
         estimated_bytes += validate_chunk(source, &cached)?;
+        adjustments.accumulate(cached.adjustments);
         words += cached
             .segments
             .iter()
@@ -266,7 +311,93 @@ pub fn transcribe(
     if !crate::recordings::root::same_file(&source_meta, &current.metadata().map_err(io_error)?) {
         return Err("Linked recording changed during transcription".into());
     }
-    Transcript::from_segments(source, language.filter(|_| !mixed_language), segments)
+    let transcript =
+        Transcript::from_segments(source, language.filter(|_| !mixed_language), segments)?;
+    Ok((transcript, adjustments))
+}
+
+fn normalize_fresh_chunk(
+    source: &RecordingSource,
+    language: &Option<String>,
+    segments: &mut Vec<Segment>,
+    start: u64,
+    end: u64,
+) -> Result<TranscriptionAdjustments, String> {
+    let length = end - start;
+    let mut adjustments = TranscriptionAdjustments::default();
+    let needs_adjustment = |segment: &Segment| {
+        segment.end_us > length
+            || segment
+                .words
+                .last()
+                .is_some_and(|word| word.start_us >= length)
+    };
+    if !segments.iter().any(needs_adjustment) {
+        return Ok(adjustments);
+    }
+    let limit = length + MAX_EDGE_OVERHANG_US;
+    if segments.iter().any(|segment| segment.end_us > limit) {
+        return Err(format!(
+            "Speech engine timestamps exceed the allowed 2-second overhang for audio chunk [{start}, {end}) microseconds. Check the local speech tool and model, or transcribe a different recording range."
+        ));
+    }
+    // Validate the data that will be discarded as well as the data to be saved.
+    {
+        let mut raw = Transcript::segment_data(source, language.clone(), segments.clone())?;
+        raw.duration_us = limit;
+        Transcript::validated_json(&raw)?;
+    }
+    segments.retain_mut(|segment| {
+        if !needs_adjustment(segment) {
+            return true;
+        }
+        let retained = if segment.start_us >= length {
+            0
+        } else {
+            segment.words.partition_point(|word| word.start_us < length)
+        };
+        adjustments.dropped_words += segment.words.len() - retained;
+        // Without word times, preserve text only when most of its span is backed by audio.
+        let anchored_untimed = segment.words.is_empty()
+            && segment.start_us < length
+            && length - segment.start_us >= segment.end_us.saturating_sub(length);
+        if retained == 0 && !anchored_untimed {
+            adjustments.dropped_segments += 1;
+            return false;
+        }
+        if retained < segment.words.len() {
+            segment.words.truncate(retained);
+            segment.text = retained_text(segment);
+        }
+        for word in &mut segment.words {
+            if word.end_us > length {
+                word.end_us = length;
+                adjustments.clipped_words += 1;
+            }
+        }
+        if segment.end_us > length {
+            segment.end_us = length;
+            adjustments.clipped_segments += 1;
+        }
+        true
+    });
+    Ok(adjustments)
+}
+
+fn retained_text(segment: &Segment) -> String {
+    let mut cursor = 0;
+    for word in &segment.words {
+        let Some(offset) = segment.text[cursor..].find(&word.text) else {
+            return segment
+                .words
+                .iter()
+                .map(|word| word.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+        };
+        cursor += offset + word.text.len();
+    }
+    segment.text[..cursor].trim_end().into()
 }
 
 fn validate_chunk(source: &RecordingSource, cached: &Cached) -> Result<usize, String> {
@@ -276,6 +407,13 @@ fn validate_chunk(source: &RecordingSource, cached: &Cached) -> Result<usize, St
         .any(|segment| segment.end_us > cached.end_us - cached.start_us)
     {
         return Err("Transcription timestamp exceeds its audio chunk range".into());
+    }
+    if cached.adjustments.clipped_segments > cached.segments.len().min(MAX_SEGMENTS)
+        || cached.adjustments.dropped_segments > MAX_SEGMENTS - cached.adjustments.clipped_segments
+        || cached.adjustments.clipped_words > MAX_WORDS
+        || cached.adjustments.dropped_words > MAX_WORDS - cached.adjustments.clipped_words
+    {
+        return Err("Invalid transcription checkpoint edge adjustments".into());
     }
     Transcript::from_segments(source, cached.language.clone(), cached.segments.clone())
         .map(|transcript| transcript.encoded_len())
@@ -297,4 +435,151 @@ fn verified_inputs(
         return Err("Recording, speech executable or model changed during transcription".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recordings::{RecordingAudio, RecordingRational};
+    use serde_json::json;
+
+    fn source(duration_us: u64) -> RecordingSource {
+        RecordingSource {
+            id: "field".into(),
+            path: "field.mov".into(),
+            sha256: "0".repeat(64),
+            byte_length: 4096,
+            duration_us,
+            width: 80,
+            height: 48,
+            rotation: 0,
+            time_base: RecordingRational {
+                numerator: 1,
+                denominator: 1000,
+            },
+            fps: RecordingRational {
+                numerator: 24,
+                denominator: 1,
+            },
+            video_stream_index: 0,
+            audio: Some(RecordingAudio {
+                stream_index: 1,
+                sample_rate: 48_000,
+                channels: 1,
+            }),
+            transcript: None,
+        }
+    }
+
+    #[test]
+    fn normalizes_fresh_edges_at_full_and_short_chunk_boundaries() {
+        let input = json!({"result":{"language":"en"},"transcription":[
+            {"offsets":{"from":800,"to":1300},"text":" Look there. Later",
+                "tokens":[
+                    {"offsets":{"from":810,"to":870},"text":" Look","p":0.95},
+                    {"offsets":{"from":870,"to":980},"text":" there","p":0.9},
+                    {"offsets":{"from":980,"to":1040},"text":".","p":0.9},
+                    {"offsets":{"from":1100,"to":1300},"text":" Later","p":0.8}
+                ]},
+            {"offsets":{"from":1300,"to":1500},"text":" Next"}
+        ]});
+        let source = source(31_000_000);
+        let (language, raw) = whisper_output(&input, true).unwrap();
+        let mut segments = raw.clone();
+        let adjustments =
+            normalize_fresh_chunk(&source, &language, &mut segments, 30_000_000, 31_000_000)
+                .unwrap();
+        assert_eq!(
+            adjustments,
+            TranscriptionAdjustments {
+                clipped_segments: 1,
+                dropped_segments: 1,
+                clipped_words: 1,
+                dropped_words: 1,
+            }
+        );
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].text, "Look there.");
+        assert_eq!(segments[0].end_us, 1_000_000);
+        assert_eq!(segments[0].words[1].end_us, 1_000_000);
+        assert_eq!(segments[0].words[1].text, "there.");
+        let mut full = raw;
+        assert!(
+            normalize_fresh_chunk(&source, &language, &mut full, 0, 30_000_000)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(full[0].text, "Look there. Later");
+        let resumed = Cached {
+            key: "synthetic".into(),
+            start_us: 30_000_000,
+            end_us: 31_000_000,
+            language,
+            segments,
+            adjustments,
+        };
+        let serialized = serde_json::to_vec(&resumed).unwrap();
+        let mut reopened: Cached = serde_json::from_slice(&serialized).unwrap();
+        assert_eq!(reopened.adjustments, adjustments);
+        assert!(validate_chunk(&source, &reopened).is_ok());
+        reopened.segments[0].end_us += 1;
+        assert!(validate_chunk(&source, &reopened).is_err());
+    }
+
+    #[test]
+    fn rejects_fresh_excess_and_malformed_data_and_preserves_strict_import() {
+        let source = source(1_000_000);
+        let mut input = json!({"segments":[{"start":0.7,"end":1.3,"text":"Ahead",
+            "words":[{"start":0.8,"end":0.9,"word":"Ahead"}]}]});
+        assert!(Transcript::import(&source, &serde_json::to_vec(&input).unwrap()).is_err());
+
+        input["segments"][0]["end"] = json!(3.01);
+        let (language, mut segments) = whisper_output(&input, true).unwrap();
+        let err =
+            normalize_fresh_chunk(&source, &language, &mut segments, 0, 1_000_000).unwrap_err();
+        assert!(err.contains("[0, 1000000)"));
+
+        input["segments"][0]["end"] = json!(1.3);
+        input["segments"][0]["words"][0]["start"] = json!(1.2);
+        let (language, mut segments) = whisper_output(&input, true).unwrap();
+        assert!(normalize_fresh_chunk(&source, &language, &mut segments, 0, 1_000_000).is_err());
+
+        let malformed_token = json!({"transcription":[{"offsets":{"from":700,"to":1100},
+        "text":" Ahead","tokens":[
+            {"offsets":{"from":800,"to":900},"text":" A"},
+            {"offsets":{"from":1100,"to":1000},"text":"head"}
+        ]}]});
+        assert!(whisper_output(&malformed_token, true).is_err());
+        let nonfinite = r#"{"segments":[{"start":0.9,"end":1e999,"text":"Ahead"}]}"#;
+        assert!(serde_json::from_str::<serde_json::Value>(nonfinite).is_err());
+    }
+
+    #[test]
+    fn omits_an_exclusive_boundary_point_and_untimed_overhang() {
+        let source = source(1_000_000);
+        let input = json!({"segments":[
+            {"start":0.55,"end":1.15,"text":"Mostly in the recording"},
+            {"start":0.8,"end":1.0,"text":"Ahead extra","words":[
+                {"start":0.8,"end":0.95,"word":"Ahead"},
+                {"start":1.0,"end":1.0,"word":"extra"}
+            ]},
+            {"start":0.95,"end":1.1,"text":"Untimed"}
+        ]});
+        let (language, mut segments) = whisper_output(&input, true).unwrap();
+        let report =
+            normalize_fresh_chunk(&source, &language, &mut segments, 0, 1_000_000).unwrap();
+        assert_eq!(report.dropped_segments, 1);
+        assert_eq!(report.dropped_words, 1);
+        assert_eq!(report.clipped_segments, 1);
+        assert_eq!(segments[0].end_us, 1_000_000);
+        assert_eq!(segments[0].text, "Mostly in the recording");
+        assert_eq!(segments[1].text, "Ahead");
+
+        let old: Cached = serde_json::from_value(json!({
+            "key":"synthetic","start_us":0,"end_us":1000000,"language":null,"segments":[]
+        }))
+        .unwrap();
+        assert!(old.adjustments.is_empty());
+        assert!(validate_chunk(&source, &old).is_ok());
+    }
 }

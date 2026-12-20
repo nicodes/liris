@@ -9,7 +9,9 @@ use liris::{
     ProjectEdit, ProjectError, ProjectFile, Snapshot,
     recordings::{
         RecordingEdit, RecordingRoot,
-        transcript::{LocalTranscription, MAX_TRANSCRIPT_INPUT, Transcript, transcribe},
+        transcript::{
+            LocalTranscription, MAX_TRANSCRIPT_INPUT, Transcript, transcribe_with_report,
+        },
     },
 };
 use serde::Deserialize;
@@ -138,7 +140,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "transcribe-recording" => (
             None,
             true,
-            "Run a host-configured local whisper.cpp executable and model on verified recording audio.",
+            "Run local whisper.cpp on verified recording audio. Fresh results can be adjusted within two seconds of a chunk boundary, with counts in chunk_edge_adjustments. Timestamp control tokens are removed from new results. Automatic text, language and timing are estimates and may omit undecodable speech.",
             r#"interview.json take --if-revision 3 --whisper "$PWD/whisper-cli" --model "$PWD/ggml-tiny.bin" --cache-dir "$PWD/transcript-cache" --media-root recordings"#,
         ),
         _ => return None,
@@ -244,6 +246,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let project = ProjectFile::new(path);
     let snapshot = guarded(&project, revision).map_err(|error| error.to_string())?;
     let source = snapshot.document.recording(id)?;
+    let mut edge_adjustments = None;
     let edit = match verb {
         "read-transcript" => {
             return Ok(Some(json!({"revision":snapshot.revision,"id":id,
@@ -304,7 +307,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                 Some(path) => RecordingRoot::new(Path::new(path)),
                 None => RecordingRoot::from_env(),
             }?;
-            let transcript = transcribe(
+            let (transcript, adjustments) = transcribe_with_report(
                 &root,
                 source,
                 &LocalTranscription {
@@ -315,6 +318,9 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                     end_us: numeric("--end-us")?,
                 },
             )?;
+            if !adjustments.is_empty() {
+                edge_adjustments = Some(adjustments);
+            }
             RecordingEdit::SetTranscript {
                 id: id.clone(),
                 transcript,
@@ -330,5 +336,9 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let snapshot = project
         .update(revision, ProjectEdit::Recording(edit))
         .map_err(|error| error.to_string())?;
-    Ok(Some(json!({"revision":snapshot.revision,"id":id})))
+    let mut report = json!({"revision":snapshot.revision,"id":id});
+    if let Some(adjustments) = edge_adjustments {
+        report["chunk_edge_adjustments"] = json!(adjustments);
+    }
+    Ok(Some(report))
 }

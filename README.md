@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0b9c06e5a73e389ceada4051cf9d275506d8ed3aa29b20d80a8be296607ad5e0 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3588dddb168f9a4cdc545b08df6664ca0caf0a580c8cf6fed20f24d1f6ed4e2a -->
 
 # Liris
 
@@ -3202,6 +3202,12 @@ liris video transcribe-recording interview.json main-camera --if-revision 4 --wh
 ```
 
 To process an excerpt, add `--start-us` and `--end-us`. Rerun the same request to reuse completed 30-second chunks after an interruption. The cache contains transcript text. Liris saves to the project once the request succeeds. To replace existing text, supply `--replace` and the latest project revision. Review recognition errors before using the words as edit points.
+
+### Check recording chunk boundaries
+
+The `video transcribe-recording` command reports `chunk_edge_adjustments` when your local Whisper executable returns timestamps up to two seconds past the end of a decoded audio chunk. The report counts clipped and dropped segments and words. Resuming with the same audio range and cache returns the same counts. Imported transcripts and cache entries still need valid timestamps within their stated ranges.
+
+Automatic text, detected language and timestamps are estimates. Read the reopened transcript and check clipped speech against the recording before using it for captions.
 
 ### Review an episode cut
 
