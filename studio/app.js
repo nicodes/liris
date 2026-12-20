@@ -27453,7 +27453,7 @@ function sheetStage() {
       <input id="sheet-address" value="A1" type="text" title="Enter a cell or range address" spellcheck="false" autocapitalize="characters">
       <label for="sheet-formula" class="sheet-fx" title="Cell input">ƒx<span class="sheet-sr">Cell input</span></label>
       <textarea id="sheet-formula" rows="1" placeholder="Enter a value or formula" title="Enter saves · For other sheets use =Source!A1 or ='Sales-2026'!A1" aria-describedby="sheet-formula-help" spellcheck="false" autocomplete="off"></textarea>
-      <span id="sheet-formula-help" class="sheet-sr">Enter saves. Alt+Enter inserts a line break. Use COUNTIF or SUMIFS to count or total matching cells. Use XLOOKUP or INDEX with MATCH to find a value. Reference another sheet with =Source!A1. Underscores can be used directly. Put names with spaces or dashes in single quotes, as in ='Sales-2026'!A1.</span>
+      <span id="sheet-formula-help" class="sheet-sr">Enter saves. Alt+Enter inserts a line break. Use COUNTIF or SUMIFS to count or total matching cells. Use XLOOKUP or INDEX with MATCH to find a value. SUMPRODUCT totals pairwise products. Reference another sheet with =Source!A1. Underscores can be used directly. Put names with spaces or dashes in single quotes, as in ='Sales-2026'!A1.</span>
       <button type="button" id="sheet-commit" data-action="sheet-commit" title="Save cell (Enter)" aria-label="Save cell">${icon('check')}<span>Apply</span></button>
       <div class="sheet-analysis-tools">
       <button type="button" id="sheet-format-open" aria-label="Format selected cells" aria-haspopup="dialog" title="Format selected cells (Ctrl or ⌘ Shift F)">${icon('type')}<span>Format</span></button>

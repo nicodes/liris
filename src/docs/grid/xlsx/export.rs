@@ -550,8 +550,9 @@ fn export_formula(input: &str) -> Option<Formula> {
                             root_sequence |= input[..start].trim().is_empty();
                         }
                         "XLOOKUP" => output.push_str("_xlfn."),
-                        "INDEX" | "MATCH" | "COUNTIF" | "COUNTIFS" | "SUMIF" | "SUMIFS" | "SUM"
-                        | "AVERAGE" | "MIN" | "MAX" | "COUNT" | "IF" | "IFERROR" => {}
+                        "SUMPRODUCT" | "INDEX" | "MATCH" | "COUNTIF" | "COUNTIFS" | "SUMIF"
+                        | "SUMIFS" | "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT" | "IF"
+                        | "IFERROR" => {}
                         // An unknown native function must not become active in Excel.
                         _ => return None,
                     }
@@ -595,6 +596,12 @@ mod tests {
         assert_eq!(export_formula("COUNT(#ref!)").unwrap().text, "COUNT(#REF!)");
         assert_eq!(export_formula("#div/0!").unwrap().text, "#DIV/0!");
         assert!(!export_formula("SUM(SEQUENCE(2))").unwrap().root_sequence);
+        let product = export_formula("sumproduct(SEQUENCE(2),A1#)").unwrap();
+        assert_eq!(
+            product.text,
+            "SUMPRODUCT(_xlfn.SEQUENCE(2),_xlfn.ANCHORARRAY(A1))"
+        );
+        assert!(!product.root_sequence);
         assert!(export_formula(r#"IF(FALSE,WEBSERVICE("unused"),1)"#).is_none());
         assert!(export_formula("'[external.xlsx]Sheet'!A1").is_none());
         assert!(export_formula("\"\x01\"").is_none());

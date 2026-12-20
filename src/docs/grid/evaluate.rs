@@ -7,6 +7,7 @@ use super::{
 
 mod criteria;
 mod lookup;
+mod product;
 mod ranges;
 
 const MAX_WORK: usize = 2_000_000;
@@ -229,14 +230,7 @@ impl Evaluation<'_> {
             }
             Expr::Unary(op, expr) => {
                 let scalar = self.expr(expr, sheet, depth + 1)?.into_scalar()?;
-                self.work.pay(scalar.conversion_cost())?;
-                let value = scalar.number()?;
-                Operand::Scalar(match op {
-                    Operator::Add => Scalar::Number(value),
-                    Operator::Subtract => Scalar::Number(-value),
-                    Operator::Percent => Scalar::Number(value / 100.0),
-                    _ => return Err(Error::Value),
-                })
+                Operand::Scalar(unary(*op, scalar, self.work)?)
             }
             Expr::Binary(op, left, right) => {
                 let left = self.expr(left, sheet, depth + 1)?.into_scalar()?;
@@ -296,6 +290,7 @@ impl Evaluation<'_> {
             "COUNTIF" | "COUNTIFS" | "SUMIF" | "SUMIFS" => self
                 .criteria_total(name, args, sheet, depth)
                 .map(Operand::Scalar),
+            "SUMPRODUCT" => self.sumproduct(args, sheet, depth).map(Operand::Scalar),
             "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT" => self
                 .aggregate(name, args, sheet, depth)
                 .map(Operand::Scalar),
@@ -402,6 +397,17 @@ impl Scalar {
             Self::Empty => String::new(),
         }
     }
+}
+
+fn unary(op: Operator, value: Scalar, work: &mut Work) -> Result<Scalar, Error> {
+    work.pay(value.conversion_cost())?;
+    let value = value.number()?;
+    Ok(Scalar::Number(match op {
+        Operator::Add => value,
+        Operator::Subtract => -value,
+        Operator::Percent => value / 100.0,
+        _ => return Err(Error::Value),
+    }))
 }
 
 fn binary(op: Operator, left: Scalar, right: Scalar, work: &mut Work) -> Result<Scalar, Error> {

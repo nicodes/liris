@@ -473,6 +473,7 @@ fn validate_functions(expr: &Expr) -> Result<(), String> {
                     | "COUNTIFS"
                     | "SUMIF"
                     | "SUMIFS"
+                    | "SUMPRODUCT"
                     | "SUM"
                     | "AVERAGE"
                     | "MIN"

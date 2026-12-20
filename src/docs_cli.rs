@@ -251,7 +251,14 @@ pub(super) fn spreadsheet_help() -> Value {
         "maximum_cell_input_utf8_bytes":GRID_MAX_INPUT_BYTES,
         "maximum_total_input_utf8_bytes":GRID_MAX_TOTAL_INPUT_BYTES,
         "input":"Use strings for text, numbers, booleans or formulas beginning with =. Prefix an apostrophe to force literal text, including a leading = or another apostrophe. An empty string clears a cell. Accepted range values are strings, numbers, booleans and null.",
-        "functions":["SUM","AVERAGE","MIN","MAX","COUNT","COUNTIF","COUNTIFS","SUMIF","SUMIFS","XLOOKUP","INDEX","MATCH","IF","IFERROR","SEQUENCE"],
+        "functions":["SUM","AVERAGE","MIN","MAX","COUNT","COUNTIF","COUNTIFS","SUMIF","SUMIFS","SUMPRODUCT","XLOOKUP","INDEX","MATCH","IF","IFERROR","SEQUENCE"],
+        "weighted_totals":{
+            "signature":"SUMPRODUCT(array1, [array2], ...)",
+            "example":"=SUMPRODUCT(C2:C5,D2:D5)",
+            "inputs":"1–255 same-shaped ranges, scalar 1×1 values, and supported SEQUENCE or spill results. Operators inside an argument work elementwise with singleton-axis broadcasting. Inline array constants are unsupported.",
+            "types":"Multi-cell array text, blanks and Booleans contribute zero. A 1×1 text factor returns #VALUE!. Use explicit arithmetic to coerce a Boolean mask. Cell errors propagate.",
+            "limits":"At most 16,384 cells per array, under the shared calculation budget. Argument shape mismatches return #VALUE!. Incompatible operator axes return #N/A."
+        },
         "criteria_functions":{
             "signatures":["COUNTIF(range, criterion)","COUNTIFS(range1, criterion1, ...)","SUMIF(range, criterion, [sum_range])","SUMIFS(sum_range, range1, criterion1, ...)"],
             "ranges":"Use rectangular cell, range or spill references, including named sheet qualifiers. Every paired range must have identical row and column counts. Criteria may be scalar expressions such as ">"&B2.",

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 58837501a43643fb99d207cd79aaa89c4b424e8eba3a2d5630f4ae10e048e9d8 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c50ebfb0d28fdde972046bbd3e6c03471209d530249ff18755c2e68b8ef1a5f0 -->
 
 # Liris
 
@@ -644,6 +644,20 @@ liris docs read-range inventory.json parts F2:F3 --if-revision 10
 Text matching ignores case. Number, text and boolean keys stay distinct. MATCH supports wildcard characters `*` and `?` and uses `~` to escape them. XLOOKUP exact mode treats them literally. Its lookup and return vectors must have the same shape. XLOOKUP returns the first match by default. For the last match supply search direction `-1` as the sixth argument after a fallback and match mode `0`.
 
 A missing lookup returns `#N/A` unless XLOOKUP provides a scalar fallback. A matched empty return cell yields zero. A formula error in the selected return cell stays visible. INDEX uses positive, 1-based coordinates, discards fractional coordinate parts and requires a column coordinate for a 2D range. XLSX keeps supported formulas editable. Approximate or binary searches and multi-cell lookup results are outside this support.
+
+### Calculate weighted totals with SUMPRODUCT
+
+Use **Docs → Sheets → Formula input** to multiply corresponding numeric cells and sum the terms. For example, multiply four quantities by their prices, or restrict the same total to rows whose site is North.
+
+```text
+liris docs set-cell book.json dispatch E1 --input '=SUMPRODUCT(B2:B5,C2:C5)' --if-revision 3
+liris docs set-cell book.json dispatch E2 --input '=SUMPRODUCT((A2:A5="North")*B2:B5*C2:C5)' --if-revision 4
+liris docs read-range book.json dispatch E1:E2 --if-revision 5
+```
+
+Separate arguments need identical row and column counts. Multi-cell inputs contribute zero for text, blanks, and Booleans. A one-cell text factor returns #VALUE!. Explicit arithmetic can coerce Boolean masks, and calculation errors propagate. Inside an argument, existing operators work elementwise with singleton axes. Ranges, qualified references and supported SEQUENCE and spill inputs work within the shared calculation budget. Inline array constants are unsupported.
+
+XLSX import and export keep supported SUMPRODUCT formulas editable. Changing a source cell recalculates the total.
 
 ### Leave a project note
 
