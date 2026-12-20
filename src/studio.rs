@@ -1783,6 +1783,7 @@ impl Studio {
                 | "slide-clip"
                 | "slide-clip-poster"
                 | "report"
+                | "report-structure"
                 | "report-page.svg"
                 | "report.pdf"
                 | "pdf-pages"
@@ -1952,6 +1953,37 @@ impl Studio {
                     .read_slide_masters(slide.as_deref())
                     .map_err(render_error)?;
                 data["revision"] = json!(revision);
+                Ok(json_reply(StatusCode::OK, data))
+            }
+            "report-structure" => {
+                let (revision, mut fields) = revision_query_fields(query, "Report structure")?;
+                let heading = fields.remove("heading");
+                let action = fields.remove("action");
+                if !fields.is_empty() || heading.is_some() != action.is_some() {
+                    return Err(ApiError::invalid(
+                        "Preview requires a heading and an action",
+                    ));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let document = &snapshot.document;
+                let data = if let (Some(heading), Some(action)) = (heading, action) {
+                    let action = serde_json::from_value(json!(action))
+                        .map_err(|_| ApiError::invalid("Unknown report structure action"))?;
+                    let plan = document
+                        .preview_report_structure(&heading, action)
+                        .map_err(render_error)?;
+                    json!({"revision":revision,"plan":plan})
+                } else {
+                    let blocks = document.read_report_structure().map_err(render_error)?;
+                    json!({"revision":revision,"blocks":blocks})
+                };
                 Ok(json_reply(StatusCode::OK, data))
             }
             "report" | "report-page.svg" | "report.pdf" => {
@@ -8313,6 +8345,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/docs-compare.js" => (
             include_bytes!("../studio/docs-compare.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/docs-report-structure.js" => (
+            include_bytes!("../studio/docs-report-structure.js"),
             "text/javascript; charset=utf-8",
         ),
         "/docs-report.js" => (

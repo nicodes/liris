@@ -34,6 +34,7 @@ pub use photo_contact_sheet::{
 };
 pub(crate) mod report;
 mod review;
+pub(crate) mod structure;
 pub(crate) use review::{AddComment, DecideReview, ProposeParagraph, ReplyComment};
 mod slides;
 pub use docx::DOCX_IMPORT_MAX_BYTES;

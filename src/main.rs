@@ -437,6 +437,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| docs_cli::fill::describe(verb))
             .or_else(|| docs_cli::sort::describe(verb))
             .or_else(|| docs_cli::distinct::describe(verb))
+            .or_else(|| docs_cli::structure::describe(verb))
             .or_else(|| docs_cli::subtotals::describe(verb))
             .or_else(|| pdf_cli::describe(verb))
             .or_else(|| report_cli::describe(verb))
@@ -4321,6 +4322,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "remove_placement",
                 "add_paragraph",
                 "edit_report",
+                "edit_report_structure",
                 "set_paragraph",
                 "format_text",
                 "move_paragraph",
@@ -6037,6 +6039,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Docs && docs_cli::subtotals::VERBS.contains(&input[0].as_str()) {
         return docs_cli::subtotals::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Docs && docs_cli::structure::VERBS.contains(&input[0].as_str()) {
+        return docs_cli::structure::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Docs && docs_cli::distinct::VERBS.contains(&input[0].as_str()) {
         return docs_cli::distinct::run(&input[0], &input[1..]);

@@ -75,6 +75,9 @@ pub use docs::compare::{
     DOCS_COMPARE_MAX_INPUT_BYTES, DOCS_COMPARE_MAX_WORK, DocsCompareFormat,
 };
 pub use docs::find as report_find;
+pub use docs::structure::{
+    ReportStructureAction, ReportStructureBlock, ReportStructureLevel, ReportStructurePlan,
+};
 pub mod artwork_find;
 pub use docs::pdf::bates as pdf_bates;
 pub use docs::pdf::{
@@ -1174,6 +1177,10 @@ enum Change {
     },
     EditReport {
         edit: docs::report::ReportEdit,
+    },
+    EditReportStructure {
+        heading: String,
+        action: ReportStructureAction,
     },
     EditPdf {
         edit: PdfEdit,
@@ -2414,6 +2421,7 @@ impl Change {
             | Self::EditStencil { .. }
             | Self::EditSketch { .. }
             | Self::EditReport { .. }
+            | Self::EditReportStructure { .. }
             | Self::EditPdf { .. }
             | Self::ImportPdf { .. }
             | Self::EditMulticam { .. }
@@ -3238,6 +3246,9 @@ impl Document {
                 self.attach_pdf(PdfInput::from_base64(&data)?, replace)?
             }
             Change::EditReport { edit } => self.edit_report(edit)?,
+            Change::EditReportStructure { heading, action } => {
+                self.apply_report_structure(&heading, action)?
+            }
             Change::EditPdf { edit } => self.edit_pdf(edit)?,
             Change::EditSketch { edit } => self.edit_sketch(edit)?,
             Change::EditMaterial { edit } => self.edit_material(edit)?,

@@ -38,6 +38,7 @@ const DocsReport = (() => {
               <button type="submit" id="report-paper-save">Start report</button>
             </form>
           </details>
+          ${DocsReportStructure.markup()}
           <div id="report-config" hidden>
             <details id="report-watermark-panel">
               <summary>Text watermark</summary>
@@ -533,6 +534,7 @@ const DocsReport = (() => {
         paragraphs: snapshot.docs.paragraphs,
       }
       renderSettings(selections)
+      structure.refresh(session)
       problem('')
       if (session.report) {
         status(`Loading revision ${session.revision}…`)
@@ -566,6 +568,7 @@ const DocsReport = (() => {
       }
     }
 
+    const structure = DocsReportStructure.mount({el, api, url, current, mutate})
     const commit = (edit, selections) => mutate(
       (revision, report) => api.commit([{op: 'edit_report', edit}], revision, report), selections)
     const submit = (name, handler) => el(name + '-form').addEventListener('submit', event => {
@@ -588,6 +591,7 @@ const DocsReport = (() => {
       transfer?.abort()
       clearPreview()
       session = undefined
+      structure.refresh(session)
       el('open').focus({preventScroll: true})
     })
     click('reload', async () => {

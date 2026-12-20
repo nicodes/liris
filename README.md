@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a387be49927fc46ac9c0a80d5500f7cfa34a5037fcf2154ed4a6df0d2a4f4810 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5ab1f624d111a984173827d06d5005e1b6ef6ccb7bc1acf40da3cb434931fce3 -->
 
 # Liris
 
@@ -6525,6 +6525,18 @@ liris docs undo survey.json --if-revision 5
 `--offset` counts Unicode scalar values before the marker. Here the first marker follows the period after “marsh”. Moving the text moves the marker. If you replace text across a marker, move or remove the note first. To revise a note, reuse its ID. Omit the number in the note body. Liris numbers footnotes with decimal digits at the foot of the page and endnotes with lowercase Roman numerals after the report body.
 
 DOCX supports plain note paragraphs with standard markers. Custom marks, styled note bodies, alternate numbering and ODT export with notes are unsupported. A footnote and its reference line must fit on the same page for print. If the preview reports that they are too tall, shorten the note, enlarge the page or make it an endnote.
+
+### Organize report heading subtrees
+
+Open **Docs → Report → Structure** and choose a heading. Expand **Heading and its blocks** to see the complete subtree. Choose **Move up with children**, **Move down with children**, **Promote headings** or **Demote headings**. Review the proposed order or heading levels before applying one undoable edit.
+
+```text
+liris docs read-report-structure report.json --if-revision 7
+liris docs preview-report-structure report.json orchard --action move-down --if-revision 7
+liris docs apply-report-structure report.json orchard --action move-down --if-revision 7
+```
+
+Use the stable heading paragraph ID from the read result. Body paragraphs keep their styles and travel with the subtree. Heading levels run from 1 to 3. Level changes preserve relationships outside the selection. Moves swap adjacent siblings with the same parent and level, and refuse to cross named section starts or an anchored table of contents. Pending tracked changes must be resolved on affected paragraphs first. ID-anchored comments, notes, references, tables and formatting stay with their original paragraphs. A saved table of contents is regenerated from the new heading order.
 
 ### Build a table of contents
 

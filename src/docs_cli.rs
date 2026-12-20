@@ -19,6 +19,7 @@ pub(crate) mod find;
 pub(crate) mod freeze;
 pub(crate) mod pivot;
 pub(crate) mod sort;
+pub(crate) mod structure;
 pub(crate) mod subtotals;
 pub(crate) mod table;
 
@@ -70,6 +71,9 @@ pub(super) const VERBS: &[&str] = &[
     "export-redacted-pdf",
     "start-report",
     "read-report",
+    "read-report-structure",
+    "preview-report-structure",
+    "apply-report-structure",
     "read-workbook-macros",
     "preview-group-subtotals",
     "group-subtotals",

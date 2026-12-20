@@ -3432,6 +3432,15 @@ impl ProjectFile {
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
                 if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::EditReportStructure { .. }))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Report structure edits require an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
                     && changes.iter().any(|change| {
                         matches!(
                             change,
