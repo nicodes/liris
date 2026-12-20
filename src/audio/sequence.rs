@@ -23,7 +23,9 @@ pub use midi_import::{
     MIDI_IMPORT_MAX_BYTES, MidiImport, MidiImportGroup, MidiImportSummary, MidiSplitMode,
 };
 pub use recording::{MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MidiCapture, MidiRecording};
+mod split_phrase;
 mod synth;
+use split_phrase::Continuity;
 mod unique;
 use unique::MakePatternUnique;
 mod tempo;
@@ -135,6 +137,12 @@ struct Placement {
     offset: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     length: Option<u32>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    continuity: Option<Continuity>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -621,6 +629,7 @@ impl Sequence {
                     muted: muted.unwrap_or(false),
                     offset: offset.unwrap_or(0),
                     length,
+                    continuity: None,
                 });
             }
             SequenceEdit::SetPlacement {
@@ -648,6 +657,17 @@ impl Sequence {
                 }
                 let index = self.placement_index(&id)?;
                 let placement = &mut self.placements[index];
+                if pattern
+                    .as_ref()
+                    .is_some_and(|value| value != &placement.pattern)
+                    || start.is_some_and(|value| value != placement.start)
+                    || track.is_some_and(|value| value != placement.track)
+                    || offset.is_some_and(|value| value != placement.offset)
+                    || length.is_some_and(|value| Some(value) != placement.length)
+                    || (full_length && placement.length.is_some())
+                {
+                    placement.continuity = None;
+                }
                 if let Some(value) = pattern {
                     placement.pattern = value;
                 }
@@ -675,7 +695,7 @@ impl Sequence {
             }
             SequenceEdit::MakePatternUnique(edit) => self.make_pattern_unique(&edit)?,
             SequenceEdit::SplitPlacement { id, new_id, at } => {
-                self.split_take(&id, new_id, at)?;
+                self.split_placement(&id, new_id, at)?;
             }
         }
         Ok(())
@@ -706,10 +726,7 @@ impl Sequence {
                 visit(pattern, PlayedSpan::whole(pattern))?;
             }
         } else {
-            for placement in &self.placements {
-                let pattern = &self.patterns[self.pattern_index(&placement.pattern)?];
-                visit(pattern, placement.span(pattern)?)?;
-            }
+            self.visit_placement_spans(&mut visit)?;
         }
         Ok(())
     }
@@ -863,6 +880,7 @@ impl Sequence {
                 return Err(format!("pattern track must be below {TRACKS}"));
             }
         }
+        self.validate_continuities()?;
         let mut end = 0;
         self.visit_patterns(|_, span| {
             let last = self.sample(span.end(), rate);

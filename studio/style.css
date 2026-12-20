@@ -5197,8 +5197,8 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #sheet-filter-form .sheet-dialog-actions{flex-wrap:wrap;margin-top:0}
 #sheet-filter-message:empty{display:none}
 
-#beats-unique-pattern{inline-size:min(34rem,calc(100vw - 1.5rem));max-block-size:calc(100dvh - 1.5rem);overflow:auto}
-#beats-unique-pattern :is(form,fieldset,label){display:grid;gap:.45rem;min-inline-size:0}
-#beats-unique-pattern :is(p,h2){margin:0;overflow-wrap:anywhere}
-#beats-unique-pattern input{inline-size:100%;min-inline-size:0}
+:is(#beats-unique-pattern,#beats-split-pattern){inline-size:min(34rem,calc(100vw - 1.5rem));max-block-size:calc(100dvh - 1.5rem);overflow:auto}
+:is(#beats-unique-pattern,#beats-split-pattern) :is(form,fieldset,label){display:grid;gap:.45rem;min-inline-size:0}
+:is(#beats-unique-pattern,#beats-split-pattern) :is(p,h2){margin:0;overflow-wrap:anywhere}
+:is(#beats-unique-pattern,#beats-split-pattern) input{inline-size:100%;min-inline-size:0}
 #beats-unique-pattern ul{max-block-size:8rem;overflow:auto;padding-inline-start:1.35rem;overflow-wrap:anywhere}

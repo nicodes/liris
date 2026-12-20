@@ -3333,6 +3333,14 @@ impl ProjectFile {
                 project.commit_document(candidate, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
+                if expected_revision.is_none() && changes.iter().any(|change| {
+                    matches!(change, Change::Sequence(crate::audio::SequenceEdit::SplitPlacement { id, .. })
+                        if changes.len() != 1 || !project.document.is_recorded_pattern_placement(id))
+                }) {
+                    return Err(ProjectError::InvalidEdit(
+                        "Authored placement splits and batched splits require the reviewed revision".into(),
+                    ));
+                }
                 if expected_revision.is_none()
                     && changes.iter().any(|change| {
                         matches!(

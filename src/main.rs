@@ -2437,6 +2437,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     | "path-sequence"
                     | "inspect-path"
                     | "copy-texture-mask"
+                    | "preview-split-placement"
             ),
         ));
     }
@@ -2450,6 +2451,17 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     });
     if verb == "read-review" || docs_cli::REVIEW_EDITS.contains(&verb) {
         description["review"] = docs_cli::review_help();
+    }
+    if matches!(verb, "split-placement" | "preview-split-placement") {
+        description["split_behavior"] = audio::sequence_help()["split_authored"].clone();
+        description["recorded_take"] = audio::sequence_help()["split_take"].clone();
+        if verb == "preview-split-placement" {
+            description["examples"]
+                .as_array_mut()
+                .expect("CLI examples")[0] = json!(
+                "liris audio preview-split-placement song.json phrase phrase-right --at 120 --if-revision 4"
+            );
+        }
     }
     if matches!(verb, "note-tool" | "preview-note-tool") {
         description["note_tools"] = audio::note_tool_help();
@@ -6469,6 +6481,11 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Sculpt && sculpt_cli::lighting::VERBS.contains(&op.as_str()) {
         return sculpt_cli::lighting::run(&project, &op, args, expected).map(Some);
+    }
+    if workspace == Workspace::Audio
+        && matches!(op.as_str(), "split-placement" | "preview-split-placement")
+    {
+        return audio::run_split_placement(&project, &op, args, expected);
     }
     if workspace == Workspace::Audio && matches!(op.as_str(), "note-tool" | "preview-note-tool") {
         return audio::run_note_tool(&project, &op, args, expected);

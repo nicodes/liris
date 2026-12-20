@@ -111,6 +111,7 @@ pub(super) const VERBS: &[&str] = &[
     "place-pattern",
     "set-placement",
     "split-placement",
+    "preview-split-placement",
     "preview-make-pattern-unique",
     "make-pattern-unique",
     "remove-placement",
@@ -759,7 +760,7 @@ pub(super) fn sequence_command(verb: &str) -> Option<SequenceCommand> {
             true,
         ),
         "remove-placement" => (&["id"], vec![], "ID", "opening", false),
-        "split-placement" => (
+        "split-placement" | "preview-split-placement" => (
             &["id", "new_id"],
             vec![("at", "absolute-sequence-tick", true)],
             "ID NEW_ID --at TICK",
@@ -906,6 +907,46 @@ pub(super) fn run_note_tool(
     Ok(Some(report))
 }
 
+pub(super) fn run_split_placement(
+    project: &ProjectFile,
+    op: &str,
+    args: &[String],
+    expected: Option<u64>,
+) -> Result<Option<Value>> {
+    let mut change = sequence_command(op)
+        .ok_or("Unknown split command")?
+        .edit(args)?;
+    change["op"] = json!("split_placement");
+    if op == "preview-split-placement" && expected.is_none() {
+        return Err("Preview requires --if-revision".into());
+    }
+    let snapshot = project.read().map_err(|error| error.to_string())?;
+    if expected.is_some_and(|revision| revision != snapshot.revision) {
+        return Err(liris::ProjectError::Conflict {
+            current_revision: snapshot.revision,
+        }
+        .to_string());
+    }
+    let mut report = snapshot.document.preview_edit(change.clone())?;
+    let revision = if op == "split-placement" {
+        if report["kind"] == "authored" && expected.is_none() {
+            return Err("Authored placement splitting requires the reviewed --if-revision".into());
+        }
+        let batch = liris::EditBatch::try_from(vec![change]).map_err(|error| error.to_string())?;
+        project
+            .update(Some(snapshot.revision), ProjectEdit::Batch(batch))
+            .map_err(|error| error.to_string())?
+            .revision
+    } else {
+        snapshot.revision
+    };
+    report["revision"] = json!(revision);
+    if op == "split-placement" {
+        report["action"] = json!(op);
+    }
+    Ok(Some(report))
+}
+
 pub(super) fn sequence_help() -> Value {
     json!({
         "state":"audio.sequence",
@@ -937,7 +978,8 @@ pub(super) fn sequence_help() -> Value {
             "midi":"MIDI stores written pitches and stepped tempo. It cannot encode embedded samples, custom oscillator sounds, gain envelopes or one-shot tails."},
         "swing":"Pattern-local ticks at 24 modulo 48 delay by round(8 × swing) ticks. Swing can carry the end of a note past a placement boundary, up to the end of the arrangement.",
         "unique_pattern":"Make one playlist placement independent while preserving timings, takes, and note IDs. Preview lists siblings that stay on the original.",
-        "split_take":"split-placement cuts a recorded phrase at an absolute tick into two editable patterns. A note crossing the split ends on the left and retriggers on the right.",
+        "split_take":"split-placement cuts a recorded take into two editable patterns. A crossing note ends on the left and retriggers on the right.",
+        "split_authored":"An authored split keeps both placements on the shared pattern, preserves the original outer trim, and continues held notes without a new attack or release at the split. Edits to placement geometry, source or track detach the changed fragment. Muting opens the seam until neighboring mute states match again. Deleting a fragment opens the exposed edge. Detached edges use normal trim, with no attack for a note that began before the fragment.",
         "bounce":"Without placements, bounce auditions the first pattern. With placements, bounce mixes all unmuted placements plus sample clips, retaining the duration of muted placements.",
         "batch_example":[
             {"op":"set_tempo","bpm":108,"swing":0.25},

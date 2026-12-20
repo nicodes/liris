@@ -1087,6 +1087,11 @@ pub(super) fn help() -> Value {
         "write":"Provide revision and either a changes object or reset:true."
     });
 
+    help["audio_pattern_split"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and split_placement change",
+        "apply":"POST the same split_placement change in a guarded edit batch",
+        "cli_describe":"liris audio describe preview-split-placement"
+    });
     help["audio_unique_pattern"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and make_pattern_unique change",
         "apply":"POST the same make_pattern_unique change in a guarded edit batch",

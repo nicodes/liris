@@ -5339,6 +5339,7 @@ const finderButtons = {
   'audio-consolidate': ['[data-action="audio-consolidate"]','#audio-consolidate-dialog'],
   'audio-waveform-sync': ['[data-action="audio-waveform-sync"]','#audio-waveform-sync-dialog'],
   'audio-unique-pattern': ['[data-beats="placement-unique"]','#beats-unique-pattern'],
+  'audio-pattern-split': ['[data-beats="placement-split-authored"]','#beats-split-pattern'],
   'audio-repeat': ['[data-action="audio-repeat"]','#audio-repeat-dialog'],
   'strip-silence': ['[data-action="strip-silence-open"]','#strip-silence-dialog'],
   'plugin-bounce': ['[data-action="plugin-bounce-open"]','#plugin-bounce-dialog'],
@@ -17313,6 +17314,8 @@ function beatPlaylist(pattern, sequence) {
   const duration = Math.max(BEATS_BAR, ...ordered.map(item => item.start + beatPlacementTicks(item, byId.get(item.pattern))))
   const placement = ordered.find(item => item.id === beatPlacementId)
   const canSplit = placement && !placement.offset && placement.length == null && byId.get(placement.pattern)?.take_ticks
+  const canSplitAuthored = placement && !byId.get(placement.pattern)?.take_ticks
+    && beatPlacementTicks(placement,byId.get(placement.pattern)) > 1
   const canMakeUnique = placement && placements.some(item => item.id !== placement.id && item.pattern === placement.pattern)
   const draft = beatDraft(placement ? 'placement' : 'place', placement?.id ?? '')
   const values = {offset:0, ...(placement ?? {pattern:pattern.id,start:roundedBeatTick(audioPosition()),track:0,muted:false,repeat:1}), track:(placement?.track ?? 0)+1, ...draft?.values}
@@ -17335,6 +17338,7 @@ function beatPlaylist(pattern, sequence) {
         : beatInput('repeat','Repeats',values.repeat,1,32)),
       (placement ? '<button type="button" data-beats="placement-seek">Seek to start</button>' +
         (canSplit ? '<button type="button" data-beats="placement-split">Split take at playhead</button>' : '') +
+        (canSplitAuthored ? '<button type="button" data-beats="placement-split-authored" aria-haspopup="dialog">Split pattern placement…</button>' : '') +
         (canMakeUnique ? '<button type="button" id="beats-placement-unique" data-beats="placement-unique" aria-haspopup="dialog">Make pattern unique…</button>' : '') +
         '<button type="button" data-beats="placement-remove">Remove placement</button>'
         : '<button type="button" data-beats="placement-here">Use playhead</button>'), placement ? 'Apply placement' : 'Place pattern')}
@@ -17351,6 +17355,7 @@ function renderBeats() {
   BeatSettings.sync()
   syncBeatNoteTool()
   syncBeatUniquePattern()
+  syncBeatSplitPattern()
   if (!visible) return
   $('#inspector').classList.remove('show')
   const active = document.activeElement, activeId = stage.contains(active) && active.id
@@ -17529,6 +17534,7 @@ function beatClick(event) {
     rememberBeatField(field)
   } else if(action==='placement-seek'&&placement) seekAudio(beatSamples(placement.start))
   else if (action === 'placement-unique' && placement) openBeatUniquePattern(placement)
+  else if (action === 'placement-split-authored' && placement) openBeatSplitPattern(placement)
   else if (action === 'placement-split' && placement) {
     const source = sequence.patterns.find(item => item.id === placement.pattern)
     const at = roundedBeatTick(audioPosition())
@@ -17576,6 +17582,7 @@ function setupBeats() {
   BeatSettings.bind()
   setupBeatNoteTool()
   setupBeatUniquePattern()
+  setupBeatSplitPattern()
   for (const view of ['clips','beats']) $('#audio-view-'+view).addEventListener('click',()=>setAudioView(view))
   const stage=$('#beats-stage')
   stage.addEventListener('click',beatClick)
@@ -17744,6 +17751,134 @@ function setupBeatUniquePattern(){
   dialog.addEventListener('close',()=>{
     beatUniqueSession=null
     const opener=$('#beats-placement-unique') ?? $('#beats-playlist [aria-pressed=true]')
+    opener?.focus()
+  })
+}
+
+let beatSplitSession
+
+function beatSplitPatternDialog() {
+  return `<dialog id="beats-split-pattern" aria-labelledby="beats-split-pattern-title">
+    <form>
+      <h2 id="beats-split-pattern-title">Split pattern placement</h2>
+      <p id="beats-split-pattern-source"></p>
+      <fieldset>
+        <legend>Cut</legend>
+        <label>Split at absolute tick <input name="at" type="number" step="1" required></label>
+        <label>Right placement ID <input name="new_id" maxlength="64" required pattern="[a-zA-Z_][a-zA-Z0-9_.\\-]{0,63}"></label>
+      </fieldset>
+      <p>Both pieces use the same pattern. Held notes and tails continue across the cut until a placement edit opens the seam.</p>
+      <p role="status"></p>
+      <div class="strip-silence-actions">
+        <button type="button" data-split-preview>Preview split</button>
+        <button type="submit" class="cta" disabled>Apply split</button>
+        <button type="button" data-split-close>Close</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function openBeatSplitPattern(placement) {
+  const {patterns,placements}=sequenceState(), source=patterns.find(pattern=>pattern.id===placement.pattern)
+  const dialog=$('#beats-split-pattern'), fields=dialog.querySelector('form').elements
+  if (!source || source.take_ticks || dialog.open) return
+  if (beatUniquePending(placement,source)) {
+    beatMessage='Apply or discard pending edits to the source pattern or placement before splitting.'
+    renderBeats()
+    return
+  }
+  const start=placement.start, end=start+beatPlacementTicks(placement,source)
+  if (end-start<2) return
+  const at=fields.namedItem('at'), head=roundedBeatTick(audioPosition())
+  at.min=start+1
+  at.max=end-1
+  at.value=head>start && head<end ? head : Math.floor((start+end)/2)
+  fields.namedItem('new_id').value=beatUniqueId('pattern-right',[...patterns,...placements])
+  $('#beats-split-pattern-source').textContent=`${source.name} · ${placement.id} · ticks ${start} to ${end} (exclusive).`
+  beatSplitSession={project:projectPrefix,revision:doc.revision,placement:placement.id}
+  dialog.showModal()
+  syncBeatSplitPattern()
+}
+
+function syncBeatSplitPattern() {
+  const session=beatSplitSession, dialog=$('#beats-split-pattern')
+  if (!session || !dialog.open) return
+  if (mode!=='audio' || audioView!=='beats' || session.project!==projectPrefix) {
+    dialog.close()
+    return
+  }
+  const form=dialog.querySelector('form'), locked=Boolean(session.previewing || session.applying)
+  const stale=session.revision!==doc.revision
+  const plan=stale ? null : session.preview
+  form.querySelector('fieldset').disabled=locked
+  form.querySelector('[data-split-preview]').disabled=locked || stale
+  form.querySelector('[type=submit]').disabled=locked || !plan
+  form.querySelector('[data-split-close]').disabled=Boolean(session.applying)
+  const crossing=plan?.crossing_note_ids.length ?? 0
+  form.querySelector('[role=status]').textContent=session.applying ? 'Saving the split…'
+    : stale ? 'The project changed. Reopen this review to use the latest revision.'
+    : session.previewing ? 'Checking the split…'
+    : session.error || (plan
+      ? `Left ${plan.left.length} ticks. Right ${plan.right.length} ticks from source offset ${plan.right.offset}. ${crossing} held ${crossing===1 ? 'note continues' : 'notes continue'} at the cut.`
+      : 'Preview both source ranges before applying the split.')
+}
+
+function setupBeatSplitPattern() {
+  const dialog=$('#beats-split-pattern'), form=dialog.querySelector('form')
+  form.addEventListener('input',()=>{
+    if (!beatSplitSession) return
+    beatSplitSession.preview=null
+    beatSplitSession.error=''
+    syncBeatSplitPattern()
+  })
+  form.querySelector('[data-split-preview]').addEventListener('click',async()=>{
+    const session=beatSplitSession
+    if (!session || session.revision!==doc.revision || !form.reportValidity()) return
+    const change={op:'split_placement',id:session.placement,at:form.elements.namedItem('at').valueAsNumber,
+      new_id:form.elements.namedItem('new_id').value}
+    session.preview=null
+    session.error=''
+    session.previewing=true
+    syncBeatSplitPattern()
+    try {
+      const plan=await request(session.project+'/preview-edit',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({revision:session.revision,change})
+      })
+      if (beatSplitSession!==session || plan.revision!==session.revision || !dialog.open) return
+      session.preview=plan
+      session.change=change
+    } catch (error) {
+      session.error=error.message
+    } finally {
+      session.previewing=false
+      syncBeatSplitPattern()
+    }
+  })
+  form.addEventListener('submit',async event=>{
+    event.preventDefault()
+    const session=beatSplitSession
+    if (!session?.preview || session.applying || session.revision!==doc.revision) return
+    session.applying=true
+    syncBeatSplitPattern()
+    const saved=await applyBeats([session.change],session.revision,()=>{
+      beatPlacementId=session.change.new_id
+      beatPatternId=session.preview.right.pattern
+      dialog.close()
+      say('Pattern placement split.')
+    })
+    session.applying=false
+    if (!saved) {
+      session.preview=null
+      session.error=beatMessage
+    }
+    syncBeatSplitPattern()
+  })
+  form.querySelector('[data-split-close]').addEventListener('click',()=>dialog.close())
+  dialog.addEventListener('cancel',event=>{if(beatSplitSession?.applying)event.preventDefault()})
+  dialog.addEventListener('close',()=>{
+    beatSplitSession=null
+    const opener=$('[data-beats=placement-split-authored]') ?? $('#beats-playlist [aria-pressed=true]')
     opener?.focus()
   })
 }
@@ -18325,7 +18460,7 @@ function audioStage() {
         <div id="audio-playhead" aria-hidden="true"></div>
       </div>
     </div>
-  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${audioConsolidateDialog()}${audioRepeatDialog()}${audioClipGainDialog()}${audioWaveformSyncDialog()}${beatNoteToolDialog()}${beatUniquePatternDialog()}`
+  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${audioConsolidateDialog()}${audioRepeatDialog()}${audioClipGainDialog()}${audioWaveformSyncDialog()}${beatNoteToolDialog()}${beatUniquePatternDialog()}${beatSplitPatternDialog()}`
 }
 
 function audioConsolidateDialog() {

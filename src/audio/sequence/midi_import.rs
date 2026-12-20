@@ -300,6 +300,7 @@ impl Document {
                 muted: false,
                 offset: 0,
                 length: None,
+                continuity: None,
             });
         }
         for (index, pattern) in import.patterns.into_iter().enumerate() {
@@ -326,6 +327,7 @@ impl Document {
                 muted: false,
                 offset: 0,
                 length: None,
+                continuity: None,
             });
         }
         sequence.end(sample_rate)?;

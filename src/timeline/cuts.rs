@@ -135,6 +135,9 @@ impl Document {
             Change::ApplyMixStrip { track, preset } => {
                 return self.preview_mix_strip(track, preset.clone());
             }
+            Change::Sequence(crate::audio::SequenceEdit::SplitPlacement { id, new_id, at }) => {
+                return self.preview_split_placement(id, new_id, *at);
+            }
             Change::Sequence(crate::audio::SequenceEdit::MakePatternUnique(edit)) => {
                 return self.preview_make_pattern_unique(edit);
             }

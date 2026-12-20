@@ -91,6 +91,12 @@ const STUDIO_LINKS: &[StudioLink] = &[
     ),
     StudioLink::new(
         &[Audio],
+        &["preview-split-placement", "split-placement"],
+        "audio-pattern-split",
+        "Split pattern placement",
+    ),
+    StudioLink::new(
+        &[Audio],
         &["preview-make-pattern-unique", "make-pattern-unique"],
         "audio-unique-pattern",
         "Make pattern unique",

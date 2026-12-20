@@ -51,6 +51,9 @@ impl Sequence {
         let index = self.placement_index(&edit.id)?;
         let placement = &self.placements[index];
         let source = &self.patterns[self.pattern_index(&placement.pattern)?];
+        if self.has_joined_fragment(index, source)? {
+            return Err("This placement still shares a split seam. Detaching it into another pattern can cut held notes or tails. Change the fragment's placement geometry or track explicitly before making it unique.".into());
+        }
         if !valid_layer_id(&edit.new_id) {
             return Err(format!("Invalid new pattern ID {:?}", edit.new_id));
         }
@@ -114,6 +117,7 @@ impl Sequence {
         copy.name = plan.name.to_owned();
         self.patterns.push(copy);
         self.placements[index].pattern.clone_from(&edit.new_id);
+        self.placements[index].continuity = None;
         Ok(())
     }
 }

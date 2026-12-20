@@ -209,6 +209,7 @@ impl Document {
                 muted: false,
                 offset: 0,
                 length: None,
+                continuity: None,
             },
             warnings,
             clock: (rate, bpm, points.to_vec()),
@@ -242,6 +243,7 @@ impl Document {
                 muted: false,
                 offset: 0,
                 length: None,
+                continuity: None,
             });
         }
         sequence.patterns.push(take.pattern);

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7930cf0f7c32e54d923fd5388b0a820e199bddf98c1e0f99d7a03e93af525cee -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 35aed6f2cc239a9174f438d667e730b35a78131c823f9c53b893e29e5e75a22c -->
 
 # Liris
 
@@ -3499,6 +3499,19 @@ liris audio make-pattern-unique song.json second verse-copy --name 'Verse variat
 ```
 
 The placement keeps its start, track, mute and source range. The copy preserves note IDs within its own pattern, their timing, pitch, velocity and pan, and the exact duration of any recorded MIDI take. Other placements still use the original. Undo restores the shared pattern. Beats instrument settings are shared by voice across the project. Use an unused new ID and stay within the ordinary pattern and note limits.
+
+### Split an authored pattern without interrupting held notes
+
+In **Audio → Beats → Playlist**, select an authored placement and choose **Split pattern placement…**. Set an absolute tick strictly inside the placement, then preview the two resulting ranges and apply. The two clips still reference the same pattern. The left placement keeps its ID, and the right starts at the computed source offset. The original outside trim still determines playback and MIDI boundaries. Holds and sample tails continue across the internal cut.
+
+```text
+liris audio preview-split-placement song.json bridge continuation --at 154 --if-revision 4
+liris audio split-placement song.json bridge continuation --at 154 --if-revision 4
+```
+
+Moving, trimming, changing the source, or changing the track of a fragment detaches it. Removing one exposes the remaining edge. Muting a fragment opens a seam where the neighboring mute states differ, and matching those states again can restore the seam. At an open seam the surviving fragments use ordinary clip trim. A sound that began before a right fragment does not get a new attack there. Shared note edits affect both pieces.
+
+Make pattern unique refuses a fragment while it is joined across the cut. Detaching can shorten a held note or tail. Independently created adjacent placements still have ordinary trims. Recorded MIDI takes keep their original split behavior, which ends crossing notes on the left and retriggers them on the right.
 
 ### Edit a group of notes
 
