@@ -20,7 +20,8 @@ mod browser;
 mod collections;
 mod glyf_limits;
 pub(crate) use collections::{
-    AddFont, AddFontCollection, FontCollection, SetFontCollection, deserialize_collections,
+    AddFont, AddFontCollection, AddFontFamily, FontCollection, SetFontCollection,
+    deserialize_collections,
 };
 pub use collections::{
     FONT_COLLECTION_DEFAULT_COLOR, FONT_COLLECTION_MAX_NAME_CHARS, FONT_MAX_COLLECTIONS,

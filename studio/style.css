@@ -2487,6 +2487,9 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #font-collection-members{display:grid;gap:4px;list-style:none;margin:6px 0 9px;padding:0}
 #font-collection-members li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 7px;border-radius:6px;background:#25242f;min-width:0;font-size:12px}
 #font-collection-members li span{min-width:0;overflow-wrap:anywhere}
+#font-collection-members .font-collection-family{display:block}
+.font-collection-family summary{cursor:pointer;overflow-wrap:anywhere;padding:3px 0}
+.font-collection-family ul{list-style:none;margin:5px 0 0;padding:0}
 #font-collection-members li small{display:block;margin-top:2px;color:var(--muted);font-size:11px}
 #font-collection-faces p{margin:6px 0}
 #font-collection-filename{font-size:11px;overflow-wrap:anywhere;min-width:0}

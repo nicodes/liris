@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2a9d224e6551cab7449a848acfa7077e81368a36fc21667e666f5b4d46f34c66 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 385a2b6d91a33dca5091c7ec8acc450b261253bf13ba56dd985bd840761dd034 -->
 
 # Liris
 
@@ -404,6 +404,12 @@ liris canvas font-collections posters.json
 Each entry in `font_collections` lists its `id`, `name`, `color` and `fonts`. Copy a face’s `font` ID to use it with `--font` on a text command or to add it to another collection. You can also pass `--font-file -` to read a file from standard input. Variable font settings belong to each text layer.
 
 A project can have up to 32 collections. Each name can contain up to 80 characters. A face shared by several collections and layers uses one copy of the file. Use `liris canvas remove-font PROJECT COLLECTION FONT_ID` to remove one membership or `liris canvas remove-font-collection PROJECT COLLECTION` to remove a collection. Text layers and other collections keep their fonts. Undo history can still contain an embedded font after the last use is removed.
+
+### Collect related font styles
+
+In Canvas or Draw, open **Project fonts** and select a project collection. Choose the local TrueType files for one family. Check the detected family and style names, then apply the selection as one edit. Expand the family row to inspect or remove individual styles.
+
+`canvas add-font-family` accepts repeated `--font-file` paths and `--font` IDs from the project. Provide the current revision. A mixed selection is rejected as one edit. Removing a face from a collection preserves it when a text layer or another collection still uses it.
 
 ### Adjust a variable font
 

@@ -1174,6 +1174,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "ID",
             "drawing.json posters".into(),
         ),
+        "add-font-family" => (
+            vec![argument("collection", "font-collection-id", true)],
+            vec![option("font-file", "local-truetype-file", false), option("font", "embedded-font-sha256", false)],
+            "COLLECTION (--font-file FILE | --font SHA256)...",
+            "drawing.json posters --font-file Regular.ttf --font-file Bold.ttf --if-revision 1".into(),
+        ),
         "add-font" => (
             vec![argument("collection", "font-collection-id", true)],
             vec![json!({"name":"--font-file","type":"truetype-file-or-stdin","required":false,
@@ -4040,6 +4046,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             | "set-font-collection"
             | "remove-font-collection"
             | "add-font"
+            | "add-font-family"
             | "remove-font"
     ) || (matches!(workspace, Workspace::Draw | Workspace::Canvas) && verb == "inspect")
     {
@@ -4049,6 +4056,17 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         if verb == "add-font" {
             description["exactly_one_of"] = json!(["--font-file", "--font"]);
+        }
+        if verb == "add-font-family" {
+            description["repeatable"] = json!(["--font-file", "--font"]);
+            description["requires_revision"] = json!(true);
+            if let Some(flag) = description["options"].as_array_mut().and_then(|options| {
+                options
+                    .iter_mut()
+                    .find(|option| option["name"] == "--if-revision")
+            }) {
+                flag["required"] = json!(true);
+            }
         }
         description["font_collections"] = collections;
     }
@@ -4615,6 +4633,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             | "set-font-collection"
             | "remove-font-collection"
             | "add-font"
+            | "add-font-family"
             | "remove-font",
             _,
         ) => fonts_cli::collection_change(op, a)?,
@@ -5988,6 +6007,7 @@ fn run() -> Result<Option<Value>> {
             | "text-on-path"
             | "set-text"
             | "add-font"
+            | "add-font-family"
             | "add-track"
             | "set-track"
             | "remove-track"

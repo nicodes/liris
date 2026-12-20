@@ -338,8 +338,8 @@ pub use timeline::{
     VideoSeekMatch, VideoSeekOptions, VideoSeekResult, VideoSeekTarget,
 };
 use typography::{
-    AddFont, AddFontCollection, AddText, FontCollection, FontPool, FontRecord, LayoutValidation,
-    SetFontCollection, SetText, TextOnPath, Typography,
+    AddFont, AddFontCollection, AddFontFamily, AddText, FontCollection, FontPool, FontRecord,
+    LayoutValidation, SetFontCollection, SetText, TextOnPath, Typography,
 };
 pub use typography::{
     FONT_COLLECTION_DEFAULT_COLOR, FONT_COLLECTION_MAX_NAME_CHARS, FONT_DEFAULT_SAMPLE,
@@ -1107,6 +1107,7 @@ enum Change {
         id: String,
     },
     AddFont(AddFont),
+    AddFontFamily(AddFontFamily),
     RemoveFont {
         collection: String,
         font: String,
@@ -1998,6 +1999,7 @@ impl Change {
             | Self::SetFontCollection(_)
             | Self::RemoveFontCollection { .. }
             | Self::AddFont(_)
+            | Self::AddFontFamily(_)
             | Self::RemoveFont { .. }
             | Self::AddText(_)
             | Self::AddTitle(_)
@@ -2922,6 +2924,7 @@ impl Document {
             Change::SetFontCollection(args) => self.set_font_collection(args)?,
             Change::RemoveFontCollection { id } => self.remove_font_collection(&id)?,
             Change::AddFont(args) => self.add_collection_font(args)?,
+            Change::AddFontFamily(args) => self.add_collection_font_family(args)?,
             Change::RemoveFont { collection, font } => {
                 self.remove_collection_font(&collection, &font)?
             }

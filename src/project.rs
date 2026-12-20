@@ -2809,6 +2809,15 @@ impl ProjectFile {
                     ));
                 }
                 if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::AddFontFamily(_)))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Adding a font family requires a project revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
                     && changes.iter().any(|change| {
                         matches!(
                             change,

@@ -73,6 +73,7 @@ pub(super) const VERBS: &[&str] = &[
     "set-font-collection",
     "remove-font-collection",
     "add-font",
+    "add-font-family",
     "remove-font",
     "add-text",
     "text-on-path",

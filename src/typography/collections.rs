@@ -1,11 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Value, json};
 
 use crate::{Document, present, valid_layer_id};
 
-use super::pool::FONT_MAX_PROJECT_FACES;
+use super::pool::{FONT_MAX_PROJECT_BYTES, FONT_MAX_PROJECT_FACES};
 
 /// Maximum number of font collections in a project.
 pub const FONT_MAX_COLLECTIONS: usize = 32;
@@ -51,6 +51,29 @@ pub(crate) struct AddFont {
     font_data: Option<String>,
     #[serde(default, deserialize_with = "present")]
     font: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AddFontFamily {
+    collection: String,
+    #[serde(deserialize_with = "deserialize_sources")]
+    faces: Vec<FontSource>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FontSource {
+    #[serde(default, deserialize_with = "present")]
+    font_data: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    font: Option<String>,
+}
+
+fn deserialize_sources<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<FontSource>, D::Error> {
+    bounded_list::<D, FontSource, FONT_MAX_PROJECT_FACES>(deserializer)
 }
 
 fn default_color() -> String {
@@ -171,7 +194,16 @@ impl Document {
                 let font = self.font_assets.get(asset).expect("validated font collection reference");
                 json!({"font":asset,"family":font.family,"style":font.style,"available_axes":font.axes.as_slice()})
             }).collect::<Vec<_>>();
-            json!({"id":collection.id,"name":collection.name,"color":collection.color,"fonts":fonts})
+            let mut families = BTreeMap::<(&str, &str), Vec<&Value>>::new();
+            for face in &fonts {
+                let name = face["family"].as_str().expect("family name");
+                let identity = if name == "Embedded Font" { face["font"].as_str().expect("face identity") } else { "" };
+                families.entry((name, identity)).or_default().push(face);
+            }
+            let families: Vec<_> = families.into_iter().map(|((family, identity), fonts)| {
+                json!({"family":family,"identity":identity,"fonts":fonts})
+            }).collect();
+            json!({"id":collection.id,"name":collection.name,"color":collection.color,"fonts":fonts,"families":families})
         }).collect())
     }
 
@@ -247,6 +279,66 @@ impl Document {
         Ok(())
     }
 
+    pub(crate) fn add_collection_font_family(&mut self, args: AddFontFamily) -> Result<(), String> {
+        let position = self.font_collection_position(&args.collection)?;
+        if args.faces.is_empty() {
+            return Err("Select at least one face of a font family".into());
+        }
+        let mut pool = self.font_assets.clone();
+        let mut family: Option<String> = None;
+        let mut added = Vec::new();
+        let collection = &self.font_collections[position];
+        let mut members: HashSet<_> = collection.fonts.iter().cloned().collect();
+        let mut remaining = FONT_MAX_PROJECT_BYTES;
+        for face in args.faces {
+            let id = match (face.font_data, face.font) {
+                (Some(data), None) => {
+                    // Bound selected work even when many inputs reuse the same stored face.
+                    let padding = data
+                        .as_bytes()
+                        .iter()
+                        .rev()
+                        .take(2)
+                        .take_while(|&&byte| byte == b'=')
+                        .count();
+                    let decoded = (data.len() / 4 * 3).saturating_sub(padding);
+                    remaining = remaining
+                        .checked_sub(decoded)
+                        .ok_or("Selected font files exceed 16 MiB")?;
+                    pool.add_base64(&data)?
+                }
+                (None, Some(id)) => id,
+                _ => {
+                    return Err(
+                        "Provide either font data or an embedded font ID for each face".into(),
+                    );
+                }
+            };
+            let name = &pool.get(&id)?.family;
+            if name == "Embedded Font" {
+                return Err(
+                    "Each face must declare a family name. Add unnamed faces individually.".into(),
+                );
+            }
+            if family.as_deref().is_some_and(|family| family != name) {
+                return Err("Select styles from a single font family".into());
+            }
+            family.get_or_insert_with(|| name.clone());
+            if members.insert(id.clone()) {
+                added.push(id);
+            }
+            if !pool.within_limits() {
+                return Err("Font family exceeds the embedded project font limit".into());
+            }
+        }
+        if added.is_empty() {
+            return Err("All selected family styles already belong to this collection".into());
+        }
+        self.font_assets = pool;
+        self.font_collections[position].fonts.extend(added);
+        Ok(())
+    }
+
     pub(crate) fn remove_collection_font(&mut self, id: &str, font: &str) -> Result<(), String> {
         let position = self.font_collection_position(id)?;
         let fonts = &mut self.font_collections[position].fonts;
@@ -278,6 +370,80 @@ mod tests {
 
     fn remove(id: &str) -> Value {
         json!({"op":"remove_font_collection","id":id})
+    }
+
+    #[test]
+    fn font_family_is_atomic_and_keeps_distinct_embedded_faces() {
+        let mut doc = Document::new(200, 100).unwrap();
+        doc.edit(&[add("saved"), add("other")]).unwrap();
+        let plain = synthetic_ttf();
+        let variable = synthetic_variable_ttf();
+        let mut unrelated = plain.clone();
+        let encode = |text: &str| {
+            text.encode_utf16()
+                .flat_map(u16::to_be_bytes)
+                .collect::<Vec<_>>()
+        };
+        let old_name = encode("Liris Fixture");
+        let new_name = encode("Other Fixture");
+        let locate = unrelated
+            .windows(old_name.len())
+            .position(|range| range == old_name)
+            .unwrap();
+        unrelated[locate..locate + new_name.len()].copy_from_slice(&new_name);
+        let data = |bytes: &[u8]| json!({"font_data":STANDARD.encode(bytes)});
+        let family =
+            |faces: Vec<Value>| json!({"op":"add_font_family","collection":"saved","faces":faces});
+
+        let before = doc.inspect();
+        assert!(
+            doc.edit(&[family(vec![data(&plain), data(&unrelated)])])
+                .unwrap_err()
+                .contains("single font family")
+        );
+        assert_eq!(doc.inspect(), before);
+        assert!(
+            doc.edit(&[family(vec![
+                data(&plain),
+                data(&synthetic_ttf_with_permissions(Some(2)))
+            ])])
+            .is_err()
+        );
+        assert_eq!(doc.inspect(), before);
+
+        doc.edit(&[family(vec![data(&plain), data(&variable), data(&plain)])])
+            .unwrap();
+        let groups = doc.font_collections();
+        let collection = &groups[0];
+        assert_eq!(collection["fonts"].as_array().unwrap().len(), 2);
+        assert_eq!(collection["families"].as_array().unwrap().len(), 1);
+        assert_eq!(collection["families"][0]["family"], "Liris Fixture");
+        assert_eq!(collection["families"][0]["fonts"], collection["fonts"]);
+        let regular = collection["fonts"][0]["font"].as_str().unwrap();
+        let alternate = collection["fonts"][1]["font"].as_str().unwrap();
+        assert_ne!(regular, alternate);
+        let snapshot = doc.inspect();
+        assert!(
+            doc.edit(&[family(vec![data(&plain), json!({"font":alternate})])])
+                .unwrap_err()
+                .contains("already belong")
+        );
+        assert_eq!(doc.inspect(), snapshot);
+
+        doc.edit(&[
+            json!({"op":"add_text","id":"caption","text":"AB","x":0,"y":0,"font":regular}),
+            json!({"op":"add_font_family","collection":"other","faces":[{"font":alternate}]}),
+            json!({"op":"remove_font","collection":"saved","font":regular}),
+            json!({"op":"remove_font","collection":"saved","font":alternate}),
+        ])
+        .unwrap();
+        assert_eq!(doc.inspect()["layers"][0]["typography"]["font"], regular);
+        assert_eq!(doc.font_collections()[1]["fonts"][0]["font"], alternate);
+        assert_eq!(doc.font_collections()[0]["families"], json!([]));
+        let reopened: Document =
+            serde_json::from_value(serde_json::to_value(&doc).unwrap()).unwrap();
+        assert!(reopened.font_assets.require_font(regular).is_ok());
+        assert!(reopened.font_assets.require_font(alternate).is_ok());
     }
 
     #[test]

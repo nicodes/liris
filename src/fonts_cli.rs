@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use liris::{
     FONT_DEFAULT_SAMPLE, FONT_MAX_BYTES, FONT_SAMPLE_MAX_CHARS, inspect_font,
     preview_font_with_axes, validate_font_sample,
@@ -325,18 +326,20 @@ pub(crate) fn collection_help() -> Value {
             "font_data":"standard padded base64 for a new font; CLI --font-file PATH|-",
             "font":"lowercase SHA-256 identity for an existing embedded font; CLI --font SHA256"
         },
+        "family":"Add selected faces from one exact metadata family in a single revision-guarded edit. Identical input faces and existing memberships are skipped. Different bytes keep separate face IDs even when style names match. The flat list is retained and families groups it for display.",
         "removal":"Removing membership or a collection preserves fonts that remain in use by a layer or another collection.",
         "batch_examples":{
             "add-font-collection":{"op":"add_font_collection","id":"posters","name":"Posters","color":"#4776cf"},
             "set-font-collection":{"op":"set_font_collection","id":"posters","name":"Display type"},
             "remove-font-collection":{"op":"remove_font_collection","id":"posters"},
             "add-font":{"op":"add_font","collection":"posters","font":"EXISTING_FONT_SHA256"},
+            "add-font-family":{"op":"add_font_family","collection":"posters","faces":[{"font_data":"REGULAR_BASE64"},{"font_data":"BOLD_BASE64"}]},
             "remove-font":{"op":"remove_font","collection":"posters","font":"EXISTING_FONT_SHA256"}
         },
         "listing":{"revision":"integer","font_collections":[
             {"id":"collection-id","name":"display name","color":"#rrggbb","fonts":[
                 {"font":"sha256","family":"name","style":"name","available_axes":[{"tag":"axis","min":0,"default":0,"max":1}]}
-            ]}
+            ],"families":[{"family":"name","identity":"","fonts":[{"font":"sha256","family":"name","style":"name","available_axes":[]}]}]}
         ]}
     })
 }
@@ -345,6 +348,38 @@ pub(crate) fn collection_change(verb: &str, args: &[String]) -> Result<Value> {
     match (verb, args) {
         ("remove-font-collection", [id]) => Ok(json!({"id":id})),
         ("remove-font", [collection, font]) => Ok(json!({"collection":collection,"font":font})),
+        ("add-font-family", [collection, flags @ ..])
+            if !flags.is_empty() && flags.len().is_multiple_of(2) =>
+        {
+            if flags.len() / 2 > liris::FONT_MAX_PROJECT_FACES {
+                return Err("Choose at most 32 family faces".into());
+            }
+            let mut remaining = liris::FONT_MAX_PROJECT_BYTES;
+            let mut faces = Vec::new();
+            for pair in flags.chunks_exact(2) {
+                let source = match pair[0].as_str() {
+                    "--font" => json!({"font":pair[1]}),
+                    "--font-file" if pair[1] != "-" => {
+                        let path = Path::new(&pair[1]);
+                        let before = fs::symlink_metadata(path)
+                            .map_err(|error| format!("Cannot open {}: {error}", path.display()))?;
+                        let file = checked_file(path, &before)
+                            .map_err(|error| format!("Cannot open {}: {error}", path.display()))?;
+                        let bytes = read_bounded(file, remaining.min(liris::FONT_IMPORT_MAX_BYTES))
+                            .map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
+                        remaining -= bytes.len();
+                        json!({"font_data":STANDARD.encode(bytes)})
+                    }
+                    _ => {
+                        return Err(
+                            "Choose explicit --font-file PATH or --font SHA256 options".into()
+                        );
+                    }
+                };
+                faces.push(source);
+            }
+            Ok(json!({"collection":collection,"faces":faces}))
+        }
         ("add-font", [collection, flag, value]) => match flag.as_str() {
             "--font" => Ok(json!({"collection":collection,"font":value})),
             "--font-file" => Ok(json!({

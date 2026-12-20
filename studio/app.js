@@ -3898,7 +3898,13 @@ function fontCollectionsDialog() {
           <span id="font-collection-filename" hidden></span>
           <button type="button" class="cta" id="font-collection-add-file" hidden>Add file</button>
         </div>
-        <p class="muted">Use a TrueType font you have permission to embed. Fonts stay in this project.</p>
+        <div class="font-collection-add">
+          <input type="file" id="font-collection-family-files" accept=".ttf,.otf,font/ttf,font/otf" multiple hidden>
+          <button type="button" id="font-collection-choose-family">Choose family files…</button>
+          <button type="button" class="cta" id="font-collection-add-family" hidden>Add selected family</button>
+        </div>
+        <p class="muted" id="font-collection-family-selection" hidden></p>
+        <p class="muted">Use TrueType fonts you have permission to embed. Fonts stay in this project.</p>
         <div class="font-collection-existing">
           <label>Already in this project<select id="font-collection-existing"></select></label>
           <button type="button" id="font-collection-add-existing">Add font</button>
@@ -3933,8 +3939,8 @@ function syncFontCollections() {
   const pending=session.revision!==undefined, stale=pending && session.revision!==doc.revision
   const missing=Boolean(session.id && !collection)
   const editingMeta=Object.keys(session.fields).length>0
-  const editingMember=Boolean(session.file || session.font)
-  const blocked=session.saving || missing || stale
+  const editingMember=Boolean(session.file || session.font || session.family || session.inspecting)
+  const blocked=session.saving || session.inspecting || missing || stale
   const options=projectFontCollections().map(item=>[item.id,`${item.name} · ${item.fonts.length}`])
   collectionSelectOptions($('#font-collection-select'),[['','New collection'],...options],collection?.id ?? '')
   $('#font-collection-select').disabled=session.saving || pending
@@ -3956,28 +3962,53 @@ function syncFontCollections() {
   faces.hidden=!collection
   let missingFont=false
   if (collection) {
-    const labels=collection.fonts.map(face=>`<li><span><strong>${escape(face.family)}</strong><small>${escape(face.style)}${face.available_axes?.length?' · Variable':''}</small></span>
-      <button type="button" data-remove-collection-font="${escape(face.font)}" aria-label="Remove ${escape(face.family)} ${escape(face.style)} from collection"${blocked || pending?' disabled':''}>Remove</button></li>`)
-    const markup=labels.join('') || '<li class="muted">No fonts in this collection yet.</li>'
-    if (list.dataset.markup!==markup) list.dataset.markup=list.innerHTML=markup
+    const families=collection.families ?? localCollectionFamilies(collection.fonts)
+    const rows=families.map(({family,identity,fonts})=>{
+      const styles=fonts.map(face=>{
+        const ambiguous=fonts.some(other=>other.font!==face.font && other.style===face.style)
+        const label=escape(face.style)+(face.available_axes?.length?' · Variable':'')+
+          (ambiguous?' · '+escape(face.font.slice(0,8)):'')
+        return `<li><span title="${escape(face.font)}">${label}</span>
+          <button type="button" data-remove-collection-font="${escape(face.font)}"
+          aria-label="Remove ${escape(family)} ${label} from collection"${blocked || pending?' disabled':''}>Remove</button></li>`
+      })
+      const key=JSON.stringify([family,identity])
+      return `<li class="font-collection-family"><details data-collection-family="${escape(key)}" data-font-count="${fonts.length}">
+        <summary>${escape(family)} · ${fonts.length} ${fonts.length===1?'style':'styles'}</summary>
+        <ul>${styles.join('')}</ul></details></li>`
+    })
+    const markup=rows.join('') || '<li class="muted">No fonts in this collection yet.</li>'
+    if (list.dataset.markup!==markup) {
+      const previous=new Map([...list.querySelectorAll('details')].map(item=>[item.dataset.collectionFamily,item.open]))
+      list.dataset.markup=list.innerHTML=markup
+      for (const item of list.querySelectorAll('details')) item.open=previous.get(item.dataset.collectionFamily) ?? item.dataset.fontCount==='1'
+    }
     const current=new Set(collection.fonts.map(face=>face.font))
     const candidates=embeddedProjectFonts().filter(face=>!current.has(face.font))
     missingFont=Boolean(session.font && !candidates.some(face=>face.font===session.font))
     const picker=$('#font-collection-existing')
     collectionSelectOptions(picker,[['',candidates.length?'Choose a project font':'No other project fonts'],
       ...candidates.map(face=>[face.font,`${face.family} · ${face.style}`])],session.font ?? '')
-    picker.disabled=blocked || editingMeta || Boolean(session.file) || !candidates.length
+    picker.disabled=blocked || editingMeta || Boolean(session.file || session.family) || !candidates.length
     $('#font-collection-add-existing').disabled=picker.disabled || !picker.value
-    $('#font-collection-choose-file').disabled=blocked || editingMeta || Boolean(session.font)
+    $('#font-collection-choose-file').disabled=blocked || editingMeta || Boolean(session.font || session.family)
+    $('#font-collection-choose-family').disabled=blocked || editingMeta || Boolean(session.font || session.file)
+    const selected=session.family ?? []
+    const added=selected.filter(({info})=>!current.has(info.id)).length
+    $('#font-collection-add-family').hidden=!selected.length
+    $('#font-collection-add-family').disabled=blocked || !added
+    const selection=$('#font-collection-family-selection')
+    selection.hidden=!selected.length
+    selection.textContent=selected.length?`${selected[0].info.family} · ${selected.map(({info})=>info.style).join(', ')} · ${added} to add` : ''
     $('#font-collection-add-file').hidden=!session.file
     $('#font-collection-add-file').disabled=blocked
     $('#font-collection-filename').hidden=!session.file
     $('#font-collection-filename').textContent=session.file?.name ?? ''
   }
   $('#font-collection-review').hidden=!stale || missing
-  $('#font-collection-review').disabled=session.saving
+  $('#font-collection-review').disabled=session.saving || session.inspecting
   $('#font-collection-discard').hidden=!pending
-  $('#font-collection-discard').disabled=session.saving
+  $('#font-collection-discard').disabled=session.saving || session.inspecting
   const status=$('#font-collection-status')
   status.textContent=missing?'This collection was removed. Discard pending changes or choose another collection.':stale
     ? `The project changed. ${collection?`The saved collection is ${collection.name} (${collection.fonts.length} fonts, ${collection.color}). `:''}Review before saving your changes.`
@@ -3998,8 +4029,9 @@ function openFontCollections() {
 function resetFontCollectionDraft(session) {
   session.fields={}
   session.revision=undefined
-  session.file=session.font=session.choosing=undefined
+  session.file=session.font=session.family=session.choosing=undefined
   $('#font-collection-file').value=''
+  $('#font-collection-family-files').value=''
 }
 
 async function editFontCollections(action,value) {
@@ -4036,6 +4068,8 @@ async function editFontCollections(action,value) {
         || !embeddedProjectFonts().some(face=>face.font===session.font)) return
       change={op:'add_font',collection:saved.id,font:session.font}
     } else if (action==='add-file' && session.file) change={op:'add_font',collection:saved.id}
+    else if (action==='add-family' && session.family?.some(({info})=>!saved.fonts.some(face=>face.font===info.id)))
+      change={op:'add_font_family',collection:saved.id,faces:[]}
     else return
   }
   session.saving=true
@@ -4043,6 +4077,9 @@ async function editFontCollections(action,value) {
   syncFontCollections()
   try {
     if (action==='add-file') change.font_data=await fileBase64(session.file)
+    if (action==='add-family') {
+      for (const {file} of session.family) change.faces.push({font_data:await fileBase64(file)})
+    }
     if (doc.revision!==revision) {
       session.message='The project changed before the font could be added.'
       return
@@ -4052,13 +4089,68 @@ async function editFontCollections(action,value) {
         :change.op==='remove_font_collection'?projectFontCollections()[0]?.id ?? '':session.id
       resetFontCollectionDraft(session)
       session.message=action==='save'?'Collection saved.':action==='remove'?'Collection removed.'
-        :action==='remove-font'?'Font removed from collection.':'Font added to collection.'
+        :action==='remove-font'?'Font removed from collection.'
+          :action==='add-family'?'Family styles added to collection.':'Font added to collection.'
     }
   } catch (error) {
     session.message=error.message || 'Could not save project fonts.'
   } finally {
     session.saving=false
     syncFontCollections()
+  }
+}
+
+function localCollectionFamilies(fonts) {
+  const families=new Map()
+  for (const face of fonts) {
+    const identity=face.family==='Embedded Font'?face.font:''
+    const key=JSON.stringify([face.family,identity])
+    if (!families.has(key)) families.set(key,{family:face.family,identity,fonts:[]})
+    families.get(key).fonts.push(face)
+  }
+  return [...families.values()]
+}
+
+async function selectFontFamily(input) {
+  const session=fontCollectionSession, files=[...input.files]
+  input.value=''
+  if (!session || !files.length || !activeFontCollection(session) ||
+    session.choosing && session.choosing.id!==session.id) return
+  if (files.length>32 || files.some(file=>!file.size||file.size>typeMaxFontBytes||!/\.(ttf|otf)$/i.test(file.name)) ||
+    files.reduce((sum,file)=>sum+file.size,0)>16*1024*1024) {
+    session.family=undefined
+    session.revision=undefined
+    session.choosing=undefined
+    session.message='Choose up to 32 nonempty fonts of at most 4 MiB each and 16 MiB total.'
+    syncFontCollections()
+    return
+  }
+  session.revision=session.choosing?.revision ?? doc.revision
+  session.choosing=undefined
+  session.family=undefined
+  session.inspecting=true
+  session.message='Checking selected styles…'
+  syncFontCollections()
+  try {
+    const selected=new Map()
+    let family
+    for (const file of files) {
+      const info=await readFontBrowserInfo(file,fontBrowserDefaultSample)
+      if (fontCollectionSession!==session) return
+      if (!info.usable) throw Error(info.reason||'An unsupported font cannot be embedded.')
+      if (info.family==='Embedded Font') throw Error('Each face must declare a family name. Add unnamed faces individually.')
+      if (family!==undefined && family!==info.family) throw Error('Select styles from a single font family.')
+      family=info.family
+      if (!selected.has(info.id)) selected.set(info.id,{file,info})
+    }
+    session.family=[...selected.values()]
+    session.message='Review the styles, then add this family to the collection.'
+  } catch(error) {
+    session.revision=undefined
+    session.message=error.message || 'Could not inspect the selected family.'
+  } finally {
+    session.inspecting=false
+    if (fontCollectionSession===session) syncFontCollections()
   }
 }
 
@@ -4118,6 +4210,15 @@ function setupFontCollections() {
     syncFontCollections()
   })
   $('#font-collection-add-file').addEventListener('click',()=>editFontCollections('add-file'))
+  const familyInput=$('#font-collection-family-files')
+  $('#font-collection-choose-family').addEventListener('click',()=>{
+    const session=fontCollectionSession
+    session.choosing={id:session.id,revision:doc.revision}
+    familyInput.value=''
+    familyInput.click()
+  })
+  familyInput.addEventListener('change',()=>selectFontFamily(familyInput))
+  $('#font-collection-add-family').addEventListener('click',()=>editFontCollections('add-family'))
   $('#font-collection-review').addEventListener('click',()=>{
     fontCollectionSession.revision=doc.revision
     fontCollectionSession.message='Latest revision reviewed. Apply to save your changes.'
@@ -4131,7 +4232,7 @@ function setupFontCollections() {
     $('#font-collection-select').focus()
   })
   const close=()=>{
-    if (fontCollectionSession?.saving ||
+    if (fontCollectionSession?.saving || fontCollectionSession?.inspecting ||
         fontCollectionSession?.revision!==undefined && !window.confirm('Discard pending font collection changes?')) return
     dialog.close()
   }
