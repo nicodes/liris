@@ -1,5 +1,6 @@
 //! Checkpointed episode export. Only verified originals feed the master.
 mod delivery;
+mod mastering;
 mod overlay;
 mod package;
 use overlay::Overlays;
@@ -35,6 +36,7 @@ pub use crate::codecs::episode_delivery::{
 pub use delivery::{
     DeliveryCaptionCue, DeliveryCaptionReport, DeliveryDownload, DeliveryReport, delivery_preset,
 };
+pub use mastering::{EpisodeMasteringOptions, EpisodeMasteringReport};
 pub use package::{
     EpisodePackage, EpisodePackageFile, EpisodePackageOmission, EpisodePackageOptions,
 };
@@ -145,6 +147,12 @@ pub struct EpisodeRenderJob {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_cache_notice: Option<String>,
     pub inspection: Option<EpisodeMediaInspection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mastering: Option<EpisodeMasteringOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pcm_mastering: Option<EpisodeMasteringReport>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mastering_active: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -170,6 +178,8 @@ struct Master {
     overlays: String,
     #[serde(default)]
     video_policy: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pcm_mastering: Option<EpisodeMasteringReport>,
 }
 
 pub struct EpisodeRenderQueue {
@@ -243,6 +253,19 @@ impl EpisodeRenderQueue {
         filename: &str,
         burn_captions: bool,
     ) -> Result<EpisodeRenderJob, String> {
+        self.enqueue_with_options(revision, filename, burn_captions, None)
+    }
+
+    pub fn enqueue_with_options(
+        &self,
+        revision: u64,
+        filename: &str,
+        burn_captions: bool,
+        mastering: Option<EpisodeMasteringOptions>,
+    ) -> Result<EpisodeRenderJob, String> {
+        if let Some(options) = mastering {
+            options.validate()?;
+        }
         let destination = self.destination(filename)?;
         let snapshot = ProjectFile::new(&self.project_path)
             .read()
@@ -254,6 +277,9 @@ impl EpisodeRenderQueue {
             ));
         }
         let program = program(&snapshot.document)?;
+        if mastering.is_some() && program.sample_count > mastering::MAX_SAMPLES {
+            return Err("Full-program mastering supports episodes up to 12 hours".into());
+        }
         Overlays::validate_captions(&snapshot.document, burn_captions)?;
         let _guard = self.queue_lock()?;
         let existing = self.list()?;
@@ -285,6 +311,9 @@ impl EpisodeRenderQueue {
             inspection: None,
             error: None,
             video_cache_notice: None,
+            mastering,
+            pcm_mastering: None,
+            mastering_active: false,
         };
         private_dir(&path).map_err(io_error)?;
         if let Err(error) =
@@ -317,6 +346,9 @@ impl EpisodeRenderQueue {
         if job.status == JobState::Done {
             let master: Master = serde_json::from_slice(&read(&folder.join("master.json"), 8192)?)
                 .map_err(json_error)?;
+            if job.pcm_mastering != master.pcm_mastering {
+                return Err("Episode mastering report does not match the master receipt".into());
+            }
             let destination = self.destination(&job.filename)?;
             if fingerprint(&destination, MAX_MASTER_BYTES, &mut || false)
                 .ok()
@@ -406,7 +438,11 @@ impl EpisodeRenderQueue {
         let worker = self.worker()?;
         let (path, job) = self.begin(&id)?;
         if job.status == JobState::Done {
-            return Ok(job);
+            return if job.mastering.is_some() {
+                self.inspect(&job.id)
+            } else {
+                Ok(job)
+            };
         }
         let response = job.clone();
         let status_path = path.clone();
@@ -444,6 +480,8 @@ impl EpisodeRenderQueue {
             job.error = None;
             job.frames_done = 0;
             job.samples_done = 0;
+            job.mastering_active = false;
+            job.pcm_mastering = None;
             save(&path, &job)?;
         }
         Ok((path, job))
@@ -459,7 +497,11 @@ impl EpisodeRenderQueue {
         rgba: Option<EpisodeRgbaPipeline>,
     ) -> Result<EpisodeRenderJob, String> {
         if job.status == JobState::Done {
-            return Ok(job);
+            return if job.mastering.is_some() {
+                self.inspect(&job.id)
+            } else {
+                Ok(job)
+            };
         }
         let cancelled = || path.join("cancel").exists();
         let rendered = self.destination(&job.filename).and_then(|destination| {
@@ -475,6 +517,7 @@ impl EpisodeRenderQueue {
             .map(|master| (master, destination))
         });
         let _state = lock(&path.join("state.lock"))?;
+        job.mastering_active = false;
         if cancelled() {
             job.status = JobState::Cancelled;
         } else {
@@ -494,12 +537,13 @@ impl EpisodeRenderQueue {
                         ));
                     }
                 }
-                Ok(master.inspection)
+                Ok((master.inspection, master.pcm_mastering))
             });
             match completed {
-                Ok(inspection) => {
+                Ok((inspection, mastering)) => {
                     job.status = JobState::Done;
                     job.inspection = Some(inspection);
+                    job.pcm_mastering = mastering;
                 }
                 Err(error) => {
                     job.status = JobState::Failed;
@@ -596,6 +640,9 @@ fn render(
     }
     let document: Document = serde_json::from_slice(&snapshot).map_err(json_error)?;
     let program = program(&document)?;
+    if job.mastering.is_some() && program.sample_count > mastering::MAX_SAMPLES {
+        return Err("Full-program mastering supports episodes up to 12 hours".into());
+    }
     let size = size(&document)?;
     if program.frame_count != job.frames || program.sample_count != job.samples {
         return Err("Episode snapshot duration does not match the queued job".into());
@@ -627,6 +674,15 @@ fn render(
     let master_path = folder.join("master.mp4");
     let master_receipt = folder.join("master.json");
     let pcm_pipeline = pipeline.map_or("original-only-v1", |pipeline| pipeline.version);
+    let pcm_pipeline = job.mastering.map_or_else(
+        || pcm_pipeline.to_owned(),
+        |options| options.policy(pcm_pipeline),
+    );
+    let mix_settings = document
+        .episode_audio()
+        .map(|settings| settings.mix.clone())
+        .unwrap_or_default();
+
     let mut overlays = Overlays::new(&document, &program, size, job.burn_captions, rgba)?;
     let overlay_key = overlays.key().to_owned();
     if let Ok(prior) = read(&master_receipt, 8192)
@@ -635,7 +691,18 @@ fn render(
         // An interrupted publication can already have linked its finished file.
         // Adopt that exact output even if it used an older video policy.
         let current_video_policy = prior.video_policy == video_policy;
-        if prior.pcm_pipeline == pcm_pipeline
+        let mastering_matches = match (job.mastering, prior.pcm_mastering.as_ref()) {
+            (None, None) => true,
+            (Some(options), Some(report)) => report.matches(
+                job.samples,
+                options,
+                mix_settings.target_lufs,
+                mix_settings.target_true_peak_dbtp,
+            ),
+            _ => false,
+        };
+        if mastering_matches
+            && prior.pcm_pipeline == pcm_pipeline
             && prior.overlays == overlay_key
             && (current_video_policy
                 || fingerprint(destination, MAX_MASTER_BYTES, &mut cancelled)
@@ -665,6 +732,7 @@ fn render(
         .map(|p| (p.prepare)(&document, &program))
         .transpose()?
         .flatten();
+    let mut analysis = job.mastering.map(|_| mastering::Analysis::default());
     let wave = folder.join("episode.pcm");
     remove_file(&wave)?;
     let mut pcm = File::options()
@@ -777,6 +845,7 @@ fn render(
             clip.start_sample,
             length,
             &mut mix,
+            analysis.as_mut(),
             &mut cancelled,
         )?;
         job.samples_done = clip.end_sample;
@@ -785,6 +854,25 @@ fn render(
     }
     pcm.sync_all().map_err(io_error)?;
     drop(pcm);
+    let pcm_mastering = if let (Some(options), Some(analysis)) = (job.mastering, analysis) {
+        drop(mix);
+        job.mastering_active = true;
+        progress(folder, job, &mut cancelled)?;
+        let report = mastering::master(
+            &wave,
+            job.samples,
+            analysis,
+            options,
+            mix_settings.target_lufs,
+            mix_settings.target_true_peak_dbtp,
+            &mut cancelled,
+        )?;
+        job.mastering_active = false;
+        progress(folder, job, &mut cancelled)?;
+        Some(report)
+    } else {
+        None
+    };
     let playlist_path = folder.join("picture.ffconcat");
     write(&playlist_path, playlist.as_bytes(), true)?;
     let inspection = tools.mux_episode(
@@ -804,7 +892,8 @@ fn render(
     let master = Master {
         artifact,
         inspection,
-        pcm_pipeline: pcm_pipeline.to_owned(),
+        pcm_pipeline,
+        pcm_mastering,
         overlays: overlay_key,
         video_policy: video_policy.to_owned(),
     };
@@ -866,6 +955,7 @@ fn copy_pcm(
     first_sample: u64,
     length: u64,
     mix: &mut Option<Box<dyn EpisodePcmMix + '_>>,
+    mut analysis: Option<&mut mastering::Analysis>,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<(), String> {
     let mut input = File::open(path).map_err(io_error)?;
@@ -879,7 +969,7 @@ fn copy_pcm(
         check_cancel(cancelled)?;
         let count = remaining.min(buffer.len() as u64) as usize;
         input.read_exact(&mut buffer[..count]).map_err(io_error)?;
-        if let Some(mix) = mix {
+        if mix.is_some() || analysis.is_some() {
             let frames = &mut stereo[..count / 4];
             for (frame, bytes) in frames.iter_mut().zip(buffer[..count].chunks_exact(4)) {
                 *frame = [
@@ -887,7 +977,12 @@ fn copy_pcm(
                     i16::from_le_bytes([bytes[2], bytes[3]]),
                 ];
             }
-            mix.mix(first_sample + (length - remaining) / 4, frames)?;
+            if let Some(mix) = mix {
+                mix.mix(first_sample + (length - remaining) / 4, frames)?;
+            }
+            if let Some(analysis) = analysis.as_deref_mut() {
+                analysis.measure(frames);
+            }
             for (frame, bytes) in frames.iter().zip(buffer[..count].chunks_exact_mut(4)) {
                 bytes[..2].copy_from_slice(&frame[0].to_le_bytes());
                 bytes[2..].copy_from_slice(&frame[1].to_le_bytes());
@@ -966,6 +1061,12 @@ fn progress(
 fn load(path: &Path, id: &str) -> Result<EpisodeRenderJob, String> {
     let job: EpisodeRenderJob =
         serde_json::from_slice(&read(&path.join("job.json"), 8192)?).map_err(json_error)?;
+    if let Some(options) = job.mastering {
+        options.validate()?;
+    }
+    if job.pcm_mastering.is_some() != (job.mastering.is_some() && job.status == JobState::Done) {
+        return Err("Episode mastering job state does not match its report".into());
+    }
     if job.id != id || job.version != VERSION {
         return Err("Episode job identity or version does not match".into());
     }

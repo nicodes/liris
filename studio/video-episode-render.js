@@ -19,6 +19,9 @@ const EpisodeRenderStudio = (() => {
       <form id="episode-render-form" class="episode-actions">
         <label>MP4 filename<input name="filename" maxlength="96" value="episode.mp4" required></label>
         <label class="episode-render-caption-toggle"><input name="burn" type="checkbox">Burn captions</label>
+        <label class="episode-render-caption-toggle"><input name="master" type="checkbox" aria-describedby="episode-render-mastering-hint">Master full-program audio</label>
+        <label>Maximum makeup gain (dB)<input name="makeup" type="number" value="24" min="0" max="30" step="any" required disabled></label>
+        <p id="episode-render-mastering-hint">Uses the saved loudness and true-peak targets on the complete mix. The result can fall short when the gain limit or peak protection applies.</p>
         <button type="submit">Queue approved cut</button>
       </form>
       <div id="episode-render-jobs" aria-label="Render jobs"></div>
@@ -51,6 +54,23 @@ const EpisodeRenderStudio = (() => {
     return element
   }
 
+  function masteringText(card, job) {
+    if (!job.mastering) return
+    card.append(node('p',`Full-program PCM mastering · maximum +${job.mastering.max_makeup_db} dB`))
+    if (job.mastering_active) card.append(node('p','Mastering the mixed PCM…'))
+    const report=job.pcm_mastering
+    if (!report) return
+    const unit=(value,suffix)=>value==null?'unavailable':`${value.toFixed(1)} ${suffix}`
+    card.append(node('p',`PCM before AAC: ${unit(report.before_lufs,'LUFS')} → ${unit(report.after_lufs,'LUFS')} · target ${report.target_lufs} LUFS`),
+      node('p',`PCM true peak ${unit(report.after_true_peak_dbtp,'dBTP')} · PCM ceiling ${report.pcm_ceiling_dbtp} dBTP (0.5 dB encoder headroom)`),
+      node('p',`Gain ${report.applied_gain_db.toFixed(1)} dB · limiter up to ${report.maximum_limiter_reduction_db.toFixed(1)} dB · final peak trim ${report.ceiling_trim_db.toFixed(2)} dB`))
+    if (report.gain_capped) card.append(node('p','Requested makeup exceeded the selected limit.'))
+    if (report.loudness_target_met===false) card.append(node('p','The mastered PCM remains outside the loudness target tolerance.'))
+    if (report.loudness_target_met===null) card.append(node('p','Integrated loudness is unavailable for this program. Only peak protection was applied.'))
+    if (report.input_full_scale_samples) card.append(node('p',`Postmix PCM already had ${report.input_full_scale_samples} full-scale samples. Check the mix for existing clipping.`))
+    card.append(node('p','Verify delivery separately to inspect the encoded movie.'))
+  }
+
   function render(jobs) {
     const serialized = JSON.stringify(jobs)
     if (signature === serialized) return
@@ -70,6 +90,7 @@ const EpisodeRenderStudio = (() => {
       card.append(title, node('p',`Revision ${job.revision} · ${job.status}`), progress,
         node('p',`${job.frames_done} / ${job.frames} frames · ${job.samples_done} / ${job.samples} audio samples`))
       if (job.video_cache_notice) card.append(node('p',job.video_cache_notice))
+      masteringText(card,job)
       if (job.error) card.append(node('p',job.error))
       if (job.inspection) {
         const media = job.inspection
@@ -121,6 +142,7 @@ const EpisodeRenderStudio = (() => {
     el('package-thumbnail').open = false
     el('thumbnail-status').textContent = ''
     el('package-revision').textContent = `Use render revision ${job.revision}. The folder is saved beside this project.`
+      + (job.pcm_mastering ? ' The manifest distinguishes pre-encode PCM mastering from encoded delivery checks.' : '')
     el('package-report').replaceChildren()
     el('package').hidden = false
     el('package-form').elements.folder.focus()
@@ -249,7 +271,13 @@ const EpisodeRenderStudio = (() => {
         return
       }
       const list = input.action==='list' ? data : await jsonReply(await send({action:'list'}))
-      if (session===origin) render(list.jobs)
+      if (session===origin) {
+        render(list.jobs)
+        if (input.action==='queue' && input.mastering) {
+          el('form').elements.master.checked=false
+          el('form').elements.makeup.disabled=true
+        }
+      }
     } catch (error) {
       if (session===origin) {
         if (input.package && input.id === packageJob) el('package-report').textContent = error.message
@@ -268,16 +296,24 @@ const EpisodeRenderStudio = (() => {
       el('delivery').hidden = true
       el('package').hidden = true
       el('package-form').reset()
+      el('form').elements.master.checked=false
+      el('form').elements.makeup.value='24'
+      el('form').elements.makeup.disabled=true
       packageJob = null
       el('jobs').replaceChildren()
       el('dialog').showModal()
       request({action:'list'})
       timer = setInterval(()=>request({action:'list'}),750)
     })
+    el('form').elements.master.addEventListener('change',event=>{
+      el('form').elements.makeup.disabled=!event.target.checked
+    })
     el('form').addEventListener('submit',event=>{
       event.preventDefault()
       const fields = event.currentTarget.elements
-      request({action:'queue',revision:doc.revision,filename:fields.filename.value.trim(),burn_captions:fields.burn.checked})
+      const input={action:'queue',revision:doc.revision,filename:fields.filename.value.trim(),burn_captions:fields.burn.checked}
+      if (fields.master.checked) input.mastering={max_makeup_db:fields.makeup.valueAsNumber}
+      request(input)
     })
     el('package-thumbnail').addEventListener('toggle',listThumbnails)
     el('package-form').elements.thumbnail.addEventListener('change',chooseThumbnail)

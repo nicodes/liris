@@ -102,6 +102,22 @@ impl EpisodeRenderQueue {
                 "A master matching the render receipt is required to measure encoded audio.",
             ),
         };
+        if let Some(mastering) = &job.pcm_mastering {
+            if master.pcm_mastering.as_ref() != Some(mastering) {
+                return Err(invalid(
+                    "Episode mastering report does not match the master receipt".into(),
+                ));
+            }
+            report.warnings.push("Mastering values measure PCM before AAC encoding. Delivery checks inspect the finished movie separately.".into());
+            if mastering.loudness_target_met == Some(false) {
+                report
+                    .warnings
+                    .push("Mastered PCM did not reach the selected loudness target.".into());
+            }
+            if mastering.input_full_scale_samples > 0 {
+                report.warnings.push("The postmix PCM reached full scale before mastering. Check the mix for existing clipping.".into());
+            }
+        }
         if job.revision != options.revision {
             report.warnings.push(format!("This package uses the render's pinned revision {}, while the saved project is revision {}.", job.revision, options.revision));
         }
@@ -195,14 +211,19 @@ impl EpisodeRenderQueue {
             .map(|check| check.id)
             .collect();
         report.audio_meter = verified.audio_meter;
-        let manifest = serde_json::to_vec_pretty(&serde_json::json!({
+        let mut manifest = serde_json::json!({
             "version":1, "preset":"youtube-master",
             "render":{"id":report.job,"revision":job.revision,"snapshot_sha256":job.snapshot_sha256},
             "duration_us":program.duration_us,"clock":program.clock,
             "frames":program.frame_count,"samples":program.sample_count,
             "files":report.files,"omitted":report.omitted,"warnings":report.warnings,"checks":checked,
             "audio_meter":report.audio_meter,
-        })).map_err(ProjectError::InvalidProject)?;
+        });
+        if let Some(mastering) = &job.pcm_mastering {
+            manifest["pcm_mastering"] = serde_json::json!(mastering);
+        }
+        let manifest =
+            serde_json::to_vec_pretty(&manifest).map_err(ProjectError::InvalidProject)?;
         for sidecar in &sidecars {
             store(&temp.path.join(sidecar.name), &sidecar.bytes).map_err(invalid)?;
         }

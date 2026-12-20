@@ -1,6 +1,9 @@
 use std::path::Path;
 
-use liris::{recordings::RecordingRoot, render_queue::episode::EpisodeRenderQueue};
+use liris::{
+    recordings::RecordingRoot,
+    render_queue::episode::{EpisodeMasteringOptions, EpisodeRenderQueue},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -23,6 +26,8 @@ pub(crate) enum Request {
         filename: String,
         #[serde(default)]
         burn_captions: bool,
+        #[serde(default)]
+        mastering: Option<EpisodeMasteringOptions>,
     },
     List,
     Run {
@@ -47,9 +52,11 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
                 option("filename", "local-mp4-basename", true),
                 option("if-revision", "nonnegative-integer", true),
                 option("burn-captions", "boolean", false),
+                option("mastering", "boolean", false),
+                json!({"name":"--max-makeup-db","type":"number","minimum":0,"maximum":30,"default":24,"requires":"--mastering true","required":false}),
             ],
-            " --filename OUTPUT.mp4 --if-revision N [--burn-captions true|false]",
-            "Queue a pinned approved episode. The final MP4 is saved beside its project.",
+            " --filename OUTPUT.mp4 --if-revision N [--burn-captions true|false] [--mastering true [--max-makeup-db N]]",
+            "Queue a pinned approved episode. Mastering is off unless requested. It measures the full postmix PCM and uses the saved advisory targets for episodes up to 12 hours. The PCM report identifies capped gain, peak reduction and unmet targets. Separate delivery verification inspects the encoded MP4.",
         ),
         "list-episode-renders" => (
             "",
@@ -106,10 +113,12 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     };
     let mut root = None;
     let request = match (verb, rest) {
-        ("queue-episode-render", flags) if matches!(flags.len(), 4 | 6) => {
+        ("queue-episode-render", flags) if matches!(flags.len(), 4 | 6 | 8 | 10) => {
             let mut filename = None;
             let mut revision = None;
             let mut burn_captions = None;
+            let mut mastering = None;
+            let mut max_makeup_db = None;
             for flag in flags.chunks_exact(2) {
                 match flag[0].as_str() {
                     "--filename" if filename.is_none() => filename = Some(flag[1].clone()),
@@ -119,10 +128,24 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                     "--burn-captions" if burn_captions.is_none() => {
                         burn_captions = Some(flag[1].parse().map_err(|_| invalid())?)
                     }
+                    "--mastering" if mastering.is_none() => {
+                        mastering = Some(flag[1].parse::<bool>().map_err(|_| invalid())?);
+                    }
+                    "--max-makeup-db" if max_makeup_db.is_none() => {
+                        max_makeup_db = Some(flag[1].parse::<f64>().map_err(|_| invalid())?);
+                    }
                     _ => return Err(invalid()),
                 }
             }
+            if mastering != Some(true) && max_makeup_db.is_some() {
+                return Err("--max-makeup-db requires --mastering true".into());
+            }
+            let mastering = mastering.unwrap_or(false).then(|| EpisodeMasteringOptions {
+                max_makeup_db: max_makeup_db
+                    .unwrap_or_else(|| EpisodeMasteringOptions::default().max_makeup_db),
+            });
             Request::Queue {
+                mastering,
                 revision: revision.ok_or_else(invalid)?,
                 filename: filename.ok_or_else(invalid)?,
                 burn_captions: burn_captions.unwrap_or(false),
@@ -154,7 +177,10 @@ pub(crate) fn execute(
             revision,
             filename,
             burn_captions,
-        } => json!({"job":queue.enqueue_with_captions(revision, &filename, burn_captions)?}),
+            mastering,
+        } => {
+            json!({"job":queue.enqueue_with_options(revision, &filename, burn_captions,mastering)?})
+        }
         Request::List => json!({"jobs":queue.list()?}),
         Request::Run { id } => {
             let root = match root {

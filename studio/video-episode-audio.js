@@ -60,6 +60,7 @@ const EpisodeAudioStudio = (() => {
         ${number('Preview length (ms)','duration',1000,1,2000,'1')}
         <button type="submit">Preview original and mix</button>
       </form>
+      <p class="muted">This excerpt previews the saved mix. Full-program mastering is selected when queuing a render and cannot be predicted from the excerpt.</p>
       <section id="episode-audio-players" aria-label="Original and processed audio" hidden>
         <label>Original dialogue<audio id="episode-audio-dry" controls preload="metadata"></audio></label>
         <label>Processed mix<audio id="episode-audio-processed" controls preload="metadata"></audio></label>

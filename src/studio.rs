@@ -704,7 +704,10 @@ pub(super) fn help() -> Value {
     });
     help["episode"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode?revision=N","actions":["read","preview","edit"],"workflow":"Preview a proposal, save a draft, review its choices and apply the accepted program."});
     help["speech"] = json!({"endpoint":"POST [PROJECT_PREFIX]/speech?revision=N","actions":["search","preview","correct","timing"],"cli_describe":"liris video describe check-transcript-timing"});
-    help["episode_render"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode-render","actions":["queue","list","run","cancel","inspect","remove"],"workflow":"Queue by revision and local MP4 basename. Run or resume from verified originals and checkpoints. The master is published beside the project."});
+    help["episode_render"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode-render","actions":["queue","list","run","cancel","inspect","remove"],
+        "workflow":"Queue by revision and local MP4 basename. Run or resume from verified originals and checkpoints. The master is published beside the project.",
+        "mastering":{"optional_queue_key":{"mastering":{"max_makeup_db":24.0}},"makeup_range":[0.0,30.0],"maximum_hours":12,
+            "report":"pcm_mastering reports full-program measurements before AAC encoding. Encoded delivery verification is separate."}});
     help["episode_publication"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode-publication?revision=N","actions":["read","edit","caption_file","metadata_file","frame","caption_pass_read","caption_pass_preview","caption_pass_edit"],"cli_describe":"liris video describe read-episode-publication"});
     help["episode_delivery"] = json!({"verify":"POST [PROJECT_PREFIX]/episode-delivery","download":"GET [PROJECT_PREFIX]/episode-delivery/JOB_ID","preset":liris::render_queue::episode::delivery_preset()});
     help["episode_package"] = json!({"operation":"POST [PROJECT_PREFIX]/episode-package?revision=N",

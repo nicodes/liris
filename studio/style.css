@@ -5007,3 +5007,5 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #publication-package-blockers{color:var(--error,#ffb4ad)}
 #publication-package-inventory ul{max-height:160px;overflow:auto}
 #publication-package-dialog button{min-height:32px}
+
+#episode-render-mastering-hint{flex-basis:100%;margin:0;color:var(--muted);font-size:12px}

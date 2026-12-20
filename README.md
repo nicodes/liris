@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 942d71a42c561f05641d37e252805320988e6e2e3c59e4b46cea2c48769b7681 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d02cd201bf172f0a7705f9014a891738f82137c3f2abb6da65694db78cce51ff -->
 
 # Liris
 
@@ -364,6 +364,18 @@ liris video inspect-episode-package episode.json JOB_ID Review --if-revision 7
 ```
 
 The report distinguishes the measured integrated LUFS and dBTP from any references saved in the render’s pinned mix settings. A difference greater than 1 LU, true peak above the reference, silence or unavailable measurements are advisory. Existing structural delivery checks still determine readiness. Meter references do not change audio level.
+
+### Master full-program episode audio
+
+Save the loudness and true-peak targets in **Episode audio**. In **Render episode**, opt into **Master full-program audio** and choose a limit for makeup gain. The default limit is 24 dB for an opted-in render. You can choose 0–30 dB. The job uses the saved mix at its queued revision and measures the whole program before applying gain and linked stereo peak protection. This can leave the result quieter than the requested target.
+
+```text
+liris video queue-episode-render episode.json --filename mastered.mp4 --mastering true --max-makeup-db 30 --if-revision 7
+liris video run-episode-render episode.json JOB_ID
+liris video verify-episode-delivery episode.json JOB_ID
+```
+
+Mastering is off by default. Short or silent unmeasurable programs receive peak protection without estimated loudness makeup. The job reports PCM levels before AAC encoding and reserves 0.5 dB for encoder headroom. **Verify delivery** measures the separate encoded movie and alerts you if encoding raises the true peak above the delivery target. The short mix preview cannot predict full-program mastering.
 
 ### Leave a project note
 
