@@ -500,3 +500,68 @@ fn texture_preserve_edges_reconnects_two_oblique_corner_arms() {
         error as f64 / count as f64
     );
 }
+
+#[test]
+fn texture_preserve_edges_uses_surviving_crossings_to_align_corner_gradients() {
+    let center = [43.0, 40.0];
+    let delta = |x: usize, y: usize| [x as f64 + 0.5 - 43.32, y as f64 + 0.5 - 39.82];
+    let damage = |x, y| {
+        let [dx, dy] = delta(x, y);
+        dx.hypot(dy) < 3.5 || (dx - 2.3).hypot(dy + 1.5) < 1.25
+    };
+    let (mut doc, clean) = surface(
+        |x, y| {
+            let [dx, dy] = delta(x, y);
+            let inside = [-58.0_f64, 24.0].into_iter().all(|angle| {
+                let (sin, cos) = angle.to_radians().sin_cos();
+                dx * cos + dy * sin >= 0.0
+            });
+            let mixed = ((y * WIDTH + x) as u32).wrapping_mul(0x9e37_79b9);
+            let grain = ((mixed ^ (mixed >> 16)) % 17) as i16 - 8;
+            let tone = if inside {
+                [180, 152, 118]
+            } else {
+                [76, 92, 108]
+            };
+            let [r, g, b] = tone.map(|value| (value + grain) as u8);
+            [r, g, b, 255]
+        },
+        damage,
+        [227, 219, 202, 255],
+    );
+    doc.edit(&[json!({
+        "op":"repair", "id":"image", "points":[center], "size":23,
+        "method":"texture", "preserve_edges":true
+    })])
+    .unwrap();
+    let pixels = read(&doc);
+    let mut defect = 0;
+    let mut gradient = 0;
+    let mut count = 0;
+    for i in 0..WIDTH * HEIGHT {
+        let (x, y) = (i % WIDTH, i / WIDTH);
+        let start = i * 4;
+        if damage(x, y) {
+            count += 1;
+            defect += (0..3)
+                .map(|c| usize::from(pixels[start + c].abs_diff(clean[start + c])))
+                .max()
+                .unwrap();
+            for neighbor in [i - 1, i + 1, i - WIDTH, i + WIDTH] {
+                let contrast = |image: &[u8], c| {
+                    i16::from(image[start + c]) - i16::from(image[neighbor * 4 + c])
+                };
+                gradient += (0..3)
+                    .map(|c| usize::from(contrast(&pixels, c).abs_diff(contrast(&clean, c))))
+                    .max()
+                    .unwrap();
+            }
+        }
+        let [dx, dy] = delta(x, y);
+        if dx.hypot(dy) > 14.0 {
+            assert_eq!(&pixels[start..start + 4], &clean[start..start + 4]);
+        }
+    }
+    assert!(defect <= count * 11);
+    assert!(gradient <= count * 4 * 16);
+}

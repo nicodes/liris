@@ -1,5 +1,6 @@
 use super::{
-    Classified, Color, Line, Point, Region, Repair, Structure, Work, fit_line, project, span,
+    Classified, Color, Line, Point, Region, Repair, Structure, Work, clean_transitions, error,
+    fit_line, project, span,
 };
 
 const MIN_COMPONENT: usize = 6;
@@ -92,13 +93,116 @@ pub(super) fn fit(
             if result.is_some() {
                 return Ok(None);
             }
-            result = Some(Structure::AngledCorner {
-                arms,
-                colors: [colors[outside], colors[inside]],
-            });
+            result = Some((arms, orientation, [colors[outside], colors[inside]]));
         }
     }
-    Ok(result)
+    let Some((arms, orientation, colors)) = result else {
+        return Ok(None);
+    };
+    let model = CornerFit {
+        arms,
+        orientation,
+        tip: intersection,
+        colors,
+    };
+    let arms = model
+        .refine(repair, ring, [first, second], work)?
+        .unwrap_or(arms);
+    Ok(Some(Structure::AngledCorner { arms, colors }))
+}
+
+struct CornerFit {
+    arms: [Line; 2],
+    orientation: [f64; 2],
+    tip: [f64; 2],
+    colors: [Color; 2],
+}
+
+impl CornerFit {
+    fn refine(
+        &self,
+        repair: &Repair<'_>,
+        ring: Region,
+        evidence: [Arm; 2],
+        work: &mut Work<'_>,
+    ) -> Result<Option<[Line; 2]>, String> {
+        let area = repair.mask.width * repair.mask.height;
+        let [width, height] = span(ring);
+        let cost = width * height + area * 6;
+        if work.remaining() / 4 < cost {
+            return Ok(None);
+        }
+        work.charge(cost)?;
+        let separation = error(self.colors[0], self.colors[1]);
+        let mut surviving = Vec::new();
+        let mut blemish = Vec::new();
+        for point in repair.bounds.points().filter(|&p| repair.coverage(p) > 0.0) {
+            let color = repair.color(point);
+            let [a, b] = self.colors.map(|tone| error(color, tone));
+            if a.min(b) <= separation / 5.0 {
+                surviving.push((point, usize::from(b < a)));
+            } else if a.min(b) >= separation * 0.48 {
+                blemish.push(point);
+            }
+        }
+        if blemish.len() < 6
+            || blemish.len() > (surviving.len() + blemish.len()) / 6
+            || blemish
+                .iter()
+                .any(|&[x, y]| (f64::from(x) - self.tip[0]).hypot(f64::from(y) - self.tip[1]) > 7.0)
+        {
+            return Ok(None);
+        }
+        // Observe only in-brush pixels that still match an exterior tone.
+        // The localized third tone is excluded, as are ambiguous blends.
+        let local = clean_transitions(ring, &surviving, work)?;
+        let possible: [Vec<_>; 2] = std::array::from_fn(|i| {
+            local
+                .iter()
+                .copied()
+                .filter(|&p| {
+                    let distance =
+                        |arm: Line| p[0] * arm.normal[0] + p[1] * arm.normal[1] - arm.offset;
+                    distance(self.arms[i]).abs() <= MAX_TIP_UNCERTAINTY
+                        && distance(self.arms[1 - i]) >= 1.0
+                })
+                .collect()
+        });
+        if possible.iter().any(|points| points.len() < 4) {
+            return Ok(None);
+        }
+        let evaluation_cost = 3
+            * (possible[0].len() * evidence[0].bands.len()
+                + possible[1].len() * evidence[1].bands.len());
+        if work.remaining() / 4 < evaluation_cost {
+            return Ok(None);
+        }
+        work.charge(evaluation_cost)?;
+        let Some(first) = evidence[0].refined(&possible[0], self.orientation[0]) else {
+            return Ok(None);
+        };
+        let Some(second) = evidence[1].refined(&possible[1], self.orientation[1]) else {
+            return Ok(None);
+        };
+        let improved = [first, second];
+        let [before, after] = [self.arms, improved].map(|model| {
+            surviving
+                .iter()
+                .filter(|&&(point, label)| {
+                    usize::from(
+                        model
+                            .iter()
+                            .all(|arm| project(point, arm.normal) >= arm.offset),
+                    ) != label
+                })
+                .count()
+        });
+        if before >= after + 2 {
+            Ok(Some(improved))
+        } else {
+            Ok(None)
+        }
+    }
 }
 
 fn components(width: usize, height: usize, points: &[Point]) -> Vec<Vec<usize>> {
@@ -162,6 +266,57 @@ impl Arm {
                 (point - band.lo).abs().max((point - band.hi).abs())
             })
             .fold(0.0, f64::max)
+    }
+
+    fn refined(&self, crossings: &[[f64; 2]], sign: f64) -> Option<Line> {
+        let [x, y] = self.line.normal;
+        let tangent = |[u, v]: [f64; 2]| x * v - y * u;
+        let (min, max) = crossings
+            .iter()
+            .map(|&p| tangent(p))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), v| {
+                (min.min(v), max.max(v))
+            });
+        if max - min < 3.0 {
+            return None;
+        }
+
+        // Narrow previously feasible intervals. The interleaved crossings
+        // must corroborate the first fit before they enter the refit.
+        let fit = |all: bool| {
+            self.bands
+                .iter()
+                .filter_map(|band| {
+                    let (lo, hi) = crossings.iter().step_by(if all { 1 } else { 2 }).fold(
+                        (band.lo, band.hi),
+                        |(lo, hi), &point| {
+                            let (a, b) = projection_interval(point, band.normal);
+                            (lo.max(a), hi.min(b))
+                        },
+                    );
+                    (hi >= lo).then_some((
+                        hi - lo,
+                        Line {
+                            normal: band.normal,
+                            offset: (lo + hi) / 2.0,
+                        },
+                    ))
+                })
+                .max_by(|(a, _), (b, _)| a.total_cmp(b))
+                .map(|(_, line)| line)
+        };
+        let sample = fit(false)?;
+        if crossings.iter().skip(1).step_by(2).any(|&p| {
+            let (lo, hi) = projection_interval(p, sample.normal);
+            sample.offset < lo - 0.25 || sample.offset > hi + 0.25
+        }) {
+            return None;
+        }
+        let line = fit(true)?;
+        Some(Line {
+            normal: line.normal.map(|component| sign * component),
+            offset: sign * line.offset,
+        })
     }
 
     fn on_one_ray(&self, intersection: [f64; 2]) -> bool {

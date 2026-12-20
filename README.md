@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d7664581934e5e4110d35fb54456b8e272f33cadc9075896714eae2b34444981 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6296475044175e7b5564715d594e13a8da896bbb89377235d82022835961196b -->
 
 # Liris
 
@@ -1914,6 +1914,10 @@ liris photo preview-repair patch.json image repeat-preview.png --points '[[71,48
 ### Repair a mark at a corner
 
 Use **Create texture** with **Preserve edges** where a blemish covers the meeting point of two visible edges. Center a short stroke on the mark and keep clean portions of both edge directions beside it. In the preview, check where the two edges meet and compare the grain on each side. Use a smaller stroke when nearby detail changes.
+
+### Check an oblique repair
+
+At an angled join, keep the brush close to the blemish so nearby pixels still show the direction and contrast of both sides. Zoom in on the preview and inspect the transition through the stroke and any fine detail beside it. For a soft transition or a large missing region, compare a smaller automatic stroke with sampled **Heal**.
 
 ### Blend a sampled repair into an image
 
