@@ -171,7 +171,9 @@ pub use raster::{
 pub mod episode;
 pub mod recordings;
 pub mod render_queue;
-pub use raster::{MASK_FEATHER_MAX, PHOTO_REPAIR_METHODS};
+pub use raster::{
+    MASK_FEATHER_MAX, PHOTO_REPAIR_CONTEXT_MAX, PHOTO_REPAIR_CONTEXT_MIN, PHOTO_REPAIR_METHODS,
+};
 pub use raster::{PreparedSmart, SMART_SOURCE_MAX_BYTES, SmartStackMode};
 mod sculpt;
 mod sketch;

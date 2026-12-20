@@ -14345,11 +14345,17 @@ fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
             "--spacing",
             "--method",
             "--preserve-edges",
+            "--context-padding",
             "--stroke-smoothing",
             "--pressure",
             "--if-revision"
         ]
     );
+    let padding = &help["options"][8];
+    assert_eq!(padding["minimum"], 32);
+    assert_eq!(padding["maximum"], 64);
+    assert_eq!(padding["required"], false);
+    assert_eq!(padding["requires"]["--method"], "texture");
     assert!(
         photo(&["describe", "apply"])["operations"]
             .as_array()

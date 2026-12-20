@@ -1955,12 +1955,23 @@ impl Studio {
                     .map_err(|_| {
                         ApiError::unavailable("Studio is rendering another export. Try again.")
                     })?;
-                crate::photo::repair_preview(&mut snapshot, request.change)
-                    .map_err(render_error)?;
-                let bytes = snapshot
-                    .document
-                    .render_png(request.board.as_deref(), 1, None)
-                    .map_err(render_error)?;
+                let bytes = if request.areas {
+                    if request.board.is_some() {
+                        return Err(ApiError::invalid("Repair area preview uses source pixels"));
+                    }
+                    snapshot
+                        .document
+                        .preview_photo_repair_areas(request.change)
+                        .map_err(render_error)?
+                        .0
+                } else {
+                    crate::photo::repair_preview(&mut snapshot, request.change)
+                        .map_err(render_error)?;
+                    snapshot
+                        .document
+                        .render_png(request.board.as_deref(), 1, None)
+                        .map_err(render_error)?
+                };
                 let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
                 Ok(response(StatusCode::OK, PNG, body))
             }

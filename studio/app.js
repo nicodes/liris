@@ -18422,6 +18422,8 @@ const repairMethods = {
 }
 let photoRepairMethod = 'content-aware'
 let photoPreserveEdges = false
+let photoTargetedRepair = false
+let photoRepairContext = 32
 let photoStrokeSmoothing = 0
 let previewNextRepair = false
 const photoBrushTools = ['brush', 'eraser', 'clone', 'heal', 'repair']
@@ -18555,7 +18557,7 @@ function photoStrokeSnapshot(layer) {
 function photoStrokeLabel(payload) {
   if (payload.op === 'paint') return payload.mode === 'erase' ? 'Eraser' : 'Brush'
   const smoothing = payload.stroke_smoothing ? ` · Smoothing ${payload.stroke_smoothing}%` : ''
-  if (payload.op === 'repair') return `Spot repair · ${repairMethods[payload.method ?? 'content-aware'][0]}${payload.preserve_edges ? ' · Preserve edges' : ''}${smoothing}`
+  if (payload.op === 'repair') return `Spot repair · ${repairMethods[payload.method ?? 'content-aware'][0]}${payload.preserve_edges ? ' · Preserve edges' : ''}${payload.context_padding ? ` · Targeted, ${payload.context_padding} px context` : ''}${smoothing}`
   return {heal: 'Heal', clone: 'Clone'}[payload.op] + smoothing
 }
 
@@ -18570,7 +18572,7 @@ async function commitPhotoStroke(payload, revision, retouch, layer) {
   if (pendingPhotoStroke) return
   const candidate = {payload, revision, retouch, target: photoStrokeSnapshot(layer),
     source: retouch ? photoStrokeSnapshot(retouch.source) : null}
-  if (previewNextRepair && payload.op === 'repair') {
+  if (payload.op === 'repair' && (previewNextRepair || payload.context_padding)) {
     previewNextRepair = false
     Object.assign(candidate, {preview: true, reviewed: revision, board: activeBoard().id})
     pendingPhotoStroke = candidate
@@ -18610,6 +18612,10 @@ function photoStrokeReviewDialog() {
         <div id="photo-stroke-review-source-row" hidden><dt>Sample</dt><dd id="photo-stroke-review-source"></dd></div>
       </dl>
       <p id="photo-stroke-review-changes" role="status"></p>
+      <figure id="photo-stroke-review-areas" hidden>
+        <img id="photo-stroke-review-area-image" alt="Source crop with affected brush pixels shaded cyan and inference context shaded amber">
+        <figcaption>Cyan shows the affected brush. Amber marks the context used for inference.</figcaption>
+      </figure>
       <figure id="photo-stroke-review-preview" hidden>
         <svg id="photo-stroke-review-thumbnail" role="img" aria-label="Saved target with pending stroke footprint"></svg>
         <img id="photo-stroke-review-image" alt="Artboard after the proposed repair" hidden>
@@ -18655,6 +18661,11 @@ function syncPhotoStrokeReview() {
   const thumbnail = $('#photo-stroke-review-thumbnail')
   const image = $('#photo-stroke-review-image')
   const rendered = candidate.preview && fresh && candidate.previewUrl
+  const areas = $('#photo-stroke-review-area-image')
+  const showAreas = fresh && candidate.areasUrl
+  $('#photo-stroke-review-areas').hidden = !showAreas
+  if (showAreas && areas.getAttribute('src') !== candidate.areasUrl) areas.src = candidate.areasUrl
+  if (!showAreas) areas.removeAttribute('src')
   $('#photo-stroke-review-heading').textContent = candidate.preview ? 'Preview spot repair' : 'Review unsaved stroke'
   $('#photo-stroke-review-description').textContent = candidate.preview ? 'Review the proposed repair, then apply or discard the stroke.' :
     'The project changed before this stroke could be saved. Compare it with the saved target before applying.'
@@ -18722,16 +18733,24 @@ async function loadPhotoRepairPreview(candidate) {
   candidate.error = ''
   candidate.previewController?.abort()
   if (candidate.previewUrl) URL.revokeObjectURL(candidate.previewUrl)
-  candidate.previewUrl = null
+  if (candidate.areasUrl) URL.revokeObjectURL(candidate.areasUrl)
+  candidate.previewUrl = candidate.areasUrl = null
   const controller = candidate.previewController = new AbortController()
   const revision = candidate.reviewed
   syncPhotoStrokeReview()
   try {
     const {blob} = await postPhotoLibraryImage('/preview-repair',
       {revision, board: candidate.board, change: candidate.payload}, controller.signal, 'image/png')
+    let areas
+    if (candidate.payload.context_padding) {
+      if (controller.signal.aborted) return
+      areas = (await postPhotoLibraryImage('/preview-repair',
+        {revision, areas: true, change: candidate.payload}, controller.signal, 'image/png')).blob
+    }
     if (pendingPhotoStroke !== candidate || controller.signal.aborted) return
     if (doc.revision !== revision) throw new Error('The project changed. Review the latest revision.')
     candidate.previewUrl = URL.createObjectURL(blob)
+    if (areas) candidate.areasUrl = URL.createObjectURL(areas)
   } catch (error) {
     if (pendingPhotoStroke !== candidate || controller.signal.aborted) return
     candidate.reviewed = null
@@ -18795,7 +18814,9 @@ function setupPhotoStrokeReview() {
   dialog.addEventListener('close', () => {
     pendingPhotoStroke?.previewController?.abort()
     if (pendingPhotoStroke?.previewUrl) URL.revokeObjectURL(pendingPhotoStroke.previewUrl)
+    if (pendingPhotoStroke?.areasUrl) URL.revokeObjectURL(pendingPhotoStroke.areasUrl)
     $('#photo-stroke-review-image').removeAttribute('src')
+    $('#photo-stroke-review-area-image').removeAttribute('src')
     pendingPhotoStroke = null
     $('#photo-stroke-review-thumbnail').removeAttribute('data-asset')
     $('#photo-stroke-review-thumbnail').replaceChildren()
@@ -18817,6 +18838,13 @@ function photoBrushSettings() {
         `<option value="${value}">${label}</option>`).join('')}</select>
       <label id="repair-preserve-edges-label" for="repair-preserve-edges" hidden>Preserve edges</label>
       <input id="repair-preserve-edges" type="checkbox" hidden>
+      <label id="repair-targeted-label" for="repair-targeted" hidden>Targeted repair</label>
+      <input id="repair-targeted" type="checkbox" hidden>
+      <label id="repair-context-label" for="repair-context" hidden>Context padding</label>
+      <div id="repair-context-field" class="brush-number" hidden>
+        <input id="repair-context" aria-label="Context padding (source pixels)" type="number"
+          inputmode="numeric" value="32" min="32" max="64" step="1"><span>px</span>
+      </div>
       <label id="brush-stroke-smoothing-label" for="brush-stroke-smoothing" hidden>Smoothing</label>
       <div id="brush-stroke-smoothing-field" class="brush-number" hidden>
         <input id="brush-stroke-smoothing" aria-label="Stroke smoothing (percent)" type="number"
@@ -18861,6 +18889,10 @@ function brushSettingsProblem() {
   if ((tool === 'repair' || activeRetouchSource()) && !(photoStrokeSmoothing >= 0 && photoStrokeSmoothing <= 100)) {
     return 'Enter stroke smoothing from 0 to 100%.'
   }
+  if (tool === 'repair' && photoRepairMethod === 'texture' && photoTargetedRepair &&
+      (!Number.isInteger(photoRepairContext) || photoRepairContext < 32 || photoRepairContext > 64)) {
+    return 'Enter an integer from 32 to 64 source pixels for context padding.'
+  }
   return ''
 }
 
@@ -18874,7 +18906,8 @@ function brushPayload(layer, points, retouch) {
     pressure: photoBrush.pressure}
   if (photoStrokeSmoothing && (tool === 'repair' || retouch)) settings.stroke_smoothing = photoStrokeSmoothing
   if (tool === 'repair') return {op: 'repair', method: photoRepairMethod,
-    ...(photoPreserveEdges && photoRepairMethod === 'texture' ? {preserve_edges: true} : {}), ...settings}
+    ...(photoPreserveEdges && photoRepairMethod === 'texture' ? {preserve_edges: true} : {}),
+    ...(photoTargetedRepair && photoRepairMethod === 'texture' ? {context_padding: photoRepairContext} : {}), ...settings}
   const mask = editsPhotoMask(layer)
   const target = mask ? {target: 'mask'} : {}
   return retouch
@@ -19037,14 +19070,18 @@ function updatePhotoBrushUI() {
   const texture = repairing && photoRepairMethod === 'texture'
   $('#repair-preserve-edges-label').hidden = $('#repair-preserve-edges').hidden = !texture
   $('#repair-preserve-edges').checked = photoPreserveEdges
+  $('#repair-targeted-label').hidden = $('#repair-targeted').hidden = !texture
+  $('#repair-targeted').checked = photoTargetedRepair
+  const targeted = texture && photoTargetedRepair
+  $('#repair-context-label').hidden = $('#repair-context-field').hidden = !targeted
   $('#brush-stroke-smoothing-label').hidden = $('#brush-stroke-smoothing-field').hidden = !repairing && !retouch
-  $('#repair-preview-next').hidden = !repairing
+  $('#repair-preview-next').hidden = !repairing || targeted
   $('#repair-preview-next').disabled = !layer
   $('#repair-preview-next').setAttribute('aria-pressed', String(previewNextRepair))
   $('#brush-heading').textContent = maskPainting ? 'Mask brush settings' : repairing ? 'Spot repair settings' : tool === 'heal' ? 'Heal settings' : tool === 'clone' ? 'Clone settings' : 'Brush settings'
   const purpose = $('#retouch-purpose')
   purpose.hidden = !retouch && !repairing && !maskPainting
-  purpose.textContent = maskPainting ? 'White reveals, black hides and grays partially reveal. Eraser reveals.' : repairing ? `${photoPreserveEdges ? 'Use clean pixels to follow a visible edge or corner.' : repairMethods[photoRepairMethod][1]} ${previewNextRepair ? 'The next stroke will open a preview.' : 'The result appears after the stroke.'}` : tool === 'heal' ? 'Use sampled texture to repair a blemish while blending with nearby color and tone. The result appears after the stroke.'
+  purpose.textContent = maskPainting ? 'White reveals, black hides and grays partially reveal. Eraser reveals.' : targeted ? 'Brush only the pixels to repair. Context padding controls where the repair can sample. Each stroke opens a preview.' : repairing ? `${photoPreserveEdges ? 'Use clean pixels to follow a visible edge or corner.' : repairMethods[photoRepairMethod][1]} ${previewNextRepair ? 'The next stroke will open a preview.' : 'The result appears after the stroke.'}` : tool === 'heal' ? 'Use sampled texture to repair a blemish while blending with nearby color and tone. The result appears after the stroke.'
     : 'Copy pixels directly from the sampled area.'
   syncRetouchSource(layer)
   const raster = doc && mode === 'photo' && displayedLayer()?.raster
@@ -19096,11 +19133,22 @@ function setupPhotoBrush() {
   $('#repair-method').addEventListener('change', event => {
     const method = event.target.value
     if (Object.hasOwn(repairMethods, method)) photoRepairMethod = method
-    if (photoRepairMethod !== 'texture') photoPreserveEdges = false
+    if (photoRepairMethod !== 'texture') {
+      photoPreserveEdges = false
+      photoTargetedRepair = false
+    }
     updatePhotoBrushUI()
   })
   $('#repair-preserve-edges').addEventListener('change', event => {
     photoPreserveEdges = photoRepairMethod === 'texture' && event.target.checked
+    updatePhotoBrushUI()
+  })
+  $('#repair-targeted').addEventListener('change', event => {
+    photoTargetedRepair = photoRepairMethod === 'texture' && event.target.checked
+    updatePhotoBrushUI()
+  })
+  $('#repair-context').addEventListener('input', event => {
+    photoRepairContext = event.target.valueAsNumber
     updatePhotoBrushUI()
   })
   $('#brush-stroke-smoothing').addEventListener('input', event => {
@@ -33936,6 +33984,7 @@ function cliCommands(cli, filePath, shell) {
           '--if-revision', String(doc.revision)),
         command('repair', displayedLayer().id, '--points', '[[32.5,30.5]]', '--size', '18',
           '--method', photoRepairMethod, ...(photoPreserveEdges ? ['--preserve-edges', 'true'] : []),
+          ...(photoTargetedRepair ? ['--context-padding', String(photoRepairContext)] : []),
           ...(photoStrokeSmoothing ? ['--stroke-smoothing', String(photoStrokeSmoothing)] : []), '--if-revision', String(doc.revision)),
         command('paint', displayedLayer().id, '--points', '[[10.5,12.5],[24.5,20.5,0.6]]', '--size', '20',
           '--pressure', 'both', '--if-revision', String(doc.revision)),

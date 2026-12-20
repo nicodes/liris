@@ -1567,16 +1567,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "repair" => (
             vec![argument("id", "raster-layer-id", true)],
             photo::stamp_options(verb),
-            "ID --points JSON [--method content-aware|proximity|texture] [--preserve-edges true|false] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
+            "ID --points JSON [--method content-aware|proximity|texture] [--preserve-edges true|false] [--context-padding PIXELS] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
             "drawing.json image-1 --points '[[20.5,20.5]]' --size 12".into(),
         ),
         "preview-repair" => {
             let mut options = photo::stamp_options(verb);
             options.push(json!({"name":"--board","type":"board-id","required":false}));
+            options.push(json!({"name":"--view","type":"enum","values":["result","areas"],"default":"result",
+                "required":false,"description":"Areas requires context padding and returns a marked source-pixel crop without an artboard."}));
             (
                 vec![argument("id","raster-layer-id",true), argument("output","path-or-stdout",true)],
                 options,
-                "ID OUTPUT.png|- --points JSON [--method content-aware|proximity|texture] [--preserve-edges true|false] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both] [--board ID] --if-revision N",
+                "ID OUTPUT.png|- --points JSON [--method content-aware|proximity|texture] [--preserve-edges true|false] [--context-padding PIXELS] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both] [--view result|areas] [--board ID] --if-revision N",
                 "drawing.json image-1 preview.png --points '[[20.5,20.5]]' --method texture --preserve-edges true --if-revision 0".into(),
             )
         }
@@ -2825,6 +2827,24 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["coordinates"] = json!(photo::PAINT_COORDINATES);
             description["batch_example"] = json!([photo::repair_example()]);
             description["methods"] = photo::repair_methods();
+            let area_example = "liris photo preview-repair drawing.json image-1 areas.png --points '[[20.5,20.5]]' --size 8 --method texture --context-padding 32 --view areas --if-revision 0";
+            let result_example = "liris photo preview-repair drawing.json image-1 - --points '[[20.5,20.5]]' --size 8 --method texture --context-padding 32 --if-revision 0 > proposed.png";
+            let apply_example = "liris photo repair drawing.json image-1 --points '[[20.5,20.5]]' --size 8 --method texture --context-padding 32 --if-revision 0";
+            let examples = description["examples"]
+                .as_array_mut()
+                .expect("description examples");
+            if verb == "preview-repair" {
+                examples.extend([json!(area_example), json!(result_example)]);
+            } else {
+                examples.push(json!(apply_example));
+            }
+            description["targeted_repair"] = json!({
+                "behavior": "Specify Texture and context padding to bound all inference samples to the affected brush's source-pixel bounding rectangle expanded on each side, clipped at image boundaries. The sampled brush determines which pixels can change. The source alpha channel is unchanged. Omitting context padding keeps the standard repair.",
+                "areas_example": area_example,
+                "raw_result_example": result_example,
+                "apply_example": apply_example,
+                "area_report": "Rectangles use source-pixel coordinates [x,y,width,height]. The marked crop shades affected pixels in cyan and the inference context in amber. The default result view returns the proposed artboard PNG, with raw PNG bytes when OUTPUT is -."
+            });
             description["preserve_edges"] = photo::repair_edge_option();
         }
         "clone" | "heal" => {

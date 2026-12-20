@@ -565,3 +565,83 @@ fn texture_preserve_edges_uses_surviving_crossings_to_align_corner_gradients() {
     assert!(defect <= count * 11);
     assert!(gradient <= count * 4 * 16);
 }
+
+#[test]
+fn targeted_repair_keeps_alpha_and_unaffected_pixels_and_reports_source_bounds() {
+    let (mut doc, _) = surface(
+        |x, y| {
+            if x == 4 && y == 31 {
+                [93, 119, 160, 0]
+            } else {
+                [93, 119, 160, 181]
+            }
+        },
+        |x, y| x < 4 && (28..34).contains(&y),
+        [215, 169, 131, 162],
+    );
+    let original = read(&doc);
+    let change = json!({
+        "op":"repair","id":"@selection","method":"texture",
+        "points":[[2.5,31.5]],"size":9,"context_padding":32
+    });
+    let (png, context, affected) = doc.preview_photo_repair_areas(change.clone()).unwrap();
+    let (w, h, overlay) = decode_rgba(&png, true).unwrap();
+    assert_eq!([w, h], [context[2] as u32, context[3] as u32]);
+    assert_eq!(context[0], 0);
+    assert_eq!(affected[0], 0);
+    assert!(context[2] > affected[2]);
+    assert!(overlay.chunks_exact(4).all(|pixel| pixel[3] == 255));
+    assert_eq!(read(&doc), original);
+
+    let mut fields = change.clone();
+    fields.as_object_mut().unwrap().remove("op");
+    let stroke: RepairStroke = serde_json::from_value(fields).unwrap();
+    let mut work = 0;
+    let mask = stroke
+        .sample_mask([WIDTH, HEIGHT], &mut work)
+        .unwrap()
+        .unwrap();
+    let check = Repair::new([WIDTH, HEIGHT], &original, &mask);
+    doc.edit(&[change]).unwrap();
+    let after = read(&doc);
+    assert_ne!(after, original);
+    for (index, (before, after)) in original
+        .chunks_exact(4)
+        .zip(after.chunks_exact(4))
+        .enumerate()
+    {
+        assert_eq!(before[3], after[3]);
+        if before[3] == 0 || check.coverage([(index % WIDTH) as i32, (index / WIDTH) as i32]) == 0.0
+        {
+            assert_eq!(before, after);
+        }
+    }
+}
+
+#[test]
+fn targeted_repair_rejects_invalid_context_without_editing_and_handles_empty_support() {
+    let (mut doc, _) = surface(|_, _| gray(120), spot, gray(220));
+    let initial = read(&doc);
+    let targeted = json!({
+        "op":"repair","id":"image","method":"texture",
+        "points":[[90,10]],"size":8,"context_padding":32
+    });
+    for (field, value) in [
+        ("context_padding", json!(31)),
+        ("context_padding", json!(65)),
+        ("context_padding", json!(32.5)),
+        ("context_padding", Value::Null),
+        ("method", json!("proximity")),
+    ] {
+        let mut invalid = targeted.clone();
+        invalid[field] = value;
+        assert!(doc.preview_photo_repair_areas(invalid.clone()).is_err());
+        assert!(doc.edit(&[invalid]).is_err());
+        assert_eq!(read(&doc), initial);
+    }
+    let mut empty = targeted;
+    empty["opacity"] = json!(0);
+    assert!(doc.preview_photo_repair_areas(empty.clone()).is_err());
+    doc.edit(&[empty]).unwrap();
+    assert_eq!(read(&doc), initial);
+}

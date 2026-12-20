@@ -352,8 +352,8 @@ fn texture_detail(repair: &Repair<'_>, [x, y]: Point, samples: &[TextureSample])
     };
     let mut detail = [0.0; 4];
     let mut weight_squared = 0.0;
-    for (by, dy, wy) in axis(y) {
-        for (bx, dx, wx) in axis(x) {
+    for (by, dy, wy) in axis(y + repair.texture_origin[1]) {
+        for (bx, dx, wx) in axis(x + repair.texture_origin[0]) {
             // Stable source choice for a block and a smooth overlap with the
             // other three blocks. Base tone and alpha come from the solve.
             let hash = (bx as u32).wrapping_mul(0x9e3779b9) ^ (by as u32).wrapping_mul(0x85ebca6b);

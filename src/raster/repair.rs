@@ -3,13 +3,17 @@ use serde::Deserialize;
 use super::{
     Document, MAX_RASTER_EDIT_PIXELS,
     brush::{BrushPoint, DabSettings, HealMask, source_over},
-    decode_rgba, encode_image,
+    decode_rgba, encode_image, encode_png,
 };
 
+mod area;
 mod matching;
 mod periodic;
 mod structure;
 mod variants;
+
+/// The rendered PNG, its source context and the affected rectangle, in that order.
+type RepairAreaPreview = (Vec<u8>, [i32; 4], [i32; 4]);
 
 const MAX_SEARCH_WORK: u64 = 12_000_000;
 const TILE: usize = 32;
@@ -17,6 +21,8 @@ const FULL_PATCH: usize = 56;
 
 /// Spot repair methods accepted by the CLI and batch edits.
 pub const PHOTO_REPAIR_METHODS: [&str; 3] = ["content-aware", "proximity", "texture"];
+pub const PHOTO_REPAIR_CONTEXT_MIN: u32 = 32;
+pub const PHOTO_REPAIR_CONTEXT_MAX: u32 = 64;
 
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -36,6 +42,8 @@ pub(crate) struct RepairStroke {
     method: RepairMethod,
     #[serde(default)]
     preserve_edges: bool,
+    #[serde(default, deserialize_with = "crate::present")]
+    context_padding: Option<u32>,
     #[serde(default)]
     stroke_smoothing: f64,
     #[serde(flatten)]
@@ -48,25 +56,14 @@ impl Document {
         stroke: RepairStroke,
         processed_pixels: &mut u64,
     ) -> Result<(), String> {
-        if stroke.preserve_edges && !matches!(stroke.method, RepairMethod::Texture) {
-            return Err("Preserve edges requires the texture repair method".into());
-        }
-        let index = self.unlocked_index(&stroke.id)?;
+        stroke.validate()?;
+        let index = self.repair_raster_target(&stroke.id)?;
         let raster = self.layers[index]
             .raster
             .as_ref()
-            .ok_or_else(|| format!("layer {:?} is not a raster", stroke.id))?;
-        raster.require_editable_pixels()?;
-        stroke.settings.validate()?;
-        let dabs = stroke
-            .settings
-            .dabs(&stroke.points, stroke.stroke_smoothing)?;
+            .expect("validated raster");
         let size = [raster.width as usize, raster.height as usize];
-        let Some(mask) =
-            stroke
-                .settings
-                .sampled_mask(dabs, size, size, [0, 0], processed_pixels, "repair")?
-        else {
+        let Some(mask) = stroke.sample_mask(size, processed_pixels)? else {
             return Ok(());
         };
         let original = self
@@ -75,28 +72,125 @@ impl Document {
             .get(&raster.asset)
             .ok_or_else(|| format!("missing raster asset {:?}", raster.asset))?;
         let (_, _, pixels) = decode_rgba(&original.png, true)?;
-        let repair = Repair::new(size, &pixels, &mask);
         let mut output = pixels.clone();
         let mut budget = Work {
             used: 0,
             batch: processed_pixels,
         };
-        let changed = repair.fill_with_method(
-            stroke.method,
-            stroke.preserve_edges,
-            &mut output,
-            stroke.settings.opacity,
-            &mut budget,
-        )?;
+        let changed = fill_stroke(&stroke, size, &pixels, mask, &mut output, &mut budget)?;
         if changed {
             drop(pixels);
-            drop(mask);
             let image = encode_image(raster.width, raster.height, output)?;
             let previous = self.install_raster_image(index, image);
             self.prune_raster_asset(&previous);
         }
         Ok(())
     }
+
+    fn repair_raster_target(&self, id: &str) -> Result<usize, String> {
+        let index = self.unlocked_index(id)?;
+        self.layers[index]
+            .raster
+            .as_ref()
+            .ok_or_else(|| format!("layer {id:?} is not a raster"))?
+            .require_editable_pixels()?;
+        Ok(index)
+    }
+
+    /// Renders the affected and inference areas of an explicitly targeted stroke.
+    pub fn preview_photo_repair_areas(
+        &self,
+        mut change: serde_json::Value,
+    ) -> Result<RepairAreaPreview, String> {
+        use serde_json::Value;
+        let fields = change.as_object_mut().ok_or("Expected one repair stroke")?;
+        if fields.remove("op") != Some(Value::String("repair".into())) {
+            return Err("Expected one repair stroke".into());
+        }
+        let stroke: RepairStroke = serde_json::from_value(change).map_err(|err| err.to_string())?;
+        stroke.validate()?;
+        let padding = stroke
+            .context_padding
+            .ok_or("Area preview requires context padding")?;
+        let index = self.repair_raster_target(self.resolve_selection(&stroke.id)?)?;
+        let raster = self.layers[index]
+            .raster
+            .as_ref()
+            .expect("validated raster");
+        let size = [raster.width as usize, raster.height as usize];
+        let mut processed = 0;
+        let mask = stroke
+            .sample_mask(size, &mut processed)?
+            .ok_or("The stroke affects no pixels")?;
+        let area = area::RepairArea::new(size, &mask, padding)?;
+        let original = self
+            .assets
+            .0
+            .get(&raster.asset)
+            .ok_or_else(|| format!("missing raster asset {:?}", raster.asset))?;
+        let (_, _, pixels) = decode_rgba(&original.png, true)?;
+        let [width, height] = area.size();
+        let preview = area.preview(size, &pixels, &mask);
+        Ok((
+            encode_png(width as u32, height as u32, preview)?,
+            area.context.rect(),
+            area.affected.rect(),
+        ))
+    }
+}
+
+impl RepairStroke {
+    fn validate(&self) -> Result<(), String> {
+        if self.preserve_edges && !matches!(self.method, RepairMethod::Texture) {
+            return Err("Preserve edges requires the texture repair method".into());
+        }
+        if let Some(padding) = self.context_padding {
+            if !matches!(self.method, RepairMethod::Texture) {
+                return Err("Context padding requires the texture repair method".into());
+            }
+            if !(PHOTO_REPAIR_CONTEXT_MIN..=PHOTO_REPAIR_CONTEXT_MAX).contains(&padding) {
+                return Err(format!(
+                    "Repair context padding must be {PHOTO_REPAIR_CONTEXT_MIN}–{PHOTO_REPAIR_CONTEXT_MAX} source pixels"
+                ));
+            }
+        }
+        self.settings.validate()
+    }
+
+    fn sample_mask(
+        &self,
+        size: [usize; 2],
+        processed: &mut u64,
+    ) -> Result<Option<HealMask>, String> {
+        let dabs = self.settings.dabs(&self.points, self.stroke_smoothing)?;
+        let mask = self
+            .settings
+            .sampled_mask(dabs, size, size, [0, 0], processed, "repair")?;
+        Ok(mask.filter(|mask| {
+            self.context_padding.is_none() || mask.cover.iter().any(|&value| value > 0.0)
+        }))
+    }
+}
+
+fn fill_stroke(
+    stroke: &RepairStroke,
+    size: [usize; 2],
+    original: &[u8],
+    mask: HealMask,
+    output: &mut [u8],
+    work: &mut Work<'_>,
+) -> Result<bool, String> {
+    if let Some(padding) = stroke.context_padding {
+        return area::RepairArea::new(size, &mask, padding)?
+            .fill(stroke, size, original, mask, output, work);
+    }
+    Repair::new(size, original, &mask).fill_with_method(
+        stroke.method,
+        stroke.preserve_edges,
+        output,
+        stroke.settings.opacity,
+        work,
+    )
 }
 
 struct Work<'a> {
@@ -134,6 +228,15 @@ impl Region {
         (self.min[1]..self.max[1])
             .flat_map(move |y| (self.min[0]..self.max[0]).map(move |x| [x, y]))
     }
+    fn rect(self) -> [i32; 4] {
+        [
+            self.min[0],
+            self.min[1],
+            self.max[0] - self.min[0],
+            self.max[1] - self.min[1],
+        ]
+    }
+
     fn shifted(self, [x, y]: Point) -> Self {
         Self {
             min: [self.min[0] + x, self.min[1] + y],
@@ -154,6 +257,8 @@ struct Repair<'a> {
     mask: &'a HealMask,
     bounds: Region,
     occupied: Vec<u32>,
+    preserve_alpha: bool,
+    texture_origin: Point,
 }
 
 impl<'a> Repair<'a> {
@@ -180,6 +285,8 @@ impl<'a> Repair<'a> {
             mask,
             bounds,
             occupied,
+            preserve_alpha: false,
+            texture_origin: [0, 0],
         }
     }
 
@@ -320,7 +427,18 @@ impl<'a> Repair<'a> {
             return false;
         }
         let weight = f64::from(self.coverage(point)) * opacity * f64::from(color[3]) / 255.0;
-        source_over(pixel, &color, weight);
+        if self.preserve_alpha {
+            if before[3] == 0 {
+                return false;
+            }
+            for channel in 0..3 {
+                let old = f64::from(before[channel]);
+                pixel[channel] =
+                    ((f64::from(color[channel]) - old).mul_add(weight, old)).round() as u8;
+            }
+        } else {
+            source_over(pixel, &color, weight);
+        }
         pixel != before
     }
 

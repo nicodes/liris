@@ -280,6 +280,11 @@ impl Snapshot {
         Ok(png.len())
     }
 
+    /// Atomically writes a marked Photo repair area to a new PNG file.
+    pub fn write_photo_repair_areas(&self, path: &Path, png: &[u8]) -> Result<(), ProjectError> {
+        store(path, png, false)
+    }
+
     /// Writes a radial lens preview to a new PNG file.
     pub fn write_photo_radial_preview(
         &self,

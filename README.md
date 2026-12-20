@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 07857104338047b61dee8e08fa83a79a34cdb03765f31b7a2d0504e73933666b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 923b983d4f2c0dfbb7277cb554db68ad1f9bd61f9ee1fe79730914031f56c9c3 -->
 
 # Liris
 
@@ -2021,6 +2021,20 @@ Use **Create texture** with **Preserve edges** where a blemish covers the meetin
 ### Check an oblique repair
 
 At an angled join, keep the brush close to the blemish so nearby pixels still show the direction and contrast of both sides. Zoom in on the preview and inspect the transition through the stroke and any fine detail beside it. For a soft transition or a large missing region, compare a smaller automatic stroke with sampled **Heal**.
+
+### Review a targeted repair area
+
+In Photo, choose **Spot repair → Create texture** and enable **Targeted repair** in brush settings. Brush over the pixels you want to change, then inspect the affected pixels and the larger context in the review. Context padding runs from 32 to 64 source pixels around the affected brush and clips at image edges. The repair keeps the source alpha channel. The brush still determines what changes, so review narrow strokes that cross a mark or an edge.
+
+With an imported layer named `image` at revision 0, save the marked crop or stream the proposed artboard for review before applying.
+
+```text
+liris photo preview-repair project.json image areas.png --method texture --size 11 --points '[[36.5,36.5]]' --context-padding 32 --view areas --if-revision 0
+liris photo preview-repair project.json image - --method texture --size 11 --points '[[36.5,36.5]]' --context-padding 32 --if-revision 0 > proposed.png
+liris photo repair project.json image --method texture --size 11 --points '[[36.5,36.5]]' --context-padding 32 --if-revision 0
+```
+
+The marked crop is in layer source coordinates. The cyan region shows affected brush pixels and amber shows the inference context. Omitting context padding keeps the standard repair.
 
 ### Blend a sampled repair into an image
 

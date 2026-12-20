@@ -3594,6 +3594,8 @@ struct PreviewRepair {
     revision: u64,
     change: Value,
     board: Option<String>,
+    #[serde(default)]
+    areas: bool,
 }
 
 #[derive(Deserialize)]

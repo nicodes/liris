@@ -9,8 +9,8 @@ pub use mask::MASK_FEATHER_MAX;
 pub(crate) use mask::MaskOrigin;
 use mask::RasterMask;
 mod repair;
-pub use repair::PHOTO_REPAIR_METHODS;
 pub(crate) use repair::RepairStroke;
+pub use repair::{PHOTO_REPAIR_CONTEXT_MAX, PHOTO_REPAIR_CONTEXT_MIN, PHOTO_REPAIR_METHODS};
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},

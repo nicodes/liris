@@ -17,9 +17,9 @@ use std::{
 };
 
 use liris::{
-    Document, JPEG_IMPORT_MAX_BYTES, ORA_MAX_BYTES, PHOTO_REPAIR_METHODS, PHOTOSHOP_MAX_BYTES,
-    PNG_IMPORT_MAX_BYTES, PhotoshopFormat, ProjectEdit, ProjectFile, SMART_SOURCE_MAX_BYTES,
-    Snapshot,
+    Document, JPEG_IMPORT_MAX_BYTES, ORA_MAX_BYTES, PHOTO_REPAIR_CONTEXT_MAX,
+    PHOTO_REPAIR_CONTEXT_MIN, PHOTO_REPAIR_METHODS, PHOTOSHOP_MAX_BYTES, PNG_IMPORT_MAX_BYTES,
+    PhotoshopFormat, ProjectEdit, ProjectFile, SMART_SOURCE_MAX_BYTES, Snapshot,
 };
 use serde_json::{Value, json};
 
@@ -641,6 +641,10 @@ pub(super) fn stamp_options(verb: &str) -> Vec<Value> {
     } else if matches!(verb, "repair" | "preview-repair") {
         options.push(json!({"name":"--method","required":false,"type":"enum","values":PHOTO_REPAIR_METHODS,"default":PHOTO_REPAIR_METHODS[0]}));
         options.push(json!({"name":"--preserve-edges","required":false,"type":"boolean","default":false,"requires":{"--method":"texture"}}));
+        options.push(json!({"name":"--context-padding","required":false,"type":"integer",
+            "minimum":PHOTO_REPAIR_CONTEXT_MIN,"maximum":PHOTO_REPAIR_CONTEXT_MAX,
+            "unit":"source pixels","batch_field":"context_padding","requires":{"--method":"texture"},
+            "description":"Limit inference to the sampled brush bounding rectangle plus this margin, clipped to the layer's image bounds. Only the brush can change pixels. Preserve the layer alpha channel."}));
     } else if matches!(
         verb,
         "paint" | "paint-texture" | "paint-texture-mask" | "paint-texture-channel"
@@ -703,11 +707,16 @@ pub(super) fn preview_repair(mut snapshot: Snapshot, args: &[String]) -> Result<
         return Err("Expected a value for each preview-repair option".into());
     }
     let mut board = None;
+    let mut view = None;
     let mut repair_flags = Vec::new();
     for pair in flags.chunks_exact(2) {
         if pair[0] == "--board" {
             if board.replace(pair[1].as_str()).is_some() {
                 return Err("Repeated preview-repair option --board".into());
+            }
+        } else if pair[0] == "--view" {
+            if view.replace(pair[1].as_str()).is_some() {
+                return Err("Repeated preview-repair option --view".into());
             }
         } else {
             repair_flags.extend_from_slice(pair);
@@ -715,6 +724,29 @@ pub(super) fn preview_repair(mut snapshot: Snapshot, args: &[String]) -> Result<
     }
     let mut change = stamp("repair", id, &repair_flags)?;
     change["op"] = json!("repair");
+    match view {
+        Some("areas") => {
+            if board.is_some() {
+                return Err(
+                    "Repair area preview uses source pixels and cannot take --board".into(),
+                );
+            }
+            let (png, context, affected) = snapshot.document.preview_photo_repair_areas(change)?;
+            if output == "-" {
+                return crate::write_binary_stdout(&png);
+            }
+            crate::jpeg_cli::check_extension(output, false)?;
+            snapshot
+                .write_photo_repair_areas(Path::new(output), &png)
+                .map_err(|err| err.to_string())?;
+            return Ok(Some(
+                json!({"revision":snapshot.revision,"id":id,"output":output,"format":"png",
+                "view":"areas","context_rect":context,"affected_rect":affected,"bytes":png.len()}),
+            ));
+        }
+        None | Some("result") => {}
+        Some(_) => return Err("--view requires result or areas".into()),
+    }
     repair_preview(&mut snapshot, change)?;
     if output == "-" {
         return crate::write_binary_stdout(&snapshot.document.render_png(board, 1, None)?);
@@ -794,6 +826,11 @@ pub(super) fn stamp_fields<'a>(
                     .parse::<bool>()
                     .map_err(|_| "--preserve-edges requires true or false")?
             ),
+            "--context-padding" if verb == "repair" => json!(
+                value
+                    .parse::<u32>()
+                    .map_err(|_| "--context-padding requires a whole number of source pixels")?
+            ),
             "--stroke-smoothing" if sampled || verb == "repair" => {
                 json!(finite_number(value, flag)?)
             }
@@ -820,6 +857,8 @@ pub(super) fn stamp_fields<'a>(
             "source_layer"
         } else if flag == "--preserve-edges" {
             "preserve_edges"
+        } else if flag == "--context-padding" {
+            "context_padding"
         } else if flag == "--stroke-smoothing" {
             "stroke_smoothing"
         } else {
