@@ -3676,6 +3676,14 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 .inspection-actions { display: flex; flex-wrap: wrap; align-items: end; gap: .4rem; }
 .inspection-actions input[type="number"] { width: 7rem; }
 
+#inspection-hypotheses > :not(summary){margin-block:.45rem}
+#inspection-hypotheses summary{cursor:pointer}
+#inspection-hypotheses :is(input:not([type="checkbox"]),select,textarea){
+  box-sizing:border-box;width:100%;min-width:0
+}
+#inspection-hypotheses textarea{resize:vertical}
+#inspection-hypothesis-links{display:grid;gap:.25rem;margin-top:.35rem}
+
 #inspection-dialog li img { display: block; max-width: 100%; height: auto; }
 
 #asset-link-dialog{width:min(550px,calc(100% - 20px));max-height:calc(100dvh - 20px);overflow:auto;padding:clamp(12px,4vw,24px)}

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3a8e76908f530585577d305556940af546cee62991640be65fa9a5e8e231670a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6c426497d859ea9b64574a3953772fd0b9556cb4e01a3f278c0e285b740c1b2b -->
 
 # Liris
 
@@ -280,6 +280,17 @@ liris draw preview-extension wash.json brush tint --library local-tools --regist
 liris draw run-extension wash.json brush tint --library local-tools --registry-revision 1 --digest "$(python3 -c 'import json; print(json.load(open("brush-review.json"))["digest"])')" --if-revision 1 --map '{"mark":"canvas"}' --params '{"paint":"#de7238","caption":"Ochre"}'
 liris draw inspect wash.json
 ```
+
+### Record a prediction and outcome
+
+Open **Projects → Inspect app** and capture your owned sample. In **Predictions and outcomes**, give the hypothesis a stable ID, write a prediction, and optionally link saved observations. Record the outcome and notes when you finish reviewing it.
+
+```text
+liris inspect-app edit-hypothesis project.json '{"action":"add","id":"first-card","prediction":"The first card opens in Waiting.","observations":["open"]}' --if-revision 1
+liris inspect-app edit-hypothesis project.json '{"action":"update","id":"first-card","status":"recorded","outcome":"The authored card opened in Waiting."}' --if-revision 2
+```
+
+Reopen the project to see the latest ledger. The local handoff includes predictions, outcomes, notes, links and the saved observations.
 
 ### Give an external agent a local inspection task
 

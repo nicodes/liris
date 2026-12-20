@@ -1007,6 +1007,7 @@ pub(super) fn help() -> Value {
         "preflight":"POST [PROJECT_PREFIX]/inspection-preflight?revision=N",
         "capture":"POST [PROJECT_PREFIX]/inspection-capture?revision=N&mode=new|append|replace&approve_owned=true",
         "handoff":"GET [PROJECT_PREFIX]/inspection-handoff.zip?revision=N",
+        "hypothesis":"POST [PROJECT_PREFIX]/inspection-hypothesis?revision=N with an inspection hypothesis edit",
         "verify":"POST [PROJECT_PREFIX]/inspection-verify?revision=N[&channel=N&pixels=N]"
     });
     help["preferences_routes"] = json!({
@@ -4504,7 +4505,10 @@ impl Post {
         }
         if matches!(
             endpoint,
-            "inspection-preflight" | "inspection-capture" | "inspection-verify"
+            "inspection-preflight"
+                | "inspection-capture"
+                | "inspection-verify"
+                | "inspection-hypothesis"
         ) {
             return inspection::Request::parse(project, endpoint, query).map(Self::Inspection);
         }
@@ -7317,6 +7321,11 @@ where
             JSON,
             plugin_bounce::MAX_BODY,
             "Expected an external bounce request package and returned WAV in JSON",
+        ),
+        Post::Inspection(request) if request.is_hypothesis() => (
+            JSON,
+            liris::inspection::MAX_EDIT_BYTES,
+            "Expected bounded hypothesis edit JSON of at most 16 KiB",
         ),
         Post::Inspection(_) => (
             JSON,

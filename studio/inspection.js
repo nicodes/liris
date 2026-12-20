@@ -6,6 +6,27 @@ function inspectionMarkup() {
       <div id="inspection-saved" hidden>
         <h3>Saved observations</h3><ul id="inspection-saved-steps"></ul>
         <button type="button" id="inspection-handoff">Download handoff ZIP</button>
+        <details id="inspection-hypotheses">
+          <summary>Predictions and outcomes</summary>
+          <label>Hypothesis<select id="inspection-hypothesis-choice"></select></label>
+          <label>Hypothesis ID<input id="inspection-hypothesis-id" maxlength="48" pattern="[a-z0-9](?:[a-z0-9\\-]*[a-z0-9])?" required></label>
+          <label>Prediction<input id="inspection-hypothesis-prediction" maxlength="600" required></label>
+          <label>Status<select id="inspection-hypothesis-status">
+            <option value="proposed">Proposed</option>
+            <option value="testing">Testing</option>
+            <option value="recorded">Recorded</option>
+            <option value="abandoned">Abandoned</option>
+          </select></label>
+          <label>Outcome<textarea id="inspection-hypothesis-outcome" maxlength="2000" rows="2"></textarea></label>
+          <label>Notes<textarea id="inspection-hypothesis-notes" maxlength="2000" rows="2"></textarea></label>
+          <details>
+            <summary>Link saved observations</summary>
+            <div id="inspection-hypothesis-links"></div>
+          </details>
+          <div class="inspection-actions">
+            <button type="button" id="inspection-hypothesis-save">Save hypothesis</button>
+          </div>
+        </details>
       </div>
       <details id="inspection-local">
         <summary>Capture the local review queue sample</summary>
@@ -54,6 +75,8 @@ function setupInspection(context) {
     ['open', 'Open sample', 'Waiting'], ['review', 'Mark reviewed', 'Reviewed'], ['send', 'Send item', 'Sent']
   ]
   let pin, saved, draft, trace, phase, reviewed, working, stale, opener
+  const hypothesisFields = ['id','prediction','status','outcome','notes']
+  const hypothesisField = field => element('hypothesis-' + field)
 
   function sync() {
     element('save').disabled = !draft || !reviewed || !element('approve').checked || stale || working
@@ -61,6 +84,9 @@ function setupInspection(context) {
     element('handoff').disabled = stale || working
     element('refresh').hidden = !stale
     element('close').disabled = working
+    hypothesisField('save').disabled = !saved || stale || working
+    hypothesisField('choice').disabled = working
+    for (const field of hypothesisFields) hypothesisField(field).disabled = working
     for (const id of ['file', 'mode', 'approve', 'candidate']) element(id).disabled = working
   }
 
@@ -121,7 +147,7 @@ function setupInspection(context) {
     finally { working = false; sync() }
   }
 
-  async function read() {
+  async function read(preserveHypothesis = false) {
     pin = context.revision()
     const reply = await context.jsonReply(await request('inspection'))
     saved = reply.evidence
@@ -135,8 +161,56 @@ function setupInspection(context) {
     mode.querySelector('[value="append"]').disabled = !saved
     mode.querySelector('[value="replace"]').disabled = !saved
     showEvidence('saved-steps', saved)
+    renderHypotheses(preserveHypothesis)
     element('status').textContent = saved ? `${saved.project_label} · ${saved.scope.local_boundary}` : ''
   }
+
+  function selectedLinks() {
+    return [...hypothesisField('links').querySelectorAll('input:checked')].map(input => input.value)
+  }
+
+  function renderHypotheses(preserve) {
+    const picker = hypothesisField('choice')
+    const selected = picker.value
+    const rows = saved?.hypotheses ?? []
+    const current = rows.find(row => row.id === selected)
+    const oldLinks = preserve ? selectedLinks() : current?.observations ?? []
+    picker.replaceChildren(new Option('New hypothesis',''), ...rows.map(row =>
+      new Option(`${row.id} · ${row.status}`,row.id)))
+    if (preserve && selected && !current) picker.add(new Option(`${selected} · removed`,selected))
+    picker.value = current || preserve ? selected : ''
+    for (const field of hypothesisFields) {
+      if (!preserve) hypothesisField(field).value = current?.[field] ?? (field === 'status' ? 'proposed' : '')
+    }
+    hypothesisField('id').readOnly = Boolean(picker.value)
+    const names = new Map((saved?.steps ?? []).map(step => [step.id,step.action]))
+    const links = new Set([...names.keys(),...oldLinks])
+    hypothesisField('links').replaceChildren(...Array.from(links,id => {
+      const label = document.createElement('label')
+      const input = document.createElement('input')
+      input.type = 'checkbox'
+      input.value = id
+      input.checked = oldLinks.includes(id)
+      label.append(input, document.createTextNode(names.get(id) ?? `${id} · removed`))
+      return label
+    }))
+  }
+
+  hypothesisField('choice').addEventListener('change', () => renderHypotheses(false))
+  hypothesisField('save').addEventListener('click', () => perform(async () => {
+    for (const field of ['id','prediction']) if (!hypothesisField(field).reportValidity()) return
+    const fields = Object.fromEntries(hypothesisFields.map(field => [field,hypothesisField(field).value.trim()]))
+    const action = hypothesisField('choice').value ? 'update' : 'add'
+    await context.jsonReply(await request('inspection-hypothesis', {}, JSON.stringify({
+      action,...fields,observations:selectedLinks(),
+    })))
+    await context.reload()
+    await read()
+    hypothesisField('choice').value = fields.id
+    renderHypotheses(false)
+    hypothesisField('choice').focus({preventScroll:true})
+    element('status').textContent = 'Hypothesis saved'
+  }))
 
   async function preview() {
     reviewed = false
@@ -206,7 +280,7 @@ function setupInspection(context) {
   }))
   element('refresh').addEventListener('click', () => perform(async () => {
     await context.reload()
-    await read()
+    await read(true)
     await preview()
   }))
   element('handoff').addEventListener('click', () => perform(async () => {
@@ -245,6 +319,8 @@ function setupInspection(context) {
     opener = control
     pin = context.revision()
     saved = null
+    hypothesisField('choice').replaceChildren()
+    element('hypotheses').open = false
     draft = null
     trace = new Map()
     phase = 0

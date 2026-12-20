@@ -15565,6 +15565,63 @@ fn inspection_studio_requires_approval_and_reuses_cli_packet() {
 }
 
 #[test]
+fn studio_inspection_hypotheses_are_guarded_and_link_existing_observations() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let sample = liris::inspection::sample().unwrap();
+    studio
+        .post(
+            "/inspection-capture?revision=0&approve_owned=true",
+            sample.clone(),
+        )
+        .assert_status(200);
+    let add = json!({"action":"add","id":"queue","prediction":"Review enables Send.","observations":["review"]});
+    let endpoint = "/inspection-hypothesis?revision=1";
+    studio.post(endpoint, add.clone()).assert_status(200);
+    studio.post(endpoint, add).assert_status(409);
+    let original = fs::read(&studio.project).unwrap();
+    studio
+        .post(
+            "/inspection-hypothesis?revision=2",
+            json!({
+                "action":"update","id":"queue","observations":["missing"]
+            }),
+        )
+        .assert_status(422);
+    let mut replacement = sample;
+    replacement["steps"][1]["action"] = json!("A different authored observation");
+    studio
+        .post(
+            "/inspection-capture?revision=2&approve_owned=true&mode=replace",
+            replacement,
+        )
+        .assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), original);
+    studio.post("/inspection-hypothesis?revision=2",json!({
+        "action":"update","id":"queue","status":"recorded","outcome":"Send became available."
+    })).assert_status(200);
+    let current = studio.get("/inspection?revision=3").json();
+    assert_eq!(current["evidence"]["hypotheses"][0]["status"], "recorded");
+    assert_eq!(
+        current["evidence"]["hypotheses"][0]["observations"],
+        json!(["review"])
+    );
+    studio
+        .get("/inspection-handoff.zip?revision=3")
+        .assert_status(200);
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    let undone = studio.get("/inspection?revision=4").json();
+    assert_eq!(undone["evidence"]["hypotheses"][0]["status"], "proposed");
+    assert_eq!(
+        undone["evidence"]["hypotheses"][0]["prediction"],
+        "Review enables Send."
+    );
+}
+
+#[test]
 fn studio_portable_asset_compare_and_refresh_share_guarded_fallbacks() {
     let workspace = Workspace::new();
     workspace.new_project("main.json");

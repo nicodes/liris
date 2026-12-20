@@ -8,6 +8,9 @@ use sha2::{Digest, Sha256};
 
 use crate::{Document, interchange::PackageWriter, raster};
 
+mod hypotheses;
+pub use hypotheses::{HypothesisEdit, HypothesisStatus, MAX_EDIT_BYTES};
+
 pub const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PNG_BYTES: usize = 1024 * 1024;
 const MAX_SCREENSHOT_BYTES: usize = 2 * MAX_PNG_BYTES;
@@ -46,6 +49,8 @@ pub struct Evidence {
     #[serde(default)]
     requirements: Vec<String>,
     steps: Vec<Step>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hypotheses: Vec<hypotheses::Hypothesis>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -56,7 +61,7 @@ struct Scope {
     local_boundary: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Step {
     id: String,
@@ -66,7 +71,7 @@ struct Step {
     screenshot_png: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Fact {
     id: String,
@@ -97,6 +102,9 @@ impl Evidence {
         }
         let mut evidence: Self = serde_json::from_slice(bytes)
             .map_err(|error| format!("invalid inspection evidence: {error}"))?;
+        if !evidence.hypotheses.is_empty() {
+            return Err("edit hypotheses on the saved project, outside of capture input".into());
+        }
         evidence.validate_fields()?;
         let mut size = 0;
         let mut pixels = 0;
@@ -154,6 +162,7 @@ impl Evidence {
 
     pub(crate) fn validate_saved(&self) -> Result<(), String> {
         self.validate_fields()?;
+        self.validate_hypotheses()?;
         let mut size = 0;
         let mut pixels = 0;
         for step in &self.steps {
@@ -189,10 +198,12 @@ impl Evidence {
                 "id": step.id, "action": step.action, "facts": step.facts, "screenshot": screenshot,
             }));
         }
-        Ok(
-            json!({"version":VERSION, "project_label":self.project_label, "scope":self.scope,
-            "requirements":self.requirements, "steps":steps}),
-        )
+        let mut summary = json!({"version":VERSION, "project_label":self.project_label, "scope":self.scope,
+            "requirements":self.requirements, "steps":steps});
+        if !self.hypotheses.is_empty() {
+            summary["hypotheses"] = json!(self.hypotheses);
+        }
+        Ok(summary)
     }
 
     pub fn screenshot(&self, step: &str) -> Result<Option<Vec<u8>>, String> {
@@ -288,6 +299,9 @@ impl Document {
         mut evidence: Evidence,
         mode: CaptureMode,
     ) -> Result<(), String> {
+        if !evidence.hypotheses.is_empty() {
+            return Err("edit hypotheses on the saved project, outside of capture input".into());
+        }
         match (mode, self.inspection()) {
             (CaptureMode::New, Some(_)) => {
                 return Err("inspection already exists; explicitly append or replace".into());
@@ -295,6 +309,7 @@ impl Document {
             (CaptureMode::Append | CaptureMode::Replace, None) => {
                 return Err("capture new evidence before appending or replacing".into());
             }
+            (CaptureMode::Replace, Some(current)) => evidence.preserve_hypotheses(current)?,
             (CaptureMode::Append, Some(current)) => {
                 if evidence.project_label != current.project_label
                     || evidence.scope != current.scope

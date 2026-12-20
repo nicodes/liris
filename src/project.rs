@@ -1741,6 +1741,7 @@ pub enum ProjectEdit {
     InstallPdfOcr(Box<crate::PreparedPdfOcr>),
     PlaceVectorPdf(Box<crate::PreparedVectorPdf>, String, f64, f64, bool),
     ReplaceDrawAnimation(Box<Document>),
+    EditInspectionHypothesis(crate::inspection::HypothesisEdit),
     CaptureInspection(
         Box<crate::inspection::Evidence>,
         crate::inspection::CaptureMode,
@@ -2711,6 +2712,18 @@ impl ProjectFile {
             ProjectEdit::NamedVersion(ProjectVersionEdit::Restore { .. })
         );
         match edit {
+            ProjectEdit::EditInspectionHypothesis(edit) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "editing an inspection hypothesis requires an expected revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .edit_inspection_hypothesis(edit)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
             ProjectEdit::CaptureInspection(evidence, mode, approved) => {
                 if !approved {
                     return Err(ProjectError::InvalidEdit(

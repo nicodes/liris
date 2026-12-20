@@ -1,5 +1,5 @@
 use super::*;
-use liris::inspection::{self, CaptureMode, Evidence, Tolerance};
+use liris::inspection::{self, CaptureMode, Evidence, HypothesisEdit, Tolerance};
 
 pub(super) struct Request {
     project: Option<String>,
@@ -12,6 +12,7 @@ enum Operation {
     Preview,
     Capture(CaptureMode),
     Verify(Tolerance),
+    EditHypothesis,
 }
 
 impl Request {
@@ -23,6 +24,7 @@ impl Request {
         let (revision, mut fields) = revision_query_fields(query, "inspection")?;
         let operation = match endpoint {
             "inspection-preflight" => Operation::Preview,
+            "inspection-hypothesis" => Operation::EditHypothesis,
             "inspection-capture" => {
                 if fields.remove("approve_owned").as_deref() != Some("true") {
                     return Err(ApiError::invalid(
@@ -50,12 +52,36 @@ impl Request {
         })
     }
 
+    pub(super) fn is_hypothesis(&self) -> bool {
+        matches!(self.operation, Operation::EditHypothesis)
+    }
+
     pub(super) fn execute(self, studio: &Studio, body: &[u8]) -> ApiResult<Reply> {
         let (_, path) = studio.map_project(self.project.as_deref())?;
         let project = ProjectFile::new(path);
+        if self.is_hypothesis() {
+            let edit = HypothesisEdit::read(body).map_err(ApiError::invalid)?;
+            let snapshot = project
+                .update(
+                    Some(self.revision),
+                    ProjectEdit::EditInspectionHypothesis(edit),
+                )
+                .map_err(ApiError::edit)?;
+            let evidence = snapshot
+                .document
+                .inspection()
+                .expect("hypothesis updates saved evidence")
+                .summary()
+                .map_err(ApiError::invalid)?;
+            return Ok(json_reply(
+                StatusCode::OK,
+                json!({"revision":snapshot.revision,"evidence":evidence}),
+            ));
+        }
         let snapshot = pinned(&project, self.revision)?;
         let input = Evidence::read(body).map_err(ApiError::invalid)?;
         match self.operation {
+            Operation::EditHypothesis => unreachable!("handled before capture decoding"),
             Operation::Preview => Ok(json_reply(
                 StatusCode::OK,
                 json!({"revision":snapshot.revision,"evidence":input.summary().map_err(ApiError::invalid)?}),

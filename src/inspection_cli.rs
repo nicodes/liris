@@ -7,13 +7,20 @@ use std::{
 
 use liris::{
     ProjectEdit, ProjectError, ProjectFile,
-    inspection::{self, CaptureMode, Evidence, Tolerance},
+    inspection::{self, CaptureMode, Evidence, HypothesisEdit, Tolerance},
 };
 use serde_json::{Value, json};
 
 use crate::Result;
 
-const VERBS: &[&str] = &["sample", "capture", "inspect", "handoff", "verify"];
+const VERBS: &[&str] = &[
+    "sample",
+    "capture",
+    "inspect",
+    "edit-hypothesis",
+    "handoff",
+    "verify",
+];
 
 pub(crate) fn help() -> Value {
     json!({
@@ -21,7 +28,7 @@ pub(crate) fn help() -> Value {
         "commands": VERBS,
         "discover":"liris inspect-app describe VERB",
         "example_payload":"liris inspect-app sample",
-        "scope":"Capture manually approved observations and inline screenshots from an owned local sample. Handoff packages contain plain data.",
+        "scope":"Capture manually approved observations and inline screenshots from an owned local sample. Record independent predictions and outcomes. Handoff packages contain plain data.",
     })
 }
 
@@ -40,7 +47,12 @@ fn describe(verb: &str) -> Result<Value> {
         "inspect" => (
             "inspect PROJECT [--if-revision N]",
             "liris inspect-app inspect project.json",
-            "Read saved observations and SHA-256 screenshot metadata.",
+            "Read saved observations, hypotheses and SHA-256 screenshot metadata.",
+        ),
+        "edit-hypothesis" => (
+            "edit-hypothesis PROJECT EDIT_JSON|- --if-revision N",
+            r#"liris inspect-app edit-hypothesis project.json '{"action":"add","id":"waiting","prediction":"The card begins in Waiting.","observations":["open"]}' --if-revision 1"#,
+            "Add or update a saved plain-text prediction and outcome. Observation IDs must come from the saved owned capture. Updates preserve fields you omit.",
         ),
         "handoff" => (
             "handoff PROJECT OUTPUT.zip|- [--if-revision N]",
@@ -54,9 +66,21 @@ fn describe(verb: &str) -> Result<Value> {
         ),
         _ => return Err(format!("unknown inspect-app verb {verb:?}")),
     };
-    Ok(
-        json!({"verb":verb,"usage":format!("liris inspect-app {syntax}"),"examples":[example],"scope":note}),
-    )
+    let mut description = json!({"verb":verb,"usage":format!("liris inspect-app {syntax}"),"examples":[example],"scope":note});
+    if verb == "edit-hypothesis" {
+        description["arguments"] = json!([
+            {"name":"project","type":"project-file","required":true},
+            {"name":"edit","type":"inspection-hypothesis-edit-json-or-stdin","required":true}
+        ]);
+        description["options"] =
+            json!([{"name":"--if-revision","type":"nonnegative-integer","required":true}]);
+        description["statuses"] = json!(["proposed", "testing", "recorded", "abandoned"]);
+        description["limits"] = json!({"hypotheses":64,"observation_links_per_hypothesis":8,"prediction_bytes":600,"notes_bytes":2000,"outcome_bytes":2000});
+        description["examples"].as_array_mut().expect("examples array").push(json!(
+            r#"liris inspect-app edit-hypothesis project.json '{"action":"update","id":"waiting","status":"recorded","outcome":"The authored card began in Waiting."}' --if-revision 2"#
+        ));
+    }
+    Ok(description)
 }
 
 pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
@@ -73,7 +97,10 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
     let [verb, path, args @ ..] = args else {
         return Err("run liris inspect-app help".into());
     };
-    let uses_file = matches!(verb.as_str(), "capture" | "handoff" | "verify");
+    let uses_file = matches!(
+        verb.as_str(),
+        "capture" | "edit-hypothesis" | "handoff" | "verify"
+    );
     if !uses_file && verb != "inspect" {
         return Err(format!("unknown inspect-app verb {verb:?}"));
     }
@@ -118,6 +145,26 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
         return Ok(Some(
             json!({"revision":saved.revision,"evidence":evidence.summary()?}),
         ));
+    }
+    if verb == "edit-hypothesis" {
+        no_leftover(flags)?;
+        let revision = expected.ok_or("editing a hypothesis requires --if-revision")?;
+        let edit = if file == "-" {
+            HypothesisEdit::read(&crate::read_source(
+                "-",
+                inspection::MAX_EDIT_BYTES,
+                "inspection hypothesis edit",
+            )?)?
+        } else {
+            HypothesisEdit::read(file.as_bytes())?
+        };
+        let snapshot = project
+            .update(Some(revision), ProjectEdit::EditInspectionHypothesis(edit))
+            .map_err(|error| error.to_string())?;
+        return Ok(Some(json!({
+            "revision":snapshot.revision,
+            "evidence":snapshot.document.inspection().expect("hypothesis updates saved evidence").summary()?
+        })));
     }
     let options = if verb == "verify" {
         tolerance(&mut flags)?

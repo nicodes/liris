@@ -32111,6 +32111,65 @@ fn action_recipe_capture_preview_and_replay_remap_native_edits_atomically() {
 }
 
 #[test]
+fn inspect_app_hypotheses_reopen_and_reject_stale_or_invalid_updates() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    let run = |args: &[&str]| workspace.workspace_ok("inspect-app", args);
+    let sample = run(&["sample"]);
+    fs::write(workspace.0.join("sample.json"), sample.to_string()).unwrap();
+    run(&[
+        "capture",
+        PROJECT,
+        "sample.json",
+        "--approve-owned",
+        "true",
+        "--if-revision",
+        "0",
+    ]);
+    let add = r#"{"action":"add","id":"queue","prediction":"Review enables Send.","observations":["review"]}"#;
+    let updated = run(&["edit-hypothesis", PROJECT, add, "--if-revision", "1"]);
+    assert_eq!(updated["revision"], 2);
+    let project = workspace.0.join(PROJECT);
+    let saved = fs::read(&project).unwrap();
+    for (edit, revision) in [
+        (add, "1"),
+        (
+            r#"{"action":"add","id":"queue","prediction":"Already exists."}"#,
+            "2",
+        ),
+        (
+            r#"{"action":"update","id":"queue","status":"recorded"}"#,
+            "2",
+        ),
+        (
+            r#"{"action":"update","id":"queue","observations":["missing"]}"#,
+            "2",
+        ),
+    ] {
+        workspace.workspace_fails(
+            "inspect-app",
+            &["edit-hypothesis", PROJECT, edit, "--if-revision", revision],
+        );
+    }
+    workspace.workspace_fails("inspect-app", &["edit-hypothesis", PROJECT, add]);
+    assert_eq!(fs::read(&project).unwrap(), saved);
+    let edit = r#"{"action":"update","id":"queue","status":"recorded","outcome":"Send appeared.","notes":"Checked again."}"#;
+    run(&["edit-hypothesis", PROJECT, edit, "--if-revision", "2"]);
+    let reopened = run(&["inspect", PROJECT, "--if-revision", "3"]);
+    assert_eq!(
+        reopened["evidence"]["hypotheses"][0],
+        json!({
+            "id":"queue","prediction":"Review enables Send.","status":"recorded",
+            "observations":["review"],"outcome":"Send appeared.","notes":"Checked again."
+        })
+    );
+    run(&["handoff", PROJECT, "study.zip", "--if-revision", "3"]);
+    workspace.workspace_ok("draw", &["undo", PROJECT, "--if-revision", "3"]);
+    let undone = run(&["inspect", PROJECT, "--if-revision", "4"]);
+    assert_eq!(undone["evidence"]["hypotheses"][0]["status"], "proposed");
+}
+
+#[test]
 fn inspect_app_captures_from_stdin_and_exports_a_revisioned_handoff() {
     let workspace = Workspace::new();
     workspace.create_project();
