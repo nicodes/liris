@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d02cd201bf172f0a7705f9014a891738f82137c3f2abb6da65694db78cce51ff -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7fdaddb2a8a16e4f030b6bc7d1a9113a68c6da222c2f1410834d304431a48ffb -->
 
 # Liris
 
@@ -280,6 +280,14 @@ liris draw sample motion.json --frame 4
 ```
 
 The outgoing key owns the curve. X and Y are separate. Other channels keep their existing hold, cubic and preset easing. Preview before choosing **Apply easing**. Undo restores the previous curve. Native projects retain the editable points, while frame-based animation exports contain their sampled motion.
+
+### Edit reviewed caption cues visually
+
+In Video, open **Episode cut → Captions → Reviewed caption pass** and choose an approved clip. Find cues by wording, ID or time and use the previous and next controls to move through the list. Edit wording or enter clip-relative seconds with up to six decimal places. The program interval appears beneath the time fields.
+
+Use **Add cue after** to fill a free interval. To split a cue, place the wording cursor at the split and enter a time inside the cue. Use **Merge with next** or **Remove cue** as needed. Local Undo and discard apply to the draft. **Preview caption pass** and review coverage before approving. If the clip changed, review the updated clock while keeping the draft’s clip-relative timings.
+
+Open **Advanced JSON** to edit or transfer cue arrays with integer microseconds. Use **Use JSON in cue editor** to continue visually, or preview the JSON directly. The native commands remain `read-episode-caption-pass`, `preview-episode-caption-pass` and `edit-episode-caption-pass`.
 
 ### Review a caption pass for one Episode clip
 

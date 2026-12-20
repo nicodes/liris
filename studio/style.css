@@ -5009,3 +5009,23 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #publication-package-dialog button{min-height:32px}
 
 #episode-render-mastering-hint{flex-basis:100%;margin:0;color:var(--muted);font-size:12px}
+
+#episode-caption-editor{display:grid;gap:8px;min-width:0}
+#episode-caption-editor :is(p,ul,ol){margin-block:4px;overflow-wrap:anywhere}
+#episode-caption-editor fieldset{min-width:0;margin:0;padding:8px}
+#episode-caption-editor legend{max-width:100%;overflow-wrap:anywhere}
+#episode-caption-editor :is(input:not([type=checkbox]),textarea){box-sizing:border-box;width:100%;min-width:0}
+#episode-caption-editor button,#episode-caption-advanced button{min-height:32px}
+.episode-caption-picker{display:grid;gap:6px;min-width:0}
+#episode-caption-list{display:grid;gap:3px;max-height:230px;overflow:auto;padding:2px;list-style:none}
+#episode-caption-list button{display:grid;grid-template-columns:2.1em minmax(0,1fr);gap:6px;width:100%;min-width:0;text-align:left;align-items:start}
+#episode-caption-list button[aria-current=true]{outline:1px solid #a98be8;outline-offset:-2px;background:var(--hover)}
+#episode-caption-list button span span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#episode-caption-list small{display:block;color:var(--muted)}
+.episode-caption-timing,.episode-caption-split{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,120px),1fr));gap:6px;align-items:end}
+.episode-caption-split p{grid-column:1/-1;color:var(--muted)}
+#episode-caption-program{font-variant-numeric:tabular-nums}
+#episode-caption-warnings,#episode-publication-pass-report{padding-inline-start:20px}
+#episode-caption-warnings{color:var(--muted)}
+#episode-caption-advanced{min-width:0}
+#episode-caption-advanced textarea{margin-block:5px}
