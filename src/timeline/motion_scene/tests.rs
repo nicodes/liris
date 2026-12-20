@@ -211,3 +211,87 @@ fn motion_scene_rejects_invalid_rig_perspective_and_matte_cycles_atomically() {
         .unwrap();
     assert_eq!(pixel(&pixels(&doc, 6), 20, 20), [0, 255, 0, 255]);
 }
+
+#[test]
+fn shape_masks_cut_an_ellipse_and_follow_the_picture_without_changing_keyed_masks() {
+    let mut doc = make_scene();
+    let add =
+        json!({"id":"window","shape":"rectangle","mode":"add","x":0,"y":0,"width":40,"height":30});
+    let cut = json!({"id":"hole","shape":"ellipse","mode":"subtract","x":12,"y":4,"width":18,"height":20});
+    let stack =
+        |shapes: Value| edit(json!({"kind":"set_mask_stack","layer":"badge","shapes":shapes}));
+    doc.edit(&[
+        rect("badge", 18, 10, 48, 30, "#ed6015"),
+        json!({"op":"set_key","id":"badge","frame":0,"x":18}),
+        json!({"op":"set_key","id":"badge","frame":12,"x":42}),
+        stack(json!([add, cut])),
+    ])
+    .unwrap();
+    let first = pixels(&doc, 0);
+    assert_eq!(bounds(&first), [18, 10, 58, 40]);
+    assert_eq!(pixel(&first, 38, 23)[3], 0);
+    assert_eq!(pixel(&first, 20, 12)[3], 255);
+    let coverage: f64 = first
+        .chunks_exact(4)
+        .map(|pixel| f64::from(pixel[3]) / 255.0)
+        .sum();
+    assert!((coverage - 918.87843).abs() < 5.0, "coverage {coverage}");
+    let middle = pixels(&doc, 6);
+    assert_eq!(bounds(&middle), [30, 10, 70, 40]);
+    assert_eq!(pixel(&middle, 50, 23)[3], 0);
+    let snapshot = doc.inspect();
+    let preview = doc
+        .preview_layer_masks("badge", json!([cut, add]), 0)
+        .unwrap();
+    let (_, _, reordered) = decode_rgba(&preview, false).unwrap();
+    assert_eq!(pixel(&reordered, 38, 23)[3], 255);
+    assert_eq!(bounds(&reordered), [18, 10, 66, 40]);
+    let subtract = doc.preview_layer_masks("badge", json!([cut]), 0).unwrap();
+    let (_, _, subtract) = decode_rgba(&subtract, false).unwrap();
+    assert_eq!(bounds(&subtract), [18, 10, 66, 40]);
+    assert_eq!(pixel(&subtract, 38, 23)[3], 0);
+    assert_eq!(pixel(&subtract, 65, 23)[3], 255);
+    assert_eq!(snapshot, doc.inspect());
+    doc.edit(&[
+        rect("cutter", 26, 10, 20, 30, "#ffffff"),
+        stack(json!([cut])),
+        edit(
+            json!({"kind":"set_mask_key","layer":"badge","key":{"frame":0,
+            "value":{"x":0,"y":0,"width":20,"height":30,"opacity":1}}}),
+        ),
+        edit(
+            json!({"kind":"set_matte","layer":"badge","matte":{"source":"cutter","mode":"alpha"}}),
+        ),
+    ])
+    .unwrap();
+    let narrowed = pixels(&doc, 0);
+    assert_eq!(bounds(&narrowed), [26, 10, 38, 40]);
+    assert_eq!(pixel(&narrowed, 36, 23)[3], 0);
+    doc.edit(&[stack(json!([]))]).unwrap();
+    assert_eq!(pixel(&pixels(&doc, 0), 36, 23)[3], 255);
+    assert!(
+        doc.require_no_motion_exchange()
+            .unwrap_err()
+            .contains("picture masks")
+    );
+}
+
+#[test]
+fn shape_masks_reject_duplicate_ids_and_orphaned_targets() {
+    let mut doc = make_scene();
+    let shape =
+        json!({"id":"hole","shape":"ellipse","mode":"subtract","x":1,"y":2,"width":12,"height":12});
+    let stack = |layer: &str, shapes: Value| {
+        edit(json!({"kind":"set_mask_stack","layer":layer,"shapes":shapes}))
+    };
+    doc.edit(&[rect("badge", 10, 10, 36, 36, "#123abc")])
+        .unwrap();
+    let before = doc.inspect();
+    assert!(
+        doc.edit(&[stack("badge", json!([shape, shape]))])
+            .unwrap_err()
+            .contains("distinct valid IDs")
+    );
+    assert!(doc.edit(&[stack("orphan", json!([shape]))]).is_err());
+    assert_eq!(doc.inspect(), before);
+}

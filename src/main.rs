@@ -506,6 +506,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| video::motion_scene::describe(verb))
             .or_else(|| video::title_holds::describe(verb))
             .or_else(|| video::controller::describe(verb))
+            .or_else(|| video::mask_stack::describe(verb))
             .or_else(|| video::expression::describe(verb))
             .or_else(|| video::animation_exchange::describe(verb))
     {
@@ -6180,6 +6181,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Video && video::controller::VERBS.contains(&op.as_str()) {
         return video::controller::run(&project, &op, &input);
+    }
+    if workspace == Workspace::Video && video::mask_stack::VERBS.contains(&op.as_str()) {
+        return video::mask_stack::run(&op, &project, &input);
     }
     if workspace == Workspace::Video && video::motion_scene::VERBS.contains(&op.as_str()) {
         return video::motion_scene::run(&op, &project, &input);

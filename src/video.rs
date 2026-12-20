@@ -13,6 +13,7 @@ pub(crate) mod episode_publication;
 pub(crate) mod episode_render;
 pub(crate) mod expression;
 pub(crate) mod lottie;
+pub(crate) mod mask_stack;
 pub(crate) mod motion_scene;
 pub(crate) mod movie_import;
 pub(crate) mod multicam;
@@ -144,6 +145,9 @@ pub(super) const VERBS: &[&str] = &[
     "read-motion-controllers",
     "edit-motion-controller",
     "set-mask-key",
+    "read-layer-masks",
+    "set-layer-masks",
+    "preview-layer-masks",
     "set-depth-key",
     "set-camera-key",
     "set-light-key",

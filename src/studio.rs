@@ -758,6 +758,8 @@ pub(super) fn help() -> Value {
         "edits":"POST [PROJECT_PREFIX]/apply with edit_motion",
         "supports":crate::video::motion_scene::describe("set-mask-key"),
         "motion_controllers":crate::video::controller::describe("edit-motion-controller"),
+        "mask_stack":crate::video::mask_stack::describe("set-layer-masks"),
+        "mask_draft":"GET [PROJECT_PREFIX]/motion.png?revision=N&frame=N&mask_draft=JSON",
     });
     help["photo_development"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-development",
@@ -3933,6 +3935,7 @@ impl Studio {
         revision: u64,
         frame: Option<u32>,
         image_slot: Option<OwnedSemaphorePermit>,
+        draft: Option<PreviewMaskStack>,
     ) -> ApiResult<Reply> {
         let (_, path) = self.map_project(project)?;
         let snapshot = ProjectFile::new(path)
@@ -3945,12 +3948,19 @@ impl Studio {
         }
         if let Some(slot) = image_slot {
             let frame = frame.ok_or_else(|| ApiError::invalid("Provide a motion frame"))?;
-            let bytes = snapshot
-                .document
-                .at_frame(frame)
-                .map_err(render_error)?
-                .render_png(None, 1, None)
-                .map_err(render_error)?;
+            let bytes = if let Some(draft) = draft {
+                snapshot
+                    .document
+                    .preview_layer_masks(&draft.layer, draft.shapes, frame)
+                    .map_err(render_error)?
+            } else {
+                snapshot
+                    .document
+                    .at_frame(frame)
+                    .map_err(render_error)?
+                    .render_png(None, 1, None)
+                    .map_err(render_error)?
+            };
             return Ok(response(
                 StatusCode::OK,
                 PNG,
@@ -4114,6 +4124,13 @@ struct Apply {
 #[serde(deny_unknown_fields)]
 struct Revision {
     revision: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewMaskStack {
+    layer: String,
+    shapes: Value,
 }
 
 #[derive(Deserialize)]
@@ -7996,6 +8013,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/prototype-input.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/motion-mask-stack.js" => (
+            include_bytes!("../studio/motion-mask-stack.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/motion-scene.js" => (
             include_bytes!("../studio/motion-scene.js"),
             "text/javascript; charset=utf-8",
@@ -9787,6 +9808,18 @@ where
                     .map(|value| crate::video::frame_number(&value).map_err(ApiError::invalid))
                     .transpose()?;
                 let image = endpoint == "motion.png";
+                let draft = fields
+                    .remove("mask_draft")
+                    .map(|value| {
+                        if !image || value.len() > 8192 {
+                            return Err(ApiError::invalid(
+                                "Provide a bounded mask draft for a PNG preview",
+                            ));
+                        }
+                        serde_json::from_str(&value)
+                            .map_err(|_| ApiError::invalid("Invalid layer mask draft"))
+                    })
+                    .transpose()?;
                 if !fields.is_empty() || image && frame.is_none() {
                     return Err(ApiError::invalid(
                         "Provide the expected motion revision and frame",
@@ -9807,8 +9840,10 @@ where
                 } else {
                     None
                 };
-                return blocking(move || studio.motion(project.as_deref(), revision, frame, slot))
-                    .await;
+                return blocking(move || {
+                    studio.motion(project.as_deref(), revision, frame, slot, draft)
+                })
+                .await;
             }
             if endpoint == "preview-flatten-multicam" {
                 let (revision, fields) =

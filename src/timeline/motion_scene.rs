@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::{Document, Layer};
 
+pub(crate) mod stack;
 pub(crate) mod svg;
 
 #[cfg(test)]
@@ -223,6 +224,8 @@ struct Effects {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     mask: Vec<Key<MaskPose>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    shape_masks: Vec<stack::Item>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     depth: Vec<Key<f64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     matte: Option<Matte>,
@@ -230,7 +233,10 @@ struct Effects {
 
 impl Effects {
     fn is_empty(&self) -> bool {
-        self.mask.is_empty() && self.depth.is_empty() && self.matte.is_none()
+        self.mask.is_empty()
+            && self.shape_masks.is_empty()
+            && self.depth.is_empty()
+            && self.matte.is_none()
     }
 }
 
@@ -267,6 +273,10 @@ pub(crate) enum MotionEdit {
         layer: String,
         key: Key<MaskPose>,
     },
+    SetMaskStack {
+        layer: String,
+        shapes: Vec<stack::Item>,
+    },
     SetDepthKey {
         layer: String,
         key: Key<f64>,
@@ -296,6 +306,8 @@ pub(crate) enum MotionEdit {
 struct LayerSample {
     #[serde(skip_serializing_if = "Option::is_none")]
     mask: Option<MaskPose>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    shape_masks: Vec<stack::Item>,
     #[serde(skip_serializing_if = "Option::is_none")]
     depth: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -324,6 +336,7 @@ impl MotionScene {
                         id.clone(),
                         LayerSample {
                             mask: at(&effects.mask, frame),
+                            shape_masks: effects.shape_masks.clone(),
                             depth: at(&effects.depth, frame),
                             matte: effects.matte.clone(),
                         },
@@ -397,6 +410,7 @@ impl Document {
                 return Err("motion effects contain an empty layer entry".into());
             }
             validate_keys(&effects.mask, timeline.frames, "mask")?;
+            stack::validate(&effects.shape_masks)?;
             validate_keys(&effects.depth, timeline.frames, "depth")?;
             if let Some(matte) = &effects.matte {
                 self.motion_layer(&matte.source)?;
@@ -445,6 +459,7 @@ impl Document {
     pub(crate) fn edit_motion(&mut self, edit: MotionEdit) -> Result<(), String> {
         let target = match &edit {
             MotionEdit::SetMaskKey { layer, .. }
+            | MotionEdit::SetMaskStack { layer, .. }
             | MotionEdit::SetDepthKey { layer, .. }
             | MotionEdit::SetMatte { layer, .. }
             | MotionEdit::ClearLayer { layer }
@@ -465,6 +480,14 @@ impl Document {
         match edit {
             MotionEdit::SetMaskKey { layer, key } => {
                 put_key(&mut scene.layers.entry(layer).or_default().mask, key)?
+            }
+            MotionEdit::SetMaskStack { layer, shapes } => {
+                stack::validate(&shapes)?;
+                let effects = scene.layers.entry(layer).or_default();
+                if effects.shape_masks == shapes {
+                    return Err("This layer mask stack is already saved".into());
+                }
+                effects.shape_masks = shapes;
             }
             MotionEdit::SetDepthKey { layer, key } => {
                 put_key(&mut scene.layers.entry(layer).or_default().depth, key)?
@@ -536,7 +559,7 @@ impl Document {
             return Err("Editable exchange cannot preserve motion controllers. Render finished frames or a movie.".into());
         }
         if self.motion_scene.is_some() {
-            Err("editable exchange cannot preserve animated picture masks, track mattes, or the camera and light rig. Render finished frames or a movie.".into())
+            Err("editable exchange cannot preserve animated picture masks, shape mask stacks, track mattes, or the camera and light rig. Render finished frames or a movie.".into())
         } else {
             Ok(())
         }

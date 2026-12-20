@@ -34635,6 +34635,7 @@ function panels() {
   VideoRecordings.sync()
   EpisodeStudio.sync()
   MotionStudio.sync()
+  MotionMaskStack.sync()
   ExpressionStudio.sync()
   symbolStudio?.sync()
   compositionEditor?.sync()

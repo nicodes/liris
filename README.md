@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a1e14d53faa5174b6342f2ceb32197a18e8cd74075c7c30058c0a943ae685717 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0fcf2252050a8c1b59bb203bff6a374af42a26df712e652a4be529e316023c8c -->
 
 # Liris
 
@@ -3147,6 +3147,17 @@ liris video duplicate-caption cut.json english opening repeat --start 84 --if-re
 ```
 
 Copies must fit inside the timeline without overlapping another cue on the track. Track style remains in the project when you download SRT or WebVTT. Both edits can be undone.
+
+### Combine layer mask shapes in Video
+
+Select a top-level picture layer and open **Motion effects → Layer mask stack**. Add rectangles or ellipses using pixel bounds relative to the layer’s top left. Review the transparent frame before applying. Shapes follow the picture’s transform. The stack intersects the existing keyed rectangle and track matte.
+
+```text
+liris video preview-layer-masks sequence.json badge '[{"id":"window","shape":"rectangle","mode":"add","x":0,"y":0,"width":40,"height":30},{"id":"hole","shape":"ellipse","mode":"subtract","x":12,"y":4,"width":18,"height":20}]' --frame 6 --if-revision 4 > proof.png
+liris video set-layer-masks sequence.json badge '[{"id":"window","shape":"rectangle","mode":"add","x":0,"y":0,"width":40,"height":30},{"id":"hole","shape":"ellipse","mode":"subtract","x":12,"y":4,"width":18,"height":20}]' --if-revision 4
+```
+
+Shapes are applied from top to bottom. A leading Add starts transparent. A leading Subtract starts with the whole picture. Set an empty array to clear the shape stack. The shapes are static and have no feather control. Render finished frames or a movie when sharing an active mask stack.
 
 ### Animate a mask, matte, camera and light
 

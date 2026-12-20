@@ -3382,6 +3382,20 @@ impl ProjectFile {
                         "Draw object blend editing requires an expected revision".into(),
                     ));
                 }
+                if expected_revision.is_none()
+                    && changes.iter().any(|change| {
+                        matches!(
+                            change,
+                            Change::EditMotion {
+                                edit: crate::timeline::motion_scene::MotionEdit::SetMaskStack { .. }
+                            }
+                        )
+                    })
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Editing a layer mask stack requires an expected revision".into(),
+                    ));
+                }
                 if changes
                     .iter()
                     .any(|change| matches!(change, Change::GroupSubtotals(_)))

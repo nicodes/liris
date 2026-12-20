@@ -111,7 +111,7 @@ fn command(verb: &str) -> Command {
             LAYER,
             &[][..],
             "card",
-            "Clear mask, matte and depth controls from one picture layer. Ordinary transform keys remain editable.",
+            "Clear keyed mask, shape mask stack, matte and depth controls from one picture layer. Ordinary transform keys remain editable.",
         ),
         "clear-motion" => (
             "clear",

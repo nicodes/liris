@@ -98,6 +98,7 @@ const MotionStudio = (() => {
     el('remove-key').hidden=!key
     el('save').textContent=channel==='matte'?'Save matte':'Save key'
     el('save').disabled=layerNeeded && (!picture || itemLocked(picture))
+    el('mask-stack').disabled=!picture || itemLocked(picture)
     el('frame').value=videoFrame
     el('frame').max=doc.timeline.frames-1
     for (const [name,value] of Object.entries(session.draft)) {
@@ -231,6 +232,7 @@ const MotionStudio = (() => {
           <label id="motion-scene-layer-label">Picture layer<select id="motion-scene-layer"></select></label>
           <label>Timeline frame<input id="motion-scene-frame" type="number" min="0" step="1"></label>
         </div>
+        <button type="button" id="motion-scene-mask-stack">Layer mask stack…</button>
         <details open><summary>Saved keys</summary><ul id="motion-scene-key-list"></ul></details>
         <form id="motion-scene-form">
           <div id="motion-scene-fields"></div>
@@ -244,6 +246,7 @@ const MotionStudio = (() => {
     </dialog>`)
     MotionControllerStudio.bind(change=>save(change,'edit_motion_controller'))
     el('open').addEventListener('click', open)
+    el('mask-stack').addEventListener('click',()=>MotionMaskStack.open(session.layer,videoFrame,el('mask-stack')))
     el('review').addEventListener('click',review)
     el('close').addEventListener('click',()=>{if(!session?.working) el('dialog').close()})
     el('dialog').addEventListener('cancel',event=>{if(session?.working)event.preventDefault()})
