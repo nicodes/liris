@@ -24,7 +24,8 @@ const EpisodeRenderStudio = (() => {
         <label class="episode-render-caption-toggle"><input name="master" type="checkbox" aria-describedby="episode-render-mastering-hint">Master full-program audio</label>
         <label>Maximum makeup gain (dB)<input name="makeup" type="number" value="24" min="0" max="30" step="any" required disabled></label>
         <label>AAC headroom (dB)<input name="headroom" type="number" value="0.5" min="0.5" max="6" step="any" required disabled aria-describedby="episode-render-mastering-hint"></label>
-        <p id="episode-render-mastering-hint">Uses the saved loudness and true-peak targets on the complete mix. The result can fall short when the gain limit or peak protection applies. More AAC headroom lowers the PCM peak ceiling. Verify the encoded MP4 separately.</p>
+        <label class="episode-render-caption-toggle"><input name="recovery" type="checkbox" disabled aria-describedby="episode-render-mastering-hint">Recover loudness lost to limiting</label>
+        <p id="episode-render-mastering-hint">Uses the saved loudness and true-peak targets on the complete mix. The result can fall short when the gain limit or peak protection applies. Recovery measures extra gain within the same makeup limit. More AAC headroom lowers the PCM peak ceiling. Verify the encoded MP4 separately.</p>
         <button type="submit">Queue approved cut</button>
       </form>
       <div id="episode-render-jobs" aria-label="Render jobs"></div>
@@ -68,6 +69,16 @@ const EpisodeRenderStudio = (() => {
       node('p',`PCM true peak ${unit(report.after_true_peak_dbtp,'dBTP')} · PCM ceiling ${report.pcm_ceiling_dbtp} dBTP (${report.aac_headroom_db ?? 0.5} dB AAC headroom)`),
       node('p',`Gain ${report.applied_gain_db.toFixed(1)} dB · limiter up to ${report.maximum_limiter_reduction_db.toFixed(1)} dB · final peak trim ${report.ceiling_trim_db.toFixed(2)} dB`))
     if (report.gain_capped) card.append(node('p','Requested makeup exceeded the selected limit.'))
+    if (report.limiter_recovery) {
+      const recovery = report.limiter_recovery
+      const result = {
+        unmeasurable:'Integrated loudness was unavailable.',
+        target_met:'The mastered PCM is within the loudness target.',
+        makeup_limit:'The makeup limit prevented reaching the target.',
+        target_unmet:'The bounded recovery pass did not reach the target.',
+      }[recovery.status]
+      card.append(node('p',`Limiter recovery · +${recovery.additional_gain_db.toFixed(2)} dB additional gain · ${recovery.dry_measurements} dry measurements. ${result}`))
+    }
     if (report.loudness_target_met===false) card.append(node('p','The mastered PCM remains outside the loudness target tolerance.'))
     if (report.loudness_target_met===null) card.append(node('p','Integrated loudness is unavailable for this program. Only peak protection was applied.'))
     if (report.input_full_scale_samples) card.append(node('p',`Postmix PCM already had ${report.input_full_scale_samples} full-scale samples. Check the mix for existing clipping.`))
@@ -262,6 +273,8 @@ const EpisodeRenderStudio = (() => {
     fields.makeup.disabled = false
     fields.makeup.value = job.mastering?.max_makeup_db ?? 24
     fields.headroom.disabled = false
+    fields.recovery.disabled = false
+    fields.recovery.checked = job.mastering?.recover_limiter_loss ?? false
     fields.headroom.value = Math.min(6, Math.ceil((prior + overshoot + 0.5) * 2) / 2)
     fields.filename.focus()
     el('status').textContent = 'Enter a new MP4 filename, review the settings, then queue the retry.'
@@ -318,6 +331,8 @@ const EpisodeRenderStudio = (() => {
           el('form').elements.master.checked=false
           el('form').elements.makeup.disabled=true
           el('form').elements.headroom.disabled=true
+          el('form').elements.recovery.disabled=true
+          el('form').elements.recovery.checked=false
         }
       }
     } catch (error) {
@@ -343,6 +358,7 @@ const EpisodeRenderStudio = (() => {
       el('form').reset()
       el('form').elements.makeup.disabled=true
       el('form').elements.headroom.disabled=true
+      el('form').elements.recovery.disabled=true
       packageJob = null
       el('jobs').replaceChildren()
       el('dialog').showModal()
@@ -352,6 +368,7 @@ const EpisodeRenderStudio = (() => {
     el('form').elements.master.addEventListener('change',event=>{
       el('form').elements.makeup.disabled=!event.target.checked
       el('form').elements.headroom.disabled=!event.target.checked
+      el('form').elements.recovery.disabled=!event.target.checked
     })
     el('form').addEventListener('submit',event=>{
       event.preventDefault()
@@ -360,6 +377,7 @@ const EpisodeRenderStudio = (() => {
       if (fields.master.checked) {
         input.mastering={max_makeup_db:fields.makeup.valueAsNumber}
         if (fields.headroom.valueAsNumber !== 0.5) input.mastering.aac_headroom_db=fields.headroom.valueAsNumber
+        if (fields.recovery.checked) input.mastering.recover_limiter_loss=true
       }
       request(input)
     })

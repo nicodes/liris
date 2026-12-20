@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fc9fb13aa9ed972d04d6a2e900f614cc0edc7323e9ccc97baa47e581d8969fc8 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4f5a55dd82953d1e298a02e65e209c6a95fabe76a7ead0c04a8c3f8da512e607 -->
 
 # Liris
 
@@ -457,6 +457,18 @@ liris video set-clip-label edit.json none video:cutaway --if-revision 5
 ```
 
 Labels belong to timed picture layers and individual waveform clips, including each member of a linked pair independently. Matching IDs carry a video or audio prefix. Results use frame ranges with exclusive ends and include sample positions for sound. Move and trim preserve labels, and split passes the label to both pieces. Labels affect timeline organization only, leaving grading and the saved mix unchanged.
+
+### Recover loudness lost to peak limiting
+
+On a new mastered job, opt into **Recover loudness lost to limiting**. If the initial gain and linked peak limiter leave the complete program too quiet, Liris measures a bounded set of extra gains within your existing makeup limit. It chooses an improvement when one is measured and then renders the final audio without changing your edit.
+
+```text
+liris video queue-episode-render episode.json --filename recovery.mp4 --if-revision 7 --mastering true --max-makeup-db 30 --recover-limiter-loss true
+liris video run-episode-render episode.json JOB_ID
+liris video verify-episode-delivery episode.json JOB_ID
+```
+
+Recovery is off by default. The job reports estimated baseline PCM loudness where measured, additional gain, number of dry measurements, and whether the mastered PCM met the target. When the cap or peak ceiling prevents reaching the target, the original settings are kept. Short and silent material still receives no inferred gain. Verify the encoded MP4 separately.
 
 ### Leave a project note
 

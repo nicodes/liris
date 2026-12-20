@@ -26,6 +26,7 @@ fn uses_default_aac_headroom(value: &f64) -> bool {
 }
 const QUANTIZATION_GUARD_DB: f64 = 0.02;
 const TARGET_TOLERANCE_LU: f64 = 1.0;
+const MIN_RECOVERY_DB: f64 = 0.05;
 const SAMPLE_RATE: f64 = 48_000.0;
 pub(super) const MAX_SAMPLES: u64 = 12 * 60 * 60 * 48_000;
 const BLOCK_FRAMES: usize = 240;
@@ -41,6 +42,8 @@ pub struct EpisodeMasteringOptions {
         skip_serializing_if = "uses_default_aac_headroom"
     )]
     pub aac_headroom_db: f64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recover_limiter_loss: bool,
 }
 
 impl Default for EpisodeMasteringOptions {
@@ -48,6 +51,7 @@ impl Default for EpisodeMasteringOptions {
         Self {
             max_makeup_db: DEFAULT_MAKEUP_DB,
             aac_headroom_db: DEFAULT_AAC_HEADROOM_DB,
+            recover_limiter_loss: false,
         }
     }
 }
@@ -65,15 +69,38 @@ impl EpisodeMasteringOptions {
 
     pub(super) fn policy(self, postmix: &str) -> String {
         let base = format!("{postmix}+{POLICY}:{:016x}", self.max_makeup_db.to_bits());
-        if uses_default_aac_headroom(&self.aac_headroom_db) {
+        let base = if uses_default_aac_headroom(&self.aac_headroom_db) {
             base
         } else {
             format!(
                 "{base}:aac-headroom:{:016x}",
                 self.aac_headroom_db.to_bits()
             )
+        };
+        if self.recover_limiter_loss {
+            format!("{base}:recover-limiter-loss-v1")
+        } else {
+            base
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryStatus {
+    Unmeasurable,
+    TargetMet,
+    MakeupLimit,
+    TargetUnmet,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LimiterRecoveryReport {
+    pub baseline_lufs_estimate: Option<f64>,
+    pub additional_gain_db: f64,
+    pub dry_measurements: u8,
+    pub status: RecoveryStatus,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -101,6 +128,8 @@ pub struct EpisodeMasteringReport {
     pub maximum_limiter_reduction_db: f64,
     pub ceiling_trim_db: f64,
     pub loudness_target_met: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limiter_recovery: Option<LimiterRecoveryReport>,
 }
 
 impl EpisodeMasteringReport {
@@ -123,6 +152,12 @@ impl EpisodeMasteringReport {
             && self.input_full_scale_samples <= samples.saturating_mul(2)
             && self.limiter_samples <= samples
             && self.applied_gain_db <= options.max_makeup_db
+            && self.limiter_recovery.is_some() == options.recover_limiter_loss
+            && self.limiter_recovery.as_ref().is_none_or(|recovery| {
+                recovery.dry_measurements <= 3
+                    && recovery.additional_gain_db >= 0.0
+                    && (self.requested_gain_db.is_some() || recovery.additional_gain_db == 0.0)
+            })
     }
 }
 
@@ -175,13 +210,18 @@ struct Reduction {
     max_db: f64,
 }
 
+enum PassOutput {
+    Measure,
+    Write,
+}
+
 fn passes(
     pcm: &Path,
     bytes: u64,
     gain: f64,
     sample_ceiling: Option<f64>,
-    target_lufs: f64,
-    target_peak: f64,
+    output: PassOutput,
+    targets: (f64, f64),
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<(EpisodeAudioReport, Reduction), String> {
     check_cancel(cancelled)?;
@@ -189,7 +229,10 @@ fn passes(
     if input.get_ref().metadata().map_err(io_error)?.len() != bytes || !bytes.is_multiple_of(4) {
         return Err("Episode mastering PCM does not match the pinned sample count".into());
     }
-    let mut output = BufWriter::new(File::options().write(true).open(pcm).map_err(io_error)?);
+    let mut output = matches!(output, PassOutput::Write)
+        .then(|| File::options().write(true).open(pcm).map(BufWriter::new))
+        .transpose()
+        .map_err(io_error)?;
     let mut current = [0; BLOCK_BYTES];
     let mut next = [0; BLOCK_BYTES];
     let mut remaining = bytes;
@@ -230,17 +273,64 @@ fn passes(
             }
             meter.frame(samples, 0);
         }
-        output.write_all(&current[..count]).map_err(io_error)?;
+        if let Some(output) = &mut output {
+            output.write_all(&current[..count]).map_err(io_error)?;
+        }
         std::mem::swap(&mut current, &mut next);
         count = next_count;
         current_cap = next_cap;
     }
     check_cancel(cancelled)?;
-    output.flush().map_err(io_error)?;
-    output.get_ref().sync_all().map_err(io_error)?;
+    if let Some(mut output) = output {
+        output.flush().map_err(io_error)?;
+        output.get_ref().sync_all().map_err(io_error)?;
+    }
     check_cancel(cancelled)?;
     reduction.max_db = -20.0 * minimum_gain.log10();
-    Ok((meter.report(target_lufs, target_peak), reduction))
+    Ok((meter.report(targets.0, targets.1), reduction))
+}
+
+fn select_recovery_gain(
+    original_gain_db: f64,
+    max_makeup_db: f64,
+    target_lufs: f64,
+    measure: &mut impl FnMut(f64) -> Result<(Option<f64>, bool), String>,
+) -> Result<(f64, Option<f64>, u8), String> {
+    if max_makeup_db - original_gain_db < MIN_RECOVERY_DB {
+        return Ok((original_gain_db, None, 0));
+    }
+    let (baseline, limited) = measure(original_gain_db)?;
+    let Some(level) =
+        baseline.filter(|level| limited && *level < target_lufs - TARGET_TOLERANCE_LU)
+    else {
+        return Ok((original_gain_db, baseline, 1));
+    };
+    let (capped, _) = measure(max_makeup_db)?;
+    let Some(capped) = capped else {
+        return Ok((original_gain_db, baseline, 2));
+    };
+    let distance = |lufs: f64| (target_lufs - lufs).abs();
+    let mut selected = (original_gain_db, level);
+    if distance(capped) + MIN_RECOVERY_DB < distance(level) {
+        selected = (max_makeup_db, capped);
+    }
+    let mut trials = 2;
+    if capped > target_lufs && capped - level > MIN_RECOVERY_DB {
+        let smaller = original_gain_db
+            + (max_makeup_db - original_gain_db) * (target_lufs - level) / (capped - level);
+        if smaller - original_gain_db >= MIN_RECOVERY_DB
+            && max_makeup_db - smaller >= MIN_RECOVERY_DB
+        {
+            let (lufs, _) = measure(smaller)?;
+            trials += 1;
+            if lufs.is_some_and(|candidate| {
+                distance(candidate) + MIN_RECOVERY_DB < distance(selected.1)
+            }) {
+                selected.0 = smaller;
+            }
+        }
+    }
+    Ok((selected.0, baseline, trials))
 }
 
 pub(super) fn master(
@@ -265,24 +355,62 @@ pub(super) fn master(
     }
     let ceiling = target_peak - options.aac_headroom_db;
     let requested_gain = before.integrated_lufs.map(|level| target_lufs - level);
-    let applied_gain = requested_gain.map_or(0.0, |gain| gain.min(options.max_makeup_db));
+    let original_gain = requested_gain.map_or(0.0, |gain| gain.min(options.max_makeup_db));
+    // Use the measured intersample crest when setting the linked sample ceiling.
+    let crest =
+        before
+            .true_peak_dbtp
+            .zip(before.sample_peak_dbfs)
+            .map_or(
+                1.0,
+                |(true_peak, sample)| amp((true_peak - sample).max(0.0)),
+            );
+    let sample_ceiling = Some(amp(ceiling) / crest);
+    let (applied_gain, baseline, dry_measurements) = if options.recover_limiter_loss
+        && requested_gain.is_some()
+        && (before.sample_peak_dbfs.unwrap_or(f64::NEG_INFINITY) + original_gain
+            > ceiling - 20.0 * crest.log10())
+    {
+        select_recovery_gain(
+            original_gain,
+            options.max_makeup_db,
+            target_lufs,
+            &mut |gain| {
+                let (estimated, reduction) = passes(
+                    pcm,
+                    bytes,
+                    amp(gain),
+                    sample_ceiling,
+                    PassOutput::Measure,
+                    (target_lufs, target_peak),
+                    cancelled,
+                )?;
+                let required_trim = estimated
+                    .true_peak_dbtp
+                    .filter(|peak| *peak > ceiling)
+                    .map_or(0.0, |peak| ceiling - peak - QUANTIZATION_GUARD_DB);
+                // An additive trim estimates broad-band loudness. The actual PCM
+                // meter below still accounts for quantization and gate crossings.
+                Ok((
+                    estimated.integrated_lufs.map(|lufs| lufs + required_trim),
+                    reduction.samples > 0,
+                ))
+            },
+        )?
+    } else {
+        (original_gain, None, 0)
+    };
     let (mut after, reduction) =
         if applied_gain.abs() < 1e-9 && before.true_peak_dbtp.is_none_or(|peak| peak <= ceiling) {
             (before.clone(), Reduction::default())
         } else {
-            // The measured crest between samples guides the first pass. A
-            // separate oversampled check of the rendered result is authoritative.
-            let crest = before.true_peak_dbtp.zip(before.sample_peak_dbfs).map_or(
-                1.0,
-                |(true_peak, sample)| amp((true_peak - sample).max(0.0)),
-            );
             passes(
                 pcm,
                 bytes,
                 amp(applied_gain),
-                Some(amp(ceiling) / crest),
-                target_lufs,
-                target_peak,
+                sample_ceiling,
+                PassOutput::Write,
+                (target_lufs, target_peak),
                 cancelled,
             )?
         };
@@ -294,8 +422,8 @@ pub(super) fn master(
             bytes,
             amp(trim),
             None,
-            target_lufs,
-            target_peak,
+            PassOutput::Write,
+            (target_lufs, target_peak),
             cancelled,
         )?;
         if after.true_peak_dbtp.is_some_and(|peak| peak > ceiling) {
@@ -303,6 +431,27 @@ pub(super) fn master(
         }
     }
     check_cancel(cancelled)?;
+    let loudness_target_met = after
+        .integrated_lufs
+        .map(|value| (value - target_lufs).abs() <= TARGET_TOLERANCE_LU);
+    let limiter_recovery = options.recover_limiter_loss.then(|| LimiterRecoveryReport {
+        baseline_lufs_estimate: baseline,
+        additional_gain_db: applied_gain - original_gain,
+        dry_measurements,
+        status: match loudness_target_met {
+            None => RecoveryStatus::Unmeasurable,
+            Some(true) => RecoveryStatus::TargetMet,
+            Some(false)
+                if after
+                    .integrated_lufs
+                    .is_some_and(|level| level < target_lufs)
+                    && options.max_makeup_db - applied_gain < MIN_RECOVERY_DB =>
+            {
+                RecoveryStatus::MakeupLimit
+            }
+            Some(false) => RecoveryStatus::TargetUnmet,
+        },
+    });
     Ok(EpisodeMasteringReport {
         samples,
         target_lufs,
@@ -321,9 +470,8 @@ pub(super) fn master(
         limiter_samples: reduction.samples,
         maximum_limiter_reduction_db: reduction.max_db,
         ceiling_trim_db: trim,
-        loudness_target_met: after
-            .integrated_lufs
-            .map(|value| (value - target_lufs).abs() <= TARGET_TOLERANCE_LU),
+        loudness_target_met,
+        limiter_recovery,
     })
 }
 
@@ -344,6 +492,86 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
         }
+    }
+
+    #[test]
+    fn recovery_attempts_are_bounded_keep_the_cap_and_select_the_closest_measurement() {
+        let mut gains = Vec::new();
+        let selection = select_recovery_gain(20.0, 30.0, -18.0, &mut |gain| {
+            gains.push(gain);
+            Ok((Some(-22.0 + 0.8 * (gain - 20.0)), true))
+        })
+        .unwrap();
+        assert_eq!(gains, vec![20.0, 30.0, 25.0]);
+        assert_eq!(selection, (25.0, Some(-22.0), 3));
+
+        let selection = select_recovery_gain(24.0, 30.0, -18.0, &mut |gain| {
+            Ok((Some(-30.0 + 0.5 * (gain - 24.0)), true))
+        })
+        .unwrap();
+        assert_eq!(selection, (30.0, Some(-30.0), 2));
+        assert_eq!(
+            select_recovery_gain(30.0, 30.0, -18.0, &mut |_| {
+                unreachable!("a gain already at the cap needs no assessment");
+            })
+            .unwrap(),
+            (30.0, None, 0)
+        );
+        assert_eq!(
+            select_recovery_gain(24.0, 30.0, -18.0, &mut |_| { Ok((Some(-22.0), false)) }).unwrap(),
+            (24.0, Some(-22.0), 1)
+        );
+    }
+
+    #[test]
+    fn recovery_dry_measurement_is_read_only_including_on_cancellation() {
+        let pcm = Scratch::file();
+        let frames = tone(24_000, 12_000.0);
+        let original = encode(&frames);
+        std::fs::write(&pcm.0, &original).unwrap();
+        let bytes = original.len() as u64;
+        let (dry, _) = passes(
+            &pcm.0,
+            bytes,
+            3.0,
+            Some(0.6),
+            PassOutput::Measure,
+            (-18.0, -1.0),
+            &mut || false,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&pcm.0).unwrap(), original);
+        let mut checks = 0;
+        assert!(
+            passes(
+                &pcm.0,
+                bytes,
+                3.0,
+                Some(0.6),
+                PassOutput::Measure,
+                (-18.0, -1.0),
+                &mut || {
+                    checks += 1;
+                    checks > 4
+                }
+            )
+            .unwrap_err()
+            .contains("cancelled")
+        );
+        assert_eq!(std::fs::read(&pcm.0).unwrap(), original);
+        let (written, _) = passes(
+            &pcm.0,
+            bytes,
+            3.0,
+            Some(0.6),
+            PassOutput::Write,
+            (-18.0, -1.0),
+            &mut || false,
+        )
+        .unwrap();
+        assert_eq!(written.integrated_lufs, dry.integrated_lufs);
+        assert_eq!(written.true_peak_dbtp, dry.true_peak_dbtp);
+        assert_ne!(std::fs::read(&pcm.0).unwrap(), original);
     }
 
     #[test]
@@ -519,8 +747,8 @@ mod tests {
                 original.len() as u64,
                 0.8,
                 None,
-                -18.,
-                -1.,
+                PassOutput::Write,
+                (-18., -1.),
                 &mut || {
                     calls += 1;
                     calls >= 12
