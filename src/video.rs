@@ -3,6 +3,7 @@ pub(crate) mod animation_exchange;
 pub(crate) mod captions;
 pub(crate) mod clip_labels;
 pub(crate) mod compositions;
+pub(crate) mod controller;
 pub(crate) mod episode;
 pub(crate) mod episode_audio;
 pub(crate) mod episode_delivery;
@@ -139,6 +140,8 @@ pub(super) const VERBS: &[&str] = &[
     "export-render",
     "remove-render",
     "read-motion",
+    "read-motion-controllers",
+    "edit-motion-controller",
     "set-mask-key",
     "set-depth-key",
     "set-camera-key",

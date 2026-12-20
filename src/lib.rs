@@ -329,6 +329,9 @@ use timeline::captions::CaptionTracks;
 pub use timeline::captions::{
     CaptionFormat, MAX_CAPTION_BYTES, MAX_CAPTION_CUES, MAX_CAPTION_TEXT, MAX_CAPTION_TRACKS,
 };
+pub use timeline::controller::{
+    MAX_CONTROLLER_COORDINATE, MAX_CONTROLLER_KEYS, MAX_CONTROLLER_LINKS, MAX_MOTION_CONTROLLERS,
+};
 pub use timeline::markers::{
     MAX_TIMELINE_MARKERS, TimelineMarker, TimelineMarkerEdit, TimelineMarkerKind,
     TimelineMarkerPatch,
@@ -407,6 +410,7 @@ pub struct Document {
     multicam_frame: Option<timeline::multicam::RenderedFrame>,
     motion_scene: Option<Arc<timeline::motion_scene::MotionScene>>,
     motion_frame: Option<timeline::motion_scene::MotionFrame>,
+    motion_controllers: Option<Arc<timeline::controller::Controllers>>,
     expressions: Arc<std::collections::BTreeMap<String, timeline::expression::LayerExpressions>>,
     level_controls: Arc<std::collections::BTreeMap<String, LevelControl>>,
     draw_perspective: Option<DrawPerspective>,
@@ -502,6 +506,8 @@ struct DocumentData {
     multicam: Option<timeline::multicam::Multicam>,
     #[serde(default, deserialize_with = "present")]
     motion_scene: Option<timeline::motion_scene::MotionScene>,
+    #[serde(default)]
+    motion_controllers: Option<timeline::controller::Controllers>,
     #[serde(default)]
     expressions: std::collections::BTreeMap<String, timeline::expression::LayerExpressions>,
     #[serde(default)]
@@ -745,6 +751,7 @@ impl DocumentData {
             multicam_frame: None,
             motion_scene: data.motion_scene.map(Arc::new),
             motion_frame: None,
+            motion_controllers: data.motion_controllers.map(Arc::new),
             expressions: Arc::new(data.expressions),
             level_controls: Arc::new(data.level_controls),
             draw_perspective: data.draw_perspective,
@@ -853,6 +860,8 @@ struct DocumentView<'a> {
     multicam: Option<&'a timeline::multicam::Multicam>,
     #[serde(skip_serializing_if = "Option::is_none")]
     motion_scene: Option<&'a timeline::motion_scene::MotionScene>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    motion_controllers: Option<&'a timeline::controller::Controllers>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     expressions: &'a std::collections::BTreeMap<String, timeline::expression::LayerExpressions>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1695,6 +1704,9 @@ enum Change {
         property: Option<KeyProperty>,
     },
     SetMotionPath(timeline::MotionPathEdit),
+    EditMotionController {
+        edit: timeline::controller::ControllerEdit,
+    },
     SetGuide {
         id: String,
         guide: bool,
@@ -2305,6 +2317,7 @@ impl Change {
             | Self::EditDepthPhoto { .. }
             | Self::EditPhotoDimensions { .. }
             | Self::EditMotion { .. }
+            | Self::EditMotionController { .. }
             | Self::EditExpression { .. }
             | Self::EditLayerComps { .. }
             | Self::ObjectBlend { .. }
@@ -2379,6 +2392,7 @@ impl Document {
             episode: None,
             multicam: None,
             motion_scene: None,
+            motion_controllers: None,
             expressions: Default::default(),
             level_controls: Default::default(),
             draw_perspective: None,
@@ -2673,6 +2687,7 @@ impl Document {
         candidate.validate_captions()?;
         candidate.validate_multicam()?;
         candidate.validate_motion()?;
+        candidate.validate_motion_controllers()?;
         candidate.validate_level_controls()?;
         candidate.validate_draw_perspective()?;
         candidate.validate_artwork_guides()?;
@@ -2778,6 +2793,7 @@ impl Document {
             episode: self.episode.as_deref().map(|episode| episode.view(false)),
             multicam: self.multicam.as_deref(),
             motion_scene: self.motion_scene.as_deref(),
+            motion_controllers: self.motion_controllers.as_deref(),
             expressions: &self.expressions,
             level_controls: &self.level_controls,
             draw_perspective: self.draw_perspective.as_ref(),
@@ -3393,6 +3409,7 @@ impl Document {
                 layer.id = new_id.clone();
                 self.append(layer)?;
                 self.copy_linked_level_state(&id, &new_id);
+                self.copy_motion_controller_link(&id, &new_id);
             }
             Change::Reorder { id, index } => {
                 self.require_root_layer(&id, "reorder")?;
@@ -3676,6 +3693,7 @@ impl Document {
                 property,
             } => self.remove_key(&id, frame, property)?,
             Change::SetMotionPath(edit) => self.set_motion_path(edit)?,
+            Change::EditMotionController { edit } => self.edit_motion_controller(edit)?,
             Change::SetGuide { id, guide } => self.set_guide(&id, guide)?,
             Change::DetachMotionGuide { id, from } => self.detach_motion_guide(&id, from)?,
             Change::ClearMotionPath { id, from } => self.clear_motion_path(&id, from)?,
@@ -3883,6 +3901,9 @@ impl Document {
 
     fn delete_layer(&mut self, id: &str) -> Result<(), String> {
         self.require_root_layer(id, "delete")?;
+        if self.motion_controlled_layer(id) {
+            return Err("Detach the layer from its motion controller before deleting it.".into());
+        }
         if self.has_linked_audio(id) {
             return Err(format!("layer {id:?} has linked audio; unlink it first"));
         }
@@ -3977,6 +3998,7 @@ impl Document {
             self.validate_captions()?;
             self.validate_multicam()?;
             self.validate_motion()?;
+            self.validate_motion_controllers()?;
             self.validate_expressions()?;
             self.validate_symbols()?;
             self.validate_draw_scenes()?;

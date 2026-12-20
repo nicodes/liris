@@ -34,6 +34,7 @@ pub(crate) mod multicam;
 pub(crate) mod saved_tracks;
 pub(crate) mod symbols;
 pub use saved_tracks::{VIDEO_MAX_TRACKS_PER_KIND, VIDEO_TRACK_MAX_NAME_CHARS};
+pub(crate) mod controller;
 pub(crate) mod expression;
 mod motion_path;
 pub(crate) mod motion_scene;
@@ -926,6 +927,7 @@ impl Document {
         right.id = new_id.clone();
         self.append(right)?;
         self.copy_linked_level_state(id, &new_id);
+        self.copy_motion_controller_link(id, &new_id);
         self.split_linked_audio(index, frame, &new_id)?;
         self.layers[index].span = Some(LayerSpan {
             start: span.start,
@@ -1180,6 +1182,7 @@ impl Document {
                 }
             }
         }
+        evaluated.evaluate_motion_controllers(frame)?;
         evaluated.evaluate_multicam(frame)?;
         evaluated.evaluate_motion(frame);
         evaluated.apply_sculpt_physics_frame(frame)?;

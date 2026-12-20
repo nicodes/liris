@@ -117,6 +117,7 @@ const MotionStudio = (() => {
     el('controls').disabled=readonly || session.working || busy
     el('review').hidden=!readonly
     el('review').disabled=session.working
+    MotionControllerStudio.sync(session, readonly || session.working || busy)
     el('status').textContent=readonly ? `Project changed to revision ${doc.revision}. Review before editing.` : session.message || ''
   }
 
@@ -130,13 +131,14 @@ const MotionStudio = (() => {
       const result=await request(target)
       if (session!==current || current.read!==serial || stale()) return
       current.sample=result.motion.sample
+      current.controllers=result.motion_controllers?.sample
       render()
     } catch (error) {
       if (session===current && current.read===serial) report(error.message)
     }
   }
 
-  async function save(change) {
+  async function save(change, op='edit_motion') {
     if (!session || stale() || busy || session.working) return
     const current=session
     current.working=true
@@ -144,10 +146,10 @@ const MotionStudio = (() => {
     report('')
     sync()
     try {
-      if (await apply([{op:'edit_motion',edit:change}],current.revision,report) && session===current) {
+      if (await apply([{op,edit:change}],current.revision,report) && session===current) {
         current.revision=doc.revision
         current.draft={}
-        current.message='Motion edit saved.'
+        current.message=op==='edit_motion_controller'?'Controller edit saved.':'Motion edit saved.'
         await readSample()
       }
     } finally {
@@ -200,6 +202,7 @@ const MotionStudio = (() => {
     seekVideo(frame)
     session.draft={}
     session.sample=null
+    session.controllers=null
     report('')
     render()
     void readSample()
@@ -237,7 +240,9 @@ const MotionStudio = (() => {
           </div>
         </form>
       </fieldset>
+      ${MotionControllerStudio.markup()}
     </dialog>`)
+    MotionControllerStudio.bind(change=>save(change,'edit_motion_controller'))
     el('open').addEventListener('click', open)
     el('review').addEventListener('click',review)
     el('close').addEventListener('click',()=>{if(!session?.working) el('dialog').close()})
@@ -285,7 +290,7 @@ const MotionStudio = (() => {
   }
 
   function paint(art,board) {
-    if (!enabled() || !(doc.motion_scene || doc.expressions)) {
+    if (!enabled() || !(doc.motion_scene || doc.expressions || Object.keys(doc.motion_controllers?.links || {}).length)) {
       if (view) URL.revokeObjectURL(view.url)
       nextView=view=null
       return false
@@ -305,4 +310,133 @@ const MotionStudio = (() => {
   }
 
   return {bind,sync,paint}
+})()
+
+const MotionControllerStudio = (() => {
+  const el = name => $('#motion-controller-' + name)
+  let activeSession, shownFrame, shownTrack, shownRevision
+
+  function markup() {
+    return `<details id="motion-controller-panel">
+      <summary>Transform controllers</summary>
+      <p>Move attached artwork together. Controllers are invisible and translate in composition pixels.</p>
+      <fieldset id="motion-controller-box">
+        <form id="motion-controller-create">
+          <label>New controller ID<input name="id" pattern="[A-Za-z][A-Za-z0-9_\\-]{0,63}" required maxlength="64"></label>
+          <button type="submit">Add controller</button>
+        </form>
+        <label>Controller<select id="motion-controller-track"></select></label>
+        <form id="motion-controller-key">
+          <p id="motion-controller-frame"></p>
+          <div class="motion-scene-fields">
+            <label>Controller X (px)<input name="x" type="number" step="any" min="-1000000" max="1000000" required></label>
+            <label>Controller Y (px)<input name="y" type="number" step="any" min="-1000000" max="1000000" required></label>
+            <label>Controller interpolation<select name="interpolation"><option value="linear">Linear</option><option value="hold">Hold</option></select></label>
+          </div>
+          <div class="motion-scene-actions">
+            <button type="submit">Save controller key</button>
+            <button type="button" id="motion-controller-delete-key">Remove controller key</button>
+            <button type="button" id="motion-controller-delete">Remove controller</button>
+          </div>
+          <p id="motion-controller-frames"></p>
+        </form>
+        <label>Attach picture layer<select id="motion-controller-picture"></select></label>
+        <small>Attachment keeps the current frame in place. Detaching keeps this frame's offset and removes the controller's motion from other frames.</small>
+        <div class="motion-scene-actions">
+          <button type="button" id="motion-controller-attach">Attach layer</button>
+          <button type="button" id="motion-controller-detach">Detach layer</button>
+        </div>
+        <p id="motion-controller-links"></p>
+      </fieldset>
+    </details>`
+  }
+
+  function options(select, rows, label) {
+    const next = rows.length ? rows.map(([id, title])=>new Option(title,id)) : [new Option(label,'')]
+    if (next.length===select.options.length && next.every((item,i)=>
+      item.value===select.options[i].value && item.text===select.options[i].text)) return
+    const previous=select.value
+    select.replaceChildren(...next)
+    if (next.some(option=>option.value===previous)) select.value=previous
+  }
+
+  function sync(session, disabled) {
+    if (session!==activeSession) {
+      el('panel').open=false
+      activeSession=session
+      shownFrame=shownTrack=shownRevision=undefined
+      el('create').reset()
+    }
+    el('box').disabled=disabled
+    const {tracks={},links={}}=doc.motion_controllers || {}
+    const ids=Object.keys(tracks)
+    const track=el('track'), picture=el('picture')
+    options(track,ids.map(id=>[id,id]),'No controllers')
+    const grouped=new Set((doc.groups || []).flatMap(group=>group.members))
+    const layers=doc.layers.filter(layer=>Object.hasOwn(links,layer.id) || (
+      !grouped.has(layer.id) && !layer.adjustment && !layer.instance && !layer.guide &&
+      !layer.transform && !layer.envelope && !layer.keep_area && !(doc.motion_scene?.layers?.[layer.id]?.depth?.length) &&
+      !Object.hasOwn(doc.expressions || {},layer.id) && !layer.keyframes?.some(key=>
+        key.rotation!==undefined || key.scale_x!==undefined || key.scale_y!==undefined ||
+        key.anchor_x!==undefined || key.anchor_y!==undefined || key.motion_path)
+    ))
+    options(picture,layers.map(layer=>[layer.id,layer.name||layer.id]),'No eligible layers')
+    const id=track.value
+    const selected=layers.find(layer=>layer.id===picture.value)
+    const link=Object.hasOwn(links,picture.value) ? links[picture.value] : null
+    const targets=Object.keys(links).filter(layer=>links[layer].controller===id)
+    const keys=tracks[id]?.keys || []
+    const key=keys.find(key=>key.frame===videoFrame)
+    const sampled=session.controllers?.frame===videoFrame ? session.controllers.tracks[id] : null
+    const form=el('key')
+    form.hidden=!id
+    el('frame').textContent=`Controller key at frame ${videoFrame}`
+    el('frames').textContent=keys.length ? 'Saved frames ' + keys.map(key=>key.frame).join(', ') : 'No saved keys. The controller starts at (0, 0).'
+    el('links').textContent=link ? `${selected?.name || picture.value} is attached to ${link.controller}.`
+      : targets.length ? `Attached layers ${targets.join(', ')}` : ''
+    el('delete-key').disabled=!key
+    el('delete').disabled=!id || Boolean(targets.length)
+    el('attach').disabled=!id || !selected || Boolean(link) || itemLocked(selected)
+    el('detach').disabled=!link || !selected || itemLocked(selected)
+    if ((sampled || key || !keys.length) &&
+        (shownTrack!==id || shownFrame!==videoFrame || shownRevision!==doc.revision)) {
+      const [x,y]=key?.position || sampled || [0,0]
+      form.elements.x.value=x
+      form.elements.y.value=y
+      form.elements.interpolation.value=key?.interpolation || 'linear'
+      shownTrack=id
+      shownFrame=videoFrame
+      shownRevision=doc.revision
+    }
+  }
+
+  function bind(save) {
+    const controls=()=>sync(activeSession,el('box').disabled)
+    el('track').addEventListener('change',controls)
+    el('picture').addEventListener('change',controls)
+    el('create').addEventListener('submit', async event=>{
+      event.preventDefault()
+      const form=event.currentTarget, id=form.elements.id.value
+      await save({kind:'add',id})
+      if (Object.hasOwn(doc.motion_controllers?.tracks || {},id)) {
+        el('track').value=id
+        form.reset()
+        controls()
+      }
+    })
+    el('key').addEventListener('submit',event=>{
+      event.preventDefault()
+      const fields=event.currentTarget.elements
+      void save({kind:'set_key',id:el('track').value,key:{
+        frame:videoFrame,position:[fields.x.valueAsNumber,fields.y.valueAsNumber],
+        interpolation:fields.interpolation.value,
+      }})
+    })
+    el('delete').addEventListener('click',()=>save({kind:'remove',id:el('track').value}))
+    el('delete-key').addEventListener('click',()=>save({kind:'remove_key',id:el('track').value,frame:videoFrame}))
+    el('attach').addEventListener('click',()=>save({kind:'attach',id:el('track').value,layer:el('picture').value,frame:videoFrame}))
+    el('detach').addEventListener('click',()=>save({kind:'detach',layer:el('picture').value,frame:videoFrame}))
+  }
+
+  return {markup,bind,sync}
 })()

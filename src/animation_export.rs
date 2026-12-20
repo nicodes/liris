@@ -243,6 +243,7 @@ fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) 
     // These evaluated controls can change even when ordinary layer keys hold.
     if !document.expressions.is_empty()
         || document.motion_scene.is_some()
+        || document.has_animated_motion_controller_links()
         || document.multicam.is_some()
     {
         changes.fill(true);

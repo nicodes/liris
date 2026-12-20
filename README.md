@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 22f05ef851c47b529366f282580c61d36795238a0478928a2ee2a809b4142719 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: eccd1d55999a909ce86caf6bad0d161e89d09f2f9ecd556b44ddc34d11a40fc4 -->
 
 # Liris
 
@@ -692,6 +692,23 @@ liris docs read-range inventory.json parts A2:B12 --if-revision 10
 ```
 
 The grid uses Excel's 1900 serial system with the historical serial 60 displayed as February 29, 1900. Unsupported serial dates show a diagnostic. Workbooks using the 1904 epoch are refused. XLSX preserves supported fixed decimal and date/time patterns, including formatting on empty cells. Unsupported imported styles, such as elapsed hours or multi-section masks, are retained for XLSX exchange. Liris shows the raw value with a warning until you replace or clear the style. CSV and TSV carry cell values without formatting.
+
+### Move picture layers with a transform controller
+
+In **Video → Motion effects → Transform controllers**, add a controller with a short ID. Save horizontal and vertical positions at zero-based timeline frames, then attach each picture layer at the frame you want to preserve. The controller never appears in the frame. Later key edits move every attached layer while preserving its independent position and opacity keys.
+
+```text
+liris video edit-motion-controller cut.json '{"kind":"add","id":"slide"}' --if-revision 1
+liris video edit-motion-controller cut.json '{"kind":"set_key","id":"slide","key":{"frame":0,"position":[0,0]}}' --if-revision 2
+liris video edit-motion-controller cut.json '{"kind":"set_key","id":"slide","key":{"frame":10,"position":[40,0]}}' --if-revision 3
+liris video edit-motion-controller cut.json '{"kind":"attach","id":"slide","layer":"label","frame":0}' --if-revision 4
+liris video read-motion-controllers cut.json --frame 6 --if-revision 5
+liris video edit-motion-controller cut.json '{"kind":"detach","layer":"label","frame":6}' --if-revision 5
+```
+
+Attach records the controller's position at that frame as the offset origin. Future edits to the controller can change where the picture appears at that frame. Detach keeps the current offset as a constant across the child's keys. The detached picture can move differently on other frames. Undo reverses the edit.
+
+Use one composition and ungrouped 2D layers. Depth, scale, rotation, envelopes, expressions, and motion paths require detaching the layer first. Duplicate and Split retain the controller link. Detach before deleting a linked layer or removing its controller. Export finished frames or a movie to preserve the visible motion. Editable timeline exchange and vector Lottie refuse projects with controllers.
 
 ### Leave a project note
 

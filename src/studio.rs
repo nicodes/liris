@@ -757,6 +757,7 @@ pub(super) fn help() -> Value {
         "preview":"GET [PROJECT_PREFIX]/motion.png?revision=N&frame=N",
         "edits":"POST [PROJECT_PREFIX]/apply with edit_motion",
         "supports":crate::video::motion_scene::describe("set-mask-key"),
+        "motion_controllers":crate::video::controller::describe("edit-motion-controller"),
     });
     help["photo_development"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-development",
@@ -3960,10 +3961,14 @@ impl Studio {
             .document
             .inspect_motion(frame)
             .map_err(render_error)?;
-        Ok(json_reply(
-            StatusCode::OK,
-            json!({"revision":revision,"motion":motion}),
-        ))
+        let mut data = json!({"revision":revision,"motion":motion});
+        if snapshot.document.has_motion_controllers() {
+            data["motion_controllers"] = snapshot
+                .document
+                .inspect_motion_controllers(frame)
+                .map_err(render_error)?;
+        }
+        Ok(json_reply(StatusCode::OK, data))
     }
 
     fn export_beat(

@@ -361,6 +361,13 @@ impl Document {
         })
     }
 
+    pub(crate) fn has_motion_depth(&self, id: &str) -> bool {
+        self.motion_scene
+            .as_ref()
+            .and_then(|scene| scene.layers.get(id))
+            .is_some_and(|effects| !effects.depth.is_empty())
+    }
+
     pub(crate) fn validate_motion(&self) -> Result<(), String> {
         let Some(scene) = &self.motion_scene else {
             return Ok(());
@@ -525,6 +532,9 @@ impl Document {
     }
 
     pub(crate) fn require_no_motion_exchange(&self) -> Result<(), String> {
+        if self.motion_controllers.is_some() {
+            return Err("Editable exchange cannot preserve motion controllers. Render finished frames or a movie.".into());
+        }
         if self.motion_scene.is_some() {
             Err("editable exchange cannot preserve animated picture masks, track mattes, or the camera and light rig. Render finished frames or a movie.".into())
         } else {

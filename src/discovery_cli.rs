@@ -329,7 +329,11 @@ const STUDIO_LINKS: &[StudioLink] = &[
     ),
     StudioLink::new(
         &[Video],
-        &["read-motion"],
+        &[
+            "read-motion",
+            "read-motion-controllers",
+            "edit-motion-controller",
+        ],
         "motion-effects",
         "Motion effects",
     ),

@@ -504,6 +504,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| video::multicam::describe(verb))
             .or_else(|| video::window_link::describe(verb))
             .or_else(|| video::motion_scene::describe(verb))
+            .or_else(|| video::controller::describe(verb))
             .or_else(|| video::expression::describe(verb))
             .or_else(|| video::animation_exchange::describe(verb))
     {
@@ -5597,6 +5598,9 @@ fn read_snapshot(
             Workspace::Sculpt => sculpt_cli::export(&snapshot, args),
             Workspace::Docs => docs_cli::export(&snapshot, args),
             Workspace::Photo => photo::export(&snapshot, args),
+            Workspace::Video if snapshot.document.has_motion_controllers() => {
+                Err("Video SVG export cannot preserve motion controllers. Render an explicit frame instead.".into())
+            }
             _ => canvas::export(&snapshot, args),
         };
     }
@@ -6171,6 +6175,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Video && video::expression::VERBS.contains(&op.as_str()) {
         return video::expression::run(&op, &project, &input);
+    }
+    if workspace == Workspace::Video && video::controller::VERBS.contains(&op.as_str()) {
+        return video::controller::run(&project, &op, &input);
     }
     if workspace == Workspace::Video && video::motion_scene::VERBS.contains(&op.as_str()) {
         return video::motion_scene::run(&op, &project, &input);
