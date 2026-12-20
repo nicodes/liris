@@ -8,6 +8,7 @@ const SlideMedia=(()=>{
     <p id="slide-media-status" role="status"></p><p id="slide-media-error" role="alert" hidden></p>
     <div class="master-editor-grid"><section aria-label="Slide artwork">
       <img id="slide-media-preview" alt="Saved slide artwork" hidden>
+      <p id="slide-media-preview-status" role="status" hidden></p>
       <label>Object stack<select id="slide-media-object"></select></label>
       <div class="master-editor-toolbar"><button id="slide-media-back">Send backward</button><button id="slide-media-front">Bring forward</button><button id="slide-media-remove">Remove selected</button></div>
     </section><section aria-label="Media controls">
@@ -64,10 +65,16 @@ const SlideMedia=(()=>{
             <label><input id="slide-media-track-total" type="checkbox"> Keep table width</label>
             <div class="master-editor-toolbar">
               <button type="submit">Resize track</button>
+              <button type="button" id="slide-media-track-insert-before">Insert before</button>
               <button type="button" id="slide-media-track-insert">Insert after</button>
               <button type="button" id="slide-media-track-remove">Delete track</button>
             </div>
           </form>
+          <div class="master-editor-fields">
+            <label>First track<select id="slide-media-track-range-first"></select></label>
+            <label>Last track<select id="slide-media-track-range-last"></select></label>
+          </div>
+          <button type="button" id="slide-media-track-distribute">Distribute tracks</button>
         </details>
       </div>
       </details><details><summary>Chart data</summary>
@@ -139,6 +146,15 @@ const SlideMedia=(()=>{
       q('track-total').disabled=axis!=='column'||trackIndex===tracks.length-1
       if(q('track-total').disabled) q('track-total').checked=false
       q('track-remove').disabled=tracks.length<=1
+      const first=q('track-range-first'), last=q('track-range-last')
+      if(first.options.length!==tracks.length) {
+        for(const control of [first,last]) {
+          control.replaceChildren(...tracks.map((_,i)=>new Option(String(i+1),String(i))))
+        }
+        put('track-range-first',0)
+        put('track-range-last',tracks.length-1)
+      }
+      q('track-distribute').disabled=Number(first.value)>=Number(last.value)
     }
     function cellFields() {
       const table=tableObject()
@@ -189,20 +205,43 @@ const SlideMedia=(()=>{
       q('chart').querySelector('button').textContent=chart?'Save chart data':'Add new chart'
       tableFields()
     }
+    const previewStatus=message=>{
+      const status=q('preview-status')
+      status.textContent=message
+      status.hidden=!message
+    }
+    async function preview(active,signal) {
+      const target=q('preview')
+      const url=active.prefix+'/slide.png?'+new URLSearchParams({revision:active.revision,id:active.slide})
+      try {
+        await SlidePreviews.show(target,url,{signal,priority:2,retry:true})
+        if (!current(active) || signal.aborted || api.snapshot().revision!==active.revision) return
+        target.hidden=false
+        previewStatus('')
+      } catch(error) {
+        if (current(active) && !signal.aborted && api.snapshot().revision===active.revision
+          && error.name!=='AbortError') previewStatus(error.message)
+      }
+    }
     async function load(id) {
       controller?.abort();controller=new AbortController()
       const active={prefix:api.prefix(),slide:api.slide(),revision:api.snapshot().revision,objects:[]}
       state=active;stop();q('status').textContent='Loading saved slide…'
+      q('preview').hidden=true
+      q('preview').removeAttribute('src')
+      previewStatus('')
+      const signal=controller.signal
       try {
         const query=new URLSearchParams({revision:active.revision,slide:active.slide})
-        const read=await api.request(active.prefix+'/slide-media?'+query,{signal:controller.signal})
+        const read=await api.request(active.prefix+'/slide-media?'+query,{signal})
         if (!current(active)) return
         active.objects=read.objects;active.ready=true
         q('object').replaceChildren(new Option('New object',''),...active.objects.map(item=>new Option(item.name||item.id,item.id)))
         put('object',active.objects.some(item=>item.id===id)?id:'')
         q('status').textContent=`Revision ${read.revision} · ${read.objects.length} objects`
-        q('preview').src=active.prefix+'/slide.png?'+new URLSearchParams({revision:active.revision,id:active.slide})
-        q('preview').hidden=false;fields()
+        fields()
+        if (api.snapshot().revision===active.revision) preview(active,signal)
+        else previewStatus('The saved slide changed. Reload to see its preview.')
       } catch(error) {
         if (current(active)) {q('preview').hidden=true;q('status').textContent='Reload the saved slide to continue.';stop(error.message)}
       }
@@ -233,7 +272,6 @@ const SlideMedia=(()=>{
     dialog.addEventListener('close',()=>{controller?.abort();q('preview').removeAttribute('src');document.getElementById('open-slide-media').focus({preventScroll:true})})
     el('reload','click',async()=>{try{await api.reload();if(dialog.open) await load(value('object'))}catch(error){stop(error.message)}})
     el('object','change',()=>{tableCell=[0,0];trackIndex=0;fields()})
-    el('preview','error',()=>{if(dialog.open&&!q('preview').hidden)stop('Saved preview is unavailable for this revision.')})
     for(const action of ['undo','redo']) el(action,'click',()=>update(()=>action))
     el('remove','click',()=>{if(selected()) update(()=>({kind:'remove-object',id:value('object')}),'')})
     for(const [button,offset] of [['back',-1],['front',1]]) el(button,'click',()=>{
@@ -284,13 +322,28 @@ const SlideMedia=(()=>{
     el('track-index','change',()=>{trackIndex=Number(value('track-index'));trackFields()})
     submit('table-tracks',()=>tableEdit([{op:'resize-track',axis:value('track-axis'),index:trackIndex,
       size:Number(value('track-size')),keep_total:!q('track-total').disabled&&q('track-total').checked}]))
+    el('track-insert-before','click',()=>tableEdit([{op:'insert-track',axis:value('track-axis'),index:trackIndex,after:false}]))
     el('track-insert','click',()=>tableEdit([{op:'insert-track',axis:value('track-axis'),index:trackIndex,after:true}]))
+    for(const key of ['track-range-first','track-range-last']) el(key,'change',trackFields)
+    el('track-distribute','click',()=>tableEdit([{
+      op:'distribute-tracks',axis:value('track-axis'),
+      range:[Number(value('track-range-first')),Number(value('track-range-last'))]
+    }]))
     el('track-remove','click',()=>tableEdit([{op:'remove-track',axis:value('track-axis'),index:trackIndex}]))
     submit('chart',()=>{
       const existing=selected()?.content.kind==='chart'?selected():null
       const id=existing?.id||newId('chart')
       update(()=>({kind:'set-chart',id,chart:{kind:value('kind'),title:value('title'),legend:value('legend'),gridlines:q('grid').checked,data_labels:q('labels').checked,...parse(value('data'))}}),id)
     })
+    return {
+      leave() { if (dialog.open) dialog.close() },
+      syncPreview() {
+        if (!state || !current(state) || api.snapshot().revision===state.revision) return
+        q('preview').hidden=true
+        q('preview').removeAttribute('src')
+        previewStatus('The saved slide changed. Reload to see its preview.')
+      }
+    }
   }
   return {mount,markup}
 })()

@@ -105,6 +105,14 @@ native_path() {
   if [[ "$target" == win32-x64 ]]; then cygpath -aw "$1"
   else printf '%s\n' "$1"; fi
 }
+native_preview_tests="$(native_path "$test_dir/../studio-slide-previews.cjs")"
+if ! env -u NODE_OPTIONS ELECTRON_RUN_AS_NODE=1 \
+  "$output/package/$executable" --test "$native_preview_tests" > "$output/slide-previews.log" 2>&1; then
+  cat "$output/slide-previews.log" >&2
+  printf '%s\n' 'Desktop slide preview tests failed.' >&2
+  exit 1
+fi
+
 native_output="$(native_path "$output")"
 native_project="$(native_path "$output/project.json")"
 native_library="$(native_path "$output/library")"

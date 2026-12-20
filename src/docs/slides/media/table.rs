@@ -125,6 +125,10 @@ pub(crate) enum TableChange {
         #[serde(default)]
         keep_total: bool,
     },
+    DistributeTracks {
+        axis: Axis,
+        range: Option<[usize; 2]>,
+    },
     SetStyle {
         header_row: Option<bool>,
         banded_rows: Option<bool>,
@@ -246,15 +250,13 @@ impl Table {
                     match axis {
                         Axis::Row => {
                             dimensions(rows + 1, columns)?;
-                            let size = track(&self.rows, index)?;
-                            let at = index + usize::from(after);
+                            let (at, size) = insertion(&self.rows, index, after)?;
                             self.rows.insert(at, size);
                             self.cells.insert(at, vec![Cell::default(); columns]);
                         }
                         Axis::Column => {
                             dimensions(rows, columns + 1)?;
-                            let size = track(&self.columns, index)?;
-                            let at = index + usize::from(after);
+                            let (at, size) = insertion(&self.columns, index, after)?;
                             self.columns.insert(at, size);
                             for row in &mut self.cells {
                                 row.insert(at, Cell::default());
@@ -301,6 +303,24 @@ impl Table {
                         tracks[index + 1] += previous - size;
                     }
                     tracks[index] = size;
+                }
+                TableChange::DistributeTracks { axis, range } => {
+                    let tracks = match axis {
+                        Axis::Row => &mut self.rows,
+                        Axis::Column => &mut self.columns,
+                    };
+                    let selected = if let Some([first, last]) = range {
+                        tracks
+                            .get_mut(first..=last)
+                            .filter(|selection| !selection.is_empty())
+                            .ok_or(
+                                "slide table distribution needs an ascending in-bounds track range",
+                            )?
+                    } else {
+                        tracks.as_mut_slice()
+                    };
+                    let sum: f64 = selected.iter().map(|&size| f64::from(size)).sum();
+                    selected.fill((sum / selected.len() as f64) as f32);
                 }
                 TableChange::SetStyle {
                     header_row,
@@ -542,6 +562,12 @@ fn cell_text(
     }
     text.path = paths.finish();
     Ok(text)
+}
+
+fn insertion(tracks: &[f32], index: usize, after: bool) -> Result<(usize, f32), String> {
+    track(tracks, index)?;
+    let at = index + usize::from(after);
+    Ok((at, tracks[at.saturating_sub(1)]))
 }
 
 fn track(tracks: &[f32], index: usize) -> Result<f32, String> {

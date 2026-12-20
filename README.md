@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 706a7ed5a5e7d5551147ed882ac358824baaae1202c4c1eaf0eeb06c9b70304a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7dc6bbc55252d43438c13c56686efbd07492aba6a8ac452b90673937eb6dc008 -->
 
 # Liris
 
@@ -4357,6 +4357,25 @@ liris docs read-slide-media reopened-stops.json slide-1
 The first column grows to 450 points and the next shrinks to 310. Each batch saves as one edit. If text would be clipped or the table would extend past the slide, resize it first. Use PowerPoint for editable tables or PDF for a fixed layout. Open the presentation in Studio and return to **Slide objects → Slide tables** to continue editing.
 
 Supported widescreen PPTX, POTX and PPSX files can carry rectangular grids, cell text, alignment, solid RGB fills and one text style per cell. Supported table presets include Accent 1, Grid and No Style. Fonts and theme colors can look different after import. Merged cells, custom table styles, rotated tables and text that does not fit can prevent import.
+
+### Even out rows and columns
+
+In **Slide objects → Slide tables**, choose the row or column axis, then **Insert before** or **Insert after** to add space beside the current selection. The new track uses the previous track’s size, or the first size at the beginning. Choose the first and last tracks and press **Distribute tracks** to share their current total evenly. Studio numbers them from one.
+
+```sh
+liris docs new agenda.json
+liris docs add-slide agenda.json evening --layout blank
+printf '%s\n' '{"name":"Evening program","bounds":[80,96,800,288],"rows":3,"columns":3,"changes":[{"op":"resize-track","axis":"row","index":1,"size":68}]}' > layout.json
+liris docs add-slide-table agenda.json evening times layout.json --if-revision 1
+printf '%s\n' '[{"op":"insert-track","axis":"row","index":2,"after":false},{"op":"distribute-tracks","axis":"row","range":[1,3]},{"op":"set-cells","cells":[{"row":0,"column":0,"text":"Opening"},{"row":1,"column":0,"text":"First set"},{"row":2,"column":0,"text":"Interval"},{"row":3,"column":0,"text":"Second set"}]}]' > interval.json
+liris docs set-slide-table agenda.json evening times interval.json --if-revision 2
+liris docs read-slide-table agenda.json evening times --if-revision 3
+liris docs render-slide agenda.json evening program.png --if-revision 3
+```
+
+Both endpoints of the zero-based JSON range are included. Leave out `range` to distribute the entire axis. The table must still fit the slide and the text must fit its cells.
+
+Studio shares duplicate slide previews. If another export is busy, the preview waits and retries up to six times. Reopen the preview to try again. If the project changed, reload the saved slide to see the new revision.
 
 ### Add a web link to a slide
 

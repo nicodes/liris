@@ -221,7 +221,7 @@ const SlidePlayback = (() => {
     }
     function image(url,alt='') {
       const node=new Image()
-      node.src=url;node.alt=alt
+      node.dataset.slidePreview=url;node.alt=alt
       return node
     }
     function url(current,endpoint,fields={}) {
@@ -262,6 +262,10 @@ const SlidePlayback = (() => {
       status.textContent='Loading saved slide…'
       try {
         const signal=current.abort.signal
+        const checkRevision=()=>{
+          if (state.revision!==api.revision()) throw new Error('The saved deck changed. Reopen the presenter.')
+        }
+        checkRevision()
         current.plan=await api.request(url(current,'slide-playback'),{signal})
         if(!active(current))return
         const scene=document.createElement('div'), next=document.createElement('div')
@@ -280,13 +284,14 @@ const SlidePlayback = (() => {
             current.objects.set(object.id,node)
             next.append(node)
           }
-          await Promise.all([...next.children].map(node=>node.decode()))
         } else {
           next.innerHTML=api.art(slide,state)
-          const rendered=next.querySelector('img')
-          if(rendered) await rendered.decode()
         }
+        // Keep the visible frame until its entire replacement has decoded.
+        await Promise.all([...next.querySelectorAll('img[data-slide-preview]')].map(node=>
+          SlidePreviews.show(node,node.dataset.slidePreview,{signal,priority:2,retry:true})))
         if(!active(current))return
+        checkRevision()
         const transition=current.plan.playback.transition
         const duration=matchMedia('(prefers-reduced-motion: reduce)').matches?0:transition.duration_ms
         if(prior&&duration)scene.append(prior)
@@ -331,8 +336,9 @@ const SlidePlayback = (() => {
         timed(current)
       }catch(error) {
         if(active(current)) {
+          current.abort.abort()
           art.replaceChildren()
-          status.textContent=error.message
+          status.textContent=error.name==='AbortError'?'The saved deck changed. Reopen the presenter.':error.message
         }
       }
     }
@@ -356,7 +362,18 @@ const SlidePlayback = (() => {
       if(!event.target.closest('video,audio,button'))navigate(1)
     })
     function back() { if(state?.history.length) show(state.history.pop(),false) }
-    return {start,navigate,back,stop:()=>{cleanup();state=undefined;art.replaceChildren()}}
+    function stop() {
+      cleanup()
+      state=undefined
+      art.replaceChildren()
+    }
+    function sync() {
+      if (!state || state.revision===api.revision()) return
+      stop()
+      api.count(-1,0,false,false,false,false)
+      status.textContent='The saved deck changed. Reopen the presenter.'
+    }
+    return {start,navigate,back,stop,sync}
   }
   return {markup,mount,presentation}
 })()

@@ -17171,6 +17171,100 @@ fn docs_slide_table_edits_keep_track_geometry_and_guard_history() {
 }
 
 #[test]
+fn docs_slide_table_distributes_all_or_inclusive_ranges_and_checks_content() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("docs", args);
+    docs(&["new", PROJECT]);
+    docs(&["add-slide", PROJECT, "tracks", "--layout", "blank"]);
+    let spec = json!({
+        "name":"Measurements","bounds":[70,80,540,320],"rows":4,"columns":4,
+        "changes":[
+            {"op":"resize-track","axis":"column","index":0,"size":80},
+            {"op":"resize-track","axis":"column","index":1,"size":115},
+            {"op":"resize-track","axis":"column","index":2,"size":145},
+            {"op":"resize-track","axis":"column","index":3,"size":200},
+            {"op":"resize-track","axis":"row","index":0,"size":52},
+            {"op":"resize-track","axis":"row","index":1,"size":65},
+            {"op":"resize-track","axis":"row","index":2,"size":91},
+            {"op":"resize-track","axis":"row","index":3,"size":112},
+            {"op":"set-cells","cells":[{"row":2,"column":2,"text":"Keep this","fill":"#f6c55b"}]}
+        ]
+    });
+    let write = |name: &str, value: Value| {
+        fs::write(workspace.0.join(name), value.to_string()).unwrap();
+    };
+    write("spec.json", spec);
+    let before = docs(&["add-slide-table", PROJECT, "tracks", "grid", "spec.json"]);
+    write(
+        "equalize.json",
+        json!([
+            {"op":"distribute-tracks","axis":"column","range":[1,2]},
+            {"op":"distribute-tracks","axis":"row"}
+        ]),
+    );
+    let edit = [
+        "set-slide-table",
+        PROJECT,
+        "tracks",
+        "grid",
+        "equalize.json",
+        "--if-revision",
+        "2",
+    ];
+    let distributed = docs(&edit);
+    let table = &distributed["object"]["content"]["table"];
+    assert_eq!(distributed["object"]["bounds"], before["object"]["bounds"]);
+    assert_eq!(table["columns"], json!([80.0, 130.0, 130.0, 200.0]));
+    assert_eq!(table["rows"], json!([80.0, 80.0, 80.0, 80.0]));
+    assert_eq!(
+        table["cells"],
+        before["object"]["content"]["table"]["cells"]
+    );
+    let saved = fs::read(workspace.0.join(PROJECT)).unwrap();
+    fail(&edit);
+    for range in [json!([3, 1]), json!([0, 4]), json!([0]), json!([-1, 1])] {
+        write(
+            "bad.json",
+            json!([
+                {"op":"set-cells","cells":[{"row":0,"column":0,"text":"Must not persist"}]},
+                {"op":"distribute-tracks","axis":"column","range":range}
+            ]),
+        );
+        fail(&["set-slide-table", PROJECT, "tracks", "grid", "bad.json"]);
+        assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), saved);
+    }
+    docs(&["undo", PROJECT]);
+    assert_eq!(
+        docs(&["read-slide-table", PROJECT, "tracks", "grid"])["object"],
+        before["object"],
+    );
+    write(
+        "insert.json",
+        json!([
+            {"op":"insert-track","axis":"row","index":2,"after":false},
+            {"op":"insert-track","axis":"column","index":2,"after":true}
+        ]),
+    );
+    let inserted = docs(&["set-slide-table", PROJECT, "tracks", "grid", "insert.json"]);
+    let table = &inserted["object"]["content"]["table"];
+    assert_eq!(table["rows"], json!([52.0, 65.0, 65.0, 91.0, 112.0]));
+    assert_eq!(table["columns"], json!([80.0, 115.0, 145.0, 145.0, 200.0]));
+    assert_eq!(
+        table["cells"][3][2],
+        before["object"]["content"]["table"]["cells"][2][2]
+    );
+    assert_eq!(table["cells"][2][2]["text"], "");
+    assert_eq!(table["cells"][3][3]["text"], "");
+    docs(&["export-slides", PROJECT, "tracks.pptx"]);
+    docs(&["import", "reopen.json", "tracks.pptx"]);
+    assert_eq!(
+        docs(&["read-slide-table", "reopen.json", "slide-1", "grid"])["object"],
+        inserted["object"],
+    );
+}
+
+#[test]
 fn docs_slide_pdf_reports_page_geometry_and_protects_destinations() {
     let workspace = Workspace::new();
     let docs = |args: &[&str]| workspace.workspace_ok("docs", args);

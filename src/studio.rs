@@ -6471,6 +6471,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/slide-links.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/slide-previews.js" => (
+            include_bytes!("../studio/slide-previews.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/slide-playback.js" => (
             include_bytes!("../studio/slide-playback.js"),
             "text/javascript; charset=utf-8",

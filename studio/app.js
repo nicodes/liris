@@ -1075,7 +1075,7 @@ function mount() {
     reload: reloadState, apply,
     history: (action, revision, report) => edit(action, undefined, revision, report),
   })
-  SlideMedia.mount({
+  slideMediaPanel = SlideMedia.mount({
     snapshot: () => doc, prefix: () => projectPrefix, slide: () => slideId, request,
     reload: reloadState, apply,
     history: (action, revision, report) => edit(action, undefined, revision, report),
@@ -23557,7 +23557,14 @@ function syncSheetsWorkspace() {
   $('#editor').dataset.docsView = docsView
   $('#document-editor').hidden = inSheets || inSlides
   $('#slides-stage').hidden = !inSlides
-  if (!inSlides) closeSlidesExport()
+  if (!inSlides) {
+    closeSlidesExport()
+    slideMediaPanel?.leave()
+    const presenter=$('#slides-present-dialog')
+    if (presenter.open) presenter.close()
+    SlidePreviews.stop($('#slides-preview'))
+    SlidePreviews.stop($('#slides-navigator'))
+  }
   $('#sheets-stage').hidden = !inSheets
   $('#docs-export').hidden = mode !== 'docs' || inSheets || inSlides
   $('#sheet-file-tools').hidden = !inSheets || !doc || !currentSheet()
@@ -24564,7 +24571,7 @@ const slideLayouts={title:'Title',content:'Content',section:'Section', 'two-colu
 const slideThemes={paper:'Paper',midnight:'Midnight',citrus:'Citrus'}
 const slideDrafts=new Map()
 const slideTextLimits={title:1024,body:65536,secondary:65536,notes:65536}
-let slideId='', slideBusy=false, slideMessage='', slidePlayer, slideRemoval
+let slideId='', slideBusy=false, slideMessage='', slidePlayer, slideRemoval, slideMediaPanel
 const deckSlides=()=>doc?.docs?.deck?.slides ?? []
 const deckTheme=()=>doc?.docs?.deck?.theme ?? 'paper'
 const savedSlide=()=>deckSlides().find(slide=>slide.id===slideId)
@@ -24582,7 +24589,7 @@ function slideArtwork(slide,theme,thumbnail=false,revision=doc.revision,prefix=p
   const {title,body,secondary}=slide
   if (slide.custom || slide.object_count) {
     const query=new URLSearchParams({revision,id:slide.id})
-    return `<img class="mastered-slide-art" ${thumbnail?'loading="lazy"':''} src="${escape(prefix+'/slide.png?'+query)}" alt="${thumbnail?'':escape(title||'Slide preview')}">`
+    return `<img class="mastered-slide-art" width="960" height="540" data-slide-preview="${escape(prefix+'/slide.png?'+query)}" alt="${thumbnail?'':escape(title||'Slide preview')}">`
   }
   const renderText=text=>escape(thumbnail?text.slice(0,160):text)
   const heading=slide.layout==='blank'?'':`<h2>${renderText(title)}</h2>`
@@ -25766,16 +25773,25 @@ function nextSlideId() {
   return 'slide-'+n
 }
 
-function updateSlidesPreview() {
+function updateSlidesPreview(retry=false) {
   const saved=savedSlide(), target=$('#slides-preview')
   if (!saved) {
+    SlidePreviews.stop(target)
     target.innerHTML=deckSlides().length?'':'<div class="slides-empty"><h2>Start your presentation</h2><p>Add a slide, pick a theme and start writing.</p><div class="slides-empty-actions"><button type="button" class="cta" id="slides-empty-new">Add first slide</button><button type="button" id="slides-open-pptx" data-action="slides-open-pptx">Open PowerPoint…</button><button type="button" id="slides-outline-empty">From outline…</button></div></div>'
     return
   }
   const slide=draftSlide(saved), draft=slideDrafts.get(saved.id)
   const hiddenCopy=!slide.custom&&(slide.layout==='blank' && slide.title || ['blank','title-only'].includes(slide.layout) && slide.body || slide.layout!=='two-column' && slide.secondary)
   target.innerHTML=`<div class="slides-preview-frame">${slideArtwork(slide,deckTheme())}</div>
-    <p class="slides-preview-caption">${slide.hidden?'Hidden in presentation':draft?(slide.custom||slide.object_count?'Saved preview · draft text pending':'Unsaved preview'):'Slide preview'}${hiddenCopy?' · Some text is hidden by this layout':''}</p>`
+    <p class="slides-preview-caption">${slide.hidden?'Hidden in presentation':draft?(slide.custom||slide.object_count?'Saved preview · draft text pending':'Unsaved preview'):'Slide preview'}${hiddenCopy?' · Some text is hidden by this layout':''}</p>
+    <p data-slide-preview-error role="status" hidden></p>
+    <button id="slides-preview-retry" type="button" hidden>Retry preview</button>`
+  SlidePreviews.watch(target,{retry,error:failure=>{
+    const status=target.querySelector('[data-slide-preview-error]')
+    status.textContent=failure.message
+    status.hidden=false
+    target.querySelector('#slides-preview-retry').hidden=Boolean(failure.status && failure.status!==503)
+  }})
 }
 
 function slideEditor(saved,index,total) {
@@ -25824,6 +25840,7 @@ function renderSlides(left,right) {
   nav.hidden=!slides.length
   nav.scrollLeft=scroll[0]
   nav.scrollTop=scroll[1]
+  SlidePreviews.watch(nav,{thumbnails:true})
   $('#slides-inspector').innerHTML=(current?slideEditor(current,index,slides.length):'')+
     (orphanIds.length?`<section class="slide-review"><strong>Slides removed while editing</strong>
       ${orphanIds.map(id=>`<details><summary>${escape(id)}</summary><dl>${Object.entries(slideDrafts.get(id).fields).map(([field,value])=>`<dt>${escape(field)}</dt><dd>${escape(String(value))}</dd>`).join('')}</dl>
@@ -25910,7 +25927,7 @@ function setupSlides() {
   stage.addEventListener('input',event=>recordSlideInput(event.target))
   stage.addEventListener('submit',event=>{if(event.target.matches('#slide-editor')) {event.preventDefault();saveSlideDraft()}})
   slidePlayer=SlidePlayback.presentation({
-    prefix:()=>projectPrefix,request,
+    prefix:()=>projectPrefix,revision:()=>doc.revision,request,
     art:(slide,session)=>slideArtwork(slide,session.theme,false,session.revision,session.prefix),
     count:(index,count,previous,next,back,hidden)=>{
       $('#slides-present-count').textContent=hidden?`Hidden slide ${hidden}`:`${index+1} / ${count}`
@@ -25947,7 +25964,11 @@ function setupSlides() {
       slideId=button.dataset.slideId
       slideMessage=''
       panels()
+      updateSlidesPreview(true)
       updateRoute()
+    } else if (button.id==='slides-preview-retry') {
+      updateSlidesPreview(true)
+      document.querySelector('.slide-nav-item[aria-pressed=true]')?.focus({preventScroll:true})
     } else if (button.dataset.slideDrop) {
       slideDrafts.delete(button.dataset.slideDrop)
       panels()
@@ -31456,7 +31477,10 @@ function update(next) {
     stopAudio(false)
     audioMix = null
   }
+  if (doc?.revision!==next.revision) SlidePreviews.invalidate()
   doc = next
+  slideMediaPanel?.syncPreview()
+  slidePlayer?.sync()
   applyGridPreference()
   preferencesPanel?.sync()
   RevisionReviewStudio.sync()
