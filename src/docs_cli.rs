@@ -51,6 +51,7 @@ pub(super) const VERBS: &[&str] = &[
     "save-pdf-location",
     "remove-pdf-location",
     "export-pdf",
+    "extract-pdf-pages",
     "set-pdf-redaction",
     "remove-pdf-redaction",
     "review-pdf-redaction",

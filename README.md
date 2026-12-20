@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: cd538f52d53316ab4a0a6a1d6a335d61393817f1b3cd5aba6ef4dae0fc1ec37b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0d581fb99664d5bfdeaa12caa30b68ece9de185e57771a3458c80bd0c779479e -->
 
 # Liris
 
@@ -212,6 +212,17 @@ liris docs export-pdf field.json field-guide.pdf --if-revision 4
 ```
 
 Ordinary PDF export writes a flat outline with local page destinations. Clean classic-xref PDFs can reopen with checked flat /Fit and /XYZ destinations. An unsupported original outline is reported and blocks edited PDF export. The image-only redaction export omits bookmarks and their titles.
+
+### Extract selected PDF pages
+
+Open **Docs → PDF pages → Extract selected pages**. Add pages in the order they should appear in the copy. Move or remove entries, then choose **Review selection** to check the page order, annotation count and retained bookmarks. Download after review. If the saved PDF changes, review the selection again.
+
+```text
+liris docs read-pdf guide.json
+liris docs extract-pdf-pages guide.json handout.pdf --pages page-10,page-6 --if-revision 0
+```
+
+Use saved page IDs and a new output path. The copy preserves supported page content, crops, rotation, annotations and bookmarks to included pages. Pending redactions anywhere in the project prevent extraction. Some original structures, including interactive forms and reusable form graphics, require a simpler source PDF.
 
 ### Leave a project note
 

@@ -330,3 +330,123 @@ fn pdf_bookmarks_preserve_original_local_destinations_and_refuse_uncertain_outli
         .is_err()
     );
 }
+
+fn resource_selection_pdf(dropped_reference: bool) -> Vec<u8> {
+    let mut file = crate::pdf_file::File::new(65_536, "extraction resource fixture").unwrap();
+    for _ in 0..10 {
+        file.reserve();
+    }
+    file.object(1, "<< /Type /Catalog /Pages 2 0 R >>").unwrap();
+    file.object(2,"<< /Type /Pages /Kids [3 0 R 5 0 R 7 0 R] /Count 3 /MediaBox [0 0 180 120] /Resources << /Font << /F1 9 0 R /DroppedFont 10 0 R >> >> >>").unwrap();
+    file.object(3, "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+        .unwrap();
+    file.stream(4, b"BT /F1 12 Tf 24 46 Td (Retained orchard) Tj ET")
+        .unwrap();
+    file.object(5, "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>")
+        .unwrap();
+    file.stream(
+        6,
+        b"BT /DroppedFont 12 Tf 24 46 Td (OMITTED PRIVATE JOURNAL) Tj ET",
+    )
+    .unwrap();
+    file.object(
+        7,
+        "<< /Type /Page /Parent 2 0 R /Contents 8 0 R /Rotate 90 >>",
+    )
+    .unwrap();
+    file.stream(8, b"BT /F1 12 Tf 24 46 Td (Retained harbor) Tj ET")
+        .unwrap();
+    let extra = if dropped_reference {
+        " /DroppedReference 6 0 R"
+    } else {
+        ""
+    };
+    file.object(
+        9,
+        format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding{extra} >>"
+        ),
+    )
+    .unwrap();
+    file.object(10,"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding /Comment (OMITTED RESOURCE) >>").unwrap();
+    file.finish(1).unwrap()
+}
+
+#[test]
+fn pdf_extract_preserves_current_pages_in_requested_order_and_prunes_resources() {
+    let mut doc =
+        Document::from_pdf(PdfInput::read(resource_selection_pdf(false)).unwrap()).unwrap();
+    doc.edit(&[
+        json!({"op":"edit_pdf","edit":{"kind":"move_page","page":"page-7","to":2}}),
+        json!({"op":"edit_pdf","edit":{"kind":"rotate_page","page":"page-7","degrees":90}}),
+        json!({"op":"edit_pdf","edit":{"kind":"bookmark","edit":{"action":"add","id":"keep","title":"Harbor cue","page":"page-7"}}}),
+        json!({"op":"edit_pdf","edit":{"kind":"bookmark","edit":{"action":"add","id":"drop","title":"Omitted bookmark","page":"page-5"}}}),
+        json!({"op":"edit_pdf","edit":{"kind":"set_annotation","id":"note","page":"page-7","annotation":"note","bounds":[24,20,40,36],"text":"Observe ✓"}}),
+    ]).unwrap();
+    let before = doc.inspect();
+    let order = ["page-7".into(), "page-3".into()];
+    let review = doc.review_pdf_extraction(&order).unwrap();
+    assert_eq!(review["pages"][0]["source_position"], 2);
+    assert_eq!(review["pages"][0]["rotation"], 180);
+    assert_eq!(review["bookmarks"], 1);
+    assert_eq!(review["omitted_bookmarks"], 1);
+    let output = doc.extract_pdf_pages(&order).unwrap();
+    assert_eq!(doc.inspect(), before);
+    assert_eq!(review["bytes"], output.len());
+    for forbidden in [
+        b"OMITTED PRIVATE JOURNAL".as_slice(),
+        b"OMITTED RESOURCE",
+        b"/DroppedFont",
+    ] {
+        assert!(
+            !output
+                .windows(forbidden.len())
+                .any(|part| part == forbidden)
+        );
+    }
+    let reopened = Document::from_pdf(PdfInput::read(output).unwrap()).unwrap();
+    let pages = reopened.read_pdf(Some("page-7")).unwrap();
+    assert_eq!(pages["pages"][0]["id"], "page-7");
+    assert_eq!(pages["pages"][1]["id"], "page-3");
+    assert_eq!(pages["selected"]["text"], "Retained harbor");
+    assert_eq!(pages["selected"]["annotations"][0]["text"], "Observe ✓");
+    assert_eq!(
+        reopened.read_pdf_bookmarks().unwrap()["bookmarks"][0]["page_position"],
+        1
+    );
+
+    for ids in [
+        vec![],
+        vec!["page-7".into(), "page-7".into()],
+        vec!["page-404".into()],
+    ] {
+        assert!(doc.extract_pdf_pages(&ids).is_err());
+    }
+    let unsafe_resource =
+        Document::from_pdf(PdfInput::read(resource_selection_pdf(true)).unwrap()).unwrap();
+    assert!(
+        unsafe_resource
+            .extract_pdf_pages(&order)
+            .unwrap_err()
+            .contains("omitted page content stream")
+    );
+
+    doc.edit(&[json!({"op":"edit_pdf","edit":{"kind":"set_redaction","id":"pending","page":"page-5","bounds":[20,20,43,38]}})]).unwrap();
+    let error = doc.extract_pdf_pages(&order).unwrap_err();
+    assert!(error.contains("Pending redactions"));
+}
+
+#[test]
+fn pdf_extract_preserves_checked_xyz_destination_in_selected_output() {
+    let source = outlined_source("/A << /S /GoTo /D [4 0 R /XYZ 23 null 1.25] >>");
+    let doc = Document::from_pdf(PdfInput::read(source).unwrap()).unwrap();
+    let output = doc.extract_pdf_pages(&["page-4".into()]).unwrap();
+    let reimport = Document::from_pdf(PdfInput::read(output).unwrap()).unwrap();
+    let bookmarks = reimport.read_pdf_bookmarks().unwrap();
+    assert_eq!(bookmarks["bookmarks"].as_array().unwrap().len(), 1);
+    assert_eq!(bookmarks["bookmarks"][0]["page_position"], 1);
+    assert_eq!(
+        bookmarks["bookmarks"][0]["view"],
+        json!({"type":"xyz","left":23.0,"top":null,"zoom":1.25})
+    );
+}

@@ -537,6 +537,8 @@ pub(super) fn help() -> Value {
         "ocr_recognize":"POST [PROJECT_PREFIX]/pdf-recognize with revision, page, language and optional dpi",
         "search":"GET [PROJECT_PREFIX]/pdf-search?revision=N&query=TEXT[&page=ID]",
         "export":"GET [PROJECT_PREFIX]/pdf-export.pdf?revision=N",
+        "extract_review":"GET [PROJECT_PREFIX]/pdf-extraction?revision=N&pages=PAGE-ID[,PAGE-ID...]",
+        "extract":"GET [PROJECT_PREFIX]/pdf-extracted.pdf?revision=N&pages=PAGE-ID[,PAGE-ID...]",
         "bates":"POST /preview-pdf-bates or /export-pdf-bates with settings and ordered registered project IDs, pinned revisions and output basenames",
         "redaction_review":"GET [PROJECT_PREFIX]/pdf-redaction-review?revision=N[&dpi=N]",
         "redacted_copy":"GET [PROJECT_PREFIX]/pdf-redacted.pdf?revision=N[&dpi=N]",
@@ -1553,6 +1555,8 @@ impl Studio {
                 | "pdf-search"
                 | "pdf-page.svg"
                 | "pdf-export.pdf"
+                | "pdf-extraction"
+                | "pdf-extracted.pdf"
                 | "pdf-redaction-review"
                 | "pdf-redacted.pdf"
                 | "export.xlsx"
@@ -1753,6 +1757,46 @@ impl Studio {
                         )
                     }
                 }
+            }
+            "pdf-extraction" | "pdf-extracted.pdf" => {
+                let (revision, mut fields) = revision_query_fields(query, "PDF page extraction")?;
+                let pages = fields
+                    .remove("pages")
+                    .ok_or_else(|| ApiError::invalid("Choose ordered stable PDF page IDs"))?;
+                if !fields.is_empty() || pages.len() > 4096 {
+                    return Err(ApiError::invalid(
+                        "Unexpected PDF extraction options or page list limit exceeded",
+                    ));
+                }
+                let ids: Vec<_> = pages.split(',').map(str::to_owned).collect();
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let _slot = self.png_exports.try_acquire().map_err(|_| {
+                    ApiError::unavailable("Studio is preparing another export. Try again.")
+                })?;
+                if endpoint == "pdf-extraction" {
+                    let mut report = snapshot
+                        .document
+                        .review_pdf_extraction(&ids)
+                        .map_err(render_error)?;
+                    report["revision"] = json!(revision);
+                    return Ok(json_reply(StatusCode::OK, report));
+                }
+                let bytes = snapshot
+                    .document
+                    .extract_pdf_pages(&ids)
+                    .map_err(render_error)?;
+                attachment(
+                    "application/pdf",
+                    bytes,
+                    &export_filename(&info.filename, None, "-selected-pages.pdf"),
+                )
             }
             "pdf-pages" | "pdf-form" | "pdf-search" | "pdf-ocr" | "pdf-page.svg"
             | "pdf-export.pdf" => {

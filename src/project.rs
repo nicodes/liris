@@ -470,6 +470,20 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes an ordered selection into a new PDF without overwriting any file.
+    pub fn write_extracted_pdf_pages(
+        &self,
+        path: &Path,
+        pages: &[String],
+    ) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .extract_pdf_pages(pages)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes a new local PDF protected by an open password.
     pub fn write_protected_pdf(
         &self,

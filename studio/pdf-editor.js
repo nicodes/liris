@@ -126,6 +126,20 @@ const PdfEditor = (() => {
               <ol id="pdf-bates-ranges" aria-label="Bates number ranges" hidden></ol>
             </form>
           </details>
+          <details id="pdf-extract-panel">
+            <summary>Extract pages</summary>
+            <form id="pdf-extract-form">
+              <label>Page to add<select id="pdf-extract-page"></select></label>
+              <button id="pdf-extract-add" type="button">Add page to extraction</button>
+              <ol id="pdf-extract-order" aria-label="Extraction order"></ol>
+              <div class="pdf-actions">
+                <button id="pdf-extract-review" type="submit" disabled>Review selection</button>
+                <button id="pdf-extract-download" type="button" disabled>Download selected pages</button>
+              </div>
+              <p id="pdf-extract-status" role="status"></p>
+              <p id="pdf-extract-summary" hidden></p>
+            </form>
+          </details>
           <div class="pdf-actions">
             <button id="pdf-undo" type="button">Undo</button>
             <button id="pdf-redo" type="button">Redo</button>
@@ -205,6 +219,7 @@ const PdfEditor = (() => {
     let ocrEngine
     let ocrPage
     let ocrWord
+    let extractionOrder = [], extractionReview = null
 
     const error = message => {
       el('error').textContent = message
@@ -233,6 +248,54 @@ const PdfEditor = (() => {
         pending = false
         dialog.removeAttribute('aria-busy')
       }
+    }
+
+    function syncExtraction() {
+      const current = documentPdf?.pages ?? []
+      const chooser = el('extract-page'), preferred = chooser.value || selectedId
+      const options = current.filter(page => !extractionOrder.includes(page.id))
+      chooser.replaceChildren(...options.map(page => new Option(`Page ${page.position}`,page.id)))
+      if (options.some(page=>page.id===preferred)) chooser.value=preferred
+      const marked = documentPdf?.pending_redactions > 0
+      el('extract-add').disabled = marked || !options.length
+      el('extract-review').disabled = marked || !extractionOrder.length
+      el('extract-download').disabled = marked || !extractionReview
+      el('extract-summary').hidden = !extractionReview
+      el('extract-status').textContent = marked ? 'Pending redactions need a redacted export before pages can be extracted.' : extractMessage
+      const rows=extractionOrder.flatMap((id,index)=>{
+        const page=current.find(item=>item.id===id)
+        if (!page) return []
+        const row=document.createElement('li'), label=document.createElement('span')
+        label.textContent=`Page ${page.position} · ${page.rotation}°`
+        row.append(label)
+        for (const [key,title,delta] of [['earlier','Move earlier',-1],['later','Move later',1],['remove','Remove from extraction',0]]) {
+          const button=document.createElement('button')
+          button.type='button'
+          button.textContent=title
+          button.setAttribute('aria-label',`${title} page ${page.position}`)
+          button.dataset.extractAction=key
+          button.dataset.page=id
+          button.disabled=marked || (delta!==0 && !extractionOrder[index+delta])
+          button.addEventListener('click',()=>{
+            if (pending) return
+            if (delta===0) extractionOrder.splice(index,1)
+            else [extractionOrder[index],extractionOrder[index+delta]]=[extractionOrder[index+delta],extractionOrder[index]]
+            clearExtraction()
+            const replacement=[...el('extract-order').querySelectorAll('button')].find(item=>item.dataset.page===id&&item.dataset.extractAction===key&&!item.disabled)
+            ;(replacement || el('extract-add')).focus()
+          })
+          row.append(button)
+        }
+        return [row]
+      })
+      el('extract-order').replaceChildren(...rows)
+    }
+
+    let extractMessage = ''
+    function clearExtraction(message='') {
+      extractionReview=null
+      extractMessage=message
+      syncExtraction()
     }
 
     function clearSearch() {
@@ -470,6 +533,8 @@ const PdfEditor = (() => {
       showProtection()
       showSignatureAvailability()
       selectedId = page.id
+      extractionOrder = extractionOrder.filter(id=>data.pages.some(page=>page.id===id))
+      syncExtraction()
       bookmarkFields()
       renderFields(page)
       picking(false)
@@ -525,6 +590,10 @@ const PdfEditor = (() => {
 
     async function load() {
       const next = api.snapshot()
+      if (snapshot?.revision !== next.revision) {
+        if (snapshot?.pdf?.asset !== next.pdf?.asset) extractionOrder=[]
+        clearExtraction(extractionReview ? 'The PDF changed. Review the selection again.' : '')
+      }
       if (snapshot?.revision !== next.revision && hits.some(hit => hit.recognized)) clearSearch()
       snapshot = next
       clearRedactionReview()
@@ -1100,6 +1169,51 @@ const PdfEditor = (() => {
       el('redaction-panel').open = true
       el('redaction-review').focus()
     })
+    click('extract-add', () => {
+      const id = el('extract-page').value
+      if (!pending && id && !extractionOrder.includes(id)) {
+        extractionOrder.push(id)
+        clearExtraction()
+      }
+    })
+    submit('extract-form', () => during(async () => {
+      if (!extractionOrder.length || documentPdf.pending_redactions) return
+      const revision = snapshot.revision, pages = extractionOrder.join(',')
+      clearExtraction('Checking the selected page order and resources…')
+      try {
+        const result = await api.request(endpoint('pdf-extraction',{pages}),{cache:'no-store'})
+        const active = () => dialog.open && pages===extractionOrder.join(',')
+        if (result.revision!==revision || !await api.isCurrent(revision,active)) {
+          clearExtraction('The PDF changed. Review the selection again.')
+          return
+        }
+        extractionReview = {revision,pages}
+        el('extract-summary').textContent = `${result.page_count} pages · ${result.annotations} annotations · ${result.bookmarks} bookmarks retained. ${result.omitted_bookmarks} bookmarks point outside the selection.`
+        extractMessage='Selection reviewed.'
+        syncExtraction()
+      } catch (failure) {
+        clearExtraction(failure.message)
+      }
+    }))
+    click('extract-download', () => during(async () => {
+      const checked=extractionReview
+      if (!checked || checked.revision!==snapshot.revision || checked.pages!==extractionOrder.join(',') || documentPdf.pending_redactions) return
+      const response=await fetch(endpoint('pdf-extracted.pdf',{pages:checked.pages}),{cache:'no-store'})
+      if (response.status===409) {
+        await api.reload()
+        if (dialog.open) await load()
+        clearExtraction('The PDF changed. Review the selection again.')
+        return
+      }
+      if (!response.ok) throw Error((await response.json()).error ?? 'Could not extract the selected pages.')
+      const data=await response.blob()
+      if (!await api.isCurrent(checked.revision,()=>dialog.open&&extractionReview===checked)) {
+        clearExtraction('The PDF changed. Review the selection again.')
+        return
+      }
+      const filename=response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1]
+      api.download(data,filename ?? 'selected-pages.pdf')
+    }))
     el('allow-unredacted').addEventListener('change', () => {
       el('download').disabled = documentPdf?.outline?.supported === false || !el('allow-unredacted').checked
     })

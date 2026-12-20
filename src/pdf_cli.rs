@@ -48,6 +48,7 @@ pub(super) const VERBS: &[&str] = &[
     "save-pdf-location",
     "remove-pdf-location",
     "export-pdf",
+    "extract-pdf-pages",
     "set-pdf-redaction",
     "remove-pdf-redaction",
     "review-pdf-redaction",
@@ -78,6 +79,7 @@ pub(super) fn help() -> Value {
         "redaction":"Saved rectangles are pending regions. A separate flattened copy replaces their pixels, discards all searchable text on every page, and includes fresh image data only. Review checks complete rendering, rotation, limits and unsupported source content before export.",
         "export":"Use export-redacted-pdf when you have marked regions. export-pdf --allow-unredacted true deliberately retains original content under every pending region. Writes a standalone PDF. Preserves retained page content and resource streams byte-for-byte. Emits editable Text notes and Highlight annotations. Verified imported authors, highlight quads and same-page Text replies are retained.",
         "annotations":"read-pdf exposes imported author, quad_points, display_quads and reply_to when present. For preserved annotations, retain kind, page and bounds when using set-pdf-annotation to revise text. Remove replies before removing their parent.",
+        "extraction":"Extracts a nonempty ordered selection of stable page IDs. Preserves supported page streams, editable annotations, OCR and local bookmarks for selected pages. Pending redactions, forms and unsupported resource graphs block extraction. The saved project is read-only.",
         "unsupported":["encryption","active actions","external streams","XFA, scripts, nested fields and unsupported field types","incremental and hybrid xrefs","object streams","PDF 2.0"],
         "limits":{"input_bytes":PDF_IMPORT_MAX_BYTES,"pages":PDF_MAX_PAGES,"annotations":PDF_MAX_ANNOTATIONS,
             "bookmarks":PDF_MAX_BOOKMARKS,"bookmark_title_bytes":PDF_MAX_BOOKMARK_TITLE_BYTES,"locations":PDF_MAX_LOCATIONS,"query_bytes":PDF_MAX_QUERY_BYTES,"redaction_regions":PDF_MAX_REDACTIONS},
@@ -297,6 +299,16 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             "FILE OUTPUT.pdf|- [--dpi N]",
             "field.json flattened-redacted.pdf --dpi 144",
         ),
+        "extract-pdf-pages" => (
+            vec![file, argument("output", "new-pdf-file-or-stdout", true)],
+            vec![option(
+                "pages",
+                "comma-separated-ordered-pdf-page-ids",
+                true,
+            )],
+            "FILE OUTPUT.pdf|- --pages PAGE-ID[,PAGE-ID...]",
+            "field.json selected.pdf --pages page-8,page-4 --if-revision 0",
+        ),
         "export-pdf" => (
             vec![file, argument("output", "new-pdf-file-or-stdout", true)],
             vec![option("allow-unredacted", "true|false", false)],
@@ -305,7 +317,7 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         ),
         _ => return None,
     };
-    let required_revision = BOOKMARK_EDITS.contains(&verb);
+    let required_revision = BOOKMARK_EDITS.contains(&verb) || verb == "extract-pdf-pages";
     options.push(option(
         "if-revision",
         "nonnegative-integer",
@@ -371,6 +383,9 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         .map_err(|_| "Invalid revision")?;
     if BOOKMARK_EDITS.contains(&verb) && revision.is_none() {
         return Err("PDF bookmark edits require --if-revision".into());
+    }
+    if verb == "extract-pdf-pages" && revision.is_none() {
+        return Err("PDF page extraction requires --if-revision".into());
     }
     let project = ProjectFile::new(&args[0]);
     if matches!(verb, "import-pdf" | "import-protected-pdf") {
@@ -540,6 +555,28 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                 .write_protected_pdf(path, &password)
                 .map_err(|error| error.to_string())?;
             json!({"output":output,"bytes":bytes,"format":"password_protected_pdf","encryption":"AES-256"})
+        }
+        "extract-pdf-pages" => {
+            let ids = flags
+                .remove("--pages")
+                .ok_or("Choose ordered stable PDF page IDs with --pages")?;
+            let ids: Vec<_> = ids.split(',').map(str::to_owned).collect();
+            check(&flags)?;
+            let destination = &args[1];
+            if destination == "-" {
+                return write_binary_stdout(&snapshot.document.extract_pdf_pages(&ids)?);
+            }
+            let path = Path::new(destination);
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+            {
+                return Err("PDF extraction requires a new .pdf filename or -".into());
+            }
+            let bytes = snapshot
+                .write_extracted_pdf_pages(path, &ids)
+                .map_err(|error| error.to_string())?;
+            json!({"output":destination,"bytes":bytes,"pages":ids,"format":"pdf"})
         }
         "export-pdf" | "export-redacted-pdf" => {
             let redacted = verb == "export-redacted-pdf";
@@ -712,4 +749,14 @@ fn check(flags: &BTreeMap<&str, &str>) -> Result<()> {
         return Err(format!("Unknown PDF option {name}"));
     }
     Ok(())
+}
+
+#[test]
+fn all_pdf_commands_are_registered_in_docs() {
+    for command in VERBS {
+        assert!(
+            crate::docs_cli::VERBS.contains(command),
+            "missing Docs command {command}"
+        );
+    }
 }

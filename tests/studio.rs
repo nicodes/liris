@@ -18197,3 +18197,34 @@ fn draw_scene_reads_and_scoped_edits_share_studio_revisions() {
         state["scene_sequence"]["scenes"]
     );
 }
+
+#[test]
+fn studio_extract_pdf_pages_is_a_revision_guarded_read() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let data = STANDARD.encode(pdf_fixture::two_pages());
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"import_pdf","data":data}]}),
+        )
+        .assert_status(200);
+    let before = studio.get("/state").json();
+    let selected = studio.get("/pdf-extraction?revision=1&pages=page-6%2Cpage-4");
+    selected.assert_status(200);
+    assert_eq!(selected.json()["pages"][0]["id"], "page-6");
+    let pdf = studio.get("/pdf-extracted.pdf?revision=1&pages=page-6%2Cpage-4");
+    pdf.assert_status(200);
+    assert!(pdf.body.starts_with(b"%PDF"));
+    assert_eq!(studio.get("/state").json(), before);
+    studio
+        .get("/pdf-extraction?revision=0&pages=page-6")
+        .assert_status(409);
+    studio
+        .get("/pdf-extracted.pdf?revision=0&pages=page-6")
+        .assert_status(409);
+    let private = studio.get("/pdf-extracted.pdf?revision=1&pages=page-6%2Cpage-6");
+    assert!(private.status >= 400 && !private.body.starts_with(b"%PDF"));
+}

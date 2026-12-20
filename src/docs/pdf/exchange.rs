@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
     io,
+    sync::Arc,
 };
 
 use kurbo::{Affine, Point};
@@ -23,6 +24,37 @@ pub(super) fn write_numbered(
     pdf: &Pdf,
     source: &Source,
     labels: &[String],
+) -> Result<Vec<u8>, String> {
+    write_document(pdf, source, labels, None)
+}
+
+struct Extraction<'a> {
+    resources: &'a BTreeMap<usize, Arc<Value>>,
+    excluded_streams: &'a BTreeSet<usize>,
+}
+
+pub(super) fn write_extracted(
+    pdf: &Pdf,
+    source: &Source,
+    resources: &BTreeMap<usize, Arc<Value>>,
+    excluded_streams: &BTreeSet<usize>,
+) -> Result<Vec<u8>, String> {
+    write_document(
+        pdf,
+        source,
+        &[],
+        Some(Extraction {
+            resources,
+            excluded_streams,
+        }),
+    )
+}
+
+fn write_document(
+    pdf: &Pdf,
+    source: &Source,
+    labels: &[String],
+    extraction: Option<Extraction<'_>>,
 ) -> Result<Vec<u8>, String> {
     if !labels.is_empty() && (labels.len() != pdf.pages.len() || !pdf.redactions.is_empty()) {
         return Err("Bates labels must cover exactly the retained, unredacted pages".into());
@@ -99,14 +131,30 @@ pub(super) fn write_numbered(
         for id in &page.contents {
             retain(*id, source, &page_ids, &mut required)?;
         }
-        for data in std::iter::once(page.resources.as_ref()).chain(page.extras.values()) {
+        let base_resources = extraction
+            .as_ref()
+            .and_then(|selected| selected.resources.get(&item.id))
+            .unwrap_or(&page.resources);
+        for data in std::iter::once(base_resources.as_ref()).chain(page.extras.values()) {
+            if extraction.is_some() {
+                check_extracted_graphics(data)?;
+            }
             references(data, source, &page_ids, &mut required)?;
         }
         let overlay = pdf
             .ocr
             .get(&item.id)
             .filter(|layer| !layer.words.is_empty())
-            .map(|layer| ocr_content(source, page, layer, &mut output, &mut search))
+            .map(|layer| {
+                ocr_content(
+                    source,
+                    page,
+                    base_resources,
+                    layer,
+                    &mut output,
+                    &mut search,
+                )
+            })
             .transpose()?;
         let mut contents = page.contents.clone();
         let has_ocr = overlay.is_some();
@@ -126,7 +174,7 @@ pub(super) fn write_numbered(
             resources
         });
         if let Some(font) = bates_font {
-            let base = resources.as_ref().unwrap_or(page.resources.as_ref());
+            let base = resources.as_ref().unwrap_or(base_resources.as_ref());
             let (with_font, name) = bates_resources(source, base, font)?;
             let stamp =
                 super::bates::paint(page, item.rotation, &labels[position], &name, !has_ocr);
@@ -137,7 +185,7 @@ pub(super) fn write_numbered(
         }
         let page_object = format_page(
             page,
-            resources.as_ref().unwrap_or(page.resources.as_ref()),
+            resources.as_ref().unwrap_or(base_resources.as_ref()),
             &contents,
             page_tree,
             item.rotation,
@@ -165,6 +213,17 @@ pub(super) fn write_numbered(
         )
         .map_err(failure)?;
 
+    if let Some(extraction) = extraction {
+        for id in &required {
+            if extraction.excluded_streams.contains(id) {
+                return Err(
+                    "A retained PDF resource refers to an omitted page content stream".into(),
+                );
+            }
+            check_extracted_graphics(&source.file.object(*id)?.value)?;
+        }
+    }
+
     for id in 1..=last {
         if let Some(object) = objects.get(&id) {
             output.object(id, object).map_err(failure)?;
@@ -184,6 +243,7 @@ pub(super) fn write_numbered(
 fn ocr_content(
     source: &Source,
     page: &Page,
+    base_resources: &Value,
     layer: &Layer,
     output: &mut crate::pdf_file::File,
     search: &mut Search,
@@ -230,8 +290,7 @@ fn ocr_content(
     data.extend_from_slice(b"Q");
     let id = output.reserve();
     output.stream(id, &data).map_err(failure)?;
-    let mut resources = page
-        .resources
+    let mut resources = base_resources
         .dict()
         .ok_or("invalid PDF resources")?
         .clone();
@@ -280,6 +339,31 @@ fn bates_resources(source: &Source, base: &Value, font: usize) -> Result<(Value,
     fonts.insert(name.as_bytes().to_vec(), Value::Ref(font));
     resources.insert(b"Font".to_vec(), Value::Dict(fonts));
     Ok((Value::Dict(resources), name))
+}
+
+fn check_extracted_graphics(item: &Value) -> Result<(), String> {
+    match item {
+        Value::Array(items) => {
+            for item in items {
+                check_extracted_graphics(item)?;
+            }
+        }
+        Value::Dict(dict) => {
+            if matches!(
+                parse::get(dict, b"Subtype").and_then(Value::name),
+                Some(b"Form" | b"Type3")
+            ) || parse::get(dict, b"PatternType").and_then(Value::integer) == Some(1)
+                || dict.contains_key(b"Resources".as_slice())
+            {
+                return Err("A retained PDF resource contains nested graphics outside the extraction subset".into());
+            }
+            for item in dict.values() {
+                check_extracted_graphics(item)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn failure(error: io::Error) -> String {

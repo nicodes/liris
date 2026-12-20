@@ -41897,3 +41897,66 @@ fn speech_retry_is_discovered_as_an_opt_in_native_transcription_flag() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("Invalid arguments"));
     }
 }
+
+#[test]
+fn docs_pdf_extract_pages_preserves_order_without_writing_source_or_overwriting() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    fs::write(workspace.0.join("original.pdf"), pdf_fixture::two_pages()).unwrap();
+    docs(&["import-pdf", PROJECT, "original.pdf"]);
+    let source = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let base = [
+        "extract-pdf-pages",
+        PROJECT,
+        "selected.pdf",
+        "--pages",
+        "page-6,page-4",
+    ];
+    workspace.workspace_fails("docs", &base);
+    workspace.workspace_fails("docs", &[base.as_slice(), &["--if-revision", "1"]].concat());
+    assert!(!workspace.0.join("selected.pdf").exists());
+    let saved = docs(&[base.as_slice(), &["--if-revision", "0"]].concat());
+    assert_eq!(saved["pages"], json!(["page-6", "page-4"]));
+    let selected = fs::read(workspace.0.join("selected.pdf")).unwrap();
+    workspace.workspace_fails("docs", &[base.as_slice(), &["--if-revision", "0"]].concat());
+    assert_eq!(
+        fs::read(workspace.0.join("selected.pdf")).unwrap(),
+        selected
+    );
+    docs(&["import-pdf", "copy.json", "selected.pdf"]);
+    let reopened = docs(&["read-pdf", "copy.json", "--page", "page-6"]);
+    assert_eq!(reopened["pages"][0]["id"], "page-6");
+    assert_eq!(reopened["selected"]["text"], "Moraine survey");
+    for list in ["", "page-6,page-6", "page-500", "page-6,"] {
+        workspace.workspace_fails(
+            "docs",
+            &[
+                "extract-pdf-pages",
+                PROJECT,
+                "invalid.pdf",
+                "--pages",
+                list,
+                "--if-revision",
+                "0",
+            ],
+        );
+        assert!(!workspace.0.join("invalid.pdf").exists());
+    }
+    workspace.workspace_fails(
+        "docs",
+        &[
+            "extract-pdf-pages",
+            PROJECT,
+            "original.pdf",
+            "--pages",
+            "page-6",
+            "--if-revision",
+            "0",
+        ],
+    );
+    assert_eq!(
+        fs::read(workspace.0.join("original.pdf")).unwrap(),
+        pdf_fixture::two_pages()
+    );
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), source);
+}

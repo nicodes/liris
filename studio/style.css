@@ -4884,3 +4884,12 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #publication-artwork-batch-results ul{padding-inline-start:20px}
 #publication-artwork-batch-results li{margin-block:4px}
 #publication-artwork-batch-form .publication-actions{flex-wrap:wrap}
+
+#pdf-extract-form{display:grid;gap:8px}
+#pdf-extract-form label{display:grid;gap:4px}
+#pdf-extract-page{width:100%;min-width:0}
+#pdf-extract-order{padding-inline-start:22px}
+#pdf-extract-order li{margin-block:6px}
+#pdf-extract-order li span{display:block}
+#pdf-extract-order button{margin-inline-end:4px}
+#pdf-extract-form .pdf-actions{flex-wrap:wrap}

@@ -13,6 +13,7 @@ pub mod bates;
 mod bookmarks;
 pub use bookmarks::{PDF_MAX_BOOKMARK_TITLE_BYTES, PDF_MAX_BOOKMARKS};
 mod exchange;
+mod extract;
 mod form;
 mod ocr;
 pub use ocr::{PDF_OCR_DEFAULT_DPI, PreparedPdfOcr, pdf_ocr_status};
@@ -970,6 +971,18 @@ impl crate::Document {
     pub fn export_redacted_pdf(&self, dpi: u32) -> Result<Vec<u8>, String> {
         let (pdf, source) = self.pdf_work()?;
         redaction::export(pdf, source, dpi)
+    }
+
+    /// Reviews the exact ordered stable IDs and checks the output before download.
+    pub fn review_pdf_extraction(&self, ids: &[String]) -> Result<Value, String> {
+        let (pdf, source) = self.pdf_work()?;
+        extract::extract(pdf, source, ids).map(|(_, report)| report)
+    }
+
+    /// Writes an editable standalone PDF containing only the chosen saved pages.
+    pub fn extract_pdf_pages(&self, ids: &[String]) -> Result<Vec<u8>, String> {
+        let (pdf, source) = self.pdf_work()?;
+        extract::extract(pdf, source, ids).map(|(bytes, _)| bytes)
     }
 
     pub fn export_pdf_document(&self) -> Result<Vec<u8>, String> {
