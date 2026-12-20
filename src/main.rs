@@ -456,7 +456,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         return Ok(description);
     }
     if workspace == Workspace::Video
-        && let Some(description) = video::multicam::describe(verb)
+        && let Some(description) = video::adjustment::describe(verb)
+            .or_else(|| video::multicam::describe(verb))
             .or_else(|| video::motion_scene::describe(verb))
             .or_else(|| video::expression::describe(verb))
             .or_else(|| video::animation_exchange::describe(verb))
@@ -4552,6 +4553,11 @@ fn transform_matrix(args: &[String]) -> Result<[f64; 6]> {
 }
 
 fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
+    if workspace == Workspace::Video
+        && matches!(op, "add-adjustment-layer" | "set-adjustment-layer")
+    {
+        return video::adjustment::edits(op, a);
+    }
     let mut v = match (op, a) {
         (op, args) if video::compositions::is_edit(op) => video::compositions::edit(op, args)?,
         (op, args) if video::symbols::is_edit(op) => video::symbols::edit(op, args)?,

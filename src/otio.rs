@@ -28,6 +28,7 @@ impl Document {
         &self,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<Vec<u8>, String> {
+        self.require_no_adjustment_exchange("OTIO")?;
         self.require_no_multicam_exchange()?;
         self.require_no_motion_exchange()?;
         self.require_no_expression_exchange()?;

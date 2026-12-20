@@ -194,6 +194,8 @@ mod svg_import;
 pub use stroke_style::MAX_STROKE_DASHES;
 use stroke_style::StrokeStyle;
 mod timeline;
+mod video_adjustment;
+pub use video_adjustment::MAX_VIDEO_ADJUSTMENTS;
 mod typography;
 pub use animation_export::{
     ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AnimationExport, AnimationOptions,
@@ -938,6 +940,12 @@ struct Layer {
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
+    adjustment: Option<video_adjustment::Adjustment>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     d: Option<PathData>,
     #[serde(
         default,
@@ -1140,6 +1148,10 @@ enum Change {
     },
     Align(Arrange),
     Distribute(Arrange),
+    SetAdjustment {
+        id: String,
+        patch: video_adjustment::AdjustmentPatch,
+    },
     Create {
         kind: Shape,
         id: String,
@@ -1159,6 +1171,8 @@ enum Change {
         stroke_width: f64,
         #[serde(default, deserialize_with = "present")]
         stroke_style: Option<StrokeStyle>,
+        #[serde(default, deserialize_with = "present")]
+        adjustment: Option<video_adjustment::Adjustment>,
         #[serde(default, deserialize_with = "present")]
         d: Option<PathData>,
         #[serde(default = "default_opacity")]
@@ -1912,6 +1926,7 @@ impl Change {
             | Self::TextOnPath(TextOnPath { id, .. })
             | Self::OutlineText { id, .. }
             | Self::OutlineStroke { id }
+            | Self::SetAdjustment { id, .. }
             | Self::Move { id, .. }
             | Self::MovePoint { id, .. }
             | Self::Set { id, .. }
@@ -2474,6 +2489,7 @@ impl Document {
         }
         candidate.refresh_motion_guides()?;
         candidate.validate_timeline()?;
+        candidate.validate_video_adjustments()?;
         candidate.validate_captions()?;
         candidate.validate_multicam()?;
         candidate.validate_motion()?;
@@ -2776,12 +2792,14 @@ impl Document {
 
     /// Exports the first artboard in document order.
     pub fn svg(&self) -> Result<String, String> {
+        self.require_no_adjustment_exchange("SVG")?;
         self.require_flattenable_export()?;
         self.svg_viewport(None, None)
     }
 
     /// Exports the viewport with the supplied artboard ID.
     pub fn svg_for_board(&self, id: &str) -> Result<String, String> {
+        self.require_no_adjustment_exchange("SVG")?;
         self.require_flattenable_export()?;
         if let Some(document) = self.publication_projection(Some(id))? {
             return document.svg_viewport(Some(id), None);
@@ -2921,6 +2939,7 @@ impl Document {
             Change::TextOnPath(args) => self.text_on_path(args, text_work)?,
             Change::OutlineText { id } => self.outline_text(&id)?,
             Change::OutlineStroke { id } => self.outline_stroke(&id)?,
+            Change::SetAdjustment { id, patch } => self.set_video_adjustment(&id, patch)?,
             Change::Create {
                 kind,
                 id,
@@ -2934,6 +2953,7 @@ impl Document {
                 stroke,
                 stroke_width,
                 stroke_style,
+                adjustment,
                 d,
                 opacity,
                 visible,
@@ -2971,6 +2991,7 @@ impl Document {
                     stroke,
                     stroke_width,
                     stroke_style: stroke_style.unwrap_or_default(),
+                    adjustment,
                     d,
                     view_width: matches!(kind, Shape::Path).then_some(width),
                     view_height: matches!(kind, Shape::Path).then_some(height),
@@ -3701,6 +3722,7 @@ impl Document {
         self.validate_artwork_views()?;
         self.layer_comps.validate()?;
         self.validate_timeline()?;
+        self.validate_video_adjustments()?;
         if let Some(audio) = &self.audio {
             audio.validate()?;
         }

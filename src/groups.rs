@@ -719,6 +719,9 @@ impl Document {
                 .iter()
                 .filter(|layer| layer.visible && !layer.guide && !layer.empty_path_text())
             {
+                if self.write_adjustment_marker(layer, output, raster_grid.is_some()) {
+                    continue;
+                }
                 let blurred = self.start_expression_blur(layer, output, &blur_prefix);
                 if let Some(motion) = &motion {
                     motion.write_layer(layer, output, paints, raster_grid, Matrix::IDENTITY)?;
@@ -753,6 +756,27 @@ impl Document {
         Ok(())
     }
 
+    fn write_adjustment_marker(&self, layer: &Layer, output: &mut String, native: bool) -> bool {
+        if layer.adjustment.is_none() {
+            return false;
+        }
+        if native
+            && layer
+                .active_video_tint(self.symbol_frame.unwrap_or(0))
+                .is_some()
+        {
+            // Only the native compositor interprets this ordered marker. It is
+            // never painted by itself or included in editable SVG.
+            writeln!(
+                output,
+                "  <rect id=\"{}\" width=\"1\" height=\"1\"/>",
+                layer.id
+            )
+            .expect("writing to a String is infallible");
+        }
+        true
+    }
+
     fn start_expression_blur(&self, layer: &Layer, output: &mut String, prefix: &str) -> bool {
         if !self.expression_blur.contains_key(&layer.id) {
             return false;
@@ -778,7 +802,9 @@ impl Document {
         match hierarchy.nodes[id] {
             Node::Layer(index) => {
                 let layer = &self.layers[index];
-                if layer.visible {
+                if layer.visible
+                    && !self.write_adjustment_marker(layer, output, render.raster_grid.is_some())
+                {
                     let blurred = self.start_expression_blur(layer, output, render.blur_prefix);
                     if let Some(motion) = render.motion {
                         motion.write_layer(layer, output, paints, render.raster_grid, parent)?;

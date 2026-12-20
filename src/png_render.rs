@@ -177,11 +177,14 @@ impl<'a> PngPlan<'a> {
         rgba.resize(rgba_len, 0);
         let size = IntSize::from_wh(self.width, self.height).ok_or("Invalid PNG dimensions")?;
         let mut pixmap = Pixmap::from_vec(rgba, size).ok_or("Cannot initialize PNG raster")?;
-        if let Some(color) = self.background {
+        let tints = document.active_video_tints();
+        // Render the isolated artwork when timed reductions operate on its
+        // premultiplied pixels. The optional export matte stays below it.
+        if let Some(color) = self.background.filter(|_| tints.is_empty()) {
             pixmap.fill(color);
         }
         let transform = Transform::from_scale(self.scale as f32, self.scale as f32);
-        if let Some(plan) = blend::Plan::new(tree.root()) {
+        if let Some(plan) = blend::Plan::with_adjustments(tree.root(), &tints)? {
             let work = plan.render(transform, &mut pixmap)?;
             if let Some(budget) = svg_budget {
                 // Charge the additional custom composition passes to the
@@ -194,6 +197,17 @@ impl<'a> PngPlan<'a> {
             resvg::render(&tree, transform, &mut pixmap.as_mut());
         }
         drop(tree);
+        if let Some(color) = self.background.filter(|_| !tints.is_empty()) {
+            let matte = [color.red(), color.green(), color.blue()]
+                .map(|value| (value * 255.0).round() as u16);
+            for pixel in pixmap.data_mut().chunks_exact_mut(4) {
+                let uncovered = u16::from(255 - pixel[3]);
+                for (value, bg) in pixel[..3].iter_mut().zip(matte) {
+                    *value = (u16::from(*value) + (bg * uncovered + 127) / 255).min(255) as u8;
+                }
+                pixel[3] = 255;
+            }
+        }
         Ok(pixmap.take_demultiplied())
     }
 }

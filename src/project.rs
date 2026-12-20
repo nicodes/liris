@@ -2781,6 +2781,22 @@ impl ProjectFile {
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
                 if expected_revision.is_none()
+                    && changes.iter().any(|change| {
+                        matches!(
+                            change,
+                            Change::SetAdjustment { .. }
+                                | Change::Create {
+                                    adjustment: Some(_),
+                                    ..
+                                }
+                        )
+                    })
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Video adjustment edits require an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
                     && changes.iter().any(
                         |change| matches!(change, Change::Envelope { edit } if edit.edits_pins()),
                     )

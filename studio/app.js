@@ -14295,6 +14295,113 @@ function videoRatePreset(rate) {
   return videoRatePresets.find(([value]) => videoRateNumber(value) === numeric)?.[0] ?? ''
 }
 
+let videoAdjustmentCreating = false
+let videoAdjustmentError = ''
+let videoAdjustmentFrameImage
+
+function videoAdjustmentInspector(layer) {
+  if (!doc.timeline) return ''
+  const current = layer?.adjustment
+  const count = doc.layers.filter(item=>item.adjustment).length
+  const creating = videoAdjustmentCreating && count<8
+  const form = creating || current
+  const hex = rgb => '#' + rgb.map(value=>value.toString(16).padStart(2,'0')).join('')
+  const span = creating ? {start:Math.min(videoFrame,doc.timeline.frames-1),end:doc.timeline.frames} : layer?.span
+  const locked = !creating && itemLocked(layer)
+  const effect = creating ? {black:[0,0,0],white:[255,255,255],amount:1} : current
+  return `<section class="block" aria-label="Video adjustment layers">
+    <button type="button" id="video-add-adjustment" data-action="video-add-adjustment" ${count>=8?'disabled':''}>Add tint adjustment</button>
+    ${form ? `<form data-video-adjustment="${creating?'':escape(layer.id)}" data-revision="${doc.revision}">
+      <fieldset ${locked?'disabled':''}><legend>${creating?'New tint adjustment':'Tint adjustment'}</legend>
+        <div class="pair">
+          <label class="field">Start frame<input name="start" type="number" min="0" max="${doc.timeline.frames-1}" step="1" value="${span.start}" required></label>
+          <label class="field">End frame (exclusive)<input name="end" type="number" min="1" max="${doc.timeline.frames}" step="1" value="${span.end}" required></label>
+        </div>
+        <div class="pair">
+          <label class="field">Shadows<input name="black" type="color" value="${hex(effect.black)}"></label>
+          <label class="field">Highlights<input name="white" type="color" value="${hex(effect.white)}"></label>
+        </div>
+        <label class="field">Amount (%)<input name="amount" type="number" min="0" max="100" step="any" value="${effect.amount*100}" required></label>
+        <div class="cluster"><button type="submit" class="cta">${creating?'Create tint adjustment':'Apply tint adjustment'}</button>
+          ${creating?'<button type="button" data-action="video-cancel-adjustment">Cancel</button>':''}</div>
+      </fieldset>
+    </form>`:''}
+    <p role="status" id="video-adjustment-error" ${videoAdjustmentError?'':'hidden'}>${escape(videoAdjustmentError)}</p>
+  </section>`
+}
+
+async function saveVideoAdjustment(form) {
+  if (mode!=='video' || busy || !doc.timeline) return
+  const creating = !form.dataset.videoAdjustment, revision = Number(form.dataset.revision)
+  const values = form.elements, id = form.dataset.videoAdjustment || uniqueLayerId('tint-adjustment')
+  const rgb = input => [1,3,5].map(index=>parseInt(input.value.slice(index,index+2),16))
+  const patch = {black:rgb(values.black),white:rgb(values.white),amount:values.amount.valueAsNumber/100}
+  const mutation = creating ? {op:'create',kind:'rectangle',id,x:0,y:0,width:1,height:1,fill:'none',
+    adjustment:{kind:'tint',...patch}} : {op:'set_adjustment',id,patch}
+  const changes = [mutation,{op:'set_span',id,start:values.start.valueAsNumber,end:values.end.valueAsNumber}]
+  if (creating) changes.push({op:'select',id})
+  videoAdjustmentError = ''
+  if (await apply(changes,revision,error=>{videoAdjustmentError=error})) videoAdjustmentCreating = false
+  panels()
+}
+
+function renderVideoTintGroup(nodes, defs, layer) {
+  const board = activeBoard(), effect = layer.adjustment, amount = effect.amount*layer.opacity
+  if (!nodes.length || amount<=0) return
+  const id = 'studio-video-tint-' + defs.childElementCount
+  const matrix = effect.black.flatMap((shadow,row)=>{
+    const scale = amount*(effect.white[row]-shadow)/255
+    return [.299,.587,.114].map((ratio,column)=>ratio*scale+(row===column?1-amount:0))
+      .concat(0,amount*shadow/255)
+  }).concat(0,0,0,1,0)
+  const {x,y,width,height} = board
+  const filter = svgEl('filter',{id,x,y,width,height,filterUnits:'userSpaceOnUse','color-interpolation-filters':'sRGB'})
+  filter.append(svgEl('feColorMatrix',{type:'matrix',values:matrix.join(' ')}))
+  defs.append(filter)
+  const group = svgEl('g',{filter:`url(#${id})`,'data-video-tint':layer.id})
+  group.append(...nodes.splice(0))
+  nodes.push(group)
+}
+
+function nativeVideoAdjustmentFrame(art,board) {
+  const composing = mode==='video' && !playback && !drag && !currentVideoKeyDraft()
+    && doc.layers.some(layer=>layer.adjustment?.amount>0 && layer.visible && layer.opacity>0 && videoSpanContains(layer,videoFrame))
+  const key = composing ? JSON.stringify([projectPrefix,doc.revision,board.id,videoFrame]) : ''
+  if (videoAdjustmentFrameImage?.key !== key) {
+    const prior = videoAdjustmentFrameImage
+    prior?.controller.abort()
+    if (prior?.url) URL.revokeObjectURL(prior.url)
+    videoAdjustmentFrameImage = undefined
+  }
+  if (!composing) return
+  if (!videoAdjustmentFrameImage) {
+    const revision = doc.revision, frame = videoFrame, controller = new AbortController()
+    const item = {key,controller}
+    videoAdjustmentFrameImage = item
+    const query = new URLSearchParams({revision,frame,board:board.id})
+    fetch(projectPrefix+'/export.png?'+query,{signal:controller.signal}).then(async response=>{
+      if (!response.ok) return
+      const blob = await response.blob()
+      if (!controller.signal.aborted && videoAdjustmentFrameImage===item && blob.type==='image/png') {
+        item.url = URL.createObjectURL(blob)
+        draw()
+      }
+    }).catch(()=>{})
+    return
+  }
+  const {url} = videoAdjustmentFrameImage
+  if (!url) return
+  const vectors = [...art.children].filter(node=>node.tagName.toLowerCase()!=='defs')
+  if (vectors.length) {
+    const interactive = svgEl('g',{opacity:0,'data-video-native-targets':''})
+    interactive.append(...vectors)
+    art.append(interactive)
+  }
+  const {x,y,width,height} = board
+  art.append(svgEl('image',{x,y,width,height,href:url,preserveAspectRatio:'none',
+    'pointer-events':'none','data-video-native-adjustment':''}))
+}
+
 function videoInspector() {
   const saved = doc.timeline || {fps: 24, frames: 120}
   const linked = audioClips().some(clip => clip.linked_layer)
@@ -14326,7 +14433,7 @@ function videoInspector() {
     ${revision !== doc.revision ? '<p class="muted" role="status">Timeline changed while editing.</p><button type="button" data-action="video-review-settings">Use latest revision</button>' : ''}
     ${linked ? '<p id="video-linked-fps" class="muted">Unlink all paired clips to change the frame rate.</p>' : ''}
     <p class="muted">Animation is shown here. Draw, Canvas, and Photo show the original artwork.</p>
-  </section>${videoSpanInspector()}<div id="video-key-panel">${videoKeyInspector()}</div>${showStroke?`<section class="block video-stroke-style">${strokeStyleForm(layer)}</section>`:''}`
+  </section>${videoAdjustmentInspector(layer)}${layer?.adjustment?'':videoSpanInspector()}<div id="video-key-panel">${layer?.adjustment?'':videoKeyInspector()}</div>${showStroke?`<section class="block video-stroke-style">${strokeStyleForm(layer)}</section>`:''}`
 }
 
 const videoMotionProperties = ['rotation', 'scale_x', 'scale_y', 'anchor_x', 'anchor_y']
@@ -15581,6 +15688,7 @@ document.addEventListener('keydown', event => {
 
 function videoKeyInspector() {
   const layer = videoLayer()
+  if (layer?.adjustment) return ''
   if (!doc.timeline || !layer) {
     return `<section class="block video-keys"><h3>Keyframes</h3><p class="muted">${doc.timeline
       ? 'Select a layer to animate its position, opacity, or transform.' : 'Create a timeline to add keyframes.'}</p></section>`
@@ -30925,7 +31033,16 @@ function scene(art, draft) {
     return container
   }
   const boardArtwork = mode === 'canvas' && (publicationPage()?.artwork ?? publicationParent()?.artwork)
-  const nodes = (boardArtwork || roots).map(render).filter(Boolean)
+  const nodes = []
+  for (const id of boardArtwork || roots) {
+    const layer = layers.get(id)
+    if (layer?.adjustment) {
+      if (mode==='video' && layer.visible && videoSpanContains(layer,videoFrame)) renderVideoTintGroup(nodes,defs,layer)
+      continue
+    }
+    const node = render(id)
+    if (node) nodes.push(node)
+  }
   if (defs.childElementCount) nodes.unshift(defs)
   if (drag?.creating && draft) nodes.push(artwork(draft))
   art.replaceChildren(...nodes)
@@ -31420,7 +31537,9 @@ function draw() {
   const pointPath = drag?.pointEdit?.preview
   const layer = drag?.creating ? preview : item && {...item, ...preview,
     ...(pointPath ? {d: pathString(pointPath)} : {})}
-  const targets = MotionStudio.paint(art,board) ? new Map() : scene(art, layer)
+  const motionPainted = MotionStudio.paint(art,board)
+  const targets = motionPainted ? new Map() : scene(art, layer)
+  if (!motionPainted) nativeVideoAdjustmentFrame(art,board)
   symbolStudio?.draw(art,board)
   drawPublication(art, board)
   if (mode === 'video') videoCaptions?.draw(art,board)
@@ -32805,6 +32924,11 @@ document.addEventListener('submit', async event => {
     return
   }
   const form = event.target
+  if (form.hasAttribute('data-video-adjustment')) {
+    event.preventDefault()
+    await saveVideoAdjustment(form)
+    return
+  }
   if (form.hasAttribute('data-stroke-style')) {
     event.preventDefault()
     await applyStrokeStyle(form)
@@ -33927,6 +34051,12 @@ document.addEventListener('click', async event => {
   else if (action.startsWith('gradient-')) gradientAction(action, value, control)
   else if (action.startsWith('stroke-')) strokeAction(action, value, control)
   else if (action.startsWith('audio-')) audioAction(action, value, control)
+  else if (action === 'video-add-adjustment' || action === 'video-cancel-adjustment') {
+    videoAdjustmentCreating = action==='video-add-adjustment'
+    videoAdjustmentError = ''
+    panels()
+    focusControl(videoAdjustmentCreating ? $('[data-video-adjustment] input[name=start]') : $('#video-add-adjustment'))
+  }
   else if (action.startsWith('video-')) videoAction(action, value, control, event)
   else if (action === 'fit-board') fitBoard(value)
   else if (action === 'review-node-appearance' || action === 'discard-node-appearance') {

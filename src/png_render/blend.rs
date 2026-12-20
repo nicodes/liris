@@ -1,6 +1,9 @@
 //! Corrects the four nonseparable CSS blend modes in PNG rendering.
 //! Unaffected usvg branches continue through resvg unchanged.
 
+use std::collections::HashMap;
+
+use crate::video_adjustment::ActiveTint;
 use resvg::{tiny_skia as sk, usvg};
 use usvg::BlendMode;
 
@@ -11,15 +14,32 @@ pub(super) struct Plan<'a>(Vec<Node<'a>>);
 enum Node<'a> {
     Native(&'a usvg::Node),
     Corrected(&'a usvg::Group, Vec<Node<'a>>),
+    Tint(ActiveTint),
+}
+
+impl Node<'_> {
+    fn tint_count(&self) -> usize {
+        match self {
+            Self::Native(_) => 0,
+            Self::Corrected(_, nodes) => nodes.iter().map(Self::tint_count).sum(),
+            Self::Tint(_) => 1,
+        }
+    }
 }
 
 impl<'a> Plan<'a> {
-    pub(super) fn new(root: &'a usvg::Group) -> Option<Self> {
-        let children = plan_children(root);
-        children
+    pub(super) fn with_adjustments(
+        root: &'a usvg::Group,
+        tints: &HashMap<&str, ActiveTint>,
+    ) -> Result<Option<Self>, String> {
+        let children = plan_children(root, tints);
+        if children.iter().map(Node::tint_count).sum::<usize>() != tints.len() {
+            return Err("A Video adjustment could not be placed in native paint order".into());
+        }
+        Ok(children
             .iter()
-            .any(|node| matches!(node, Node::Corrected(..)))
-            .then_some(Self(children))
+            .any(|node| matches!(node, Node::Corrected(..) | Node::Tint(_)))
+            .then_some(Self(children)))
     }
 
     pub(super) fn render(
@@ -33,11 +53,18 @@ impl<'a> Plan<'a> {
     }
 }
 
-fn plan_children(group: &usvg::Group) -> Vec<Node<'_>> {
-    group.children().iter().map(plan_node).collect()
+fn plan_children<'a>(group: &'a usvg::Group, tints: &HashMap<&str, ActiveTint>) -> Vec<Node<'a>> {
+    group
+        .children()
+        .iter()
+        .map(|node| plan_node(node, tints))
+        .collect()
 }
 
-fn plan_node(node: &usvg::Node) -> Node<'_> {
+fn plan_node<'a>(node: &'a usvg::Node, tints: &HashMap<&str, ActiveTint>) -> Node<'a> {
+    if let Some(&tint) = tints.get(node.id()) {
+        return Node::Tint(tint);
+    }
     let usvg::Node::Group(group) = node else {
         return Node::Native(node);
     };
@@ -51,11 +78,11 @@ fn plan_node(node: &usvg::Node) -> Node<'_> {
     {
         return Node::Native(node);
     }
-    let children = plan_children(group);
+    let children = plan_children(group, tints);
     if is_nonseparable(group.blend_mode())
         || children
             .iter()
-            .any(|node| matches!(node, Node::Corrected(..)))
+            .any(|node| matches!(node, Node::Corrected(..) | Node::Tint(_)))
     {
         Node::Corrected(group, children)
     } else {
@@ -80,6 +107,15 @@ fn render_nodes(
     for node in nodes {
         match node {
             Node::Native(node) => render_native(node, transform, target),
+            Node::Tint(tint) => {
+                *work += u64::from(target.width()) * u64::from(target.height());
+                if *work > MAX_COMPOSITED_PIXELS {
+                    return Err(
+                        "Video adjustment layers exceed the PNG composition work limit".into(),
+                    );
+                }
+                tint.apply(target.data_mut());
+            }
             Node::Corrected(group, children) => {
                 let transform = transform.pre_concat(group.transform());
                 if group.should_isolate() {
@@ -398,7 +434,9 @@ mod tests {
             &usvg::Resolvers::default(),
         )
         .unwrap();
-        let Plan(nodes) = Plan::new(tree.root()).unwrap();
+        let Plan(nodes) = Plan::with_adjustments(tree.root(), &HashMap::new())
+            .unwrap()
+            .unwrap();
         let mut target = sk::Pixmap::new(16, 16).unwrap();
         let mut work = MAX_COMPOSITED_PIXELS;
         assert!(render_nodes(&nodes, sk::Transform::identity(), &mut target, &mut work).is_err());

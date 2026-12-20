@@ -191,6 +191,7 @@ fn append_paint(
             1.0
         },
         stroke_style: StrokeStyle::default(),
+        adjustment: None,
         d: path,
         view_width: has_path.then_some(width),
         view_height: has_path.then_some(height),

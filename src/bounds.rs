@@ -30,6 +30,11 @@ impl Document {
             .nodes
             .get(id)
             .ok_or_else(|| format!("unknown layer or group {id:?}"))?;
+        if matches!(node, Node::Layer(index) if self.layers[*index].adjustment.is_some()) {
+            return Err(format!(
+                "Video adjustment {id:?} applies to the artboard without its own geometry"
+            ));
+        }
         let parent = parent_transform(self, &hierarchy, id)?;
         let extent = node_extent(self, &hierarchy, *node, parent)
             .map_err(|error| format!("bounds for {id:?}: {error}"))?;
@@ -186,6 +191,9 @@ pub(super) fn rectangle_extent(
 }
 
 pub(super) fn layer_extent(layer: &Layer, parent: Matrix) -> Result<Extent, String> {
+    if layer.adjustment.is_some() {
+        return Ok(Extent::empty());
+    }
     if let Some(layer) = layer.projected_envelope_layer()? {
         return layer_extent(&layer, parent);
     }

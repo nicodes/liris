@@ -1,3 +1,4 @@
+pub(super) mod adjustment;
 pub(crate) mod animation_exchange;
 pub(crate) mod captions;
 pub(crate) mod compositions;
@@ -33,6 +34,8 @@ use serde_json::{Value, json};
 use crate::{Result, audio};
 
 pub(super) const VERBS: &[&str] = &[
+    "add-adjustment-layer",
+    "set-adjustment-layer",
     "list-markers",
     "add-marker",
     "set-marker",

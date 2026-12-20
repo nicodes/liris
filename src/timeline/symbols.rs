@@ -599,6 +599,7 @@ impl Document {
             stroke: default_stroke(),
             stroke_width: default_stroke_width(),
             stroke_style: Default::default(),
+            adjustment: None,
             fill_rule: Default::default(),
             fill_token: None,
             stroke_token: None,

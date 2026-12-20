@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e5074c1cf4342890b09723a7e00469d3a1eed01e4f8c098fbc5d882f2fdf326a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ea66d94a4dfc343432bae0558765a03e0465abd454694523fb1a81c6ad8530d3 -->
 
 # Liris
 
@@ -2252,6 +2252,17 @@ Select a layer with at least two shape keys. In Draw choose **Edit shape hints i
 Use the starting key's frame for all four hint commands. Both coordinate pairs on `add-hint` are optional. Liris snaps each point to its outline in the shape's own pixels, before position or transforms. A pair becomes active once both points are placed. Inspect `layers[].keyframes[].hints` for the saved positions. The first entry is `a`, the next `b`, up to `z`. Removing a hint changes the letters of later hints. Read the current revision before editing them.
 
 Use distinct points in matching order around both contours. Liris accounts for reversed path direction and rejects conflicting placements. It matches the portions between points by approximate distance along each curve. The original key poses stay intact. Before changing an endpoint's geometry, deleting a shape key or inserting another one inside a guided span, remove its hints with `clear-hints PROJECT ID --frame N`. You can still edit the fill, easing or position. Across the document, the number of hints multiplied by the combined segment count of each pair of outlines, summed over all spans, cannot exceed 32,768. Each outline counts for at least eight segments.
+
+### Tint the lower layers for a frame range
+
+In Video, place a tint adjustment above the layers you want to grade. Set the first frame, the exclusive end frame, shadow and highlight colors, and amount. Upper layers keep their own paint and the composite retains its transparency.
+
+```text
+liris video add-adjustment-layer film.json grade --start 12 --end 48 --black '#201936' --white '#f5c68b' --amount 0.8 --if-revision 3
+liris video set-adjustment-layer film.json grade --amount 0.55 --if-revision 4
+```
+
+Keep the adjustment at the top level. Preview the range and export the composited frames.
 
 ### Move a layer along a path
 

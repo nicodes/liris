@@ -771,6 +771,7 @@ impl Document {
             stroke: default_stroke(),
             stroke_width: default_stroke_width(),
             stroke_style: StrokeStyle::default(),
+            adjustment: None,
             d: Some(layout.path),
             view_width: Some(layout.width),
             view_height: Some(layout.height),

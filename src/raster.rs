@@ -562,6 +562,7 @@ impl Raster {
             stroke: "none".into(),
             stroke_width: 1.0,
             stroke_style: super::StrokeStyle::default(),
+            adjustment: None,
             d: None,
             view_width: None,
             view_height: None,
