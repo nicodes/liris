@@ -12,6 +12,17 @@ const StencilProductionEditor = (() => {
       <p id="stencil-production-status" role="status"></p>
       <ul id="stencil-production-topology" aria-label="Kerf geometry changes" hidden></ul>
       <button id="stencil-production-reload" type="button">Reload saved settings</button>
+      <details id="stencil-production-overview">
+        <summary>All sheets</summary>
+        <form id="stencil-production-map-form">
+          <label>Wrapping columns <input id="stencil-production-map-columns" type="number" min="1" max="12" step="1" value="3" required></label>
+          <button type="submit" id="stencil-production-map-review">Review sheet map</button>
+          <button type="button" id="stencil-production-map-download" disabled>Download map SVG</button>
+        </form>
+        <p id="stencil-production-map-status" role="status">Review every prepared sheet at a common scale.</p>
+        <img id="stencil-production-map-image" alt="Numbered overview of all prepared stencil sheets" hidden>
+        <ul id="stencil-production-map-list" aria-label="All prepared sheets"></ul>
+      </details>
       <div class="stencil-production-layout">
         <section aria-label="Stock settings">
           <form id="stencil-production-form">
@@ -78,6 +89,8 @@ const StencilProductionEditor = (() => {
     let revision
     let selected = 1
     let moves
+    let mapReview
+    let mapGeneration=0
     let matPreview
     let matGeneration = 0
     let busy = false
@@ -98,6 +111,53 @@ const StencilProductionEditor = (() => {
       view.setAttribute('viewBox', `0 0 ${width} ${height}`)
       view.style.aspectRatio = `${width} / ${height}`
       view.replaceChildren()
+    }
+
+    const mapUrl = (endpoint, columns) =>
+      api.prefix()+'/'+endpoint+'?'+new URLSearchParams({revision,columns})
+
+    function clearMap(message='Review every prepared sheet at a common scale.') {
+      mapGeneration++
+      if (mapReview?.image) URL.revokeObjectURL(mapReview.image)
+      mapReview=null
+      const image=el('map-image')
+      image.removeAttribute('src')
+      image.hidden=true
+      el('map-list').replaceChildren()
+      el('map-status').textContent=message
+      el('map-download').disabled=true
+    }
+
+    async function showMap() {
+      const columns=el('map-columns').valueAsNumber
+      clearMap('Preparing the sheet map…')
+      const generation=mapGeneration
+      const rendered=await api.request(mapUrl('stencil-sheet-map',columns),{cache:'no-store'})
+      const svg=await fetch(mapUrl('stencil-sheet-map.svg',columns),{cache:'no-store'})
+      if(!svg.ok) {
+        const failure=await svg.json()
+        throw new Error(failure.error || 'Could not render the sheet map.')
+      }
+      const blob=await svg.blob()
+      if(!dialog.open || generation!==mapGeneration || rendered.revision!==revision) return
+      const image=URL.createObjectURL(blob)
+      const filename=svg.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1]
+      mapReview={image,blob,filename,revision,columns}
+      el('map-image').src=image
+      el('map-image').hidden=false
+      const {open_paths,endpoints}=rendered.open_edges
+      el('map-status').textContent=`${rendered.sheet_count} sheets · ${rendered.manual_sheet_count} manual · ${open_paths} open paths · ${endpoints} open endpoints. Review only.`
+      el('map-list').replaceChildren(...rendered.sheets.map(sheet=>{
+        const li=document.createElement('li')
+        const select=document.createElement('button')
+        select.type='button'
+        select.dataset.mapSheet=sheet.sheet
+        select.textContent=`Sheet ${sheet.sheet}`
+        const detail=document.createElement('span')
+        detail.textContent=`${sheet.manual_mat ? 'Mat '+sheet.manual_mat+' · ' : ''}${mm(sheet.width)} × ${mm(sheet.height)} mm · ${sheet.open_edges.open_paths} open`
+        li.append(select,detail)
+        return li
+      }))
     }
 
     function syncFields() {
@@ -121,7 +181,7 @@ const StencilProductionEditor = (() => {
       if (busy || !dialog.open) return
       busy = true
       dialog.setAttribute('aria-busy', 'true')
-      for (const key of ['sheet', 'travel', 'svg', 'dxf', 'dry', 'save', 'reload', 'mat-preview', 'piece-preview', 'mat-remove', 'mat-apply']) el(key).disabled = true
+      for (const key of ['sheet', 'travel', 'svg', 'dxf', 'dry', 'map-review', 'map-download', 'save', 'reload', 'mat-preview', 'piece-preview', 'mat-remove', 'mat-apply']) el(key).disabled = true
       error('')
       try {
         await action()
@@ -131,6 +191,8 @@ const StencilProductionEditor = (() => {
         busy = false
         dialog.removeAttribute('aria-busy')
         for (const key of ['sheet', 'travel', 'svg', 'dxf', 'dry']) el(key).disabled = !layout
+        el('map-review').disabled=!layout
+        el('map-download').disabled=!mapReview
         el('save').disabled = !api.snapshot().stencil
         el('reload').disabled = false
         syncManual()
@@ -283,6 +345,7 @@ const StencilProductionEditor = (() => {
     async function load() {
       revision = api.snapshot().revision
       clearManualPreview()
+      clearMap()
       layout = null
       status('Loading saved sheet geometry…')
       for (const key of ['sheet', 'map', 'preview']) el(key).replaceChildren()
@@ -309,7 +372,7 @@ const StencilProductionEditor = (() => {
       during(load)
     })
     el('close').addEventListener('click', () => dialog.close())
-    dialog.addEventListener('close', refreshStencil)
+    dialog.addEventListener('close',()=>{clearMap();refreshStencil()})
     el('tile').addEventListener('change', syncFields)
     el('reload').addEventListener('click', () => during(async () => {
       await api.reload()
@@ -384,6 +447,36 @@ const StencilProductionEditor = (() => {
       }
       draw()
     }))
+    el('map-columns').addEventListener('input',()=>clearMap('Review the updated column count before downloading.'))
+    el('map-form').addEventListener('submit',event=>{
+      event.preventDefault()
+      if(!layout) return
+      during(async()=>{
+        try {
+          await showMap()
+        } catch(failure) {
+          clearMap('The sheet map is unavailable.')
+          throw failure
+        }
+      })
+    })
+    el('map-download').addEventListener('click',()=>during(async()=>{
+      const reviewed=mapReview
+      if(!reviewed) return
+      if(!await api.isCurrent(reviewed.revision,()=>dialog.open && mapReview===reviewed)) {
+        if(dialog.open && mapReview===reviewed) clearMap('The project changed. Reload saved settings and review the sheet map again.')
+        return
+      }
+      api.download(reviewed.blob,reviewed.filename || 'stencil-sheet-map.svg')
+    }))
+    el('map-list').addEventListener('click',event=>{
+      const number=Number(event.target.closest('[data-map-sheet]')?.dataset.mapSheet)
+      if(!number) return
+      during(async()=>{
+        await showSheet(number,false)
+        el('sheet').focus()
+      })
+    })
     for (const format of ['svg', 'dxf', 'dry']) {
       el(format).addEventListener('click', () => during(async () => {
         const endpoint = format === 'dry' ? 'stencil-dry-run' : 'stencil-sheet.' + format

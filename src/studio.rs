@@ -634,6 +634,7 @@ pub(super) fn help() -> Value {
            "purpose":"Original artwork, three manual alignment marks and a 12 mm print inset. Print at 100%."},
         "production":{
             "inspection":"GET [PROJECT_PREFIX]/stencil-production?revision=N[&sheet=N]",
+            "map":"GET [PROJECT_PREFIX]/stencil-sheet-map[.svg]?revision=N&columns=N",
             "svg":"GET [PROJECT_PREFIX]/stencil-sheet.svg?revision=N&sheet=N",
             "dxf":"GET [PROJECT_PREFIX]/stencil-sheet.dxf?revision=N&sheet=N",
             "dry_run":"GET [PROJECT_PREFIX]/stencil-dry-run?revision=N&sheet=N",
@@ -1751,6 +1752,8 @@ impl Studio {
                 | "stencil-production"
                 | "stencil-registration"
                 | "stencil-registration.svg"
+                | "stencil-sheet-map"
+                | "stencil-sheet-map.svg"
                 | "stencil-sheet.svg"
                 | "stencil-sheet.dxf"
                 | "stencil-dry-run"
@@ -2096,6 +2099,52 @@ impl Studio {
                         )
                     }
                 }
+            }
+            "stencil-sheet-map" | "stencil-sheet-map.svg" => {
+                let (revision, mut fields) = revision_query_fields(query, "Stencil sheet map")?;
+                let columns = fields
+                    .remove("columns")
+                    .map(|value| value.parse::<usize>())
+                    .transpose()
+                    .map_err(|_| ApiError::invalid("Choose the wrapping column count"))?
+                    .unwrap_or(liris::STENCIL_MAP_DEFAULT_COLUMNS);
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected sheet map option"));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                if endpoint == "stencil-sheet-map" {
+                    let mut report = snapshot
+                        .document
+                        .read_stencil_sheet_map(columns)
+                        .map_err(render_error)?;
+                    report["revision"] = json!(revision);
+                    return Ok(json_reply(StatusCode::OK, report));
+                }
+                let slot = Arc::clone(&self.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let svg = snapshot
+                    .document
+                    .export_stencil_sheet_map(columns)
+                    .map_err(render_error)?;
+                let body = Bytes::from_owner(SlottedBody {
+                    bytes: svg.into_bytes(),
+                    _slot: slot,
+                });
+                attachment(
+                    SVG,
+                    body,
+                    &export_filename(&info.filename, None, "-sheet-map.svg"),
+                )
             }
             "stencil-production" | "stencil-sheet.svg" | "stencil-sheet.dxf"
             | "stencil-dry-run" => {

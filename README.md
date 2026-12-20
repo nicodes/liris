@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 20abe7c554eff4469aa97c7e1d46667c3411c68289bc7298d4028a4233018f68 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e558692b42d2706aef55f219e7050a5687a81ab8f219350da488251e58600b33 -->
 
 # Liris
 
@@ -5117,6 +5117,17 @@ liris sculpt dry-run-stencil compass.json --sheet 2 --if-revision 1 > route.json
 Kerf is the full width of material removed, from 0 to 5 mm. Positive offsets can join nearby regions and close narrow holes. Inspect the topology report. To preserve regions and very small openings separately, use `--kerf-mode separate`. Check each sheet for open paths at the edges. The overlap must be smaller than both stock dimensions. Plans are limited to 128 sheets.
 
 The JSON dry run lists travel and cut lengths in millimetres. Coordinates start at the top left of each sheet, with positive Y down. DXF uses positive Y up. These commands produce local files only.
+
+### Review every prepared stencil sheet
+
+In **Sculpt → Stencil → Prepare sheets**, open **All sheets**. Choose the wrapping columns and **Review sheet map**. The overview shows the stock boundaries, cuts, registration marks and overlap guides for automatic sheets and assigned manual mats. Use a numbered button in the list to review that individual sheet.
+
+```text
+liris sculpt read-stencil-sheet-map stencil.json --columns 2 --if-revision 4
+liris sculpt export-stencil-sheet-map stencil.json sheet-map.svg --columns 2 --if-revision 4
+```
+
+Each sheet keeps its local millimetre coordinates and common scale. Column wrapping changes only the overview layout. Open-path summaries count two endpoints per open path. A corner contributes to both of its sides. Download the map as a review SVG and use the individual sheet exports for cut geometry. Export requires the reviewed revision and a new filename.
 
 ### Print a manual stencil alignment sheet
 

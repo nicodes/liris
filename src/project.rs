@@ -484,6 +484,20 @@ impl Snapshot {
         Ok(exchange.len())
     }
 
+    /// Writes a physical-scale stencil sheet map without replacing an existing file.
+    pub fn write_stencil_sheet_map(
+        &self,
+        path: &Path,
+        columns: usize,
+    ) -> Result<usize, ProjectError> {
+        let svg = self
+            .document
+            .export_stencil_sheet_map(columns)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, svg.as_bytes(), false)?;
+        Ok(svg.len())
+    }
+
     /// Writes the cropped and rotated source preview, before review overlays.
     pub fn write_pdf_preview(&self, path: &Path, page: &str) -> Result<usize, ProjectError> {
         let svg = self

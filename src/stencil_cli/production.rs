@@ -1,8 +1,9 @@
 use std::{collections::BTreeMap, path::Path};
 
 use liris::{
-    MAX_STENCIL_KERF_MM, MAX_STENCIL_KERF_VERTICES, MAX_STENCIL_SHEETS, ProjectFile,
-    STENCIL_FLATTEN_MM, StencilKerfMode, StencilProduction, StencilTiles,
+    MAX_STENCIL_KERF_MM, MAX_STENCIL_KERF_VERTICES, MAX_STENCIL_MAP_COLUMNS, MAX_STENCIL_SHEETS,
+    ProjectFile, STENCIL_FLATTEN_MM, STENCIL_MAP_DEFAULT_COLUMNS, StencilKerfMode,
+    StencilProduction, StencilTiles,
 };
 use serde_json::{Value, json};
 
@@ -20,6 +21,8 @@ pub(super) const VERBS: &[&str] = &[
     "read-stencil-production",
     "export-stencil-sheet",
     "dry-run-stencil",
+    "read-stencil-sheet-map",
+    "export-stencil-sheet-map",
 ];
 
 pub(crate) fn help() -> Value {
@@ -31,6 +34,7 @@ pub(crate) fn help() -> Value {
         "registration":"Optional brackets and overlap centerlines are separate visual SVG groups and DXF layers. The overlap centerline aligns at the same page coordinate on both sheets.",
         "dry_run":"Deterministic sheet-local paths with travel, cut lengths and geometric order. Closed contours include their closing edge. The motion geometry includes only the CUT layer. It has no operations for device setup or execution.",
         "manual_mats":"Name stock mats with independent dimensions. Assign a stable piece ID from read-stencil-production; a piece contains one imported silhouette and all of its contours. Assigned pieces retain holes and are packed in source order without rotation, leaving 1 mm between their bounding boxes. Other pieces keep their automatic sheet layout. Empty manual mats do not produce cut sheets. Use the preview to check assignment or mat size conflicts.",
+        "sheet_map":"Review all prepared sheets in numbered order at common scale. Wrap by 1–12 columns. Each open cut has two endpoints; corners count against both bordering sides. SVG maps are review illustrations.",
         "exchange":"SVG and DXF use the same flattened design geometry, with separate cut, registration and overlap groups or layers. DXF is a millimetre LWPOLYLINE drawing.",
         "limits":{"sheet_count":MAX_STENCIL_SHEETS,"kerf_mm":[0, MAX_STENCIL_KERF_MM],
             "max_kerf_input_vertices":MAX_STENCIL_KERF_VERTICES,"flatten_tolerance_mm":STENCIL_FLATTEN_MM},
@@ -115,6 +119,18 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             "FILE OUTPUT.svg|OUTPUT.dxf|- [--sheet N] [--format svg|dxf]",
             "paper.json sheet-2.dxf --sheet 2",
         ),
+        "read-stencil-sheet-map" => (
+            vec![file],
+            vec![option("columns", "wrapping-columns-1-to-12", false)],
+            "FILE [--columns N]",
+            "paper.json --columns 3",
+        ),
+        "export-stencil-sheet-map" => (
+            vec![file, argument("output", "new-svg-file-or-stdout", true)],
+            vec![option("columns", "wrapping-columns-1-to-12", false)],
+            "FILE OUTPUT.svg|- [--columns N]",
+            "paper.json sheet-map.svg --columns 3",
+        ),
         "dry-run-stencil" => (
             vec![file],
             vec![sheet()],
@@ -123,7 +139,7 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         ),
         _ => return None,
     };
-    let guarded = verb.ends_with("-stencil-mat");
+    let guarded = verb.ends_with("-stencil-mat") || verb == "export-stencil-sheet-map";
     options.push(option("if-revision", "nonnegative-integer", guarded));
     let revision = if guarded {
         "--if-revision N"
@@ -139,7 +155,11 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
 }
 
 pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
-    let count = if verb == "export-stencil-sheet" { 2 } else { 1 };
+    let count = if matches!(verb, "export-stencil-sheet" | "export-stencil-sheet-map") {
+        2
+    } else {
+        1
+    };
     if args.len() < count || !(args.len() - count).is_multiple_of(2) {
         return Err(format!(
             "Missing stencil arguments or option values. Run liris sculpt describe {verb}"
@@ -156,6 +176,9 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         .map(str::parse::<u64>)
         .transpose()
         .map_err(|_| "Invalid revision")?;
+    if verb == "export-stencil-sheet-map" && revision.is_none() {
+        return Err("Stencil sheet map export requires --if-revision".into());
+    }
     let project = ProjectFile::new(&args[0]);
     let snapshot = pinned(&project, revision)?;
     if verb.ends_with("-stencil-mat") {
@@ -186,6 +209,38 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         return Ok(Some(json!({
             "revision":saved.revision,"settings":settings,"topology":report["topology"]
         })));
+    }
+
+    if matches!(verb, "read-stencil-sheet-map" | "export-stencil-sheet-map") {
+        let columns = flags
+            .remove("--columns")
+            .map(str::parse::<usize>)
+            .transpose()
+            .map_err(|_| format!("--columns must be between 1 and {MAX_STENCIL_MAP_COLUMNS}"))?
+            .unwrap_or(STENCIL_MAP_DEFAULT_COLUMNS);
+        unknown(&flags)?;
+        let mut report = if verb == "read-stencil-sheet-map" {
+            snapshot.document.read_stencil_sheet_map(columns)?
+        } else {
+            let output = &args[1];
+            if output == "-" {
+                let svg = snapshot.document.export_stencil_sheet_map(columns)?;
+                return write_binary_stdout(svg.as_bytes());
+            }
+            let path = Path::new(output);
+            if !path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+            {
+                return Err("Stencil sheet map output requires an .svg filename or -".into());
+            }
+            let bytes = snapshot
+                .write_stencil_sheet_map(path, columns)
+                .map_err(|error| error.to_string())?;
+            json!({"output":output,"bytes":bytes,"format":"svg","columns":columns,"unit":"mm"})
+        };
+        report["revision"] = json!(snapshot.revision);
+        return Ok(Some(report));
     }
 
     let sheet = flags

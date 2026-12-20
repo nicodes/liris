@@ -19,22 +19,26 @@ pub(super) fn svg(sheet: &Sheet) -> String {
             "<g id=\"{layer}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"0.1\">"
         )
         .expect("writing to String cannot fail");
-        for path in paths {
-            let first = path.points[0];
-            write!(text, "<path d=\"M {} {}", first.x, first.y)
-                .expect("writing to String cannot fail");
-            for point in &path.points[1..] {
-                write!(text, " L {} {}", point.x, point.y).expect("writing to String cannot fail");
-            }
-            if path.closed {
-                text.push_str(" Z");
-            }
-            text.push_str("\"/>\n");
-        }
+        write_svg_paths(&mut text, paths).expect("writing to String cannot fail");
         text.push_str("</g>\n");
     }
     text.push_str("</svg>\n");
     text
+}
+
+pub(super) fn write_svg_paths(text: &mut impl Write, paths: &[CutPath]) -> std::fmt::Result {
+    for path in paths {
+        let first = path.points[0];
+        write!(text, "<path d=\"M {} {}", first.x, first.y)?;
+        for point in &path.points[1..] {
+            write!(text, " L {} {}", point.x, point.y)?;
+        }
+        if path.closed {
+            text.write_str(" Z")?;
+        }
+        writeln!(text, "\"/>")?;
+    }
+    Ok(())
 }
 
 pub(super) fn dxf(sheet: &Sheet) -> String {
@@ -114,7 +118,7 @@ pub(super) fn dry_run(sheet: &Sheet) -> Value {
     })
 }
 
-fn layers(sheet: &Sheet) -> [(&'static str, &'static str, &[CutPath]); 3] {
+pub(super) fn layers(sheet: &Sheet) -> [(&'static str, &'static str, &[CutPath]); 3] {
     [
         ("cut", "#000000", &sheet.paths),
         ("registration", "#1867a4", &sheet.registration),

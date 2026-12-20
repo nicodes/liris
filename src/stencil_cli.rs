@@ -32,6 +32,8 @@ pub(crate) const VERBS: &[&str] = &[
     "read-stencil-production",
     "export-stencil-sheet",
     "dry-run-stencil",
+    "read-stencil-sheet-map",
+    "export-stencil-sheet-map",
 ];
 
 pub(crate) fn production_help() -> Value {
