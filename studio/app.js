@@ -16909,7 +16909,7 @@ function beatNoteToolDialog() {
 
 function beatNoteToolChange(form,session) {
   const fields=form.elements, notes=Array.from(fields.notes.selectedOptions,option=>option.value)
-  const number=key=>fields[key].valueAsNumber
+  const number=key=>fields.namedItem(key).valueAsNumber
   const kind=fields.kind.value, tool={kind}
   if(kind==='quantize') Object.assign(tool,{grid:number('grid'),strength:number('strength')/100,ends:fields.ends.checked})
   if(kind==='transpose') tool.semitones=number('semitones')

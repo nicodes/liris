@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: db2b935f43a88be70c8fb133e2fde4f602f183ec302c774f02bab8f75ed299c6 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: af84348014957b0ca88d6711db814f52b3ac1d7669550f80650be8c997aa7212 -->
 
 # Liris
 
@@ -2858,6 +2858,15 @@ liris audio note-tool song.json phrase --notes '["low","middle","high"]' --tool 
 ```
 
 Each resulting note carries its source pitch's velocity and pan. The pattern stays the same length, and the final step can be shorter to fit the chord's latest ending. Other notes stay in place. Liris refuses staggered or duplicate pitches, overlapping octave expansions, and timing that would drop a selected pitch. The preview reports any expanded pitches omitted above MIDI key 127.
+
+### Set an exact note duration
+
+In **Audio → Beats → Note tools**, select one or more notes and choose **Set length**. Enter the duration in ticks, preview and apply. The selected notes keep their starts, pitches and velocities. Undo restores their previous durations.
+
+```text
+liris audio preview-note-tool phrase.json bar --notes '["low"]' --tool '{"kind":"set-length","length":20}' --if-revision 5
+liris audio note-tool phrase.json bar --notes '["low"]' --tool '{"kind":"set-length","length":20}' --if-revision 5
+```
 
 ### Audition and place a sample
 
