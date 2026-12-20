@@ -5234,3 +5234,7 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #sheet-sort-form button{min-height:34px}
 #sheet-sort-form .sheet-dialog-actions{flex-wrap:wrap;margin-top:0}
 #sheet-sort-message:empty{display:none}
+.sheet-distinct-key .sheet-sort-key{grid-template-columns:minmax(0,1fr) auto}
+#sheet-distinct-formulas{padding-top:6px;font-size:12px;overflow-wrap:anywhere}
+#sheet-distinct-formulas h3{margin:5px 0;font-size:13px}
+#sheet-distinct-formulas ul{padding-inline-start:18px}

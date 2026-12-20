@@ -26911,15 +26911,16 @@ function sheetSortDialog() {
       <h2 id="sheet-sort-title">Sort worksheet range</h2>
       <label>Worksheet range<input name="range" required maxlength="20" spellcheck="false" placeholder="A1:E8"></label>
       <label class="sheet-sort-header"><input type="checkbox" name="header" checked> First row is a header</label>
-      <p>Rows move within this range. Keys are applied in the listed order.</p>
+      <p id="sheet-sort-explanation">Rows move within this range. Keys are applied in the listed order.</p>
       <div id="sheet-sort-keys"></div>
       <button type="button" id="sheet-sort-add">Add sort key</button>
       <p id="sheet-sort-message" role="status"></p>
       <section id="sheet-sort-results" aria-label="Sort preview" hidden>
         <table>
-          <thead><tr><th scope="col">Original</th><th scope="col">Destination</th><th scope="col">Key values</th></tr></thead>
+          <thead><tr><th scope="col">Original</th><th scope="col" id="sheet-sort-outcome">Destination</th><th scope="col">Key values</th></tr></thead>
           <tbody></tbody>
         </table>
+        <div id="sheet-distinct-formulas" hidden></div>
         <nav class="sheet-sort-paging" aria-label="Sort preview pages" hidden>
           <button type="button" id="sheet-sort-back">Previous</button>
           <span id="sheet-sort-page" role="status"></span>
@@ -26936,9 +26937,11 @@ function sheetSortDialog() {
 }
 
 function setupSheetSort() {
-  const open = $('#sheet-sort-open'), dialog = $('#sheet-sort-dialog'), form = $('#sheet-sort-form')
+  const open = $('#sheet-sort-open'), distinct = $('#sheet-distinct-open')
+  const dialog = $('#sheet-sort-dialog'), form = $('#sheet-sort-form')
   const range = form.elements.range, keys = $('#sheet-sort-keys'), add = $('#sheet-sort-add')
   const review = $('#sheet-sort-results'), body = review.querySelector('tbody')
+  const formulas = $('#sheet-distinct-formulas')
   const preview = $('#sheet-sort-preview'), applySort = $('#sheet-sort-apply'), close = $('#sheet-sort-close')
   const back = $('#sheet-sort-back'), next = $('#sheet-sort-next'), message = $('#sheet-sort-message')
   let session
@@ -26968,6 +26971,8 @@ function setupSheetSort() {
     }
     review.hidden = true
     body.replaceChildren()
+    formulas.replaceChildren()
+    formulas.hidden = true
     sync()
   }
 
@@ -26978,6 +26983,8 @@ function setupSheetSort() {
       <label>Direction<select data-sort-order><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
       <button type="button" data-remove-sort-key>Remove</button></div>`
     const input = item.querySelector('input')
+    item.querySelector('[data-sort-order]').closest('label').hidden = session.distinct
+    item.classList.toggle('sheet-distinct-key',session.distinct)
     input.value = column
     keys.append(item)
     syncKeys()
@@ -26995,20 +27002,29 @@ function setupSheetSort() {
   }
 
   syncSheetSort = () => {
-    open.disabled = !currentSheet() || sheetWorking
+    open.disabled = distinct.disabled = !currentSheet() || sheetWorking
     if (!session || session.saving) return
     if (!sameSheet(session)) {
       dialog.close()
     } else if (session.revision !== doc.revision) {
       resetPreview()
-      message.textContent = 'The workbook changed. Close and reopen Sort to review the current worksheet.'
+      message.textContent = 'The workbook changed. Close and reopen to review the current worksheet.'
     }
   }
 
-  open.addEventListener('click', () => {
+  function show(distinctMode) {
     const sheet = currentSheet()
     if (!sheet || busy || sheetWorking) return
-    session = {prefix:projectPrefix,sheet:sheet.id,revision:doc.revision,page:0}
+    session = {prefix:projectPrefix,sheet:sheet.id,revision:doc.revision,page:0,distinct:distinctMode,
+      opener:distinctMode ? distinct : open}
+    $('#sheet-sort-title').textContent = distinctMode ? 'Remove duplicate rows' : 'Sort worksheet range'
+    $('#sheet-sort-explanation').textContent = distinctMode
+      ? 'Keep the first row for each set of matching key values. Clear the cells left at the end of the range.'
+      : 'Rows move within this range. Keys are applied in the listed order.'
+    $('#sheet-sort-outcome').textContent = distinctMode ? 'Outcome' : 'Destination'
+    review.setAttribute('aria-label',distinctMode ? 'Duplicate row preview' : 'Sort preview')
+    preview.textContent = distinctMode ? 'Preview duplicates' : 'Preview sort'
+    applySort.textContent = distinctMode ? 'Remove duplicates' : 'Apply sort'
     form.reset()
     range.value = selectedSheetRange()
     keys.replaceChildren()
@@ -27016,7 +27032,9 @@ function setupSheetSort() {
     putKey(sheetColumnName(sheetBounds().left))
     dialog.showModal()
     range.focus()
-  })
+  }
+  open.addEventListener('click', () => show(false))
+  distinct.addEventListener('click', () => show(true))
   add.addEventListener('click', () => putKey('',true))
   keys.addEventListener('click', event => {
     const button = event.target.closest('[data-remove-sort-key]')
@@ -27032,21 +27050,41 @@ function setupSheetSort() {
   close.addEventListener('click', () => dialog.close())
   dialog.addEventListener('cancel', event => { if (session?.saving) event.preventDefault() })
   dialog.addEventListener('close', () => {
+    const opener = session?.opener
     resetPreview()
     session = undefined
-    focusControl(open) || focusControl($('#sheet-grid'))
+    focusControl(opener) || focusControl($('#sheet-grid'))
   })
 
   function displayPage() {
     const size = 12, offset = session.page * size
     const pages = Math.ceil(session.plan.rows.length / size)
     body.replaceChildren()
-    for (const row of session.plan.rows.slice(offset, offset + size)) {
+    const rows = session.plan.rows.slice(offset, offset + size)
+    for (const row of rows) {
       const cells = body.insertRow()
       cells.insertCell().textContent = row.original_row
-      cells.insertCell().textContent = row.destination_row
-      cells.insertCell().textContent = row.values.map(value=>value === null ? 'Blank'
+      const outcome = row.kept ? `Keep at row ${row.destination_row}` : `Remove · matches row ${row.first_row}`
+      cells.insertCell().textContent = session.distinct ? outcome : row.destination_row
+      cells.insertCell().textContent = (session.distinct ? row.keys : row.values).map(value=>value === null ? 'Blank'
         : typeof value === 'string' ? JSON.stringify(value) : String(value)).join(' · ')
+    }
+    formulas.replaceChildren()
+    const kept = new Set(rows.filter(row=>row.kept).map(row=>row.destination_row))
+    const changed = (session.plan.changed_formulas ?? []).filter(formula=>kept.has(formula.destination_row))
+    formulas.hidden = !changed.length
+    if (changed.length) {
+      const title = document.createElement('h3')
+      title.textContent = 'Changed formula results on this page'
+      const notes = document.createElement('ul')
+      for (const formula of changed) {
+        const note = document.createElement('li')
+        const before = formula.before_error ?? formula.before ?? 'Blank'
+        const after = formula.after_error ?? formula.after ?? 'Blank'
+        note.textContent = `${formula.original_cell} → ${formula.destination_cell}: ${formula.formula} (${before} → ${after})`
+        notes.append(note)
+      }
+      formulas.append(title,notes)
     }
     back.parentElement.hidden = pages < 2
     back.disabled = session.page === 0
@@ -27067,21 +27105,32 @@ function setupSheetSort() {
       return
     }
     const spec = {sheet:current.sheet,range:range.value.trim(),header:form.elements.header.checked,
-      keys:Array.from(keys.children,item=>({column:item.querySelector('input').value.trim(),order:item.querySelector('select').value}))}
+      keys:Array.from(keys.children,item=>{
+        const column = item.querySelector('input').value.trim()
+        return current.distinct ? column : {column,order:item.querySelector('select').value}
+      })}
+    const endpoint = current.distinct ? 'preview-distinct-rows' : 'preview-sort-range'
     const query = new URLSearchParams({...spec,keys:JSON.stringify(spec.keys),revision:current.revision})
     const request = new AbortController()
     current.request = request
     sync()
-    message.textContent = 'Preparing sort preview…'
+    message.textContent = 'Preparing worksheet preview…'
     try {
-      const response = await fetch(current.prefix + '/preview-sort-range?' + query,{signal:request.signal,cache:'no-store'})
+      const response = await fetch(current.prefix + '/' + endpoint + '?' + query,{signal:request.signal,cache:'no-store'})
       if (response.status === 409) await reloadState()
       const plan = await jsonReply(response)
       if (session !== current || request.signal.aborted || plan.revision !== doc.revision) return
       current.plan = plan
       current.spec = spec
-      message.textContent = plan.can_apply ? `${plan.moved_rows} of ${plan.rows.length} data rows will move.`
-        : 'The worksheet rows are already in the requested order.'
+      if (current.distinct) {
+        const changed = plan.changed_formulas.length
+        message.textContent = `${plan.kept} kept · ${plan.removed} duplicates` +
+          (changed ? ` · ${changed} changed formula results.` : '.') +
+          (!plan.can_apply ? ' No saved cells would change.' : '')
+      } else {
+        message.textContent = plan.can_apply ? `${plan.moved_rows} of ${plan.rows.length} data rows will move.`
+          : 'The worksheet rows are already in the requested order.'
+      }
       displayPage()
     } catch (error) {
       if (session === current && !request.signal.aborted) message.textContent = error.message
@@ -27099,9 +27148,10 @@ function setupSheetSort() {
       return
     }
     current.saving = true
-    message.textContent = 'Sorting worksheet…'
+    message.textContent = current.distinct ? 'Removing duplicate rows…' : 'Sorting worksheet…'
     sync()
-    const ok = await sheetEdit([{op:'sort_range',...current.spec}],current.revision)
+    const op = current.distinct ? 'distinct_rows' : 'sort_range'
+    const ok = await sheetEdit([{op,...current.spec}],current.revision)
     if (session !== current) return
     current.saving = false
     if (ok) dialog.close()
@@ -27463,6 +27513,7 @@ function sheetStage() {
       <button type="button" id="sheet-highlight-open" aria-label="Conditional colors" aria-haspopup="dialog"><span>Highlight</span></button>
       <button type="button" id="sheet-validation-open" aria-label="List validation" aria-haspopup="dialog"><span>Validation</span></button>
       <button type="button" id="sheet-sort-open" aria-haspopup="dialog">Sort range…</button>
+      <button type="button" id="sheet-distinct-open" aria-haspopup="dialog">Remove duplicates…</button>
       <button type="button" id="sheet-fill-open" aria-haspopup="dialog">Fill Down…</button>
       <button type="button" id="sheet-split-open" aria-haspopup="dialog">Split column…</button>
       <button type="button" id="sheet-filter-open" aria-haspopup="dialog">Filter rows…</button>

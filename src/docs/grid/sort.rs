@@ -5,7 +5,11 @@ use serde_json::{Value, json};
 
 use super::{
     Address, CalculatedCells, CellStyle, Document, Error, GRID_MAX_TOTAL_INPUT_BYTES, Range,
-    Scalar, Sheet, filter::column_index, formula, pivot::overlaps, validate_input,
+    Scalar,
+    filter::column_index,
+    formula,
+    row_edit::{protect_hidden, protect_layout, protect_spills},
+    validate_input,
 };
 
 const MAX_SORT_CELLS: usize = 4096;
@@ -153,21 +157,9 @@ impl SortPlan {
                 ));
             }
         }
-        protect_hidden(&docs.sheets[index], cells, self.data)?;
+        protect_hidden(&docs.sheets[index], cells, self.data, "Worksheet sort")?;
         Ok(())
     }
-}
-
-fn protect_hidden(sheet: &Sheet, cells: &CalculatedCells, range: Range) -> Result<(), String> {
-    let filtered = sheet.filtered_rows(cells)?;
-    if let Some(row) = (range.start.row() + 1..=range.end.row() + 1)
-        .find(|row| filtered.contains(row) || sheet.manually_hidden_rows.contains(row))
-    {
-        return Err(format!(
-            "Worksheet sort includes hidden row {row}. Choose a visible range or clear the filter."
-        ));
-    }
-    Ok(())
 }
 
 impl Document {
@@ -182,17 +174,7 @@ impl Document {
                 "Worksheet sort needs at least two data rows and at most {MAX_SORT_CELLS} selected cells"
             ));
         }
-        if sheet.xlsx_source_merges {
-            return Err(
-                "Worksheet sort cannot operate on a sheet imported with merged cells".into(),
-            );
-        }
-        sheet.require_unreserved_pivot_range(range)?;
-        for table in &sheet.tables {
-            if overlaps(range, Range::parse(&table.range)?) {
-                return Err("Worksheet sort cannot overlap a table".into());
-            }
-        }
+        protect_layout(sheet, range, "Worksheet sort")?;
         if spec.keys.is_empty() || spec.keys.len() > MAX_SORT_KEYS {
             return Err(format!("Choose between 1 and {MAX_SORT_KEYS} sort keys"));
         }
@@ -211,7 +193,7 @@ impl Document {
             .collect::<Result<Vec<_>, _>>()?;
         let data = Range::new(Address::new(first, range.start.col()), range.end);
         let calculated = &docs.calculated_grid()?[index];
-        protect_hidden(sheet, calculated, range)?;
+        protect_hidden(sheet, calculated, range, "Worksheet sort")?;
         let mut rows = (first..=range.end.row())
             .map(|row| {
                 let keys = columns
@@ -233,27 +215,7 @@ impl Document {
                 .find(|&order| order != Ordering::Equal)
                 .unwrap_or(Ordering::Equal)
         });
-        for address in data.cells() {
-            if calculated.get(&address).is_some_and(|cell| {
-                cell.spill_from.is_some()
-                    || cell.spill_range.is_some()
-                    || cell.error == Some(Error::Spill)
-            }) {
-                return Err(format!(
-                    "Worksheet sort cannot include an array spill at {address}"
-                ));
-            }
-            if let Some(expr) = sheet
-                .cells
-                .get(&address)
-                .and_then(|input| input.strip_prefix('='))
-                && formula::can_spill(&formula::parse(expr)?)
-            {
-                return Err(format!(
-                    "Worksheet sort cannot move an array formula at {address}"
-                ));
-            }
-        }
+        protect_spills(sheet, calculated, data, "Worksheet sort")?;
         let mut cells = Vec::new();
         let mut input_bytes = 0;
         for (destination, row) in (first..=range.end.row()).zip(&rows) {

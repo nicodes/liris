@@ -22,7 +22,10 @@ pub use table::{
     GRID_MAX_TABLE_HEADER_BYTES, GRID_MAX_TABLE_NAME_BYTES, GRID_MAX_TABLES, GRID_TABLE_STYLES,
 };
 mod delimited;
+mod distinct;
+mod row_edit;
 mod sort;
+pub(crate) use distinct::DistinctRows;
 mod split;
 use delimited::CsvSeparator;
 pub(crate) use delimited::SheetImport;

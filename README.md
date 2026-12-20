@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c50ebfb0d28fdde972046bbd3e6c03471209d530249ff18755c2e68b8ef1a5f0 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d2d60d450ea510e7e703a1f115dbe9563561706d6000c43e8ee6aa56032a2e8b -->
 
 # Liris
 
@@ -455,6 +455,17 @@ liris draw jump-revision trail.json 3 --if-revision 4
 ```
 
 Replace the numbers with the retained saved IDs and the current write revision from list-revisions. A jump updates the write revision once. It preserves saved IDs, named versions, notes and retained content on both sides of the cursor. Unidentified legacy entries can remain in the path but cannot be selected by ID. Use the same verbs in any workspace. If another editor saves, refresh and preview again.
+
+### Remove duplicate worksheet rows
+
+Select the rectangle to compact and open **Remove duplicates** in Docs Sheets. Mark the first row as a header if needed, then add the key columns. Preview shows which original rows match, which first occurrences stay, and where the kept rows will go. The selected columns compact in place and the vacated cells at the end clear.
+
+```text
+liris docs preview-distinct-rows stock.json sheet-1 A1:C7 --header --key A --key B --if-revision 7
+liris docs distinct-rows stock.json sheet-1 A1:C7 --header --key A --key B --if-revision 7
+```
+
+Keys compare calculated values as case-insensitive text without trimming. The number 2 matches text “2.” A blank cell matches empty text. Kept formulas retain their original references, so review changed results before applying. A calculation error in a key or a surviving key that changes during compaction blocks the edit. Hidden rows, imported merges, table intersections, pivot output and array spills also block it. One Undo restores the earlier cells and styles.
 
 ### Sort a worksheet range
 

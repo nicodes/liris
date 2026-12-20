@@ -12,6 +12,7 @@ use crate::{Result, read_source};
 
 pub(crate) mod chart;
 pub(crate) mod compare;
+pub(crate) mod distinct;
 pub(crate) mod fill;
 pub(crate) mod filter;
 pub(crate) mod find;
@@ -69,6 +70,8 @@ pub(super) const VERBS: &[&str] = &[
     "start-report",
     "read-report",
     "read-workbook-macros",
+    "preview-distinct-rows",
+    "distinct-rows",
     "preview-sort-range",
     "sort-range",
     "preview-fill-down",

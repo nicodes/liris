@@ -217,6 +217,7 @@ fn spreadsheet_edits_help() -> Value {
         "add_example":{"op":"add_sheet","id":"budget","name":"Trip budget"},
         "set_example":{"op":"set_cell","sheet":"budget","cell":"D2","input":"=B2*C2"},
         "formatting":crate::docs_cli::sheet_format_help(),
+        "distinct_rows_preview":"GET [PROJECT_PREFIX]/preview-distinct-rows?revision=N&sheet=ID&range=A1:B3&header=true&keys=JSON",
         "sort_range_preview":"GET [PROJECT_PREFIX]/preview-sort-range?revision=N&sheet=ID&range=A1:B3&header=true&keys=JSON",
         "fill_down_preview":"GET [PROJECT_PREFIX]/preview-fill-down?revision=N&sheet=ID&range=A1:A2&overwrite=false",
         "split_preview":"GET [PROJECT_PREFIX]/preview-split-column?revision=N&sheet=ID&range=A1:A2&separator=%2C",
@@ -8994,12 +8995,13 @@ where
                 return blocking(move || studio.mesh(project.as_deref(), revision, output, slot))
                     .await;
             }
-            if endpoint == "preview-sort-range" {
+            if matches!(endpoint, "preview-sort-range" | "preview-distinct-rows") {
+                let distinct = endpoint == "preview-distinct-rows";
                 let (revision, mut fields) =
-                    revision_query_fields(parts.uri.query(), "Worksheet sort preview")?;
+                    revision_query_fields(parts.uri.query(), "Worksheet row preview")?;
                 let invalid = || {
                     ApiError::invalid(
-                        "Sort preview requires revision=N, sheet=ID, range=A1:B3, header=true or false and keys=JSON",
+                        "Worksheet row preview requires revision=N, sheet=ID, range=A1:B3, header=true or false and keys=JSON",
                     )
                 };
                 let sheet = fields.remove("sheet").ok_or_else(invalid)?;
@@ -9029,12 +9031,13 @@ where
                             current_revision: snapshot.revision,
                         }));
                     }
-                    let mut preview = snapshot
-                        .document
-                        .preview_sort_range(
-                            json!({"sheet":sheet,"range":range,"header":header,"keys":keys}),
-                        )
-                        .map_err(render_error)?;
+                    let request = json!({"sheet":sheet,"range":range,"header":header,"keys":keys});
+                    let mut preview = if distinct {
+                        snapshot.document.preview_distinct_rows(request)
+                    } else {
+                        snapshot.document.preview_sort_range(request)
+                    }
+                    .map_err(render_error)?;
                     preview["revision"] = json!(revision);
                     Ok(json_reply(StatusCode::OK, preview))
                 })
