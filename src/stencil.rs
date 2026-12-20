@@ -622,6 +622,90 @@ mod tests {
     }
 
     #[test]
+    fn stencil_class_keeps_transforms_dimensions_and_qualified_cut_topology() {
+        let source = r##"<svg xmlns="http://www.w3.org/2000/svg" class="card" width="80mm" height="50mm" viewBox="0 0 40 25">
+          <g class="structure" data-layer="cut" style="display:inline" fill="none" stroke="#232323" transform="translate(2 3)">
+            <path class="detail" data-kind="cut" d="M1 1 H16 V16 H1 Z M4 5 H10 V10 H4 Z"/>
+            <rect class="covered" style="display:none" x="1" y="1" width="1" height="1"/>
+            <path class="unpainted" stroke-width="0" d="M20 1 H24 V7 H20 Z"/>
+          </g>
+        </svg>"##;
+        let art = source.replace("80mm", "80").replace("50mm", "50");
+        assert!(Document::from_svg(&art).unwrap_err().contains("class"));
+        let mut doc = Document::new(1, 1).unwrap();
+        doc.import_stencil(source, false).unwrap();
+        let view = doc.read_stencil().unwrap();
+        assert!((view["width"].as_f64().unwrap() - 80.0).abs() < 1e-8);
+        assert!((view["height"].as_f64().unwrap() - 50.0).abs() < 1e-8);
+        assert_eq!(view["contour_count"], 2);
+        assert_eq!(view["shapes"][0]["rule"], "evenodd");
+        check_bounds(&view["shapes"][0]["contours"][0], [6.0, 8.0, 36.0, 38.0]);
+        check_bounds(&view["shapes"][0]["contours"][1], [12.0, 16.0, 24.0, 26.0]);
+        for override_rule in [
+            source.replace("class=\"card\"", "class=\"card\" fill-rule=\"nonzero\""),
+            source.replace(
+                "data-kind=\"cut\"",
+                "style=\"fill-rule:nonzero\" data-kind=\"cut\"",
+            ),
+            source
+                .replace("data-layer=\"cut\"", "")
+                .replace("data-kind=\"cut\"", ""),
+            source.replace("fill=\"none\"", "fill=\"black\""),
+        ] {
+            doc.import_stencil(&override_rule, true).unwrap();
+            assert_eq!(doc.read_stencil().unwrap()["shapes"][0]["rule"], "nonzero");
+        }
+    }
+
+    #[test]
+    fn stencil_rejects_noncut_metadata_active_svg_and_lossy_strokes() {
+        let mut doc = Document::new(1, 1).unwrap();
+        let wrap = |markup| {
+            format!(r#"<svg width="32mm" height="20mm" viewBox="0 0 32 20">{markup}</svg>"#)
+        };
+        doc.import_stencil(
+            &wrap(r#"<rect x="2" y="2" width="12" height="10"/>"#),
+            false,
+        )
+        .unwrap();
+        let before = doc.read_stencil().unwrap();
+        for (geometry, diagnostic) in [
+            (
+                r#"<rect class="boundary" data-kind="engrave" x="2" y="2" width="12" height="10"/>"#,
+                "non-cut",
+            ),
+            (
+                r#"<g data-layer="guide"><rect x="2" y="2" width="12" height="10"/></g>"#,
+                "non-cut",
+            ),
+            (
+                r#"<rect class="boundary" onclick="x()" x="2" y="2" width="12" height="10"/>"#,
+                "onclick",
+            ),
+            (
+                r#"<style>.boundary { display: none }</style><rect class="boundary" x="2" y="2" width="12" height="10"/>"#,
+                "unsupported SVG element",
+            ),
+            (
+                r#"<rect class="boundary" style="display:contents" x="2" y="2" width="12" height="10"/>"#,
+                "display",
+            ),
+            (
+                r#"<rect class="boundary" style="filter:url(#f)" x="2" y="2" width="12" height="10"/>"#,
+                "style property",
+            ),
+            (
+                r#"<rect class="boundary" fill="none" stroke="black" stroke-dasharray="2 2" x="2" y="2" width="12" height="10"/>"#,
+                "dashed stroke",
+            ),
+        ] {
+            let error = doc.import_stencil(&wrap(geometry), true).unwrap_err();
+            assert!(error.contains(diagnostic), "{error}");
+            assert_eq!(doc.read_stencil().unwrap(), before);
+        }
+    }
+
+    #[test]
     fn stroke_only_svg_requires_closed_cutting_paths() {
         let mut document = Document::new(1, 1).unwrap();
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm"

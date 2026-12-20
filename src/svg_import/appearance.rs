@@ -326,7 +326,7 @@ fn motif(
         }
         let paint = Paint::for_node(child, inherited)?;
         if tag == "g" {
-            super::validate_attributes(child, tag, false)?;
+            super::validate_attributes(child, tag, super::ImportMode::Artwork)?;
             if child.attribute("clip-path").is_some()
                 || paint.opacity != 1.0
                 || !paint.blend.is_normal()
@@ -355,7 +355,7 @@ fn motif(
                 format!("motif-{}", art.len() + 1),
                 &paint,
                 viewport,
-                false,
+                super::ImportMode::Artwork,
                 None,
             )?;
             let mut transform = outer.compose(local)?;

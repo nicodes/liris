@@ -26,14 +26,26 @@ pub(super) fn import(svg: &str) -> Result<Stencil, String> {
     for layer in source.layers.iter().filter(|layer| {
         layer.visible && layer.opacity != 0.0 && !hidden.contains(layer.id.as_str())
     }) {
-        if layer.opacity != 1.0 || layer.gradient.is_some() || layer.blend != Blend::Normal {
+        if layer.opacity != 1.0
+            || layer.gradient.is_some()
+            || layer.pattern.is_some()
+            || !layer.effects.is_empty()
+            || layer.blend != Blend::Normal
+        {
             return Err(format!(
-                "stencil SVG layer {:?} has unsupported gradient, opacity or blend effects",
+                "stencil SVG layer {:?} has unsupported paint, opacity or effects",
                 layer.id
             ));
         }
-        if layer.fill == "none" && layer.stroke == "none" {
+        let visible_stroke = layer.stroke != "none" && layer.stroke_width > 0.0;
+        if layer.fill == "none" && !visible_stroke {
             continue;
+        }
+        if visible_stroke && !layer.stroke_style.dashes.is_empty() {
+            return Err(format!(
+                "stencil SVG layer {:?} has an unsupported dashed stroke",
+                layer.id
+            ));
         }
         let world = parent_transform(&source, &hierarchy, &layer.id)?
             .compose(layer.transform.unwrap_or(Matrix::IDENTITY))?;

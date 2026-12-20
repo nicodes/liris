@@ -192,8 +192,14 @@ fn parse_definition(
         .transpose()?
         .unwrap_or(Transform::IDENTITY);
     let shape_id = shape.attribute("id").unwrap_or_default();
-    let (mut layer, inner) =
-        load_shape(shape, "_clip_geometry".into(), &paint, viewport, true, None)?;
+    let (mut layer, inner) = load_shape(
+        shape,
+        "_clip_geometry".into(),
+        &paint,
+        viewport,
+        super::ImportMode::Clip,
+        None,
+    )?;
     let mut composed = transform.compose(inner)?;
     // A later repaint adds stroke in the silhouette's source coordinates.
     // Keep the matrix even when baking it into an unpainted shape looks equal.

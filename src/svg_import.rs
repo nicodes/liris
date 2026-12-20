@@ -32,6 +32,11 @@ impl Document {
     }
 
     fn from_svg_profile(source: &str, physical: bool) -> Result<(Self, [f64; 2]), String> {
+        let mode = if physical {
+            ImportMode::Stencil
+        } else {
+            ImportMode::Artwork
+        };
         if source.len() > MAX_BYTES {
             return Err(format!("SVG exceeds the {MAX_BYTES} byte input limit"));
         }
@@ -53,6 +58,9 @@ impl Document {
         let namespace = root.tag_name().namespace();
         if root.tag_name().name() != "svg" || !matches!(namespace, Some(SVG_NS) | None) {
             return Err("expected an <svg> root element".into());
+        }
+        if mode == ImportMode::Stencil {
+            validate_stencil_annotations(root)?;
         }
         let view_box = root.attribute("viewBox").map(parse_view_box).transpose()?;
         let width = dimension(root, "width", view_box.map(|view| view[2]), physical)?;
@@ -87,6 +95,7 @@ impl Document {
         document.patterns = std::mem::take(&mut appearance.tiles);
         let mut importer = Importer {
             namespace,
+            mode,
             document: &mut document,
             ids: HashSet::new(),
             explicit_ids,
@@ -95,7 +104,7 @@ impl Document {
             appearance,
             next_id: 1,
         };
-        validate_attributes(root, "svg", false)?;
+        validate_attributes(root, "svg", mode)?;
         let paint = Paint::for_node(root, &Paint::default())?;
         if paint.opacity != 1.0 {
             return Err("opacity on the SVG viewport is unsupported".into());
@@ -111,8 +120,39 @@ impl Document {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImportMode {
+    Artwork,
+    Clip,
+    Stencil,
+}
+
+const CUT_ANNOTATIONS: [&str; 3] = ["data-layer", "data-kind", "data-operation"];
+
+fn validate_stencil_annotations(root: Node<'_, '_>) -> Result<(), String> {
+    for node in root.descendants().filter(Node::is_element) {
+        for attribute in node.attributes() {
+            let name = attribute.name();
+            if name.starts_with("on") || name == "href" {
+                return at_element(node, || {
+                    Err(format!("unsupported Stencil SVG attribute {name:?}"))
+                });
+            }
+            if CUT_ANNOTATIONS.contains(&name) && attribute.value() != "cut" {
+                return at_element(node, || {
+                    Err(format!(
+                        "Stencil SVG {name} marks a non-cut operation; supply artwork containing cut geometry only"
+                    ))
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 struct Importer<'a, 'input> {
     namespace: Option<&'input str>,
+    mode: ImportMode,
     document: &'a mut Document,
     ids: HashSet<String>,
     explicit_ids: HashMap<&'input str, usize>,
@@ -192,10 +232,22 @@ impl Importer<'_, '_> {
             if !is_shape(tag) && tag != "g" {
                 return Err(format!("unsupported SVG element <{tag}>"));
             }
-            let paint = Paint::for_node(node, inherited)?;
+            let mut paint = Paint::for_node(node, inherited)?;
             if tag == "g" {
-                validate_attributes(node, tag, false)?;
+                validate_attributes(node, tag, self.mode)?;
                 return self.visit_group(node, &paint, fallback_id, depth);
+            }
+            if self.mode == ImportMode::Stencil
+                && paint.fill == "none"
+                && !paint.authored_fill_rule
+                && node.ancestors().any(|ancestor| {
+                    CUT_ANNOTATIONS
+                        .iter()
+                        .any(|name| ancestor.attribute(*name) == Some("cut"))
+                })
+            {
+                // Marked stroke-only contours describe boundaries, not painted regions.
+                paint.fill_rule = FillRule::Evenodd;
             }
             let id = self.id(node.attribute("id"), fallback_id);
             let viewport = (self.document.width, self.document.height);
@@ -213,7 +265,7 @@ impl Importer<'_, '_> {
                 id,
                 &paint,
                 viewport,
-                false,
+                self.mode,
                 self.gradients.paint(&paint.fill)?,
             )?;
             layer.pattern = binding;
@@ -438,11 +490,11 @@ fn load_shape(
     id: String,
     paint: &Paint,
     viewport: (f64, f64),
-    mask: bool,
+    mode: ImportMode,
     gradient: Option<crate::gradient::Gradient>,
 ) -> Result<(Layer, Transform), String> {
     let tag = node.tag_name().name();
-    validate_attributes(node, tag, mask)?;
+    validate_attributes(node, tag, mode)?;
     for child in element_children(node) {
         if child.tag_name().namespace() != node.tag_name().namespace()
             || !matches!(child.tag_name().name(), "title" | "desc")
@@ -467,7 +519,7 @@ fn load_shape(
     Ok((layer, transform))
 }
 
-fn validate_attributes(node: Node<'_, '_>, tag: &str, mask: bool) -> Result<(), String> {
+fn validate_attributes(node: Node<'_, '_>, tag: &str, mode: ImportMode) -> Result<(), String> {
     let geometry = match tag {
         "svg" => &[
             "width",
@@ -491,7 +543,8 @@ fn validate_attributes(node: Node<'_, '_>, tag: &str, mask: bool) -> Result<(), 
             || !(geometry.contains(&name)
                 || PRESENTATION.contains(&name)
                 || matches!(name, "id" | "style")
-                || (name == "clip-rule" && mask)
+                || (name == "clip-rule" && mode == ImportMode::Clip)
+                || (name == "class" && mode == ImportMode::Stencil)
                 || (name == "transform" && tag != "svg")
                 || name.starts_with("data-"))
         {
@@ -700,6 +753,7 @@ const PRESENTATION: [&str; 15] = [
 struct Paint {
     fill: String,
     fill_rule: FillRule,
+    authored_fill_rule: bool,
     stroke: String,
     stroke_width: f64,
     stroke_style: StrokeStyle,
@@ -715,6 +769,7 @@ impl Default for Paint {
         Self {
             fill: super::default_fill(),
             fill_rule: FillRule::default(),
+            authored_fill_rule: false,
             stroke: super::default_stroke(),
             stroke_width: super::default_stroke_width(),
             stroke_style: StrokeStyle::default(),
@@ -791,6 +846,8 @@ impl Paint {
                 Some("evenodd") => FillRule::Evenodd,
                 Some(value) => return Err(format!("unsupported SVG fill-rule {value:?}")),
             },
+            authored_fill_rule: parent.authored_fill_rule
+                || matches!(fill_rule, Some("nonzero" | "evenodd")),
             stroke: match stroke {
                 None | Some("inherit") => parent.stroke.clone(),
                 Some(value) => color(value)?,

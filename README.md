@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0a379e1e9c2a9aa9e9f76f999a025e7c3f1537880fed2455ea13badb40e40644 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c565fea7fd7425e672458bcf16d79231a9536eae61c153095deedf40fdc97185 -->
 
 # Liris
 
@@ -894,6 +894,20 @@ liris photo edit-photo-trash shoot.json --spec '{"action":"restore","id":"cedar"
 The project keeps the original source, edited image, settings, metadata and stable ID in Recently deleted. Live queries and exports exclude the photo until it is restored. Restore returns it to the catalog and to surviving manual albums in their retained order. If an album was removed, preview reports that membership as skipped even if another album now uses the same ID. Smart albums reevaluate from current metadata.
 
 Detach linked virtual copies, remove stack membership and unassign print cells before moving the photo to trash. Recently deleted holds up to 24 photos and does not expire entries. Moving or restoring a photo is undoable. This workflow leaves files outside the project untouched.
+
+### Exchange cut-only SVG artwork
+
+Open **Sculpt → Modeling tools → Stencil** and import an SVG with closed artwork. Keep the intended width and height in the SVG, review the physical size in millimetres and download editable SVG after making changes.
+
+```text
+liris sculpt import-stencil card.json cut-art.svg
+liris sculpt read-stencil card.json --if-revision 0
+liris sculpt export-stencil card.json checked.svg --if-revision 0
+```
+
+An SVG may carry inert `class` attributes. The Stencil importer does not apply stylesheets. Supported inline paint, transforms and visibility still apply. Hidden and unpainted geometry contribute no cuts. Use solid, closed outline strokes for cut paths. An explicit `data-layer`, `data-kind` or `data-operation` value must be `cut`. Export engravings, guides, registration marks and other non-cut layers separately.
+
+A marked stroke-only outline uses even-odd nesting when its SVG supplies no local or inherited fill rule. This makes a closed contour inside another contour a hole. An explicit SVG fill rule still takes precedence. Unmarked SVG keeps its usual fill rule. Scripts, links, stylesheets, unsupported effects and dashed cut strokes are refused. Use **Replace saved stencil** or `--replace true --if-revision N` when replacing an existing stencil.
 
 ### Leave a project note
 
