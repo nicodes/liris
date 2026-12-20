@@ -307,6 +307,7 @@ pub use raster::{
     PHOTO_COLLECTION_MAX_PHOTOS, PHOTO_COLLECTION_MAX_SOURCE_PIXELS, PhotoCollectionReview,
     PhotoCollectionRow, PhotoCollectionSpec, PhotoCollectionStatus,
 };
+pub use raster::{PHOTO_EXPORT_MAX_PRESETS, PhotoExportDefaults};
 pub use raster::{
     PHOTO_FIELD_CAPTION_LIMIT, PHOTO_FIELD_KEYWORD_LIMIT, PHOTO_FIELD_TEXT_LIMIT,
     PHOTO_FIELDS_MAX_KEYWORDS, PHOTO_FIELDS_MAX_TARGETS, PhotoCatalogFieldEdit,
@@ -1911,6 +1912,9 @@ enum Change {
     EditPhotoStack {
         edit: PhotoStackEdit,
     },
+    EditPhotoExportPreset {
+        edit: raster::PhotoExportPresetEdit,
+    },
     EditPhotoMaskEffect {
         edit: raster::PhotoMaskEffectEdit,
     },
@@ -2229,6 +2233,7 @@ impl Change {
             | Self::SyncPhotoCatalog(_)
             | Self::EditPhotoTrash { .. }
             | Self::EditPhotoStack { .. }
+            | Self::EditPhotoExportPreset { .. }
             | Self::EditPhotoMaskEffect { .. }
             | Self::ApplyPhotoMaskEffect { .. }
             | Self::EditPhotoSmartAlbum { .. }
@@ -3881,6 +3886,7 @@ impl Document {
             Change::DevelopPhoto(args) => {
                 self.develop_photo(args, processed_pixels, &mut photo_work.mask_work)?
             }
+            Change::EditPhotoExportPreset { edit } => self.edit_photo_export_preset(edit)?,
             Change::EditPhotoMaskEffect { edit } => self.edit_photo_mask_effect(edit)?,
             Change::ApplyPhotoMaskEffect { request } => {
                 self.apply_photo_mask_effect(&request, processed_pixels, &mut photo_work.mask_work)?

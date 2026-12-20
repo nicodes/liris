@@ -69,29 +69,48 @@ impl PhotoCollectionSpec {
         if self.ids.iter().collect::<HashSet<_>>().len() != self.ids.len() {
             return Err("Choose each catalog photo only once".into());
         }
-        if self.prefix.is_empty()
-            || self.prefix.len() > 64
-            || !self.prefix.as_bytes()[0].is_ascii_alphanumeric()
-            || !self
-                .prefix
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        {
-            return Err("Use a 1–64 character filename prefix starting with a letter or digit. Letters, digits, hyphens and underscores are supported.".into());
+        if self.start > 999_999 - (self.ids.len() - 1) as u32 {
+            return Err("Keep sequence numbers within 0–999999".into());
         }
-        if !(1..=6).contains(&self.padding) || self.start > 999_999 - (self.ids.len() - 1) as u32 {
-            return Err(
-                "Choose 1–6 digits of minimum padding and keep sequence numbers within 0–999999"
-                    .into(),
-            );
-        }
-        if !(1..=PHOTO_COLLECTION_MAX_EDGE).contains(&self.max_edge) {
-            return Err(format!(
-                "Choose a maximum side from 1 to {PHOTO_COLLECTION_MAX_EDGE} pixels"
-            ));
-        }
-        photo_export_quality(self.format, self.quality)
+        validate_export_defaults(
+            &self.prefix,
+            self.start,
+            self.padding,
+            self.max_edge,
+            self.format,
+            self.quality,
+        )
     }
+}
+
+pub(super) fn validate_export_defaults(
+    prefix: &str,
+    start: u32,
+    padding: u8,
+    max_edge: u32,
+    format: PhotoExportFormat,
+    quality: Option<u8>,
+) -> Result<u8, String> {
+    if prefix.is_empty()
+        || prefix.len() > 64
+        || !prefix.as_bytes()[0].is_ascii_alphanumeric()
+        || !prefix
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err("Use a 1–64 character filename prefix starting with a letter or digit. Letters, digits, hyphens and underscores are supported.".into());
+    }
+    if !(1..=6).contains(&padding) || start > 999_999 {
+        return Err(
+            "Choose 1–6 digits of minimum padding and a starting number within 0–999999".into(),
+        );
+    }
+    if !(1..=PHOTO_COLLECTION_MAX_EDGE).contains(&max_edge) {
+        return Err(format!(
+            "Choose a maximum side from 1 to {PHOTO_COLLECTION_MAX_EDGE} pixels"
+        ));
+    }
+    photo_export_quality(format, quality)
 }
 
 impl Document {

@@ -295,6 +295,9 @@ fn stroke_style_help() -> Value {
 }
 
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
+    if workspace == Workspace::Photo && photo::export_presets::VERBS.contains(&verb) {
+        return Ok(photo::export_presets::describe(verb));
+    }
     if workspace == Workspace::Photo && photo::mask_effects::VERBS.contains(&verb) {
         return Ok(photo::mask_effects::describe(verb));
     }
@@ -6033,6 +6036,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Photo && photo::mask_effects::VERBS.contains(&input[0].as_str()) {
         return photo::mask_effects::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Photo && photo::export_presets::VERBS.contains(&input[0].as_str()) {
+        return photo::export_presets::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Photo && photo::collection_export::VERBS.contains(&input[0].as_str())
     {

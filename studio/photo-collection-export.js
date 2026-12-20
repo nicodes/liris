@@ -15,6 +15,19 @@ const PhotoCollectionExport = (() => {
         </div>
         <ol id="photo-collection-picks"></ol>
       </fieldset>
+      <details id="photo-collection-presets">
+        <summary>Export presets</summary>
+        <div class="photo-collection-add">
+          <label>Saved preset<select name="preset"></select></label>
+          <button id="photo-collection-preset-use" type="button">Use preset settings</button>
+        </div>
+        <label>Preset name<input name="presetName" maxlength="80" autocomplete="off"></label>
+        <div class="group-tools">
+          <button id="photo-collection-preset-save" type="button">Save new preset</button>
+          <button id="photo-collection-preset-rename" type="button">Rename preset</button>
+          <button id="photo-collection-preset-delete" type="button">Delete preset</button>
+        </div>
+      </details>
       <fieldset class="photo-collection-options">
         <legend>File settings</legend>
         <label>Filename prefix<input name="prefix" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_\\-]*" value="proof"></label>
@@ -34,13 +47,19 @@ const PhotoCollectionExport = (() => {
   </dialog>`
 
   const limit = 32
-  let api, dialog, form, status, add, picks, review, download, session
+  let api, dialog, form, status, add, picks, review, download, session, presetButtons
 
   function controls() {
-    const disabled = !session || !!session.work
+    const disabled = !session || !!session.work || session.presetSaving || api.context().busy
     add.disabled = disabled || session.ids.length>=limit || !form.elements.candidate.value
     form.querySelector('button[type=submit]').disabled = disabled || !session.ids.length
     download.disabled = disabled || !session.review
+    const chosen=!!form.elements.preset.value
+    const named=!!form.elements.presetName.value.trim()
+    form.elements.preset.disabled=disabled || !chosen
+    presetButtons.use.disabled=presetButtons.delete.disabled=disabled || !chosen
+    presetButtons.save.disabled=disabled || !named
+    presetButtons.rename.disabled=disabled || !chosen || !named
   }
 
   function invalidate(message='') {
@@ -89,13 +108,56 @@ const PhotoCollectionExport = (() => {
     }
   }
 
-  function payload(s) {
+  function fileSettings() {
     const fields=form.elements, format=fields.format.value
-    return {revision:api.context().revision,spec:{
-      ids:[...s.ids],prefix:fields.prefix.value,start:fields.start.valueAsNumber,
+    return {prefix:fields.prefix.value,start:fields.start.valueAsNumber,
       padding:fields.padding.valueAsNumber,max_edge:fields.max_edge.valueAsNumber,format,
-      ...(format==='jpeg'?{quality:fields.quality.valueAsNumber}:{})
-    }}
+      ...(format==='jpeg'?{quality:fields.quality.valueAsNumber}:{})}
+  }
+
+  function payload(s) {
+    return {revision:api.context().revision,spec:{ids:[...s.ids],...fileSettings()}}
+  }
+
+  function repaintPresets(id=form.elements.preset.value) {
+    const presets=api.context().presets
+    form.elements.preset.replaceChildren(...presets.map(preset=>new Option(preset.name,preset.id)))
+    if (presets.some(preset=>preset.id===id)) form.elements.preset.value=id
+    controls()
+  }
+
+  async function editPreset(action) {
+    const s=session, current=api.context()
+    if (!s || s.work || s.presetSaving || current.busy || !stillHere(s,s.observedRevision)) return
+    const presets=current.presets, name=form.elements.presetName.value.trim()
+    let id=form.elements.preset.value
+    const edit={action}
+    if (action==='save') {
+      for (const key of ['prefix','start','padding','max_edge','quality']) {
+        if (!form.elements[key].reportValidity()) return
+      }
+      const ids=new Set(presets.map(preset=>preset.id))
+      let serial=1
+      while(ids.has('export-preset-'+serial)) serial++
+      id='export-preset-'+serial
+      edit.settings=fileSettings()
+    }
+    if (!id || (action!=='delete' && !name)) return
+    edit.id=id
+    if(action!=='delete') edit.name=name
+    s.presetSaving=true
+    for(const field of form.querySelectorAll('fieldset')) field.disabled=true
+    invalidate('Saving export presets…')
+    let failure=''
+    const saved=await api.apply({op:'edit_photo_export_preset',edit},s.observedRevision,error=>{failure=error})
+    if(s!==session) return
+    s.presetSaving=false
+    for(const field of form.querySelectorAll('fieldset')) field.disabled=false
+    s.observedRevision=api.context().revision
+    if(saved) form.elements.presetName.value=''
+    repaintPresets(id)
+    const past={save:'saved',rename:'renamed',delete:'deleted'}
+    invalidate(saved ? `Export preset ${past[action]}.` : failure || 'Review the current export presets to try again.')
   }
 
   function work(s,label,clear=true) {
@@ -173,11 +235,12 @@ const PhotoCollectionExport = (() => {
     if (!s || !dialog.open) return
     if (!now.allowed || s.project!==now.project) {
       dialog.close()
-    } else if (s.observedRevision!==now.revision) {
+    } else if (!s.presetSaving && s.observedRevision!==now.revision) {
       s.observedRevision=now.revision
       s.work?.abort()
       invalidate('The project changed. Preview these selections again.')
       paintPicks()
+      repaintPresets()
     }
   }
 
@@ -191,13 +254,14 @@ const PhotoCollectionExport = (() => {
     picks=node('picks')
     review=node('review')
     download=node('download')
+    presetButtons=Object.fromEntries(['use','save','rename','delete'].map(key=>[key,node('preset-'+key)]))
     const format=()=>{
       const jpeg=form.elements.format.value==='jpeg'
       node('quality').hidden=!jpeg
       form.elements.quality.disabled=!jpeg
     }
     form.addEventListener('input',event=>{
-      if(event.target.name==='candidate') {
+      if(['candidate','preset','presetName'].includes(event.target.name)) {
         controls()
       } else {
         if(event.target.name==='format') format()
@@ -205,6 +269,15 @@ const PhotoCollectionExport = (() => {
       }
     })
     form.addEventListener('submit',preview)
+    presetButtons.use.addEventListener('click',()=>{
+      const preset=api.context().presets.find(item=>item.id===form.elements.preset.value)
+      if(!preset) return
+      for (const key of ['prefix','start','padding','max_edge','format']) form.elements[key].value=preset.settings[key]
+      form.elements.quality.value=preset.settings.quality??90
+      format()
+      invalidate('Preset settings loaded. Preview the current photo selection.')
+    })
+    for(const action of ['save','rename','delete']) presetButtons[action].addEventListener('click',()=>{void editPreset(action)})
     add.addEventListener('click',()=>{
       const id=form.elements.candidate.value
       if(!session || session.work || !id || session.ids.length>=limit || session.ids.includes(id)) return
@@ -239,6 +312,8 @@ const PhotoCollectionExport = (() => {
       session={project:context.project,observedRevision:context.revision,ids:context.selected?[context.selected]:[]}
       invalidate()
       paintPicks()
+      repaintPresets('')
+      node('presets').open=false
       dialog.showModal()
     })
   }

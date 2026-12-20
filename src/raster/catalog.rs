@@ -21,7 +21,10 @@ mod crop;
 pub(crate) mod develop_variants;
 pub use develop_variants::{PHOTO_MAX_DEVELOP_VARIANTS, PHOTO_MAX_LIBRARY_DEVELOP_VARIANTS};
 mod development;
+mod export_presets;
 mod fields;
+pub(crate) use export_presets::Edit as PhotoExportPresetEdit;
+pub use export_presets::{PHOTO_EXPORT_MAX_PRESETS, PhotoExportDefaults};
 pub use fields::{
     PHOTO_FIELD_CAPTION_LIMIT, PHOTO_FIELD_KEYWORD_LIMIT, PHOTO_FIELD_TEXT_LIMIT,
     PHOTO_FIELDS_MAX_KEYWORDS, PHOTO_FIELDS_MAX_TARGETS, PhotoCatalogFieldEdit,
@@ -338,6 +341,12 @@ pub(crate) struct PhotoLibrary {
         skip_serializing_if = "Vec::is_empty"
     )]
     mask_effects: Vec<mask_effects::Effect>,
+    #[serde(
+        default,
+        deserialize_with = "export_presets::deserialize",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    export_presets: Vec<export_presets::Preset>,
 }
 
 fn photos<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Photo>, D::Error> {
@@ -499,6 +508,7 @@ impl PhotoLibrary {
             && self.trash.is_empty()
             && self.print.is_empty()
             && self.mask_effects.is_empty()
+            && self.export_presets.is_empty()
     }
 
     pub(super) fn validate(&self) -> Result<(), String> {
@@ -514,6 +524,7 @@ impl PhotoLibrary {
         self.validate_stacks(&photo_ids)?;
         self.validate_trash(&photo_ids)?;
         mask_effects::validate(&self.mask_effects)?;
+        export_presets::validate(&self.export_presets)?;
         check_records(
             self.filters
                 .iter()

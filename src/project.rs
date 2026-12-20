@@ -3400,6 +3400,16 @@ impl ProjectFile {
                         "Changing a bypassed photo or its development section states requires an expected revision".into()
                     ));
                 }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::EditPhotoExportPreset { .. }))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Photo export preset edits require the reviewed revision".into(),
+                    ));
+                }
+
                 if changes
                     .iter()
                     .any(|change| matches!(change, Change::ImportPhotoChoices(_)))

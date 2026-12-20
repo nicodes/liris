@@ -5675,3 +5675,15 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   align-items: center;
   gap: 6px;
 }
+
+#photo-collection-presets {
+  margin-block: .75rem;
+}
+
+#photo-collection-presets summary {
+  margin-bottom: .45rem;
+}
+
+#photo-collection-presets label {
+  margin-block: .3rem;
+}

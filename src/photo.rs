@@ -7,6 +7,7 @@ pub(crate) mod depth;
 pub(crate) mod develop_variants;
 pub(crate) mod development;
 pub(crate) mod dimensions;
+pub(crate) mod export_presets;
 pub(crate) mod import_choices;
 pub(crate) mod layer_comps;
 pub(crate) mod library;
@@ -36,6 +37,11 @@ use serde_json::{Value, json};
 use crate::{Result, finite_number, numbers, props};
 
 pub(super) const VERBS: &[&str] = &[
+    "list-photo-export-presets",
+    "read-photo-export-preset",
+    "save-photo-export-preset",
+    "rename-photo-export-preset",
+    "delete-photo-export-preset",
     "list-mask-effects",
     "save-mask-effect",
     "rename-mask-effect",

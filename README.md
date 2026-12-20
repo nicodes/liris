@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: dce78407c25093a0c649c76d3b7eabb62705b77deb96f3e6b6c54e426eae80c5 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0a379e1e9c2a9aa9e9f76f999a025e7c3f1537880fed2455ea13badb40e40644 -->
 
 # Liris
 
@@ -385,6 +385,20 @@ liris photo apply-mask-effect library.json --spec "$apply" --if-revision 4
 ```
 
 Effects are project-local. Each target keeps its mask geometry, its global development and unselected adjustments. You can rename or delete a preset through the dialog. Deleting it keeps adjustments already applied. The commands require a saved revision. Use one Undo to recover all masks changed in that application.
+
+### Save reusable Photo export presets
+
+Open **Photo library → Export collection… → Export presets**. Set PNG or JPEG, max side and the numbered filenames in File settings. Give those defaults a preset name and save. Later choose the preset and use **Use preset settings**. Pick the photos for that delivery, preview the filenames and sizes, then download the ZIP.
+
+```text
+defaults='{"prefix":"proof","start":7,"padding":2,"max_edge":1200,"format":"jpeg","quality":83}'
+liris photo save-photo-export-preset collection.json proof 'Field proof' "$defaults" --if-revision 3
+liris photo read-photo-export-preset collection.json proof --if-revision 4
+liris photo preview-collection-export collection.json --preset proof --ids '["dune","harbor"]' --directory proofs --if-revision 4
+liris photo export-collection collection.json --preset proof --ids '["dune","harbor"]' --directory proofs --if-revision 4
+```
+
+Presets keep their numbered filename defaults, format, JPEG quality and maximum side in the current project. Each delivery supplies its own ordered photo IDs and destination. Review and export leave the preset unchanged. Renaming or deleting a preset is undoable. Loose-file export refuses occupied names unless you explicitly select Skip existing, and ZIP requires a new destination.
 
 ### Export a numbered collection of developed photos
 

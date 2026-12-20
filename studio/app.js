@@ -23963,9 +23963,10 @@ function setupPhotoLibrary() {
   })
   PhotoCollectionExport.setup({
     opener:$('#photo-library-collection-export'),
-    context:()=>({allowed:mode==='photo'&&!!doc, project:projectPrefix, revision:doc?.revision,
+    context:()=>({allowed:mode==='photo'&&!!doc, project:projectPrefix, revision:doc?.revision,busy,presets:doc?.photo_library?.export_presets||[],
       photos:photoLibraryState().photos,selected:photoLibrarySession?.photo}),
     focus:()=>focusControl($('#photo-library-collection-export')),
+    apply:(change,revision,reportError)=>apply([change],revision,reportError),
     request:async (project,operation,value,signal,zip)=>{
       const response=await fetch(project+'/'+operation,{
         method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value),signal,
