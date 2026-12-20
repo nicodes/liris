@@ -1013,6 +1013,7 @@ pub(super) fn help() -> Value {
         "export_automation":"POST [PROJECT_PREFIX]/plugin-automation-export",
         "preview":"POST [PROJECT_PREFIX]/plugin-bounce-preview",
         "import":"POST [PROJECT_PREFIX]/plugin-bounce-import",
+        "audition":"POST [PROJECT_PREFIX]/plugin-bounce-audition with revision, packet_base64, take_base64, optional from and to request-relative sample offsets. Returns paired stereo float WAV windows from the completed offline return (maximum four seconds).",
         "body":"Provide revision, id, plugin, packet_base64 and take_base64. Import also requires approved:true.",
         "scope":"Process the request WAV in a trusted external plug-in host. Studio embeds the approved returned WAV as a muted alternate."
     });
@@ -4056,7 +4057,10 @@ impl Post {
             return plugin_bounce::Automation::parse(project, endpoint, query)
                 .map(Self::PluginAutomation);
         }
-        if matches!(endpoint, "plugin-bounce-preview" | "plugin-bounce-import") {
+        if matches!(
+            endpoint,
+            "plugin-bounce-preview" | "plugin-bounce-import" | "plugin-bounce-audition"
+        ) {
             return plugin_bounce::Import::parse(project, endpoint, query).map(Self::PluginBounce);
         }
         if matches!(

@@ -10,7 +10,25 @@ pub(super) const MAX_BODY: usize =
 
 pub(super) struct Import {
     project: Option<String>,
-    commit: bool,
+    action: ReturnAction,
+}
+
+#[derive(PartialEq)]
+enum ReturnAction {
+    Inspect,
+    Import,
+    Audition,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuditionUpload {
+    revision: u64,
+    packet_base64: String,
+    take_base64: String,
+    #[serde(default)]
+    from: u32,
+    to: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -38,7 +56,11 @@ impl Import {
         }
         Ok(Self {
             project: project.map(str::to_owned),
-            commit: endpoint == "plugin-bounce-import",
+            action: match endpoint {
+                "plugin-bounce-audition" => ReturnAction::Audition,
+                "plugin-bounce-import" => ReturnAction::Import,
+                _ => ReturnAction::Inspect,
+            },
         })
     }
 
@@ -48,8 +70,11 @@ impl Import {
                 "External bounce upload exceeds its size limit",
             ));
         }
+        if self.action == ReturnAction::Audition {
+            return audition(studio, self.project.as_deref(), bytes);
+        }
         let request: Upload = serde_json::from_slice(bytes).map_err(ApiError::invalid)?;
-        if self.commit && !request.approved {
+        if self.action == ReturnAction::Import && !request.approved {
             return Err(ApiError::invalid(
                 "Approve the returned external take before importing",
             ));
@@ -75,7 +100,7 @@ impl Import {
         let report = take
             .inspect(&saved.document, request.revision)
             .map_err(ApiError::invalid)?;
-        if !self.commit {
+        if self.action == ReturnAction::Inspect {
             return Ok(json_reply(StatusCode::OK, report));
         }
         let edited = project
@@ -89,6 +114,30 @@ impl Import {
             json!({"revision":edited.revision,"imported":report}),
         ))
     }
+}
+
+fn audition(studio: &Studio, project: Option<&str>, bytes: &[u8]) -> ApiResult<Reply> {
+    let request: AuditionUpload = serde_json::from_slice(bytes).map_err(ApiError::invalid)?;
+    let (_, path) = studio.map_project(project)?;
+    let project = ProjectFile::new(path);
+    let saved = pinned(&project, request.revision)?;
+    let _slot = Arc::clone(&studio.wav_bounces)
+        .try_acquire_owned()
+        .map_err(|_| {
+            ApiError::unavailable("Studio is preparing another audio render. Try again.")
+        })?;
+    let packet = decode(&request.packet_base64, PLUGIN_BOUNCE_MAX_PACKAGE)?;
+    let wet = decode(&request.take_base64, PLUGIN_BOUNCE_MAX_WAV)?;
+    let reviewed = ReviewedPluginBounce::read(&packet, &saved.document, request.revision)
+        .map_err(ApiError::invalid)?;
+    let audition = reviewed
+        .audition(&wet, request.from, request.to)
+        .map_err(ApiError::invalid)?;
+    let mut result = audition.report(request.revision);
+    result["dry_base64"] = json!(STANDARD.encode(&audition.dry));
+    result["processed_base64"] = json!(STANDARD.encode(&audition.processed));
+    pinned(&project, request.revision)?;
+    Ok(json_reply(StatusCode::OK, result))
 }
 
 pub(super) fn get(

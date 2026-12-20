@@ -341,6 +341,25 @@ impl ReviewedPluginBounce {
         self.request.automation.as_ref()
     }
 
+    /// Takes a listening window after full-length offline processing.
+    pub fn audition(
+        &self,
+        full_return: &[u8],
+        from: u32,
+        to: Option<u32>,
+    ) -> Result<PluginBounceAudition, String> {
+        let (dry, sample_rate, frames) = self.audio();
+        audition_window(
+            dry,
+            full_return,
+            sample_rate,
+            frames,
+            self.request.start,
+            from,
+            to,
+        )
+    }
+
     pub fn with_automation(
         mut self,
         automation: Option<PluginAutomation>,
@@ -364,10 +383,75 @@ impl ReviewedPluginBounce {
     }
 }
 
+/// Matched sample windows from one verified request and its completed return.
+pub struct PluginBounceAudition {
+    pub dry: Vec<u8>,
+    pub processed: Vec<u8>,
+    sample_rate: u32,
+    request_frames: u32,
+    request_start: u32,
+    from: u32,
+    to: u32,
+}
+
+impl PluginBounceAudition {
+    pub fn report(&self, revision: u64) -> Value {
+        json!({
+            "kind":"offline-plugin-bounce-audition",
+            "revision":revision,
+            "sample_rate":self.sample_rate,"channels":2,"frames":self.to-self.from,
+            "from":self.from,"to":self.to,"request_frames":self.request_frames,
+            "project_start":self.request_start+self.from,"project_end":self.request_start+self.to,
+        })
+    }
+}
+
+fn audition_window(
+    dry: &[u8],
+    full_return: &[u8],
+    sample_rate: u32,
+    request_frames: u32,
+    request_start: u32,
+    from: u32,
+    to: Option<u32>,
+) -> Result<PluginBounceAudition, String> {
+    let max_to = from.saturating_add(sample_rate * 4).min(request_frames);
+    let to = to.unwrap_or(max_to);
+    if to <= from || to > max_to {
+        return Err(
+            "Audition needs a nonempty window within the request and at most four seconds".into(),
+        );
+    }
+    // Validate the entire return, including samples beyond the listening window.
+    let offset = validate_offline_wav(full_return, sample_rate, request_frames)?;
+    let output_header = header(Format {
+        sample_rate,
+        channels: 2,
+        frames: to - from,
+        depth: WavDepth::Float32,
+    });
+    let slice = |wav: &[u8]| {
+        let mut output = output_header.clone();
+        output.extend_from_slice(&wav[offset + from as usize * 8..offset + to as usize * 8]);
+        output
+    };
+    Ok(PluginBounceAudition {
+        dry: slice(dry),
+        processed: slice(full_return),
+        sample_rate,
+        request_frames,
+        request_start,
+        from,
+        to,
+    })
+}
+
 /// Validates the exact WAV format used by the offline worker and returns the sample offset.
 pub fn validate_offline_wav(wav: &[u8], sample_rate: u32, frames: u32) -> Result<usize, String> {
     if !matches!(sample_rate, 44_100 | 48_000) || !(1..=MAX_FRAMES).contains(&frames) {
-        return Err("Offline CLAP requires 44.1 or 48 kHz and 1–1,000,000 sample frames".into());
+        return Err(
+            "Offline plug-in audio requires 44.1 or 48 kHz and 1–1,000,000 sample frames".into(),
+        );
     }
     let expected = header(Format {
         sample_rate,
@@ -376,14 +460,15 @@ pub fn validate_offline_wav(wav: &[u8], sample_rate: u32, frames: u32) -> Result
         depth: WavDepth::Float32,
     });
     if wav.len() != expected.len() + frames as usize * 8 || !wav.starts_with(&expected) {
-        return Err("Offline CLAP audio must be canonical stereo float WAV with the requested sample rate and length".into());
+        return Err("Offline plug-in audio must be canonical stereo float WAV with the requested sample rate and length".into());
     }
     if wav[expected.len()..].chunks_exact(4).any(|sample| {
         let sample = f32::from_le_bytes(sample.try_into().expect("32-bit sample"));
         !sample.is_finite() || sample.abs() > OFFLINE_MAX_AMPLITUDE
     }) {
         return Err(
-            "Offline CLAP audio contains a non-finite sample or exceeds 64 times full scale".into(),
+            "Offline plug-in audio contains a non-finite sample or exceeds 64 times full scale"
+                .into(),
         );
     }
     Ok(expected.len())
@@ -619,6 +704,93 @@ mod tests {
             invalid[sample_offset..sample_offset + 4].copy_from_slice(&sample.to_le_bytes());
             assert!(validate_offline_wav(&invalid, rate, frames).is_err());
         }
+    }
+
+    #[test]
+    fn audition_window_preserves_exact_stereo_samples_and_bounds() {
+        for rate in [44_100, 48_000] {
+            let frames = rate * 5 + 17;
+            let from = 4_193;
+            let start = 731;
+            let mut dry = header(Format {
+                sample_rate: rate,
+                channels: 2,
+                frames,
+                depth: WavDepth::Float32,
+            });
+            let offset = dry.len();
+            for index in 0..frames {
+                let sample = index as f32 / frames as f32;
+                dry.extend_from_slice(&sample.to_le_bytes());
+                dry.extend_from_slice(&(-sample).to_le_bytes());
+            }
+            let mut wet = dry.clone();
+            // A delayed return has sample history from before the audition window.
+            wet.copy_within(offset..offset + (frames as usize - 1) * 8, offset + 8);
+            let audition = audition_window(&dry, &wet, rate, frames, start, from, None).unwrap();
+            let count = rate * 4;
+            let to = from + count;
+            assert_eq!(
+                audition.report(7),
+                json!({
+                    "kind":"offline-plugin-bounce-audition",
+                    "revision":7,"sample_rate":rate,"channels":2,"frames":count,
+                    "from":from,"to":to,"request_frames":frames,
+                    "project_start":start+from,"project_end":start+to,
+                })
+            );
+            for (trimmed, full) in [(&audition.dry, &dry), (&audition.processed, &wet)] {
+                let header = validate_offline_wav(trimmed, rate, count).unwrap();
+                assert_eq!(
+                    &trimmed[header..],
+                    &full[offset + from as usize * 8..offset + to as usize * 8]
+                );
+            }
+            let terminal =
+                audition_window(&dry, &wet, rate, frames, start, frames - 2, None).unwrap();
+            assert_eq!((terminal.from, terminal.to), (frames - 2, frames));
+            for window in [
+                (from, Some(to + 1)),
+                (from, Some(from)),
+                (frames, None),
+                (0, Some(frames + 1)),
+            ] {
+                assert!(
+                    audition_window(&dry, &wet, rate, frames, start, window.0, window.1).is_err()
+                );
+            }
+            assert!(
+                audition_window(
+                    &dry,
+                    &wet[..wet.len() - 8],
+                    rate,
+                    frames,
+                    start,
+                    from,
+                    Some(from + 1)
+                )
+                .is_err()
+            );
+            wet[offset..offset + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+            assert!(
+                audition_window(&dry, &wet, rate, frames, start, from, Some(from + 1)).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn plugin_bounce_audition_checks_saved_source_before_listening() {
+        let (mut doc, _, packet) = fixture();
+        let wav = part(&packet, "input.wav");
+        let reviewed = ReviewedPluginBounce::read(&packet, &doc, 7).unwrap();
+        let audition = reviewed.audition(&wav, 9, Some(17)).unwrap();
+        assert_eq!(audition.dry, audition.processed);
+        assert_eq!(audition.report(7)["project_start"], 13);
+        assert_eq!(audition.report(7)["project_end"], 21);
+        doc.edit(&[json!({"op":"set_clip","id":"lead","gain_db":-3})])
+            .unwrap();
+        assert!(ReviewedPluginBounce::read(&packet, &doc, 7).is_err());
+        assert!(ReviewedPluginBounce::read(&packet, &doc, 8).is_err());
     }
 
     #[test]

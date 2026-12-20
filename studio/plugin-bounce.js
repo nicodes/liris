@@ -48,6 +48,29 @@ function pluginBounceMarkup() {
         <legend>Return a processed take</legend>
         <label>Request ZIP <input id="plugin-bounce-packet" type="file" accept=".zip,application/zip"></label>
         <label>Returned WAV <input id="plugin-bounce-wav" type="file" accept=".wav,audio/wav,audio/x-wav"></label>
+        <details id="plugin-bounce-audition">
+          <summary>Compare dry and processed audio</summary>
+          <p>Compare up to four seconds from a completed offline return saved as stereo 32-bit float WAV.</p>
+          <div class="plugin-bounce-actions">
+            <label>From sample in request <input id="plugin-bounce-audition-from" type="number" min="0" step="1" value="0"></label>
+            <label>To sample, exclusive <input id="plugin-bounce-audition-to" type="number" min="1" step="1" placeholder="Automatic"></label>
+          </div>
+          <button type="button" id="plugin-bounce-audition-load">Load audition</button>
+          <p id="plugin-bounce-audition-info" role="status"></p>
+          <div id="plugin-bounce-audition-controls" hidden>
+            <fieldset>
+              <legend>Offline playback</legend>
+              <div class="plugin-bounce-actions">
+                <button type="button" id="plugin-bounce-audition-play">Play</button>
+                <label><input name="plugin-bounce-audition-side" id="plugin-bounce-audition-dry" type="radio" checked> Dry</label>
+                <label><input name="plugin-bounce-audition-side" id="plugin-bounce-audition-processed" type="radio"> Processed</label>
+                <label><input id="plugin-bounce-audition-loop" type="checkbox"> Loop</label>
+              </div>
+              <label>Sample offset within window <input id="plugin-bounce-audition-head" type="range" min="0" max="0" step="1" value="0"></label>
+              <output id="plugin-bounce-audition-position" aria-live="off"></output>
+            </fieldset>
+          </div>
+        </details>
         <label>Clip ID <input id="plugin-bounce-id" value="plugin-take" maxlength="64"></label>
         <label>Plug-in name <input id="plugin-bounce-name" maxlength="120"></label>
         <button type="button" id="plugin-bounce-preview">Review take</button>
@@ -64,10 +87,75 @@ function pluginBounceMarkup() {
   </dialog>`
 }
 
+function createPluginAuditionTransport(audio, buffers, level) {
+  const {length:frames, sampleRate:rate}=buffers[0]
+  let active=null, offset=0, anchor=0, looping=false, side=0
+
+  function position() {
+    if (!active) return offset
+    const elapsed=Math.max(0,Math.floor((audio.currentTime-anchor)*rate))
+    return looping ? (offset+elapsed)%frames : Math.min(frames,offset+elapsed)
+  }
+
+  function stop() {
+    offset=position()
+    if (!active) return
+    for (const {source,gain} of active) {
+      source.stop()
+      source.disconnect()
+      gain.disconnect()
+    }
+    active=null
+  }
+
+  function play() {
+    if (active) return
+    if (offset>=frames) offset=0
+    anchor=audio.currentTime+0.015
+    active=buffers.map((buffer,index)=>{
+      const source=audio.createBufferSource(), gain=audio.createGain()
+      source.buffer=buffer
+      source.loop=looping
+      gain.gain.value=index===side ? level : 0
+      source.connect(gain)
+      gain.connect(audio.destination)
+      source.start(anchor,offset/rate)
+      return {source,gain}
+    })
+  }
+
+  function seek(frame) {
+    const wasPlaying=!!active
+    stop()
+    offset=Math.max(0,Math.min(frames,frame))
+    if (wasPlaying && (offset<frames || looping)) play()
+  }
+
+  return {
+    position, play, stop, seek, playing:()=>!!active,
+    loop(value) {
+      if (looping===value) return
+      const wasPlaying=!!active
+      stop()
+      looping=value
+      if (wasPlaying) play()
+    },
+    select(index) {
+      if (side===index) return
+      side=index
+      active?.forEach(({gain},i)=>{
+        gain.gain.setTargetAtTime(i===side ? level : 0,audio.currentTime,0.004)
+      })
+    },
+  }
+}
+
 function setupPluginBounce(context) {
   const get = id => document.querySelector('#plugin-bounce-'+id)
   const dialog=get('dialog')
-  let pin, working=false, stale=false, trackInfo, checked, catalog, editableParameters=new Map()
+  let pin, sourceTag, working=false, stale=false, trackInfo, checked, catalog, editableParameters=new Map()
+  let audition=null, animationFrame=0
+  const listen = suffix => get('audition-'+suffix)
   const packetLimit=8*1024*1024+128*1024, wavLimit=8*1024*1024
 
   function sync() {
@@ -79,6 +167,9 @@ function setupPluginBounce(context) {
     get('automation-template').disabled=working || !!get('automation').value.trim()
     get('preview').disabled=blocked || !get('packet').files.length || !get('wav').files.length
       || !get('id').value.trim() || !get('name').value.trim()
+    listen('load').disabled=blocked || !get('packet').files.length || !get('wav').files.length
+    listen('from').disabled=listen('to').disabled=working || stale
+    listen('play').disabled=blocked || !!audition?.starting
     get('import').disabled=blocked || !checked || !get('consent').checked
     get('consent').disabled=working || !checked
     get('latest').hidden=!stale
@@ -114,15 +205,152 @@ function setupPluginBounce(context) {
   async function send(route, options, fields={}) {
     const query=options ? '' : '?'+new URLSearchParams({revision:pin,...fields})
     const response=await fetch(`${context.prefix}/${route}${query}`,options)
-    if (response.status===409) stale=true
+    if (response.status===409) invalidateSource()
     return response
   }
 
+  function clearAudition() {
+    audition?.transport?.stop()
+    audition=null
+    cancelAnimationFrame(animationFrame)
+    listen('controls').hidden=true
+    listen('info').textContent=''
+    listen('head').value='0'
+    listen('dry').checked=true
+    listen('loop').checked=false
+  }
+
+  function sourceStillCurrent() {
+    return pin===context.revision() && sourceTag===context.sourceTag()
+  }
+
+  function invalidateSource() {
+    stale=true
+    const loaded=!!audition
+    clearAudition()
+    clearReview()
+    if (loaded) listen('info').textContent='The project changed. Load a request for the current revision.'
+  }
+
+  function showHead() {
+    if (!audition) return
+    const {transport,report}=audition
+    const head=transport?.position() ?? Number(listen('head').value)
+    if (transport?.playing() && head>=report.frames) transport.stop()
+    listen('head').value=String(head)
+    listen('position').textContent=`Sample ${head} / ${report.frames}`
+    listen('play').textContent=transport?.playing() ? 'Pause' : 'Play'
+    cancelAnimationFrame(animationFrame)
+    if (transport?.playing()) animationFrame=requestAnimationFrame(showHead)
+  }
+
+  function parseAuditionWav(base64, report) {
+    const binary=atob(base64), bytes=new Uint8Array(binary.length)
+    for (let i=0;i<bytes.length;i++) bytes[i]=binary.charCodeAt(i)
+    const wav=context.wavSamples(bytes.buffer)
+    if (wav.channels!==report.channels || wav.frames!==report.frames || wav.sampleRate!==report.sample_rate) {
+      throw Error('Audition audio does not match the reported format.')
+    }
+    return wav
+  }
+
+  listen('load').addEventListener('click',()=>perform(async()=>{
+    clearAudition()
+    const from=listen('from').valueAsNumber
+    const to=listen('to').valueAsNumber
+    if (!listen('from').validity.valid || !Number.isInteger(from)
+      || !listen('to').validity.valid
+      || (listen('to').value && (!Number.isInteger(to) || to<=from))) {
+      throw Error('Enter whole sample offsets with an end after the start.')
+    }
+    const revision=pin
+    const [packet_base64,take_base64]=await Promise.all([
+      encoded(get('packet').files[0],packetLimit),encoded(get('wav').files[0],wavLimit),
+    ])
+    const report=await context.reply(await send('plugin-bounce-audition',
+      upload({revision,packet_base64,take_base64,from,to:Number.isNaN(to) ? null : to})))
+    if (!dialog.open || stale || !sourceStillCurrent() || report.revision!==revision) return
+    if (report.kind!=='offline-plugin-bounce-audition' || report.channels!==2
+      || ![44100,48000].includes(report.sample_rate) || !Number.isInteger(report.frames)
+      || report.frames<1 || report.frames>report.sample_rate*4) {
+      throw Error('Unexpected offline audition format.')
+    }
+    const waves=[parseAuditionWav(report.dry_base64,report),parseAuditionWav(report.processed_base64,report)]
+    let peak=0
+    for (const wave of waves) for (let frame=0;frame<wave.frames;frame++) {
+      peak=Math.max(peak,Math.abs(wave.sample(frame,0)),Math.abs(wave.sample(frame,1)))
+    }
+    const level=peak>0.9 ? 0.9/peak : 1
+    audition={report,waves,level,transport:null,starting:false}
+    listen('info').textContent=`Stereo · ${report.sample_rate} Hz · request samples ${report.from}–${report.to} (end exclusive)`
+      +(level<1 ? ` · playback reduced by ${(-20*Math.log10(level)).toFixed(1)} dB for both versions` : '')
+    listen('head').max=String(report.frames)
+    listen('controls').hidden=false
+    showHead()
+  }))
+  listen('play').addEventListener('click',async()=>{
+    const current=audition
+    if (!current || current.starting || stale || !sourceStillCurrent()) return
+    if (current.transport?.playing()) {
+      current.transport.stop()
+      showHead()
+      return
+    }
+    current.starting=true
+    sync()
+    try {
+      error()
+      const audio=context.auditionAudio()
+      await audio.resume()
+      if (!await context.auditionCurrent(sourceTag,()=>!document.hidden && dialog.open && get('audition').open
+        && audition===current && !stale && sourceStillCurrent())) return
+      context.stopAudio()
+      if (!current.transport) {
+        const buffers=current.waves.map(wave=>{
+          const buffer=audio.createBuffer(wave.channels,wave.frames,wave.sampleRate)
+          for (let channel=0;channel<wave.channels;channel++) {
+            const output=buffer.getChannelData(channel)
+            for (let frame=0;frame<wave.frames;frame++) output[frame]=wave.sample(frame,channel)
+          }
+          return buffer
+        })
+        current.transport=createPluginAuditionTransport(audio,buffers,current.level)
+      }
+      current.transport.seek(Number(listen('head').value))
+      current.transport.select(Number(listen('processed').checked))
+      current.transport.loop(listen('loop').checked)
+      current.transport.play()
+      showHead()
+    } catch (failure) { if (audition===current) error(failure.message) }
+    finally { current.starting=false;sync() }
+  })
+  for (const side of ['dry','processed']) {
+    listen(side).addEventListener('change',()=>audition?.transport?.select(Number(side==='processed')))
+  }
+  listen('loop').addEventListener('change',event=>audition?.transport?.loop(event.target.checked))
+  listen('head').addEventListener('input',event=>{
+    audition?.transport?.seek(Number(event.target.value))
+    showHead()
+  })
+  for (const id of ['packet','wav','audition-from','audition-to']) get(id).addEventListener('input',clearAudition)
+  function pauseAudition() {
+    audition?.transport?.stop()
+    showHead()
+  }
+
+  get('audition').addEventListener('toggle',()=>{
+    if (!get('audition').open) pauseAudition()
+  })
+  document.addEventListener('visibilitychange',()=>{
+    if (document.hidden) pauseAudition()
+  })
+
   async function readTracks(resetRange) {
     pin=context.revision()
+    sourceTag=context.sourceTag()
     const previous=get('track').value
     trackInfo=await context.reply(await send('plugin-bounce-tracks'))
-    stale=false
+    stale=!sourceStillCurrent()
     const choices=trackInfo.tracks.map(track=>new Option(track.name,track.id))
     get('track').replaceChildren(...choices)
     if (trackInfo.tracks.some(track=>track.id===previous)) get('track').value=previous
@@ -402,6 +630,7 @@ function setupPluginBounce(context) {
     if (!checked || !get('consent').checked) return
     await context.reply(await send('plugin-bounce-import',upload({...checked,approved:true})))
     await context.reload()
+    clearAudition()
     clearReview()
     get('packet').value=get('wav').value=''
     await readTracks(false)
@@ -418,21 +647,29 @@ function setupPluginBounce(context) {
   for (const id of ['vst3-manifest','vst3-binary']) get(id).addEventListener('change',inspectVst3)
   get('close').addEventListener('click',()=>dialog.close())
   dialog.addEventListener('cancel',event=>{if(working)event.preventDefault()})
-  dialog.addEventListener('close',context.focus)
+  dialog.addEventListener('close',()=>{
+    clearAudition()
+    context.focus()
+  })
   dialog.querySelector('form').addEventListener('submit',event=>event.preventDefault())
 
-  return ()=>{
+  function open() {
     if (dialog.open) return
-    pin=context.revision();trackInfo=null;stale=false
+    pin=context.revision();sourceTag=context.sourceTag();trackInfo=null;stale=false
     dialog.querySelector('form').reset()
     clearCatalog()
     refreshPoints()
     get('automation-details').open=false
     get('advanced').open=false
     get('vst3').open=false
+    get('audition').open=false
     get('vst3-report').textContent=''
     clearReview()
     dialog.showModal()
     return perform(()=>readTracks(true))
   }
+  open.checkSource=()=>{
+    if (dialog.open && !stale && !sourceStillCurrent()) invalidateSource()
+  }
+  return open
 }

@@ -93,6 +93,7 @@ pub(super) const VERBS: &[&str] = &[
     "read-plugin-automation",
     "edit-plugin-automation",
     "inspect-plugin-bounce",
+    "audition-plugin-bounce",
     "import-plugin-bounce",
     "process-plugin-bounce",
     "discover-plugin-parameters",

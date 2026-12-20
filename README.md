@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c284599d52c4c9354edae59f7764a8634fc90473d04562808059be820d33734d -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 59d259817d8e37e427396746cc0272526669b416bcb0399e2fd7433d49d68ff5 -->
 
 # Liris
 
@@ -2727,6 +2727,18 @@ liris audio edit-plugin-automation original.json processing.zip revised.zip --au
 ```
 
 The automation document contains version `1`, format `clap` or `vst3`, the effect or class ID in `effect`, the exact digest in `plugin_sha256`, and `points` with `sample`, `parameter` and `value`. Sample offsets start at zero in the request rather than the project and end before the exclusive request length. Only processing in a compatible host applies the points. The isolated processor checks the module identity and native parameter values again before rendering.
+
+### Compare dry and processed audio before importing a take
+
+In **External plug-in bounce → Compare dry and processed audio**, choose the original request ZIP and completed stereo WAV. Specify a window using request-relative sample offsets with an exclusive end. Load the comparison, then choose **Play** and switch between the dry and processed sources at the same position. Seek or loop the loaded window. Changing the requested range or saved project revision invalidates the comparison.
+
+```text
+liris audio audition-plugin-bounce original.json processing.zip return.wav --if-revision 0 --from 1024 --to 4096
+liris audio audition-plugin-bounce original.json processing.zip return.wav --if-revision 0 --from 1024 --to 4096 --output dry > dry-window.wav
+liris audio audition-plugin-bounce original.json processing.zip return.wav --if-revision 0 --from 1024 --to 4096 --output processed > processed-window.wav
+```
+
+The default output reports both request and project sample positions. WAV output preserves the selected samples from either side. The complete return must match the request's sample rate, stereo format and frame count. Audition leaves project audio and revision unchanged.
 
 ### Read a VST3 bundle without loading the plug-in
 

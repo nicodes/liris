@@ -17,6 +17,7 @@ pub(crate) const VERBS: &[&str] = &[
     "read-plugin-automation",
     "edit-plugin-automation",
     "inspect-plugin-bounce",
+    "audition-plugin-bounce",
     "import-plugin-bounce",
     "process-plugin-bounce",
     "discover-plugin-parameters",
@@ -76,6 +77,16 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
                 json!({"name":"--clear","type":"boolean","required":false,"values":[true]}),
             ],
         ),
+        "audition-plugin-bounce" => (
+            "PROJECT REQUEST.zip TAKE.wav --if-revision N [--from OFFSET] [--to OFFSET] [--output json|dry|processed]",
+            "session.json request.zip wet.wav --if-revision 2 --from 1024 --to 4096",
+            take(),
+            vec![
+                option("from", "inclusive-sample-offset-in-request", false),
+                option("to", "exclusive-sample-offset-in-request", false),
+                json!({"name":"--output","type":"string","required":false,"values":["json","dry","processed"]}),
+            ],
+        ),
         "inspect-plugin-bounce" => (
             "PROJECT REQUEST.zip TAKE.wav --id ID --plugin NAME --if-revision N",
             "session.json request.zip wet.wav --id processed --plugin 'Local gain' --if-revision 2",
@@ -96,7 +107,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     };
     options.push(option("if-revision", "nonnegative-integer", true));
     let arguments = [vec![argument("project", "project-file", true)], files].concat();
-    Some(json!({
+    let mut report = json!({
         "verb":verb,"syntax":format!("liris audio {verb} {syntax}"),
         "examples":[format!("liris audio {verb} {example}")],
         "arguments":arguments,"options":options,
@@ -108,7 +119,17 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             "points":"Native numeric parameter IDs, sorted by sample then parameter. Samples are relative to the bounce start. CLAP uses plain values; VST3 uses normalized values and uppercase class IDs."
         },
         "limits":{"frames":1_000_000,"request_zip_bytes":PLUGIN_BOUNCE_MAX_PACKAGE,"take_wav_bytes":PLUGIN_BOUNCE_MAX_WAV},
-    }))
+    });
+    if verb == "audition-plugin-bounce" {
+        report["external_host"] = json!(
+            "Supply a completed canonical stereo 32-bit float WAV with the same 44.1 or 48 kHz rate and frame count as input.wav."
+        );
+        report["audition"] = json!({
+            "window":"Offsets start at zero in the verified request; end is exclusive. Defaults to up to four seconds from --from, which defaults to zero.",
+            "output":"JSON reports sample rate, channels and timing. dry and processed write a canonical stereo float32 WAV to stdout. The command reads the completed return WAV without launching a plug-in.",
+        });
+    }
+    Some(report)
 }
 
 pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
@@ -183,6 +204,34 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
         "process-plugin-bounce" => {
             super::offline_clap::run(project, snapshot, files, flags).map(Some)
         }
+        "audition-plugin-bounce" => {
+            let from = optional_frame(&mut flags, "--from")?.unwrap_or(0);
+            let to = optional_frame(&mut flags, "--to")?;
+            let output = flags.remove("--output").unwrap_or("json");
+            if !matches!(output, "json" | "dry" | "processed") {
+                return Err("Choose --output json, dry or processed".into());
+            }
+            no_leftover(flags)?;
+            let reviewed = ReviewedPluginBounce::read(
+                &read(&files[0], PLUGIN_BOUNCE_MAX_PACKAGE)?,
+                &snapshot.document,
+                revision,
+            )?;
+            let take = read(&files[1], PLUGIN_BOUNCE_MAX_WAV)?;
+            let audition = reviewed.audition(&take, from, to)?;
+            let latest = project.read().map_err(|error| error.to_string())?;
+            if latest.revision != revision {
+                return Err(ProjectError::Conflict {
+                    current_revision: latest.revision,
+                }
+                .to_string());
+            }
+            match output {
+                "dry" => crate::write_binary_stdout(&audition.dry),
+                "processed" => crate::write_binary_stdout(&audition.processed),
+                _ => Ok(Some(audition.report(revision))),
+            }
+        }
         "inspect-plugin-bounce" | "import-plugin-bounce" => {
             let import = verb == "import-plugin-bounce";
             let approved = import && flags.remove("--approve") == Some("true");
@@ -222,6 +271,16 @@ fn frame(flags: &mut BTreeMap<&str, &str>, key: &str) -> Result<u32> {
     required(flags, key)?
         .parse()
         .map_err(|_| format!("Invalid sample frame for {key}"))
+}
+fn optional_frame(flags: &mut BTreeMap<&str, &str>, key: &str) -> Result<Option<u32>> {
+    flags
+        .remove(key)
+        .map(|value| {
+            value
+                .parse()
+                .map_err(|_| format!("Invalid sample frame for {key}"))
+        })
+        .transpose()
 }
 pub(super) fn no_leftover(flags: BTreeMap<&str, &str>) -> Result<()> {
     if let Some(flag) = flags.keys().next() {

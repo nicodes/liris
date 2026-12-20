@@ -911,6 +911,13 @@ function mount() {
   openPluginBounce=setupPluginBounce({
     prefix:projectPrefix,revision:()=>doc?.revision,reply:jsonReply,current:downloadIsCurrent,
     reload:reloadState,download:saveDownload,focus:()=>focusControl($('.project-name')),
+    wavSamples,stopAudio,auditionAudio:()=>audioContext ||= new AudioContext(),
+    sourceTag:()=>stateTag,
+    auditionCurrent:async(tag,active)=>{
+      const snapshot=await readState(tag)
+      if (snapshot && active()) acceptState(snapshot)
+      return active()
+    },
   })
   openSampleBrowser=setupSampleBrowser({
     revision:()=>doc?.revision, ready:()=>mode==='audio'&&!busy&&!drag&&!importing,
@@ -31536,6 +31543,7 @@ function acceptState(snapshot) {
   if (doc && snapshot.next.revision < doc.revision) return
   update(snapshot.next)
   stateTag = snapshot.tag
+  openPluginBounce?.checkSource()
 }
 
 async function reloadState() {
@@ -31888,6 +31896,7 @@ function update(next) {
   }
   if (doc?.revision!==next.revision) SlidePreviews.invalidate()
   doc = next
+  openPluginBounce?.checkSource()
   slideMediaPanel?.syncPreview()
   slidePlayer?.sync()
   applyGridPreference()
