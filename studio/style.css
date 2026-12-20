@@ -4214,6 +4214,13 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #video-episode-speech img{display:block;max-width:100%;max-height:220px}
 #video-episode-speech audio{max-width:100%}
 #video-episode-speech [hidden]{display:none}
+#episode-publication-panel{margin-block:12px}
+#episode-publication-panel form{margin-block:8px}
+#episode-publication-panel label{min-width:0;max-width:100%}
+#episode-publication-panel :is(input:not([type=checkbox]),select,textarea){display:block;max-width:100%}
+#episode-publication-panel img{display:block;max-width:100%;max-height:240px}
+#episode-publication-panel [hidden]{display:none}
+#episode-publication-marker-options{display:grid;gap:4px}
 @media (max-width: 600px) {
   .video-recordings-grid { grid-template-columns: 1fr; }
 }

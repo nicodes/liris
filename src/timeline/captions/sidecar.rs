@@ -177,19 +177,32 @@ fn plain_text(line: &str, result: &mut String) -> Result<(), &'static str> {
 }
 
 pub(super) fn write(format: CaptionFormat, cues: &[Cue], fps: f64) -> Result<String, String> {
+    write_times(
+        format,
+        cues.iter().map(|cue| {
+            let to_ms = |frame| frame_sample(i64::from(frame), 1000, fps).round() as u64;
+            (to_ms(cue.start), to_ms(cue.end), cue.text.as_str())
+        }),
+    )
+}
+
+pub(crate) fn write_times<'a>(
+    format: CaptionFormat,
+    cues: impl IntoIterator<Item = (u64, u64, &'a str)>,
+) -> Result<String, String> {
     let mut output = String::new();
     if format == CaptionFormat::Vtt {
         output.push_str("WEBVTT\n\n");
     }
-    for (index, cue) in cues.iter().enumerate() {
+    for (index, (start, end, text)) in cues.into_iter().enumerate() {
         if format == CaptionFormat::Srt {
             writeln!(output, "{}", index + 1).unwrap();
         }
-        write_time(&mut output, cue.start, fps, format);
+        write_time(&mut output, start, format);
         output.push_str(" --> ");
-        write_time(&mut output, cue.end, fps, format);
+        write_time(&mut output, end, format);
         output.push('\n');
-        for character in cue.text.chars() {
+        for character in text.chars() {
             match character {
                 '&' => output.push_str("&amp;"),
                 '<' => output.push_str("&lt;"),
@@ -205,8 +218,7 @@ pub(super) fn write(format: CaptionFormat, cues: &[Cue], fps: f64) -> Result<Str
     Ok(output)
 }
 
-fn write_time(output: &mut String, frame: u32, fps: f64, format: CaptionFormat) {
-    let ms = frame_sample(i64::from(frame), 1000, fps).round() as u64;
+fn write_time(output: &mut String, ms: u64, format: CaptionFormat) {
     let separator = if format == CaptionFormat::Srt {
         ','
     } else {

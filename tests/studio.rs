@@ -19,6 +19,78 @@ use serde_json::{Value, json};
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[test]
+fn studio_episode_publication_exposes_guarded_captions_and_public_copy() {
+    let workspace = Workspace::new();
+    workspace.new_project("delivery.json");
+    let data = support::transcript::recording(&workspace.0.join("delivery.json"));
+    let studio = workspace.serve(&["delivery.json"]);
+    studio
+        .post(
+            "/apply",
+            json!({"revision":0,"changes":[{"op":"set_timeline","fps":24,"frames":96}]}),
+        )
+        .assert_status(200);
+    studio
+        .post(
+            "/transcripts?revision=1",
+            json!({"action":"import","id":"take","data":data}),
+        )
+        .assert_status(200);
+    let proposal = json!({"brief":{"audience":"private planning","target_duration_us":2_000_000},"clips":[
+        {"id":"approved","source":{"recording":"take","start_us":0,"end_us":2_000_000},"reason":"private reason"}
+    ]});
+    for (revision, edit) in [
+        (2, json!({"action":"save","proposal":proposal})),
+        (
+            3,
+            json!({"action":"decide","id":"approved","decision":"accepted"}),
+        ),
+        (4, json!({"action":"apply"})),
+    ] {
+        studio
+            .post(
+                &format!("/episode?revision={revision}"),
+                json!({"action":"edit","edit":edit}),
+            )
+            .assert_status(200);
+    }
+    let info = studio.post("/episode-publication?revision=5", json!({"action":"read"}));
+    info.assert_status(200);
+    assert_eq!(
+        info.json()["publication"]["cues"][0]["text"],
+        "Test the microphone"
+    );
+    let edited = json!({"action":"edit","edit":{"action":"metadata","field":"title","text":"Set the microphone"}});
+    studio
+        .post("/episode-publication?revision=4", edited.clone())
+        .assert_status(409);
+    studio
+        .post("/episode-publication?revision=5", edited)
+        .assert_status(200);
+    let result = studio.post(
+        "/episode-publication?revision=6",
+        json!({"action":"metadata_file"}),
+    );
+    result.assert_status(200);
+    assert_eq!(
+        result.json()["metadata"]["copy"]["title"],
+        "Set the microphone"
+    );
+    assert!(!result.json().to_string().contains("private"));
+    let sidecar = studio.post(
+        "/episode-publication?revision=6",
+        json!({"action":"caption_file","format":"vtt"}),
+    );
+    sidecar.assert_status(200);
+    assert!(
+        sidecar.json()["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("WEBVTT\n")
+    );
+}
+
+#[test]
 fn studio_episode_speech_reviews_and_corrects_source_words_at_a_guarded_revision() {
     let workspace = Workspace::new();
     workspace.new_project("speech.json");

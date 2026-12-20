@@ -10,6 +10,193 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const PROJECT: &str = "drawing.json";
 
 #[test]
+fn episode_publication_retimes_approved_speech_and_flags_independent_copy_overrides() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    support::transcript::recording(&workspace.0.join(PROJECT));
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&[
+        "set-timeline",
+        PROJECT,
+        "--fps",
+        "30000/1001",
+        "--frames",
+        "120",
+    ]);
+    let input = json!({"language":"en","segments":[
+        {"start":0.0,"end":0.2,"text":"Discarded private take"},
+        {"start":0.3,"end":1.2,"text":"Secret Assemble the picture","words":[
+            {"word":"Secret","start":0.3,"end":0.45},
+            {"word":"Assemble","start":0.5,"end":0.75},
+            {"word":"the","start":0.75,"end":0.9},
+            {"word":"picture","start":0.9,"end":1.2}
+        ]},
+        {"start":2.2,"end":2.6,"text":"Explain the result","words":[
+            {"word":"Explain","start":2.2,"end":2.4},
+            {"word":"the","start":2.4,"end":2.5},
+            {"word":"result","start":2.5,"end":2.6}
+        ]}
+    ]});
+    fs::write(workspace.0.join("paper.json"), input.to_string()).unwrap();
+    video(&[
+        "import-transcript",
+        PROJECT,
+        "take",
+        "paper.json",
+        "--if-revision",
+        "1",
+    ]);
+    let revision = || video(&["inspect", PROJECT])["revision"].to_string();
+    let spec = |verb: &str, input: Value| {
+        video(&[
+            verb,
+            PROJECT,
+            "--spec",
+            &input.to_string(),
+            "--if-revision",
+            &revision(),
+        ])
+    };
+    spec(
+        "save-episode-draft",
+        json!({"brief":{"audience":"Internal planning label","target_duration_us":2_000_000},"clips":[
+            {"id":"later","source":{"recording":"take","start_us":2_000_000,"end_us":3_000_000},"reason":"PRIVATE production note","speed":{"numerator":2,"denominator":1}},
+            {"id":"earlier","source":{"recording":"take","start_us":400_000,"end_us":1_600_000},"reason":"Discard this explanation after review"}
+        ]}),
+    );
+    for id in ["later", "earlier"] {
+        spec(
+            "edit-episode-choice",
+            json!({"action":"decide","id":id,"decision":"accepted"}),
+        );
+    }
+    video(&["apply-episode", PROJECT, "--if-revision", &revision()]);
+    video(&[
+        "add-marker",
+        PROJECT,
+        "public",
+        "--kind",
+        "chapter",
+        "--start",
+        "0",
+        "--name",
+        "Introduction",
+        "--comment",
+        "Private marker comment",
+        "--if-revision",
+        &revision(),
+    ]);
+    video(&[
+        "add-marker",
+        PROJECT,
+        "private",
+        "--kind",
+        "chapter",
+        "--start",
+        "4",
+        "--name",
+        "Private crew marker",
+        "--if-revision",
+        &revision(),
+    ]);
+    spec(
+        "edit-episode-publication",
+        json!({"action":"public_markers","ids":["public"]}),
+    );
+    let read = || {
+        video(&[
+            "read-episode-publication",
+            PROJECT,
+            "--if-revision",
+            &revision(),
+        ])
+    };
+    let result = read();
+    let publication = &result["publication"];
+    let cues = publication["cues"].as_array().unwrap();
+    assert_eq!(cues.len(), 2);
+    assert_eq!(cues[0]["start_us"], 100_000);
+    assert_eq!(cues[0]["end_us"], 300_000);
+    assert_eq!(cues[0]["text"], "Explain the result");
+    assert_eq!(cues[1]["start_us"], 600_000);
+    assert_eq!(cues[1]["text"], "Assemble the picture");
+    assert!(cues[1]["end_us"].as_u64() <= publication["duration_us"].as_u64());
+    assert_eq!(publication["chapters"][0]["title"]["text"], "Introduction");
+    for (format, name) in [("srt", "proof.srt"), ("vtt", "proof.vtt")] {
+        video(&[
+            "export-episode-captions",
+            PROJECT,
+            name,
+            "--format",
+            format,
+            "--if-revision",
+            &revision(),
+        ]);
+        let exported = fs::read_to_string(workspace.0.join(name)).unwrap();
+        let separator = if format == "srt" { ',' } else { '.' };
+        assert!(exported.contains(&format!(
+            "00:00:00{separator}100 --> 00:00:00{separator}300"
+        )));
+        assert!(!exported.contains("Secret"));
+    }
+    let metadata = || {
+        video(&[
+            "export-episode-metadata",
+            PROJECT,
+            "-",
+            "--if-revision",
+            &revision(),
+        ])
+    };
+    for secret in [
+        "PRIVATE",
+        "Private",
+        "Secret",
+        "Discarded",
+        "Internal planning",
+    ] {
+        assert!(!metadata().to_string().contains(secret));
+    }
+    let id = cues[0]["id"].as_str().unwrap();
+    spec(
+        "edit-episode-publication",
+        json!({"action":"caption","id":id,"text":"Explain\nthe result"}),
+    );
+    spec(
+        "edit-episode-publication",
+        json!({"action":"metadata","field":"title","text":"The completed experiment"}),
+    );
+    spec(
+        "correct-transcript-word",
+        json!({"recording":"take","word":5,"text":"Review"}),
+    );
+    let after = read();
+    let caption = &after["publication"]["cues"][0]["correction"];
+    assert_eq!(caption["stale"], true);
+    assert_eq!(caption["text"], "Explain\nthe result");
+    assert_eq!(
+        after["publication"]["fields"]["title"]["text"],
+        "The completed experiment"
+    );
+    assert_eq!(after["publication"]["fields"]["title"]["stale"], true);
+    workspace.workspace_fails(
+        "video",
+        &[
+            "export-episode-metadata",
+            PROJECT,
+            "-",
+            "--if-revision",
+            &revision(),
+        ],
+    );
+    spec(
+        "edit-episode-publication",
+        json!({"action":"metadata","field":"title","text":"The completed experiment"}),
+    );
+    assert_eq!(metadata()["copy"]["title"], "The completed experiment");
+}
+
+#[test]
 fn episode_speech_keeps_the_preferred_take_and_corrects_words_without_recutting() {
     let workspace = Workspace::new();
     workspace.create_project();

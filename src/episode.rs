@@ -1,6 +1,11 @@
 //! Non-destructive source choices and the independently approved episode program.
 pub mod audio;
+mod publication;
 mod speech;
+pub use publication::{
+    EpisodeCue, MetadataField, PublicationChapter, PublicationCue, PublicationEdit,
+    PublicationFrame, PublicationPreview, PublicationText,
+};
 mod timing;
 pub use speech::{SpeechEvidence, SpeechPause, SpeechSearch, SpeechSearchResults, SpeechSelection};
 
@@ -124,6 +129,8 @@ pub(crate) struct Episode {
     program: Option<ApprovedEpisode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     audio: Option<audio::EpisodeAudioSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    publication: Option<publication::Publication>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -277,6 +284,13 @@ impl Document {
     pub(crate) fn validate_episode(&self) -> Result<(), String> {
         if let Some(settings) = self.episode_audio() {
             settings.validate()?;
+        }
+        if let Some(publication) = self
+            .episode
+            .as_ref()
+            .and_then(|episode| episode.publication.as_ref())
+        {
+            publication.validate()?;
         }
         if let Some(draft) = self.episode_draft() {
             self.validate_episode_proposal(

@@ -2,6 +2,36 @@ use crate::{Artboard, Document, Layer, Shape};
 
 use super::{Alignment, Anchor, Track};
 
+pub(crate) fn burn_caption_on_picture(
+    png: &[u8],
+    width: u32,
+    height: u32,
+    text: &str,
+) -> Result<Vec<u8>, String> {
+    let mut doc = Document::new(width, height)?;
+    let picture = crate::raster::Placement::new(png, "original-picture", 0.0, 0.0)?;
+    doc.apply_raster(picture)?;
+    let track = Track {
+        id: "episode-caption".into(),
+        name: "Episode caption".into(),
+        language: "und".into(),
+        enabled: true,
+        locked: false,
+        style: super::Style::default(),
+        cues: Vec::new(),
+    };
+    let overlay = CaptionOverlay {
+        track: &track,
+        board: doc.artboards()[0].clone(),
+        text_id: "episode-caption-text".into(),
+        background_id: "episode-caption-backdrop".into(),
+        latest: None,
+    };
+    let layers = overlay.render(&doc, text)?;
+    doc.layers.extend(layers);
+    doc.render_png(None, 1, None)
+}
+
 pub(crate) struct CaptionOverlay<'a> {
     track: &'a Track,
     board: Artboard,

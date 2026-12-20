@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 01cf346d308646a600331ae0b9861dd8e6e05095596e444d7381c6ec97561e8a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: eadda98af42ad08c6689f1e0d6a3d4bf4cab88e085fc320473841de9ffedb94c -->
 
 # Liris
 
@@ -2996,6 +2996,21 @@ liris video set-episode-audio episode.json --spec '{"dialogue":{"noise":{"thresh
 ```
 
 Episode time is measured in stereo sample frames at 48 kHz. Request 1 to 2,000 ms per preview. For music and sound effects, add tracks in Audio, read their IDs with `read-episode-audio` and assign them under **Mix**. Enable ducking to lower music during speech. The settings follow the approved program. Save them before queuing a new movie. Pass `--spec null` to `set-episode-audio` with the current revision to reset them.
+
+### Review subtitles and publication text
+
+For an approved episode with timed transcripts, open **Episode cut → Captions and publication copy**. The approved order, source trims and playback speeds determine cue timing. Check the clip and source ranges, inspect estimated times, and compare an original frame with a caption preview. Edit the words and line breaks without changing the source transcript.
+
+```text
+liris video read-episode-publication episode.json --if-revision 7
+liris video preview-episode-caption episode.json --frame 12 --burn true --if-revision 7
+liris video edit-episode-publication episode.json --spec '{"action":"metadata","field":"title","text":"A night crossing"}' --if-revision 7
+liris video export-episode-captions episode.json crossing.srt --format srt --if-revision 8
+liris video export-episode-captions episode.json crossing.vtt --format vtt --if-revision 8
+liris video export-episode-metadata episode.json publication.json --if-revision 8
+```
+
+The title, description, chapters and show notes start with excerpts from approved speech and clip boundaries. Choose any additional public chapter markers explicitly. Check missing transcripts and revise the suggested copy before sharing. For example, use `{"action":"caption","id":"CUE_ID","text":"The lights come on."}` with the returned cue ID and current revision. Set the text to `null` to clear that correction. Changes to the edit or transcript can make corrections stale. Resolve any affected items before exporting. Files are written locally.
 
 ### Open a short QuickTime movie
 
