@@ -195,6 +195,7 @@ impl Document {
         options: &SculptRenderOptions,
     ) -> Result<(Vec<u8>, &'static str), String> {
         if let Some(frame) = options.frame {
+            self.require_sculpt_physics_frame(frame)?;
             let sampled = self.at_frame(frame)?;
             let settings = SculptRenderOptions {
                 frame: None,

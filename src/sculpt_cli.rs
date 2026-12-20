@@ -22,6 +22,7 @@ pub(crate) mod geometry;
 pub(crate) mod lighting;
 pub(crate) mod modifiers;
 pub(crate) mod organic;
+pub(crate) mod physics;
 pub(crate) mod rigging;
 
 pub(super) const VERBS: &[&str] = &[
@@ -131,6 +132,11 @@ pub(super) const VERBS: &[&str] = &[
     "set-mesh",
     "remove-mesh",
     "set-timeline",
+    "read-physics",
+    "set-physics",
+    "clear-physics",
+    "bake-physics",
+    "sample-physics",
     "read-animation",
     "edit-animation",
     "sample-animation",

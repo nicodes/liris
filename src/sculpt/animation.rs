@@ -384,6 +384,7 @@ impl Document {
     /// Inspects the evaluated scene, saved cameras, and exact presentation time.
     pub fn sample_sculpt_animation(&self, frame: u32) -> Result<serde_json::Value, String> {
         let clock = self.timeline_clock().ok_or("document has no timeline")?;
+        self.require_sculpt_physics_frame(frame)?;
         let sampled = self.at_frame(frame)?;
         let mut result = serde_json::json!({
             "frame":frame,

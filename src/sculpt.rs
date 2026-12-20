@@ -49,6 +49,7 @@ pub use texture::{
 pub mod components;
 pub mod modifiers;
 pub mod organic;
+pub mod physics;
 mod pool;
 pub mod scene;
 use pool::MeshAsset;

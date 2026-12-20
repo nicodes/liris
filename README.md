@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 9fae690a02ddd8cd5af948a233b821c5dfed92fa08b0c656072cd3d7c2a0c730 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: aa94d8af26b8f91043e58489f8dfe20628b89d2d4cf8b1eaceee51c44cc5ca05 -->
 
 # Liris
 
@@ -3898,6 +3898,23 @@ liris sculpt read-sculpt-strokes pebble.json --if-revision 2
 ```
 
 Use `front`, `right` or `three_quarter` for capture. Pressure ranges from 0 to 10,000. Strokes accept up to 128 samples. The stack holds up to 96 strokes, with a separate limit on the work needed to replay them.
+
+### Bake a falling object and inspect its trajectory
+
+In **Motion → Physics**, give an object a role and add a ground plane or a fixed box. Set the exclusive end frame and bake the motion. You can scrub a baked frame or render it with a saved camera. Use `liris sculpt read-physics` in the CLI to check whether the cache is still usable after editing the scene.
+
+```sh
+liris sculpt new drop.json
+liris sculpt edit-scene drop.json '{"operations":[{"action":"create_primitive","id":"ball","name":"Ball","primitive":{"kind":"sphere","diameter":0.24},"local":[[1,0,0,0],[0,1,0,1.3],[0,0,1,0]]},{"action":"create_primitive","id":"platform","name":"Platform","primitive":{"kind":"box","width":1.6,"height":0.08,"depth":1.2},"local":[[1,0,0,0],[0,1,0,-0.04],[0,0,1,0]]}]}' --if-revision 0
+liris video set-timeline drop.json --fps 24 --frames 36 --if-revision 1
+liris sculpt set-physics drop.json '{"gravity":[0,-9.81,0],"substeps":8,"end_frame":36,"bodies":{"ball":{"shape":"sphere","mass":1,"restitution":0.65,"friction":0.25,"initial_velocity":[0.15,0,0]}},"colliders":[{"kind":"plane","id":"ground","normal":[0,1,0],"offset":0}]}' --if-revision 2
+liris sculpt bake-physics drop.json --if-revision 3
+liris sculpt read-physics drop.json --if-revision 4
+liris sculpt sample-physics drop.json 12 --if-revision 4
+liris sculpt render drop.json landing.png --frame 12 --width 384 --height 256 --yaw 15 --pitch 14 --background '#22344c' --if-revision 4
+```
+
+Frame 0 is the initial pose. Each bake covers up to 240 frames and 16 substeps per frame. Rigid bodies use spheres or boxes. For cloth, specify the pinned vertex indices, stiffness and damping. Supply `--cancel-file stop.txt` when baking to let another process request cancellation.
 
 ### Render a mesh preview
 

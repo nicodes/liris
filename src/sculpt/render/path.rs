@@ -600,6 +600,7 @@ impl Document {
         options.validate()?;
         let sampled;
         let document = if let Some(frame) = options.camera.frame {
+            self.require_sculpt_physics_frame(frame)?;
             sampled = self.at_frame(frame)?;
             &sampled
         } else {

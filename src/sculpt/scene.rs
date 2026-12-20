@@ -947,6 +947,117 @@ impl Document {
         self.validate_sculpt_scene()
     }
 
+    pub(super) fn sculpt_physics_target(
+        &self,
+        id: &str,
+    ) -> Result<super::physics::Target<'_>, String> {
+        let state = self.sculpt_object_state(id)?;
+        let (world, ancestors) = if let Some(scene) = &self.sculpt_scene {
+            let worlds = scene.worlds()?;
+            let object = &scene.objects[scene.index(id)?];
+            let mut parent = object.parent.as_deref();
+            let mut ancestors = vec![object.id.as_str()];
+            while let Some(next) = parent {
+                let object = &scene.objects[scene.index(next)?];
+                ancestors.push(object.id.as_str());
+                parent = object.parent.as_deref();
+            }
+            (worlds[id], ancestors)
+        } else {
+            (SceneTransform::default(), vec![LEGACY_ID])
+        };
+        let asset = self.mesh_assets.get(&state.asset)?;
+        let local = state.transform.evaluation(asset.summary.bounds.center());
+        let basis =
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| local.normal(axis));
+        let origin = local.position([0.0; 3]);
+        let placed = SceneTransform(std::array::from_fn(|row| {
+            [
+                basis[0][row] * state.transform.scale,
+                basis[1][row] * state.transform.scale,
+                basis[2][row] * state.transform.scale,
+                origin[row],
+            ]
+        }));
+        Ok(super::physics::Target {
+            asset: &state.asset,
+            world,
+            mesh_to_world: world.compose(placed),
+            ancestors,
+            modifiers: &state.modifiers,
+        })
+    }
+
+    pub(super) fn apply_sculpt_physics_translation(
+        &mut self,
+        id: &str,
+        delta: Point,
+    ) -> Result<(), String> {
+        if delta == [0.0; 3] {
+            return Ok(());
+        }
+        let (local, parent_inverse) = if let Some(scene) = &self.sculpt_scene {
+            let object = &scene.objects[scene.index(id)?];
+            let world = scene.worlds()?;
+            let inverse = object
+                .parent
+                .as_deref()
+                .map(|parent| world[parent].inverse())
+                .transpose()?
+                .unwrap_or_default();
+            (object.local, inverse)
+        } else {
+            (SceneTransform::default(), SceneTransform::default())
+        };
+        let offset =
+            std::array::from_fn::<_, 3, _>(|axis| dot(parent_inverse.linear_row(axis), delta));
+        let mut transform = local;
+        for (row, movement) in transform.0.iter_mut().zip(offset) {
+            row[3] += movement;
+        }
+        self.apply_sculpt_sampled_transforms(&[(id, transform)])
+    }
+
+    pub(super) fn apply_sculpt_cloth_positions(
+        &mut self,
+        id: &str,
+        deltas: &[[f32; 3]],
+    ) -> Result<(), String> {
+        if deltas.iter().flatten().all(|&value| value == 0.0) {
+            return Ok(());
+        }
+        let state = self.sculpt_object_state(id)?;
+        let asset = self.mesh_assets.get(&state.asset)?;
+        let source = &asset.mesh;
+        if source.positions.len() != deltas.len() {
+            return Err("Sculpt cloth bake vertex count changed".into());
+        }
+        let positions = source
+            .positions
+            .iter()
+            .zip(deltas)
+            .map(|(base, delta)| std::array::from_fn(|axis| base[axis] + f64::from(delta[axis])))
+            .collect::<Vec<Point>>();
+        let normals = super::physics::cloth_normals(
+            &source.positions,
+            &positions,
+            &source.normals,
+            &source.triangles,
+        );
+        let mesh = super::Mesh {
+            positions,
+            normals,
+            uvs: source.uvs.clone(),
+            triangles: source.triangles.clone(),
+            material_indices: source.material_indices.clone(),
+            materials: source.materials.clone(),
+            uv_generated: source.uv_generated,
+        };
+        let digest = state.asset.clone();
+        self.replace_sculpt_object_mesh(id, &digest, mesh)?;
+        Ok(())
+    }
+
     pub(super) fn apply_sculpt_sampled_transforms(
         &mut self,
         transforms: &[(&str, SceneTransform)],

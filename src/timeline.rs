@@ -1010,6 +1010,7 @@ impl Document {
         }
         evaluated.evaluate_multicam(frame)?;
         evaluated.evaluate_motion(frame);
+        evaluated.apply_sculpt_physics_frame(frame)?;
         evaluated.apply_sculpt_animation_frame(frame)?;
         // Evaluation adjusts only presentation and cannot change track assignments or timing.
         evaluated.validate_document(false)?;

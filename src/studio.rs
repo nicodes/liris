@@ -27,6 +27,7 @@ mod post;
 mod preferences;
 mod project_sync;
 mod sbs;
+mod sculpt_physics;
 mod strip_silence;
 
 use std::{
@@ -531,6 +532,12 @@ pub(super) fn help() -> Value {
         "environment":"POST [PROJECT_PREFIX]/sculpt-environment?revision=N&setup=ID with PNG bytes",
         "preview":"GET [PROJECT_PREFIX]/sculpt.png?revision=N&view=material&lighting=ID",
         "path":"POST [PROJECT_PREFIX]/sculpt-path?revision=N with action still, sequence or inspect"
+    });
+    help["sculpt_routes"]["physics"] = json!({
+        "help":"liris sculpt describe set-physics",
+        "status":"GET [PROJECT_PREFIX]/sculpt-physics?revision=N",
+        "bake":"POST [PROJECT_PREFIX]/sculpt-physics?revision=N",
+        "preview":"GET [PROJECT_PREFIX]/sculpt.png?revision=N&frame=FRAME"
     });
     help["sculpt_routes"]["mesh_maps"] = crate::sculpt_cli::mesh_map_help();
     help["sculpt_routes"]["material_graph"] = material::help();
@@ -3957,6 +3964,7 @@ enum Post {
     SetTexture(Option<String>, TextureUpload),
     SculptEnvironment(Option<String>, u64, String),
     SculptPath(Option<String>, u64),
+    SculptPhysics(Option<String>, u64),
     SetMeshMap(Option<String>, MeshMapRequest),
     PlaceAudio(AudioFormat, Option<String>, WavPlacement),
     Edit(Option<String>, Edit),
@@ -4052,6 +4060,12 @@ impl Post {
             return Ok(Self::EpisodeThumbnail(
                 project.map(str::to_owned),
                 required_revision(query, "Episode thumbnail")?,
+            ));
+        }
+        if endpoint == "sculpt-physics" {
+            return Ok(Self::SculptPhysics(
+                project.map(str::to_owned),
+                required_revision(query, "Sculpt physics bake")?,
             ));
         }
         if endpoint == "sculpt-path" {
@@ -6767,6 +6781,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/video-episode-publication.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/sculpt-physics.js" => (
+            include_bytes!("../studio/sculpt-physics.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/sculpt-animation.js" => (
             include_bytes!("../studio/sculpt-animation.js"),
             "text/javascript; charset=utf-8",
@@ -7120,6 +7138,7 @@ where
         Post::EpisodeThumbnail(..) => (JSON, 4096, "Expected bounded thumbnail options"),
         Post::SculptOrganic(..) => (JSON, 32 * 1024, "Expected a bounded Sculpt brush request"),
         Post::SculptModifiers(..) => (JSON, 8192, "Expected a bounded Sculpt modifier request"),
+        Post::SculptPhysics(..) => (JSON, 32, "Expected an empty Sculpt physics bake request"),
         Post::SculptPath(..) => (JSON, 8192, "Expected bounded Sculpt path render settings"),
         Post::SculptDense { .. } => (
             TXT,
@@ -7696,6 +7715,14 @@ where
                 let project = project.map(str::to_owned);
                 return blocking(move || studio.texture_scalar(project.as_deref(), request, slot))
                     .await;
+            }
+            if endpoint == "sculpt-physics" {
+                let revision = required_revision(parts.uri.query(), "Sculpt physics status")?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    studio.sculpt_physics_status(project.as_deref(), revision)
+                })
+                .await;
             }
             if endpoint == "sculpt-animation" {
                 let (revision, mut fields) =

@@ -207,6 +207,7 @@ impl Snapshot {
             .timeline_clock()
             .map(|clock| [clock.numerator, clock.denominator]);
         if clock.is_some() {
+            self.document.require_sculpt_physics_frame(range.end - 1)?;
             self.document.at_frame(range.end - 1)?;
         } else if range != (SculptFrameRange { start: 0, end: 1 }) {
             return Err("Sculpt path frame ranges require a project timeline".into());

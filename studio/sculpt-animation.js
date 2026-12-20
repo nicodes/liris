@@ -247,5 +247,5 @@ const SculptAnimationStudio = (() => {
 
   const frameOptions = () => sampled===null ? {} : {frame:sampled}
   const cameraOptions = () => sampled===null || !camera ? {} : {camera}
-  return {markup,transport,setup,sync,frameOptions,cameraOptions,active:()=>sampled!==null}
+  return {markup,transport,setup,sync,frameOptions,cameraOptions,previewFrame:sample,active:()=>sampled!==null}
 })()

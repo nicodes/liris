@@ -274,6 +274,7 @@ pub use sculpt::geometry as sculpt_geometry;
 pub use sculpt::lighting as sculpt_lighting;
 pub use sculpt::modifiers as sculpt_modifiers;
 pub use sculpt::organic as sculpt_organic;
+pub use sculpt::physics as sculpt_physics;
 pub use sculpt::rigging as sculpt_rigging;
 pub use sculpt::scene as sculpt_scene;
 pub use sculpt::{
@@ -384,6 +385,8 @@ pub struct Document {
     sculpt_scene: Option<Arc<sculpt_scene::Scene>>,
     sculpt_animation: Option<Arc<sculpt_animation::SculptAnimation>>,
     sculpt_frame_bounds: Option<sculpt::Bounds>,
+    sculpt_physics: Option<Arc<sculpt_physics::SculptPhysics>>,
+    sculpt_physics_bake: Option<Arc<sculpt_physics::PhysicsCache>>,
     sculpt_lighting: Option<Arc<sculpt_lighting::Lighting>>,
     sculpt_cameras: Vec<sculpt::camera::NamedCamera>,
     sketch: Option<Arc<Sketch>>,
@@ -483,6 +486,10 @@ struct DocumentData {
     sculpt_scene: Option<sculpt_scene::Scene>,
     #[serde(default, deserialize_with = "present")]
     sculpt_animation: Option<sculpt_animation::SculptAnimation>,
+    #[serde(default, deserialize_with = "present")]
+    sculpt_physics: Option<sculpt_physics::SculptPhysics>,
+    #[serde(default, deserialize_with = "present")]
+    sculpt_physics_bake: Option<sculpt_physics::PhysicsCache>,
     #[serde(default, deserialize_with = "present")]
     sculpt_lighting: Option<sculpt_lighting::Lighting>,
     #[serde(default)]
@@ -699,6 +706,8 @@ impl DocumentData {
             sculpt_scene: data.sculpt_scene.map(Arc::new),
             sculpt_animation: data.sculpt_animation.map(Arc::new),
             sculpt_frame_bounds: None,
+            sculpt_physics: data.sculpt_physics.map(Arc::new),
+            sculpt_physics_bake: data.sculpt_physics_bake.map(Arc::new),
             sculpt_lighting: data.sculpt_lighting.map(Arc::new),
             sculpt_cameras: data.sculpt_cameras,
             sketch: data.sketch.map(Arc::new),
@@ -811,6 +820,10 @@ struct DocumentView<'a> {
     sculpt_scene: Option<&'a sculpt_scene::Scene>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sculpt_animation: Option<&'a sculpt_animation::SculptAnimation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sculpt_physics: Option<&'a sculpt_physics::SculptPhysics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sculpt_physics_bake: Option<&'a sculpt_physics::PhysicsCache>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sculpt_lighting: Option<&'a sculpt_lighting::Lighting>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1441,6 +1454,9 @@ enum Change {
     SculptAnimation {
         edit: sculpt_animation::SculptAnimationEdit,
     },
+    SculptPhysics {
+        settings: Option<sculpt_physics::SculptPhysics>,
+    },
     SculptLighting {
         edit: sculpt_lighting::LightingEdit,
     },
@@ -2019,6 +2035,7 @@ impl Change {
             | Self::SculptGeometry { .. }
             | Self::SculptRig { .. }
             | Self::SculptAnimation { .. }
+            | Self::SculptPhysics { .. }
             | Self::SculptLighting { .. }
             | Self::RemoveMesh {}
             | Self::SculptCamera { .. }
@@ -2168,6 +2185,8 @@ impl Document {
             sculpt: None,
             sculpt_scene: None,
             sculpt_animation: None,
+            sculpt_physics: None,
+            sculpt_physics_bake: None,
             sculpt_lighting: None,
             sculpt_cameras: Vec::new(),
             sketch: None,
@@ -2525,6 +2544,8 @@ impl Document {
             sculpt: self.sculpt.as_ref(),
             sculpt_scene: self.sculpt_scene.as_deref(),
             sculpt_animation: self.sculpt_animation.as_deref(),
+            sculpt_physics: self.sculpt_physics.as_deref(),
+            sculpt_physics_bake: self.sculpt_physics_bake.as_deref(),
             sculpt_lighting: self.sculpt_lighting.as_deref(),
             sculpt_cameras: &self.sculpt_cameras,
             sketch: self.sketch.as_deref(),
@@ -2564,6 +2585,8 @@ impl Document {
         view.recordings.clear();
         view.inspection = None;
         view.sculpt_scene = None;
+        view.sculpt_physics = None;
+        view.sculpt_physics_bake = None;
         let mut state = serde_json::to_value(view).expect("valid documents are JSON serializable");
         if !self.recordings.is_empty() {
             state["recordings"] = Value::Array(
@@ -2617,6 +2640,9 @@ impl Document {
         }
         if let Some(tracks) = &self.tracks {
             state["tracks"] = tracks.view();
+        }
+        if self.sculpt_physics.is_some() {
+            state["sculpt_physics"] = serde_json::json!(self.sculpt_physics_status());
         }
         if self.sculpt_scene.is_some() {
             state["sculpt_scene"] =
@@ -3222,6 +3248,7 @@ impl Document {
             Change::SculptScene { edit } => self.edit_sculpt_scene(edit)?,
             Change::SculptRig { edit } => self.edit_sculpt_rig(edit)?,
             Change::SculptAnimation { edit } => self.edit_sculpt_animation(edit)?,
+            Change::SculptPhysics { settings } => self.set_sculpt_physics(settings)?,
             Change::SculptLighting { edit } => self.edit_sculpt_lighting(edit)?,
             Change::SculptGeometry { edit } => self.edit_sculpt_geometry(edit)?,
             Change::RemoveMesh {} => self.remove_mesh()?,
@@ -3638,6 +3665,7 @@ impl Document {
         self.audio_assets.referenced_by(self.audio.as_ref())?;
         self.mesh_assets.referenced_by(self.sculpt_states())?;
         self.validate_sculpt_scene()?;
+        self.validate_sculpt_physics()?;
         self.validate_sculpt_lighting()?;
         self.validate_sculpt_modifiers()?;
         self.validate_sculpt_organic()?;

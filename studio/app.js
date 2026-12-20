@@ -1154,6 +1154,7 @@ function mount() {
   setupSculptViewport()
   SculptSceneStudio.setup()
   SculptAnimationStudio.setup()
+  SculptPhysicsStudio.setup()
   SculptLightingStudio.setup()
   attachFinderOpener()
   Drafting.mount({
@@ -26386,6 +26387,7 @@ function sculptStage() {
       <button type="button" popovertarget="sculpt-scene-dialog" aria-haspopup="dialog">Scene</button>
       <button type="button" popovertarget="sculpt-animation-dialog" aria-haspopup="dialog">Animation</button>
       <button type="button" id="sculpt-rig-open" aria-haspopup="dialog">Rigging</button>
+      <button type="button" popovertarget="sculpt-physics-dialog" aria-haspopup="dialog">Physics</button>
       <button type="button" popovertarget="sculpt-lighting-dialog" aria-haspopup="dialog">Lighting</button>
       <button type="button" id="sculpt-geometry-open" aria-haspopup="dialog">Geometry nodes</button>
       <button type="button" id="sculpt-open-material" data-open-material-graph>Material graph</button>
@@ -26444,6 +26446,7 @@ function sculptStage() {
     <p class="sculpt-error" id="sculpt-error" role="alert" hidden></p>
     ${SculptAnimationStudio.transport()}
     ${SculptAnimationStudio.markup()}
+    ${SculptPhysicsStudio.markup()}
     ${SculptSceneStudio.markup()}
     ${SculptLightingStudio.markup()}
     <section id="sculpt-cameras" class="sculpt-camera-panel" popover role="dialog" aria-labelledby="sculpt-cameras-title">
@@ -28591,6 +28594,7 @@ function syncSculptStage() {
   syncSculptBake()
   SculptSceneStudio.sync()
   SculptAnimationStudio.sync()
+  SculptPhysicsStudio.sync()
   SculptLightingStudio.sync()
   const mesh = doc.sculpt
   $('#sculpt-model-settings').disabled = !mesh
@@ -28678,7 +28682,7 @@ function leaveSculpt() {
   sculptLoad = null
   sculptDownload?.abort()
   sculptModelMessage=''
-  for (const selector of ['#sculpt-png-export','#sculpt-model-export','#sculpt-cameras','#sculpt-scene-dialog','#sculpt-lighting-dialog','#sculpt-animation-dialog']) {
+  for (const selector of ['#sculpt-png-export','#sculpt-model-export','#sculpt-cameras','#sculpt-scene-dialog','#sculpt-lighting-dialog','#sculpt-animation-dialog','#sculpt-physics-dialog']) {
     const popover=$(selector)
     if (popover.matches(':popover-open')) popover.hidePopover()
   }

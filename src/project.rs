@@ -1734,6 +1734,7 @@ pub enum ProjectEdit {
     PlaceObj(ObjPlacement),
     SculptDetailSource(Option<crate::SculptDetailSource>),
     SculptComponents(Box<crate::sculpt_components::ComponentPlan>),
+    SculptPhysicsBake(Box<crate::sculpt_physics::PreparedPhysics>),
     SculptEnvironment(Box<crate::sculpt_lighting::EnvironmentPlacement>),
     SculptDense(Box<crate::sculpt_density::PreparedDenseMesh>),
     SculptModifiers(Box<crate::sculpt_modifiers::ModifierEdit>),
@@ -3132,6 +3133,18 @@ impl ProjectFile {
                     .add_sculpt_dense_object(*prepared)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(document, revision);
+            }
+            ProjectEdit::SculptPhysicsBake(prepared) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Sculpt physics bake requires the expected revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .install_sculpt_physics(*prepared)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
             }
             ProjectEdit::SculptComponents(plan) => {
                 if expected_revision.is_none() {

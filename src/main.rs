@@ -642,6 +642,20 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 example.into(),
             )
         }
+        "read-physics" | "clear-physics" if workspace == Workspace::Sculpt => (
+            vec![],vec![],if verb=="clear-physics" {"--if-revision N"} else {""},"scene.json".into(),
+        ),
+        "set-physics" if workspace == Workspace::Sculpt => (
+            vec![argument("settings","physics-settings-json-or-stdin",true)],vec![],
+            "SETTINGS_JSON_OR_DASH --if-revision N","scene.json - --if-revision 3".into(),
+        ),
+        "bake-physics" if workspace == Workspace::Sculpt => (
+            vec![],vec![option("cancel-file","local-cancellation-file",false)],
+            "[--cancel-file PATH] --if-revision N","scene.json --if-revision 4".into(),
+        ),
+        "sample-physics" if workspace == Workspace::Sculpt => (
+            vec![argument("frame","zero-based-frame",true)],vec![],"FRAME","scene.json 12".into(),
+        ),
         "read-animation" if workspace == Workspace::Sculpt => (vec![], vec![], "", "scene.json".into()),
         "edit-animation" if workspace == Workspace::Sculpt => (
             vec![argument("edit","animation-edit-json-or-stdin",true)], vec![],
@@ -2270,6 +2284,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     | "edit-scene"
                     | "edit-lighting"
                     | "edit-animation"
+                    | "set-physics"
+                    | "clear-physics"
+                    | "bake-physics"
                     | "set-environment"
                     | "path-render"
                     | "path-sequence"
@@ -2808,6 +2825,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             );
             description["file_response"] =
                 json!(["revision", "output", "bytes", "material", "tile"]);
+        }
+        "read-physics" | "set-physics" | "clear-physics" | "bake-physics" | "sample-physics"
+            if workspace == Workspace::Sculpt =>
+        {
+            description["physics"] = sculpt_cli::physics::help();
         }
         "read-animation" | "edit-animation" | "sample-animation"
             if workspace == Workspace::Sculpt =>
@@ -5887,6 +5909,9 @@ fn run() -> Result<Option<Value>> {
         input.drain(i..i + 2);
     }
     let args = &input[..];
+    if workspace == Workspace::Sculpt && sculpt_cli::physics::VERBS.contains(&op.as_str()) {
+        return sculpt_cli::physics::run(&project, &op, args, expected).map(Some);
+    }
     if workspace == Workspace::Sculpt && sculpt_cli::animation::VERBS.contains(&op.as_str()) {
         return sculpt_cli::animation::run(&project, &op, args, expected).map(Some);
     }

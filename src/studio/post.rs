@@ -126,6 +126,7 @@ impl Studio {
             | Post::SetTexture(..)
             | Post::SculptEnvironment(..)
             | Post::SculptPath(..)
+            | Post::SculptPhysics(..)
             | Post::SketchCorner(..)
             | Post::SketchOffset(..)
             | Post::SketchDxf { .. }
@@ -1926,6 +1927,13 @@ impl Studio {
                     StatusCode::OK,
                     json!({"revision":saved.revision,"action":"set-mesh-map"}),
                 ))
+            }
+            Post::SculptPhysics(project, revision) => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Empty {}
+                let _: Empty = decode(&body, "Invalid Sculpt physics bake request")?;
+                self.sculpt_physics_bake(project.as_deref(), revision, cancelled)
             }
             Post::SculptPath(project, revision) => {
                 use liris::sculpt_lighting::{

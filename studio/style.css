@@ -4645,3 +4645,6 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 .sculpt-organic-symmetry { display:flex; gap:.7rem; margin:.65rem 0; }
 #sculpt-organic-strokes { padding-inline-start:1.4rem; }
 #sculpt-organic-strokes input { max-inline-size:5rem; }
+#sculpt-physics-dialog fieldset{margin:8px 0 0;padding:5px 8px 8px;border:1px solid #454e5a}
+#sculpt-physics-dialog .sculpt-scene-heading h2{margin:0}
+#sculpt-physics-status{overflow-wrap:anywhere}
