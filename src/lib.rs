@@ -321,7 +321,8 @@ pub use timeline::scene_detection::{
     MAX_SCENE_CUTS, SceneCut, SceneDetectionEdit, SceneDetectionOptions, SceneDetectionPlan,
     SceneOutput, SceneSegment,
 };
-use timeline::symbols::{Instance, SymbolLibrary};
+pub use timeline::symbols::scenes::MAX_DRAW_SCENES;
+use timeline::symbols::{Instance, SymbolLibrary, scenes::DrawScenes};
 pub use timeline::symbols::{
     MAX_COMPOSITION_PIXELS, MAX_SYMBOL_DEPTH, MAX_SYMBOL_FRAMES, MAX_SYMBOL_NODES, MAX_SYMBOLS,
 };
@@ -376,6 +377,7 @@ pub struct Document {
     timeline: Option<Timeline>,
     timeline_markers: Vec<TimelineMarker>,
     symbols: Option<Arc<SymbolLibrary>>,
+    draw_scenes: Option<DrawScenes>,
     symbol_frame: Option<u32>,
     tracks: Option<Arc<SavedTracks>>,
     captions: Option<Arc<CaptionTracks>>,
@@ -464,6 +466,8 @@ struct DocumentData {
     timeline_markers: Vec<TimelineMarker>,
     #[serde(default, deserialize_with = "present")]
     symbols: Option<SymbolLibrary>,
+    #[serde(default, deserialize_with = "present")]
+    draw_scenes: Option<DrawScenes>,
     #[serde(default, deserialize_with = "present")]
     tracks: Option<SavedTracks>,
     #[serde(default, deserialize_with = "present")]
@@ -711,6 +715,7 @@ impl DocumentData {
             timeline: data.timeline,
             timeline_markers: data.timeline_markers,
             symbols: data.symbols.map(Arc::new),
+            draw_scenes: data.draw_scenes,
             symbol_frame: None,
             tracks: data.tracks.map(Arc::new),
             captions: data.captions.map(Arc::new),
@@ -812,6 +817,8 @@ struct DocumentView<'a> {
     timeline_markers: &'a [TimelineMarker],
     #[serde(skip_serializing_if = "Option::is_none")]
     symbols: Option<&'a SymbolLibrary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    draw_scenes: Option<&'a DrawScenes>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tracks: Option<&'a SavedTracks>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1149,6 +1156,9 @@ enum Change {
     PlaceComposition(timeline::symbols::compositions::PlaceComposition),
     SetCompositionInstance(timeline::symbols::compositions::SetCompositionInstance),
     EditComposition(timeline::symbols::EditSymbol),
+    EditDrawScene {
+        edit: timeline::symbols::scenes::SceneEdit,
+    },
     AddCaptionTrack(timeline::captions::AddCaptionTrack),
     SetCaptionTrack(timeline::captions::SetCaptionTrack),
     RemoveCaptionTrack {
@@ -2059,6 +2069,7 @@ impl Change {
             | Self::Precompose(_)
             | Self::PlaceComposition(_)
             | Self::EditComposition(_)
+            | Self::EditDrawScene { .. }
             | Self::AddCaptionTrack(_)
             | Self::SetCaptionTrack(_)
             | Self::RemoveCaptionTrack { .. }
@@ -2292,6 +2303,7 @@ impl Document {
             timeline: None,
             timeline_markers: Vec::new(),
             symbols: None,
+            draw_scenes: None,
             tracks: None,
             captions: None,
             recordings: Vec::new(),
@@ -2582,6 +2594,7 @@ impl Document {
         candidate.validate_expressions()?;
         candidate.refresh_multicam_base()?;
         candidate.validate_symbols()?;
+        candidate.validate_draw_scenes()?;
         self.validate_sketch_edit(&candidate)?;
         if let Some(graph) = &candidate.material_graph
             && !self
@@ -2671,6 +2684,7 @@ impl Document {
             timeline: self.timeline,
             timeline_markers: &self.timeline_markers,
             symbols: self.symbols.as_deref(),
+            draw_scenes: self.draw_scenes.as_ref(),
             tracks: self.tracks.as_deref(),
             captions: self.captions.as_deref(),
             recordings: self.recordings.to_vec(),
@@ -2754,6 +2768,11 @@ impl Document {
         }
         if self.inspection.is_some() {
             state["has_inspection"] = Value::Bool(true);
+        }
+        if self.draw_scenes.is_some() {
+            state["scene_sequence"] = self
+                .draw_scene_sequence()
+                .expect("Draw scenes are validated");
         }
         if self.has_draw_envelopes() {
             state["draw_envelopes"] = self.inspect_envelopes().expect("envelopes are validated");
@@ -3018,6 +3037,7 @@ impl Document {
             Change::PlaceComposition(args) => self.place_composition(args)?,
             Change::SetCompositionInstance(args) => self.set_composition_instance(args)?,
             Change::EditComposition(args) => self.edit_composition(args)?,
+            Change::EditDrawScene { edit } => self.edit_draw_scene(edit)?,
             Change::AddCaptionTrack(input) => self.add_caption_track(input)?,
             Change::SetCaptionTrack(input) => self.set_caption_track(input)?,
             Change::RemoveCaptionTrack { id } => self.remove_caption_track(&id)?,
@@ -3852,6 +3872,7 @@ impl Document {
             self.validate_motion()?;
             self.validate_expressions()?;
             self.validate_symbols()?;
+            self.validate_draw_scenes()?;
         }
         if let Some(docs) = &self.docs {
             docs.validate()?;

@@ -2,7 +2,7 @@ function symbolLibraryMarkup() {
   return `<dialog id="symbol-library" aria-labelledby="symbols-heading">
     <h2 id="symbols-heading">Symbols</h2>
     <p id="symbols-status" role="status"></p>
-    <div class="symbol-actions">
+    <div class="symbol-actions" id="symbols-library-actions">
       <label>Definition<select id="symbols-select"></select></label>
       <button id="symbols-new" type="button">New symbol</button>
       <button id="symbols-delete" type="button">Delete unused symbol</button>
@@ -104,8 +104,8 @@ function createSymbolStudio(hooks) {
   const dialog=document.getElementById('symbol-library')
   const definition=node('definition'), artwork=node('artwork'), placement=node('placement'), stage=node('stage-preview')
   const picker=node('select'), layerPicker=node('layer'), target=node('target'), guideForm=node('guide-form')
-  let id='', layerId='', scope=null, revision, project, busy=false, loading=false, readFailed=false, creating=false, stageFrame=0, loadTicket=0
-  const model=()=>Object.fromEntries(Object.entries(hooks.state().symbols?.definitions||{}).filter(([,definition])=>!definition.composition))
+  let id='', layerId='', scope=null, revision, project, sceneId, busy=false, loading=false, readFailed=false, creating=false, stageFrame=0, loadTicket=0
+  const model=()=>Object.fromEntries(Object.entries(hooks.state().symbols?.definitions||{}).filter(([key,definition])=>sceneId ? key===sceneId : !definition.composition))
   const picked=()=>scope?.layers.find(layer=>layer.id===layerId)
   const placementLayer=()=>placement.elements.destination.value==='definition'?picked():hooks.selected()
   const boundGuide=()=>picked()?.keyframes?.find(key=>key.motion_path?.guide)
@@ -187,7 +187,7 @@ function createSymbolStudio(hooks) {
     picker.replaceChildren(new Option('Select a definition',''),...Object.entries(model()).map(([id,def])=>new Option(def.name,id)))
     picker.value=id
     target.replaceChildren(...Object.entries(model()).map(([id,def])=>new Option(def.name,id)))
-    definition.hidden=!creating&&!scope
+    definition.hidden=Boolean(sceneId)||!creating&&!scope
     for (const element of definition.querySelectorAll('[data-symbol-new]')) element.hidden=!creating
     set(definition,scope && !creating ? {name:scope.name,frames:scope.timeline.frames,width:scope.width,height:scope.height,copy:false}
       : {name:'',frames:1,width:Math.min(256,hooks.board().width),height:Math.min(256,hooks.board().height),copy:false})
@@ -266,13 +266,32 @@ function createSymbolStudio(hooks) {
       else report(problem||'The symbol edit could not be saved.')
     } finally {busy=false;sync()}
   }
-  const scoped = change=>({op:'edit_symbol',id,changes:Array.isArray(change)?change:[change]})
-  node('open').addEventListener('click',()=>{
+  const scoped = change=>{
+    const changes=Array.isArray(change)?change:[change]
+    return sceneId ? {op:'edit_draw_scene',edit:{action:'edit',id,changes}} : {op:'edit_symbol',id,changes}
+  }
+  function openScene(next) {
+    show(next,next)
+  }
+  function show(preferred, scene) {
+    sceneId=scene
     project=hooks.project()
+    layerId=''
+    scope=null
+    creating=false
+    readFailed=false
+    node('heading').textContent=scene ? 'Scene artwork' : 'Symbols'
+    node('library-actions').hidden=Boolean(scene)
+    node('placement-details').hidden=Boolean(scene)
+    node('scope').hidden=true
+    definition.hidden=true
+    node('frame').value=0
     dialog.showModal()
     report('')
-    load(hooks.selected()?.instance?.symbol || id)
-  })
+    load(preferred)
+  }
+  node('open').addEventListener('click',()=>show(hooks.selected()?.instance?.symbol || id))
+
   node('close').addEventListener('click',()=>dialog.close())
   node('reload').addEventListener('click',()=>{report('');load()})
   picker.addEventListener('change',()=>{node('frame').value=0;layerId='';load(picker.value)})
@@ -432,5 +451,5 @@ function createSymbolStudio(hooks) {
     }
   }
 
-  return {sync,draw,clear}
+  return {sync,draw,clear,openScene}
 }

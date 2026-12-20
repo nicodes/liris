@@ -32,7 +32,7 @@ let openPluginBounce, openSampleBrowser
 let openStripSilence
 let openGradientPresets
 let canvasComponentsPanel, canvasPenpotPanel, drawCompoundPanel, drawAppearancePanel, vectorPdfPanel, drawAnimationImportPanel
-let doc, busy = false, drag, preview, pen, toastTimer, polling = false, symbolStudio, compositionEditor
+let doc, busy = false, drag, preview, pen, toastTimer, polling = false, symbolStudio, compositionEditor, drawScenesEditor
 let stateTag = null, stateReadEpoch = 0
 let tool = 'select', grid = true, bounds = true, zoom = 1, pan = [0, 0], tab = 'design'
 let mode = 'draw', boardId = '', drawTool = 'select'
@@ -49,6 +49,7 @@ const artboards = () => doc.artboards || [{
 const activeBoard = () => artboards().find(board => board.id === boardId) || artboards()[0]
 const workspaceNames = {canvas: 'Canvas', draw: 'Draw', photo: 'Photo', video: 'Video', audio: 'Audio', docs: 'Docs', sculpt: 'Sculpt'}
 const workspaceTitle = () => workspaceNames[mode]
+let drawSceneFrame = 0
 let videoFrame = 0, videoAtEnd = false, playback = null, videoSettingsDraft = null, videoAnchorPoint, videoCaptions
 let videoSeekRead, videoNavigationClip
 const videoSeekQueue = []
@@ -389,7 +390,7 @@ function progressLink() {
   try {
     const url = new URL(project.progress_url)
     if (!['http:', 'https:'].includes(url.protocol)) return ''
-    return `<a class="progress" aria-label="Progress" href="${escape(url.href)}" target="_blank" rel="noopener"><span>Progress</span>${icon('arrow-up-right')}</a>`
+    return `<a class="progress" aria-label="Progress" title="Progress" href="${escape(url.href)}" target="_blank" rel="noopener"><span>Progress</span>${icon('arrow-up-right')}</a>`
   } catch {
     return ''
   }
@@ -633,6 +634,7 @@ function mount() {
           </div>
         </form>
       </section>
+      <button type="button" id="draw-scenes-open" aria-haspopup="dialog" hidden>Scenes</button>
       <button type="button" id="symbols-open" aria-haspopup="dialog" hidden>Symbols</button>
       <a class="cta" aria-label="Export SVG" title="Download SVG" data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Export SVG</a>
       <button class="cta png-settings" id="png-settings" popovertarget="png-export" type="button"
@@ -827,7 +829,7 @@ function mount() {
     ${StencilEditor.markup()}
     <aside id="inspector" aria-label="Inspector" tabindex="-1"></aside>
   </div>
-  ${videoTransport()}${symbolLibraryMarkup()}${videoCompositionDialog()}${layoutSuggestionDialog()}
+  ${videoTransport()}${drawScenesMarkup()}${symbolLibraryMarkup()}${videoCompositionDialog()}${layoutSuggestionDialog()}
   <footer class="foot"><div class="cluster">${icon('hard-drive')}<span id="rev"></span></div>${separator}
     <span class="cluster location">${icon('layers')}<span id="count"></span></span>
     <label id="board-switcher" class="cluster" hidden>${icon('frame')}<select aria-label="Active artboard" id="active-board"></select></label>
@@ -1315,6 +1317,7 @@ function mount() {
   MotionStudio.bind()
   ExpressionStudio.bind()
   setupSymbolStudio()
+  setupDrawScenes()
   setupCompositionEditor()
   setupOnionPreview()
   setupVideoSequence()
@@ -13731,12 +13734,25 @@ function setupSymbolStudio() {
     project:()=>projectPrefix,
     dragging:()=>mode==='draw' && Boolean(drag),
     board:activeBoard,
-    frame:()=>mode==='video'?videoFrame:undefined,
+    frame:()=>mode==='video'?videoFrame:doc?.scene_sequence?drawSceneFrame:undefined,
     seek:frame=>{if(mode==='video')seekVideo(frame)},
     redraw:draw,
     apply,
     url:(fields,raster)=>projectPrefix+(raster?'/export.png?':'/symbols.svg?')+new URLSearchParams(fields),
     read:(id,revision)=>request(projectPrefix+'/symbol?'+new URLSearchParams({id,revision})),
+  })
+}
+
+function setupDrawScenes() {
+  drawScenesEditor=createDrawScenesEditor({
+    state:()=>doc,
+    project:()=>projectPrefix,
+    active:()=>mode==='draw' && Boolean(doc),
+    initialScene:()=>doc.scene_sequence?.scenes.find(row=>row.start<=drawSceneFrame && drawSceneFrame<row.end)?.id,
+    seek:frame=>{drawSceneFrame=frame;draw()},
+    artwork:id=>symbolStudio.openScene(id),
+    preview:(revision,frame)=>projectPrefix+'/symbols.svg?'+new URLSearchParams({revision,frame}),
+    apply,
   })
 }
 
@@ -31608,6 +31624,7 @@ function panels() {
   ExpressionStudio.sync()
   symbolStudio?.sync()
   compositionEditor?.sync()
+  drawScenesEditor?.sync()
   $('[data-action="idml-place"]').hidden = mode !== 'canvas' || Boolean(doc.publication)
   $('[data-action="publication-wrap-menu"]').hidden = mode !== 'canvas' || !doc.publication
   $('[data-action="publication-tables-menu"]').hidden = mode !== 'canvas' || !doc.publication
@@ -33654,6 +33671,7 @@ function update(next) {
     if (!audioClips().some(clip => key.startsWith(clip.id + ':'))) audioDrafts.delete(key)
   }
   videoFrame = Math.min(videoFrame, (doc.timeline?.frames || 1) - 1)
+  drawSceneFrame = Math.min(drawSceneFrame, (doc.timeline?.frames || 1) - 1)
   for (const id of boardDrafts.keys()) {
     if (!artboards().some(board => board.id === id)) {
       boardDrafts.delete(id)

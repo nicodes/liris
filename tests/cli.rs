@@ -40943,3 +40943,124 @@ fn photo_actions_transfer_and_commit_one_guarded_edit_after_exact_preview() {
         1
     );
 }
+
+#[test]
+fn draw_scene_sequence_reuses_native_rendering_and_retains_global_audio_and_keys() {
+    let workspace = Workspace::new();
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    draw(&["new", PROJECT, "--width", "32", "--height", "24"]);
+    draw(&[
+        "apply",
+        PROJECT,
+        r##"[
+      {"op":"set_timeline","fps":24,"frames":12},
+      {"op":"create","id":"global","kind":"rectangle","x":24,"y":16,"width":5,"height":5,"fill":"#ffffff"},
+      {"op":"set_key","id":"global","frame":10,"x":26}
+    ]"##,
+        "--if-revision",
+        "0",
+    ]);
+    fs::write(workspace.0.join("cue.wav"), support::pulse_wav(1, 48_000)).unwrap();
+    workspace.workspace_ok(
+        "audio",
+        &[
+            "place",
+            PROJECT,
+            "cue",
+            "cue.wav",
+            "--start",
+            "12000",
+            "--if-revision",
+            "1",
+        ],
+    );
+    let initial = draw(&["inspect", PROJECT]);
+    let edit = |edit: &str, revision: &str| {
+        draw(&["edit-draw-scene", PROJECT, edit, "--if-revision", revision])
+    };
+    edit(
+        r#"{"action":"create","id":"red","name":"Red","frames":3}"#,
+        "2",
+    );
+    edit(
+        r#"{"action":"create","id":"blue","name":"Blue","frames":4}"#,
+        "3",
+    );
+    edit(
+        r##"{"action":"edit","id":"red","changes":[{"op":"create","kind":"rectangle","id":"fill","x":0,"y":0,"width":16,"height":16,"fill":"#ef4624"}]}"##,
+        "4",
+    );
+    edit(
+        r##"{"action":"edit","id":"blue","changes":[{"op":"create","kind":"rectangle","id":"fill","x":0,"y":0,"width":16,"height":16,"fill":"#315adb"}]}"##,
+        "5",
+    );
+    let scenes = draw(&["read-scenes", PROJECT, "--if-revision", "6"]);
+    assert_eq!(scenes["scene_frames"], 7);
+    assert_eq!(scenes["timeline_frames"], 12);
+    assert_eq!(scenes["retained_tail_frames"], 5);
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    assert_eq!(
+        draw(&[
+            "seek-scene",
+            PROJECT,
+            "red",
+            "--step",
+            "next",
+            "--if-revision",
+            "6"
+        ])["start"],
+        3
+    );
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    workspace.workspace_fails(
+        "draw",
+        &[
+            "edit-draw-scene",
+            PROJECT,
+            r#"{"action":"delete","id":"red"}"#,
+            "--if-revision",
+            "5",
+        ],
+    );
+    for (workspace_name, frame, rgb) in
+        [("draw", "2", [239, 70, 36]), ("video", "3", [49, 90, 219])]
+    {
+        let output = workspace
+            .workspace_command(
+                workspace_name,
+                &[
+                    "render",
+                    PROJECT,
+                    "-",
+                    "--frame",
+                    frame,
+                    "--if-revision",
+                    "6",
+                ],
+            )
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        let (_, _, pixels) = decode_rgba_png(&output.stdout);
+        assert_eq!(pixels[..3], rgb);
+    }
+    let removed = edit(r#"{"action":"delete","id":"red"}"#, "6");
+    assert_eq!(removed["scene_frames"], 4);
+    assert_eq!(removed["previous_timeline_frames"], 12);
+    assert_eq!(removed["timeline_frames"], 12);
+    let after = draw(&["inspect", PROJECT]);
+    assert!(!initial["audio"].is_null());
+    assert_eq!(after["audio"], initial["audio"]);
+    let layer = |value: &Value| {
+        value["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|layer| layer["id"] == "global")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(layer(&after), layer(&initial));
+    draw(&["undo", PROJECT, "--if-revision", "7"]);
+    assert_eq!(draw(&["read-scenes", PROJECT])["scenes"], scenes["scenes"]);
+}

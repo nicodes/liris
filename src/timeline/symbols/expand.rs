@@ -205,6 +205,7 @@ impl Document {
         let mut expanded = self.clone();
         expander.expand(&mut expanded, self.symbol_frame.unwrap_or(0))?;
         expanded.symbols = None;
+        expanded.draw_scenes = None;
         expanded.selection = None;
         expanded.tracks = None;
         Ok(expanded)

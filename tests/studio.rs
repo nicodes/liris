@@ -18153,3 +18153,47 @@ fn studio_split_preview_is_read_only_and_stale_edits_conflict() {
         .assert_status(200);
     assert_eq!(studio.get("/state").json()["docs"], initial["docs"]);
 }
+
+#[test]
+fn draw_scene_reads_and_scoped_edits_share_studio_revisions() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    studio.post("/apply",json!({"revision":0,"changes":[
+        {"op":"edit_draw_scene","edit":{"action":"create","id":"rise","name":"Rise","frames":3}},
+        {"op":"edit_draw_scene","edit":{"action":"create","id":"fade","name":"Fade","frames":4}},
+        {"op":"edit_draw_scene","edit":{"action":"edit","id":"fade","changes":[
+            {"op":"create","kind":"rectangle","id":"picture","x":1,"y":1,"width":15,"height":12,"fill":"#6731c0"}
+        ]}}
+    ]})).assert_status(200);
+    let state = studio.get("/state").json();
+    let preview = studio.get("/draw-scenes?revision=1");
+    preview.assert_status(200);
+    assert_eq!(preview.json()["scenes"], state["scene_sequence"]["scenes"]);
+    let later = studio.get("/draw-scenes?revision=1&id=rise&step=next");
+    later.assert_status(200);
+    assert_eq!(later.json()["start"], 3);
+    studio
+        .get("/symbols.svg?revision=1&frame=3")
+        .assert_status(200);
+    assert_eq!(studio.get("/state").json(), state);
+    let edit = json!({"op":"edit_draw_scene","edit":{"action":"reorder","id":"fade","index":0}});
+    studio
+        .post("/apply", json!({"revision":1,"changes":[edit]}))
+        .assert_status(200);
+    studio.get("/draw-scenes?revision=1").assert_status(409);
+    studio
+        .post("/apply", json!({"revision":1,"changes":[edit]}))
+        .assert_status(409);
+    assert_eq!(
+        studio.get("/draw-scenes?revision=2").json()["scenes"][0]["id"],
+        "fade"
+    );
+    studio
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get("/draw-scenes?revision=3").json()["scenes"],
+        state["scene_sequence"]["scenes"]
+    );
+}

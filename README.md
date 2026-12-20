@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 9ca26c9257945fe5ec20d6dfab0d6ce5dfe4260f1ac0861c3096dd46dac510ff -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6b0778fdb90859cfb1a1acff06b136d1092ca02f123b467e07148470ceee920e -->
 
 # Liris
 
@@ -3587,6 +3587,19 @@ liris photo preview-thumbnail cut.json --frame 7 --if-revision 5 --output origin
 liris photo create-thumbnail cut.json cover.json --frame 7 --if-revision 5
 liris photo check-thumbnail cover.json cut.json --if-revision 0
 ```
+
+### Build a Draw scene sequence
+
+Open **Scenes** in Draw to add an animation scene, change its duration, duplicate it, or move it anywhere in the sequence. Select **Edit scene artwork** to add editable vector layers and local motion keys. Use **Show on stage** to check the chosen frame in the whole drawing.
+
+```text
+liris draw edit-draw-scene story.json '{"action":"create","id":"intro","name":"Intro","frames":12}' --if-revision 0
+liris draw read-scenes story.json --if-revision 1
+liris draw seek-scene story.json intro --if-revision 1
+liris draw render story.json sequence.png --format apng --if-revision 1
+```
+
+Each scene has a zero-based local clock. The scene list shows its global start and exclusive end frame. Reordering moves the scene and its artwork as a unit. Other layers, audio and keys keep their global positions. When the global timeline continues past the sequence, the scene list reports the retained tail.
 
 ### Review a proposed cut in Studio
 

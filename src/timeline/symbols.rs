@@ -15,6 +15,7 @@ use super::{LayerSpan, Timeline};
 
 pub(crate) mod compositions;
 mod expand;
+pub(crate) mod scenes;
 
 pub const MAX_SYMBOLS: usize = 64;
 pub const MAX_SYMBOL_DEPTH: usize = 8;

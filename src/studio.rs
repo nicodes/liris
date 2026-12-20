@@ -403,6 +403,7 @@ pub(super) fn help() -> Value {
             "cli_describe":["liris draw describe align","liris canvas describe distribute"]
         },
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N[&revision=N][&burn_captions=TRACK]",
+        "draw_scenes":{"read":"GET [PROJECT_PREFIX]/draw-scenes?revision=N[&id=ID][&step=previous|next]","preview":"GET [PROJECT_PREFIX]/symbols.svg?revision=N&frame=N","edits":"POST [PROJECT_PREFIX]/apply","example":{"op":"edit_draw_scene","edit":{"action":"create","id":"intro","name":"Intro","frames":12}}},
         "compositions":{"read":"GET [PROJECT_PREFIX]/compositions?revision=N","scope":"GET [PROJECT_PREFIX]/composition?revision=N&id=ID","preview":"GET [PROJECT_PREFIX]/symbols.svg?revision=N&symbol=ID&frame=N","edits":"POST [PROJECT_PREFIX]/apply","supports":crate::video::compositions::help()},
         "symbols":{"read":"GET [PROJECT_PREFIX]/symbols?revision=N","scope":"GET [PROJECT_PREFIX]/symbol?revision=N&id=ID","preview":"GET [PROJECT_PREFIX]/symbols.svg?revision=N[&symbol=ID][&frame=N][&board=ID]","edits":"POST [PROJECT_PREFIX]/apply","supports":crate::video::symbols::help()},
         "captions":{"read":"GET [PROJECT_PREFIX]/captions?revision=N","preview":"GET [PROJECT_PREFIX]/caption-overlay?revision=N&track=ID&frame=N[&board=ID]","export":"GET [PROJECT_PREFIX]/export.srt or /export.vtt?revision=N&track=ID","edits":"POST [PROJECT_PREFIX]/apply","supports":crate::video::captions::help()},
@@ -1494,6 +1495,7 @@ impl Studio {
                 | "video-lanes"
                 | "video-seek"
                 | "symbols"
+                | "draw-scenes"
                 | "compositions"
                 | "composition"
                 | "symbol"
@@ -1939,6 +1941,29 @@ impl Studio {
                 let mut mixer = snapshot.document.read_mixer().map_err(render_error)?;
                 mixer["revision"] = json!(revision);
                 Ok(json_reply(StatusCode::OK, mixer))
+            }
+            "draw-scenes" => {
+                let (revision, mut fields) = revision_query_fields(query, "Draw scene request")?;
+                let id = fields.remove("id");
+                let step = fields.remove("step");
+                if !fields.is_empty() || (id.is_none() && step.is_some()) {
+                    return Err(ApiError::invalid("Unexpected Draw scene query arguments"));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let mut result = match id {
+                    Some(id) => snapshot.document.draw_scene_position(&id, step.as_deref()),
+                    None => snapshot.document.draw_scene_sequence(),
+                }
+                .map_err(render_error)?;
+                result["revision"] = json!(revision);
+                Ok(json_reply(StatusCode::OK, result))
             }
             "compositions" | "composition" => {
                 let (revision, mut fields) = revision_query_fields(query, "Composition request")?;
@@ -7062,6 +7087,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/audio-capture-worklet.js" => (
             include_bytes!("../studio/audio-capture-worklet.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/draw-scenes.js" => (
+            include_bytes!("../studio/draw-scenes.js"),
             "text/javascript; charset=utf-8",
         ),
         "/compositions.js" => (

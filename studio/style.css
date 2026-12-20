@@ -174,7 +174,7 @@ dialog button{background:#ffffff0d}
 }
 @container (max-width:760px){
   #editor[data-workspace="sculpt"] .bar .brand{flex:none}
-  #editor[data-workspace="sculpt"] .bar .progress span{display:none}
+  #editor:is([data-workspace="draw"],[data-workspace="sculpt"]) .bar .progress span{display:none}
 }
 @container (max-width:640px){
   #inspector{position:absolute;right:10px;top:6px;bottom:12px;z-index:5;border:1px solid var(--line);border-radius:8px;box-shadow:0 4px 12px #0003}
@@ -4842,3 +4842,11 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #photo-action-compare img{width:100%;height:clamp(75px,24vh,170px);object-fit:contain;background:var(--input)}
 #photo-action-error{color:#ffc6ab;overflow-wrap:anywhere}
 @media (max-width:430px){.photo-action-step{grid-template-columns:repeat(2,minmax(0,1fr))}.photo-action-step-buttons{grid-column:1/-1}}
+
+
+#draw-scenes{width:min(35rem,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:15px}
+#draw-scenes form,#draw-scenes-selected{display:grid;gap:8px;margin-block:9px}
+#draw-scenes label{display:grid;gap:3px;min-width:0}
+#draw-scenes :is(input,select){width:100%;min-width:0}
+#draw-scenes-preview{display:block;width:100%;height:min(23vh,12rem);object-fit:contain;background:#f3eff7;border-radius:6px}
+#draw-scenes [hidden],#symbols-library-actions[hidden],#symbols-placement-details[hidden]{display:none}
