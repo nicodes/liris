@@ -849,7 +849,7 @@ function mount() {
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
       <button type="button" data-action="artwork-views-open" aria-haspopup="dialog"><span>Saved views…</span></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCatalogSync.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -21648,6 +21648,7 @@ function photoLibraryDialog() {
           </div>
           <div class="photo-library-actions"><button type="submit" id="photo-library-save" class="cta">Save photo</button>
             <button type="button" id="photo-library-develop">Develop…</button>
+            <button type="button" id="photo-library-fields-open" aria-haspopup="dialog">Editorial fields…</button>
             <button type="button" id="photo-library-sync-open" aria-haspopup="dialog">Transfer settings…</button>
             <button type="button" id="photo-library-place">Place on canvas</button>
             <button type="button" id="photo-library-copy-open">Create virtual copy…</button>
@@ -21797,6 +21798,7 @@ function syncPhotoLibrary() {
   const copies=photo?photos.filter(item=>item.copy_of===photo.id).length:0
   $('#photo-library-place').disabled=$('#photo-library-develop').disabled=photoBlocked
   $('#photo-library-sync-open').disabled=photoBlocked || photos.length<2
+  $('#photo-library-fields-open').disabled=photoBlocked
   $('#photo-library-remove').disabled=photoBlocked || copies>0
   $('#photo-library-copy-open').disabled=photoBlocked || photos.length>=128
   $('#photo-library-detach').hidden=!photo?.copy_of
@@ -22045,6 +22047,17 @@ function setupPhotoLibrary() {
   PhotoPrint.bind()
   PhotoLayerComps.bind()
   setupPhotoXmp()
+  PhotoCatalogFields.setup({
+    context:()=>({photos:photoLibraryState().photos,source:photoLibrarySession?.photo,revision:doc?.revision,project:projectPrefix,allowed:mode==='photo'}),
+    request:options=>request(projectPrefix+'/preview-catalog-fields',options),
+    apply:(edit,revision,onError)=>apply([{op:'edit_photo_catalog_fields',edit}],revision,onError),
+    notify:count=>{
+      if (photoLibrarySession) {
+        photoLibrarySession.message=`Updated editorial fields on ${count} ${count===1?'photo':'photos'}.`
+        syncPhotoLibrary()
+      }
+    }
+  })
   PhotoCatalogSync.setup({
     context:()=>({photos:photoLibraryState().photos,source:photoLibrarySession?.photo,revision:doc?.revision,project:projectPrefix,allowed:mode==='photo'}),
     request:options=>request(projectPrefix+'/preview-catalog-sync',options),
@@ -34052,6 +34065,7 @@ function update(next) {
   photoDevelopmentChanged()
   syncPhotoXmp()
   PhotoCatalogSync.sync()
+  PhotoCatalogFields.sync()
   syncPhotoSlides()
   syncPhotoContact()
   PhotoPrint.sync()

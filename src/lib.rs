@@ -286,6 +286,10 @@ pub use raster::{
     PhotoPrintStack, PhotoPrintTemplate, PhotoQuery, PhotoToneCurve, PhotoXmpEdit, PhotoXmpScope,
     SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
 };
+pub use raster::{
+    PHOTO_FIELD_CAPTION_LIMIT, PHOTO_FIELD_KEYWORD_LIMIT, PHOTO_FIELD_TEXT_LIMIT,
+    PHOTO_FIELDS_MAX_KEYWORDS, PHOTO_FIELDS_MAX_TARGETS, PhotoCatalogFieldEdit,
+};
 pub use raster::{PHOTO_SYNC_MAX_TARGETS, PhotoCatalogSync};
 pub use sculpt::animation as sculpt_animation;
 pub use sculpt::components as sculpt_components;
@@ -1801,6 +1805,9 @@ enum Change {
     SetPhoto(raster::SetPhoto),
     DevelopPhoto(PhotoDevelopmentEdit),
     SyncPhotoCatalog(PhotoCatalogSync),
+    EditPhotoCatalogFields {
+        edit: PhotoCatalogFieldEdit,
+    },
     ImportXmp(PhotoXmpEdit),
     RemovePhoto {
         id: String,
@@ -2096,6 +2103,7 @@ impl Change {
             | Self::SetPhoto(_)
             | Self::DevelopPhoto(_)
             | Self::SyncPhotoCatalog(_)
+            | Self::EditPhotoCatalogFields { .. }
             | Self::ImportXmp(_)
             | Self::RemovePhoto { .. }
             | Self::PlacePhoto(_)
@@ -3650,6 +3658,7 @@ impl Document {
             Change::SyncPhotoCatalog(args) => {
                 self.sync_photo_catalog(args, processed_pixels, &mut photo_work.mask_work)?
             }
+            Change::EditPhotoCatalogFields { edit } => self.edit_photo_catalog_fields(edit)?,
             Change::ImportXmp(args) => self.import_xmp(args, photo_work, processed_pixels)?,
             Change::RemovePhoto { id } => self.remove_photo(&id)?,
             Change::PlacePhoto(args) => self.place_photo(args)?,

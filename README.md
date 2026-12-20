@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8b915de119d97d96869fe87e6c93c406603d67e44a893d33594875041a9b0b03 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e96af2d6623286da95ee84f9816f308ee59902ebf56c80433ae6b23b467e7c05 -->
 
 # Liris
 
@@ -2271,6 +2271,17 @@ liris photo preview-repair edge.json image proposed.png --method guided-arc --po
 ```
 
 The example uses the circular sign recipe. Use `--view before` for the saved artboard and `--view areas` for the marked source crop. Apply the same options with `liris photo repair` and the reviewed revision. The optional context padding is 32–64 source pixels.
+
+### Edit catalog photo captions, credits and keywords
+
+Open **Photo library**, select a photo and choose **Editorial fields**. Edit its title, caption, creator, copyright or keywords, then preview and apply. Enter one keyword per line. To copy saved values, choose **Copy saved fields to other photos**, mark the destinations and fields, and review each change before applying.
+
+```text
+liris photo preview-catalog-fields shoot.json --spec '{"action":"copy","source":"ridge","targets":["harbor","orchard"],"fields":["title","keywords"]}' --if-revision 3
+liris photo edit-catalog-fields shoot.json --spec '{"action":"copy","source":"ridge","targets":["harbor","orchard"],"fields":["title","keywords"]}' --if-revision 3
+```
+
+Read saved values from each photo’s `editorial` object in `photo photos`. To change one photo, use `{"action":"set","id":"ridge","fields":{"caption":"North ridge at dawn"}}`. Supply `null` to clear a field. An empty source clears the selected destination field, and keywords replace the selected list in order. Editorial values stay in the catalog and stay out of ordinary image and XMP exports.
 
 ### Transfer catalog photo settings
 

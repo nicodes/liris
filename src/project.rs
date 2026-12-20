@@ -3068,6 +3068,15 @@ impl ProjectFile {
             ProjectEdit::Batch(EditBatch(changes)) => {
                 if changes
                     .iter()
+                    .any(|change| matches!(change, Change::EditPhotoCatalogFields { .. }))
+                    && (expected_revision.is_none() || changes.len() != 1)
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Catalog field editing requires a revision and its own edit".into(),
+                    ));
+                }
+                if changes
+                    .iter()
                     .any(|change| matches!(change, Change::SyncPhotoCatalog(_)))
                     && (expected_revision.is_none() || changes.len() != 1)
                 {

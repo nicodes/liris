@@ -12,6 +12,11 @@ use super::{
 };
 
 mod development;
+mod fields;
+pub use fields::{
+    PHOTO_FIELD_CAPTION_LIMIT, PHOTO_FIELD_KEYWORD_LIMIT, PHOTO_FIELD_TEXT_LIMIT,
+    PHOTO_FIELDS_MAX_KEYWORDS, PHOTO_FIELDS_MAX_TARGETS, PhotoCatalogFieldEdit,
+};
 mod local_masks;
 mod print_layout;
 mod sync;
@@ -210,6 +215,8 @@ pub(crate) struct Photo {
     local_masks: Vec<PhotoLocalMask>,
     pub(crate) width: u32,
     pub(crate) height: u32,
+    #[serde(default, skip_serializing_if = "fields::Editorial::is_empty")]
+    editorial: fields::Editorial,
     rating: u8,
     flag: Flag,
     label: Label,
@@ -436,6 +443,7 @@ impl PhotoLibrary {
             }
             validate_dimensions(photo.width, photo.height)?;
             check_rating(photo.rating)?;
+            photo.editorial.validate()?;
             if !valid_digest(&photo.asset) {
                 return Err("invalid photo asset digest".into());
             }
@@ -719,6 +727,7 @@ impl Document {
             master_curve: None,
             width: image.width,
             height: image.height,
+            editorial: fields::Editorial::default(),
             rating: 0,
             flag: Flag::None,
             label: Label::None,

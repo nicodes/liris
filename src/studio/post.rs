@@ -122,6 +122,7 @@ impl Studio {
             | Post::SmartObject { .. }
             | Post::PreviewDevelopment(..)
             | Post::PreviewCatalogSync(..)
+            | Post::PreviewCatalogFields(..)
             | Post::ExportPhoto(..)
             | Post::PreviewXmp(..)
             | Post::ExportXmp(..)
@@ -1907,6 +1908,22 @@ impl Studio {
                     .map_err(render_error)?;
                 let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
                 attachment(media, body, &export_filename(&info.filename, None, suffix))
+            }
+            Post::PreviewCatalogFields(project) => {
+                let request: crate::photo::catalog_fields::PreviewRequest =
+                    decode(&body, "Invalid photo catalog fields preview")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let review = crate::photo::catalog_fields::report(&snapshot, request.edit)
+                    .map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, review))
             }
             Post::PreviewCatalogSync(project) => {
                 let mut request: Value = decode(&body, "Invalid photo catalog sync preview")?;

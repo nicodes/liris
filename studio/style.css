@@ -4967,3 +4967,18 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #video-episode-timing-results{padding-inline-start:1.4rem;overflow-wrap:anywhere}
 #video-episode-timing-results p{margin-block:.3rem}
 #video-episode-timing-results button{white-space:normal}
+
+#photo-fields-dialog{width:min(540px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;overflow-wrap:anywhere}
+#photo-fields-dialog fieldset{min-width:0;margin:8px 0;padding:8px}
+#photo-fields-editor label{display:grid;gap:3px;margin:6px 0}
+#photo-fields-editor input,#photo-fields-editor textarea{width:100%;min-width:0}
+#photo-fields-groups label{display:inline-flex;gap:4px;align-items:center;margin:4px 8px 4px 0}
+#photo-fields-targets{max-height:clamp(80px,24dvh,160px);overflow:auto}
+#photo-fields-targets label{display:flex;gap:8px;align-items:center;padding:4px}
+#photo-fields-targets input{flex:none}
+#photo-fields-targets small{display:block;color:var(--muted)}
+#photo-fields-rows{padding-inline-start:18px}
+#photo-fields-rows dt{font-weight:600}
+#photo-fields-rows dd{margin:2px 0 8px}
+#photo-fields-rows p{white-space:pre-wrap;margin:2px 0}
+#photo-fields-dialog button{min-height:32px}

@@ -740,6 +740,12 @@ pub(super) fn help() -> Value {
         "maximum_export_json_bytes":PHOTO_LIST_LIMIT,
         "scope":development
     });
+    help["photo_catalog_fields"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-catalog-fields",
+        "apply":"POST [PROJECT_PREFIX]/apply with edit_photo_catalog_fields",
+        "preview_example":{"revision":2,"edit":{"action":"set","id":"ridge","fields":{"title":"Spring survey"}}},
+        "scope":crate::photo::catalog_fields::help()
+    });
     help["photo_catalog_sync"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-catalog-sync",
         "apply":"POST [PROJECT_PREFIX]/apply with sync_photo_catalog",
@@ -4292,6 +4298,7 @@ enum Post {
     Photos(Option<String>),
     PreviewDevelopment(Option<String>),
     PreviewCatalogSync(Option<String>),
+    PreviewCatalogFields(Option<String>),
     ExportPhoto(Option<String>),
     PreviewXmp(Option<String>),
     ExportXmp(Option<String>),
@@ -5265,6 +5272,14 @@ impl Post {
                     } else {
                         Self::ExportPhoto(id)
                     });
+                }
+                if operation == "preview-catalog-fields" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid(
+                            "Catalog field preview takes JSON options",
+                        ));
+                    }
+                    return Ok(Self::PreviewCatalogFields(id.map(str::to_owned)));
                 }
                 if operation == "preview-catalog-sync" {
                     if query.is_some() {
@@ -7238,6 +7253,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/revision-review.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/photo-catalog-fields.js" => (
+            include_bytes!("../studio/photo-catalog-fields.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/photo-catalog-sync.js" => (
             include_bytes!("../studio/photo-catalog-sync.js"),
             "text/javascript; charset=utf-8",
@@ -8093,6 +8112,11 @@ where
             JSON,
             PHOTO_DEVELOPMENT_LIMIT,
             "Expected photo development preview JSON of at most 72 KiB",
+        ),
+        Post::PreviewCatalogFields(..) => (
+            JSON,
+            crate::photo::catalog_fields::MAX_BODY,
+            "Expected photo catalog fields preview JSON of at most 24 KiB",
         ),
         Post::PreviewXmp(..) => (
             JSON,

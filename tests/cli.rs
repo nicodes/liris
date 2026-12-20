@@ -43180,3 +43180,248 @@ fn photo_master_curve_cli_matches_preview_requires_revision_and_resets_independe
             .is_some()
     );
 }
+
+#[test]
+fn photo_editorial_field_transfer_is_selective_atomic_and_private() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let run = |verb, spec: &Value, revision| {
+        photo(&[
+            verb,
+            PROJECT,
+            "--spec",
+            &spec.to_string(),
+            "--if-revision",
+            revision,
+        ])
+    };
+    let png = support::photo_png([160, 82, 23, 172]);
+    fs::write(workspace.0.join("ridge.png"), png).unwrap();
+    photo(&["new", PROJECT, "--width", "32", "--height", "24"]);
+    photo(&[
+        "add-photos",
+        PROJECT,
+        "ridge",
+        "ridge.png",
+        "harbor",
+        "ridge.png",
+        "--if-revision",
+        "0",
+    ]);
+    let image_out = workspace.0.join("before.jpg");
+    photo(&[
+        "export-photo",
+        PROJECT,
+        "harbor",
+        "before.jpg",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(
+        run(
+            "edit-catalog-fields",
+            &json!({
+                "action":"set","id":"ridge","fields":{
+                    "title":"Crête au matin","caption":"One line\nthen a second.","creator":"Élodie",
+                    "copyright":"© Fixture Studio","keywords":["field","ridge"]
+                }
+            }),
+            "1"
+        )["revision"],
+        2
+    );
+    photo(&[
+        "create-virtual-copy",
+        PROJECT,
+        "ridge",
+        "variant",
+        "--name",
+        "Alternate",
+        "--if-revision",
+        "2",
+    ]);
+    run(
+        "edit-catalog-fields",
+        &json!({
+            "action":"set","id":"harbor","fields":{"title":"Harbor","caption":"Keep this","creator":"Rae","keywords":["own"]}
+        }),
+        "3",
+    );
+    let before = photo(&["photos", PROJECT])["photos"].clone();
+    assert_eq!(before[2]["copy_of"], "ridge");
+    assert_eq!(before[2]["editorial"], before[0]["editorial"]);
+    let copy = json!({"action":"copy","source":"ridge","targets":["harbor","variant"],"fields":["title","keywords"]});
+    let saved = workspace.0.join(PROJECT);
+    let current = fs::read(&saved).unwrap();
+    let preview = run("preview-catalog-fields", &copy, "4");
+    assert_eq!(preview["revision"], 4);
+    assert_eq!(preview["changed_targets"], 1);
+    assert_eq!(
+        preview["targets"][0]["differences"],
+        json!([
+            {"field":"title","before":"Harbor","after":"Crête au matin"},
+            {"field":"keywords","before":["own"],"after":["field","ridge"]}
+        ])
+    );
+    assert_eq!(preview["targets"][1]["differences"], json!([]));
+    assert_eq!(fs::read(&saved).unwrap(), current);
+    let invalid =
+        json!({"action":"copy","source":"ridge","targets":["harbor","absent"],"fields":["title"]});
+    workspace.workspace_fails(
+        "photo",
+        &[
+            "edit-catalog-fields",
+            PROJECT,
+            "--spec",
+            &invalid.to_string(),
+            "--if-revision",
+            "4",
+        ],
+    );
+    let unguarded = json!([{"op":"edit_photo_catalog_fields","edit":copy}]);
+    workspace.workspace_fails("photo", &["apply", PROJECT, &unguarded.to_string()]);
+    assert_eq!(fs::read(&saved).unwrap(), current);
+    assert_eq!(run("edit-catalog-fields", &copy, "4")["revision"], 5);
+    let after = photo(&["photos", PROJECT])["photos"].clone();
+    assert_eq!(after[0], before[0]);
+    assert_eq!(after[2], before[2]);
+    assert_eq!(
+        after[1]["editorial"],
+        json!({
+            "title":"Crête au matin","caption":"Keep this","creator":"Rae","keywords":["field","ridge"]
+        })
+    );
+    assert_eq!(after[1]["asset"], before[1]["asset"]);
+    photo(&[
+        "export-photo",
+        PROJECT,
+        "harbor",
+        "after.jpg",
+        "--if-revision",
+        "5",
+    ]);
+    assert_eq!(
+        fs::read(image_out).unwrap(),
+        fs::read(workspace.0.join("after.jpg")).unwrap()
+    );
+    let current = fs::read(&saved).unwrap();
+    for guard in ["4", "5"] {
+        workspace.workspace_fails(
+            "photo",
+            &[
+                "edit-catalog-fields",
+                PROJECT,
+                "--spec",
+                &copy.to_string(),
+                "--if-revision",
+                guard,
+            ],
+        );
+    }
+    assert_eq!(fs::read(&saved).unwrap(), current);
+    photo(&["undo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(photo(&["photos", PROJECT])["photos"], before);
+    photo(&["redo", PROJECT, "--if-revision", "6"]);
+    assert_eq!(photo(&["photos", PROJECT])["photos"], after);
+}
+
+#[test]
+fn photo_editorial_fields_validate_and_clear_without_erasing_unselected_fields() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    fs::write(
+        workspace.0.join("seed.png"),
+        support::photo_png([90, 52, 120, 255]),
+    )
+    .unwrap();
+    photo(&["new", PROJECT, "--width", "16", "--height", "16"]);
+    photo(&[
+        "add-photos",
+        PROJECT,
+        "seed",
+        "seed.png",
+        "target",
+        "seed.png",
+        "--if-revision",
+        "0",
+    ]);
+    let set = |fields| json!({"action":"set","id":"target","fields":fields});
+    let spec = set(json!({"title":"Archive","caption":"Keep","keywords":["paper","Orchid"]}));
+    photo(&[
+        "edit-catalog-fields",
+        PROJECT,
+        "--spec",
+        &spec.to_string(),
+        "--if-revision",
+        "1",
+    ]);
+    let path = workspace.0.join(PROJECT);
+    let bytes = fs::read(&path).unwrap();
+    for fields in [
+        json!({}),
+        json!({"title":""}),
+        json!({"creator":"New\nline"}),
+        json!({"caption":"Forbidden\u{0}control"}),
+        json!({"copyright":"a".repeat(161)}),
+        json!({"keywords":["one","one"]}),
+        json!({"keywords":vec!["one";25]}),
+        json!({"camera":"Private capture information"}),
+    ] {
+        let invalid = set(fields).to_string();
+        workspace.workspace_fails(
+            "photo",
+            &[
+                "edit-catalog-fields",
+                PROJECT,
+                "--spec",
+                &invalid,
+                "--if-revision",
+                "2",
+            ],
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    let clear =
+        json!({"action":"copy","source":"seed","targets":["target"],"fields":["title","keywords"]});
+    let review = photo(&[
+        "preview-catalog-fields",
+        PROJECT,
+        "--spec",
+        &clear.to_string(),
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(
+        review["targets"][0]["differences"],
+        json!([
+            {"field":"title","before":"Archive","after":null},
+            {"field":"keywords","before":["paper","Orchid"],"after":[]}
+        ])
+    );
+    photo(&[
+        "edit-catalog-fields",
+        PROJECT,
+        "--spec",
+        &clear.to_string(),
+        "--if-revision",
+        "2",
+    ]);
+    assert_eq!(
+        photo(&["photos", PROJECT])["photos"][1]["editorial"],
+        json!({"caption":"Keep"})
+    );
+    let spec = set(json!({"caption":null})).to_string();
+    photo(&[
+        "edit-catalog-fields",
+        PROJECT,
+        "--spec",
+        &spec,
+        "--if-revision",
+        "3",
+    ]);
+    assert!(
+        photo(&["photos", PROJECT])["photos"][1]
+            .get("editorial")
+            .is_none()
+    );
+}
