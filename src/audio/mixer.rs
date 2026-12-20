@@ -9,6 +9,7 @@ use super::{AUDIO_MAX_END, AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB, Audio, Document
 use crate::{present, valid_layer_id};
 
 mod inserts;
+pub(crate) mod print;
 mod render;
 mod routing;
 pub(crate) mod sidechain;

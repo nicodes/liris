@@ -126,6 +126,7 @@ impl Document {
     pub fn preview_edit(&self, change: Value) -> Result<Value, String> {
         let change = Change::parse(&change).map_err(|error| error.to_string())?;
         match &change {
+            Change::PrintAudioTrack(edit) => return self.preview_audio_track_print(edit),
             Change::ApplyMixStrip { track, preset } => {
                 return self.preview_mix_strip(track, preset.clone());
             }

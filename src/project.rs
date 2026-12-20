@@ -3009,6 +3009,15 @@ impl ProjectFile {
                         "Applying a mixer strip preset requires an expected revision".into(),
                     ));
                 }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::PrintAudioTrack(_)))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Printing an Audio track requires an expected revision".into(),
+                    ));
+                }
                 let edited = project
                     .document
                     .edited_changes(changes.into_iter().map(Ok))

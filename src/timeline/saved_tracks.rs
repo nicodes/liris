@@ -690,6 +690,51 @@ impl Document {
         Ok(())
     }
 
+    pub(crate) fn check_audio_print_track(
+        &self,
+        source: &str,
+        id: &str,
+        name: &str,
+    ) -> Result<usize, String> {
+        let tracks = self
+            .tracks
+            .as_ref()
+            .ok_or("Save Audio tracks before printing")?;
+        self.require_audio_mix_track(source)?;
+        if id.len() > 255 || !valid_layer_id(id) || tracks.position(id).is_some() {
+            return Err(format!("invalid or duplicate track ID {id:?}"));
+        }
+        check_name(name)?;
+        if tracks.audio.len() == VIDEO_MAX_TRACKS_PER_KIND {
+            return Err("saved track count exceeds the per-kind limit".into());
+        }
+        let (_, index) = tracks
+            .position(source)
+            .expect("validated saved Audio track");
+        Ok(index + 1)
+    }
+
+    pub(crate) fn add_audio_print_track(
+        &mut self,
+        id: String,
+        name: String,
+        clip: String,
+        position: usize,
+    ) -> Result<(), String> {
+        self.add_video_track(AddTrack {
+            id,
+            name,
+            kind: TrackKind::Audio,
+            position: Some(position),
+            locked: false,
+            sync_lock: true,
+        })?;
+        self.saved_tracks_mut()?.audio[position - 1]
+            .members
+            .push(clip);
+        Ok(())
+    }
+
     pub(crate) fn add_video_track(&mut self, edit: AddTrack) -> Result<(), String> {
         let tracks = self.saved_tracks_mut()?;
         if edit.id.len() > 255 || !valid_layer_id(&edit.id) || tracks.position(&edit.id).is_some() {

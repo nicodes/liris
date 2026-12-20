@@ -186,30 +186,19 @@ impl<'a> Render<'a> {
                 if !allowed(channel) {
                     continue;
                 }
-                let split_mono = channel.pan != 0.0 || !channel.pan_keys.is_empty();
-                let mut stereo = Vec::new();
-                let mut mono = Vec::new();
-                for clip in audio.clips.iter().filter(|clip| {
-                    !clip.muted
-                        && clip.start < end
-                        && clip.end() > from
-                        && route.members.contains(&clip.id.as_str())
-                        && !matches!(solo_source, Some(StemSource::Clip(id)) if id != clip.id)
-                }) {
-                    let wave = document
-                        .audio_assets
-                        .0
-                        .get(&clip.asset)
-                        .ok_or("missing WAV source")?;
-                    let db = clip.gain_db - if clip.channels == 1 { 3.0 } else { 0.0 };
-                    source_work += u64::from(clip.end().min(end) - clip.start.max(from));
-                    let sources = if split_mono && clip.channels == 1 {
-                        &mut mono
-                    } else {
-                        &mut stereo
-                    };
-                    sources.push((clip, wave, 10_f64.powf(db / 20.0)));
-                }
+                let (stereo, mono, clip_work) = clip_sources(
+                    document,
+                    audio,
+                    channel,
+                    &route.members,
+                    from,
+                    end,
+                    match solo_source {
+                        Some(StemSource::Clip(id)) => Some(id),
+                        _ => None,
+                    },
+                )?;
+                source_work += clip_work;
                 if !stereo.is_empty() || !mono.is_empty() {
                     groups.push((
                         Address::Audio(&route.id).id(),
@@ -252,21 +241,7 @@ impl<'a> Render<'a> {
             .chain(order.iter().map(|id| (&mixer.buses[*id].mix, false)))
             .chain([(&mixer.master, false)]);
         let (work, state) = controls
-            .map(|(channel, mono)| {
-                let cost = 1
-                    + channel.sends.len() as u64
-                    + 8 * u64::from(channel.sidechain.is_some())
-                    + channel.inserts.len() as u64 * (1 + u64::from(mono))
-                    + if channel.low_pass_hz > 0 {
-                        FILTER_TAPS as u64
-                    } else {
-                        0
-                    };
-                (
-                    cost,
-                    channel.tail_frames(rate) + inserts::tail(&channel.inserts) * usize::from(mono),
-                )
-            })
+            .map(|(channel, mono)| channel_work(channel, rate, mono))
             .fold((0, 0), |(work, state), (cost, frames)| {
                 (work + cost, state + frames)
             });
@@ -411,6 +386,116 @@ impl<'a> Render<'a> {
     }
 }
 
+fn channel_work(channel: &Channel, rate: u32, mono: bool) -> (u64, usize) {
+    let cost = 1
+        + channel.sends.len() as u64
+        + 8 * u64::from(channel.sidechain.is_some())
+        + channel.inserts.len() as u64 * (1 + u64::from(mono))
+        + if channel.low_pass_hz > 0 {
+            FILTER_TAPS as u64
+        } else {
+            0
+        };
+    (
+        cost,
+        channel.tail_frames(rate) + inserts::tail(&channel.inserts) * usize::from(mono),
+    )
+}
+
+fn clip_sources<'a>(
+    document: &'a Document,
+    audio: &'a Audio,
+    channel: &Channel,
+    members: &[&str],
+    start: u32,
+    end: u32,
+    solo_clip: Option<&str>,
+) -> Result<(Vec<ClipSource<'a>>, Vec<ClipSource<'a>>, u64), String> {
+    let split_mono = channel.pan != 0.0 || !channel.pan_keys.is_empty();
+    let mut stereo = Vec::new();
+    let mut mono = Vec::new();
+    let mut work = 0;
+    for clip in audio.clips.iter().filter(|clip| {
+        !clip.muted
+            && clip.start < end
+            && clip.end() > start
+            && members.contains(&clip.id.as_str())
+            && solo_clip.is_none_or(|id| id == clip.id)
+    }) {
+        let wave = document
+            .audio_assets
+            .0
+            .get(&clip.asset)
+            .ok_or("missing WAV source")?;
+        let db = clip.gain_db - if clip.channels == 1 { 3.0 } else { 0.0 };
+        work += u64::from(clip.end().min(end) - clip.start.max(start));
+        let sources = if split_mono && clip.channels == 1 {
+            &mut mono
+        } else {
+            &mut stereo
+        };
+        sources.push((clip, wave, 10_f64.powf(db / 20.0)));
+    }
+    Ok((stereo, mono, work))
+}
+
+/// Produces one channel's post-fader stereo samples using the ordinary mixer DSP.
+pub(super) fn print_track(
+    document: &Document,
+    audio: &Audio,
+    channel: &Channel,
+    members: &[&str],
+    range: std::ops::Range<u32>,
+    mut output: impl FnMut(Stereo) -> Result<(), String>,
+) -> Result<(), String> {
+    let (stereo, mono, _) = clip_sources(
+        document,
+        audio,
+        channel,
+        members,
+        range.start,
+        range.end,
+        None,
+    )?;
+    let mut processor = Processor::new(channel, audio.sample_rate, range.start, !mono.is_empty());
+    const BLOCK: usize = crate::audio::flac::BLOCK as usize;
+    let mut stereo_buffer = vec![[0.0; 2]; BLOCK];
+    let mut mono_buffer = vec![[0.0; 2]; BLOCK];
+    for at in range.clone().step_by(BLOCK) {
+        let count = (range.end - at).min(BLOCK as u32) as usize;
+        let stereo_buffer = &mut stereo_buffer[..count];
+        stereo_buffer.fill([0.0; 2]);
+        mix_clips(&stereo, at, stereo_buffer);
+        let mono_buffer = (!mono.is_empty()).then(|| {
+            let buffer = &mut mono_buffer[..count];
+            buffer.fill([0.0; 2]);
+            mix_clips(&mono, at, buffer);
+            &*buffer
+        });
+        for (offset, sample) in stereo_buffer.iter().enumerate() {
+            let mono = mono_buffer.map(|buffer| buffer[offset][0]);
+            output(processor.frame(at + offset as u32, *sample, mono, 0.0).1)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_track_print_work(
+    channel: &Channel,
+    rate: u32,
+    mono: bool,
+    frames: u32,
+    source_work: u64,
+) -> Result<(), String> {
+    let (cost, state) = channel_work(channel, rate, mono);
+    if cost * u64::from(frames) + source_work > MIXER_MAX_RENDER_WORK
+        || state > MAX_EFFECT_STATE_FRAMES
+    {
+        return Err("track print exceeds the mixer work or effect history limit".into());
+    }
+    Ok(())
+}
+
 fn mix_clips(clips: &[ClipSource<'_>], at: u32, buffer: &mut [Stereo]) {
     for &(clip, wave, gain) in clips {
         let first = at.max(clip.start);
@@ -468,7 +553,7 @@ impl Channel {
         })
     }
 
-    fn tail_frames(&self, rate: u32) -> usize {
+    pub(super) fn tail_frames(&self, rate: u32) -> usize {
         inserts::tail(&self.inserts)
             + self.echo_frames(rate)
             + if self.low_pass_hz == 0 {

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 923b983d4f2c0dfbb7277cb554db68ad1f9bd61f9ee1fe79730914031f56c9c3 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4b33e36b3beba46dd9902f020bf12c55f83ebd8bc7faeb03cd417b1de488f6b8 -->
 
 # Liris
 
@@ -3666,6 +3666,17 @@ liris audio set-mix-track duck.json beats:1 --sidechain off --if-revision 8
 ```
 
 The key can be an audio track, a Beats track or a bus. The detector follows the key's peak after its effects and fader. **Attack** controls how quickly the level falls. **Release** controls how quickly it comes back. Set the key output to **Disconnected** to keep only the control signal. Muting the key also mutes that signal. A track cannot drive itself, even through another bus.
+
+### Print a wet track and retain the editable source
+
+In **Audio → Mixer**, select a saved Audio track and open **Print wet track**. Preview the proposed clip, tail and output before printing. The new stereo float32 track carries the direct output and post-fader sends. The original is muted and retains its editable clips, automation and inserts. Solo, if active, moves to the print. Undo restores the original tracks and settings.
+
+```text
+liris audio preview-track-print session.json audio-1 wet-track wet-clip --name 'Wet dialogue' --if-revision 5
+liris audio print-track session.json audio-1 wet-track wet-clip --name 'Wet dialogue' --if-revision 5
+```
+
+The finite source-strip tail is included automatically. An optional larger tail extends the new clip. Bus and master effects stay live, so their downstream tails can require a longer bounce range. Prints use built-in finite processing. Source sidechain dependencies, pre-fader sends, active rectifier history, linked or Video timelines and prints above the WAV source limit are refused.
 
 ### Save and organize tracks
 

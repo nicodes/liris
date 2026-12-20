@@ -14,6 +14,7 @@ pub(crate) mod recording;
 pub(crate) mod sample_browser;
 pub(crate) mod strip_preset;
 pub(crate) mod strip_silence;
+pub(crate) mod track_print;
 pub(crate) mod vst3;
 
 use std::{
@@ -50,6 +51,8 @@ pub(super) const VERBS: &[&str] = &[
     "inspect-mix-strip",
     "preview-mix-strip",
     "apply-mix-strip",
+    "preview-track-print",
+    "print-track",
     "set-mix-track",
     "add-mix-bus",
     "remove-mix-bus",

@@ -79,6 +79,23 @@ function audioMixerDialog() {
         <ul id="audio-mixer-strip-changes" aria-label="Preset changes" hidden></ul>
       </div>
     </details>
+    <details id="audio-mixer-print">
+      <summary>Print wet track</summary>
+      <div class="mix-section">
+        <label>Printed track name<input id="audio-mixer-print-name" maxlength="80"></label>
+        <div class="mix-fields">
+          <label>New track ID<input id="audio-mixer-print-track" maxlength="80"></label>
+          <label>New clip ID<input id="audio-mixer-print-clip" maxlength="80"></label>
+          <label>Tail samples<input id="audio-mixer-print-tail" type="number" min="0" max="8388596" step="1" placeholder="Automatic"></label>
+        </div>
+        <div class="mix-actions">
+          <button type="button" id="audio-mixer-print-preview">Preview track print</button>
+          <button type="button" id="audio-mixer-print-apply" class="cta">Print and mute source</button>
+        </div>
+        <p id="audio-mixer-print-status" role="status"></p>
+        <ul id="audio-mixer-print-plan" aria-label="Track print plan" hidden></ul>
+      </div>
+    </details>
     <details id="audio-mixer-routing">
       <summary>Audio track routing</summary>
       <p id="audio-mixer-members" class="muted"></p>
@@ -109,7 +126,7 @@ function audioMixerDialog() {
 function createAudioMixer(hooks) {
   const node = key => document.getElementById('audio-mixer-' + key)
   const dialog = node('dialog'), form = node('form'), drafts = new Map()
-  let state, busy = false, epoch = 0, editedFrame, stripPreview
+  let state, busy = false, epoch = 0, editedFrame, stripPreview, printPreview, printInput = 0
   const select = node('track'), lane = node('automation')
   const chosen = () => state?.tracks.find(track => track.id === select.value)
   const pending = () => drafts.get(select.value)
@@ -160,6 +177,12 @@ function createAudioMixer(hooks) {
     if (stripPreview && (stale || stripPreview.change.track !== channel?.id || draft)) {
       clearStrip('Preview again after reviewing the saved mixer.')
     }
+    const canPrint = !disabled && state?.saved_tracks && channel?.kind==='audio' && channel.clips?.length && !draft
+    node('print-preview').disabled = !canPrint
+    node('print-apply').disabled = !canPrint || !printPreview
+    if (printPreview && (stale || printPreview.change.source !== channel?.id.slice(6) || draft)) {
+      clearPrint('Preview again after reviewing the saved mixer.')
+    }
     if (stale && !busy) report('The project changed. Review the latest mixer before applying.')
   }
 
@@ -201,7 +224,7 @@ function createAudioMixer(hooks) {
       (retained.length ? ` Retains ${retained.join(', ')}.` : '')
   }
 
-  async function readStrip(work) {
+  async function readSavedChannel(work, onError) {
     const track=select.value, revision=state.revision, ticket=epoch
     busy=true
     sync()
@@ -209,7 +232,7 @@ function createAudioMixer(hooks) {
       const result=await work(track,revision)
       if (dialog.open && ticket===epoch && revision===hooks.revision() && select.value===track) return result
     } catch(error) {
-      if (ticket===epoch && dialog.open) clearStrip(error.message)
+      if (ticket===epoch && dialog.open) onError(error.message)
     } finally {
       if (ticket===epoch) {busy=false;sync()}
     }
@@ -484,7 +507,7 @@ function createAudioMixer(hooks) {
   })
   node('strip-file').addEventListener('change',()=>{clearStrip();sync()})
   node('strip-export').addEventListener('click',async()=>{
-    const preset=await readStrip(hooks.exportStrip)
+    const preset=await readSavedChannel(hooks.exportStrip,clearStrip)
     if (!preset) return
     hooks.downloadStrip(preset)
     node('strip-status').textContent='Mixer strip downloaded.'
@@ -494,14 +517,14 @@ function createAudioMixer(hooks) {
     const file=node('strip-file').files[0]
     if (!file) return
     if (file.size>8192) {clearStrip('Mixer strip presets must be at most 8192 bytes.');return}
-    const result=await readStrip(async(track,revision)=>{
+    const result=await readSavedChannel(async(track,revision)=>{
       let preset
       try {preset=JSON.parse(await file.text())}
       catch {throw new Error('Choose a valid mixer strip JSON file.')}
       const change={op:'apply_mix_strip',track,preset}
-      const report=await hooks.previewStrip(change,revision)
+      const report=await hooks.previewEdit(change,revision)
       return {change,report,revision}
-    })
+    },clearStrip)
     if (!result || node('strip-file').files[0]!==file) return
     stripPreview=result
     showStrip(result.report)
@@ -513,7 +536,78 @@ function createAudioMixer(hooks) {
     clearStrip()
     await commit([next.change],select.value)
   })
-  select.addEventListener('change',()=>{clearStrip();paint()})
+  function clearPrint(message = '') {
+    printInput++
+    printPreview = undefined
+    node('print-status').textContent = message
+    node('print-plan').hidden = true
+    node('print-plan').replaceChildren()
+    node('print-apply').disabled = true
+  }
+
+  function fillPrintDefaults() {
+    const source=chosen()
+    if (source?.kind!=='audio') return
+    if (!node('print-name').value) node('print-name').value=Array.from('Wet '+source.name).slice(0,80).join('')
+    const channels=new Set(state.tracks.map(track=>track.id))
+    const clips=new Set(state.tracks.flatMap(track=>track.clips ?? []))
+    let index=1
+    while (channels.has('audio:wet-track-'+index) || clips.has('wet-clip-'+index)) index++
+    if (!node('print-track').value) node('print-track').value='wet-track-'+index
+    if (!node('print-clip').value) node('print-clip').value='wet-clip-'+index
+  }
+
+  node('print').addEventListener('toggle',()=>{
+    if (node('print').open) fillPrintDefaults()
+  })
+  node('print').addEventListener('input',()=>{clearPrint();sync()})
+  node('print-preview').addEventListener('click',async()=>{
+    clearPrint()
+    const token=printInput
+    const name=node('print-name').value.trim(), track=node('print-track').value.trim(),clip=node('print-clip').value.trim()
+    const tail=node('print-tail')
+    if (!name || !track || !clip || !tail.checkValidity()) {
+      clearPrint('Enter a new track name, track ID, clip ID and a valid tail if needed.')
+      return
+    }
+    const result=await readSavedChannel(async(source,revision)=>{
+      const change={op:'print_audio_track',source:source.slice(6),name,track,clip,tail_samples:tail.value?tail.valueAsNumber:null}
+      return {change,report:await hooks.previewEdit(change,revision),revision}
+    },clearPrint)
+    if (!result || token!==printInput) return
+    const p=result.report
+    const sends=p.sends.map(send=>`${send.bus} · ${send.gain_db} dB${send.mute?' · muted':''}`).join(', ')
+    const details=[
+      `Clip samples ${p.start}–${p.end} (end exclusive), including ${p.tail_samples} tail samples.`,
+      `Output: ${p.output}.${sends?` Post-fader sends: ${sends}.`:''}`,
+      `Session end: ${p.session_end_before} → ${p.session_end_after} samples.`,
+      p.solo ? 'Solo moves to the print. The original track is muted and stays editable.'
+        : 'The original track will be muted and remain editable.',
+    ]
+    const plan=node('print-plan')
+    plan.replaceChildren(...details.map(text=>{
+      const row=document.createElement('li')
+      row.textContent=text
+      return row
+    }))
+    plan.hidden=false
+    node('print-status').textContent=`Preview for ${chosen().name}.`
+    printPreview=result
+    sync()
+  })
+  node('print-apply').addEventListener('click',async()=>{
+    const next=printPreview
+    if (!next || next.revision!==hooks.revision() || pending()) return
+    clearPrint()
+    await commit([next.change],undefined,'audio:'+next.change.track)
+  })
+  select.addEventListener('change',()=>{
+    clearStrip()
+    clearPrint()
+    for (const field of ['print-name','print-track','print-clip','print-tail']) node(field).value=''
+    if (node('print').open) fillPrintDefaults()
+    paint()
+  })
   lane.addEventListener('change',paint)
   node('playhead').addEventListener('click',()=>{node('key-frame').value=hooks.frame()})
   node('key-add').addEventListener('click',()=>{
@@ -550,7 +644,7 @@ function createAudioMixer(hooks) {
     commit(edits)
   })
   node('close').addEventListener('click',()=>dialog.close())
-  dialog.addEventListener('close',()=>{epoch++;busy=false;clearStrip();node('strip-file').value=''})
+  dialog.addEventListener('close',()=>{epoch++;busy=false;clearStrip();clearPrint();node('strip-file').value=''})
   return {
     open(){dialog.showModal();load()},
     close(){if(dialog.open)dialog.close()},
