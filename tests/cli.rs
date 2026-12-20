@@ -5931,6 +5931,147 @@ fn docs_docx_interchange_supports_files_pipes_and_format_override() {
 }
 
 #[test]
+fn sculpt_scene_primitives_are_guarded_editable_and_undoable() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("sculpt", args);
+    let project = workspace.0.join(PROJECT);
+    let scene = || sculpt(&["read-scene", PROJECT]);
+    let edit = |revision: &str, operations: Value| {
+        let payload = json!({"operations":operations}).to_string();
+        sculpt(&["edit-scene", PROJECT, &payload, "--if-revision", revision])
+    };
+    let translate = |x: f64, y: f64, z: f64| json!([[1, 0, 0, x], [0, 1, 0, y], [0, 0, 1, z]]);
+    assert_eq!(sculpt(&["new", PROJECT])["revision"], 0);
+    assert_eq!(scene()["objects"], json!([]));
+    assert!(sculpt(&["help"])["commands"]["read-scene"].is_string());
+    assert_eq!(
+        sculpt(&["describe", "edit-scene"])["options"][0]["required"],
+        true
+    );
+    let created = edit(
+        "0",
+        json!([
+            {"action":"create_primitive","id":"body","name":"Body","unit":"cm","primitive":{"kind":"box","width":200,"height":100,"depth":200},"local":translate(-3.0,0.0,0.0)},
+            {"action":"create_primitive","id":"orb","name":"Orb","primitive":{"kind":"sphere","diameter":2},"local":translate(3.0,0.0,0.0)},
+            {"action":"create_primitive","id":"base","name":"Base","primitive":{"kind":"plane","width":1,"depth":2},"local":translate(0.0,-2.0,0.0)},
+            {"action":"create_primitive","id":"cap","name":"Cap","unit":"mm","primitive":{"kind":"cylinder","diameter":1000,"height":500},"local":translate(0.0,3.0,0.0)}
+        ]),
+    );
+    let objects = created["scene"]["objects"].as_array().unwrap();
+    assert_eq!(created["revision"], 1);
+    assert_eq!(created["scene"]["active"], "body");
+    assert_eq!(created["scene"]["unit"], "m");
+    assert_eq!(
+        objects
+            .iter()
+            .map(|item| item["triangles"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![12, 960, 2, 128]
+    );
+    assert_eq!(
+        objects[0]["bounds"],
+        json!({"min":[-4.0,-0.5,-1.0],"max":[-2.0,0.5,1.0]})
+    );
+    assert_eq!(
+        sculpt(&["object-mesh", PROJECT, "orb"])["positions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        559
+    );
+    assert_eq!(scene()["objects"], created["scene"]["objects"]);
+    sculpt(&["undo", PROJECT, "--if-revision", "1"]);
+    assert_eq!(scene()["objects"], json!([]));
+    sculpt(&["redo", PROJECT, "--if-revision", "2"]);
+    assert_eq!(scene()["objects"], created["scene"]["objects"]);
+
+    let parent = json!([[0, -2, 0, -3], [1, 0, 0, 1], [0, 0, 0.5, 0]]);
+    let revised = edit(
+        "3",
+        json!([
+            {"action":"transform","id":"body","local":parent},
+            {"action":"reparent","id":"orb","parent":"body","keep_world":true},
+            {"action":"collect","id":"orb","collection":"Upper pieces"},
+            {"action":"select","id":"orb"}
+        ]),
+    );
+    assert_eq!(
+        revised["scene"]["objects"][0]["world"],
+        json!([
+            [0.0, -2.0, 0.0, -3.0],
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.5, 0.0]
+        ])
+    );
+    assert_eq!(revised["scene"]["objects"][1]["world"], objects[1]["world"]);
+    assert_eq!(revised["scene"]["objects"][1]["parent"], "body");
+    assert_eq!(revised["scene"]["objects"][1]["collection"], "Upper pieces");
+    assert_eq!(revised["scene"]["active"], "orb");
+    let before = fs::read(&project).unwrap();
+    let cycle = json!({"operations":[{"action":"rename","id":"orb","name":"Rejected"},{"action":"reparent","id":"body","parent":"orb"}]}).to_string();
+    fail(&["edit-scene", PROJECT, &cycle, "--if-revision", "4"]);
+    fail(&["edit-scene", PROJECT, &cycle, "--if-revision", "3"]);
+    fail(&["edit-scene", PROJECT, &cycle]);
+    assert_eq!(fs::read(&project).unwrap(), before);
+    let invalid = json!({"operations":[{"action":"create_primitive","id":"bad","name":"Bad","primitive":{"kind":"box","width":0,"height":1,"depth":1}}]}).to_string();
+    fail(&["edit-scene", PROJECT, &invalid, "--if-revision", "4"]);
+    assert_eq!(fs::read(&project).unwrap(), before);
+    sculpt(&["set-mesh", PROJECT, "--y", "0.25", "--if-revision", "4"]);
+    assert_eq!(
+        scene()["objects"][0]["world"],
+        revised["scene"]["objects"][0]["world"]
+    );
+    assert_eq!(scene()["objects"][1]["bounds"]["max"][1], 1.25);
+    let image = sculpt(&[
+        "render",
+        PROJECT,
+        "scene.png",
+        "--width",
+        "240",
+        "--height",
+        "120",
+        "--yaw",
+        "0",
+        "--pitch",
+        "0",
+    ]);
+    assert_eq!(image["projection"], "ortho");
+    let (_, _, pixels) = decode_rgba_png(&fs::read(workspace.0.join("scene.png")).unwrap());
+    let pixel = |x: usize, y: usize| &pixels[(y * 240 + x) * 4..(y * 240 + x) * 4 + 4];
+    assert_ne!(pixel(89, 60), pixel(155, 60));
+    assert_ne!(pixel(155, 60), pixel(0, 0));
+
+    fs::write(workspace.0.join("legacy.obj"), support::TRIANGLE_OBJ).unwrap();
+    sculpt(&["import", "legacy.json", "legacy.obj"]);
+    let old = fs::read(workspace.0.join("legacy.json")).unwrap();
+    let legacy = sculpt(&["read-scene", "legacy.json"]);
+    assert_eq!(legacy["active"], "object");
+    assert_eq!(legacy["objects"][0]["triangles"], 1);
+    assert_eq!(fs::read(workspace.0.join("legacy.json")).unwrap(), old);
+    assert!(
+        sculpt(&["inspect", "legacy.json"])
+            .get("sculpt_scene")
+            .is_none()
+    );
+    let duplicate =
+        json!({"operations":[{"action":"duplicate","source":"object","id":"copy","name":"Copy"}]})
+            .to_string();
+    sculpt(&[
+        "edit-scene",
+        "legacy.json",
+        &duplicate,
+        "--if-revision",
+        "0",
+    ]);
+    let legacy = sculpt(&["read-scene", "legacy.json"]);
+    assert_eq!(legacy["objects"][0]["asset"], legacy["objects"][1]["asset"]);
+    let stored: Value =
+        serde_json::from_slice(&fs::read(workspace.0.join("legacy.json")).unwrap()).unwrap();
+    assert_eq!(stored["mesh_assets"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn sculpt_cli_round_trips_evaluated_obj_and_shares_guarded_history() {
     let workspace = Workspace::new();
     let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);

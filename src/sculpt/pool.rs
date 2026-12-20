@@ -40,6 +40,22 @@ impl MeshAsset {
         ))
     }
 
+    pub(super) fn new_checked(mesh: Mesh) -> Result<(String, Self), String> {
+        if !(3..=MAX_VERTICES).contains(&mesh.positions.len())
+            || mesh.positions.len() != mesh.normals.len()
+            || mesh.positions.len() != mesh.uvs.len()
+            || !(1..=MAX_TRIANGLES).contains(&mesh.triangles.len())
+            || mesh.triangles.len() != mesh.material_indices.len()
+            || !(1..=MAX_MATERIALS).contains(&mesh.materials.len())
+            || mesh.materials.iter().any(|name| !material_name_valid(name))
+        {
+            return Err("invalid Sculpt mesh buffers".into());
+        }
+        let bytes = encode(&mesh);
+        let id = digest(&bytes);
+        Ok((id, Self::load(bytes)?))
+    }
+
     fn load(bytes: Vec<u8>) -> Result<Self, String> {
         let mesh = decode(&bytes)?;
         let (summary, material_tiles) = mesh.summarize()?;
@@ -124,20 +140,21 @@ impl MeshPool {
             .ok_or_else(|| format!("missing mesh asset {id:?}"))
     }
 
-    pub(crate) fn referenced_by(&self, sculpt: Option<&Sculpt>) -> Result<Self, String> {
-        let Some(sculpt) = sculpt else {
-            return Ok(Self::default());
-        };
-        let asset = self.get(&sculpt.asset)?;
-        let mut references = BTreeMap::from([(sculpt.asset.clone(), asset.clone())]);
-        if let Some(source) = &sculpt.bake_source {
-            references.insert(source.asset().into(), self.get(source.asset())?.clone());
+    pub(crate) fn referenced_by<'a>(
+        &self,
+        sculpt: impl IntoIterator<Item = &'a Sculpt>,
+    ) -> Result<Self, String> {
+        let mut references = BTreeMap::new();
+        for sculpt in sculpt {
+            references.insert(sculpt.asset.clone(), self.get(&sculpt.asset)?.clone());
+            if let Some(source) = &sculpt.bake_source {
+                references.insert(source.asset().into(), self.get(source.asset())?.clone());
+            }
         }
         Ok(Self(references))
     }
 
-    pub(crate) fn validate_loaded_state(&self, sculpt: Option<&mut Sculpt>) -> Result<(), String> {
-        let Some(sculpt) = sculpt else { return Ok(()) };
+    pub(crate) fn validate_loaded_state(&self, sculpt: &mut Sculpt) -> Result<(), String> {
         let asset = self.get(&sculpt.asset)?;
         sculpt.transform.validate()?;
         if let Some(source) = &sculpt.bake_source {

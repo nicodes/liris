@@ -513,6 +513,11 @@ pub(super) fn help() -> Value {
         "redacted_copy":"GET [PROJECT_PREFIX]/pdf-redacted.pdf?revision=N[&dpi=N]",
         "scope":crate::pdf_cli::help()
     });
+    help["sculpt_routes"]["scene"] = json!({
+        "state":"GET [PROJECT_PREFIX]/state → sculpt_scene",
+        "edit":"POST [PROJECT_PREFIX]/apply",
+        "example":{"revision":0,"changes":[{"op":"sculpt_scene","edit":{"operations":[{"action":"create_primitive","id":"base","name":"Base","primitive":{"kind":"plane","width":2,"depth":2}}]}}]}
+    });
     help["sculpt_routes"]["mesh_maps"] = crate::sculpt_cli::mesh_map_help();
     help["sculpt_routes"]["material_graph"] = material::help();
     help["sculpt_routes"]["material_sbs"] = sbs::help();
@@ -6649,6 +6654,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/video-episode-publication.js" => (
             include_bytes!("../studio/video-episode-publication.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/sculpt-scene.js" => (
+            include_bytes!("../studio/sculpt-scene.js"),
             "text/javascript; charset=utf-8",
         ),
         "/video-episode-graphics.js" => (

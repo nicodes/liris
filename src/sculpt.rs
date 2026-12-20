@@ -42,6 +42,8 @@ pub use texture::{
     is_valid_sculpt_material_name,
 };
 mod pool;
+pub mod scene;
+use pool::MeshAsset;
 mod uv;
 
 pub(crate) use pool::{MeshPool, MeshRecord};
@@ -277,6 +279,19 @@ fn deserialize_material_tiles<'de, D: serde::Deserializer<'de>>(
 }
 
 impl Sculpt {
+    fn from_asset(digest: String, asset: &MeshAsset) -> Self {
+        Self {
+            asset: digest,
+            transform: MeshTransform::default(),
+            summary: (*asset.summary).clone(),
+            bake_source: None,
+            material_tiles: Some(Arc::clone(&asset.material_tiles)),
+            textures: Vec::new(),
+            mesh_maps: Vec::new(),
+            material_colors: Vec::new(),
+        }
+    }
+
     fn validate_material_colors(&self) -> Result<(), String> {
         if !self.material_colors.is_empty()
             && (self.material_colors.len() != self.summary.materials.len()
@@ -298,14 +313,14 @@ impl Sculpt {
 }
 
 #[derive(Debug)]
-struct Mesh {
-    positions: Vec<Point>,
-    normals: Vec<Point>,
-    uvs: Vec<Uv>,
-    triangles: Vec<[u32; 3]>,
-    material_indices: Vec<u32>,
-    materials: Vec<String>,
-    uv_generated: bool,
+pub struct Mesh {
+    pub positions: Vec<Point>,
+    pub normals: Vec<Point>,
+    pub uvs: Vec<Uv>,
+    pub triangles: Vec<[u32; 3]>,
+    pub material_indices: Vec<u32>,
+    pub materials: Vec<String>,
+    pub uv_generated: bool,
 }
 
 impl Mesh {
@@ -408,16 +423,7 @@ impl Document {
             return Err("project already contains a Sculpt mesh".into());
         }
         let ObjPlacement { asset, digest } = placement;
-        self.sculpt = Some(Sculpt {
-            asset: digest.clone(),
-            transform: MeshTransform::default(),
-            summary: (*asset.summary).clone(),
-            bake_source: None,
-            material_tiles: Some(Arc::clone(&asset.material_tiles)),
-            textures: Vec::new(),
-            mesh_maps: Vec::new(),
-            material_colors: Vec::new(),
-        });
+        self.sculpt = Some(Sculpt::from_asset(digest.clone(), &asset));
         self.mesh_assets.0.insert(digest, asset);
         Ok(())
     }
@@ -433,6 +439,15 @@ impl Document {
     }
 
     pub(super) fn remove_mesh(&mut self) -> Result<(), String> {
+        if self.sculpt_scene.is_some() {
+            let id = self
+                .active_sculpt_object()
+                .ok_or("document has no Sculpt mesh")?
+                .to_owned();
+            return self.edit_sculpt_scene(scene::SceneEdit {
+                operations: vec![scene::SceneOperation::Remove { id }],
+            });
+        }
         self.sculpt.take().ok_or("document has no Sculpt mesh")?;
         Ok(())
     }

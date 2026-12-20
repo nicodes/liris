@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::super::{
-    Document, EvaluatedMesh, Point, SculptMeshMap, Uv,
+    Document, EvaluatedMesh, Point, Sculpt, SculptMeshMap, Uv,
     texture::{Channel, Texture},
 };
 use super::{View, material::Lighting};
@@ -46,17 +46,15 @@ pub(in crate::sculpt) struct Image {
 impl Sampler {
     pub(super) fn load(
         document: &Document,
+        sculpt: &Sculpt,
         mesh: &EvaluatedMesh<'_>,
         view: View,
     ) -> Result<Self, String> {
         let mut sampler = Self::default();
-        let Some(sculpt) = document.sculpt.as_ref() else {
-            return Ok(sampler);
-        };
+        sampler.slots.resize_with(mesh.materials.len(), Vec::new);
         if sculpt.textures.is_empty() && (view != View::Material || sculpt.mesh_maps.is_empty()) {
             return Ok(sampler);
         }
-        sampler.slots.resize_with(mesh.materials.len(), Vec::new);
         let mut decoded = HashMap::new();
         for texture in &sculpt.textures {
             let material = mesh
@@ -144,6 +142,18 @@ impl Sampler {
             slots.sort_unstable_by_key(|slot| slot.tile);
         }
         Ok(sampler)
+    }
+
+    pub(super) fn append(&mut self, mut other: Self) {
+        let image_offset = self.images.len();
+        let map_offset = self.maps.len();
+        for slot in other.slots.iter_mut().flatten() {
+            slot.color = slot.color.map(|index| index + image_offset);
+            slot.maps = slot.maps.map(|index| index.map(|index| index + map_offset));
+        }
+        self.images.append(&mut other.images);
+        self.maps.append(&mut other.maps);
+        self.slots.append(&mut other.slots);
     }
 
     pub(super) fn has_material(&self, material: usize) -> bool {

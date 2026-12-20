@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 852c17ea2324ad16d15a30a8fcf0ace85d38d7354982dca0fad4cc36251d9813 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e10d58f7c69f1e726c1bbd37c963c60e042b6fbb9ed9567209cca5232a0bc99f -->
 
 # Liris
 
@@ -3716,9 +3716,25 @@ liris sculpt remove-mesh lake.json
 liris sculpt undo lake.json
 ```
 
-Each project holds one mesh. Remove it before placing another. Use `-` for OBJ input or output on standard streams. Export writes triangles with the saved transform applied. Material names are preserved. OBJ import ignores external material libraries and linked images. Assign PNG textures explicitly. Missing UVs receive a generated projection. The overlap percentage is an estimate and can be unavailable for very complex or degenerate UVs.
+The OBJ placement command requires a project without a mesh. To add more objects, use the scene editor. Use `-` for OBJ input or output on standard streams. Export writes triangles with the saved transform applied. Material names are preserved. OBJ import ignores external material libraries and linked images. Assign PNG textures explicitly. Missing UVs receive a generated projection. The overlap percentage is an estimate and can be unavailable for very complex or degenerate UVs.
 
 OBJ input and output are limited to 8 MiB each. Use triangles or convex polygons with at most 64 corners. The mesh limits are 80,000 vertices after splitting seams, 120,000 triangles and 256 material names. A triangulated export can be larger than its input.
+
+### Build a scene from primitives
+
+In Sculpt, open **Scene**. Name each part, enter its dimensions and choose **Queue primitive**. Use **Apply primitives** to commit the group as one edit. Select an object to rename it, assign a collection or choose a parent. Leave **Keep world transform when reparenting** checked to preserve its placement.
+
+This little display stand has a 20 cm ball resting on a 10 cm plinth. The final edit attaches the ball to the plinth, so moving the plinth carries the ball with it.
+
+```sh
+liris sculpt new stand.json
+liris sculpt edit-scene stand.json '{"operations":[{"action":"create_primitive","id":"base","name":"Plinth","unit":"cm","primitive":{"kind":"box","width":32,"height":10,"depth":32}},{"action":"create_primitive","id":"ball","name":"Ball","unit":"cm","primitive":{"kind":"sphere","diameter":20},"local":[[1,0,0,0],[0,1,0,0.15],[0,0,1,0]]}]}' --if-revision 0
+liris sculpt edit-scene stand.json '{"operations":[{"action":"reparent","id":"ball","parent":"base","keep_world":true},{"action":"collect","id":"ball","collection":"Display"}]}' --if-revision 1
+liris sculpt read-scene stand.json
+liris sculpt render stand.json stand.png --if-revision 2 --projection perspective --yaw 24 --pitch 12
+```
+
+Use the IDs from `read-scene` for subsequent edits. Its `local` matrix acts relative to the parent and `world` includes the full chain. Translations in both matrices use meters, even when the primitive dimensions use centimeters. Pass `-` in place of the edit to read JSON from standard input.
 
 ### Render a mesh preview
 

@@ -2871,6 +2871,11 @@ fn studio_obj_routes_share_revisioned_meshes_with_cli() {
     assert!(help.status.success());
     let help = serde_json::from_slice::<Value>(&help.stdout).unwrap();
     assert_eq!(
+        help["sculpt_routes"]["scene"]["edit"],
+        "POST [PROJECT_PREFIX]/apply"
+    );
+    assert!(help["docs_routes"].get("sculpt_routes").is_none());
+    assert_eq!(
         help["sculpt_routes"]["maximum_upload_bytes"],
         8 * 1024 * 1024
     );

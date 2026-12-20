@@ -172,6 +172,10 @@ dialog button{background:#ffffff0d}
   #inspector .mobile{display:inline-flex}
   #stage{--pad:24px}
 }
+@container (max-width:760px){
+  #editor[data-workspace="sculpt"] .bar .brand{flex:none}
+  #editor[data-workspace="sculpt"] .bar .progress span{display:none}
+}
 @container (max-width:640px){
   #inspector{position:absolute;right:10px;top:6px;bottom:12px;z-index:5;border:1px solid var(--line);border-radius:8px;box-shadow:0 4px 12px #0003}
   #inspector:not(.show){display:none}
@@ -674,7 +678,11 @@ dialog button{background:#ffffff0d}
 }
 
 #sculpt-stage{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;background:#151920;isolation:isolate}
-.sculpt-bar{min-height:49px;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 13px;border-bottom:1px solid #363b45;background:#20242d}
+.sculpt-bar{min-height:49px;display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:6px;padding:7px 13px;border-bottom:1px solid #363b45;background:#20242d}
+.sculpt-bar>button,.sculpt-bar>.ctrl,.sculpt-bar>.sculpt-modes,#sculpt-material-view{flex:none;max-width:100%}
+.sculpt-bar>button{min-height:30px;white-space:nowrap}
+.sculpt-bar>.ctrl{flex-wrap:wrap}
+.sculpt-bar>.ctrl button{flex:none;white-space:nowrap}
 .sculpt-modes{display:inline-flex;align-items:center;padding:2px;gap:2px;border-radius:7px;background:#141820}
 .sculpt-modes button{padding:6px 10px;font-weight:550;color:#b1bbca}
 .sculpt-modes button[aria-pressed="true"]{background:#354457;color:#e5f3ff}
@@ -4493,3 +4501,14 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #episode-render-package-form label { min-width: 0; }
 #episode-render-package-form label :is(input, select) { min-height: 2.15rem; width: 16rem; max-width: 100%; }
 #episode-render-package-report { overflow-wrap: anywhere; margin-top: .65rem; }
+
+#sculpt-scene-dialog h3{margin:14px 0 2px;font-size:14px}
+#sculpt-scene-dialog fieldset{margin:8px 0 0;padding:5px 8px 8px;border:1px solid #454e5a}
+#sculpt-scene-dialog fieldset label{margin-top:0}
+.sculpt-scene-coordinates{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+#sculpt-scene-dialog .sculpt-scene-check{display:flex;align-items:center;gap:6px}
+#sculpt-scene-dialog .sculpt-scene-check input{width:auto}
+#sculpt-scene-status{overflow-wrap:anywhere}
+
+.sculpt-scene-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#sculpt-scene-dialog .sculpt-scene-heading h2{margin:0}

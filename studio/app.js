@@ -1142,6 +1142,7 @@ function mount() {
   $('#open-obj-file').addEventListener('change', event => importSculptMesh(event, false))
   $('#place-obj-file').addEventListener('change', event => importSculptMesh(event, true))
   setupSculptViewport()
+  SculptSceneStudio.setup()
   attachFinderOpener()
   Drafting.mount({
     snapshot: () => doc,
@@ -26364,6 +26365,7 @@ function sculptStage() {
   return `<section id="sculpt-stage" aria-label="Sculpt workspace" tabindex="-1" hidden>
     <header class="sculpt-bar">
       <button type="button" id="sculpt-open-drafting" data-action="sculpt-drafting">Drafting</button>
+      <button type="button" popovertarget="sculpt-scene-dialog" aria-haspopup="dialog">Scene</button>
       <button type="button" id="sculpt-open-material" data-open-material-graph>Material graph</button>
       <button type="button" id="stencil-open" aria-haspopup="dialog">Stencil</button>
       <div class="sculpt-modes" role="group" aria-label="Viewport display">
@@ -26399,6 +26401,7 @@ function sculptStage() {
         ${icon('boxes')}<h2>No mesh in this project</h2>
         <p>Open an OBJ or GLB as a new project, or place it in this project.</p>
         <div class="sculpt-empty-actions">
+          <button type="button" popovertarget="sculpt-scene-dialog" aria-haspopup="dialog">Add primitives</button>
           <button type="button" data-action="sculpt-open">${icon('folder-open')}Open mesh…</button>
           <button type="button" class="cta" data-action="sculpt-place">${icon('plus')}Place mesh…</button>
         </div>
@@ -26417,6 +26420,7 @@ function sculptStage() {
       </div>
     </div>
     <p class="sculpt-error" id="sculpt-error" role="alert" hidden></p>
+    ${SculptSceneStudio.markup()}
     <section id="sculpt-cameras" class="sculpt-camera-panel" popover role="dialog" aria-labelledby="sculpt-cameras-title">
       <h2 id="sculpt-cameras-title">Cameras</h2>
       <div class="sculpt-camera-actions" role="group" aria-label="Quick views">
@@ -28548,6 +28552,7 @@ function syncSculptStage() {
   }
   syncSculptTextureEditor()
   syncSculptBake()
+  SculptSceneStudio.sync()
   const mesh = doc.sculpt
   $('#sculpt-model-settings').disabled = !mesh
   for (const [selector, label] of [
@@ -28595,7 +28600,14 @@ async function loadSculptGeometry(retry = false) {
   if (mode !== 'sculpt') return
   const mesh = doc.sculpt, key = meshKey(mesh), revision = doc.revision
   if (sculptLoad && !retry && sculptLoad.key === key && sculptLoad.revision === revision) return
-  if (sculptGeometry?.key === key && !retry) return
+  if (sculptGeometry?.key === key && !retry) {
+    if (sculptGeometry.revision !== revision) {
+      sculptGeometry.revision = revision
+      frameSculptMesh()
+      syncSculptStage()
+    }
+    return
+  }
   sculptLoad?.controller.abort()
   sculptLoad = null
   sculptGeometry = null
@@ -28607,7 +28619,7 @@ async function loadSculptGeometry(retry = false) {
   try {
     const data = await request(`${projectPrefix}/mesh.json?revision=${revision}`, {signal: controller.signal})
     if (controller.signal.aborted || mode !== 'sculpt' || key !== meshKey(doc.sculpt)) return
-    sculptGeometry = {data, key, asset: mesh.asset}
+    sculptGeometry = {data, key, asset: mesh.asset, revision}
     if (mesh.asset !== sculptFrameAsset || !sculptFrame) fitSculpt(true)
     else frameSculptMesh()
     syncSculptStage()
@@ -28627,7 +28639,7 @@ function leaveSculpt() {
   sculptLoad = null
   sculptDownload?.abort()
   sculptModelMessage=''
-  for (const selector of ['#sculpt-png-export','#sculpt-model-export','#sculpt-cameras']) {
+  for (const selector of ['#sculpt-png-export','#sculpt-model-export','#sculpt-cameras','#sculpt-scene-dialog']) {
     const popover=$(selector)
     if (popover.matches(':popover-open')) popover.hidePopover()
   }
@@ -28860,7 +28872,12 @@ const meshAxes = () => {
 const meshLights = [[.436, .873, .218], [-.845, .507, .169], [.183, .365, -.913]]
 
 function frameSculptMesh() {
-  const {min, max} = sculptGeometry.data.bounds
+  const objects = doc.sculpt_scene?.objects
+  const useScene = objects?.length && sculptView !== 'uv' && !sculptDraft
+  const {min, max} = useScene ? {
+    min: [0, 1, 2].map(axis => Math.min(...objects.map(object => object.bounds.min[axis]))),
+    max: [0, 1, 2].map(axis => Math.max(...objects.map(object => object.bounds.max[axis]))),
+  } : sculptGeometry.data.bounds
   const center = max.map((value, i) => value / 2 + min[i] / 2)
   const radius = Math.hypot(...max.map((value, i) => value / 2 - min[i] / 2)) || 1
   sculptFrame = {center, radius, floor: (min[1] - center[1]) / radius}
@@ -29125,7 +29142,7 @@ function requestSculptNativeFrame(width, height) {
 async function fetchSculptNativeFrame(key, revision, controller) {
   const {signal}=controller, view=new URLSearchParams(key).get('view')
   const current=()=>!signal.aborted && mode==='sculpt' && doc.revision===revision &&
-    sculptNativeRequest?.controller===controller && sculptView===view && !(sculptDraft && nativeSculptMaterialView(view))
+    sculptNativeRequest?.controller===controller && sculptView===view && !(sculptDraft && (doc.sculpt_scene || nativeSculptMaterialView(view)))
   try {
     const response=await fetchSculptRender(`${projectPrefix}/sculpt.png?${key}`,signal,current)
     if (response.status===409) throw Error('Project changed. Retry the preview.')
@@ -29449,13 +29466,15 @@ function renderSculpt() {
   const view = $('#sculpt-viewport'), axis = $('#sculpt-axis')
   if (view.hidden || !sculptFrame) return
   const uv = sculptView === 'uv', glCanvas = $('#sculpt-gl'), cpuCanvas = $('#sculpt-cpu')
-  const material=nativeSculptMaterialView(sculptView), draftBlocked=material && Boolean(sculptDraft)
+  const material=nativeSculptMaterialView(sculptView)
+  const scene = Boolean(doc.sculpt_scene?.objects.length) && !uv
+  const draftBlocked = (scene || material) && Boolean(sculptDraft)
   if (!uv && !material && sculptGpu === undefined) sculptGpu = sculptGL(glCanvas)
-  const textures = !uv && !material && sculptView !== 'wire' ? sculptTextures() : []
+  const textures = !scene && !uv && !material && sculptView !== 'wire' ? sculptTextures() : []
   const atlas = sculptGpu && textures.length ? sculptAtlas(sculptGpu, textures) : null
   if (!sculptTextures().length) clearSculptAtlas(sculptGpu)
   const waiting = atlas?.phase === 'loading'
-  const native = material || textures.length && (!sculptGpu || atlas?.phase === 'fallback')
+  const native = scene || material || textures.length && (!sculptGpu || atlas?.phase === 'fallback')
   const gpu = !uv && !waiting && !native && sculptGpu
   glCanvas.hidden = !gpu
   cpuCanvas.hidden = Boolean(gpu)
@@ -29500,7 +29519,7 @@ function renderSculpt() {
   $('#sculpt-native-retry').hidden=!failed || draftBlocked
   if (draftBlocked) status='Apply or discard transform edits to preview this view'
   else if (waiting) status = 'Loading textures…'
-  else if (native) status = sculptNativeFrame?.key === nativeKey ? (material?sculptViewNames[sculptView]+' preview':'Native texture preview')
+  else if (native) status = sculptNativeFrame?.key === nativeKey ? (scene?'Scene preview':material?sculptViewNames[sculptView]+' preview':'Native texture preview')
     : failed ? failed.message : sculptPngDownload ? 'Rendering download…' : 'Rendering preview…'
   else if (!uv && !gpu) status = sampled ? 'Simplified preview' : 'Software preview'
   const hintText = status ? `${message} · ${status}` : message

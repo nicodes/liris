@@ -636,6 +636,18 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 example.into(),
             )
         }
+        "new" | "read-scene" if workspace == Workspace::Sculpt => {
+            (vec![], vec![], "", "scene.json".into())
+        }
+        "edit-scene" if workspace == Workspace::Sculpt => (
+            vec![argument("edit", "scene-edit-json-or-stdin", true)],
+            vec![],
+            "EDIT_JSON_OR_DASH --if-revision REVISION",
+            "scene.json - --if-revision 0".into(),
+        ),
+        "object-mesh" if workspace == Workspace::Sculpt => (
+            vec![argument("id", "sculpt-object-id", true)], vec![], "ID", "scene.json object".into()
+        ),
         "inspect" | "mesh" | "remove-mesh" | "read-cameras" if workspace == Workspace::Sculpt => {
             (vec![], vec![], "", "scene.json".into())
         }
@@ -2216,7 +2228,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         options.push(option(
             "if-revision",
             "nonnegative-integer",
-            matches!(verb, "preview-repair" | "show-pivot-details"),
+            matches!(verb, "preview-repair" | "show-pivot-details" | "edit-scene"),
         ));
     }
     let example = format!("liris {namespace} {verb} {example}");
@@ -2750,6 +2762,21 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             );
             description["file_response"] =
                 json!(["revision", "output", "bytes", "material", "tile"]);
+        }
+        "read-scene" | "edit-scene" | "object-mesh" if workspace == Workspace::Sculpt => {
+            description["scene"] = json!({
+                "units": "m",
+                "transform": "3×4 row-major affine matrix acting on column vectors",
+                "legacy_object": "object",
+                "studio": "POST [PROJECT_PREFIX]/apply with revision and a sculpt_scene change",
+                "operations": ["create_primitive", "duplicate", "select", "rename", "collect", "transform", "reparent", "remove"],
+                "primitive_example": {
+                    "operations": [
+                        {"action":"create_primitive","id":"base","name":"Base","unit":"cm","primitive":{"kind":"box","width":40,"height":15,"depth":30}},
+                        {"action":"create_primitive","id":"top","name":"Top","unit":"cm","primitive":{"kind":"sphere","diameter":20},"local":[[1,0,0,0],[0,1,0,0.175],[0,0,1,0]]}
+                    ]
+                }
+            });
         }
         "set-mesh" => {
             description["behavior"] = json!(
@@ -3761,6 +3788,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     json!("trace_stencil"),
                     json!("edit_stencil"),
                     json!("sculpt_camera"),
+                    json!("sculpt_scene"),
                 ]);
                 description["stencil"] = stencil_cli::help();
             }
@@ -4333,6 +4361,16 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
     let mut v = match (op, a) {
         (op, args) if video::compositions::is_edit(op) => video::compositions::edit(op, args)?,
         (op, args) if video::symbols::is_edit(op) => video::symbols::edit(op, args)?,
+        ("edit-scene", [source]) if workspace == Workspace::Sculpt => {
+            let input = if source == "-" {
+                data(std::io::stdin().lock())?
+            } else {
+                source.as_bytes().to_vec()
+            };
+            let edit: liris::sculpt_scene::SceneEdit =
+                serde_json::from_slice(&input).map_err(|error| error.to_string())?;
+            return Ok(vec![json!({"op":"sculpt_scene","edit":edit})]);
+        }
         ("apply", [source]) => {
             let input = if source == "-" {
                 data(std::io::stdin().lock())?
@@ -5011,6 +5049,23 @@ fn read_snapshot(
         } else {
             audio::bounce(&snapshot, args)
         };
+    }
+    if workspace == Workspace::Sculpt && op == "read-scene" {
+        if !args.is_empty() {
+            return Err("Expected liris sculpt read-scene PROJECT".into());
+        }
+        let mut report = json!(snapshot.document.inspect_sculpt_scene()?);
+        report["revision"] = json!(revision);
+        return Ok(Some(report));
+    }
+    if workspace == Workspace::Sculpt && op == "object-mesh" {
+        let [id] = args else {
+            return Err("Expected liris sculpt object-mesh PROJECT ID".into());
+        };
+        let mut mesh = json!(snapshot.document.sculpt_object_mesh(id)?);
+        mesh["object"] = json!(id);
+        mesh["revision"] = json!(revision);
+        return Ok(Some(mesh));
     }
     if op == "mesh" {
         if !args.is_empty() {
@@ -5824,6 +5879,8 @@ fn run() -> Result<Option<Value>> {
             | "export"
             | "export-texture"
             | "mesh"
+            | "read-scene"
+            | "object-mesh"
             | "render"
             | "sample"
             | "bounce"
@@ -5842,7 +5899,10 @@ fn run() -> Result<Option<Value>> {
         let mut report = None;
         let document = if op == "new" && workspace == Workspace::Docs {
             docs_cli::new(args)?
-        } else if op == "new" && workspace == Workspace::Audio && args.is_empty() {
+        } else if op == "new"
+            && matches!(workspace, Workspace::Audio | Workspace::Sculpt)
+            && args.is_empty()
+        {
             Document::new(1920, 1080)?
         } else if op == "new" && workspace == Workspace::Photo {
             photo::new_document(&project, args)?
@@ -5988,6 +6048,9 @@ fn run() -> Result<Option<Value>> {
             _ => read_snapshot(workspace, &op, args, snapshot),
         };
     }
+    if workspace == Workspace::Sculpt && op == "edit-scene" && expected.is_none() {
+        return Err("liris sculpt edit-scene requires --if-revision".into());
+    }
     let removed_slide_links = if workspace == Workspace::Docs
         && op == "remove-slide"
         && let [id] = args
@@ -6062,6 +6125,9 @@ fn run() -> Result<Option<Value>> {
     }
     if let Some(count) = removed_slide_links {
         result["removed_slide_links"] = json!(count);
+    }
+    if workspace == Workspace::Sculpt && op == "edit-scene" {
+        result["scene"] = json!(saved.document.inspect_sculpt_scene()?);
     }
     if workspace == Workspace::Docs
         && matches!(

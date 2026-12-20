@@ -557,7 +557,10 @@ fn cache_insert(key: [u8; 32]) {
     }
 }
 
-pub(crate) fn validate_composites(sculpt: Option<&Sculpt>, assets: &Assets) -> Result<(), String> {
+pub(crate) fn validate_composites<'a>(
+    sculpt: impl IntoIterator<Item = &'a Sculpt>,
+    assets: &Assets,
+) -> Result<(), String> {
     for texture in sculpt.into_iter().flat_map(Sculpt::texture_references) {
         let Some(stack) = &texture.layers else {
             continue;

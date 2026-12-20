@@ -1,7 +1,7 @@
 use crate::png_render::encode_png;
 
 use super::camera::{self, Pose, Projection};
-use super::{Document, EvaluatedMesh, Point, dot};
+use super::{Bounds, Document, EvaluatedMesh, Point, dot};
 
 mod material;
 mod raster;
@@ -186,27 +186,44 @@ impl Document {
             .map(|name| self.camera_pose(name))
             .transpose()?;
         let mut config = options.config(saved)?;
-        let mesh = self.evaluated_mesh()?;
-        if !matches!(config.view, View::Wire | View::Uv) {
-            config.textures = Sampler::load(self, &mesh, config.view)?;
-        }
-        if config.view == View::Material {
-            config.textures.lighting = Some(Box::new(material::Lighting::new(&config)));
-        }
         let pixels = if config.view == View::Uv {
-            rasterize(&uv_segments(&mesh, &config), &config)?
+            rasterize(&uv_segments(&self.evaluated_mesh()?, &config), &config)?
         } else {
-            rasterize(&surface_triangles(&mesh, &config), &config)?
+            let objects = self.evaluated_sculpt_scene()?;
+            let bounds = Bounds::of(
+                objects
+                    .iter()
+                    .flat_map(|(_, mesh)| [mesh.bounds.min, mesh.bounds.max]),
+            )?;
+            if config.view == View::Material {
+                config.textures.lighting = Some(Box::new(material::Lighting::new(&config)));
+            }
+            let mut offset = 0;
+            let mut surfaces = Vec::new();
+            for (sculpt, mesh) in &objects {
+                if config.view != View::Wire {
+                    config
+                        .textures
+                        .append(Sampler::load(self, sculpt, mesh, config.view)?);
+                }
+                surfaces.extend(surface_triangles(mesh, bounds, offset, &config));
+                offset += mesh.materials.len();
+            }
+            rasterize(&surfaces, &config)?
         };
         let png = encode_png(config.width, config.height, pixels)?;
         Ok((png, config.projection.as_str()))
     }
 }
 
-fn surface_triangles(mesh: &EvaluatedMesh<'_>, config: &Config) -> Vec<Triangle> {
-    let center = mesh.bounds.center();
-    let half: Point =
-        std::array::from_fn(|axis| mesh.bounds.max[axis] * 0.5 - mesh.bounds.min[axis] * 0.5);
+fn surface_triangles(
+    mesh: &EvaluatedMesh<'_>,
+    bounds: Bounds,
+    material_offset: usize,
+    config: &Config,
+) -> Vec<Triangle> {
+    let center = bounds.center();
+    let half: Point = std::array::from_fn(|axis| bounds.max[axis] * 0.5 - bounds.min[axis] * 0.5);
     let radius = half[0].hypot(half[1]).hypot(half[2]);
     let radius = if radius > 0.0 { radius } else { 1.0 };
     let (sy, cy) = config.yaw.sin_cos();
@@ -253,6 +270,7 @@ fn surface_triangles(mesh: &EvaluatedMesh<'_>, config: &Config) -> Vec<Triangle>
         .iter()
         .zip(mesh.material_indices)
         .filter_map(|(&indices, &material)| {
+            let slot = material_offset + material as usize;
             let mut triangle = Triangle::new(
                 indices.map(|index| vertices[index as usize]),
                 if config.view == View::Material {
@@ -261,14 +279,20 @@ fn surface_triangles(mesh: &EvaluatedMesh<'_>, config: &Config) -> Vec<Triangle>
                         .copied()
                         .flatten()
                         .unwrap_or_else(|| {
-                            COLORS[material as usize % COLORS.len()].map(super::glb::srgb_to_linear)
+                            COLORS[slot % COLORS.len()].map(super::glb::srgb_to_linear)
                         })
                 } else {
-                    mesh.material_srgb(material as usize)
+                    mesh.material_colors
+                        .get(material as usize)
+                        .copied()
+                        .flatten()
+                        .map_or(COLORS[slot % COLORS.len()], |color| {
+                            color.map(super::glb::linear_to_srgb)
+                        })
                 },
-                material as usize,
+                slot,
             )?;
-            if config.view == View::Material && config.textures.has_normal_map(material as usize) {
+            if config.view == View::Material && config.textures.has_normal_map(slot) {
                 triangle.tangents = super::bake::TangentFrame::new(
                     indices.map(|index| mesh.positions[index as usize]),
                     indices.map(|index| mesh.uvs[index as usize]),

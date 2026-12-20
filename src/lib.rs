@@ -267,6 +267,7 @@ pub use raster::{
     PhotoXmpEdit, PhotoXmpScope, SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS,
     SEQUENCE_MIN_FRAMES,
 };
+pub use sculpt::scene as sculpt_scene;
 pub use sculpt::{
     GLB_MAX_BYTES, GlbPlacement, MeshMapPlacement, OBJ_IMPORT_MAX_BYTES, ObjPlacement,
     SCULPT_BAKE_DEFAULT_RAYS, SCULPT_BAKE_DEFAULT_SIZE, SCULPT_BAKE_DETAIL_DEFAULT_DISTANCE,
@@ -372,6 +373,7 @@ pub struct Document {
     pdf: Option<Arc<Pdf>>,
     pdf_assets: PdfPool,
     sculpt: Option<Sculpt>,
+    sculpt_scene: Option<Arc<sculpt_scene::Scene>>,
     sculpt_cameras: Vec<sculpt::camera::NamedCamera>,
     sketch: Option<Arc<Sketch>>,
     stencil: Option<Arc<Stencil>>,
@@ -466,6 +468,8 @@ struct DocumentData {
     pdf_assets: Vec<PdfRecord>,
     #[serde(default, deserialize_with = "present")]
     sculpt: Option<Sculpt>,
+    #[serde(default, deserialize_with = "present")]
+    sculpt_scene: Option<sculpt_scene::Scene>,
     #[serde(default)]
     sculpt_cameras: Vec<sculpt::camera::NamedCamera>,
     #[serde(default, deserialize_with = "present")]
@@ -565,20 +569,46 @@ impl DocumentData {
             return Err("Unresolved recording transcript references".into());
         }
         let mut data = self;
+        if let Some(scene) = &data.sculpt_scene {
+            scene.validate(data.sculpt.as_ref())?;
+        }
         let mut assets = stores.assets.referenced_by(
             data.layers
                 .iter()
                 .chain(data.symbols.iter().flat_map(SymbolLibrary::layers)),
-            data.sculpt.as_ref(),
+            data.sculpt.iter().chain(
+                data.sculpt_scene
+                    .iter()
+                    .flat_map(sculpt_scene::Scene::parked),
+            ),
             &data.photo_library,
         )?;
         if let Some(episode) = &data.episode {
             assets.retain_episode_images(stores.assets, episode.product_images())?;
         }
         let audio_assets = stores.audio_assets.referenced_by(data.audio.as_ref())?;
-        let mesh_assets = stores.mesh_assets.referenced_by(data.sculpt.as_ref())?;
-        mesh_assets.validate_loaded_state(data.sculpt.as_mut())?;
-        sculpt::texture::validate_composites(data.sculpt.as_ref(), &assets)?;
+        let mesh_assets = stores.mesh_assets.referenced_by(
+            data.sculpt.iter().chain(
+                data.sculpt_scene
+                    .iter()
+                    .flat_map(sculpt_scene::Scene::parked),
+            ),
+        )?;
+        for sculpt in data.sculpt.iter_mut().chain(
+            data.sculpt_scene
+                .iter_mut()
+                .flat_map(sculpt_scene::Scene::parked_mut),
+        ) {
+            mesh_assets.validate_loaded_state(sculpt)?;
+        }
+        sculpt::texture::validate_composites(
+            data.sculpt.iter().chain(
+                data.sculpt_scene
+                    .iter()
+                    .flat_map(sculpt_scene::Scene::parked),
+            ),
+            &assets,
+        )?;
         let mut font_assets = stores.font_assets.referenced_by(
             &data.layers,
             &data.font_collections,
@@ -643,6 +673,7 @@ impl DocumentData {
             pdf: data.pdf.map(Arc::new),
             pdf_assets,
             sculpt: data.sculpt,
+            sculpt_scene: data.sculpt_scene.map(Arc::new),
             sculpt_cameras: data.sculpt_cameras,
             sketch: data.sketch.map(Arc::new),
             stencil: data.stencil.map(Arc::new),
@@ -750,6 +781,8 @@ struct DocumentView<'a> {
     pdf_assets: Option<&'a PdfPool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sculpt: Option<&'a Sculpt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sculpt_scene: Option<&'a sculpt_scene::Scene>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     sculpt_cameras: &'a Vec<sculpt::camera::NamedCamera>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1369,6 +1402,9 @@ enum Change {
         theme: docs::SlideTheme,
     },
     SetMesh(MeshPatch),
+    SculptScene {
+        edit: sculpt_scene::SceneEdit,
+    },
     RemoveMesh {},
     SculptCamera {
         edit: sculpt::camera::CameraEdit,
@@ -1937,6 +1973,7 @@ impl Change {
             | Self::EditSlideAv { .. }
             | Self::SetSlideTheme { .. }
             | Self::SetMesh(..)
+            | Self::SculptScene { .. }
             | Self::RemoveMesh {}
             | Self::SculptCamera { .. }
             | Self::CreateTexture(_)
@@ -2083,6 +2120,7 @@ impl Document {
             pdf: None,
             pdf_assets: Vec::new(),
             sculpt: None,
+            sculpt_scene: None,
             sculpt_cameras: Vec::new(),
             sketch: None,
             stencil: None,
@@ -2360,7 +2398,7 @@ impl Document {
             .referenced_by(candidate.audio.as_ref())?;
         candidate.mesh_assets = candidate
             .mesh_assets
-            .referenced_by(candidate.sculpt.as_ref())?;
+            .referenced_by(candidate.sculpt_states())?;
         candidate.validate_typography_budget()?;
         let mut font_assets = candidate.font_assets.referenced_by(
             &candidate.layers,
@@ -2376,6 +2414,7 @@ impl Document {
         }
         candidate.font_assets = font_assets;
         candidate.validate_publication_wrap_flow()?;
+        candidate.validate_sculpt_scene()?;
         if !candidate.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
         }
@@ -2434,6 +2473,7 @@ impl Document {
             pdf: self.pdf.as_deref(),
             pdf_assets: (include_assets && !self.pdf_assets.is_empty()).then_some(&self.pdf_assets),
             sculpt: self.sculpt.as_ref(),
+            sculpt_scene: self.sculpt_scene.as_deref(),
             sculpt_cameras: &self.sculpt_cameras,
             sketch: self.sketch.as_deref(),
             stencil: self.stencil.as_deref(),
@@ -2471,6 +2511,7 @@ impl Document {
         let mut view = self.view(false);
         view.recordings.clear();
         view.inspection = None;
+        view.sculpt_scene = None;
         let mut state = serde_json::to_value(view).expect("valid documents are JSON serializable");
         if !self.recordings.is_empty() {
             state["recordings"] = Value::Array(
@@ -2524,6 +2565,10 @@ impl Document {
         }
         if let Some(tracks) = &self.tracks {
             state["tracks"] = tracks.view();
+        }
+        if self.sculpt_scene.is_some() {
+            state["sculpt_scene"] =
+                serde_json::json!(self.inspect_sculpt_scene().expect("valid Sculpt scene"));
         }
         if let Some(tiles) = self.sculpt.as_ref().and_then(Sculpt::material_tiles) {
             state["sculpt"]["material_tiles"] =
@@ -3122,6 +3167,7 @@ impl Document {
             Change::ImportOutline(import) => self.import_outline(import)?,
 
             Change::SetMesh(patch) => self.set_mesh(patch)?,
+            Change::SculptScene { edit } => self.edit_sculpt_scene(edit)?,
             Change::RemoveMesh {} => self.remove_mesh()?,
             Change::SculptCamera { edit } => self.edit_sculpt_camera(edit)?,
             Change::CreateTexture(args) => self.create_texture(args, processed_pixels)?,
@@ -3534,7 +3580,8 @@ impl Document {
             stencil.validate()?;
         }
         self.audio_assets.referenced_by(self.audio.as_ref())?;
-        self.mesh_assets.referenced_by(self.sculpt.as_ref())?;
+        self.mesh_assets.referenced_by(self.sculpt_states())?;
+        self.validate_sculpt_scene()?;
         self.validate_typography_budget()?;
         self.font_assets.referenced_by(
             &self.layers,
@@ -3543,7 +3590,7 @@ impl Document {
         )?;
         self.assets.referenced_by(
             self.picture_layers(),
-            self.sculpt.as_ref(),
+            self.sculpt_states(),
             &self.photo_library,
         )?;
         self.raw_assets.referenced_by(

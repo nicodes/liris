@@ -263,7 +263,7 @@ impl Assets {
     pub(super) fn referenced_by<'a>(
         &self,
         layers: impl IntoIterator<Item = &'a Layer>,
-        sculpt: Option<&Sculpt>,
+        sculpt: impl IntoIterator<Item = &'a Sculpt>,
         photos: &PhotoLibrary,
     ) -> Result<Self, String> {
         let mut referenced = BTreeMap::new();
@@ -1084,7 +1084,7 @@ impl Document {
     pub(crate) fn refresh_raster_assets(&mut self) -> Result<(), String> {
         let mut referenced = self.assets.referenced_by(
             self.picture_layers(),
-            self.sculpt.as_ref(),
+            self.sculpt_states(),
             &self.photo_library,
         )?;
         if let Some(episode) = &self.episode {
@@ -1102,8 +1102,7 @@ impl Document {
             .filter_map(|layer| layer.raster.as_ref())
             .any(|raster| raster.references().any(|asset| asset == previous))
             && !self
-                .sculpt
-                .iter()
+                .sculpt_states()
                 .flat_map(Sculpt::texture_assets)
                 .any(|(asset, _, _)| asset == previous)
             && !self.episode.as_ref().is_some_and(|episode| {
