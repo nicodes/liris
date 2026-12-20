@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use crate::{Document, FillRule, PathData};
 
+pub(crate) mod placement;
 mod production;
 mod raster;
 mod registration;
@@ -107,6 +108,9 @@ pub(crate) enum StencilEdit {
     AssignMat {
         piece: String,
         mat: Option<String>,
+    },
+    PlaceCopies {
+        placement: placement::Placement,
     },
     SetSheet {
         width: f64,
@@ -310,6 +314,9 @@ impl Stencil {
                     self.mat_assignments.remove(&piece);
                 }
             }
+            StencilEdit::PlaceCopies { placement } => {
+                return self.apply_placement(&placement).map(|_| ());
+            }
             StencilEdit::SetSheet { width, height } => {
                 self.width = width;
                 self.height = height;
@@ -462,7 +469,7 @@ impl Document {
                 }));
             }
             contour_count += contours.len();
-            shapes.push(json!({"rule":shape.rule,"contours":contours}));
+            shapes.push(json!({"piece":shape.piece_id(),"rule":shape.rule,"contours":contours}));
         }
         Ok(json!({
             "unit": "mm",

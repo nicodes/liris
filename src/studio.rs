@@ -629,6 +629,8 @@ pub(super) fn help() -> Value {
         "inspection":"GET [PROJECT_PREFIX]/stencil?revision=N",
         "svg":"GET [PROJECT_PREFIX]/stencil.svg?revision=N",
         "scope":crate::stencil_cli::help(),
+        "placement":{"preview":"POST [PROJECT_PREFIX]/preview-edit with revision and edit_stencil place_copies",
+                     "apply":"POST [PROJECT_PREFIX]/apply with the same guarded edit"},
         "manual_registration":{"inspection":"GET [PROJECT_PREFIX]/stencil-registration?revision=N",
            "svg":"GET [PROJECT_PREFIX]/stencil-registration.svg?revision=N",
            "purpose":"Original artwork, three manual alignment marks and a 12 mm print inset. Print at 100%."},
@@ -8185,6 +8187,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/photo-depth.js" => (
             include_bytes!("../studio/photo-depth.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/stencil-placement.js" => (
+            include_bytes!("../studio/stencil-placement.js"),
             "text/javascript; charset=utf-8",
         ),
         "/stencil-registration.js" => (

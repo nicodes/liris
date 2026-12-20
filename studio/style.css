@@ -5765,3 +5765,56 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+#stencil-placement-dialog {
+  width: min(620px, calc(100vw - 20px));
+  max-height: calc(100dvh - 20px);
+  overflow: auto;
+}
+
+#stencil-placement-dialog h2 {
+  margin: 0;
+}
+
+#stencil-placement-options {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 10px 0 0;
+}
+
+#stencil-placement-options :is(input,select) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+#stencil-placement-pieces, #stencil-placement-rows {
+  display: grid;
+  gap: 5px;
+  max-height: 10rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+#stencil-placement-pieces label {
+  display: flex;
+  gap: 6px;
+}
+
+#stencil-placement-preview {
+  display: block;
+  width: 100%;
+  max-height: 33dvh;
+  background: #f7f5f2;
+}
+
+.stencil-copy-source, .stencil-copy-proposed {
+  fill: none;
+  stroke-width: 1.2;
+  vector-effect: non-scaling-stroke;
+}
+
+.stencil-copy-source { stroke: #4d465c; }
+.stencil-copy-proposed { stroke: #00737c; }
+
+#stencil-placement-dialog [hidden] { display: none !important; }

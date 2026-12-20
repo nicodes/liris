@@ -37197,6 +37197,7 @@ function update(next) {
   if (doc?.revision!==next.revision) SlidePreviews.invalidate()
   doc = next
   StencilRegistration.sync()
+  StencilPlacement.sync()
   syncAudioClipGain()
   syncDrawSimilar()
   DrawSelectionSets.sync()

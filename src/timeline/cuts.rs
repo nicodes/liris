@@ -174,6 +174,11 @@ impl Document {
             } => {
                 return self.preview_stencil_mat(edit.clone());
             }
+            Change::EditStencil {
+                edit: crate::StencilEdit::PlaceCopies { placement },
+            } => {
+                return self.preview_stencil_placement(placement);
+            }
             Change::ApplyLayoutSuggestion(args) => return self.preview_layout_suggestion(args),
             Change::EditPhotoTrash { edit } => return self.preview_photo_trash(edit),
             Change::EditPhotoStack { edit } => return self.preview_photo_stack(edit),

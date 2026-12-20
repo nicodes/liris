@@ -133,6 +133,8 @@ pub(super) const VERBS: &[&str] = &[
     "export-stencil",
     "inspect-stencil-registration",
     "export-stencil-registration",
+    "preview-stencil-placement",
+    "apply-stencil-placement",
     "set-stencil-production",
     "set-stencil-mat",
     "remove-stencil-mat",

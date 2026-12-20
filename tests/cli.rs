@@ -45919,3 +45919,152 @@ fn material_node_bypass_requires_revision_and_can_be_undone_after_reopen() {
     sculpt(&["redo", PROJECT, "--if-revision", "2"]);
     assert_eq!(read()["nodes"], disabled["nodes"]);
 }
+
+#[test]
+fn stencil_placement_preserves_whole_pieces_holes_and_stock_assignments() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("sculpt", args);
+    let source = br##"<svg xmlns="http://www.w3.org/2000/svg" width="140mm" height="100mm" viewBox="0 0 140 100"><path fill-rule="evenodd" d="M37 27H52V39H37Z M40 30V35H46V30Z"/><path d="M59 30C62 29 65 29 68 30L63 42Z"/></svg>"##;
+    fs::write(workspace.0.join("original.svg"), source).unwrap();
+    sculpt(&["import-stencil", PROJECT, "original.svg"]);
+    sculpt(&[
+        "set-stencil-mat",
+        PROJECT,
+        "--mat",
+        "blue",
+        "--width",
+        "80",
+        "--height",
+        "60",
+        "--if-revision",
+        "0",
+    ]);
+    sculpt(&[
+        "assign-stencil-mat",
+        PROJECT,
+        "--piece",
+        "contour-1",
+        "--mat",
+        "blue",
+        "--if-revision",
+        "1",
+    ]);
+    let state = || sculpt(&["read-stencil", PROJECT]);
+    let original = state();
+    let bytes = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let repeat = [
+        "--pieces",
+        "contour-1,contour-3",
+        "--axis",
+        "horizontal",
+        "--count",
+        "2",
+        "--gap",
+        "5",
+        "--if-revision",
+        "2",
+    ];
+    let plan = sculpt(&[&["preview-stencil-placement", PROJECT][..], &repeat].concat());
+    assert_eq!(plan["added_pieces"], 2);
+    assert_eq!(plan["added_contours"], 3);
+    assert_eq!(plan["copies"][0]["id"], "piece-copy-1");
+    assert_eq!(plan["copies"][1]["id"], "piece-copy-2");
+    let affine = plan["copies"][0]["transform"].as_array().unwrap();
+    assert!((affine[4].as_f64().unwrap() - 36.0).abs() < 1e-9);
+    reject(&[
+        "preview-stencil-placement",
+        PROJECT,
+        "--pieces",
+        "contour-1,contour-1",
+        "--mirror",
+        "left",
+        "--gap",
+        "2",
+        "--if-revision",
+        "2",
+    ]);
+    reject(&[
+        "preview-stencil-placement",
+        PROJECT,
+        "--pieces",
+        "contour-2",
+        "--mirror",
+        "left",
+        "--gap",
+        "2",
+        "--if-revision",
+        "2",
+    ]);
+    reject(&[
+        "apply-stencil-placement",
+        PROJECT,
+        "--pieces",
+        "contour-1",
+        "--mirror",
+        "left",
+        "--gap",
+        "200",
+        "--if-revision",
+        "2",
+    ]);
+    reject(&[
+        "apply-stencil-placement",
+        PROJECT,
+        "--pieces",
+        "contour-1",
+        "--mirror",
+        "left",
+        "--gap",
+        "2",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), bytes);
+    let applied = sculpt(&[&["apply-stencil-placement", PROJECT][..], &repeat].concat());
+    assert_eq!(applied["copies"], plan["copies"]);
+    let result = state();
+    assert_eq!(result["shapes"][0], original["shapes"][0]);
+    assert_eq!(result["shapes"][1], original["shapes"][1]);
+    assert_eq!(result["shapes"][2]["piece"], "piece-copy-1");
+    assert_eq!(result["shapes"][2]["contours"].as_array().unwrap().len(), 2);
+    let production = sculpt(&["read-stencil-production", PROJECT]);
+    let manual = production["sheets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|sheet| sheet["manual_mat"] == "blue")
+        .unwrap();
+    assert_eq!(manual["pieces"], json!(["contour-1"]));
+    sculpt(&["undo", PROJECT, "--if-revision", "3"]);
+    assert_eq!(state()["shapes"], original["shapes"]);
+    sculpt(&[
+        "apply-stencil-placement",
+        PROJECT,
+        "--pieces",
+        "contour-1,contour-3",
+        "--mirror",
+        "left",
+        "--gap",
+        "5",
+        "--if-revision",
+        "4",
+    ]);
+    let mirror = state();
+    assert!(
+        mirror["shapes"][3]["contours"][0]["d"]
+            .as_str()
+            .unwrap()
+            .contains('C')
+    );
+    assert_eq!(mirror["shapes"][2]["rule"], original["shapes"][0]["rule"]);
+    for i in 0..2 {
+        let sign = |shape: &Value| {
+            shape["contours"][i]["signed_area_mm2"]
+                .as_f64()
+                .unwrap()
+                .signum()
+        };
+        assert_eq!(sign(&mirror["shapes"][2]), -sign(&original["shapes"][0]));
+    }
+}

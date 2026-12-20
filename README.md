@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: b6faecae40e3e735e5da225fbb07f23b9c35a4250c2a7759576e8c3a93abee2d -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 07a63ca0d2e7a89a08cd84cde0b589f9c5048bb8c691bcdea22e3b86ecaea15d -->
 
 # Liris
 
@@ -5175,6 +5175,20 @@ liris sculpt export-stencil-registration stencil.json registration.svg --if-revi
 ```
 
 The SVG is a manual paper guide. Use **Prepare sheets** for kerf, tiling and cut layouts. The registration preview and export share the original outline geometry and keep the project unchanged. A newer revision requires a refreshed preview. The CLI requires a fresh SVG destination or a dash for stdout.
+
+### Repeat or mirror stencil pieces
+
+Open **Stencil → Place copies** and choose the whole pieces to repeat or reflect. **Review placement** shows the original outlines, proposed copies, their millimetre bounds and new piece IDs. **Apply placement** makes one undoable edit.
+
+```text
+liris sculpt preview-stencil-placement stencil.json --pieces contour-1,contour-3 --axis horizontal --count 2 --gap 5 --if-revision 3
+liris sculpt apply-stencil-placement stencil.json --pieces contour-1,contour-3 --axis horizontal --count 2 --gap 5 --if-revision 3
+liris sculpt preview-stencil-placement stencil.json --pieces contour-1 --mirror left --gap 4 --if-revision 4
+```
+
+Array count includes the original selection. Horizontal arrays extend right, vertical arrays extend down, and a reflected copy can go left, right, above or below. Sheet coordinates use a top-left origin. Above decreases Y and below increases Y. The gap is measured between the group bounds and the copy bounds in millimetres. Holes, curve geometry and original piece identities carry through. New copies use automatic stock. Existing mat assignments stay in place. The original sheet and current production limits must accommodate the proposed copy.
+
+Select up to 16 pieces. One edit can add up to 96 pieces, with an array count from 2 through 32 and a nonnegative gap. Use **Read stencil** or **Prepare sheets** to find current whole-piece IDs.
 
 ### Assign whole stencil pieces to named mats
 

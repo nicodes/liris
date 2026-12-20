@@ -27,6 +27,7 @@ const StencilEditor = (() => {
             <svg id="stencil-preview" role="img" aria-label="Stencil on its physical sheet"></svg>
             <div class="stencil-fields">
               <button id="stencil-prepare" type="button" aria-haspopup="dialog">Prepare sheets</button>
+              <button id="stencil-placement-open" type="button" aria-haspopup="dialog">Place copies…</button>
               <button id="stencil-download" type="button">Download SVG</button>
               <button id="stencil-registration-open" type="button" aria-haspopup="dialog">Manual registration…</button>
             </div>
@@ -66,7 +67,8 @@ const StencilEditor = (() => {
       </div>
     </dialog>
     ${StencilProductionEditor.markup()}
-    ${StencilRegistration.markup()}`
+    ${StencilRegistration.markup()}
+    ${StencilPlacement.markup()}`
 
   function mount(api) {
     const dialog = element('dialog')
@@ -188,6 +190,7 @@ const StencilEditor = (() => {
       if (pending || !dialog.open) return false
       pending = true
       dialog.setAttribute('aria-busy', 'true')
+      element('placement-open').disabled = true
       report('')
       try {
         return await task()
@@ -197,11 +200,13 @@ const StencilEditor = (() => {
       } finally {
         pending = false
         dialog.removeAttribute('aria-busy')
+        element('placement-open').disabled = false
       }
     }
 
     StencilProductionEditor.mount(api, () => during(load))
     StencilRegistration.mount(api)
+    StencilPlacement.mount(api, () => stencil, () => selected, () => during(load))
 
     const commit = change => during(async () => {
       if (await api.commit([change], snapshot.revision, report)) {

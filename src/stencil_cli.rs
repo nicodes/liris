@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::{Result, argument, finite_number, option, read_source, write_binary_stdout};
 
+mod placement;
 mod production;
 mod registration;
 
@@ -23,6 +24,8 @@ pub(crate) const VERBS: &[&str] = &[
     "export-stencil",
     "inspect-stencil-registration",
     "export-stencil-registration",
+    "preview-stencil-placement",
+    "apply-stencil-placement",
     "set-stencil-production",
     "set-stencil-mat",
     "remove-stencil-mat",
@@ -50,6 +53,7 @@ pub(crate) fn help() -> Value {
         "limits":{"input_image_bytes":MAX_STENCIL_INPUT_BYTES,"source_svg_bytes":MAX_STENCIL_SVG_BYTES,"image_pixels":MAX_STENCIL_PIXELS,"contours":MAX_STENCIL_CONTOURS,"commands":MAX_STENCIL_COMMANDS,"sheet_mm":[0.01,10000],"dpi":[12,1200]},
         "production":production::help(),
         "manual_registration":registration::scope(),
+        "stencil_placement":placement::scope(),
         "batch_import":{
             "svg":{"op":"import_stencil","svg":"<svg width='24mm' height='18mm' viewBox='0 0 24 18'><rect x='2' y='2' width='16' height='10'/></svg>","replace":false},
             "raster":{"op":"trace_stencil","image_data":"BASE64_PNG_OR_JPEG","threshold":128,"dpi":96,"replace":false}
@@ -59,7 +63,10 @@ pub(crate) fn help() -> Value {
 }
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
-    if let Some(value) = registration::describe(verb).or_else(|| production::describe(verb)) {
+    if let Some(value) = placement::describe(verb)
+        .or_else(|| registration::describe(verb))
+        .or_else(|| production::describe(verb))
+    {
         return Some(value);
     }
     let project = argument("file", "project-file", true);
@@ -131,6 +138,9 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
 }
 
 pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
+    if placement::VERBS.contains(&verb) {
+        return placement::run(verb, args);
+    }
     if registration::VERBS.contains(&verb) {
         return registration::run(verb, args);
     }
