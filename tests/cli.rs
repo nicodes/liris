@@ -19566,6 +19566,181 @@ fn sculpt_texture_mask_cli_exports_linear_sixteen_bit_and_undoes() {
 }
 
 #[test]
+fn sculpt_texture_mask_transfer_is_exact_guarded_and_independently_editable() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let root = &workspace.0;
+    fs::write(root.join("mesh.obj"), support::TRIANGLE_OBJ).unwrap();
+    sculpt(&["import", PROJECT, "mesh.obj"]);
+    let command = |verb, extra: &[&str]| {
+        let mut args = vec![verb, PROJECT, "--material", "Stone", "--tile", "1001"];
+        args.extend_from_slice(extra);
+        sculpt(&args)
+    };
+    command("create-texture", &["--width", "8", "--height", "8"]);
+    command(
+        "add-texture-layer",
+        &["--layer", "paste", "--background", "#3f6270"],
+    );
+    command(
+        "add-texture-mask",
+        &["--layer", "base", "--background", "black"],
+    );
+    command(
+        "paint-texture-mask",
+        &[
+            "--layer",
+            "base",
+            "--points",
+            "[[0.5,0.5],[3.5,2.5]]",
+            "--size",
+            "2",
+            "--value",
+            "0.37",
+        ],
+    );
+    command("invert-texture-mask", &["--layer", "base"]);
+    command(
+        "add-texture-mask",
+        &["--layer", "paste", "--background", "black"],
+    );
+    let render = |layer| {
+        let out = workspace
+            .workspace_command(
+                "sculpt",
+                &[
+                    "export-texture-mask",
+                    PROJECT,
+                    "-",
+                    "--material",
+                    "Stone",
+                    "--tile",
+                    "1001",
+                    "--layer",
+                    layer,
+                ],
+            )
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    let source = render("base");
+    let old = render("paste");
+    assert_ne!(source, old);
+    let mut reader = png::Decoder::new(std::io::Cursor::new(&source))
+        .read_info()
+        .unwrap();
+    let mut samples = vec![0; reader.output_buffer_size().unwrap()];
+    let frame = reader.next_frame(&mut samples).unwrap();
+    assert_eq!(
+        (frame.color_type, frame.bit_depth),
+        (png::ColorType::Grayscale, png::BitDepth::Sixteen)
+    );
+    assert_eq!(u16::from_be_bytes(samples[..2].try_into().unwrap()), 41287);
+    assert_eq!(
+        u16::from_be_bytes(samples[126..128].try_into().unwrap()),
+        65535
+    );
+
+    let inspect = || sculpt(&["inspect", PROJECT]);
+    let description = sculpt(&["describe", "copy-texture-mask"]);
+    assert!(
+        description["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|opt| opt["name"] == "--if-revision" && opt["required"] == true)
+    );
+    let revision = inspect()["revision"].to_string();
+    let copy = [
+        "copy-texture-mask",
+        PROJECT,
+        "--material",
+        "Stone",
+        "--tile",
+        "1001",
+        "--source-layer",
+        "base",
+        "--layer",
+        "paste",
+    ];
+    let before = fs::read(root.join(PROJECT)).unwrap();
+    workspace.workspace_fails("sculpt", &[&copy[..], &["--replace", "true"]].concat());
+    workspace.workspace_fails(
+        "sculpt",
+        &[&copy[..], &["--if-revision", &revision]].concat(),
+    );
+    assert_eq!(fs::read(root.join(PROJECT)).unwrap(), before);
+    sculpt(
+        &[
+            &copy[..],
+            &["--replace", "true", "--if-revision", &revision],
+        ]
+        .concat(),
+    );
+    assert_eq!(render("base"), source);
+    assert_eq!(render("paste"), source);
+    let changed = inspect();
+    let masks = &changed["sculpt"]["textures"][0]["layers"];
+    assert_eq!(masks[0]["mask"], masks[1]["mask"]);
+    workspace.workspace_fails(
+        "sculpt",
+        &[
+            &copy[..],
+            &["--replace", "true", "--if-revision", &revision],
+        ]
+        .concat(),
+    );
+    sculpt(&[
+        "undo",
+        PROJECT,
+        "--if-revision",
+        &changed["revision"].to_string(),
+    ]);
+    assert_eq!(render("base"), source);
+    assert_eq!(render("paste"), old);
+    sculpt(&["redo", PROJECT]);
+    assert_eq!(render("paste"), source);
+    command(
+        "paint-texture-mask",
+        &[
+            "--layer",
+            "paste",
+            "--points",
+            "[[0.5,0.5]]",
+            "--size",
+            "2",
+            "--value",
+            "0",
+        ],
+    );
+    assert_ne!(render("paste"), source);
+    assert_eq!(render("base"), source);
+    command(
+        "set-texture-mask",
+        &["--layer", "base", "--enabled", "false"],
+    );
+    let revision = inspect()["revision"].to_string();
+    sculpt(
+        &[
+            &copy[..],
+            &["--replace", "true", "--if-revision", &revision],
+        ]
+        .concat(),
+    );
+    let state = inspect();
+    let masks = &state["sculpt"]["textures"][0]["layers"];
+    assert_eq!(masks[0]["mask"], masks[1]["mask"]);
+    assert_eq!(masks[1]["mask"]["enabled"], false);
+    assert_eq!(masks[1]["mask"]["background"], "white");
+}
+
+#[test]
 fn sculpt_texture_channel_cli_preserves_scalar_data_through_flatten() {
     let workspace = Workspace::new();
     let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);

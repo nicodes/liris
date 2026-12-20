@@ -28735,6 +28735,13 @@ function sculptMaskPanel() {
         <button type="button" id="sculpt-mask-download" title="Save the evaluated mask as 16-bit grayscale PNG">Download mask</button>
       </div>
     </div>
+    <div id="sculpt-mask-copy-controls" hidden>
+      <label class="sculpt-layer-field">Copy mask from<select id="sculpt-mask-copy-source"></select></label>
+      <label class="sculpt-mask-enabled" id="sculpt-mask-copy-replace-field" hidden>
+        <input type="checkbox" id="sculpt-mask-copy-replace"> Replace the selected layer’s mask
+      </label>
+      <button type="button" id="sculpt-mask-copy">Copy to selected layer</button>
+    </div>
     <p class="muted" id="sculpt-mask-hint"></p>
     <p id="sculpt-mask-status" role="status" hidden></p>
   </section>`
@@ -28747,6 +28754,33 @@ function sculptMaskPath(editor,layer,revision=doc.revision) {
 
 function sculptMaskPaintTarget(editor,layer) {
   return Boolean(editor.maskTarget && !editor.composite && layer?.mask?.enabled)
+}
+
+function sculptMaskCopySources(editor, layer) {
+  return sculptTextureLayers(currentEditorSlot(editor)?.texture).filter(item=>item.id!==layer?.id && item.mask)
+}
+
+function syncSculptMaskCopy(editor, layer, blocked) {
+  const sources=sculptMaskCopySources(editor,layer)
+  const select=$('#sculpt-mask-copy-source'), replace=$('#sculpt-mask-copy-replace')
+  const saved=editor.maskCopy
+  if (saved && (saved.revision!==doc.revision || saved.layer!==layer?.id ||
+      !sources.some(item=>item.id===saved.source))) {
+    editor.maskCopy=null
+    replace.checked=false
+  }
+  const signature=JSON.stringify(sources.map(item=>[item.id,item.name]))
+  if (editor.maskCopyOptions!==signature) {
+    editor.maskCopyOptions=signature
+    select.replaceChildren(new Option('Choose a layer',''),...sources.map(item=>new Option(item.name,item.id)))
+  }
+  const chosen=editor.maskCopy?.source ?? ''
+  if (select.value!==chosen) select.value=chosen
+  $('#sculpt-mask-copy-controls').hidden=!layer || !sources.length
+  $('#sculpt-mask-copy-replace-field').hidden=!chosen || !layer?.mask
+  select.disabled=blocked
+  replace.disabled=blocked
+  $('#sculpt-mask-copy').disabled=blocked || !chosen || (Boolean(layer?.mask) && !replace.checked)
 }
 
 function syncSculptMask(editor,layer,blocked) {
@@ -28775,6 +28809,7 @@ function syncSculptMask(editor,layer,blocked) {
   $('#sculpt-mask-hint').textContent=!mask?'White reveals the layer. Black hides it.':
     !mask.enabled?'Enable the mask to view, paint or download it.':
       target?'White reveals, black hides. Erasing restores the background.':'Paint color or switch to the mask. Use Composite to view the masked texture.'
+  syncSculptMaskCopy(editor,layer,blocked)
   const status=$('#sculpt-mask-status')
   status.textContent=editor.maskStatus ?? ''
   status.hidden=!status.textContent
@@ -28820,6 +28855,18 @@ function setupSculptTextureMasks() {
     const control=event.target, editor=textureEditor
     if (!editor || editor.working || editor.stroke || editor.layerDraft) return
     const layer=sculptSelectedLayer(editor,currentEditorSlot(editor)?.texture)
+    if (control.id==='sculpt-mask-copy-source') {
+      const source=sculptMaskCopySources(editor,layer).find(item=>item.id===control.value)
+      editor.maskCopy=source && layer ? {source:source.id,layer:layer.id,revision:doc.revision} : null
+      $('#sculpt-mask-copy-replace').checked=false
+      editor.maskStatus=''
+      syncSculptMaskCopy(editor,layer,false)
+      return
+    }
+    if (control.id==='sculpt-mask-copy-replace') {
+      syncSculptMaskCopy(editor,layer,false)
+      return
+    }
     if (!layer?.mask) return
     if (control.id==='sculpt-mask-target') {
       editor.maskTarget=control.value==='mask'
@@ -28841,6 +28888,15 @@ function setupSculptTextureMasks() {
     const layer=sculptSelectedLayer(editor,currentEditorSlot(editor)?.texture)
     if (!layer) return
     const action=control.id.slice('sculpt-mask-'.length), revision=doc.revision
+    if (action==='copy') {
+      const draft=editor.maskCopy, replace=$('#sculpt-mask-copy-replace').checked
+      if (!draft || draft.layer!==layer.id || draft.revision!==revision || (layer.mask && !replace)
+          || !sculptMaskCopySources(editor,layer).some(item=>item.id===draft.source)) return
+      editor.maskStatus=''
+      saveSculptPaint(editor,{op:'copy_texture_mask',material:editor.material,tile:editor.tile,
+        layer:layer.id,source_layer:draft.source,replace: Boolean(layer.mask && replace)},draft.revision)
+      return
+    }
     if (action==='download') {downloadSculptMask(editor,layer);return}
     if (action==='add' ? Boolean(layer.mask) : !layer.mask || !['invert','clear','remove'].includes(action)) return
     if (['clear','remove'].includes(action) && !window.confirm(action==='clear'?

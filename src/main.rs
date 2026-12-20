@@ -593,7 +593,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             let (args, output) = if export {(vec![argument("output","png-file-or-stdout",true)]," roughness.png")} else {(vec![],"")};
             (args, options, syntax,format!("scene.json{output} --material Stone --tile 1001 --channel roughness{example}"))
         }
-        "add-texture-mask" | "set-texture-mask" | "paint-texture-mask" | "invert-texture-mask"
+        "add-texture-mask" | "set-texture-mask" | "copy-texture-mask" | "paint-texture-mask" | "invert-texture-mask"
         | "clear-texture-mask" | "remove-texture-mask" | "export-texture-mask" => {
             let mut options = vec![option("material","exact-material-name",true),option("tile","udim-integer",true),option("layer","texture-layer-id",true)];
             let mut args = vec![];
@@ -603,6 +603,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     if verb == "set-texture-mask" { options.push(option("enabled","true|false",false)); }
                     if verb == "add-texture-mask" { "--material NAME --tile UDIM --layer ID --background black|white" }
                     else { "--material NAME --tile UDIM --layer ID [--background black|white] [--enabled BOOL]" }
+                }
+                "copy-texture-mask" => {
+                    options.push(option("source-layer","texture-layer-id",true));
+                    options.push(option("replace","true|false",false));
+                    "--material NAME --tile UDIM --source-layer ID --layer ID [--replace BOOL] --if-revision N"
                 }
                 "paint-texture-mask" => {
                     options.extend(photo::stamp_options(verb));
@@ -617,6 +622,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             };
             let (prefix, suffix) = match verb {
                 "add-texture-mask" | "set-texture-mask" => (""," --background white"),
+                "copy-texture-mask" => (""," --source-layer ink --if-revision 4"),
                 "paint-texture-mask" => (""," --points '[[4.5,4.5]]' --value 0.5"),
                 "export-texture-mask" => (" mask.png",""),
                 _ => ("",""),
@@ -2338,6 +2344,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     | "path-render"
                     | "path-sequence"
                     | "inspect-path"
+                    | "copy-texture-mask"
             ),
         ));
     }
@@ -2873,6 +2880,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "add-texture-mask"
         | "set-texture-mask"
+        | "copy-texture-mask"
         | "paint-texture-mask"
         | "invert-texture-mask"
         | "clear-texture-mask"
@@ -4719,6 +4727,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         (
             "add-texture-mask"
             | "set-texture-mask"
+            | "copy-texture-mask"
             | "paint-texture-mask"
             | "invert-texture-mask"
             | "clear-texture-mask"
@@ -6020,6 +6029,7 @@ fn run() -> Result<Option<Value>> {
             | "flatten-texture"
             | "add-texture-mask"
             | "set-texture-mask"
+            | "copy-texture-mask"
             | "paint-texture-mask"
             | "invert-texture-mask"
             | "clear-texture-mask"

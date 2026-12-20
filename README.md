@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 81d5faa207817460d89ed1ab4138bf7873216cb35ee8d43b79c2cdae3d789a0c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7a1d578266089927a78ba43e578c8ff579bb821d2662a8de91e71d03dd580a64 -->
 
 # Liris
 
@@ -4458,6 +4458,12 @@ liris sculpt remove-texture-mask reopened-model.json --material Default --tile 1
 The CLI takes a linear `--value` from 0 to 1, defaulting to 1. The other brush settings and pixel coordinates match `paint-texture`. A mask changes the layer’s contribution to the composite without changing its paint. Changing the background preserves painted areas. Inverting changes both the background and painted values. Clearing keeps the current background. Disabling bypasses the mask and keeps it for later.
 
 **Download mask** and `export-texture-mask` save the enabled mask across the entire tile as a 16-bit grayscale PNG. Use `-` for standard output. A mask counts as another tile image toward the texture pixel limit, even when disabled.
+
+### Copy a texture layer mask
+
+In **Paint texture**, choose the destination paint layer. Under **Mask**, choose the source in **Copy mask from**. Review any existing destination and check the replacement field if you want to overwrite it. Choose **Copy to selected layer**. Use **Undo texture edit** to restore the previous destination.
+
+`sculpt copy-texture-mask` takes the material, tile, source and destination layer IDs and saved revision. Use `--replace true` for an existing mask. Copying preserves the 16-bit values, enabled flag and mask background inside that tile. Later paints can change either layer independently.
 
 ### Paint roughness and metallic channels
 

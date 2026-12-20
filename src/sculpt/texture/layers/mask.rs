@@ -84,6 +84,17 @@ pub(crate) struct SetTextureMask {
     enabled: Option<bool>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CopyTextureMask {
+    material: String,
+    tile: u32,
+    source_layer: String,
+    layer: String,
+    #[serde(default)]
+    replace: bool,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum MaskEdit {
     Invert,
@@ -147,6 +158,26 @@ impl Document {
         if let Some(enabled) = args.enabled {
             mask.enabled = enabled;
         }
+        self.publish_stack(index, stack, work)
+    }
+
+    pub(crate) fn copy_texture_mask(
+        &mut self,
+        args: CopyTextureMask,
+        work: &mut u64,
+    ) -> Result<(), String> {
+        if args.source_layer == args.layer {
+            return Err("Choose a different destination texture layer".into());
+        }
+        let (index, source, mut stack) =
+            self.mask_stack(&args.material, args.tile, &args.source_layer)?;
+        let destination = layer_index(&stack, &args.layer)?;
+        if stack[destination].mask.is_some() && !args.replace {
+            return Err("The destination already has a mask; explicitly allow replacement".into());
+        }
+        // The mask asset is immutable. Later brush changes assign a new asset to
+        // the edited layer, so sharing the original packed pixels is lossless.
+        stack[destination].mask = stack[source].mask.clone();
         self.publish_stack(index, stack, work)
     }
 
@@ -349,6 +380,33 @@ mod tests {
         doc.edit(&[json!({"op":"remove_texture_mask","material":"A","tile":1001,"layer":"copy"})])
             .unwrap();
         assert_eq!(rgba(&doc), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn mask_copy_adds_to_an_empty_layer_and_refuses_wrong_slots_or_sources() {
+        let mut doc = scene();
+        let copy = json!({"op":"copy_texture_mask","material":"A","tile":1001,"source_layer":"light","layer":"base"});
+        let mut same_layer = copy.clone();
+        same_layer["layer"] = json!("light");
+        let mut wrong_slot = copy.clone();
+        wrong_slot["tile"] = json!(1002);
+        let mut no_mask = copy.clone();
+        no_mask["source_layer"] = json!("base");
+        no_mask["layer"] = json!("light");
+        let mut cross_slot = copy.clone();
+        cross_slot["source_tile"] = json!(1002);
+        let state = doc.inspect();
+        for change in [same_layer, wrong_slot, no_mask, cross_slot] {
+            assert!(doc.edit(&[change]).is_err());
+            assert_eq!(doc.inspect(), state);
+        }
+        doc.edit(&[copy]).unwrap();
+        let masks = doc.inspect()["sculpt"]["textures"][0]["layers"].clone();
+        assert_eq!(masks[0]["mask"], masks[1]["mask"]);
+        assert_eq!(
+            doc.texture_mask_png("A", 1001, "base").unwrap(),
+            doc.texture_mask_png("A", 1001, "light").unwrap()
+        );
     }
 
     #[test]

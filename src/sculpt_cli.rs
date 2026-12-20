@@ -165,6 +165,7 @@ pub(super) const VERBS: &[&str] = &[
     "flatten-texture",
     "add-texture-mask",
     "set-texture-mask",
+    "copy-texture-mask",
     "paint-texture-mask",
     "invert-texture-mask",
     "clear-texture-mask",
@@ -846,6 +847,12 @@ fn texture_layer_fields(verb: &str, fields: Vec<(&str, &str)>) -> Result<Value> 
             {
                 json!(value)
             }
+            ("copy-texture-mask", "--source-layer") => json!(value),
+            ("copy-texture-mask", "--replace") => json!(
+                value
+                    .parse::<bool>()
+                    .map_err(|_| "--replace requires true or false")?
+            ),
             ("set-texture-mask", "--enabled") => json!(
                 value
                     .parse::<bool>()
@@ -894,6 +901,9 @@ fn texture_layer_fields(verb: &str, fields: Vec<(&str, &str)>) -> Result<Value> 
     }
     if verb == "duplicate-texture-layer" && change.get("new_layer").is_none() {
         return Err("Provide --new-layer NEW_ID".into());
+    }
+    if verb == "copy-texture-mask" && change.get("source_layer").is_none() {
+        return Err("Provide --source-layer ID".into());
     }
     if verb == "add-texture-mask" && change.get("background").is_none() {
         return Err("Provide --background black or white".into());
@@ -996,6 +1006,7 @@ pub(super) fn texture_mask_help() -> Value {
         "state":"sculpt.textures[].layers[].mask",
         "limits":{"layers_per_tile":liris::SCULPT_TEXTURE_MAX_LAYERS,"mask_pixels_count_against_texture_budget":true,"texture_pixel_budget":liris::SCULPT_TEXTURE_MAX_PIXELS},
         "behavior":"A texture layer has at most one editable mask. Painting adds a scalar amount of white. Erase removes coverage and exposes the background. Disabled masks and hidden layers cannot be painted.",
+        "copy":"Copy from another layer of the same material and tile. The source and destination keep independent edits. Packed 16-bit values, coverage, background and enabled state are preserved. An existing destination mask requires --replace true and every copy requires --if-revision.",
         "inversion":"Inversion changes painted values and the background in one edit. Clear removes painted coverage while keeping the background.",
         "export":"Exports the evaluated whole tile as 16-bit grayscale PNG, including outside UV coverage. Disabled masks cannot be exported.",
         "route":"GET [PROJECT_PREFIX]/texture-mask.png?revision=N&material=NAME&tile=UDIM&layer=ID",
@@ -1076,6 +1087,7 @@ pub(super) fn texture_mask_example(verb: &str) -> Value {
     match verb {
         "add-texture-mask" => example["background"] = json!("white"),
         "set-texture-mask" => example["enabled"] = json!(false),
+        "copy-texture-mask" => example["source_layer"] = json!("ink"),
         "paint-texture-mask" => return texture_mask_help()["paint_example"].clone(),
         _ => {}
     }

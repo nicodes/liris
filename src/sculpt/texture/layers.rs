@@ -22,7 +22,7 @@ mod plane;
 use channel::Plane;
 pub(crate) use channel::{Channel, FillTextureChannel};
 use mask::Mask;
-pub(crate) use mask::{AddTextureMask, MaskEdit, SetTextureMask};
+pub(crate) use mask::{AddTextureMask, CopyTextureMask, MaskEdit, SetTextureMask};
 
 pub const SCULPT_TEXTURE_MAX_LAYERS: usize = 16;
 

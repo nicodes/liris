@@ -1529,6 +1529,7 @@ enum Change {
         tile: u32,
     },
     AddTextureMask(sculpt::texture::AddTextureMask),
+    CopyTextureMask(sculpt::texture::CopyTextureMask),
     SetTextureMask(sculpt::texture::SetTextureMask),
     FillTextureChannel(sculpt::texture::FillTextureChannel),
     PaintTextureChannel(raster::TextureChannelStroke),
@@ -2112,6 +2113,7 @@ impl Change {
             | Self::RemoveTextureLayer { .. }
             | Self::FlattenTexture { .. }
             | Self::AddTextureMask(_)
+            | Self::CopyTextureMask(_)
             | Self::SetTextureMask(_)
             | Self::FillTextureChannel(_)
             | Self::PaintTextureChannel(_)
@@ -3361,6 +3363,7 @@ impl Document {
                 self.flatten_texture(&material, tile, processed_pixels)?
             }
             Change::AddTextureMask(args) => self.add_texture_mask(args, processed_pixels)?,
+            Change::CopyTextureMask(args) => self.copy_texture_mask(args, processed_pixels)?,
             Change::SetTextureMask(args) => self.set_texture_mask(args, processed_pixels)?,
             Change::FillTextureChannel(args) => {
                 self.fill_texture_channel(args, processed_pixels)?

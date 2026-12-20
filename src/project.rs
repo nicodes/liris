@@ -2879,6 +2879,15 @@ impl ProjectFile {
                         "Consolidating clips requires an expected revision".into(),
                     ));
                 }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::CopyTextureMask(_)))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Copying a texture mask requires an expected revision".into(),
+                    ));
+                }
                 let edited = project
                     .document
                     .edited_changes(changes.into_iter().map(Ok))

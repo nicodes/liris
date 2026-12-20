@@ -11,8 +11,8 @@ use crate::raster::{
 mod layers;
 pub use layers::SCULPT_TEXTURE_MAX_LAYERS;
 pub(crate) use layers::{
-    AddTextureLayer, AddTextureMask, Channel, DuplicateTextureLayer, FillTextureChannel, MaskEdit,
-    SetTextureLayer, SetTextureMask, validate_composites,
+    AddTextureLayer, AddTextureMask, Channel, CopyTextureMask, DuplicateTextureLayer,
+    FillTextureChannel, MaskEdit, SetTextureLayer, SetTextureMask, validate_composites,
 };
 
 /// Maximum width or height of a Sculpt texture.
