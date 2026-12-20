@@ -396,6 +396,9 @@ function mount() {
       <h2 id="project-heading">Projects</h2>
       <button type="button" id="copy-selection" data-action="copy-selection" hidden>${icon('copy')}Copy selection</button>
       <button type="button" id="paste-selection" data-action="paste-selection" hidden>${icon('clipboard')}Paste selection…</button>
+      <label class="project-filter">Filter projects by name
+        <input id="project-filter" type="search" aria-controls="project-list" autocomplete="off">
+      </label>
       <div id="project-list" role="group" aria-label="Local projects"></div>
       <p id="project-list-status" role="status" hidden></p>
       <div class="project-actions">
@@ -1135,6 +1138,14 @@ function mount() {
   const menu = $('#project-menu')
   menu.addEventListener('beforetoggle', event => {
     if (event.newState === 'open') loadProjects()
+  })
+  const filter = $('#project-filter')
+  filter.addEventListener('input', () => {
+    if (availableProjects) paintProjectList(availableProjects)
+  })
+  filter.addEventListener('keydown', event => {
+    if (event.key === 'ArrowDown' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.isComposing
+      && focusControl($('#project-list a'))) event.preventDefault()
   })
   $('#open-new-project').addEventListener('click', openNewProject)
   $('#import-svg').addEventListener('click', () => $('#svg-file').click())
@@ -33129,36 +33140,62 @@ projectForm.addEventListener('submit', async event => {
   }
 })
 
-let projectListRequest = 0
+let projectListRequest = 0, availableProjects
+
+function paintProjectList(projects) {
+  const list = $('#project-list'), status = $('#project-list-status')
+  const filter = $('#project-filter')
+  const fold = value => value.normalize('NFC').toLowerCase()
+  const query = fold(filter.value)
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.project : null
+  const names = new Map(), endings = new Map()
+  const shortId = item => item.id.slice(-8)
+  const nameAndEnding = item => fold(item.name) + '\0' + shortId(item)
+  for (const item of projects) {
+    const name = fold(item.name), ending = nameAndEnding(item)
+    names.set(name, (names.get(name) ?? 0) + 1)
+    endings.set(ending, (endings.get(ending) ?? 0) + 1)
+  }
+  const matches = projects.filter(item => fold(item.name).includes(query))
+  list.replaceChildren(...matches.map(item => {
+    const link = document.createElement('a'), title = document.createElement('span')
+    link.dataset.project = item.id
+    link.href = openProject(item.url)
+    title.textContent = item.name
+    link.append(title)
+    if (names.get(fold(item.name)) > 1) {
+      const suffix = document.createElement('small')
+      suffix.textContent = item.id
+        ? 'ID ' + (endings.get(nameAndEnding(item)) > 1 ? item.id : shortId(item))
+        : 'Primary'
+      link.append(suffix)
+    }
+    if (item.id === project.id) {
+      link.setAttribute('aria-current', 'page')
+      link.insertAdjacentHTML('beforeend', icon('check'))
+    }
+    return link
+  }))
+  if (focused !== null && $('#project-menu').matches(':popover-open')) {
+    focusControl(list.querySelector(attributeSelector('data-project', focused)) || filter)
+  }
+  status.hidden = matches.length > 0
+  status.textContent = matches.length ? '' : 'No matching projects.'
+}
 
 async function loadProjects() {
-  const list = $('#project-list'), menu = $('#project-menu'), status = $('#project-list-status')
+  const list = $('#project-list'), status = $('#project-list-status')
   const generation = ++projectListRequest
   list.setAttribute('aria-busy', 'true')
-  if (!list.childElementCount) {
+  if (!availableProjects) {
     status.hidden = false
     status.textContent = 'Loading projects…'
   }
   try {
     const projects = await request('/projects')
     if (generation !== projectListRequest) return
-    const focused = list.contains(document.activeElement) ? document.activeElement.dataset.project : null
-    list.replaceChildren(...projects.map(item => {
-      const link = document.createElement('a')
-      link.dataset.project = item.id
-      link.href = openProject(item.url)
-      link.textContent = item.name
-      if (item.id === project.id) {
-        link.setAttribute('aria-current', 'page')
-        link.insertAdjacentHTML('beforeend', icon('check'))
-      }
-      return link
-    }))
-    if (focused && menu.matches(':popover-open')) {
-      focusControl(list.querySelector(attributeSelector('data-project', focused)) || menu)
-    }
-    status.textContent = ''
-    status.hidden = true
+    availableProjects = projects
+    paintProjectList(projects)
   } catch (error) {
     if (generation !== projectListRequest) return
     status.hidden = false

@@ -987,6 +987,191 @@ fn boots_on_loopback_and_serves_assets_and_compatible_project_metadata() {
 }
 
 #[test]
+fn local_library_verbs_share_studio_ids_and_revisions_without_path_disclosure() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let root = fs::canonicalize(&workspace.0).unwrap();
+    let primary = root.join("main.json");
+    let primary_bytes = fs::read(&primary).unwrap();
+    let run = |args: &[&str]| {
+        let output = workspace.liris().arg("studio").args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let missing = run(&["list-projects", "main.json"]);
+    assert_eq!(missing["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(missing["projects"][0]["primary"], true);
+    assert_eq!(missing["projects"][0]["id"], "");
+    assert_eq!(missing["projects"][0]["path"], json!(primary));
+    assert!(!root.join("main.json.studio-projects").exists());
+    assert_eq!(
+        run(&["list-projects", "main.json", "--library", "projects"]),
+        missing
+    );
+    let titled = run(&[
+        "list-projects",
+        "main.json",
+        "--title",
+        "Primary workspace",
+        "--filter",
+        "workspace",
+    ]);
+    assert_eq!(titled["projects"][0]["name"], "Primary workspace");
+    assert!(!root.join("main.json.studio-projects").exists());
+    assert_eq!(
+        run(&["describe", "create-project"])["verb"],
+        "create-project"
+    );
+    for args in [
+        &[
+            "create-project",
+            "main.json",
+            "--library",
+            "projects",
+            "--name",
+            "",
+        ][..],
+        &[
+            "create-project",
+            "main.json",
+            "--library",
+            "projects",
+            "--name",
+            "Bad",
+            "--width",
+            "0",
+        ][..],
+        &[
+            "list-projects",
+            "main.json",
+            "--library",
+            "projects",
+            "--library",
+            "other",
+        ][..],
+    ] {
+        let output = workspace.liris().arg("studio").args(args).output().unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(!root.join("projects").exists());
+    }
+
+    let a = run(&[
+        "create-project",
+        "main.json",
+        "--library",
+        "projects",
+        "--name",
+        "Ébauche",
+        "--width",
+        "80",
+        "--height",
+        "24",
+    ]);
+    let first_path = a["path"].as_str().unwrap();
+    let first_id = a["id"].as_str().unwrap();
+    let first_url = a["url"].as_str().unwrap();
+    assert_eq!(first_url, format!("/projects/{first_id}/"));
+    assert_eq!(
+        PathBuf::from(first_path),
+        root.join("projects").join(first_id).join("project.json")
+    );
+    let first_bytes = fs::read(first_path).unwrap();
+    let b = run(&[
+        "create-project",
+        "main.json",
+        "--library",
+        "projects",
+        "--name",
+        "Ébauche",
+    ]);
+    assert_ne!(a["id"], b["id"]);
+    assert_ne!(a["path"], b["path"]);
+    assert_eq!(fs::read(first_path).unwrap(), first_bytes);
+    let filtered = run(&[
+        "list-projects",
+        "main.json",
+        "--library",
+        "projects",
+        "--filter",
+        "ÉBAUCHE",
+    ]);
+    assert_eq!(filtered["projects"].as_array().unwrap().len(), 2);
+    assert!(
+        filtered["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["name"] == "Ébauche")
+    );
+    let studio = workspace.serve(&["main.json", "--library", "projects"]);
+    studio.get(first_url).assert_status(200);
+    assert_eq!(studio.get(&format!("{first_url}state")).json()["width"], 80);
+    for item in studio.get("/projects").json().as_array().unwrap() {
+        assert!(item.get("path").is_none());
+        assert!(item.get("primary").is_none());
+    }
+
+    let change =
+        r#"[{"op":"create","kind":"rectangle","id":"from_cli","x":2,"y":3,"width":5,"height":7}]"#;
+    workspace.draw(&["apply", first_path, change, "--if-revision", "0"]);
+    let changed = studio.get(&format!("{first_url}state")).json();
+    assert_eq!(changed["revision"], 1);
+    assert_eq!(changed["layers"][0]["id"], "from_cli");
+    let expired = workspace
+        .liris()
+        .args(["draw", "apply", first_path, change, "--if-revision", "0"])
+        .output()
+        .unwrap();
+    assert!(!expired.status.success());
+    assert!(String::from_utf8_lossy(&expired.stderr).contains("revision"));
+    studio
+        .post(&format!("{first_url}undo"), json!({"revision":1}))
+        .assert_status(200);
+    assert_eq!(
+        studio.get(&format!("{first_url}state")).json()["layers"],
+        json!([])
+    );
+
+    let made = studio.post(
+        "/new",
+        json!({"name":"Studio → CLI","width":50,"height":30}),
+    );
+    made.assert_status(201);
+    let made = made.json();
+    assert!(made.get("path").is_none());
+    let listed = run(&[
+        "list-projects",
+        "main.json",
+        "--library",
+        "projects",
+        "--filter",
+        "studio → cli",
+    ]);
+    let row = &listed["projects"][0];
+    assert_eq!(row["id"], made["id"]);
+    assert_eq!(row["url"], made["url"]);
+    workspace.draw(&[
+        "apply",
+        row["path"].as_str().unwrap(),
+        change,
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(
+        studio
+            .get(&format!("{}state", row["url"].as_str().unwrap()))
+            .json()["layers"][0]["id"],
+        "from_cli"
+    );
+    assert_eq!(fs::read(primary).unwrap(), primary_bytes);
+}
+
+#[test]
 fn persists_native_edits_and_rejects_stale_concurrent_requests() {
     let workspace = Workspace::new();
     workspace.new_project("main.json");
@@ -1242,6 +1427,41 @@ fn refuses_symlinked_libraries_project_folders_and_project_files() {
     .unwrap();
     fs::write(library.join(file_link).join("title"), "Linked").unwrap();
 
+    symlink(
+        workspace.0.join("main.json"),
+        workspace.0.join("linked-main.json"),
+    )
+    .unwrap();
+    for args in [
+        &["list-projects", "main.json", "--library", "linked"][..],
+        &[
+            "create-project",
+            "main.json",
+            "--library",
+            "linked",
+            "--name",
+            "Refused",
+        ][..],
+        &["list-projects", "linked-main.json", "--library", "library"][..],
+    ] {
+        let output = workspace.liris().arg("studio").args(args).output().unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+    let listed = workspace
+        .liris()
+        .args([
+            "studio",
+            "list-projects",
+            "main.json",
+            "--library",
+            "library",
+        ])
+        .output()
+        .unwrap();
+    assert!(listed.status.success());
+    let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(listed["projects"].as_array().unwrap().len(), 1);
     let studio = workspace.serve(&["main.json", "--library", "library"]);
     for id in [folder_link, file_link] {
         studio

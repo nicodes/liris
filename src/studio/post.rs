@@ -626,17 +626,7 @@ impl Studio {
             Post::New => {
                 let payload: NewProject =
                     decode(&body, "Provide a project name, width, and height")?;
-                let name = checked_title(&payload.name)?;
-                let document = match payload.background {
-                    Some(background) => Document::new_photo(
-                        payload.width,
-                        payload.height,
-                        &background,
-                        crate::photo::BLANK_ID,
-                    ),
-                    None => Document::new_sized(payload.width, payload.height),
-                }
-                .map_err(ApiError::invalid)?;
+                let (name, document) = payload.prepare()?;
                 Ok(json_reply(
                     StatusCode::CREATED,
                     self.library.create(name, document)?,

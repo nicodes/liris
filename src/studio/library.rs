@@ -84,19 +84,40 @@ impl Library {
         &self.root
     }
 
+    pub(super) fn open_existing(root: PathBuf) -> ApiResult<Option<Self>> {
+        match root.symlink_metadata() {
+            Ok(_) => {
+                private_dir(&root)?;
+                Ok(Some(Self { root }))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(ApiError::unavailable(error)),
+        }
+    }
+
     pub fn list(&self, primary: &ProjectInfo) -> ApiResult<Vec<ProjectInfo>> {
+        let mut projects = self
+            .entries()?
+            .into_iter()
+            .map(|(info, _)| info)
+            .collect::<Vec<_>>();
+        projects.insert(0, primary.clone());
+        Ok(projects)
+    }
+
+    pub(super) fn entries(&self) -> ApiResult<Vec<(ProjectInfo, PathBuf)>> {
         private_dir(&self.root)?;
         let mut projects = Vec::new();
         for entry in fs::read_dir(&self.root).map_err(ApiError::unavailable)? {
             let entry = entry.map_err(ApiError::unavailable)?;
             if let Some(id) = entry.file_name().to_str()
-                && let Ok((info, _)) = self.project(id)
+                && let Ok(project) = self.project(id)
             {
-                projects.push(info);
+                projects.push(project);
             }
         }
-        projects.sort_by_cached_key(|project| (project.name.to_lowercase(), project.id.clone()));
-        projects.insert(0, primary.clone());
+        projects
+            .sort_by_cached_key(|(project, _)| (project.name.to_lowercase(), project.id.clone()));
         Ok(projects)
     }
 

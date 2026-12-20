@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7cb1b25e84846239ff251a7392de7ce6936ed39104a69d6e207bd4e9bbc2de26 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: eea7a5d89c60c8f2199aa7fd49211b5d1e08f26b6f502d5411db09092acce259 -->
 
 # Liris
 
@@ -136,6 +136,18 @@ From the owner's account, use `liris org list --socket /absolute/path/to/organiz
 To use the same service from the packaged Linux editor, open the project with `--org-socket PATH --org-service-uid UID`. Select **Organization projects** to compare, publish or open a new local copy. This connection is available in the desktop app and CLI. The browser interface stays local to its own project and optional shared folder.
 
 The explicit `--demo-same-uid true` option to `init` is for a disposable demonstration. Anyone running under the same account can reach its storage directly.
+
+### List and create local Studio projects from the CLI
+
+Use the same primary project and optional library directory as the Studio session. The local commands work with Studio open or closed.
+
+```sh
+liris studio list-projects drawing.json --library ./projects
+liris studio create-project drawing.json --library ./projects --name "Cover study" --width 960 --height 540
+liris studio list-projects drawing.json --library ./projects --filter "cover"
+```
+
+The CLI returns each project’s ID, picker URL and absolute native project path. Use the returned path with the workspace CLI and pass the expected revision when editing a project open in Studio. The HTTP picker still returns only existing browser metadata. Listing a missing library returns the primary project without creating storage. Duplicate names remain separate UUIDs. In Studio, **Filter projects by name** narrows the picker and lists a distinguishing ID for duplicates.
 
 ### Set local and project preferences
 

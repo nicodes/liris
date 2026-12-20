@@ -18,6 +18,7 @@ mod gradient_presets;
 mod inspection;
 mod layer_comps;
 mod library;
+mod library_cli;
 mod material;
 mod organizations;
 mod pdf_bates;
@@ -1064,6 +1065,7 @@ pub(super) fn help() -> Value {
         "example":crate::photo::sampled_stamp_example("heal"),
         "cli_describe":"liris photo describe heal"
     });
+    help["local_library"] = library_cli::help();
     help["audio_recording"] = audio_recording::help();
     help["scene_detection"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-scene-detection","apply":"POST [PROJECT_PREFIX]/apply-scene-detection","payload":{"preview":"{revision,options}","apply":"{revision,edit}"},"cli_describe":"liris video describe preview-scene-detection"});
     help["point_track"] = json!({
@@ -1100,6 +1102,9 @@ pub(super) fn help() -> Value {
 }
 
 pub(super) fn run(args: &[String]) -> Result<Option<Value>, String> {
+    if let Some(result) = library_cli::dispatch(args) {
+        return result.map(Some);
+    }
     if args.is_empty() || matches!(args, [flag] if flag == "--help" || flag == "-h") {
         return Ok(Some(help()));
     }
@@ -1206,6 +1211,35 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     Ok(options)
 }
 
+fn library_targets(
+    project: &Path,
+    library: Option<&Path>,
+    title: Option<&str>,
+) -> ApiResult<(PathBuf, ProjectInfo, PathBuf)> {
+    let project = absolute_target(project)?;
+    require_project(&project)?;
+    ProjectFile::new(&project)
+        .read()
+        .map_err(ApiError::unavailable)?;
+    let title = match title {
+        Some(name) => checked_title(name)?,
+        None => project
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| checked_title(stem).ok())
+            .unwrap_or_else(|| "Drawing".into()),
+    };
+    let library = match library {
+        Some(path) => absolute_target(path)?,
+        None => {
+            let mut path = project.clone().into_os_string();
+            path.push(".studio-projects");
+            PathBuf::from(path)
+        }
+    };
+    Ok((project, ProjectInfo::new(String::new(), title), library))
+}
+
 impl Studio {
     fn open(options: Options) -> ApiResult<(Self, u16)> {
         let approved_plugin = options
@@ -1235,34 +1269,18 @@ impl Studio {
             .map(liris::SyncFolder::open)
             .transpose()
             .map_err(project_sync::error)?;
-        let project = absolute_target(&options.project)?;
-        require_project(&project)?;
-        ProjectFile::new(&project)
-            .read()
-            .map_err(ApiError::unavailable)?;
+        let (project, info, library) = library_targets(
+            &options.project,
+            options.library.as_deref(),
+            options.title.as_deref(),
+        )?;
         let demo = options.title.as_deref() == Some("Alpine Lake")
             && project
                 .file_name()
                 .is_some_and(|name| name == "alpine.json");
-        let title = match options.title {
-            Some(name) => checked_title(&name)?,
-            None => project
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .and_then(|stem| checked_title(stem).ok())
-                .unwrap_or_else(|| "Drawing".into()),
-        };
-        let library = match options.library {
-            Some(path) => absolute_target(&path)?,
-            None => {
-                let mut path = project.clone().into_os_string();
-                path.push(".studio-projects");
-                PathBuf::from(path)
-            }
-        };
         Ok((
             Self {
-                info: ProjectInfo::new(String::new(), title),
+                info,
                 project,
                 library: Library::open(library)?,
                 executable: std::env::current_exe().map_err(ApiError::unavailable)?,
@@ -3602,6 +3620,20 @@ struct NewProject {
     height: f64,
     #[serde(default, deserialize_with = "present_string")]
     background: Option<String>,
+}
+
+impl NewProject {
+    fn prepare(self) -> ApiResult<(String, Document)> {
+        let name = checked_title(&self.name)?;
+        let document = match self.background {
+            Some(background) => {
+                Document::new_photo(self.width, self.height, &background, crate::photo::BLANK_ID)
+            }
+            None => Document::new_sized(self.width, self.height),
+        }
+        .map_err(ApiError::invalid)?;
+        Ok((name, document))
+    }
 }
 
 fn present_string<'de, D: serde::Deserializer<'de>>(
