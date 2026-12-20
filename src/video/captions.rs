@@ -16,6 +16,8 @@ const EDITS: &[&str] = &[
     "add-caption",
     "set-caption",
     "split-caption",
+    "merge-caption-with-next",
+    "duplicate-caption",
     "remove-caption",
     "import-captions",
     "add-title",
@@ -25,13 +27,22 @@ pub(crate) fn is_edit(verb: &str) -> bool {
     EDITS.contains(&verb)
 }
 
+pub(crate) fn requires_revision(verb: &str) -> bool {
+    matches!(verb, "merge-caption-with-next" | "duplicate-caption")
+}
+
 pub(crate) fn positions(verb: &str) -> Option<usize> {
     match verb {
         "read-captions" => Some(0),
         "add-caption-track" | "set-caption-track" | "remove-caption-track" => Some(1),
-        "add-caption" | "set-caption" | "remove-caption" | "import-captions"
-        | "export-captions" | "add-title" => Some(2),
-        "split-caption" => Some(3),
+        "add-caption"
+        | "set-caption"
+        | "remove-caption"
+        | "import-captions"
+        | "merge-caption-with-next"
+        | "export-captions"
+        | "add-title" => Some(2),
+        "split-caption" | "duplicate-caption" => Some(3),
         _ => None,
     }
 }
@@ -57,8 +68,12 @@ pub(crate) fn edit(verb: &str, args: &[String]) -> Result<Value> {
     let (args, flags) = args.split_at(positions);
     let mut change = match verb {
         "add-caption-track" | "set-caption-track" | "remove-caption-track" => json!({"id":args[0]}),
-        "add-caption" | "set-caption" | "remove-caption" => json!({"track":args[0], "id":args[1]}),
-        "split-caption" => json!({"track":args[0], "id":args[1], "new_id":args[2]}),
+        "add-caption" | "set-caption" | "remove-caption" | "merge-caption-with-next" => {
+            json!({"track":args[0], "id":args[1]})
+        }
+        "split-caption" | "duplicate-caption" => {
+            json!({"track":args[0], "id":args[1], "new_id":args[2]})
+        }
         "import-captions" => json!({"track":args[0], "name":args[0]}),
         "add-title" => json!({"id":args[0], "text":args[1]}),
         _ => unreachable!("read verbs are dispatched separately"),
@@ -94,7 +109,8 @@ pub(crate) fn edit(verb: &str, args: &[String]) -> Result<Value> {
                     .map_err(|error| format!("Invalid caption style JSON: {error}"))?
             }
             ("add-caption" | "set-caption" | "add-title", "--start" | "--end")
-            | ("split-caption", "--frame") => {
+            | ("split-caption", "--frame")
+            | ("duplicate-caption", "--start") => {
                 change[&flag[2..]] = json!(super::frame_number(value)?)
             }
             ("add-title", "--x" | "--y" | "--size") => {
@@ -219,6 +235,22 @@ pub(crate) fn describe(verb: &str) -> (Vec<Value>, Vec<Value>, &'static str, Str
             "TRACK ID NEW_ID --frame FRAME",
             example("english opening opening-2 --frame 42"),
         ),
+        "merge-caption-with-next" => (
+            vec![track(), id()],
+            vec![],
+            "TRACK ID --if-revision N",
+            example("english opening --if-revision 3"),
+        ),
+        "duplicate-caption" => (
+            vec![
+                track(),
+                id(),
+                argument("new_id", "new-caption-cue-id", true),
+            ],
+            vec![option("start", "free-start-frame-inclusive", true)],
+            "TRACK ID NEW_ID --start FRAME --if-revision N",
+            example("english opening opening-copy --start 84 --if-revision 4"),
+        ),
         "import-captions" => (
             vec![
                 track(),
@@ -264,6 +296,8 @@ pub(crate) fn describe(verb: &str) -> (Vec<Value>, Vec<Value>, &'static str, Str
 pub(crate) fn help() -> Value {
     json!({
         "timing":"Cue and title ranges are zero-based, start-inclusive and end-exclusive. Imports round milliseconds to the nearest project frame, with a minimum of one frame. Exports round frame boundaries to milliseconds. Cues may touch, but overlapping or out-of-timeline cues fail. Caption frames stay fixed when other clips move or ripple.",
+        "merge_with_next":"Join the selected cue to its next chronological neighbor on the same track. Keep the first ID and every line, inserting one newline between the texts. Any gap takes on the merged caption. Over-limit text fails.",
+        "duplicate":"Duplicate text and duration into a free interval on the same track. Use a new cue ID and an explicit start frame. Existing cues keep their ranges.",
         "tracks":"Tracks have independent names, language, enabled and locked settings. Disabled tracks can export sidecars. Locked tracks reject cue and settings changes until unlocked.",
         "sidecars":"UTF-8 SRT and WebVTT with Unicode, multiline plain text and common text entities. WebVTT NOTE blocks are ignored. Styling tags, STYLE/REGION blocks, positions and other timing settings are rejected with an error. Cues receive native IDs on import and Track style stays in the project. Sidecar exports use the whole selected track.",
         "style":{"font":"embedded font ID or empty for the bundled face","size":"0.015 to 0.15 of board height", "margin":"0 to 0.4 of board height", "fill":"#rrggbb or #rrggbbaa", "background":"#rrggbb or #rrggbbaa", "align":"left|center|right", "anchor":"top|middle|bottom"},

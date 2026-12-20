@@ -208,3 +208,97 @@ fn captions_keep_the_selected_project_font_after_title_removal() {
         .unwrap();
     assert!(serde_json::to_value(doc).unwrap()["font_assets"].is_null());
 }
+
+#[test]
+fn merge_and_duplicate_preserve_order_track_style_and_multiline_text() {
+    let mut doc = cut();
+    doc.edit(&[
+        json!({"op":"add_caption_track","id":"en","name":"English"}),
+        json!({"op":"set_caption_track","id":"en","style":{"fill":"#d8e8aa","align":"right"}}),
+        json!({"op":"add_caption","track":"en","id":"first","start":8,"end":12,"text":"Over the ridge\nHear the bell"}),
+        json!({"op":"add_caption","track":"en","id":"next","start":15,"end":18,"text":"Le chemin & la vallée"}),
+        json!({"op":"add_caption","track":"en","id":"after","start":18,"end":23,"text":"Stay with us"}),
+    ])
+    .unwrap();
+    let style = doc.read_captions().unwrap()["tracks"][0]["style"].clone();
+    doc.edit(&[
+        json!({"op":"merge_caption_with_next","track":"en","id":"first"}),
+        json!({"op":"duplicate_caption","track":"en","id":"first","new_id":"repeat","start":23}),
+    ])
+    .unwrap();
+    let state = doc.read_captions().unwrap();
+    let text = "Over the ridge\nHear the bell\nLe chemin & la vallée";
+    assert_eq!(
+        state["tracks"][0]["cues"],
+        json!([
+            {"id":"first","start":8,"end":18,"text":text},
+            {"id":"after","start":18,"end":23,"text":"Stay with us"},
+            {"id":"repeat","start":23,"end":33,"text":text}
+        ])
+    );
+    assert_eq!(state["tracks"][0]["style"], style);
+    for format in [CaptionFormat::Srt, CaptionFormat::Vtt] {
+        let sidecar = doc.export_captions("en", format).unwrap();
+        assert_eq!(
+            sidecar
+                .matches("Over the ridge\nHear the bell\nLe chemin &amp; la vallée")
+                .count(),
+            2
+        );
+    }
+    let reopened: Document = serde_json::from_value(serde_json::to_value(&doc).unwrap()).unwrap();
+    assert_eq!(reopened.read_captions().unwrap(), state);
+}
+
+#[test]
+fn caption_actions_refuse_overlap_length_id_last_cue_and_locked_track_atomically() {
+    let mut doc = cut();
+    doc.edit(&[
+        json!({"op":"add_caption_track","id":"en","name":"English"}),
+        json!({"op":"add_caption","track":"en","id":"a","start":8,"end":12,"text":"First\nSecond\nThird"}),
+        json!({"op":"add_caption","track":"en","id":"b","start":13,"end":16,"text":"Fourth\nFifth"}),
+    ])
+    .unwrap();
+    let before = doc.read_captions().unwrap();
+    for (change, reason) in [
+        (
+            json!({"op":"merge_caption_with_next","track":"en","id":"a"}),
+            "1 to 4",
+        ),
+        (
+            json!({"op":"merge_caption_with_next","track":"en","id":"b"}),
+            "No next cue",
+        ),
+        (
+            json!({"op":"duplicate_caption","track":"en","id":"a","new_id":"c","start":9}),
+            "overlaps",
+        ),
+        (
+            json!({"op":"duplicate_caption","track":"en","id":"a","new_id":"b","start":16}),
+            "unique",
+        ),
+        (
+            json!({"op":"duplicate_caption","track":"en","id":"a","new_id":"c","start":93}),
+            "within",
+        ),
+        (
+            json!({"op":"duplicate_caption","track":"en","id":"a","new_id":"c","start":u32::MAX}),
+            "outside",
+        ),
+    ] {
+        assert!(doc.edit(&[change]).unwrap_err().contains(reason));
+        assert_eq!(doc.read_captions().unwrap(), before);
+    }
+    doc.edit(&[json!({"op":"set_caption_track","id":"en","locked":true})])
+        .unwrap();
+    assert!(
+        doc.edit(&[json!({"op":"merge_caption_with_next","track":"en","id":"a"})])
+            .unwrap_err()
+            .contains("locked")
+    );
+    assert!(
+        doc.edit(&[json!({"op":"duplicate_caption","track":"en","id":"a","new_id":"c","start":0})])
+            .unwrap_err()
+            .contains("locked")
+    );
+}

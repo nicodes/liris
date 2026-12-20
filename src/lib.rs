@@ -1154,6 +1154,16 @@ enum Change {
         frame: u32,
         new_id: String,
     },
+    MergeCaptionWithNext {
+        track: String,
+        id: String,
+    },
+    DuplicateCaption {
+        track: String,
+        id: String,
+        new_id: String,
+        start: u32,
+    },
     RemoveCaption {
         track: String,
         id: String,
@@ -2046,6 +2056,8 @@ impl Change {
             | Self::AddCaption(_)
             | Self::SetCaption(_)
             | Self::SplitCaption { .. }
+            | Self::MergeCaptionWithNext { .. }
+            | Self::DuplicateCaption { .. }
             | Self::RemoveCaption { .. }
             | Self::ImportCaptions(_)
             | Self::AddPhoto(_)
@@ -3005,6 +3017,15 @@ impl Document {
                 frame,
                 new_id,
             } => self.split_caption(&track, &id, frame, new_id)?,
+            Change::MergeCaptionWithNext { track, id } => {
+                self.merge_caption_with_next(&track, &id)?
+            }
+            Change::DuplicateCaption {
+                track,
+                id,
+                new_id,
+                start,
+            } => self.duplicate_caption(track, &id, new_id, start)?,
             Change::RemoveCaption { track, id } => self.remove_caption(&track, &id)?,
             Change::ImportCaptions(input) => self.import_captions(input)?,
             Change::SetText(args) => self.set_text(args, text_work)?,

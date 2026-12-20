@@ -4134,6 +4134,16 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         && (video::captions::positions(verb).is_some() || matches!(verb, "render" | "apply"))
     {
         description["captions"] = video::captions::help();
+        if video::captions::requires_revision(verb) {
+            description["requires_revision"] = json!(true);
+            if let Some(flag) = description["options"].as_array_mut().and_then(|options| {
+                options
+                    .iter_mut()
+                    .find(|option| option["name"] == "--if-revision")
+            }) {
+                flag["required"] = json!(true);
+            }
+        }
     }
     if workspace == Workspace::Audio && matches!(verb, "record-pcm" | "record-midi") {
         description["recording"] = audio::recording::help();

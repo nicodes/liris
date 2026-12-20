@@ -207,6 +207,8 @@ pub(super) const VERBS: &[&str] = &[
     "add-caption",
     "set-caption",
     "split-caption",
+    "merge-caption-with-next",
+    "duplicate-caption",
     "remove-caption",
     "import-captions",
     "export-captions",

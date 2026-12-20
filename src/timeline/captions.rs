@@ -455,6 +455,43 @@ impl Document {
         self.validate_captions()
     }
 
+    pub(crate) fn merge_caption_with_next(&mut self, track: &str, id: &str) -> Result<(), String> {
+        let track = self.caption_track_mut(track)?;
+        let index = track.find(id)?;
+        let next = track
+            .cues
+            .get(index + 1)
+            .ok_or("No next cue on the selected caption track")?;
+        let text = format!("{}\n{}", track.cues[index].text, next.text);
+        validate_text(&text)?;
+        let end = next.end;
+        track.cues[index].end = end;
+        track.cues[index].text = text;
+        track.cues.remove(index + 1);
+        Ok(())
+    }
+
+    pub(crate) fn duplicate_caption(
+        &mut self,
+        track: String,
+        id: &str,
+        new_id: String,
+        start: u32,
+    ) -> Result<(), String> {
+        let source_track = self.caption_track(&track)?;
+        let cue = &source_track.cues[source_track.find(id)?];
+        let end = start
+            .checked_add(cue.end - cue.start)
+            .ok_or("Caption copy is outside the timeline")?;
+        self.add_caption(AddCaption {
+            track,
+            id: new_id,
+            start,
+            end,
+            text: cue.text.clone(),
+        })
+    }
+
     pub(crate) fn remove_caption(&mut self, track: &str, id: &str) -> Result<(), String> {
         let track = self.caption_track_mut(track)?;
         let index = track.find(id)?;

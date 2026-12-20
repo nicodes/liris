@@ -2959,6 +2959,18 @@ impl ProjectFile {
                     ));
                 }
                 if expected_revision.is_none()
+                    && changes.iter().any(|change| {
+                        matches!(
+                            change,
+                            Change::MergeCaptionWithNext { .. } | Change::DuplicateCaption { .. }
+                        )
+                    })
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Merging or duplicating a caption requires an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
                     && changes
                         .iter()
                         .any(|change| matches!(change, Change::SetBoardColorMode { .. }))

@@ -2962,6 +2962,14 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 .caption-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0.6rem }
 .caption-footer { justify-content: end; margin-top: 0.85rem }
 #video-caption-dialog h3 { margin: 0.3rem 0 }
+#video-caption-cue-editor:not([hidden]) { display: grid; gap: 0.65rem; margin-top: 0.8rem }
+#video-caption-dialog #video-caption-cue-form { margin-top: 0 }
+#video-caption-cue-operations { display: grid; gap: 0.4rem; min-width: 0 }
+#video-caption-cue-operations[hidden] { display: none }
+#video-caption-copy-details .caption-actions { margin-top: 0.5rem }
+.caption-operation-note { margin: 0; font-size: 0.875rem }
+#video-caption-copy-details .caption-operation-note { margin-top: 0.35rem }
+
 #video-caption-dialog :is(input:not([type="checkbox"]),select,textarea),
 #video-title-dialog :is(input,select,textarea) {
   border: 1px solid #383846;

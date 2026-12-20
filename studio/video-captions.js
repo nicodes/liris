@@ -55,27 +55,44 @@ function videoCaptionControls() {
         </div>
         <button id="video-caption-import" type="submit">Import sidecar</button>
       </form>
-      <form id="video-caption-cue-form" hidden>
-        <h3>Cues</h3>
+      <section id="video-caption-cue-editor" hidden aria-labelledby="video-caption-cue-heading">
+        <h3 id="video-caption-cue-heading">Cues</h3>
         <div class="caption-actions">
           <label>Cue<select id="video-caption-cue"></select></label>
           <button id="video-caption-seek" type="button">Go to cue</button>
         </div>
-        <div class="caption-fields">
-          <label>Start frame<input name="start" type="number" min="0" step="1" required></label>
-          <label>End frame (exclusive)<input name="end" type="number" min="1" step="1" required></label>
+        <div id="video-caption-cue-operations">
+          <div class="caption-actions">
+            <button id="video-caption-merge" type="button" aria-describedby="video-caption-merge-gap">Merge with next</button>
+          </div>
+          <p id="video-caption-merge-gap" class="caption-operation-note" hidden></p>
+          <details id="video-caption-copy-details">
+            <summary>Duplicate cue</summary>
+            <div class="caption-actions">
+              <label>Duplicate start frame<input id="video-caption-copy-start" name="copy_start" type="number" min="0" step="1"></label>
+              <button id="video-caption-copy" type="button">Place duplicate</button>
+            </div>
+            <p id="video-caption-copy-note" class="caption-operation-note" hidden></p>
+          </details>
+          <p id="video-caption-unsaved-note" class="caption-operation-note" hidden>Save the cue changes before merging or duplicating.</p>
         </div>
-        <div class="caption-actions">
-          <button id="video-caption-start-here" type="button">Start at playhead</button>
-          <button id="video-caption-end-here" type="button">End at playhead</button>
-        </div>
-        <label>Caption text<textarea name="text" rows="3" required></textarea></label>
-        <div class="caption-actions">
-          <button id="video-caption-cue-save" type="submit" class="cta">Save cue</button>
-          <button id="video-caption-split" type="button">Split at playhead</button>
-          <button id="video-caption-cue-remove" type="button">Remove cue</button>
-        </div>
-      </form>
+        <form id="video-caption-cue-form">
+          <div class="caption-fields">
+            <label>Start frame<input name="start" type="number" min="0" step="1" required></label>
+            <label>End frame (exclusive)<input name="end" type="number" min="1" step="1" required></label>
+          </div>
+          <div class="caption-actions">
+            <button id="video-caption-start-here" type="button">Start at playhead</button>
+            <button id="video-caption-end-here" type="button">End at playhead</button>
+          </div>
+          <label>Caption text<textarea name="text" rows="3" required></textarea></label>
+          <div class="caption-actions">
+            <button id="video-caption-cue-save" type="submit" class="cta">Save cue</button>
+            <button id="video-caption-split" type="button">Split at playhead</button>
+            <button id="video-caption-cue-remove" type="button">Remove cue</button>
+          </div>
+        </form>
+      </section>
       <div class="caption-actions caption-footer">
         <button type="button" id="video-caption-reload" hidden>Load latest values</button>
         <button type="button" id="video-caption-close">Close</button>
@@ -119,6 +136,21 @@ function createVideoCaptions(hooks) {
   const timeline = () => hooks.state()?.timeline
   const chosen = () => tracks().find(track => track.id === trackId)
   const cue = () => chosen()?.cues.find(cue => cue.id === cueId)
+  const followingCue = () => {
+    const cues = chosen()?.cues ?? []
+    const index = cues.findIndex(item=>item.id===cueId)
+    return index < 0 ? undefined : cues[index+1]
+  }
+  function firstFreeCaptionStart(cues, frames, length, from) {
+    let start = from
+    for (const item of cues) {
+      if (item.end <= start) continue
+      if (start+length <= item.start) return start
+      start = item.end
+    }
+    return start+length <= frames ? start : null
+  }
+  const copyStart = node('copy-start')
   const report = message => { node('status').textContent = message }
   const overlayStatus = message => {
     node('preview-status').textContent = message
@@ -218,7 +250,23 @@ function createVideoCaptions(hooks) {
     for (const key of ['cue-save','start-here','end-here']) node(key).disabled=locked
     node('cue-remove').disabled=locked || !cue()
     node('seek').disabled=!cue()
-    node('split').disabled=locked || !cue() || hooks.frame()<=cue().start || hooks.frame()>=cue().end
+    const current = cue()
+    node('split').disabled=locked || !current || hooks.frame()<=current.start || hooks.frame()>=current.end
+    const next = followingCue()
+    const dirty = current && (cueForm.elements.start.valueAsNumber !== current.start ||
+      cueForm.elements.end.valueAsNumber !== current.end || cueForm.elements.text.value !== current.text)
+    const available = current && firstFreeCaptionStart(track.cues,timeline().frames,current.end-current.start,0)!==null
+    node('cue-operations').hidden = !current
+    node('merge').disabled = locked || !next || Boolean(dirty)
+    node('copy').disabled = locked || !available || Boolean(dirty)
+    copyStart.disabled = node('copy').disabled
+    node('unsaved-note').hidden = !dirty || locked
+    const gap = next && current ? next.start-current.end : 0
+    node('merge-gap').hidden = gap===0
+    node('merge-gap').textContent = gap===1 ? 'The merged cue also covers one empty frame.'
+      : gap>0 ? `The merged cue also covers ${gap} empty frames.` : ''
+    node('copy-note').hidden = available || !current
+    node('copy-note').textContent = 'There is no free interval long enough for this cue.'
   }
 
   function paintCue() {
@@ -228,6 +276,12 @@ function createVideoCaptions(hooks) {
     cueForm.elements.start.max=timeline().frames-1
     cueForm.elements.end.max=timeline().frames
     cueSelect.value=current?.id || ''
+    if (current) {
+      const length = current.end-current.start
+      const find = from=>firstFreeCaptionStart(chosen().cues,timeline().frames,length,from)
+      copyStart.max = timeline().frames-length
+      copyStart.value = find(Math.max(current.end,start)) ?? find(0) ?? ''
+    } else copyStart.value = ''
     syncForms()
   }
 
@@ -237,7 +291,7 @@ function createVideoCaptions(hooks) {
     trackSelect.value=track?.id || ''
     trackForm.hidden=!creatingTrack && !track
     node('track-heading').textContent=creatingTrack ? 'New caption track' : 'Track settings'
-    cueForm.hidden=!track || creatingTrack
+    node('cue-editor').hidden=!track || creatingTrack
     const style=creatingTrack ? initialStyle : track?.style || initialStyle
     const fonts=new Map()
     for (const layer of hooks.state().layers) {
@@ -264,6 +318,7 @@ function createVideoCaptions(hooks) {
     cueId=id
     creatingTrack=!tracks().length
     importForm.hidden=true
+    node('copy-details').open=false
     dialog.showModal()
     report('')
     paint()
@@ -369,8 +424,36 @@ function createVideoCaptions(hooks) {
   })
   cueSelect.addEventListener('change',()=>{cueId=cueSelect.value;paintCue()})
   node('seek').addEventListener('click',()=>{if(cue())hooks.seek(cue().start)})
-  node('start-here').addEventListener('click',()=>{cueForm.elements.start.value=hooks.frame()})
-  node('end-here').addEventListener('click',()=>{cueForm.elements.end.value=hooks.frame()})
+  node('start-here').addEventListener('click',()=>{cueForm.elements.start.value=hooks.frame();syncForms()})
+  node('end-here').addEventListener('click',()=>{cueForm.elements.end.value=hooks.frame();syncForms()})
+  cueForm.addEventListener('input',syncForms)
+  node('merge').addEventListener('click',()=>commit(
+    [{op:'merge_caption_with_next',track:trackId,id:cueId}],revision,()=>{
+      revision=hooks.state().revision;paint()
+      cueSelect.focus({preventScroll:true})
+    }
+  ))
+  copyStart.addEventListener('keydown',event=>{
+    if (event.key==='Enter' && !node('copy').disabled) {
+      event.preventDefault()
+      node('copy').click()
+    }
+  })
+  node('copy').addEventListener('click',()=>{
+    if (!copyStart.reportValidity() || !Number.isInteger(copyStart.valueAsNumber)) {
+      report('Enter a start frame for the duplicate.')
+      return
+    }
+    const id = newCueId()
+    const change = {op:'duplicate_caption',track:trackId,id:cueId,new_id:id,start:copyStart.valueAsNumber}
+    commit([change],revision,()=>{
+      revision=hooks.state().revision
+      cueId=id
+      node('copy-details').open=false
+      paint()
+      cueSelect.focus({preventScroll:true})
+    })
+  })
   cueForm.addEventListener('submit',event=>{
     event.preventDefault()
     const id=cue()?.id || newCueId()

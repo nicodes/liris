@@ -40652,3 +40652,95 @@ fn canvas_native_indesign_exports_only_verified_cached_renditions() {
     ]);
     assert!(!workspace.0.join("corrupt.tiff").exists());
 }
+
+#[test]
+fn video_caption_merge_duplicate_and_undo_require_current_revision() {
+    let ws = Workspace::new();
+    let run = |args: &[&str]| ws.workspace_ok("video", args);
+    run(&["new", PROJECT, "--width", "64", "--height", "48"]);
+    run(&[
+        "set-timeline",
+        PROJECT,
+        "--fps",
+        "20",
+        "--frames",
+        "40",
+        "--if-revision",
+        "0",
+    ]);
+    run(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"add_caption_track","id":"en","name":"English"},{"op":"add_caption","track":"en","id":"one","start":2,"end":6,"text":"First line\nSecond line"},{"op":"add_caption","track":"en","id":"two","start":8,"end":13,"text":"Third line"}]"#,
+        "--if-revision",
+        "1",
+    ]);
+    let before = fs::read(ws.0.join(PROJECT)).unwrap();
+    let help = run(&["describe", "merge-caption-with-next"]);
+    assert_eq!(help["requires_revision"], true);
+    assert_eq!(
+        run(&["describe", "duplicate-caption"])["requires_revision"],
+        true
+    );
+    ws.workspace_fails("video", &["merge-caption-with-next", PROJECT, "en", "one"]);
+    ws.workspace_fails(
+        "video",
+        &[
+            "merge-caption-with-next",
+            PROJECT,
+            "en",
+            "one",
+            "--if-revision",
+            "1",
+        ],
+    );
+    ws.workspace_fails(
+        "video",
+        &[
+            "apply",
+            PROJECT,
+            r#"[{"op":"duplicate_caption","track":"en","id":"one","new_id":"three","start":20}]"#,
+        ],
+    );
+    assert_eq!(fs::read(ws.0.join(PROJECT)).unwrap(), before);
+    run(&[
+        "merge-caption-with-next",
+        PROJECT,
+        "en",
+        "one",
+        "--if-revision",
+        "2",
+    ]);
+    run(&[
+        "duplicate-caption",
+        PROJECT,
+        "en",
+        "one",
+        "repeat",
+        "--start",
+        "20",
+        "--if-revision",
+        "3",
+    ]);
+    let cues = run(&["read-captions", PROJECT, "--if-revision", "4"]);
+    assert_eq!(
+        cues["tracks"][0]["cues"],
+        json!([
+            {"id":"one","start":2,"end":13,"text":"First line\nSecond line\nThird line"},
+            {"id":"repeat","start":20,"end":31,"text":"First line\nSecond line\nThird line"}
+        ])
+    );
+    run(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(
+        run(&["read-captions", PROJECT])["tracks"][0]["cues"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    run(&["undo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(
+        run(&["read-captions", PROJECT])["tracks"][0]["cues"][1]["id"],
+        "two"
+    );
+}

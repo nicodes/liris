@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6472b11a9b296838928091339d43212ef6dc4276aff385e8b434834b0922faf2 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 05e2105185625b93ccff486ab259faf2845e10a9fb909eb189744ca30e6832f4 -->
 
 # Liris
 
@@ -2436,6 +2436,17 @@ liris video render pier.json pier.mov --format mov --audio none --burn-captions 
 ```
 
 The frame at 12 contains both lines. The title disappears at frame 24 and the cue disappears at frame 36. Caption ranges include the start frame and exclude the end frame. Tracks store Unicode text and language. Keep the sidecar file to let viewers turn captions off, or pass `--burn-captions` to include a specific enabled track in the pixels. A timed title is part of the picture either way.
+
+### Merge or repeat a caption
+
+Open **Captions** in Video and choose a saved cue. **Merge with next** joins it to the following cue on the same track, keeping the first ID and joining the text with a line break. The merged cue also covers any gap between the two. Use **Duplicate cue** to choose a free start frame for a copy with the same text and duration.
+
+```text
+liris video merge-caption-with-next cut.json english opening --if-revision 3
+liris video duplicate-caption cut.json english opening repeat --start 84 --if-revision 4
+```
+
+Copies must fit inside the timeline without overlapping another cue on the track. Track style remains in the project when you download SRT or WebVTT. Both edits can be undone.
 
 ### Animate a mask, matte, camera and light
 
