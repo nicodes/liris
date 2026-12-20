@@ -828,6 +828,35 @@ pub(super) fn normalize_texture_png_checked(
     encode_image(width, height, rgba)
 }
 
+pub(super) fn texture_pixel(
+    bytes: &[u8],
+    size: [u32; 2],
+    pixel: [u32; 2],
+) -> Result<[u8; 4], String> {
+    let mut reader = open_png_limited(bytes, true, validate_texture_dimensions)?;
+    if [reader.info().width, reader.info().height] != size
+        || pixel[0] >= size[0]
+        || pixel[1] >= size[1]
+    {
+        return Err("Stored texture pixel is outside the declared tile.".into());
+    }
+    let offset = pixel[0] as usize * 4;
+    for y in 0..=pixel[1] {
+        let row = reader
+            .next_row()
+            .map_err(decode_error)?
+            .ok_or("Stored texture is missing pixel rows.")?;
+        if y == pixel[1] {
+            return row
+                .data()
+                .get(offset..offset + 4)
+                .and_then(|sample| sample.try_into().ok())
+                .ok_or_else(|| "Stored texture pixel is incomplete.".into());
+        }
+    }
+    unreachable!("valid texture row index")
+}
+
 pub(super) fn decode_texture_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let reader = open_png_limited(bytes, true, validate_texture_dimensions)?;
     decode_pixels(reader).map(|(_, _, rgba)| rgba)

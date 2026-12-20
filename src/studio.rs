@@ -4680,6 +4680,7 @@ enum Post {
     SculptRig(Option<String>, u64),
     SculptModifiers(Option<String>, u64),
     SculptDecal(Option<String>, u64),
+    SculptTextureLayersAt(Option<String>),
     SculptGeometry(Option<String>, u64),
     SculptOrganic(Option<String>, u64),
     EpisodeAudio(Option<String>, u64),
@@ -5054,6 +5055,14 @@ impl Post {
                 project.map(str::to_owned),
                 required_revision(query, "Sculpt brush")?,
             ));
+        }
+        if endpoint == "sculpt-texture-layers-at" {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Texture layer lookup takes JSON options.",
+                ));
+            }
+            return Ok(Self::SculptTextureLayersAt(project.map(str::to_owned)));
         }
         if endpoint == "sculpt-decal" {
             return Ok(Self::SculptDecal(
@@ -7968,6 +7977,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/draw-grid-split.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/sculpt-texture-picks.js" => (
+            include_bytes!("../studio/sculpt-texture-picks.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/app.js" => (
             include_bytes!("../studio/app.js"),
             "text/javascript; charset=utf-8",
@@ -8537,6 +8550,11 @@ where
         Post::EpisodeThumbnail(..) => (JSON, 4096, "Expected bounded thumbnail options"),
         Post::SculptOrganic(..) => (JSON, 32 * 1024, "Expected a bounded Sculpt brush request"),
         Post::SculptModifiers(..) => (JSON, 8192, "Expected a bounded Sculpt modifier request"),
+        Post::SculptTextureLayersAt(..) => (
+            JSON,
+            crate::sculpt_cli::texture_picks::MAX_BODY,
+            "Expected a texture layer point query",
+        ),
         Post::SculptDecal(..) => (
             JSON,
             liris::DECAL_SOURCE_MAX_BYTES.div_ceil(3) * 4 + 8192,

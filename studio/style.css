@@ -5833,3 +5833,19 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #stencil-print-proof-pieces { margin-block: 8px; }
 #stencil-print-proof-image { width: min(100%, 400px); height: auto; border: 1px solid var(--line); }
 #stencil-print-proof-dialog [hidden] { display: none !important; }
+
+#sculpt-pick-panel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#sculpt-pick-layers {
+  max-height: 9rem;
+  overflow: auto;
+  padding-inline-start: 1.5rem;
+}
+#sculpt-pick-layers button {
+  margin-block: 0.2rem;
+  max-width: 100%;
+  white-space: normal;
+  text-align: start;
+}

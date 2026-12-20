@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2849a770c82374f3cc6cfd7374dc2ac4c42435d4963690fea0f36716ad5fee4a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 13e1519dff807e4c6d18e20ec825a671643230fd61bb3cd3909644b9a6bf682c -->
 
 # Liris
 
@@ -944,6 +944,17 @@ liris sculpt export-material-map surface.json normal surface-normal.png --width 
 ```
 
 SBS mode encodes exactly neutral X and Y at code 127 in an 8-bit PNG or 32767 in a 16-bit PNG. These codes match the tested SBS exchange path. Slopes and OpenGL direction use the existing calculations. The **Central** method keeps its prior quantization. Saved graph parameters and previously baked maps stay as saved. Export or bake again to generate a PNG with this encoding.
+
+### Pick a texture layer at a pixel
+
+In **Sculpt → Textures → Paint texture**, select **Pick layer** and click the tile. With the canvas focused, press **R** to toggle the picker, use the arrow keys to position the cursor and press **Space** to list layers. Pick the top layer or choose another listed contributor. The picker uses the shown editing channel. Switch to **Brush** or **Eraser** to paint.
+
+```text
+liris sculpt read-texture-layers-at panel.json --material Enamel --tile 1001 --pixel 16,12 --channels base-color,roughness --if-revision 4
+liris sculpt pick-texture-layer panel.json --material Enamel --tile 1001 --pixel 16,12 --channels base-color,roughness --layer ink --if-revision 4
+```
+
+Tile pixel coordinates start at zero at the top left, increasing right and down. Omit `--channels` to look up base color, roughness and metallic together. The report lists layers top first and includes each contributing channel and its effective source coverage after opacity and the enabled mask. A covered lower layer can still contribute at that pixel. Omit `--layer` to pick the top contribution. An explicit layer must contribute in a requested channel. CLI lookup and picking read the saved revision without editing it. Studio selection is local to the paint editor.
 
 ### Leave a project note
 

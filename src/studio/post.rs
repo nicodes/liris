@@ -181,6 +181,7 @@ impl Studio {
             | Post::SculptDense { .. }
             | Post::SculptRig(..)
             | Post::SculptModifiers(..)
+            | Post::SculptTextureLayersAt(..)
             | Post::SculptDecal(..)
             | Post::SculptGeometry(..)
             | Post::SculptOrganic(..)
@@ -2439,6 +2440,32 @@ impl Studio {
         cancelled: &AtomicBool,
     ) -> ApiResult<Reply> {
         match action {
+            Post::SculptTextureLayersAt(project) => {
+                let request: crate::sculpt_cli::texture_picks::StudioRequest =
+                    decode(&body, "Invalid texture layer lookup options")?;
+                if !request.pick && request.layer.is_some() {
+                    return Err(ApiError::invalid("A layer ID requires a pick request."));
+                }
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != request.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let mut report = if request.pick {
+                    snapshot
+                        .document
+                        .pick_texture_layer(&request.spec, request.layer.as_deref())
+                } else {
+                    snapshot.document.texture_layers_at(&request.spec)
+                }
+                .map_err(render_error)?;
+                report["revision"] = json!(snapshot.revision);
+                Ok(json_reply(StatusCode::OK, report))
+            }
             Post::StencilPrintProof { project, png } => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]

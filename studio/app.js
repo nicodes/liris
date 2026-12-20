@@ -32632,6 +32632,7 @@ function sculptTextureEditorDialog() {
         <div class="sculpt-paint-brushes" role="group" aria-label="Texture tool">
           <button type="button" id="sculpt-paint-brush" aria-pressed="true">${icon('brush')}Brush</button>
           <button type="button" id="sculpt-paint-eraser" aria-pressed="false">${icon('eraser')}Eraser</button>
+          <button type="button" id="sculpt-pick-tool" aria-pressed="false">Pick layer</button>
         </div>
         <label id="sculpt-paint-color-label" class="sculpt-paint-color-label">Color<input id="sculpt-paint-color" type="color" value="#6547ec"></label>
         <label class="sculpt-paint-wire"><input type="checkbox" id="sculpt-paint-wire" checked> UV wire</label>
@@ -32660,7 +32661,8 @@ function sculptTextureEditorDialog() {
       </div>
       ${sculptTextureLayersPanel()}
       </div>
-      <p class="muted" id="sculpt-paint-help">Drag to paint. With the canvas focused, use arrows to move and Space to stamp.</p>
+      ${SculptTexturePicks.markup()}
+      <p class="muted" id="sculpt-paint-help">Drag to paint. With the canvas focused, use arrows to move and Space to stamp. In Pick layer mode, click or press Space to list contributors.</p>
     </section>
     <p id="sculpt-paint-status" role="status" hidden></p>
   </dialog>`
@@ -33209,7 +33211,7 @@ function openSculptTextureEditor(create) {
   if (busy || importing || sculptTextureBusy || textureEditor) return
   const {material, tile, texture} = sculptTextureSlot()
   if (material == null || !Number.isInteger(tile) || create === Boolean(texture)) return
-  textureEditor = {mesh: doc.sculpt.asset, material, tile, create, revision: doc.revision, tool: 'normal', undo: 0, redo: 0}
+  textureEditor = {mesh: doc.sculpt.asset, material, tile, create, revision: doc.revision, channel: 'color', tool: 'normal', undo: 0, redo: 0}
   const dialog = $('#sculpt-texture-editor')
   $('#sculpt-texture-create-form').reset()
   $('#sculpt-create-color-label').hidden = true
@@ -33234,8 +33236,9 @@ function syncSculptTextureEditor() {
   $('#sculpt-create-submit').disabled = blocked || Boolean(texture) || editor.revision !== doc.revision
   $('#sculpt-paint-undo').disabled = blocked || editor.layerDraft || !editor.undo || editor.revision !== doc.revision
   $('#sculpt-paint-redo').disabled = blocked || editor.layerDraft || !editor.redo || editor.revision !== doc.revision
-  $('#sculpt-paint-brush').setAttribute('aria-pressed', String(editor.tool === 'normal'))
-  $('#sculpt-paint-eraser').setAttribute('aria-pressed', String(editor.tool === 'erase'))
+  $('#sculpt-paint-brush').setAttribute('aria-pressed', String(!editor.picking && editor.tool === 'normal'))
+  $('#sculpt-paint-eraser').setAttribute('aria-pressed', String(!editor.picking && editor.tool === 'erase'))
+  SculptTexturePicks.sync()
   if (!slot) {
     if (editor.stroke) finishSculptPaint(false)
     clearSculptPaintImage(editor)
@@ -33464,11 +33467,13 @@ function compositeSculptPaintPreview(stroke) {
 function showSculptPaintCursor(editor) {
   const cursor = $('#sculpt-paint-cursor')
   const {point, texture} = editor
-  cursor.hidden = !point || !texture || editor.composite || Boolean(editor.layerDraft) || !sculptSelectedLayer(editor,currentEditorSlot(editor)?.texture)?.visible
+  cursor.hidden = !point || !texture || Boolean(editor.layerDraft) ||
+    (!editor.picking && (editor.composite || !sculptSelectedLayer(editor,currentEditorSlot(editor)?.texture)?.visible))
   if (cursor.hidden) return
   const size = Number($('#sculpt-paint-size').value)
   Object.assign(cursor.style, {left: `${100 * point[0] / texture.width}%`, top: `${100 * point[1] / texture.height}%`,
-    width: `max(5px, ${100 * size / texture.width}%)`, height: `max(5px, ${100 * size / texture.height}%)`})
+    width: editor.picking?'9px':`max(5px, ${100 * size / texture.width}%)`,
+    height: editor.picking?'9px':`max(5px, ${100 * size / texture.height}%)`})
 }
 
 function sculptPaintPoint(editor, event) {
@@ -33614,6 +33619,22 @@ function setupSculptTextureEditor() {
   setupSculptLayerControls()
   setupSculptTextureMasks()
   setupSculptTextureChannels()
+  SculptTexturePicks.setup({
+    context:()=>({editor:textureEditor,texture:currentEditorSlot()?.texture,project:projectPrefix,revision:doc?.revision}),
+    changed:()=>{
+      syncSculptTextureEditor()
+      if (textureEditor) showSculptPaintCursor(textureEditor)
+    },
+    select:(editor,id)=>{
+      if (textureEditor!==editor || !sculptTextureLayers(currentEditorSlot()?.texture).some(layer=>layer.id===id)) return false
+      editor.layer=id
+      editor.composite=false
+      editor.maskTarget=false
+      editor.maskStatus=''
+      syncSculptTextureEditor()
+      return true
+    }
+  })
   $('#sculpt-paint-load-retry').addEventListener('click',async()=>{
     const editor=textureEditor
     if (!editor || editor.working || editor.stroke || editor.load) return
@@ -33645,6 +33666,7 @@ function setupSculptTextureEditor() {
     clearSculptPaintImage(editor)
     editor.maskDownload?.abort()
     editor.channelDownload?.abort()
+    SculptTexturePicks.leave(editor)
     textureEditor = null
     const opener = $('#sculpt-texture-paint') || $('#sculpt-texture-create')
     if (opener?.getClientRects().length) opener.focus({preventScroll:true})
@@ -33669,6 +33691,7 @@ function setupSculptTextureEditor() {
   })
   for (const [id, tool] of [['brush','normal'],['eraser','erase']])
     $('#sculpt-paint-' + id).addEventListener('click', () => {
+      SculptTexturePicks.leave(textureEditor)
       textureEditor.tool = tool
       syncSculptTextureEditor()
     })
@@ -33682,6 +33705,14 @@ function setupSculptTextureEditor() {
   canvas.addEventListener('pointerdown', event => {
     const editor = textureEditor
     if (!event.isPrimary || event.button !== 0 || !editor?.savedCanvas) return
+    if (editor.picking) {
+      editor.point = sculptPaintPoint(editor,event)
+      showSculptPaintCursor(editor)
+      canvas.focus()
+      event.preventDefault()
+      SculptTexturePicks.lookup(editor.point)
+      return
+    }
     if (beginSculptPaint(editor, sculptPaintPoint(editor, event), event.pointerId)) {
       canvas.setPointerCapture(event.pointerId)
       canvas.focus()
@@ -33721,6 +33752,11 @@ function setupSculptTextureEditor() {
     } else if (event.target === canvas && editor?.savedCanvas) {
       const arrows = {ArrowLeft:[-1,0], ArrowRight:[1,0], ArrowUp:[0,-1], ArrowDown:[0,1]}
       const direction = arrows[event.key], {width, height} = editor.texture
+      if (event.key.toLowerCase()==='r' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault()
+        SculptTexturePicks.toggle()
+        return
+      }
       if (!direction && event.key !== ' ') return
       event.preventDefault()
       editor.point ??= [width / 2, height / 2]
@@ -33728,7 +33764,8 @@ function setupSculptTextureEditor() {
         const step = event.shiftKey ? 10 : 1
         editor.point = direction.map((delta, axis) => Math.max(.5, Math.min((axis ? height : width) - .5, editor.point[axis] + delta * step)))
         showSculptPaintCursor(editor)
-      } else if (beginSculptPaint(editor, editor.point)) finishSculptPaint(true)
+      } else if (editor.picking) SculptTexturePicks.lookup(editor.point)
+      else if (beginSculptPaint(editor, editor.point)) finishSculptPaint(true)
     }
   })
 }

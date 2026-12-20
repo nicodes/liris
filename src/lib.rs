@@ -197,6 +197,7 @@ mod stencil;
 pub use sculpt::procedural::sbs::{MAX_SBS_BYTES, MaterialSbsImport};
 pub use sculpt::procedural::{MaterialApply, MaterialOutput, MaterialPreview, PreviewMesh};
 use sculpt::procedural::{MaterialEdit, MaterialGraph};
+pub use sculpt::texture::TextureLayerPoint;
 use sketch::{Sketch, SketchEdit};
 pub use sketch::{
     SketchBoundaryKind, SketchBoundaryRequest, SketchCornerRequest, SketchCornerTreatment,

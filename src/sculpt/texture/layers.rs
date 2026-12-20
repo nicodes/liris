@@ -21,11 +21,13 @@ mod decal;
 pub use decal::DECAL_SOURCE_MAX_BYTES;
 pub(crate) use decal::TextureDecalEdit;
 mod mask;
+mod picks;
 mod plane;
 use channel::Plane;
 pub(crate) use channel::{Channel, FillTextureChannel};
 use mask::Mask;
 pub(crate) use mask::{AddTextureMask, CopyTextureMask, MaskEdit, SetTextureMask};
+pub use picks::TextureLayerPoint;
 
 pub const SCULPT_TEXTURE_MAX_LAYERS: usize = 16;
 
@@ -540,7 +542,7 @@ impl Document {
     }
 }
 
-fn visible_layers(stack: &[Layer]) -> impl Iterator<Item = &Layer> {
+fn visible_layers(stack: &[Layer]) -> impl DoubleEndedIterator<Item = &Layer> {
     stack
         .iter()
         .filter(|layer| layer.visible && layer.opacity > 0.0)

@@ -26,6 +26,7 @@ pub(crate) mod motion_review;
 pub(crate) mod organic;
 pub(crate) mod physics;
 pub(crate) mod rigging;
+pub(crate) mod texture_picks;
 
 pub(super) const VERBS: &[&str] = &[
     "read-material-comments",
@@ -35,6 +36,8 @@ pub(super) const VERBS: &[&str] = &[
     "read-sbs",
     "read-detail-source",
     "read-texture-decals",
+    "read-texture-layers-at",
+    "pick-texture-layer",
     "preview-texture-decal",
     "edit-texture-decal",
     "read-components",
