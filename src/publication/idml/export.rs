@@ -19,14 +19,14 @@ pub(super) fn model(document: &Document) -> Result<Layout, String> {
         .publication
         .as_ref()
         .ok_or("start a publication before exporting IDML")?;
-    if layout.stories.has_tables() {
-        return Err("IDML exchange cannot preserve editable publication tables".into());
-    }
     if document.has_draw_appearance() {
         return Err("IDML cannot preserve Draw vector patterns or live filters".into());
     }
     if document.has_smart_objects() {
         return Err("IDML cannot preserve embedded Smart Object editability".into());
+    }
+    for table in layout.stories.exchange_tables() {
+        super::table::validate_export(table)?;
     }
     let scene = PublicationScene::new(document, layout)?;
     let mut warnings = BTreeSet::new();
@@ -120,6 +120,13 @@ pub(super) fn model(document: &Document) -> Result<Layout, String> {
                 .expect("native story thread")
                 .iter()
                 .map(|id| id.as_str().expect("frame ID").to_owned())
+                .collect(),
+            tables: layout
+                .stories
+                .exchange_tables()
+                .iter()
+                .filter(|table| table.story == string(story, "id"))
+                .cloned()
                 .collect(),
         })
         .collect();
@@ -352,6 +359,29 @@ impl<'a> Writer<'a> {
                 .filter_map(|run| run.appearance.fill.as_deref())
                 .map(canonical)
         }));
+        for table in self.model.stories.iter().flat_map(|story| &story.tables) {
+            for color in [
+                &table.style.header_fill,
+                &table.style.header_text,
+                &table.style.body_fill,
+                &table.style.alternate_fill,
+                &table.style.border,
+            ] {
+                if color != "none" {
+                    colors.insert(canonical(color));
+                }
+            }
+            for cell in table.rows.iter().flat_map(|row| &row.cells) {
+                for color in [cell.fill.as_deref(), cell.text_color.as_deref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if color != "none" {
+                        colors.insert(canonical(color));
+                    }
+                }
+            }
+        }
         let mut graphic = root("Graphic");
         graphic.push_str("<Color Self=\"Color/Black\" Name=\"Black\" Model=\"Process\" Space=\"RGB\" ColorValue=\"0 0 0\"/><Color Self=\"Color/Paper\" Name=\"Paper\" Model=\"Process\" Space=\"RGB\" ColorValue=\"255 255 255\"/><Swatch Self=\"Swatch/None\" Name=\"None\"/>");
         for (index, color) in colors.into_iter().enumerate() {
@@ -570,11 +600,36 @@ impl<'a> Writer<'a> {
             let id = self.ids[&("story", story.id.as_str())].clone();
             let mut xml = root("Story");
             writeln!(xml,"<Story Self=\"{id}\" AppliedTOCStyle=\"n\" TrackChanges=\"false\" StoryTitle=\"{}\"><StoryPreference StoryOrientation=\"Horizontal\" StoryDirection=\"LeftToRightDirection\"/>",esc(&story.name)).unwrap();
+            let mut tables: Vec<_> = story.tables.iter().collect();
+            tables.sort_by_key(|table| table.anchor);
+            let mut tables = tables.into_iter().peekable();
+            let base = self
+                .model
+                .styles
+                .iter()
+                .find(|style| style.id == story.style)
+                .expect("validated story style");
+            let style_id = self.style_id(&story.style);
+            let mut characters = 0;
             let lines = story.text.split('\n');
             let count = lines.clone().count();
             let spans = runs::byte_spans(&story.text, &story.runs);
             let mut offset = 0;
             for (index, line) in lines.enumerate() {
+                while tables
+                    .peek()
+                    .is_some_and(|table| table.anchor == characters)
+                {
+                    let table = tables.next().unwrap();
+                    super::table::write(
+                        &mut xml,
+                        table,
+                        &self.ids[&("table", table.id.as_str())],
+                        &style_id,
+                        base,
+                        |color| self.paint(color),
+                    );
+                }
                 let style = self.style_id(
                     story
                         .paragraph_styles
@@ -614,8 +669,19 @@ impl<'a> Writer<'a> {
                     }
                     xml.push_str("</CharacterStyleRange>");
                 }
+                characters += story.text[offset..end].chars().count();
                 offset = end;
                 xml.push_str("</ParagraphStyleRange>\n");
+            }
+            for table in tables {
+                super::table::write(
+                    &mut xml,
+                    table,
+                    &self.ids[&("table", table.id.as_str())],
+                    &style_id,
+                    base,
+                    |color| self.paint(color),
+                );
             }
             xml.push_str("</Story></idPkg:Story>");
             self.add("Story", format!("Stories/Story_{id}.xml"), xml);
@@ -694,6 +760,13 @@ pub(super) fn write(model: &Layout) -> Result<Vec<u8>, String> {
     writer.ids("style", model.styles.iter().map(|a| a.id.as_str()));
     writer.ids("story", model.stories.iter().map(|a| a.id.as_str()));
     writer.ids("frame", model.frames.iter().map(|a| a.id.as_str()));
+    writer.ids(
+        "table",
+        model
+            .stories
+            .iter()
+            .flat_map(|story| story.tables.iter().map(|table| table.id.as_str())),
+    );
     let story_list = model
         .stories
         .iter()

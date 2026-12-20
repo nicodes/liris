@@ -1693,6 +1693,7 @@ pub enum ProjectEdit {
     ArtworkGuides(crate::ArtworkGuideEdit),
     ArtworkView(crate::ArtworkViewEdit),
     SketchCorner(crate::SketchCornerRequest),
+    SketchOffset(crate::SketchOffsetRequest),
     Preferences(crate::preferences::ProjectPreferences),
     PlacePng(Placement),
     AssetLink(Box<crate::AssetLinkEdit>),
@@ -2594,6 +2595,18 @@ impl ProjectFile {
                 let (_, edited) = project
                     .document
                     .plan_sketch_corner(&request)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::SketchOffset(request) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Sketch offsets require an expected revision".into(),
+                    ));
+                }
+                let (_, edited) = project
+                    .document
+                    .plan_sketch_offset(&request)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }

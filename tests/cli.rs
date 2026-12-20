@@ -25251,14 +25251,20 @@ fn canvas_publication_tables_preserve_cells_anchors_and_threaded_pagination() {
             .unwrap()
             .starts_with(b"%PDF")
     );
-    rejects(&[
-        "export-idml",
-        PROJECT,
-        "blocked.idml",
-        "--allow-loss",
-        "true",
-    ]);
-    assert!(!workspace.0.join("blocked.idml").exists());
+    // Overset prevents printing without consent, but editable IDML can
+    // preserve an unplaced row. Recover that row and its cells on import.
+    let exported = canvas(&["export-idml", PROJECT, "tall.idml", "--allow-loss", "true"]);
+    assert_eq!(exported["report"]["tables"], 1);
+    canvas(&["import-idml", "tall.json", "tall.idml"]);
+    let reopened = canvas(&["read-stories", "tall.json"]);
+    let rows = &reopened["tables"][0]["rows"];
+    assert_eq!(rows[2]["exact"], true);
+    assert_eq!(
+        rows[2]["cells"][0]["text"],
+        tall["tables"][0]["rows"][2]["cells"][0]["text"]
+    );
+    assert_eq!(reopened["tables"][0]["merges"], tall["tables"][0]["merges"]);
+    assert_eq!(read(), tall);
     canvas(&["undo", PROJECT]);
     assert_eq!(read()["tables"], before_tall["tables"]);
     assert_eq!(read()["overset"], before_tall["overset"]);
@@ -36215,6 +36221,195 @@ fn sculpt_sketch_corners_keep_exact_native_geometry_and_guard_edits() {
 }
 
 #[test]
+fn sculpt_sketch_offsets_keep_sources_editable_and_round_trip_exact_geometry() {
+    let workspace = Workspace::new();
+    let cad = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    let read = || cad(&["read-sketch", PROJECT]);
+    let path = workspace.0.join(PROJECT);
+    cad(&["new-sketch", PROJECT, "--unit", "cm"]);
+    cad(&["add-sketch-layer", PROJECT, "copies", "--name", "Copies"]);
+    cad(&["add-dimension", PROJECT, "radius", "--value", "2"]);
+    for (id, geometry) in [
+        ("guide", json!({"kind":"line","from":[4,6],"to":[1,2]})),
+        (
+            "hub",
+            json!({"kind":"circle","center":[8,4],"radius":{"dimension":"radius"}}),
+        ),
+        (
+            "rim",
+            json!({"kind":"arc","center":[15,3],"radius":2,"start_angle":330,"sweep_angle":75}),
+        ),
+        (
+            "plate",
+            json!({"kind":"rectangle","origin":[0,9],"width":6,"height":3}),
+        ),
+        (
+            "pointer",
+            json!({"kind":"line","from":{"entity":"hub","feature":"east"},"to":[14,4]}),
+        ),
+    ] {
+        cad(&[
+            "add-sketch-entity",
+            PROJECT,
+            id,
+            "--layer",
+            "drawing",
+            "--geometry",
+            &geometry.to_string(),
+        ]);
+    }
+    for verb in ["preview-sketch-offset", "apply-sketch-offset"] {
+        let description = cad(&["describe", verb]);
+        assert!(
+            description["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|option| option["name"] == "--if-revision" && option["required"] == true)
+        );
+    }
+    let original = read();
+    let original_entities = original["entities"].as_array().unwrap();
+    let saved = fs::read(&path).unwrap();
+    let revision = original["revision"].to_string();
+    let good_request = json!({"source":"guide","id":"upper","distance":0.5,"side":[0,6]});
+    for verb in ["preview-sketch-offset", "apply-sketch-offset"] {
+        let fail = |request: Value, revision: &str| {
+            workspace.workspace_fails(
+                "sculpt",
+                &[
+                    verb,
+                    PROJECT,
+                    "--spec",
+                    &request.to_string(),
+                    "--if-revision",
+                    revision,
+                ],
+            )
+        };
+        workspace.workspace_fails(
+            "sculpt",
+            &[verb, PROJECT, "--spec", &good_request.to_string()],
+        );
+        fail(good_request.clone(), "0");
+        fail(
+            json!({"source":"guide","id":"upper","distance":0.5,"side":[7,10]}),
+            &revision,
+        );
+        fail(
+            json!({"source":"rim","id":"other","distance":0.5,"side":[13,3]}),
+            &revision,
+        );
+        fail(
+            json!({"source":"hub","id":"other","distance":2,"side":[8,4]}),
+            &revision,
+        );
+        fail(
+            json!({"source":"plate","id":"other","distance":1.5,"side":[3,10]}),
+            &revision,
+        );
+        fail(
+            json!({"source":"guide","id":"guide","distance":0.5,"side":[0,6]}),
+            &revision,
+        );
+        assert_eq!(fs::read(&path).unwrap(), saved);
+    }
+    let cases = [
+        (
+            good_request,
+            json!({"kind":"line","from":[36.0,63.0],"to":[6.0,23.0]}),
+        ),
+        (
+            json!({"source":"hub","id":"inner","distance":0.5,"side":[8,4],"layer":"copies"}),
+            json!({"kind":"circle","center":[80.0,40.0],"radius":15.0}),
+        ),
+        (
+            json!({"source":"rim","id":"outer","distance":0.5,"side":[11,3],"layer":"copies"}),
+            json!({"kind":"arc","arc":{"center":[150.0,30.0],"radius":25.0,"start_angle":330.0,"sweep_angle":75.0}}),
+        ),
+        (
+            json!({"source":"plate","id":"wide","distance":0.5,"side":[7,11]}),
+            json!({"kind":"rectangle","origin":[-5.0,85.0],"width":70.0,"height":40.0}),
+        ),
+    ];
+    for (index, (request, expected)) in cases.iter().enumerate() {
+        let revision = read()["revision"].to_string();
+        let request_text = request.to_string();
+        let run = |verb| {
+            cad(&[
+                verb,
+                PROJECT,
+                "--spec",
+                &request_text,
+                "--if-revision",
+                &revision,
+            ])
+        };
+        let before = fs::read(&path).unwrap();
+        let preview = run("preview-sketch-offset");
+        assert_eq!(preview["plan"]["geometry"], *expected);
+        assert_eq!(preview["plan"]["id"], request["id"]);
+        assert_eq!(preview["plan"]["distance_mm"], 5.0);
+        assert_eq!(preview["plan"]["association"], "independent");
+        assert_eq!(fs::read(&path).unwrap(), before);
+        run("apply-sketch-offset");
+        let committed = read();
+        let copy = &committed["resolved"][original_entities.len() + index];
+        assert_eq!(copy["id"], request["id"]);
+        assert_eq!(
+            copy["layer"],
+            request["layer"].as_str().unwrap_or("drawing")
+        );
+        assert_eq!(copy["geometry"], *expected);
+        assert_eq!(
+            &committed["entities"].as_array().unwrap()[..original_entities.len()],
+            original_entities
+        );
+    }
+    let before_undo = read();
+    cad(&[
+        "undo",
+        PROJECT,
+        "--if-revision",
+        &before_undo["revision"].to_string(),
+    ]);
+    let undone = read();
+    assert_eq!(
+        undone["resolved"].as_array().unwrap(),
+        &before_undo["resolved"].as_array().unwrap()[..original_entities.len() + cases.len() - 1]
+    );
+    cad(&[
+        "redo",
+        PROJECT,
+        "--if-revision",
+        &undone["revision"].to_string(),
+    ]);
+    assert_eq!(read()["resolved"], before_undo["resolved"]);
+    cad(&["set-dimension", PROJECT, "radius", "--value", "3"]);
+    let edited = read();
+    assert_eq!(edited["resolved"][1]["geometry"]["radius"], 30.0);
+    assert_eq!(
+        edited["resolved"][4]["geometry"]["from"],
+        json!([110.0, 40.0])
+    );
+    assert_eq!(edited["resolved"][6]["geometry"], cases[1].1);
+
+    cad(&["export-dxf", PROJECT, "offsets.dxf", "--allow-loss", "true"]);
+    cad(&["import-dxf", "reopened.json", "offsets.dxf"]);
+    let reopened = cad(&["read-sketch", "reopened.json"]);
+    let entities = reopened["resolved"].as_array().unwrap();
+    assert_eq!(entities.len(), original_entities.len() + cases.len());
+    for (_, expected) in &cases {
+        assert!(
+            entities
+                .iter()
+                .any(|entity| entity["geometry"] == *expected),
+            "{reopened}"
+        );
+    }
+}
+
+#[test]
 fn photo_layer_comps_preview_restore_fields_and_skip_reused_ids() {
     let workspace = Workspace::new();
     let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
@@ -36695,4 +36890,70 @@ fn artwork_views_keep_world_bounds_across_moves_and_prove_off_board_artwork() {
         json!([])
     );
     assert!(workspace.inspect().get("artwork_views").is_none());
+}
+
+#[test]
+fn canvas_idml_tables_round_trip_with_spans_text_and_exact_dimensions() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let path = workspace.0.join("table.idml");
+    fs::write(&path, support::idml::table_fixture(None)).unwrap();
+    assert_eq!(canvas(&["inspect-idml", "table.idml"])["tables"], 1);
+    canvas(&["import-idml", PROJECT, "table.idml"]);
+    let read = |project| canvas(&["read-stories", project]);
+    let state = read(PROJECT);
+    assert_eq!(state["stories"][0]["text"], support::idml::TEXT);
+    let table = &state["tables"][0];
+    assert_eq!(table["header_rows"], 1);
+    assert_eq!(table["repeat_header"], true);
+    assert_eq!(table["anchor"], support::idml::TEXT.chars().count());
+    assert_eq!(
+        table["merges"],
+        json!([{"from":[1,1],"to":[1,2]},{"from":[2,1],"to":[3,1]}])
+    );
+    assert_eq!(table["rows"][0]["cells"][0]["text"], "Café tide");
+    assert_eq!(table["rows"][1]["cells"][0]["text"], "Upper\nReach");
+    assert_eq!(table["rows"][2]["cells"][1]["align"], "right");
+    assert_eq!(table["rows"][0]["exact"], true);
+    assert_eq!(table["rows"][1]["exact"], false);
+    assert!((table["column_widths_mm"][0].as_f64().unwrap() - 19.0 * 25.4 / 72.).abs() < 1e-7);
+    canvas(&[
+        "export-idml",
+        PROJECT,
+        "exported.idml",
+        "--if-revision",
+        "0",
+    ]);
+    canvas(&["import-idml", "reopened.json", "exported.idml"]);
+    let reopened = read("reopened.json");
+    assert_eq!(reopened["stories"][0]["text"], support::idml::TEXT);
+    assert_eq!(reopened["tables"][0]["merges"], table["merges"]);
+    assert_eq!(
+        reopened["tables"][0]["rows"][1]["cells"][0]["text"],
+        "Upper\nReach"
+    );
+
+    for (old, new) in [
+        ("BodyRowCount=\"2\"", "BodyRowCount=\"999999999\""),
+        ("RowSpan=\"2\"", "RowSpan=\"3\""),
+        ("Name=\"1:2\"", "Name=\"0:2\""),
+        ("<Table Self=", "<Table FooterRowCount=\"1\" Self="),
+        (
+            "<Cell Name=\"1:1\"",
+            "<Cell RotationAngle=\"90\" Name=\"1:1\"",
+        ),
+    ] {
+        fs::write(&path, support::idml::table_fixture(Some((old, new)))).unwrap();
+        workspace.workspace_fails(
+            "canvas",
+            &[
+                "import-idml",
+                "refused.json",
+                "table.idml",
+                "--allow-loss",
+                "true",
+            ],
+        );
+        assert!(!workspace.0.join("refused.json").exists());
+    }
 }

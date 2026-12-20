@@ -144,3 +144,41 @@ pub fn native_envelope(format: &str, image: &[u8]) -> Vec<u8> {
 </rdf:Description></rdf:RDF><?xpacket end="w"?>"##).unwrap();
     source
 }
+
+pub fn table_fixture(replace: Option<(&str, &str)>) -> Vec<u8> {
+    let mut input = ZipArchive::new(Cursor::new(fixture(false, false))).unwrap();
+    let mut parts = Vec::new();
+    for index in 1..input.len() {
+        let mut entry = input.by_index(index).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        let mut xml = String::new();
+        entry.read_to_string(&mut xml).unwrap();
+        if name == "Stories/Tide.xml" {
+            let mut table = r##"<ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/tide"><CharacterStyleRange>
+<Table Self="tidalTable" Name="Tide log" HeaderRowCount="1" BodyRowCount="2" ColumnCount="2">
+<Row Name="0" SingleRowHeight="18" AutoGrow="false"/>
+<Row Name="1" SingleRowHeight="21" AutoGrow="true"/>
+<Row Name="2" SingleRowHeight="19" AutoGrow="false"/>
+<Column Name="0" SingleColumnWidth="19"/>
+<Column Name="1" SingleColumnWidth="24"/>
+<Cell Name="0:0" ColumnSpan="2" FillColor="Color/Black"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/tide"><CharacterStyleRange FillColor="Color/Paper"><Content>Café tide</Content></CharacterStyleRange></ParagraphStyleRange></Cell>
+<Cell Name="0:1" RowSpan="2"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/tide" Justification="LeftAlign"><CharacterStyleRange><Content>Upper</Content><Br/><Content>Reach</Content></CharacterStyleRange></ParagraphStyleRange></Cell>
+<Cell Name="1:1"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/tide"><CharacterStyleRange><Content>1.2 m</Content></CharacterStyleRange></ParagraphStyleRange></Cell>
+<Cell Name="1:2"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/tide" Justification="RightAlign"><CharacterStyleRange><Content>0.9 m</Content></CharacterStyleRange></ParagraphStyleRange></Cell>
+</Table><Br/></CharacterStyleRange></ParagraphStyleRange>"##.to_owned();
+            if let Some((old, new)) = replace {
+                assert!(table.contains(old));
+                table = table.replacen(old, new, 1);
+            }
+            let at = xml.rfind("</Story>").unwrap();
+            xml.insert_str(at, &table);
+        }
+        parts.push((name, xml));
+    }
+    package(
+        &parts
+            .iter()
+            .map(|(name, xml)| (name.as_str(), xml.as_str()))
+            .collect::<Vec<_>>(),
+    )
+}

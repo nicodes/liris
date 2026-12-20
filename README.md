@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7dc6bbc55252d43438c13c56686efbd07492aba6a8ac452b90673937eb6dc008 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: edd43bee7339c2b2bcf84045b3fc31b95370f401e414260d3a8e4f975475f6f4 -->
 
 # Liris
 
@@ -1017,7 +1017,32 @@ liris canvas export-proof rail.json timetable.pdf --layout spreads --scale 2
 
 Open **Text wrap** to choose an object and allow text beside its bounding box or skip the entire occupied band. Offsets use millimetres in top, left, bottom, right order. A rule on parent artwork normally affects local overrides. Set `--apply-to-inherited true` to include pages still using the parent copy. Use `clear-text-wrap` to return to an inherited rule. Contours and transparent pixels do not affect these bounds.
 
-Inspect `read-story-tables` for the row range and repeated header on each page. Check unplaced rows and clipped cell text before exporting. A fixed row height can leave text out of the proof. Use a minimum height or increase available space. IDML export refuses editable tables and warns before omitting wrap rules.
+Inspect `read-story-tables` for the row range and repeated header on each page. Check unplaced rows and clipped cell text before exporting. A fixed row height can leave text out of the proof. Use a minimum height or increase available space. IDML export carries supported tables and warns before omitting wrap rules.
+
+### Hand off an editable publication table
+
+An IDML table belongs at a paragraph boundary in a text thread. In Canvas, review the number of editable tables and any font substitutions when you open an IDML file. Use **Tables** to edit cells. Review **Export IDML** before handing the document back.
+
+```sh
+liris canvas new timings.json --width 360 --height 480
+liris canvas start-publication timings.json --width-mm 105 --height-mm 148 --start-side left
+liris canvas set-parent timings.json parent-a --folios false
+liris canvas add-story-style timings.json ink --name Ink --size 12 --leading 1.3 --fill '#203949'
+liris canvas add-story timings.json hours --name Hours --style ink --text 'Doors open ten minutes before the talk.'
+liris canvas add-story-frame timings.json panel --name Panel --page page-1 --story hours --rect-mm 8,12,89,100,1
+liris canvas add-story-table timings.json hours hall --name Hall --anchor 0 --rows 2 --columns 2 --width-mm 84 --header-rows 1
+liris canvas set-table-cell timings.json hall A1 --text Room
+liris canvas set-table-cell timings.json hall B1 --text Doors
+liris canvas set-table-cell timings.json hall A2 --text Auditorium
+liris canvas set-table-cell timings.json hall B2 --text 17:50
+liris canvas inspect-idml-export timings.json --if-revision 10
+liris canvas export-idml timings.json hall.idml --if-revision 10
+liris canvas inspect-idml hall.idml
+liris canvas import-idml handoff.json hall.idml
+liris canvas read-stories handoff.json
+```
+
+Check the returned table ID before calling `set-table-cell` on the new project. Column widths, row heights, repeating headers, ordinary merges, plain cell text, alignment, solid colors and uniform padding and borders are supported. A merge with hidden values or hidden formatting must be split before export. Imports reject overlapping cells, footer rows and unsupported styles such as diagonal strokes. Acknowledging other losses does not override those checks.
 
 ### Exchange an editable publication
 
@@ -3171,6 +3196,21 @@ liris sculpt export-sketch bracket.json bracket.svg --if-revision 5
 ```
 
 The hole moves from (72, 8) to (88, 8) when the width changes. Positive Y points up. The input unit controls numeric literals. Solved geometry is in millimetres. The SVG retains hidden layer groups and converts Y for display. Keep the project for editable dimensions and snaps. Use `init-sketch` on an existing project. The sketch solver follows explicit dependencies and rejects cycles. It does not solve arbitrary simultaneous constraints.
+
+### Make a parallel or concentric copy
+
+Choose **Offset** in the drawing controls for a sketch. Select a line, circle, arc or axis-aligned rectangle, name the new entity and enter the distance. Click a point on the desired side of the drawing or enter the coordinates, then preview and apply.
+
+```sh
+liris sculpt new-sketch offset-ring.json --unit mm
+liris sculpt add-sketch-layer offset-ring.json allowance --name Allowance --color '#285b84' --if-revision 0
+liris sculpt add-sketch-entity offset-ring.json rim --layer drawing --geometry '{"kind":"circle","center":[36,32],"radius":20}' --if-revision 1
+liris sculpt preview-sketch-offset offset-ring.json --spec '{"source":"rim","id":"bore","distance":3,"side":[36,32],"layer":"allowance"}' --if-revision 2
+liris sculpt apply-sketch-offset offset-ring.json --spec '{"source":"rim","id":"bore","distance":3,"side":[36,32],"layer":"allowance"}' --if-revision 2
+liris sculpt export-sketch offset-ring.json offset-ring.svg --if-revision 3
+```
+
+The point inside the rim gives a second circle of radius 17. The new geometry is independent. Distances and side coordinates use the saved sketch unit. Preview coordinates use millimeters. Leave out `layer` to use the source layer. Both layers must be visible and unlocked. A point on the boundary or an offset that would collapse a shape is refused.
 
 ### Round or bevel a sketch corner
 

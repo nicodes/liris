@@ -58,11 +58,11 @@ fn num(raw: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("invalid IDML number {raw:?}"))
 }
 
-fn number(node: Xml<'_, '_>, name: &str, default: f64) -> Result<f64, String> {
+pub(super) fn number(node: Xml<'_, '_>, name: &str, default: f64) -> Result<f64, String> {
     node.attribute(name).map(num).unwrap_or(Ok(default))
 }
 
-fn flag(node: Xml<'_, '_>, name: &str, default: bool) -> Result<bool, String> {
+pub(super) fn flag(node: Xml<'_, '_>, name: &str, default: bool) -> Result<bool, String> {
     match node.attribute(name) {
         None => Ok(default),
         Some("true") => Ok(true),
@@ -79,7 +79,7 @@ fn list<const N: usize>(raw: &str) -> Result<[f64; N], String> {
         .map_err(|_| format!("expected {N} IDML coordinate values"))
 }
 
-fn close(a: f64, b: f64) -> bool {
+pub(super) fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 0.0001
 }
 
@@ -554,7 +554,7 @@ pub(super) fn spread_counts(pages: usize, facing: bool, side: Side) -> Vec<usize
     sizes
 }
 
-struct Palette(BTreeMap<String, ([u8; 3], bool)>);
+pub(super) struct Palette(BTreeMap<String, ([u8; 3], bool)>);
 
 impl Palette {
     fn new(source: Option<&str>) -> Result<Self, String> {
@@ -596,7 +596,7 @@ impl Palette {
         Ok(Self(colors))
     }
 
-    fn paint(&self, id: &str, warnings: &mut BTreeSet<String>) -> String {
+    pub(super) fn paint(&self, id: &str, warnings: &mut BTreeSet<String>) -> String {
         match id {
             NONE | "Swatch/None" | "Swatch/$ID/None" => "none".into(),
             "Color/Black" | "Color/$ID/Black" => "#000000".into(),
@@ -1174,6 +1174,7 @@ fn read_story(
         return Err("tracked changes in IDML stories are unsupported".into());
     }
     let mut text = String::new();
+    let mut tables = Vec::new();
     let mut style = None;
     let mut number = 1;
     let mut characters = 0;
@@ -1198,6 +1199,29 @@ fn read_story(
             "ParagraphStyleRange" => {
                 let id = attr(paragraph, "AppliedParagraphStyle")?;
                 style.get_or_insert(id);
+                if let Some(table) = super::table::paragraph_table(paragraph)? {
+                    let base = styles
+                        .iter()
+                        .find(|style| style.id == id)
+                        .ok_or("unknown IDML table paragraph style")?;
+                    let story_base = styles
+                        .iter()
+                        .find(|item| Some(item.id.as_str()) == style)
+                        .ok_or("unknown IDML story style for table")?;
+                    if !close(base.size, story_base.size)
+                        || !close(base.leading, story_base.leading)
+                        || base.fixed_leading != story_base.fixed_leading
+                    {
+                        return Err(
+                            "IDML table text must use the story's base size and leading".into()
+                        );
+                    }
+                    tables.push(super::table::read(table, characters, base, palette)?);
+                    if tables.len() > crate::publication::story::tables::MAX_TABLES {
+                        return Err("IDML story contains too many tables".into());
+                    }
+                    continue;
+                }
                 let base = styles.iter().find(|style| style.id == id);
                 let base = local_story_style(base, paragraph, true, palette, warnings)?;
                 let initial = text.len();
@@ -1313,6 +1337,7 @@ fn read_story(
         paragraph_styles,
         runs: character_runs,
         order: Vec::new(),
+        tables,
     })
 }
 
@@ -1651,6 +1676,7 @@ mod tests {
             paragraph_styles: BTreeMap::new(),
             runs: Vec::new(),
             order: vec![],
+            tables: Vec::new(),
         };
         retain_distinct_defaults(&mut styles, &[story]);
         assert_eq!(styles.len(), 3);

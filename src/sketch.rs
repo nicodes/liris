@@ -13,6 +13,8 @@ pub use corner::{SketchCornerRequest, SketchCornerTreatment};
 mod detail;
 pub(crate) mod dxf;
 mod edit;
+mod offset;
+pub use offset::SketchOffsetRequest;
 mod solve;
 mod svg;
 use detail::{Details, Scene};

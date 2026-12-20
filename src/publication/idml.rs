@@ -7,12 +7,13 @@ use crate::Document;
 
 use super::{
     Margins, Side,
-    story::{BaselineMode, FirstBaseline, LineSpacing, StoryEdit},
+    story::{BaselineMode, FirstBaseline, LineSpacing, StoryEdit, tables::Table},
 };
 
 mod export;
 mod import;
 mod package;
+mod table;
 
 const PT_PER_MM: f64 = 72.0 / 25.4;
 const PX_PER_PT: f64 = 96.0 / 72.0;
@@ -38,7 +39,13 @@ pub struct IdmlReport {
     pub styled_paragraphs: usize,
     pub frames: usize,
     pub artwork: usize,
+    #[serde(skip_serializing_if = "zero_count")]
+    pub tables: usize,
     pub warnings: Vec<String>,
+}
+
+fn zero_count(value: &usize) -> bool {
+    *value == 0
 }
 
 struct Layout {
@@ -100,6 +107,7 @@ struct Story {
     paragraph_styles: BTreeMap<usize, String>,
     runs: Vec<super::story::runs::Run>,
     order: Vec<String>,
+    tables: Vec<Table>,
 }
 
 impl Story {
@@ -158,6 +166,7 @@ impl Layout {
                 .sum(),
             frames: self.frames.len(),
             artwork: self.art.len(),
+            tables: self.stories.iter().map(|story| story.tables.len()).sum(),
             warnings: self.warnings.iter().cloned().collect(),
         }
     }
@@ -303,6 +312,7 @@ impl PreparedIdml {
             }
             edits.push(story_edit(edit));
         }
+        let mut imported_tables = Vec::new();
         for (index, story) in model.stories.iter().enumerate() {
             let id = format!("idml-story-{}", index + 1);
             let style = style_map
@@ -324,11 +334,25 @@ impl PreparedIdml {
                 paragraph_styles,
                 runs: story.runs.clone(),
             });
+            for table in &story.tables {
+                let mut table = table.clone();
+                table.id = format!("idml-table-{}", imported_tables.len() + 1);
+                table.story = id.clone();
+                imported_tables.push(table);
+            }
             for frame in &story.order {
                 edits.push(story_edit(
                     json!({"action":"attach_frame","story":id,"id":frames[frame]}),
                 ));
             }
+        }
+        if !imported_tables.is_empty() {
+            document
+                .publication
+                .as_mut()
+                .expect("IDML publication")
+                .stories
+                .install_exchange_tables(imported_tables);
         }
         document.edit_publication_story_batch(edits)?;
         let mut edits = Vec::new();

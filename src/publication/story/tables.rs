@@ -6,35 +6,35 @@ use crate::{typography::StoryAlign, valid_hex_paint};
 
 use super::{Story, StoryBook, key, label};
 
-const MAX_TABLES: usize = 24;
-const MAX_ROWS: usize = 128;
-const MAX_COLUMNS: usize = 24;
-const MAX_CELLS: usize = 4096;
-const MAX_CELL_CHARS: usize = 1024;
+pub(in crate::publication) const MAX_TABLES: usize = 24;
+pub(in crate::publication) const MAX_ROWS: usize = 128;
+pub(in crate::publication) const MAX_COLUMNS: usize = 24;
+pub(in crate::publication) const MAX_CELLS: usize = 4096;
+pub(in crate::publication) const MAX_CELL_CHARS: usize = 1024;
 const MAX_TEXT_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Table {
-    pub(super) id: String,
-    pub(super) story: String,
-    pub(super) name: String,
-    pub(super) anchor: usize,
-    pub(super) header_rows: usize,
-    pub(super) repeat_header: bool,
-    pub(super) column_widths_mm: Vec<f64>,
-    pub(super) rows: Vec<Row>,
-    pub(super) style: GridStyle,
+pub(in crate::publication) struct Table {
+    pub(in crate::publication) id: String,
+    pub(in crate::publication) story: String,
+    pub(in crate::publication) name: String,
+    pub(in crate::publication) anchor: usize,
+    pub(in crate::publication) header_rows: usize,
+    pub(in crate::publication) repeat_header: bool,
+    pub(in crate::publication) column_widths_mm: Vec<f64>,
+    pub(in crate::publication) rows: Vec<Row>,
+    pub(in crate::publication) style: GridStyle,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) merges: Vec<CellRange>,
+    pub(in crate::publication) merges: Vec<CellRange>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Row {
-    pub(super) height_mm: f64,
-    pub(super) exact: bool,
-    pub(super) cells: Vec<Cell>,
+pub(in crate::publication) struct Row {
+    pub(in crate::publication) height_mm: f64,
+    pub(in crate::publication) exact: bool,
+    pub(in crate::publication) cells: Vec<Cell>,
 }
 
 impl Row {
@@ -49,26 +49,26 @@ impl Row {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Cell {
-    pub(super) text: String,
+pub(in crate::publication) struct Cell {
+    pub(in crate::publication) text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) fill: Option<String>,
+    pub(in crate::publication) fill: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) text_color: Option<String>,
+    pub(in crate::publication) text_color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) align: Option<StoryAlign>,
+    pub(in crate::publication) align: Option<StoryAlign>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct GridStyle {
-    pub(super) header_fill: String,
-    pub(super) header_text: String,
-    pub(super) body_fill: String,
-    pub(super) alternate_fill: String,
-    pub(super) border: String,
-    pub(super) border_mm: f64,
-    pub(super) padding_mm: f64,
+pub(in crate::publication) struct GridStyle {
+    pub(in crate::publication) header_fill: String,
+    pub(in crate::publication) header_text: String,
+    pub(in crate::publication) body_fill: String,
+    pub(in crate::publication) alternate_fill: String,
+    pub(in crate::publication) border: String,
+    pub(in crate::publication) border_mm: f64,
+    pub(in crate::publication) padding_mm: f64,
 }
 
 impl Default for GridStyle {
@@ -87,13 +87,13 @@ impl Default for GridStyle {
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct CellRange {
-    pub(super) from: [usize; 2],
-    pub(super) to: [usize; 2],
+pub(in crate::publication) struct CellRange {
+    pub(in crate::publication) from: [usize; 2],
+    pub(in crate::publication) to: [usize; 2],
 }
 
 impl CellRange {
-    pub(super) fn contains(self, [row, column]: [usize; 2]) -> bool {
+    pub(in crate::publication) fn contains(self, [row, column]: [usize; 2]) -> bool {
         (self.from[0]..=self.to[0]).contains(&row) && (self.from[1]..=self.to[1]).contains(&column)
     }
 
@@ -290,7 +290,7 @@ pub(super) fn text_anchor(text: &str, index: usize) -> Option<usize> {
 }
 
 impl Table {
-    pub(super) fn range_at(&self, row: usize, column: usize) -> CellRange {
+    pub(in crate::publication) fn range_at(&self, row: usize, column: usize) -> CellRange {
         let address = [row, column];
         self.merges
             .iter()

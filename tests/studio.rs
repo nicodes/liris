@@ -11965,6 +11965,77 @@ fn sketch_dxf_upload_and_export_require_current_revisions_and_explicit_losses() 
 }
 
 #[test]
+fn sketch_offset_endpoints_preview_and_commit_one_guarded_edit() {
+    let workspace = Workspace::new();
+    let cad = |args: &[&str]| {
+        let output = workspace.liris().arg("sculpt").args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    cad(&["new-sketch", "main.json", "--unit", "mm"]);
+    cad(&[
+        "add-sketch-entity",
+        "main.json",
+        "rim",
+        "--layer",
+        "drawing",
+        "--geometry",
+        r#"{"kind":"arc","center":[2,3],"radius":12,"start_angle":295,"sweep_angle":145}"#,
+    ]);
+    let studio = workspace.serve(&["main.json"]);
+    let request = json!({"source":"rim","id":"rim-offset","distance":4,"side":[-14,3]});
+    let body = |revision| json!({"revision":revision,"request":request});
+    let before = fs::read(&studio.project).unwrap();
+    studio
+        .post("/preview-sketch-offset", body(0))
+        .assert_status(409);
+    studio
+        .post("/apply-sketch-offset", json!({"request":request}))
+        .assert_status(400);
+    let boundary = json!({"revision":1,"request":{"source":"rim","id":"rim-offset","distance":4,"side":[-10,3]}});
+    studio
+        .post("/apply-sketch-offset", boundary)
+        .assert_status(422);
+    let reply = studio.post("/preview-sketch-offset", body(1));
+    reply.assert_status(200);
+    let plan = reply.json()["plan"].clone();
+    assert_eq!(plan["geometry"]["arc"]["radius"], 16.0);
+    assert_eq!(plan["geometry"]["arc"]["sweep_angle"], 145.0);
+    assert_eq!(fs::read(&studio.project).unwrap(), before);
+    cad(&[
+        "set-sketch-layer",
+        "main.json",
+        "drawing",
+        "--color",
+        "#195768",
+        "--if-revision",
+        "1",
+    ]);
+    let concurrent = fs::read(&studio.project).unwrap();
+    studio
+        .post("/apply-sketch-offset", body(1))
+        .assert_status(409);
+    assert_eq!(fs::read(&studio.project).unwrap(), concurrent);
+    studio
+        .post("/apply-sketch-offset", body(2))
+        .assert_status(200);
+    let saved = cad(&["read-sketch", "main.json"]);
+    assert_eq!(saved["revision"], 3);
+    assert_eq!(saved["resolved"][0]["geometry"], plan["source_geometry"]);
+    assert_eq!(saved["resolved"][1]["geometry"], plan["geometry"]);
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    let undone = cad(&["read-sketch", "main.json"]);
+    assert_eq!(undone["resolved"].as_array().unwrap().len(), 1);
+    assert_eq!(undone["layers"][0]["color"], "#195768");
+}
+
+#[test]
 fn studio_canvas_story_overlay_and_overset_proof_are_revision_guarded() {
     let workspace = Workspace::new();
     workspace.new_project("main.json");
@@ -12935,7 +13006,10 @@ fn studio_canvas_table_only_overflow_guards_the_print_proof() {
     studio
         .get("/publication-proof.pdf?revision=1&scale=1&allow_overset=true")
         .assert_status(200);
-    studio.get("/idml-info?revision=1").assert_status(422);
+    let info = studio.get("/idml-info?revision=1");
+    info.assert_status(200);
+    assert_eq!(info.json()["report"]["tables"], 1);
+    studio.get("/idml-info?revision=0").assert_status(409);
     let cells = json!([{"op":"story","edit":{"action":"table","edit":{"action":"set_cells","id":"grid","cells":[{"row":1,"column":1,"text":"Harbor","fill":"#ab482e"}]}}}]);
     studio
         .post("/apply", json!({"revision":0,"changes":cells}))
@@ -16940,4 +17014,37 @@ fn studio_saved_artwork_views_share_revision_guards_and_png_proof() {
         )
         .assert_status(409);
     assert_eq!(fs::read(workspace.0.join("main.json")).unwrap(), before);
+}
+
+#[test]
+fn studio_idml_tables_share_guarded_preflight_and_round_trip() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let post = |path: &str, data: &[u8]| {
+        studio.raw(&format!(
+            "POST {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: {2}\r\nX-Liris-Filename: Tide.idml\r\nContent-Length: {1}\r\n\r\n",
+            studio.authority, data.len(), support::idml::MEDIA
+        ),data)
+    };
+    let fixture = support::idml::table_fixture(None);
+    let original = fs::read(&studio.project).unwrap();
+    let inspected = post("/inspect-idml", &fixture);
+    inspected.assert_status(200);
+    assert_eq!(inspected.json()["report"]["tables"], 1);
+    post("/place-idml?revision=1", &fixture).assert_status(409);
+    let invalid = support::idml::table_fixture(Some(("RowSpan=\"2\"", "RowSpan=\"9\"")));
+    post("/place-idml?revision=0&allow_loss=true", &invalid).assert_status(422);
+    assert_eq!(fs::read(&studio.project).unwrap(), original);
+    post("/place-idml?revision=0", &fixture).assert_status(200);
+    let exported = studio.get("/export.idml?revision=1");
+    exported.assert_status(200);
+    assert_eq!(
+        post("/inspect-idml", &exported.body).json()["report"]["tables"],
+        1
+    );
+    studio
+        .post("/undo", json!({"revision":1}))
+        .assert_status(200);
+    assert!(studio.get("/state").json()["publication"].is_null());
 }

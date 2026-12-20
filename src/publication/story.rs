@@ -9,7 +9,7 @@ use super::{CSS_PX_PER_MM, Publication, label, scene::PublicationScene, wrap::Wr
 
 mod flow;
 pub(super) mod runs;
-mod tables;
+pub(super) mod tables;
 pub(super) use flow::Flow;
 use flow::FlowCache;
 pub use flow::PublicationOverset;
@@ -900,8 +900,13 @@ impl StoryBook {
         Ok(())
     }
 
-    pub(super) fn has_tables(&self) -> bool {
-        !self.tables.is_empty()
+    pub(super) fn exchange_tables(&self) -> &[Table] {
+        &self.tables
+    }
+
+    pub(super) fn install_exchange_tables(&mut self, tables: Vec<Table>) {
+        self.tables = tables;
+        self.flow = FlowCache::default();
     }
 
     pub(super) fn layout(

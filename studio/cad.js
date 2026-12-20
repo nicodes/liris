@@ -44,6 +44,7 @@ const Drafting = (() => {
           <label class="cad-snap-toggle"><input id="cad-object-snaps" type="checkbox" checked>Object snaps</label>
           <button type="button" data-cad-action="zoom-out" aria-label="Zoom out">−</button>
           <button type="button" data-cad-action="zoom-in" aria-label="Zoom in">+</button>
+          <button type="button" data-cad-action="offset" aria-haspopup="dialog">Offset…</button>
           <button type="button" data-cad-action="corner" aria-haspopup="dialog">Treat corner…</button>
           <button type="button" id="cad-fit" data-cad-action="fit">Fit drawing</button>
         </div>
@@ -72,7 +73,7 @@ const Drafting = (() => {
       <footer class="cad-status" id="cad-status" hidden>
         <span id="cad-instruction"></span><output id="cad-coordinates"></output>
       </footer>
-      ${DraftDxf.markup()}${cornerDialog()}
+      ${DraftDxf.markup()}${cornerDialog()}${offsetDialog()}
     </section>`
   }
 
@@ -374,6 +375,170 @@ const Drafting = (() => {
     } catch (error) { host.notify(error.message) }
   }
 
+  function offsetDialog() {
+    return `<dialog id="cad-offset-dialog" aria-labelledby="cad-offset-heading">
+      <header class="cad-panel-title"><h2 id="cad-offset-heading">Offset copy</h2><button type="button" data-offset-close>Close</button></header>
+      <form data-offset-form>
+        <label>Source entity<select name="source" required></select></label>
+        <label>New entity ID<input name="id" maxlength="48" required></label>
+        <label>Target layer<select name="layer" required></select></label>
+        <label><span>Distance <span data-offset-unit></span></span><input name="distance" type="number" min="0" step="any" value="5" required></label>
+        <fieldset class="cad-offset-side">
+          <legend>Side point</legend>
+          <label>X<input name="sideX" type="number" step="any" required></label>
+          <label>Y<input name="sideY" type="number" step="any" required></label>
+        </fieldset>
+        <div class="cad-form-actions">
+          <button type="submit" data-offset-review>Preview offset</button>
+          <button type="button" data-offset-apply disabled>Apply offset</button>
+        </div>
+      </form>
+      <svg role="img" aria-label="Offset drawing. Click a side, or use the coordinate fields." data-offset-preview></svg>
+      <p role="status" data-offset-status></p>
+      <button type="button" data-offset-reload>Reload sketch</button>
+    </dialog>`
+  }
+
+  function offsetSources() {
+    const current=sketch()
+    if (!current) return []
+    const available=new Set(current.layers.filter(layer=>layer.visible && !layer.locked).map(layer=>layer.id))
+    return current.resolved.filter(entity=>available.has(entity.layer))
+  }
+
+  function offsetBounds(geometry) {
+    if(geometry.kind==='line') return [geometry.from,geometry.to]
+    if(geometry.kind==='rectangle') {
+      const [x,y]=geometry.origin
+      return [[x,y],[x+geometry.width,y+geometry.height]]
+    }
+    const {center:[x,y],radius}=geometry.arc ?? geometry
+    return [[x-radius,y-radius],[x+radius,y+radius]]
+  }
+
+  function openOffset(trigger) {
+    const dialog=$('#cad-offset-dialog'), form=dialog.querySelector('[data-offset-form]'), fields=form.elements
+    const find=name=>dialog.querySelector('[data-offset-'+name+']')
+    const svg=find('preview'), status=find('status'), apply=find('apply')
+    const prefix=host.prefix()
+    const sourceLayer=':source'
+    let revision, scale, sources, review, ticket=0, busy=false
+    function paint(plan) {
+      const source=plan?.source_geometry ?? sources.find(entity=>entity.id===fields.source.value)?.geometry
+      if(!source) {svg.replaceChildren();return}
+      const points=[...offsetBounds(source),...(plan ? offsetBounds(plan.geometry) : [])]
+      const xs=points.map(([x])=>x), ys=points.map(([,y])=>-y)
+      const x=Math.min(...xs), y=Math.min(...ys), w=Math.max(...xs)-x, h=Math.max(...ys)-y
+      const pad=Math.max(w,h)*.24
+      svg.setAttribute('viewBox',`${x-pad} ${y-pad} ${w+2*pad} ${h+2*pad}`)
+      const line='vector-effect="non-scaling-stroke" stroke-width="2"'
+      const copy=plan ? svgShape(plan.geometry,line+' stroke="#399be7"') : ''
+      svg.innerHTML=`<g fill="none" transform="scale(1 -1)">${svgShape(source,line+' stroke="currentColor"')}${copy}</g>`
+    }
+    function invalidate() {
+      ticket++
+      review=null
+      apply.disabled=true
+      status.textContent=''
+      paint()
+    }
+    function refresh(source, layer) {
+      sources=offsetSources()
+      fields.source.replaceChildren(new Option('Choose a source',''),...sources.map(entity=>
+        new Option(`${entity.id} · ${geometryName(entity.geometry.kind)}`,entity.id)))
+      fields.source.value=sources.some(entity=>entity.id===source) ? source : ''
+      fields.layer.replaceChildren(new Option('Choose a target layer',''),new Option('Same as source',sourceLayer),
+        ...(sketch()?.layers ?? []).filter(item=>item.visible&&!item.locked).map(item=>new Option(item.name,item.id)))
+      fields.layer.value=[...fields.layer.options].some(option=>option.value===layer) ? layer : ''
+      revision=state().revision
+      scale=unitScale()
+      find('unit').textContent=`(${unit()})`
+      invalidate()
+    }
+    async function post(action,request) {
+      const response=await fetch(prefix+'/'+action+'-sketch-offset',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({revision,request})})
+      const body=await response.json()
+      if(!response.ok) throw Error(body.error ?? 'Could not offset this entity.')
+      return body
+    }
+    async function run(work) {
+      if(busy) return
+      busy=true
+      const version=ticket
+      for(const name of ['close','reload','review']) find(name).disabled=true
+      try { await work() }
+      catch(error) {
+        if(dialog.open && version===ticket) status.textContent=error.message
+      } finally {
+        busy=false
+        for(const name of ['close','reload','review']) find(name).disabled=false
+      }
+    }
+    find('close').onclick=()=>dialog.close()
+    dialog.oncancel=event=>{if(busy) event.preventDefault()}
+    dialog.onclose=()=>{invalidate();trigger.focus()}
+    form.oninput=invalidate
+    svg.onclick=event=>{
+      const matrix=svg.getScreenCTM()
+      if(busy||!matrix||!svg.childElementCount) return
+      const point=new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse())
+      fields.sideX.value=point.x/scale
+      fields.sideY.value=-point.y/scale
+      invalidate()
+    }
+    find('reload').onclick=()=>run(async()=>{
+      const previousScale=scale
+      await host.reload()
+      if(!dialog.open) return
+      if(host.prefix()!==prefix) {dialog.close();return}
+      const previousLayer=fields.layer.value
+      refresh(fields.source.value,fields.layer.value)
+      if(previousScale!==scale) {
+        for(const field of [fields.distance,fields.sideX,fields.sideY]) {
+          if(Number.isFinite(field.valueAsNumber)) field.value=field.valueAsNumber*previousScale/scale
+        }
+      }
+      status.textContent=previousLayer && fields.layer.value!==previousLayer
+        ? 'Sketch reloaded. The selected target layer is unavailable. Choose a layer before previewing.'
+        : 'Sketch reloaded. Preview again to apply.'
+    })
+    form.onsubmit=event=>{
+      event.preventDefault()
+      invalidate()
+      const request={source:fields.source.value,id:fields.id.value,distance:fields.distance.valueAsNumber,
+        side:[fields.sideX.valueAsNumber,fields.sideY.valueAsNumber],...(fields.layer.value!==sourceLayer?{layer:fields.layer.value}:{})}
+      const version=ticket
+      run(async()=>{
+        const {plan}=await post('preview',request)
+        if(!dialog.open||version!==ticket) return
+        paint(plan)
+        review=request
+        apply.disabled=false
+        status.textContent='Preview ready. The offset is an independent copy.'
+      })
+    }
+    apply.onclick=()=>run(async()=>{
+      if(!review) return
+      const pending=review
+      apply.disabled=true
+      await post('apply',pending)
+      await host.reload()
+      entityId=pending.id
+      refreshPanels()
+      draw()
+      if(dialog.open) dialog.close()
+      host.notify('Offset copy saved.')
+    })
+    fields.id.value=idFor('offset',sketch().entities)
+    fields.distance.value=fields.distance.defaultValue
+    fields.sideX.value=fields.sideY.value=''
+    const available=offsetSources()
+    refresh(entityId ?? (available.length===1 ? available[0].id : ''),sourceLayer)
+    dialog.showModal()
+    fields.source.focus()
+  }
+
   function cornerDialog() {
     return `<dialog id="cad-corner-dialog" aria-labelledby="cad-corner-heading">
       <header class="cad-panel-title"><h2 id="cad-corner-heading">Treat corner</h2><button type="button" data-corner-close>Close</button></header>
@@ -526,6 +691,7 @@ const Drafting = (() => {
     if (action === 'tool') return chooseTool(control.dataset.tool)
     if (action === 'fit') return fit()
     if (action === 'corner') return openCorner(control)
+    if (action === 'offset') return openOffset(control)
     if (action === 'zoom-in' || action === 'zoom-out') return zoom(action === 'zoom-in' ? 0.8 : 1.25)
     if (action === 'export') return exportSvg()
     if (action === 'layer') { layerId = id; selectedLayer = null; first = null }
@@ -602,6 +768,7 @@ const Drafting = (() => {
       return
     }
     $('[data-cad-action=corner]').disabled=cornerLines().length<2
+    $('[data-cad-action=offset]').disabled=offsetSources().length===0
     if (!camera) camera = [...current.view_box_mm]
     const layers = new Map(current.layers.map(layer => [layer.id, layer]))
     const chunks = new Map(current.layers.map(layer => [layer.id, []]))

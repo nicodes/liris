@@ -4928,6 +4928,7 @@ const finderButtons = {
   'photo-perspective': ['#photo-perspective-open','#photo-perspective-dialog'],
   'photo-layer-comps': ['#project-menu [data-action="photo-layer-comps"]','#photo-comp-dialog'],
   'sketch-corner': ['#cad-stage [data-cad-action="corner"]','#cad-corner-dialog'],
+  'sketch-offset': ['#cad-stage [data-cad-action="offset"]','#cad-offset-dialog'],
   'stencil': ['#stencil-open, #cad-stage [data-stencil-open]','#stencil-dialog'],
   'material-graph': ['[data-open-material-graph]','#material-dialog'],
   'video-audio-keys': ['[data-action="video-audio-keys-open"]','#audio-keys-dialog'],
@@ -6381,6 +6382,7 @@ function showIdmlReport(report) {
     report.facing ? 'Facing pages' : 'Single pages',
     count(report.pages,'page'),count(report.parents,'parent'),count(report.stories,'story','stories'),
     count(report.frames,'text frame'),count(report.styles,'style'),count(report.artwork,'artwork item'),
+    ...(report.tables ? [count(report.tables,'editable table')] : []),
     ...(report.styled_paragraphs ? [count(report.styled_paragraphs,'paragraph override')] : []),
   ].join(' · ')
   const warnings = $('#idml-warnings')
@@ -6420,7 +6422,7 @@ function openIdmlDialog(action, control) {
   $('#idml-scope').textContent = {
     open:'Open an editable project from IDML or preview embedded INDD or INDT metadata. Up to 16 MiB.',
     place:'Review an IDML package before adding its publication here. Existing artwork stays on its original boards.',
-    export:'Review the current publication before exporting pages, parent artwork and editable text stories.',
+    export:'Review the current publication before exporting pages, parent artwork, editable text and tables.',
   }[action]
   $('#idml-file').value = ''
   $('#idml-file-label').hidden = exportLayout

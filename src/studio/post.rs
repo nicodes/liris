@@ -109,6 +109,7 @@ impl Studio {
             Post::SetMeshMap(..)
             | Post::SetTexture(..)
             | Post::SketchCorner(..)
+            | Post::SketchOffset(..)
             | Post::SketchDxf { .. }
             | Post::MaterialSbs { .. }
             | Post::ApplyMaterial(..)
@@ -1645,6 +1646,30 @@ impl Studio {
                     StatusCode::OK,
                     json!({"revision":saved.revision,"action":"set-texture"}),
                 ))
+            }
+            Post::SketchOffset(project, preview) => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Input {
+                    revision: u64,
+                    request: liris::SketchOffsetRequest,
+                }
+                let (_, path) = self.map_project(project.as_deref())?;
+                let file = ProjectFile::new(path);
+                let input: Input = decode(&body, "Invalid sketch offset request")?;
+                let result = if preview {
+                    file.preview_sketch_offset(input.revision, &input.request)
+                        .map_err(ApiError::edit)?
+                } else {
+                    let saved = file
+                        .update(
+                            Some(input.revision),
+                            ProjectEdit::SketchOffset(input.request),
+                        )
+                        .map_err(ApiError::edit)?;
+                    json!({"revision":saved.revision})
+                };
+                Ok(json_reply(StatusCode::OK, result))
             }
             Post::SketchCorner(project, preview) => {
                 #[derive(Deserialize)]

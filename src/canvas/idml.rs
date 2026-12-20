@@ -75,7 +75,7 @@ pub(crate) fn help() -> Value {
         "commands":COMMANDS.iter().map(|command|command.verb).collect::<Vec<_>>(),
         "maximum_bytes":IDML_MAX_BYTES,
         "media_type":MEDIA,
-        "scope":"Editable IDML publication pages, facing spreads, simple parent artwork, ordered text threads, named paragraph styles, uniform paragraph formatting, and top-level rectangle and ellipse artwork. INDD and INDT inspection reads bounded embedded XMP metadata and thumbnails. Place a reviewed thumbnail as one flattened raster reference. Native object conversion is unavailable.",
+        "scope":"Editable IDML publication pages, facing spreads, simple parent artwork, ordered text threads, named paragraph styles, uniform paragraph formatting, editable story tables, and top-level rectangle and ellipse artwork. INDD and INDT inspection reads bounded embedded XMP metadata and thumbnails. Place a reviewed thumbnail as one flattened raster reference. Native object conversion is unavailable.",
         "losses":"Inspect source or project first. If the report contains warnings, exchange requires --allow-loss true. Linked graphics, unsafe ZIP paths and invalid thread links are refused.",
         "revision":"Placing IDML into an existing project is one undoable revision. The project must have no publication. Import creates a new project and output paths never overwrite existing files."
     })

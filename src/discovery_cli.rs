@@ -219,6 +219,12 @@ const STUDIO_LINKS: &[StudioLink] = &[
     ),
     StudioLink::new(
         &[Sculpt],
+        &["preview-sketch-offset", "apply-sketch-offset"],
+        "sketch-offset",
+        "Offset copy",
+    ),
+    StudioLink::new(
+        &[Sculpt],
         &["read-stencil", "read-stencil-production"],
         "stencil",
         "Stencil",
