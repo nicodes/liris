@@ -252,6 +252,7 @@ pub(crate) fn verbs() -> impl Iterator<Item = &'static str> {
     COMMANDS
         .iter()
         .chain(super::stories::COMMANDS)
+        .chain(super::index::COMMANDS)
         .chain(super::idml::COMMANDS)
         .chain(super::tables::COMMANDS)
         .chain(super::penpot::COMMANDS)
@@ -264,6 +265,7 @@ fn command(verb: &str) -> Option<&'static Command> {
     COMMANDS
         .iter()
         .chain(super::stories::COMMANDS)
+        .chain(super::index::COMMANDS)
         .chain(super::idml::COMMANDS)
         .chain(super::tables::COMMANDS)
         .chain(super::penpot::COMMANDS)
@@ -346,7 +348,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             field
         })
         .collect();
-    Some(json!({
+    let mut description = json!({
         "verb":verb,"syntax":syntax(command),"arguments":arguments,"options":options,
         "examples":[format!("liris canvas {verb} {}",command.example)],
         "publication":help(),
@@ -356,7 +358,14 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "penpot":super::penpot::help(),
         "sketch":super::sketch_design::help(),
         "components":super::component_cli::help()
-    }))
+    });
+    if super::index::COMMANDS
+        .iter()
+        .any(|entry| entry.verb == verb)
+    {
+        description["publication_index"] = super::index::help();
+    }
+    Some(description)
 }
 
 pub(crate) fn help() -> Value {
@@ -418,9 +427,11 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
     {
         return super::component_cli::run(project, command, positionals, options, revision);
     }
-    if super::stories::COMMANDS
-        .iter()
-        .any(|item| item.verb == verb)
+    let index = super::index::COMMANDS.iter().any(|item| item.verb == verb);
+    if index
+        || super::stories::COMMANDS
+            .iter()
+            .any(|item| item.verb == verb)
     {
         for &(flag, _, required, _) in command.flags {
             if required && !options.contains_key(format!("--{flag}").as_str()) {
@@ -433,9 +444,13 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
                 .iter()
                 .any(|(flag, _, _, _)| name.strip_prefix("--") == Some(*flag))
         }) {
-            return Err(format!("unexpected story option {flag:?}"));
+            return Err(format!("unexpected publication text option {flag:?}"));
         }
-        return super::stories::run(project, command, positionals, options, revision);
+        return if index {
+            super::index::run(project, command, positionals, options, revision)
+        } else {
+            super::stories::run(project, command, positionals, options, revision)
+        };
     }
     if matches!(
         action,

@@ -323,14 +323,7 @@ pub(super) fn run(
         }
     }
     if let Some(raw) = options.remove("--rect-mm") {
-        let values = raw.split(',').map(number).collect::<Result<Vec<_>>>()?;
-        let [x, y, width, height, padding @ ..] = values.as_slice() else {
-            return Err("--rect-mm requires x,y,width,height[,padding]".into());
-        };
-        if padding.len() > 1 {
-            return Err("--rect-mm accepts at most one padding value".into());
-        }
-        edit["rect"] = json!({"x_mm":x,"y_mm":y,"width_mm":width,"height_mm":height,"padding_mm":padding.first().copied().unwrap_or(0.0)});
+        edit["rect"] = rect(raw)?;
     }
     let minimum = options
         .remove("--baseline-minimum-mm")
@@ -383,6 +376,19 @@ fn require_empty(options: &Options<'_>) -> Result<()> {
         return Err(format!("unexpected story option {flag:?}"));
     }
     Ok(())
+}
+
+pub(super) fn rect(raw: &str) -> Result<Value> {
+    let values = raw.split(',').map(number).collect::<Result<Vec<_>>>()?;
+    let [x, y, width, height, padding @ ..] = values.as_slice() else {
+        return Err("--rect-mm requires x,y,width,height[,padding]".into());
+    };
+    if padding.len() > 1 {
+        return Err("--rect-mm accepts at most one padding value".into());
+    }
+    Ok(
+        json!({"x_mm":x,"y_mm":y,"width_mm":width,"height_mm":height,"padding_mm":padding.first().copied().unwrap_or(0.0)}),
+    )
 }
 
 fn number(raw: &str) -> Result<f64> {

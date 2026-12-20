@@ -438,6 +438,7 @@ function mount() {
         <button type="button" data-action="idml-place" aria-haspopup="dialog" hidden>${icon('plus')}Add IDML publication…</button>
         <button type="button" data-action="publication-wrap-menu" aria-haspopup="dialog" hidden>${icon('art-text')}Publication text wrap…</button>
         <button type="button" data-action="publication-tables-menu" aria-haspopup="dialog" hidden>${icon('grid-2x2')}Publication tables…</button>
+        <button type="button" data-action="publication-index-menu" aria-haspopup="dialog" hidden>${icon('list')}Publication index…</button>
         <button type="button" data-action="publication-edition-menu" aria-haspopup="dialog" hidden>${icon('download')}Export publication…</button>
         <button type="button" data-action="publication-press-menu" aria-haspopup="dialog" hidden>${icon('download')}CMYK press PDF…</button>
         <button type="button" data-draw-animation data-action="draw-animation-import" aria-haspopup="dialog" hidden>${icon('film')}Import Animate or SVG animation…</button>
@@ -810,7 +811,7 @@ function mount() {
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
       <button type="button" data-action="artwork-views-open" aria-haspopup="dialog"><span>Saved views…</span></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -941,6 +942,7 @@ function mount() {
   setupPublication()
   setupTextWrap()
   setupPublicationTables()
+  setupPublicationIndex()
   drawCompoundPanel=setupDrawCompounds({
     ready:()=>mode==='draw'&&!busy&&!drag&&!pen,
     revision:()=>doc?.revision,
@@ -6366,6 +6368,7 @@ function publicationNavigator(board) {
       <button type="button" data-action="publication-story-edit" aria-haspopup="dialog">Manuscripts…</button>
       <button type="button" data-action="publication-text-wrap" aria-haspopup="dialog">Text wrap…</button>
       <button type="button" data-action="publication-tables" aria-haspopup="dialog">Tables…</button>
+      <button type="button" data-action="publication-index" aria-haspopup="dialog">Index…</button>
     </div>
     <div class="panelhead"><h3>Parents</h3>${button('publication-add-parent', 'plus', 'Add parent')}</div>
     <div class="publication-parents" role="group" aria-label="Publication parents">
@@ -7510,6 +7513,188 @@ function setupPublicationTables() {
   })
 }
 
+let publicationIndexSession
+
+function publicationIndexDialog() {
+  return `<dialog id="publication-index-dialog" aria-labelledby="publication-index-title">
+    <header class="line between"><h2 id="publication-index-title">Publication index</h2>
+      <button id="publication-index-close" type="button">Close</button></header>
+    <form id="publication-index-reference">
+      <label>Reference<select id="publication-index-selection"></select></label>
+      <label>Topic<input id="publication-index-topic" maxlength="192" required></label>
+      <label>Manuscript<select id="publication-index-source" required></select></label>
+      <label>Manuscript text<textarea id="publication-index-source-text" readonly rows="4" aria-describedby="publication-index-anchor-help"></textarea></label>
+      <p id="publication-index-anchor-help" class="muted">Choose a character in the manuscript or enter its zero-based character position.</p>
+      <label>Character position<input id="publication-index-offset" type="number" min="0" step="1" required></label>
+      <div class="publication-actions">
+        <button type="submit" id="publication-index-save">Save reference</button>
+        <button type="button" id="publication-index-remove">Remove reference</button>
+      </div>
+    </form>
+    <form id="publication-index-generation">
+      <label>Index title<input id="publication-index-name" value="Subject index" maxlength="160" required></label>
+      <label>Destination page<select id="publication-index-page" required></select></label>
+      <p class="muted">The new frame fills the page margins. Choose a page with room for the index.</p>
+      <button type="submit" id="publication-index-generate">Generate index</button>
+    </form>
+    <div id="publication-index-generated" hidden>
+      <p id="publication-index-generated-status" class="muted"></p>
+      <div class="publication-actions">
+        <button type="button" id="publication-index-edit">Edit index manuscript…</button>
+        <button type="button" id="publication-index-refresh">Refresh and replace index text</button>
+      </div>
+    </div>
+    <p id="publication-index-status" role="status"></p>
+    <button id="publication-index-review" type="button" hidden>Review latest revision</button>
+  </dialog>`
+}
+
+const publicationIndexModel=()=>publicationText()?.index ?? {references:[],generated:null,needs_refresh:false,max_references:512}
+const publicationIndexField=key=>$('#publication-index-'+key)
+
+function syncPublicationIndex() {
+  const state=publicationIndexSession
+  if (!state) return
+  const field=publicationIndexField, model=publicationIndexModel()
+  const current=state.prefix===projectPrefix && mode==='canvas' && Boolean(doc.publication)
+  if (!current) {
+    field('dialog').close()
+    return
+  }
+  const stale=state.revision!==doc.revision
+  const blocked=state.pending||stale
+  const sources=publicationText().stories.filter(story=>story.id!==model.generated?.story)
+  const source=storyById(state.source)
+  const exists=model.references.some(reference=>reference.id===state.id)
+  const pages=doc.publication.pages
+  libraryOptions(field('selection'),[['','New reference'],...model.references.map(reference=>[
+    reference.id, `${reference.topic} · ${reference.page_number==null?'Unplaced':'Page '+reference.page_number}`,
+  ])],state.id)
+  libraryOptions(field('source'),[['','Choose manuscript'],...sources.map(story=>[story.id,story.name])],state.source)
+  libraryOptions(field('page'),pages.map(page=>[page.id,`${page.index} · ${page.name}`]),state.page)
+  if (field('source-text').value!==(source?.text ?? '')) field('source-text').value=source?.text ?? ''
+  field('offset').max=Math.max(0,Array.from(source?.text ?? '').length-1)
+  field('save').disabled=blocked||!source||Boolean(state.id&&!exists)||(!state.id&&model.references.length>=model.max_references)
+  field('remove').disabled=blocked||!exists
+  field('generate').disabled=blocked||!model.references.length||model.references.some(reference=>reference.page_number==null)||!pages.some(page=>page.id===state.page)
+  field('generation').hidden=Boolean(model.generated)
+  field('generated').hidden=!model.generated
+  field('refresh').disabled=blocked||model.references.some(reference=>reference.page_number==null)
+  field('edit').disabled=state.pending
+  field('generated-status').textContent=model.needs_refresh?'The generated text differs from the current references.':'The index is up to date.'
+  field('close').disabled=state.pending
+  field('review').hidden=!stale
+  field('review').disabled=state.pending
+  field('status').textContent=stale?'The publication changed. Review the latest text and pages before saving.':
+    state.message || (model.references.some(reference=>reference.page_number==null)?'Fit the unplaced references into pages before generating the index.':'')
+  for(const key of ['selection','topic','source','offset','name','page']) field(key).disabled=state.pending
+}
+
+function loadPublicationIndexReference(id) {
+  const state=publicationIndexSession, field=publicationIndexField
+  const model=publicationIndexModel()
+  const reference=model.references.find(item=>item.id===id)
+  state.id=reference?.id ?? ''
+  state.source=reference?.story ?? publicationText().stories.find(story=>story.id!==model.generated?.story)?.id ?? ''
+  field('topic').value=reference?.topic ?? ''
+  field('offset').value=reference?.offset ?? 0
+  state.message=''
+  syncPublicationIndex()
+}
+
+function openPublicationIndex(opener) {
+  if (!publicationText() || busy || drag || publicationIndexSession) return
+  const field=publicationIndexField
+  publicationIndexSession={prefix:projectPrefix,revision:doc.revision,pending:false,
+    page:publicationPage()?.id ?? doc.publication.pages.at(-1)?.id,opener,message:''}
+  field('name').value='Subject index'
+  loadPublicationIndexReference('')
+  field('dialog').showModal()
+  field('topic').focus()
+}
+
+async function savePublicationIndex(edit) {
+  const state=publicationIndexSession
+  if (!state||state.pending||state.revision!==doc.revision||state.prefix!==projectPrefix||busy||drag) return
+  state.pending=true
+  state.message='Saving index…'
+  syncPublicationIndex()
+  const ok=await apply([{op:'publication_index',edit}],state.revision,error=>{state.message=error})
+  if (publicationIndexSession!==state) return
+  state.pending=false
+  if (ok) {
+    state.revision=doc.revision
+    if (edit.action==='set_reference' || edit.action==='remove_reference') {
+      loadPublicationIndexReference(edit.action==='set_reference'?edit.id:'')
+    }
+    state.message='Index saved.'
+  }
+  syncPublicationIndex()
+  if (ok && edit.action==='generate') publicationIndexField('edit').focus()
+}
+
+function setupPublicationIndex() {
+  const field=publicationIndexField, dialog=field('dialog')
+  const close=()=>{if(!publicationIndexSession?.pending)dialog.close()}
+  field('close').addEventListener('click',close)
+  dialog.addEventListener('cancel',event=>{event.preventDefault();close()})
+  dialog.addEventListener('close',()=>{
+    const state=publicationIndexSession
+    publicationIndexSession=undefined
+    if (state && !state.openingManuscript) focusControl(state.opener)
+  })
+  field('selection').addEventListener('change',event=>loadPublicationIndexReference(event.target.value))
+  field('source').addEventListener('change',event=>{
+    publicationIndexSession.source=event.target.value
+    field('offset').value='0'
+    syncPublicationIndex()
+  })
+  for (const event of ['pointerup','keyup']) field('source-text').addEventListener(event,()=>{
+    const text=field('source-text')
+    field('offset').value=Array.from(text.value.slice(0,text.selectionStart)).length
+  })
+  field('reference').addEventListener('submit',event=>{
+    event.preventDefault()
+    const state=publicationIndexSession, model=publicationIndexModel()
+    const topic=field('topic').value.trim(), offset=field('offset').valueAsNumber
+    const character=Array.from(storyById(state.source)?.text ?? '')[offset]
+    if (!topic||!character||/\s/u.test(character)) {
+      state.message='Enter a topic and select a non-space manuscript character.'
+      return syncPublicationIndex()
+    }
+    const id=state.id||makeLibraryId('index-ref-',model.references)()
+    savePublicationIndex({action:'set_reference',id,topic,story:state.source,offset})
+  })
+  field('remove').addEventListener('click',()=>savePublicationIndex({action:'remove_reference',id:publicationIndexSession.id}))
+  field('page').addEventListener('change',event=>{publicationIndexSession.page=event.target.value;syncPublicationIndex()})
+  field('generation').addEventListener('submit',event=>{
+    event.preventDefault()
+    const page=publicationPage(publicationIndexSession.page)
+    if (!page) return
+    const {left,right,top,bottom}=page.resolved_margins
+    const {width_mm,height_mm}=doc.publication
+    const text=publicationText()
+    savePublicationIndex({action:'generate',page:page.id,title:field('name').value.trim(),
+      story:makeLibraryId('index-',text.stories)(),frame:makeLibraryId('index-frame-',text.frames)(),
+      rect:{x_mm:left,y_mm:top,width_mm:width_mm-left-right,height_mm:height_mm-top-bottom}})
+  })
+  field('refresh').addEventListener('click',()=>savePublicationIndex({action:'refresh'}))
+  field('edit').addEventListener('click',()=>{
+    const state=publicationIndexSession, generated=publicationIndexModel().generated
+    if (!generated) return
+    state.openingManuscript=true
+    dialog.close()
+    openStoryEditor('stories',generated.story,state.opener)
+  })
+  field('review').addEventListener('click',()=>{
+    const state=publicationIndexSession
+    state.revision=doc.revision
+    state.message='Latest revision reviewed. Verify the selected manuscript and character, then save.'
+    syncPublicationIndex()
+    field('topic').focus()
+  })
+}
+
 function publicationDialogs() {
   return `<dialog id="publication-dialog" aria-labelledby="publication-title">
     <h2 id="publication-title" tabindex="-1"></h2>
@@ -8146,6 +8331,7 @@ async function downloadPublicationProof(event) {
 async function publicationAction(action,value,control) {
   const verb = action.slice('publication-'.length)
   if (verb==='text-wrap' || verb==='wrap-menu') return openTextWrap(control)
+  if (verb==='index' || verb==='index-menu') return openPublicationIndex(control)
   if (verb==='tables' || verb==='tables-menu') return openPublicationTable(control)
   if(verb==='story-edit') return openStoryEditor('stories',undefined,control)
   if(verb==='story-new-frame') return openStoryEditor('frames','',control)
@@ -30555,6 +30741,7 @@ function panels() {
   $('[data-action="idml-place"]').hidden = mode !== 'canvas' || Boolean(doc.publication)
   $('[data-action="publication-wrap-menu"]').hidden = mode !== 'canvas' || !doc.publication
   $('[data-action="publication-tables-menu"]').hidden = mode !== 'canvas' || !doc.publication
+  $('[data-action="publication-index-menu"]').hidden = mode !== 'canvas' || !doc.publication
   $('[data-action="publication-edition-menu"]').hidden = mode !== 'canvas' || !doc.publication
   $('[data-action="publication-press-menu"]').hidden = mode !== 'canvas' || !doc.publication
   syncPaletteImport()
@@ -32633,6 +32820,7 @@ function update(next) {
   AssetLinksStudio.sync()
   syncTextWrapDialog()
   syncPublicationTable()
+  syncPublicationIndex()
   canvasComponentsPanel?.sync()
   canvasPenpotPanel?.sync()
   drawCompoundPanel?.sync()

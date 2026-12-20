@@ -30,6 +30,9 @@ pub(super) fn model(document: &Document) -> Result<Layout, String> {
     }
     let scene = PublicationScene::new(document, layout)?;
     let mut warnings = BTreeSet::new();
+    if layout.stories.has_index() {
+        warnings.insert("Publication index references and regeneration settings are omitted. The generated index remains an editable story.".into());
+    }
     if !layout.text_wrap.is_empty() {
         warnings.insert("Publication text wrap rules are omitted. Text will reflow around the unchanged frame rectangles without artwork exclusions.".into());
     }

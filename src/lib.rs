@@ -134,7 +134,7 @@ pub use publication::{
     PublicationPressOptions, PublicationPressReport, PublicationProof, PublicationProofOptions,
     extract_indesign_cached_raster, inspect_indesign, inspect_indesign_page, is_indesign_binary,
 };
-use publication::{Publication, PublicationEdit, StoryEdit};
+use publication::{IndexEdit, Publication, PublicationEdit, StoryEdit};
 mod draw_perspective;
 use draw_perspective::DrawPerspective;
 pub use draw_perspective::{
@@ -1041,6 +1041,9 @@ enum Change {
     },
     Story {
         edit: StoryEdit,
+    },
+    PublicationIndex {
+        edit: IndexEdit,
     },
     ImportStencil {
         svg: String,
@@ -2145,6 +2148,7 @@ impl Change {
             | Self::Publication { .. }
             | Self::Component { .. }
             | Self::Story { .. }
+            | Self::PublicationIndex { .. }
             | Self::ImportStencil { .. }
             | Self::TraceStencil { .. }
             | Self::EditStencil { .. }
@@ -2878,6 +2882,7 @@ impl Document {
             Change::Envelope { edit } => self.edit_envelope(edit)?,
             Change::Component { edit } => self.edit_component(edit, text_work)?,
             Change::Story { edit } => self.edit_publication_story(edit)?,
+            Change::PublicationIndex { edit } => self.edit_publication_index(edit)?,
             Change::ImportPdf { data, replace } => {
                 self.attach_pdf(PdfInput::from_base64(&data)?, replace)?
             }

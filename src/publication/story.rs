@@ -8,6 +8,7 @@ use crate::{Document, FontPool, typography::StoryAlign};
 use super::{CSS_PX_PER_MM, Publication, label, scene::PublicationScene, wrap::WrapGeometry};
 
 mod flow;
+pub(super) mod index;
 pub(super) mod runs;
 pub(super) mod tables;
 pub(super) use flow::Flow;
@@ -205,6 +206,8 @@ pub(super) struct StoryBook {
     frames: Vec<Frame>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tables: Vec<Table>,
+    #[serde(default, skip_serializing_if = "index::Index::is_empty")]
+    index: index::Index,
     #[serde(skip)]
     flow: FlowCache,
 }
@@ -216,6 +219,7 @@ impl Default for StoryBook {
             stories: Vec::new(),
             frames: Vec::new(),
             tables: Vec::new(),
+            index: index::Index::default(),
             flow: FlowCache::default(),
         }
     }
@@ -225,6 +229,10 @@ impl StoryBook {
     pub(super) fn has_character_formatting(&self) -> bool {
         self.stories.iter().any(|story| !story.runs.is_empty())
     }
+    pub(super) fn has_index(&self) -> bool {
+        !self.index.is_empty()
+    }
+
     pub(super) fn has_edition_tables(&self) -> bool {
         !self.tables.is_empty()
     }
@@ -460,6 +468,7 @@ impl StoryBook {
     pub(super) fn is_empty(&self) -> bool {
         self.stories.is_empty()
             && self.frames.is_empty()
+            && self.index.is_empty()
             && self.styles.as_slice() == [StoryStyle::body()]
     }
 
@@ -505,6 +514,7 @@ impl StoryBook {
         }
         self.style("body")?;
         tables::validate(self)?;
+        self.index.validate(self)?;
         let mut ids = BTreeSet::new();
         for style in &self.styles {
             key(&style.id)?;
@@ -723,6 +733,7 @@ impl StoryBook {
                             "story supports at most {MAX_STORY_CHARS} characters"
                         ));
                     }
+                    self.index.remap(&story.id, &story.text, &text)?;
                     tables::remap_anchors(&mut self.tables, &story.id, &story.text, &text)?;
                     story.remap_paragraph_styles(&text);
                     story.runs = runs::remap(&story.runs, &story.text, &text);
@@ -785,6 +796,7 @@ impl StoryBook {
                         "remove the manuscript's tables before deleting the manuscript".into(),
                     );
                 }
+                self.index.remove_story(&id)?;
                 self.stories.remove(pos);
             }
             StoryEdit::AddFrame {
@@ -928,7 +940,7 @@ impl StoryBook {
         result
     }
 
-    pub(super) fn inspect(&self, flow: &Flow) -> Value {
+    pub(super) fn inspect(&self, layout: &Publication, flow: &Flow) -> Value {
         let mut stories = Vec::new();
         for story in &self.stories {
             let report = &flow.stories[&story.id];
@@ -1001,7 +1013,11 @@ impl StoryBook {
                 view
             })
             .collect::<Vec<_>>();
-        json!({"styles":self.styles,"stories":stories,"frames":frames,"tables":tables,"overset":flow.overset()})
+        let mut result = json!({"styles":self.styles,"stories":stories,"frames":frames,"tables":tables,"overset":flow.overset()});
+        if !self.index.is_empty() {
+            result["index"] = self.index.inspect(layout, flow);
+        }
+        result
     }
 }
 
@@ -1071,6 +1087,6 @@ impl Document {
             .as_ref()
             .ok_or("project has no publication")?;
         let flow = PublicationScene::new(self, layout)?.story_flow(layout)?;
-        Ok(layout.stories.inspect(&flow))
+        Ok(layout.stories.inspect(layout, &flow))
     }
 }

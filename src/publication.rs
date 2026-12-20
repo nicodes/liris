@@ -22,7 +22,7 @@ mod scene;
 mod story;
 mod wrap;
 use story::StoryBook;
-pub(super) use story::StoryEdit;
+pub(super) use story::{StoryEdit, index::IndexEdit};
 use wrap::WrapRule;
 
 pub use press::{PRESS_PROFILE_MAX_BYTES, PublicationPressOptions, PublicationPressReport};
@@ -542,7 +542,7 @@ impl Document {
             "facing":layout.facing, "start_side":layout.start_side, "start_number":layout.start_number,
             "margins":layout.margins, "parents":parents, "pages":pages,
             "text_wrap":layout.text_wrap,
-            "story":layout.stories.inspect(scene.story_flow(layout)?.as_ref()),
+            "story":layout.stories.inspect(layout, scene.story_flow(layout)?.as_ref()),
             "spreads":layout.spreads().iter().map(|pages| pages.iter().map(|page| &page.id).collect::<Vec<_>>()).collect::<Vec<_>>()
         }))
     }

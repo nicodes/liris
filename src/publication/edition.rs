@@ -209,6 +209,9 @@ impl<'a> Edition<'a> {
                 .warnings
                 .push("Each fixed page contains a rendered page and readable text.".into());
         }
+        if layout.stories.has_index() {
+            report.warnings.push("Publication index references stay in the native project. The generated index is included as ordinary page or story content.".into());
+        }
         Ok(Self {
             layout,
             scene,

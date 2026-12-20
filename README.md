@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ea66d94a4dfc343432bae0558765a03e0465abd454694523fb1a81c6ad8530d3 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5a7ac490b4d896703bc03b186cd8d7664d8adc03dafc9d07afa838e7d1c780e5 -->
 
 # Liris
 
@@ -1066,6 +1066,12 @@ liris canvas read-stories handoff.json
 ```
 
 Check the returned table ID before calling `set-table-cell` on the new project. Column widths, row heights, repeating headers, ordinary merges, plain cell text, alignment, solid colors and uniform padding and borders are supported. A merge with hidden values or hidden formatting must be split before export. Imports reject overlapping cells, footer rows and unsupported styles such as diagonal strokes. Acknowledging other losses does not override those checks.
+
+### Generate an editable publication index
+
+In Canvas **Pages**, open **Index**, choose a manuscript and record a topic at a character in the source. Add more references, select an index page with room for a frame, and choose **Generate**. The editable index groups matching topics and lists the current folios. An unplaced or overset reference needs attention before generation.
+
+After rearranging pages or changing text flow, inspect the index status and choose **Refresh and replace index text**. This keeps the same story and frame while replacing its text. Review any manual edits before refreshing. Use `canvas read-publication-index` to inspect the current references and `canvas refresh-publication-index` with the saved revision to update the index.
 
 ### Exchange an editable publication
 
