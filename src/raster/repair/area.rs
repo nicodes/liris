@@ -105,7 +105,13 @@ impl RepairArea {
         Ok(changed)
     }
 
-    pub(super) fn preview(&self, size: [usize; 2], pixels: &[u8], mask: &HealMask) -> Vec<u8> {
+    pub(super) fn preview(
+        &self,
+        size: [usize; 2],
+        pixels: &[u8],
+        mask: &HealMask,
+        protected: &[super::protect::Rect],
+    ) -> Vec<u8> {
         let [width, height] = self.size();
         let mut visual = self.crop(size, pixels);
         for (index, pixel) in visual.chunks_exact_mut(4).enumerate() {
@@ -117,7 +123,14 @@ impl RepairArea {
                 && (dx as usize) < mask.width
                 && (dy as usize) < mask.height
                 && mask.cover[dy as usize * mask.width + dx as usize] > 0.0;
-            let (color, weight) = if affected {
+            let protected = super::protect::contains(
+                protected,
+                x + self.context.min[0] as usize,
+                y + self.context.min[1] as usize,
+            );
+            let (color, weight) = if protected {
+                ([235, 87, 194], 170)
+            } else if affected {
                 ([42, 214, 249], 156)
             } else if x == 0 || y == 0 || x + 1 == width || y + 1 == height {
                 ([255, 183, 53], 255)

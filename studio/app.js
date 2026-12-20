@@ -20331,12 +20331,13 @@ function retainRetouchAlignment(retouch) {
 
 async function commitPhotoStroke(payload, revision, retouch, layer) {
   if (pendingPhotoStroke) return
-  const candidate = {payload, revision, retouch, target: photoStrokeSnapshot(layer),
+  const candidate = {payload, revision, retouch, prefix:projectPrefix, target: photoStrokeSnapshot(layer),
     source: retouch ? photoStrokeSnapshot(retouch.source) : null}
   if (payload.op === 'repair' && (previewNextRepair || payload.context_padding || payload.method === 'guided-arc')) {
     previewNextRepair = false
     Object.assign(candidate, {preview: true, reviewed: revision, board: activeBoard().id})
     pendingPhotoStroke = candidate
+    renderRepairProtection(candidate.payload.protected_rects)
     $('#brush-options').hidePopover()
     $('#photo-stroke-review').showModal()
     updatePhotoBrushUI()
@@ -20361,6 +20362,78 @@ async function commitPhotoStroke(payload, revision, retouch, layer) {
   }
 }
 
+function renderRepairProtection(revisionRects = []) {
+  const list = $('#photo-protection-rows')
+  list.replaceChildren()
+  for (const [index, rect] of revisionRects.entries()) {
+    const group = document.createElement('fieldset')
+    group.innerHTML = `<legend>Protected area ${index + 1}</legend>
+      <div class="photo-protection-fields">
+        ${['Left','Top','Width','Height'].map((label,i)=>`<label>${label} (px)
+          <input type="number" min="${i<2?0:1}" step="1" required></label>`).join('')}
+      </div>
+      <button type="button" data-remove-protection aria-label="Remove protected area ${index + 1}">Remove</button>`
+    group.querySelectorAll('input').forEach((field,i)=>{field.value=rect[i]??''})
+    list.append(group)
+  }
+}
+
+function readRepairProtection() {
+  return Array.from($('#photo-protection-rows').children,group=>
+    Array.from(group.querySelectorAll('input'),field=>field.valueAsNumber))
+}
+
+function setupRepairProtection() {
+  const editor = $('#photo-repair-protection'), list = $('#photo-protection-rows')
+  const update = $('#photo-protection-update'), add = $('#photo-protection-add')
+  function changed() {
+    const candidate=pendingPhotoStroke
+    if (!candidate?.preview) return
+    candidate.protectionDirty=true
+    candidate.error=''
+    syncPhotoStrokeReview()
+  }
+  list.addEventListener('input',changed)
+  add.addEventListener('click',()=>{
+    const candidate=pendingPhotoStroke
+    if (!candidate?.preview || candidate.working || add.disabled) return
+    const [x,y]=candidate.payload.points[0]
+    const {width,height}=candidate.target
+    const size=Math.max(1,Math.min(width,height,Math.round(candidate.payload.size*.3)))
+    const left=Math.max(0,Math.min(width-size,Math.floor(x-size*.5)))
+    const top=Math.max(0,Math.min(height-size,Math.floor(y-size*.5)))
+    renderRepairProtection([...readRepairProtection(),[left,top,size,size]])
+    changed()
+    focusControl(list.lastElementChild?.querySelector('input'))
+  })
+  list.addEventListener('click',event=>{
+    const remove=event.target.closest('[data-remove-protection]')
+    if (!remove || pendingPhotoStroke?.working) return
+    remove.closest('fieldset').remove()
+    // Restore ordinals without losing any other field values.
+    renderRepairProtection(readRepairProtection())
+    changed()
+    const next=add.disabled ? list.querySelector('input') : add
+    focusControl(next)
+  })
+  update.addEventListener('click',()=>{
+    const candidate=pendingPhotoStroke
+    if (!candidate?.preview || update.disabled || candidate.prefix!==projectPrefix) return
+    for (const input of list.querySelectorAll('input')) {
+      if (!input.reportValidity()) return
+    }
+    const rectangles=readRepairProtection()
+    if (rectangles.length) candidate.payload.protected_rects=rectangles
+    else delete candidate.payload.protected_rects
+    candidate.protectionDirty=false
+    void loadPhotoRepairPreview(candidate)
+  })
+  $('#photo-stroke-review').addEventListener('close',()=>{
+    editor.open=false
+    renderRepairProtection()
+  })
+}
+
 function photoStrokeReviewDialog() {
   return `<dialog id="photo-stroke-review" aria-labelledby="photo-stroke-review-heading" aria-describedby="photo-stroke-review-description">
     <h2 id="photo-stroke-review-heading" tabindex="-1">Review unsaved stroke</h2>
@@ -20373,9 +20446,18 @@ function photoStrokeReviewDialog() {
         <div id="photo-stroke-review-source-row" hidden><dt>Sample</dt><dd id="photo-stroke-review-source"></dd></div>
       </dl>
       <p id="photo-stroke-review-changes" role="status"></p>
+      <details id="photo-repair-protection" hidden>
+        <summary>Protect pixels</summary>
+        <p>Keep selected details exactly as they are. Enter rectangles in source pixels, measured from the layer’s top left.</p>
+        <div id="photo-protection-rows"></div>
+        <div class="photo-protection-actions">
+          <button type="button" id="photo-protection-add">Add protected area</button>
+          <button type="button" id="photo-protection-update" disabled>Update preview</button>
+        </div>
+      </details>
       <figure id="photo-stroke-review-areas" hidden>
-        <img id="photo-stroke-review-area-image" alt="Source crop with affected brush pixels shaded cyan and inference context shaded amber">
-        <figcaption>Cyan shows the affected brush. Amber marks the context used for inference.</figcaption>
+        <img id="photo-stroke-review-area-image" alt="Source crop with affected brush pixels shaded cyan and protected areas shaded magenta">
+        <figcaption id="photo-stroke-review-area-caption">Cyan shows the affected brush. Amber marks the context used for inference.</figcaption>
       </figure>
       <figure id="photo-stroke-review-before" hidden>
         <img id="photo-stroke-review-before-image" alt="Saved artboard before the proposed repair">
@@ -20406,6 +20488,10 @@ function photoStrokeRetryProblem(candidate) {
     if (groups.get(parent)?.visible === false) visible = false
   }
   if (!visible) return 'The target or its group is hidden.'
+  if ((candidate.payload.protected_rects?.length || candidate.protectionDirty) &&
+      (candidate.prefix !== projectPrefix || candidate.target.asset !== target.raster.asset)) {
+    return 'The protected areas belong to a different saved image. Discard the stroke to protect pixels in this image.'
+  }
   if (candidate.target.width !== target.raster.width || candidate.target.height !== target.raster.height) {
     return 'The target’s source pixel dimensions changed.'
   }
@@ -20426,16 +20512,24 @@ function syncPhotoStrokeReview() {
   const thumbnail = $('#photo-stroke-review-thumbnail')
   const image = $('#photo-stroke-review-image')
   const guided = payload.method === 'guided-arc'
-  const rendered = candidate.preview && fresh && candidate.previewUrl && (!guided || candidate.beforeUrl)
+  const hasProtection = Boolean(payload.protected_rects?.length)
+  const protectedReview = guided || hasProtection
+  const rendered = candidate.preview && fresh && candidate.previewUrl && (!protectedReview || candidate.beforeUrl)
   const before = $('#photo-stroke-review-before-image')
-  $('#photo-stroke-review-before').hidden = !rendered || !guided
-  if (rendered && guided && before.getAttribute('src') !== candidate.beforeUrl) before.src = candidate.beforeUrl
-  if (!rendered || !guided) before.removeAttribute('src')
+  $('#photo-stroke-review-before').hidden = !rendered || !protectedReview
+  if (rendered && protectedReview && before.getAttribute('src') !== candidate.beforeUrl) before.src = candidate.beforeUrl
+  if (!rendered || !protectedReview) before.removeAttribute('src')
   const areas = $('#photo-stroke-review-area-image')
   const showAreas = fresh && candidate.areasUrl
   $('#photo-stroke-review-areas').hidden = !showAreas
   if (showAreas && areas.getAttribute('src') !== candidate.areasUrl) areas.src = candidate.areasUrl
   if (!showAreas) areas.removeAttribute('src')
+  const area = candidate.areaDetails
+  const stats = area?.protection
+  $('#photo-stroke-review-area-caption').textContent = stats
+    ? `Cyan can change. Magenta stays unchanged. ${stats.effective_pixels} brush pixels eligible · ${stats.protected_pixels} protected. Crop starts at (${area.context_rect[0]}, ${area.context_rect[1]}).` +
+      (stats.context_is_bounded ? ' Amber shows inference context.' : '')
+    : 'Cyan shows the affected brush. Amber marks the context used for inference.'
   $('#photo-stroke-review-heading').textContent = candidate.preview ? 'Preview spot repair' : 'Review unsaved stroke'
   $('#photo-stroke-review-description').textContent = candidate.preview ? 'Review the proposed repair, then apply or discard the stroke.' :
     'The project changed before this stroke could be saved. Compare it with the saved target before applying.'
@@ -20484,13 +20578,22 @@ function syncPhotoStrokeReview() {
     }
   }
   const problem = fresh ? photoStrokeRetryProblem(candidate) : ''
+  const protectionEditor = $('#photo-repair-protection')
+  protectionEditor.hidden = !candidate.preview
+  const protectionRows = $('#photo-protection-rows')
+  const protectionDisabled = Boolean(working) || !fresh || Boolean(problem)
+  for (const field of protectionRows.querySelectorAll('input,button')) field.disabled = protectionDisabled
+  $('#photo-protection-add').disabled = protectionDisabled || protectionRows.children.length >= 8
+  $('#photo-protection-update').disabled = protectionDisabled || !candidate.protectionDirty
   const status = $('#photo-stroke-review-status')
-  status.textContent = working || error || problem || (!fresh && reviewed == null ? 'Load the latest saved revision to review this stroke.' : '')
+  status.textContent = working || error || problem || (!fresh && reviewed == null
+    ? 'Load the latest saved revision to review this stroke.'
+    : candidate.protectionDirty ? 'Protected areas changed. Update the preview before applying.' : '')
   status.hidden = !status.textContent
   $('#photo-stroke-discard').disabled = Boolean(working)
   $('#photo-stroke-refresh').hidden = fresh
   $('#photo-stroke-refresh').disabled = Boolean(working)
-  $('#photo-stroke-apply').disabled = !fresh || Boolean(working || problem || error || (candidate.preview && !rendered))
+  $('#photo-stroke-apply').disabled = !fresh || Boolean(working || problem || error || candidate.protectionDirty || (candidate.preview && !rendered))
 }
 
 function focusPhotoStrokeReview() {
@@ -20505,7 +20608,7 @@ async function loadPhotoRepairPreview(candidate) {
   if (candidate.previewUrl) URL.revokeObjectURL(candidate.previewUrl)
   if (candidate.areasUrl) URL.revokeObjectURL(candidate.areasUrl)
   if (candidate.beforeUrl) URL.revokeObjectURL(candidate.beforeUrl)
-  candidate.previewUrl = candidate.areasUrl = candidate.beforeUrl = null
+  candidate.previewUrl = candidate.areasUrl = candidate.beforeUrl = candidate.areaDetails = null
   const controller = candidate.previewController = new AbortController()
   const revision = candidate.reviewed
   syncPhotoStrokeReview()
@@ -20513,16 +20616,19 @@ async function loadPhotoRepairPreview(candidate) {
     const {blob} = await postPhotoLibraryImage('/preview-repair',
       {revision, board: candidate.board, change: candidate.payload}, controller.signal, 'image/png')
     const guided = candidate.payload.method === 'guided-arc'
+    const protectedAreas = Boolean(candidate.payload.protected_rects?.length)
     let areas, before
-    if (guided) {
+    if (guided || protectedAreas) {
       if (controller.signal.aborted) return
       before = (await postPhotoLibraryImage('/preview-repair',
         {revision, board: candidate.board, before: true, change: candidate.payload}, controller.signal, 'image/png')).blob
     }
-    if (candidate.payload.context_padding || guided) {
+    if (candidate.payload.context_padding || guided || protectedAreas) {
       if (controller.signal.aborted) return
-      areas = (await postPhotoLibraryImage('/preview-repair',
-        {revision, areas: true, change: candidate.payload}, controller.signal, 'image/png')).blob
+      const result = await postPhotoLibraryImage('/preview-repair',
+        {revision, areas: true, change: candidate.payload}, controller.signal, 'image/png')
+      areas = result.blob
+      if (protectedAreas) candidate.areaDetails = JSON.parse(result.response.headers.get('x-liris-repair-areas') ?? 'null')
     }
     if (pendingPhotoStroke !== candidate || controller.signal.aborted) return
     if (doc.revision !== revision) throw new Error('The project changed. Review the latest revision.')
@@ -20531,7 +20637,8 @@ async function loadPhotoRepairPreview(candidate) {
     if (before) candidate.beforeUrl = URL.createObjectURL(before)
   } catch (error) {
     if (pendingPhotoStroke !== candidate || controller.signal.aborted) return
-    candidate.reviewed = null
+    if (!candidate.payload.protected_rects?.length || doc.revision !== revision ||
+        /revision conflict|project changed/i.test(error.message)) candidate.reviewed = null
     candidate.error = error.message || 'Could not preview the repair.'
   } finally {
     if (pendingPhotoStroke === candidate && !controller.signal.aborted) {
@@ -20551,7 +20658,9 @@ async function refreshPhotoStrokeReview() {
     await reloadState()
     if (!candidate.preview && doc.revision <= candidate.revision) throw new Error('The latest saved revision is unavailable. Try again.')
     candidate.reviewed = doc.revision
-    if (candidate.preview) await loadPhotoRepairPreview(candidate)
+    if (candidate.preview && !candidate.protectionDirty && !photoStrokeRetryProblem(candidate)) {
+      await loadPhotoRepairPreview(candidate)
+    }
   } catch (error) {
     candidate.error = error.message || 'Could not load the saved revision. Try again.'
   } finally {
@@ -20563,7 +20672,7 @@ async function refreshPhotoStrokeReview() {
 
 async function applyReviewedPhotoStroke() {
   const candidate = pendingPhotoStroke
-  if (!candidate || candidate.working || candidate.error || (candidate.preview && !candidate.previewUrl) || busy || doc.revision !== candidate.reviewed
+  if (!candidate || candidate.working || candidate.error || candidate.protectionDirty || (candidate.preview && !candidate.previewUrl) || busy || doc.revision !== candidate.reviewed
       || photoStrokeRetryProblem(candidate)) return
   candidate.working = 'Applying stroke…'
   syncPhotoStrokeReview()
@@ -20584,6 +20693,7 @@ async function applyReviewedPhotoStroke() {
 }
 
 function setupPhotoStrokeReview() {
+  setupRepairProtection()
   const dialog = $('#photo-stroke-review')
   $('#photo-stroke-discard').addEventListener('click', () => dialog.close())
   $('#photo-stroke-refresh').addEventListener('click', refreshPhotoStrokeReview)

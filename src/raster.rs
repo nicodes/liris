@@ -10,7 +10,10 @@ pub(crate) use mask::MaskOrigin;
 use mask::RasterMask;
 mod repair;
 pub(crate) use repair::RepairStroke;
-pub use repair::{PHOTO_REPAIR_CONTEXT_MAX, PHOTO_REPAIR_CONTEXT_MIN, PHOTO_REPAIR_METHODS};
+pub use repair::{
+    MAX_PHOTO_REPAIR_PROTECTED_AREAS, PHOTO_REPAIR_CONTEXT_MAX, PHOTO_REPAIR_CONTEXT_MIN,
+    PHOTO_REPAIR_METHODS, RepairAreaDetails, RepairProtection,
+};
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},

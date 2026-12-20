@@ -645,3 +645,105 @@ fn targeted_repair_rejects_invalid_context_without_editing_and_handles_empty_sup
     doc.edit(&[empty]).unwrap();
     assert_eq!(read(&doc), initial);
 }
+
+#[test]
+fn repair_protection_counts_union_with_exact_one_pixel_and_touching_edges() {
+    let mask = HealMask {
+        origin: [1, 1],
+        width: 3,
+        height: 2,
+        cover: vec![1.0; 6],
+        dab_count: 1,
+    };
+    let rects = [
+        [0, 1, 1, 1],
+        [1, 1, 1, 1],
+        [1, 1, 2, 1],
+        [2, 1, 1, 1],
+        [3, 2, 1, 1],
+    ];
+    protect::validate(&rects, [4, 3]).unwrap();
+    let footprint = protect::Footprint::measure(&rects, [4, 3], &mask, false).unwrap();
+    assert_eq!(footprint.report.requested_pixels, 6);
+    assert_eq!(footprint.report.protected_pixels, 3);
+    assert_eq!(footprint.report.effective_pixels, 3);
+    assert!(
+        protect::validate(&[[3, 2, 2, 1]], [4, 3])
+            .unwrap_err()
+            .contains("inside")
+    );
+    assert!(
+        protect::validate(&[[3, 3, 1, 1]], [4, 3])
+            .unwrap_err()
+            .contains("inside")
+    );
+    assert!(
+        protect::validate(&[[4, 2, 0, 1]], [4, 3])
+            .unwrap_err()
+            .contains("positive")
+    );
+    assert!(protect::validate(&[[u32::MAX, 0, 2, 1]], [4, 3]).is_err());
+}
+
+#[test]
+fn protected_repair_keeps_exact_rgba_and_leaves_the_unprotected_candidate_unchanged() {
+    let (mut protected, _) = surface(
+        |x, y| {
+            if (30..32).contains(&x) && (30..34).contains(&y) {
+                [230, 198, 70, 193]
+            } else {
+                [75, 105, 126, 221]
+            }
+        },
+        |x, y| (33..36).contains(&x) && (30..34).contains(&y),
+        [240, 40, 31, 185],
+    );
+    let original = read(&protected);
+    let ordinary = json!({"op":"repair","id":"image","points":[[32.5,31.5]],"size":16,
+        "method":"texture","context_padding":32});
+    let mut unprotected = protected.clone();
+    unprotected.edit(std::slice::from_ref(&ordinary)).unwrap();
+    let full = read(&unprotected);
+    let mut guarded = ordinary.clone();
+    guarded["protected_rects"] = json!([[30, 30, 2, 4], [31, 30, 1, 3]]);
+    let preview = protected
+        .preview_photo_repair_details(guarded.clone())
+        .unwrap();
+    assert_eq!(preview.protection.unwrap().protected_pixels, 8);
+    let mut entire = guarded.clone();
+    entire["protected_rects"] = json!([[0, 0, WIDTH, HEIGHT]]);
+    assert!(
+        protected
+            .preview_photo_repair_details(entire.clone())
+            .err()
+            .unwrap()
+            .contains("entire repair footprint")
+    );
+    assert!(
+        protected
+            .edit(&[entire])
+            .unwrap_err()
+            .contains("entire repair footprint")
+    );
+    assert_eq!(read(&protected), original);
+    protected.edit(&[guarded]).unwrap();
+    let after = read(&protected);
+    let index = |x, y| (y * WIDTH + x) * 4;
+    let mut improved = false;
+    for i in (0..original.len()).step_by(4) {
+        let p = i / 4;
+        let (x, y) = (p % WIDTH, p / WIDTH);
+        let expected = if (30..32).contains(&x) && (30..34).contains(&y) {
+            &original
+        } else {
+            &full
+        };
+        assert_eq!(&after[i..i + 4], &expected[i..i + 4]);
+        if (33..36).contains(&x) && (30..34).contains(&y) {
+            improved |= after[i] != original[i];
+        }
+    }
+    assert!(improved);
+    let corner = index(30, 30);
+    assert_eq!(&after[corner..corner + 4], &original[corner..corner + 4]);
+}

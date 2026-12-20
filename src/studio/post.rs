@@ -2266,6 +2266,7 @@ impl Studio {
                     .map_err(|_| {
                         ApiError::unavailable("Studio is rendering another export. Try again.")
                     })?;
+                let mut metadata = None;
                 let bytes = if request.before {
                     if request.areas || request.change["op"] != "repair" {
                         return Err(ApiError::invalid(
@@ -2280,11 +2281,15 @@ impl Studio {
                     if request.board.is_some() {
                         return Err(ApiError::invalid("Repair area preview uses source pixels"));
                     }
-                    snapshot
+                    let details = snapshot
                         .document
-                        .preview_photo_repair_areas(request.change)
-                        .map_err(render_error)?
-                        .0
+                        .preview_photo_repair_details(request.change)
+                        .map_err(render_error)?;
+                    if let Some(protection) = details.protection {
+                        metadata = Some(json!({"context_rect":details.context_rect,
+                            "affected_rect":details.affected_rect,"protection":protection}));
+                    }
+                    details.png
                 } else {
                     crate::photo::repair_preview(&mut snapshot, request.change)
                         .map_err(render_error)?;
@@ -2294,7 +2299,13 @@ impl Studio {
                         .map_err(render_error)?
                 };
                 let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
-                Ok(response(StatusCode::OK, PNG, body))
+                let mut reply = response(StatusCode::OK, PNG, body);
+                if let Some(metadata) = metadata {
+                    let header = HeaderValue::from_str(&metadata.to_string())
+                        .map_err(ApiError::unavailable)?;
+                    reply.headers_mut().insert("x-liris-repair-areas", header);
+                }
+                Ok(reply)
             }
             Post::PhotoLensPreview(project) => {
                 let request: PhotoLensPreview = decode(&body, "Invalid lens preview body")?;

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ff0d3373560371c67a441f5445a27a8b51058f0edbd641cd511aa3dfcf79bc65 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f861253af3b302a829624a37fec82425f09356f0c0af137ddc4993a1e3c1c300 -->
 
 # Liris
 
@@ -2600,6 +2600,17 @@ A stroke may place up to 65,536 dabs. Paint counts the image, each clipped dab r
 If someone saves a change while you paint, Studio keeps the unsaved stroke in the open tab. The review dialog shows the saved image and shades the area you painted. Check the target and, for Clone or Heal, the sample. Applying the same stroke to changed pixels can produce a different result.
 
 Choose **Apply stroke** to retry on the reviewed revision or **Discard stroke** to leave the project as it is. If the project changes again, choose **Review latest** first. Studio blocks a retry when the target is locked, hidden, missing or incompatible. Closing or reloading the tab loses the pending stroke.
+
+### Protect visible detail during Photo repair
+
+Open a Spot repair preview and expand **Protect pixels**. Add up to eight rectangles in source-layer pixels, then **Update preview**. Cyan marks the part of the brush that can change. Magenta marks protected source pixels. Review the complete result before applying.
+
+```text
+liris photo preview-repair photo.json image protected.png --points '[[60,34]]' --size 22 --method texture --context-padding 32 --protect-rects '[[54,30,7,7]]' --view areas --if-revision 0
+liris photo repair photo.json image --points '[[60,34]]' --size 22 --method texture --context-padding 32 --protect-rects '[[54,30,7,7]]' --if-revision 0
+```
+
+Rectangles use integer [x,y,width,height] coordinates with exclusive right and bottom edges. Overlaps count once. Protected pixels retain their original RGBA values and the remaining brush uses the ordinary repair result. Protection controls writes. The same context feeds the chosen repair method. A fully protected brush is refused.
 
 ### Retouch with the clone stamp
 

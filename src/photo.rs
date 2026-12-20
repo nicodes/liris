@@ -657,6 +657,9 @@ pub(super) fn stamp_options(verb: &str) -> Vec<Value> {
         options.push(json!({"name":"--edge-points","required":false,"type":"three source-coordinate pairs",
             "batch_field":"edge_points","requires":{"--method":"guided-arc"},
             "description":"Supply three clean points on one visible circular edge, with points on both sides of the damaged section. Guided arc uses one small dab and requires the reviewed revision."}));
+        options.push(json!({"name":"--protect-rects","required":false,"type":"JSON array of [x,y,width,height] integer rectangles",
+            "maximum_rectangles":liris::MAX_PHOTO_REPAIR_PROTECTED_AREAS,"batch_field":"protected_rects",
+            "description":"Keep the original RGBA within source-pixel rectangles. Review the effective brush with --view areas. Protection limits writes, leaves inference unchanged, and requires the reviewed revision when applying."}));
         options.push(json!({"name":"--context-padding","required":false,"type":"integer",
             "minimum":PHOTO_REPAIR_CONTEXT_MIN,"maximum":PHOTO_REPAIR_CONTEXT_MAX,
             "unit":"source pixels","batch_field":"context_padding","methods":["texture","guided-arc"],
@@ -747,18 +750,20 @@ pub(super) fn preview_repair(mut snapshot: Snapshot, args: &[String]) -> Result<
                     "Repair area preview uses source pixels and cannot take --board".into(),
                 );
             }
-            let (png, context, affected) = snapshot.document.preview_photo_repair_areas(change)?;
+            let areas = snapshot.document.preview_photo_repair_details(change)?;
             if output == "-" {
-                return crate::write_binary_stdout(&png);
+                return crate::write_binary_stdout(&areas.png);
             }
             crate::jpeg_cli::check_extension(output, false)?;
             snapshot
-                .write_photo_repair_areas(Path::new(output), &png)
+                .write_photo_repair_areas(Path::new(output), &areas.png)
                 .map_err(|err| err.to_string())?;
-            return Ok(Some(
-                json!({"revision":snapshot.revision,"id":id,"output":output,"format":"png",
-                "view":"areas","context_rect":context,"affected_rect":affected,"bytes":png.len()}),
-            ));
+            let mut report = json!({"revision":snapshot.revision,"id":id,"output":output,"format":"png",
+                "view":"areas","context_rect":areas.context_rect,"affected_rect":areas.affected_rect,"bytes":areas.png.len()});
+            if let Some(protection) = areas.protection {
+                report["protection"] = json!(protection);
+            }
+            return Ok(Some(report));
         }
         None | Some("result") => repair_preview(&mut snapshot, change)?,
         Some("before") => {}
@@ -845,6 +850,15 @@ pub(super) fn stamp_fields<'a>(
                     .parse::<bool>()
                     .map_err(|_| "--preserve-edges requires true or false")?
             ),
+            "--protect-rects" if verb == "repair" => {
+                if value.len() > 4096 {
+                    return Err("--protect-rects exceeds 4 KiB".into());
+                }
+                json!(
+                    serde_json::from_str::<Vec<[u32; 4]>>(value)
+                        .map_err(|_| "Expected JSON with [x,y,width,height] integer rectangles")?
+                )
+            }
             "--context-padding" if verb == "repair" => json!(
                 value
                     .parse::<u32>()
@@ -878,6 +892,8 @@ pub(super) fn stamp_fields<'a>(
             "edge_points"
         } else if flag == "--preserve-edges" {
             "preserve_edges"
+        } else if flag == "--protect-rects" {
+            "protected_rects"
         } else if flag == "--context-padding" {
             "context_padding"
         } else if flag == "--stroke-smoothing" {

@@ -5274,3 +5274,13 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #mask-stack-add{justify-self:start}
 #mask-stack-image{width:100%;max-height:210px;object-fit:contain;background:repeating-conic-gradient(#41424c 0% 25%,#31323b 0% 50%) 50% / 14px 14px}
 #mask-stack-status:empty{display:none}
+
+#photo-repair-protection{padding:8px 10px;border:1px solid var(--line);border-radius:7px}
+#photo-repair-protection summary{cursor:pointer;font-weight:650}
+#photo-repair-protection p{font-size:12px}
+#photo-protection-rows{display:grid;gap:7px}
+#photo-protection-rows fieldset{margin:0;padding:6px;min-width:0;border:1px solid var(--line);border-radius:6px}
+.photo-protection-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin-bottom:6px}
+.photo-protection-fields label{display:grid;gap:3px;min-width:0;font-size:11px}
+.photo-protection-fields input{width:100%;min-width:0;padding:5px;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:5px;font:inherit}
+.photo-protection-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}

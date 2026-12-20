@@ -3002,6 +3002,22 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             } else {
                 examples.push(json!(apply_example));
             }
+            let protected_preview = "liris photo preview-repair drawing.json image-1 protected.png --points '[[20.5,20.5]]' --size 12 --protect-rects '[[18,18,2,3]]' --view areas --if-revision 0";
+            let protected_apply = "liris photo repair drawing.json image-1 --points '[[20.5,20.5]]' --size 12 --protect-rects '[[18,18,2,3]]' --if-revision 0";
+            description["examples"]
+                .as_array_mut()
+                .expect("description examples")
+                .push(json!(if verb == "preview-repair" {
+                    protected_preview
+                } else {
+                    protected_apply
+                }));
+            description["protected_repair"] = json!({
+                "behavior":"Keep selected source pixels in the layer while retaining the ordinary candidate on the rest of the sampled brush.",
+                "rectangles":"Use [x,y,width,height] integer rectangles. Right and bottom are exclusive. Overlaps count once. The whole rectangle must lie inside the target raster.",
+                "preview":protected_preview, "apply":protected_apply,
+                "area_report":"Cyan shows the effective write footprint. Magenta shows protected pixels. File output lists requested, protected, and effective pixel counts.",
+            });
             description["targeted_repair"] = json!({
                 "behavior": "Specify Texture and context padding to bound all inference samples to the affected brush's source-pixel bounding rectangle expanded on each side, clipped at image boundaries. The sampled brush determines which pixels can change. The source alpha channel is unchanged. Omitting context padding keeps the standard repair.",
                 "areas_example": area_example,

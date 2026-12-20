@@ -14959,6 +14959,7 @@ fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
             "--method",
             "--preserve-edges",
             "--edge-points",
+            "--protect-rects",
             "--context-padding",
             "--stroke-smoothing",
             "--pressure",
@@ -14968,7 +14969,11 @@ fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
     let edge_points = &help["options"][8];
     assert_eq!(edge_points["batch_field"], "edge_points");
     assert_eq!(edge_points["requires"]["--method"], "guided-arc");
-    let padding = &help["options"][9];
+    let protection = &help["options"][9];
+    assert_eq!(protection["batch_field"], "protected_rects");
+    assert_eq!(protection["maximum_rectangles"], 8);
+    assert_eq!(protection["required"], false);
+    let padding = &help["options"][10];
     assert_eq!(padding["minimum"], 32);
     assert_eq!(padding["maximum"], 64);
     assert_eq!(padding["required"], false);

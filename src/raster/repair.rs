@@ -10,11 +10,21 @@ mod arc;
 mod area;
 mod matching;
 mod periodic;
+mod protect;
+pub use protect::{MAX_PHOTO_REPAIR_PROTECTED_AREAS, RepairProtection};
 mod structure;
 mod variants;
 
 /// The rendered PNG, its source context and the affected rectangle, in that order.
 type RepairAreaPreview = (Vec<u8>, [i32; 4], [i32; 4]);
+
+/// The source crop preview and its exact effective repair footprint.
+pub struct RepairAreaDetails {
+    pub png: Vec<u8>,
+    pub context_rect: [i32; 4],
+    pub affected_rect: [i32; 4],
+    pub protection: Option<RepairProtection>,
+}
 
 const MAX_SEARCH_WORK: u64 = 12_000_000;
 const TILE: usize = 32;
@@ -49,6 +59,8 @@ pub(crate) struct RepairStroke {
     #[serde(default, deserialize_with = "crate::present")]
     edge_points: Option<[[f64; 2]; 3]>,
     #[serde(default)]
+    protected_rects: Vec<protect::Rect>,
+    #[serde(default)]
     stroke_smoothing: f64,
     #[serde(flatten)]
     settings: DabSettings,
@@ -68,22 +80,45 @@ impl Document {
             .expect("validated raster");
         let size = [raster.width as usize, raster.height as usize];
         let Some(mask) = stroke.sample_mask(size, processed_pixels)? else {
-            return Ok(());
+            return if stroke.has_protection() {
+                Err("The repair stroke affects no source pixels".into())
+            } else {
+                Ok(())
+            };
         };
         let original = self
             .assets
             .0
             .get(&raster.asset)
             .ok_or_else(|| format!("missing raster asset {:?}", raster.asset))?;
-        let (_, _, pixels) = decode_rgba(&original.png, true)?;
+        let (_, _, mut pixels) = decode_rgba(&original.png, true)?;
         let mut output = pixels.clone();
         let mut budget = Work {
             used: 0,
             batch: processed_pixels,
         };
+        let protection = if stroke.has_protection() {
+            budget.charge(mask.cover.len() * stroke.protected_rects.len())?;
+            Some(protect::Footprint::measure(
+                &stroke.protected_rects,
+                size,
+                &mask,
+                stroke.context_padding.is_some() || stroke.uses_guided_arc(),
+            )?)
+        } else {
+            None
+        };
         let changed = fill_stroke(&stroke, size, &pixels, mask, &mut output, &mut budget)?;
         if changed {
-            drop(pixels);
+            let output = if let Some(protection) = protection {
+                if !protection.copy_candidate(&mut pixels, &output) {
+                    return Ok(());
+                }
+                pixels
+            } else {
+                drop(pixels);
+                output
+            };
             let image = encode_image(raster.width, raster.height, output)?;
             let previous = self.install_raster_image(index, image);
             self.prune_raster_asset(&previous);
@@ -104,8 +139,17 @@ impl Document {
     /// Renders the affected and inference areas of an explicitly targeted stroke.
     pub fn preview_photo_repair_areas(
         &self,
-        mut change: serde_json::Value,
+        change: serde_json::Value,
     ) -> Result<RepairAreaPreview, String> {
+        let preview = self.preview_photo_repair_details(change)?;
+        Ok((preview.png, preview.context_rect, preview.affected_rect))
+    }
+
+    /// Renders affected source pixels, with protected pixels shown separately.
+    pub fn preview_photo_repair_details(
+        &self,
+        mut change: serde_json::Value,
+    ) -> Result<RepairAreaDetails, String> {
         use serde_json::Value;
         let fields = change.as_object_mut().ok_or("Expected one repair stroke")?;
         if fields.remove("op") != Some(Value::String("repair".into())) {
@@ -113,10 +157,12 @@ impl Document {
         }
         let stroke: RepairStroke = serde_json::from_value(change).map_err(|err| err.to_string())?;
         stroke.validate()?;
-        let padding = stroke
+        let bounded_padding = stroke
             .context_padding
-            .or(stroke.uses_guided_arc().then_some(PHOTO_REPAIR_CONTEXT_MIN))
-            .ok_or("Area preview requires context padding")?;
+            .or(stroke.uses_guided_arc().then_some(PHOTO_REPAIR_CONTEXT_MIN));
+        let padding = bounded_padding
+            .or(stroke.has_protection().then_some(8))
+            .ok_or("Area preview requires context padding or protected rectangles")?;
         let index = self.repair_raster_target(self.resolve_selection(&stroke.id)?)?;
         let raster = self.layers[index]
             .raster
@@ -128,6 +174,17 @@ impl Document {
             .sample_mask(size, &mut processed)?
             .ok_or("The stroke affects no pixels")?;
         let area = area::RepairArea::new(size, &mask, padding)?;
+        let protection = stroke
+            .has_protection()
+            .then(|| {
+                protect::Footprint::measure(
+                    &stroke.protected_rects,
+                    size,
+                    &mask,
+                    bounded_padding.is_some(),
+                )
+            })
+            .transpose()?;
         let original = self
             .assets
             .0
@@ -135,18 +192,26 @@ impl Document {
             .ok_or_else(|| format!("missing raster asset {:?}", raster.asset))?;
         let (_, _, pixels) = decode_rgba(&original.png, true)?;
         let [width, height] = area.size();
-        let preview = area.preview(size, &pixels, &mask);
-        Ok((
-            encode_png(width as u32, height as u32, preview)?,
-            area.context.rect(),
-            area.affected.rect(),
-        ))
+        let preview = area.preview(size, &pixels, &mask, &stroke.protected_rects);
+        Ok(RepairAreaDetails {
+            png: encode_png(width as u32, height as u32, preview)?,
+            context_rect: area.context.rect(),
+            affected_rect: protection
+                .as_ref()
+                .map_or(area.affected, |footprint| footprint.effective)
+                .rect(),
+            protection: protection.map(|footprint| footprint.report),
+        })
     }
 }
 
 impl RepairStroke {
     pub(crate) fn uses_guided_arc(&self) -> bool {
         matches!(self.method, RepairMethod::GuidedArc)
+    }
+
+    pub(crate) fn has_protection(&self) -> bool {
+        !self.protected_rects.is_empty()
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -179,12 +244,14 @@ impl RepairStroke {
         size: [usize; 2],
         processed: &mut u64,
     ) -> Result<Option<HealMask>, String> {
+        protect::validate(&self.protected_rects, size)?;
         let dabs = self.settings.dabs(&self.points, self.stroke_smoothing)?;
         let mask = self
             .settings
             .sampled_mask(dabs, size, size, [0, 0], processed, "repair")?;
         Ok(mask.filter(|mask| {
-            self.context_padding.is_none() || mask.cover.iter().any(|&value| value > 0.0)
+            (self.context_padding.is_none() && !self.has_protection())
+                || mask.cover.iter().any(|&value| value > 0.0)
         }))
     }
 }
