@@ -217,6 +217,7 @@ fn spreadsheet_edits_help() -> Value {
         "add_example":{"op":"add_sheet","id":"budget","name":"Trip budget"},
         "set_example":{"op":"set_cell","sheet":"budget","cell":"D2","input":"=B2*C2"},
         "formatting":crate::docs_cli::sheet_format_help(),
+        "group_subtotals_preview":"GET [PROJECT_PREFIX]/preview-group-subtotals?revision=N&definition=JSON",
         "distinct_rows_preview":"GET [PROJECT_PREFIX]/preview-distinct-rows?revision=N&sheet=ID&range=A1:B3&header=true&keys=JSON",
         "sort_range_preview":"GET [PROJECT_PREFIX]/preview-sort-range?revision=N&sheet=ID&range=A1:B3&header=true&keys=JSON",
         "fill_down_preview":"GET [PROJECT_PREFIX]/preview-fill-down?revision=N&sheet=ID&range=A1:A2&overwrite=false",
@@ -8994,6 +8995,40 @@ where
                     })?;
                 return blocking(move || studio.mesh(project.as_deref(), revision, output, slot))
                     .await;
+            }
+            if endpoint == "preview-group-subtotals" {
+                let (revision, mut fields) =
+                    revision_query_fields(parts.uri.query(), "Subtotal report preview")?;
+                let invalid = || {
+                    ApiError::invalid("Subtotal preview requires revision=N and definition=JSON")
+                };
+                let input = fields
+                    .remove("definition")
+                    .filter(|input| input.len() <= 4096)
+                    .ok_or_else(invalid)?;
+                if !fields.is_empty() {
+                    return Err(invalid());
+                }
+                let request = serde_json::from_str::<Value>(&input).map_err(|_| invalid())?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    let (_, path) = studio.map_project(project.as_deref())?;
+                    let snapshot = ProjectFile::new(path)
+                        .read()
+                        .map_err(ApiError::unavailable)?;
+                    if snapshot.revision != revision {
+                        return Err(ApiError::edit(ProjectError::Conflict {
+                            current_revision: snapshot.revision,
+                        }));
+                    }
+                    let mut report = snapshot
+                        .document
+                        .preview_group_subtotals(request)
+                        .map_err(render_error)?;
+                    report["revision"] = json!(revision);
+                    Ok(json_reply(StatusCode::OK, report))
+                })
+                .await;
             }
             if matches!(endpoint, "preview-sort-range" | "preview-distinct-rows") {
                 let distinct = endpoint == "preview-distinct-rows";

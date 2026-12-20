@@ -1443,6 +1443,7 @@ enum Change {
     FillDown(docs::FillDown),
     SortRange(docs::SortRange),
     DistinctRows(docs::DistinctRows),
+    GroupSubtotals(docs::GroupSubtotals),
     AddPivot(docs::PivotEdit),
     SetPivot(docs::PivotEdit),
     RefreshPivot {
@@ -2186,6 +2187,7 @@ impl Change {
             | Self::FillDown(_)
             | Self::SortRange(_)
             | Self::DistinctRows(_)
+            | Self::GroupSubtotals(_)
             | Self::ClearRange { .. }
             | Self::AddPivot(_)
             | Self::SetPivot(_)
@@ -3474,6 +3476,7 @@ impl Document {
             Change::FillDown(spec) => self.fill_down(spec, grid_recalculations)?,
             Change::SortRange(spec) => self.sort_range(spec, grid_recalculations)?,
             Change::DistinctRows(spec) => self.distinct_rows(spec, grid_recalculations)?,
+            Change::GroupSubtotals(spec) => self.group_subtotals(spec)?,
             Change::FormatRange(edit) => self.format_range(edit, format_work)?,
             Change::AddHighlightRule(edit) => self.add_highlight_rule(edit)?,
             Change::ClearHighlightRules { sheet, range } => {

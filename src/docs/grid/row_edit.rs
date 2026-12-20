@@ -7,6 +7,17 @@ pub(super) fn protect_layout(sheet: &Sheet, range: Range, operation: &str) -> Re
         ));
     }
     sheet.require_unreserved_pivot_range(range)?;
+    if sheet
+        .outline
+        .rows
+        .range((range.start.row() + 1)..=(range.end.row() + 1))
+        .next()
+        .is_some()
+    {
+        return Err(format!(
+            "{operation} cannot move data within a worksheet row outline"
+        ));
+    }
     for table in &sheet.tables {
         if overlaps(range, Range::parse(&table.range)?) {
             return Err(format!("{operation} cannot overlap a table"));

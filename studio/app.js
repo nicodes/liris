@@ -26925,6 +26925,174 @@ function setupSheetHighlight() {
   })
 }
 
+let syncSheetSubtotal = () => {}
+
+function sheetSubtotalDialog() {
+  return `<dialog id="sheet-subtotal-dialog" aria-labelledby="sheet-subtotal-title">
+    <form id="sheet-subtotal-form">
+      <h2 id="sheet-subtotal-title">Create linked subtotal sheet</h2>
+      <p>Start a new worksheet with one subtotal per consecutive group and a grand total.</p>
+      <div class="sheet-subtotal-fields">
+        <label>Source range<input name="range" required maxlength="20" spellcheck="false"></label>
+        <label>New sheet name<input name="name" required maxlength="31" value="Subtotal report"></label>
+        <label>Group column<input name="group" required maxlength="2" spellcheck="false"></label>
+        <label>Subtotal columns<input name="columns" required maxlength="32" placeholder="B, C" spellcheck="false"></label>
+      </div>
+      <label>Function<select name="mode"><option value="9">Sum</option><option value="1">Average</option>
+        <option value="2">Count numbers</option><option value="4">Maximum</option><option value="5">Minimum</option></select></label>
+      <label class="sheet-subtotal-check"><input name="header" type="checkbox" checked> First row is a header</label>
+      <label class="sheet-subtotal-check"><input name="visible" type="checkbox"> Exclude independently hidden rows in the report</label>
+      <p>Group boundaries are set when the sheet is created. Source edits update linked values. Hiding source rows does not exclude them.</p>
+      <p id="sheet-subtotal-message" role="status"></p>
+      <section id="sheet-subtotal-preview" aria-label="Subtotal preview" hidden></section>
+      <div class="sheet-dialog-actions">
+        <button type="submit" id="sheet-subtotal-review">Preview report</button>
+        <button type="button" class="cta" id="sheet-subtotal-apply" disabled>Create report</button>
+        <button type="button" id="sheet-subtotal-close">Close</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function setupSheetSubtotal() {
+  const open = $('#sheet-subtotal-open'), dialog = $('#sheet-subtotal-dialog')
+  const form = $('#sheet-subtotal-form'), fields = form.elements
+  const review = $('#sheet-subtotal-review'), apply = $('#sheet-subtotal-apply')
+  const message = $('#sheet-subtotal-message'), output = $('#sheet-subtotal-preview')
+  const close = $('#sheet-subtotal-close')
+  let session
+  const current = value => value && value.prefix === projectPrefix && value.sheet === currentSheet()?.id &&
+    mode === 'docs' && docsView === 'sheets'
+  const drafts = value => [...sheetDrafts.values()].some(draft=>draft.sheet === value.sheet)
+
+  function update() {
+    const stale = session && session.revision !== doc.revision
+    review.disabled = !session || stale || Boolean(session.request || session.saving)
+    apply.disabled = review.disabled || !session?.spec
+    close.disabled = Boolean(session?.saving)
+    for (const field of form.querySelectorAll('input,select')) field.disabled = Boolean(session?.saving)
+  }
+  function reset() {
+    session?.request?.abort()
+    if (session) {
+      session.request = null
+      session.spec = null
+    }
+    output.replaceChildren()
+    output.hidden = true
+    update()
+  }
+
+  syncSheetSubtotal = () => {
+    open.disabled = !currentSheet() || sheetWorking
+    if (!session || session.saving) return
+    if (!current(session)) dialog.close()
+    else if (session.revision !== doc.revision) {
+      reset()
+      message.textContent = 'The workbook changed. Close and reopen to preview a current report.'
+    }
+  }
+  open.addEventListener('click', () => {
+    const sheet = currentSheet()
+    if (!sheet || busy || sheetWorking) return
+    session = {sheet:sheet.id,prefix:projectPrefix,revision:doc.revision}
+    form.reset()
+    const area = sheetBounds()
+    fields.range.value = selectedSheetRange()
+    fields.group.value = sheetColumnName(area.left)
+    fields.columns.value = sheetColumnName(Math.min(sheetColumns-1,area.left+1))
+    message.textContent = ''
+    reset()
+    dialog.showModal()
+    fields.range.focus()
+  })
+  close.addEventListener('click', () => dialog.close())
+  dialog.addEventListener('cancel', event=>{if (session?.saving) event.preventDefault()})
+  dialog.addEventListener('close', () => {
+    reset()
+    session = undefined
+    focusControl(open) || focusControl($('#sheet-grid'))
+  })
+  form.addEventListener('input', () => {
+    reset()
+    if (session?.revision === doc.revision) message.textContent = ''
+  })
+
+  function showReport(report) {
+    const list = document.createElement('ol')
+    for (const group of report.groups.slice(0,12)) {
+      const entry = document.createElement('li')
+      entry.textContent = `${group.label} · source rows ${group.source_start_row}–${group.source_end_row} · ${group.totals.map(total=>
+        `${total.cell}: ${total.result?.error ?? total.result?.value ?? 'Blank'}`).join(' · ')}`
+      list.append(entry)
+    }
+    const grand = document.createElement('p')
+    grand.textContent = 'Grand total · ' + report.grand_totals.map(total=>
+      `${total.cell}: ${total.result?.error ?? total.result?.value ?? 'Blank'}`).join(' · ')
+    output.replaceChildren(grand,list)
+    output.hidden = false
+  }
+  form.addEventListener('submit', async event => {
+    event.preventDefault()
+    const value = session
+    if (!current(value) || review.disabled) return
+    reset()
+    if (drafts(value)) {
+      message.textContent = 'Save or discard pending worksheet inputs before previewing.'
+      return
+    }
+    const taken = new Set(workbookSheets().map(sheet=>sheet.id))
+    let number = 1
+    while (taken.has('subtotal-'+number)) number++
+    const definition = {
+      sheet:value.sheet,range:fields.range.value.trim(),id:'subtotal-'+number,
+      name:fields.name.value.trim(),group_by:fields.group.value.trim(),header:fields.header.checked,
+      columns:fields.columns.value.split(',').map(value=>value.trim()).filter(Boolean),
+      mode:Number(fields.mode.value)+(fields.visible.checked?100:0),
+    }
+    const request = new AbortController()
+    value.request = request
+    update()
+    message.textContent = 'Preparing subtotal preview…'
+    const query = new URLSearchParams({revision:value.revision,definition:JSON.stringify(definition)})
+    try {
+      const response = await fetch(value.prefix+'/preview-group-subtotals?'+query,{signal:request.signal,cache:'no-store'})
+      if (response.status===409) await reloadState()
+      const report = await jsonReply(response)
+      if (session!==value || request.signal.aborted || report.revision!==doc.revision) return
+      value.spec = definition
+      message.textContent = `${report.report_name} · ${report.groups.length} groups` +
+        (report.groups.length>12 ? ' · Showing first 12 groups' : '')
+      showReport(report)
+    } catch (error) {
+      if (session===value && !request.signal.aborted) message.textContent = error.message
+    } finally {
+      if (value.request===request) value.request = null
+      if (session===value) update()
+    }
+  })
+  apply.addEventListener('click', async () => {
+    const value = session
+    if (!current(value) || apply.disabled || drafts(value)) return
+    const spec = value.spec
+    value.saving = true
+    update()
+    message.textContent = 'Creating linked subtotal worksheet…'
+    const ok = await sheetEdit([{op:'group_subtotals',...spec}],value.revision)
+    if (session!==value) return
+    value.saving = false
+    if (ok) {
+      dialog.close()
+      switchSheet(spec.id)
+      sheetMessage = `Created ${spec.name}. Group membership reflects the source at creation.`
+      syncSheetEditor()
+    } else {
+      reset()
+      message.textContent = sheetMessage || 'Preview the subtotal report again before creating.'
+    }
+  })
+}
+
 let syncSheetSort = () => {}
 
 function sheetSortDialog() {
@@ -27534,6 +27702,7 @@ function sheetStage() {
       <button type="button" id="sheet-pivots-open" aria-label="Pivot reports" aria-haspopup="dialog"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 9h16m-11 0v11m4-7h4m-2-2v4"/></svg><span>Pivot</span></button>
       <button type="button" id="sheet-highlight-open" aria-label="Conditional colors" aria-haspopup="dialog"><span>Highlight</span></button>
       <button type="button" id="sheet-validation-open" aria-label="List validation" aria-haspopup="dialog"><span>Validation</span></button>
+      <button type="button" id="sheet-subtotal-open" aria-haspopup="dialog">Subtotals…</button>
       <button type="button" id="sheet-sort-open" aria-haspopup="dialog">Sort range…</button>
       <button type="button" id="sheet-distinct-open" aria-haspopup="dialog">Remove duplicates…</button>
       <button type="button" id="sheet-fill-open" aria-haspopup="dialog">Fill Down…</button>
@@ -27593,6 +27762,7 @@ function sheetStage() {
   ${sheetSplitDialog()}
   ${sheetFillDialog()}
   ${sheetSortDialog()}
+  ${sheetSubtotalDialog()}
   ${sheetValidationDialog()}
   ${sheetHighlightDialog()}
   <dialog id="sheet-dialog" aria-labelledby="sheet-dialog-heading">
@@ -28033,7 +28203,9 @@ function renderSheetGrid() {
     const index = row - hiddenRowsBefore(hidden, row)
     const frozen = index < pinRows
     const y = (index + 1) * sheetCellHeight + (frozen ? scrollTop : 0)
-    labels.push(`<div class="sheet-row-head ${row >= top && row <= bottom ? 'sheet-head-selected' : ''}${frozen?' sheet-frozen-row':''}" aria-hidden="true"
+    const outline = sheet.outline?.rows?.[row+1]
+    const outlineLabel = outline ? ` title="Outline level ${outline.level}${outline.collapsed?', collapsed':''}" data-outline-level="${outline.level}"` : ''
+    labels.push(`<div${outlineLabel} class="sheet-row-head ${row >= top && row <= bottom ? 'sheet-head-selected' : ''}${frozen?' sheet-frozen-row':''}" aria-hidden="true"
       style="top:${y}px">${row + 1}</div>`)
     const rowTables=tables.filter(({area})=>row>=area.top && row<=area.bottom)
     const rowPivots=pivots.filter(area=>row>=area.top && row<=area.bottom)
@@ -28191,6 +28363,7 @@ function renderSheets() {
   syncSheetFilter(sheet)
   syncSheetFill()
   syncSheetSort()
+  syncSheetSubtotal()
   paintSheetFormatDialog()
 }
 
@@ -28583,6 +28756,7 @@ function setupSheets() {
   setupSheetSplit()
   setupSheetFill()
   setupSheetSort()
+  setupSheetSubtotal()
   setupSheetCharts()
   setupSheetTables()
   setupSheetPivots()

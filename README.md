@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e8257b84b1fe65c7f74378e9ba0d1322fde6c9ea1beebadc4e802ca0f00d0826 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 22f05ef851c47b529366f282580c61d36795238a0478928a2ee2a809b4142719 -->
 
 # Liris
 
@@ -455,6 +455,17 @@ liris draw jump-revision trail.json 3 --if-revision 4
 ```
 
 Replace the numbers with the retained saved IDs and the current write revision from list-revisions. A jump updates the write revision once. It preserves saved IDs, named versions, notes and retained content on both sides of the cursor. Unidentified legacy entries can remain in the path but cannot be selected by ID. Use the same verbs in any workspace. If another editor saves, refresh and preview again.
+
+### Create a linked subtotal worksheet
+
+In Docs Sheets, open **Subtotals**. Choose the source range, grouping column, value columns and function. The preview shows each consecutive group and its source rows. Apply creates a new worksheet with real detail links, group subtotals and a grand total. Edits to source values recalculate the report. Group boundaries are set when you create it. Undo removes the report in one step.
+
+```text
+liris docs preview-group-subtotals stock.json sheet-1 A1:B5 --id totals --name 'Zone totals' --group A --column B --header --if-revision 4
+liris docs group-subtotals stock.json sheet-1 A1:B5 --id totals --name 'Zone totals' --group A --column B --header --if-revision 4
+```
+
+XLSX preserves the worksheet outline and the supported SUM, AVERAGE, COUNT, MIN and MAX variants of SUBTOTAL. Both forms exclude rows filtered out on the worksheet where the subtotal reads its detail. Modes 101, 102, 104, 105 and 109 also exclude independently hidden detail. The linked worksheet uses its own row visibility. Hiding rows in the source worksheet does not exclude them from the report.
 
 ### Remove duplicate worksheet rows
 

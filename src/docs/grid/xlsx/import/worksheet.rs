@@ -82,6 +82,7 @@ pub(super) struct ImportedSheet {
     pub(super) highlight_rules: Vec<super::super::super::highlight::Rule>,
     pub(super) source_merges: bool,
     pub(super) range_filter: Option<super::super::super::filter::RangeFilter>,
+    pub(super) outline: super::super::super::outline::Outline,
     pub(super) hidden_rows: std::collections::BTreeSet<u32>,
     pub(super) freeze_panes: super::super::super::freeze::FreezePanes,
     pub(super) freeze_import_warning: Option<super::super::super::freeze::FreezeImportWarning>,
@@ -111,6 +112,13 @@ pub(super) fn parse_sheet(
         return Err("Cannot import a worksheet filter while omitting its table definitions".into());
     }
     let mut hidden_rows = std::collections::BTreeSet::new();
+    let mut outline = super::super::super::outline::Outline::default();
+    if let Some(properties) = child(root, ns, "sheetPr")?
+        && let Some(settings) = child(properties, ns, "outlinePr")?
+        && let Some(summary) = settings.attribute("summaryBelow")
+    {
+        outline.summary_below = Some(super::super::filters::flag(Some(summary))?);
+    }
     let mut physical = BTreeMap::new();
     let mut next_row = 1;
     for row in data.children().filter(Node::is_element) {
@@ -127,12 +135,19 @@ pub(super) fn parse_sheet(
             return Err("out-of-order or unsupported XLSX row".into());
         }
         if super::super::filters::flag(row.attribute("hidden"))? {
-            if !matches!(row.attribute("outlineLevel"), None | Some("0"))
-                || super::super::filters::flag(row.attribute("collapsed"))?
-            {
-                return Err("Hidden XLSX outline rows are unsupported".into());
-            }
             hidden_rows.insert(row_number);
+        }
+        let level = row
+            .attribute("outlineLevel")
+            .unwrap_or("0")
+            .parse::<u8>()
+            .map_err(|_| "Invalid XLSX worksheet row outline level")?;
+        let collapsed = super::super::filters::flag(row.attribute("collapsed"))?;
+        if level > 0 || collapsed {
+            outline.rows.insert(
+                row_number,
+                super::super::super::outline::OutlineRow { level, collapsed },
+            );
         }
         next_row = row_number + 1;
         let mut col = 0;
@@ -219,6 +234,7 @@ pub(super) fn parse_sheet(
         range_filter,
         source_merges,
         hidden_rows,
+        outline,
         freeze_panes,
         freeze_import_warning,
         drawing,
@@ -474,6 +490,8 @@ fn validate_functions(expr: &Expr) -> Result<(), String> {
                     | "SUMIF"
                     | "SUMIFS"
                     | "SUMPRODUCT"
+                    | "SUBTOTAL"
+                    | "ISBLANK"
                     | "SUM"
                     | "AVERAGE"
                     | "MIN"

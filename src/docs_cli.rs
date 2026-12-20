@@ -19,6 +19,7 @@ pub(crate) mod find;
 pub(crate) mod freeze;
 pub(crate) mod pivot;
 pub(crate) mod sort;
+pub(crate) mod subtotals;
 pub(crate) mod table;
 
 pub(super) const VERBS: &[&str] = &[
@@ -70,6 +71,8 @@ pub(super) const VERBS: &[&str] = &[
     "start-report",
     "read-report",
     "read-workbook-macros",
+    "preview-group-subtotals",
+    "group-subtotals",
     "preview-distinct-rows",
     "distinct-rows",
     "preview-sort-range",
@@ -254,7 +257,7 @@ pub(super) fn spreadsheet_help() -> Value {
         "maximum_cell_input_utf8_bytes":GRID_MAX_INPUT_BYTES,
         "maximum_total_input_utf8_bytes":GRID_MAX_TOTAL_INPUT_BYTES,
         "input":"Use strings for text, numbers, booleans or formulas beginning with =. Prefix an apostrophe to force literal text, including a leading = or another apostrophe. An empty string clears a cell. Accepted range values are strings, numbers, booleans and null.",
-        "functions":["SUM","AVERAGE","MIN","MAX","COUNT","COUNTIF","COUNTIFS","SUMIF","SUMIFS","SUMPRODUCT","XLOOKUP","INDEX","MATCH","IF","IFERROR","SEQUENCE"],
+        "functions":["SUM","AVERAGE","MIN","MAX","COUNT","COUNTIF","COUNTIFS","SUMIF","SUMIFS","SUMPRODUCT","SUBTOTAL","ISBLANK","XLOOKUP","INDEX","MATCH","IF","IFERROR","SEQUENCE"],
         "weighted_totals":{
             "signature":"SUMPRODUCT(array1, [array2], ...)",
             "example":"=SUMPRODUCT(C2:C5,D2:D5)",

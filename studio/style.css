@@ -5238,3 +5238,19 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #sheet-distinct-formulas{padding-top:6px;font-size:12px;overflow-wrap:anywhere}
 #sheet-distinct-formulas h3{margin:5px 0;font-size:13px}
 #sheet-distinct-formulas ul{padding-inline-start:18px}
+
+#sheet-subtotal-dialog{width:min(510px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:15px}
+#sheet-subtotal-form,.sheet-subtotal-fields{display:grid;gap:8px;min-width:0}
+.sheet-subtotal-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+#sheet-subtotal-form :is(h2,p){margin:0}
+#sheet-subtotal-form label{display:grid;gap:3px;min-width:0;font-size:12px}
+#sheet-subtotal-form :is(input:not([type=checkbox]),select){width:100%;min-width:0;padding:6px;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:5px;font:inherit}
+#sheet-subtotal-form .sheet-subtotal-check{display:flex;align-items:center;gap:6px}
+#sheet-subtotal-form p,#sheet-subtotal-preview li{font-size:12px;overflow-wrap:anywhere}
+#sheet-subtotal-preview{padding:8px;border:1px solid var(--line);border-radius:6px}
+#sheet-subtotal-preview ol{padding-inline-start:20px}
+#sheet-subtotal-form button{min-height:34px}
+#sheet-subtotal-form .sheet-dialog-actions{flex-wrap:wrap;margin-top:0}
+#sheet-subtotal-message:empty{display:none}
+.sheet-row-head[data-outline-level="1"]{box-shadow:inset 3px 0 #2e795e}
+.sheet-row-head[data-outline-level="2"]{box-shadow:inset 3px 0 #83ab94}

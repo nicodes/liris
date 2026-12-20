@@ -212,6 +212,7 @@ impl Document {
             sheet.range_filter = imported.range_filter;
             sheet.xlsx_source_merges = imported.source_merges;
             stored_hidden_rows.push(imported.hidden_rows);
+            sheet.outline = imported.outline;
             sheet.freeze_import_warning = imported.freeze_import_warning;
             if !imported.tables.is_empty() {
                 sheet.tables = tables
@@ -251,8 +252,14 @@ impl Document {
                     .map_err(|error| format!("XLSX sheet {:?}: {error}", sheet.name))
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let mut has_hidden = false;
         for (sheet, rows) in docs.sheets.iter_mut().zip(manual_rows) {
+            has_hidden |= !rows.is_empty();
             sheet.manually_hidden_rows = rows;
+        }
+        if has_hidden {
+            docs.grid_dirty = true;
+            docs.calculate_grid()?;
         }
         Ok(document)
     }

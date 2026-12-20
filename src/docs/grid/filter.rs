@@ -276,6 +276,7 @@ impl Document {
             return Err("The requested worksheet filter is already saved".into());
         }
         sheet.range_filter = edit.filter;
+        docs.grid_dirty = true;
         Ok(())
     }
 }

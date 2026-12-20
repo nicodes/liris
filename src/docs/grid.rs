@@ -23,7 +23,10 @@ pub use table::{
 };
 mod delimited;
 mod distinct;
+mod group_subtotals;
+mod outline;
 mod row_edit;
+pub(crate) use group_subtotals::GroupSubtotals;
 mod sort;
 pub(crate) use distinct::DistinctRows;
 mod split;
@@ -318,6 +321,8 @@ pub(super) struct Sheet {
     xlsx_source_merges: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     manually_hidden_rows: std::collections::BTreeSet<u32>,
+    #[serde(default, skip_serializing_if = "outline::Outline::is_empty")]
+    outline: outline::Outline,
 }
 
 #[derive(Deserialize)]
@@ -403,6 +408,7 @@ fn validate_sheets(sheets: &[Sheet]) -> Result<(), String> {
         }
         validate_name(&sheet.name)?;
         sheet.freeze_panes.validate()?;
+        sheet.outline.validate()?;
         sheet.validate_filter()?;
         if !names.insert(sheet.name.trim().to_lowercase()) {
             return Err(format!("duplicate sheet name {:?}", sheet.name));
@@ -448,7 +454,38 @@ pub(super) struct GridCache(Arc<std::sync::OnceLock<Result<Vec<CalculatedCells>,
 
 fn calculate(sheets: &[Sheet]) -> Result<Vec<CalculatedCells>, String> {
     validate_sheets(sheets)?;
-    let result = evaluate::calculate(sheets)?;
+    let mut result = evaluate::calculate(sheets, &[])?;
+    let watches_filter = sheets.iter().any(|sheet| sheet.range_filter.is_some())
+        && sheets
+            .iter()
+            .flat_map(|sheet| sheet.cells.values())
+            .any(|input| {
+                input.starts_with('=')
+                    && input
+                        .as_bytes()
+                        .windows(8)
+                        .any(|name| name.eq_ignore_ascii_case(b"SUBTOTAL"))
+            });
+    if watches_filter {
+        let mut previous = vec![std::collections::BTreeSet::new(); sheets.len()];
+        let mut stable = false;
+        for _ in 0..4 {
+            let filtered = sheets
+                .iter()
+                .zip(&result)
+                .map(|(sheet, cells)| sheet.filtered_rows(cells))
+                .collect::<Result<Vec<_>, _>>()?;
+            if previous == filtered {
+                stable = true;
+                break;
+            }
+            result = evaluate::calculate(sheets, &filtered)?;
+            previous = filtered;
+        }
+        if !stable {
+            return Err("Worksheet filter and subtotal visibility did not settle".into());
+        }
+    }
     let text_bytes: usize = result
         .iter()
         .flat_map(|cells| cells.values())
@@ -575,6 +612,9 @@ impl Docs {
                                 json!(sheet.filtered_rows(cells).unwrap_or_default());
                         }
                     }
+                    if !sheet.outline.is_empty() {
+                        info["outline"] = json!(sheet.outline);
+                    }
                     if !sheet.manually_hidden_rows.is_empty() {
                         info["manually_hidden_rows"] = json!(sheet.manually_hidden_rows);
                     }
@@ -680,6 +720,7 @@ impl Document {
                 range_filter: None,
                 xlsx_source_merges: false,
                 manually_hidden_rows: Default::default(),
+                outline: Default::default(),
             })
     }
 

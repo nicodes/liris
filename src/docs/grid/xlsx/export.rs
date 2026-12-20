@@ -259,7 +259,7 @@ fn worksheet<'a>(
         .range_filter
         .as_ref()
         .is_some_and(|filter| !filter.criteria.is_empty());
-    if code_name.is_some() || has_criteria {
+    if code_name.is_some() || has_criteria || sheet.outline.summary_below.is_some() {
         xml.push_str("<sheetPr");
         if let Some(code) = code_name {
             write!(xml, r#" codeName="{code}""#).unwrap();
@@ -267,9 +267,32 @@ fn worksheet<'a>(
         if has_criteria {
             xml.push_str(r#" filterMode="1""#);
         }
-        xml.push_str("/>");
+        if let Some(summary_below) = sheet.outline.summary_below {
+            write!(
+                xml,
+                r#"><outlinePr summaryBelow="{}"/></sheetPr>"#,
+                u8::from(summary_below)
+            )
+            .unwrap();
+        } else {
+            xml.push_str("/>");
+        }
     }
     super::panes::write(&mut xml, sheet.freeze_panes);
+    if let Some(level) = sheet
+        .outline
+        .rows
+        .values()
+        .map(|row| row.level)
+        .max()
+        .filter(|&level| level > 0)
+    {
+        write!(
+            xml,
+            r#"<sheetFormatPr defaultRowHeight="15" outlineLevelRow="{level}"/>"#
+        )
+        .unwrap();
+    }
     xml.push_str("<sheetData>");
     let mut previous_row = None;
     let mut any_dynamic = false;
@@ -281,7 +304,12 @@ fn worksheet<'a>(
     }
     hidden.extend(&sheet.manually_hidden_rows);
     let mut addresses: BTreeSet<_> = cells.keys().chain(styles.keys()).copied().collect();
-    addresses.extend(hidden.iter().map(|row| Address::new(row - 1, 0)));
+    addresses.extend(
+        hidden
+            .iter()
+            .chain(sheet.outline.rows.keys())
+            .map(|row| Address::new(row - 1, 0)),
+    );
     for address in addresses {
         let row = address.row() + 1;
         if previous_row != Some(row) {
@@ -291,6 +319,14 @@ fn worksheet<'a>(
             write!(xml, "<row r=\"{row}\"").unwrap();
             if hidden.contains(&row) {
                 xml.push_str(r#" hidden="1""#);
+            }
+            if let Some(outline) = sheet.outline.rows.get(&row) {
+                if outline.level > 0 {
+                    write!(xml, r#" outlineLevel="{}""#, outline.level).unwrap();
+                }
+                if outline.collapsed {
+                    xml.push_str(r#" collapsed="1""#);
+                }
             }
             xml.push('>');
             previous_row = Some(row);
@@ -551,8 +587,8 @@ fn export_formula(input: &str) -> Option<Formula> {
                         }
                         "XLOOKUP" => output.push_str("_xlfn."),
                         "SUMPRODUCT" | "INDEX" | "MATCH" | "COUNTIF" | "COUNTIFS" | "SUMIF"
-                        | "SUMIFS" | "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT" | "IF"
-                        | "IFERROR" => {}
+                        | "SUMIFS" | "SUM" | "SUBTOTAL" | "ISBLANK" | "AVERAGE" | "MIN" | "MAX"
+                        | "COUNT" | "IF" | "IFERROR" => {}
                         // An unknown native function must not become active in Excel.
                         _ => return None,
                     }

@@ -9,6 +9,7 @@ mod criteria;
 mod lookup;
 mod product;
 mod ranges;
+pub(super) mod subtotal;
 
 const MAX_WORK: usize = 2_000_000;
 const MAX_DEPTH: usize = 128;
@@ -82,6 +83,8 @@ enum Cached {
 
 struct Evaluation<'a> {
     entries: &'a BTreeMap<Site, Entry>,
+    sheets: &'a [Sheet],
+    filtered: &'a [BTreeSet<u32>],
     spills: &'a Spills,
     reserved: &'a [Vec<Range>],
     names: &'a HashMap<String, usize>,
@@ -290,6 +293,13 @@ impl Evaluation<'_> {
             "COUNTIF" | "COUNTIFS" | "SUMIF" | "SUMIFS" => self
                 .criteria_total(name, args, sheet, depth)
                 .map(Operand::Scalar),
+            "SUBTOTAL" => self.subtotal(args, sheet, depth).map(Operand::Scalar),
+            "ISBLANK" if args.len() == 1 => Ok(Operand::Scalar(Scalar::Bool(matches!(
+                self.expr(&args[0], sheet, depth)
+                    .and_then(Operand::into_scalar),
+                Ok(Scalar::Empty)
+            )))),
+            "ISBLANK" => Err(Error::Value),
             "SUMPRODUCT" => self.sumproduct(args, sheet, depth).map(Operand::Scalar),
             "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT" => self
                 .aggregate(name, args, sheet, depth)
@@ -591,6 +601,8 @@ pub(super) fn highlight_matches(
     let mut frozen_cycles = HashSet::new();
     let mut evaluation = Evaluation {
         entries: &BTreeMap::new(),
+        sheets: &[],
+        filtered: &[],
         spills: &Spills::default(),
         reserved: &[],
         names: &HashMap::new(),
@@ -613,7 +625,10 @@ pub(super) fn highlight_matches(
     })
 }
 
-pub(super) fn calculate(sheets: &[Sheet]) -> Result<Vec<BTreeMap<Address, Cell>>, String> {
+pub(super) fn calculate(
+    sheets: &[Sheet],
+    filtered: &[BTreeSet<u32>],
+) -> Result<Vec<BTreeMap<Address, Cell>>, String> {
     let mut work = Work::default();
     let mut entries = BTreeMap::new();
     let mut names = HashMap::new();
@@ -645,6 +660,8 @@ pub(super) fn calculate(sheets: &[Sheet]) -> Result<Vec<BTreeMap<Address, Cell>>
     for _ in 0..MAX_SPILL_PASSES {
         let mut evaluation = Evaluation {
             entries: &entries,
+            sheets,
+            filtered,
             spills: &spills,
             reserved: &reserved,
             names: &names,

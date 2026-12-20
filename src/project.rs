@@ -3384,6 +3384,15 @@ impl ProjectFile {
                 }
                 if changes
                     .iter()
+                    .any(|change| matches!(change, Change::GroupSubtotals(_)))
+                    && (expected_revision.is_none() || changes.len() != 1)
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Creating grouped subtotals requires a revision and its own edit".into(),
+                    ));
+                }
+                if changes
+                    .iter()
                     .any(|change| matches!(change, Change::DistinctRows(_)))
                     && (expected_revision.is_none() || changes.len() != 1)
                 {

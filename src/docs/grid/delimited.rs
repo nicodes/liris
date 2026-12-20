@@ -290,6 +290,7 @@ impl SheetImport {
             range_filter: None,
             xlsx_source_merges: false,
             manually_hidden_rows: Default::default(),
+            outline: Default::default(),
             id: id.to_owned(),
             name: name.to_owned(),
             cells,
