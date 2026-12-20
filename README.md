@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 08243237da6364a398f0b931a758b69c2742201e5fd67eb07f783cc44cbc3ebc -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1735175399852d8622f70b3164ab3f2f07b31811b0522fc1f5ca3c3591914804 -->
 
 # Liris
 
@@ -593,6 +593,18 @@ liris sculpt remove-sketch-detail profile.json radial bore-size --if-revision 4
 The native measurement follows the circle after resize or move. The label uses the current drawing unit and read-sketch reports exact physical values in `radial_values_mm`. The leaders use readable `R` and `DIA` labels in SVG and plotted SVG, PDF and PNG. Before deleting or replacing the source circle, remove or retarget its labels. A locked label layer protects its derived geometry.
 
 DXF and DWG can carry the circle. They omit the native radial labels and require explicit loss approval. Use a native project for further label edits or plot the drawing to share the visible callouts.
+
+### Count and total matching worksheet cells
+
+In **Docs → Sheets**, enter `COUNTIF`, `COUNTIFS`, `SUMIF` or `SUMIFS` in the formula bar. Use a cell, range or spill as the range and a scalar value or formula as the criterion. All supplied ranges must have the same dimensions. With no separate amount range, `SUMIF` totals numeric values from the criterion range itself.
+
+```text
+liris docs set-cell orders.json dispatch F2 --input '=COUNTIFS(A2:A12,"Pear",C2:C12,"Ready")' --if-revision 8
+liris docs set-cell orders.json dispatch F3 --input '=SUMIFS(B2:B12,A2:A12,"Pear",C2:C12,"Ready")' --if-revision 9
+liris docs read-range orders.json dispatch F2:F3 --if-revision 10
+```
+
+Text matching ignores case. Use `*` for any number of characters, `?` for one character and `~` to escape a wildcard. Numeric equality can match text that represents the same number, while numeric comparisons use numeric cells. An empty string criterion matches both missing cells and cells returning empty text. A standalone `=` matches missing cells. XLSX import and export keep the formula editable.
 
 ### Leave a project note
 

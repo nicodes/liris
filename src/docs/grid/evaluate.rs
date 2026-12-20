@@ -5,6 +5,8 @@ use super::{
     formula::{self, Expr, Operator},
 };
 
+mod criteria;
+
 const MAX_WORK: usize = 2_000_000;
 const MAX_DEPTH: usize = 128;
 const MAX_SPILL_PASSES: usize = 32;
@@ -286,6 +288,9 @@ impl Evaluation<'_> {
                     step,
                 }))
             }
+            "COUNTIF" | "COUNTIFS" | "SUMIF" | "SUMIFS" => self
+                .criteria_total(name, args, sheet, depth)
+                .map(Operand::Scalar),
             "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT" => self
                 .aggregate(name, args, sheet, depth)
                 .map(Operand::Scalar),

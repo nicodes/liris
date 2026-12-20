@@ -248,7 +248,12 @@ pub(super) fn spreadsheet_help() -> Value {
         "maximum_cell_input_utf8_bytes":GRID_MAX_INPUT_BYTES,
         "maximum_total_input_utf8_bytes":GRID_MAX_TOTAL_INPUT_BYTES,
         "input":"Use strings for text, numbers, booleans or formulas beginning with =. Prefix an apostrophe to force literal text, including a leading = or another apostrophe. An empty string clears a cell. Accepted range values are strings, numbers, booleans and null.",
-        "functions":["SUM","AVERAGE","MIN","MAX","COUNT","IF","IFERROR","SEQUENCE"],
+        "functions":["SUM","AVERAGE","MIN","MAX","COUNT","COUNTIF","COUNTIFS","SUMIF","SUMIFS","IF","IFERROR","SEQUENCE"],
+        "criteria_functions":{
+            "signatures":["COUNTIF(range, criterion)","COUNTIFS(range1, criterion1, ...)","SUMIF(range, criterion, [sum_range])","SUMIFS(sum_range, range1, criterion1, ...)"],
+            "ranges":"Use rectangular cell, range or spill references, including named sheet qualifiers. Every paired range must have identical row and column counts. Criteria may be scalar expressions such as ">"&B2.",
+            "comparison":"Numeric equality includes matching numeric text. Ordered numeric comparisons read numeric cells. Text matches ignore case and use * and ? for wildcards with ~ as the escape. Sum ignores text and booleans and returns errors from selected sum cells."
+        },
         "references":"Use A1 or absolute $ references on the current sheet. Refer to another sheet by its name, for example Source!A1 or 'Mira''s Café'!$B$2. Quote names with spaces or dashes and double apostrophes within quoted names. Plain names with underscores can remain unquoted. Sheet qualification also works for ranges and A1# spill references.",
         "formatting":sheet_format_help(),
         "highlights":"Add numeric conditional colors with add-highlight-rule. Inspect priority with read-highlight-rules and effective colors with read-range. Clear intersecting rules with clear-highlight-rules.",

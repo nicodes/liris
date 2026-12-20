@@ -441,7 +441,18 @@ fn validate_functions(expr: &Expr) -> Result<(), String> {
         Expr::Call(name, args) => {
             if !matches!(
                 name.as_str(),
-                "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT" | "SEQUENCE" | "IF" | "IFERROR"
+                "COUNTIF"
+                    | "COUNTIFS"
+                    | "SUMIF"
+                    | "SUMIFS"
+                    | "SUM"
+                    | "AVERAGE"
+                    | "MIN"
+                    | "MAX"
+                    | "COUNT"
+                    | "SEQUENCE"
+                    | "IF"
+                    | "IFERROR"
             ) {
                 return Err(format!("unsupported XLSX formula function {name:?}"));
             }

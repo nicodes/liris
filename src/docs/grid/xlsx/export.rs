@@ -547,7 +547,8 @@ fn export_formula(input: &str) -> Option<Formula> {
                             output.push_str("_xlfn.");
                             root_sequence |= input[..start].trim().is_empty();
                         }
-                        "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT" | "IF" | "IFERROR" => {}
+                        "COUNTIF" | "COUNTIFS" | "SUMIF" | "SUMIFS" | "SUM" | "AVERAGE" | "MIN"
+                        | "MAX" | "COUNT" | "IF" | "IFERROR" => {}
                         // An unknown native function must not become active in Excel.
                         _ => return None,
                     }
