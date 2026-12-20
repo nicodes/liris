@@ -389,6 +389,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if workspace == Workspace::Sculpt
         && let Some(description) = sculpt_cli::describe_detail(verb)
             .or_else(|| sculpt_cli::components::describe(verb))
+            .or_else(|| sculpt_cli::density::describe(verb))
             .or_else(|| sculpt_cli::modifiers::describe(verb))
             .or_else(|| sculpt_cli::geometry::describe(verb))
     {
@@ -5460,6 +5461,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Sculpt && sculpt_cli::modifiers::VERBS.contains(&input[0].as_str()) {
         return sculpt_cli::modifiers::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Sculpt && sculpt_cli::density::VERBS.contains(&input[0].as_str()) {
+        return sculpt_cli::density::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Sculpt && sculpt_cli::components::VERBS.contains(&input[0].as_str())
     {

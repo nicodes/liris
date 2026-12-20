@@ -3791,6 +3791,12 @@ enum Post {
     EpisodeBrand(Option<String>, u64),
     EpisodeThumbnail(Option<String>, u64),
     SculptComponents(Option<String>, u64),
+    SculptDense {
+        project: Option<String>,
+        revision: u64,
+        memory: usize,
+        import: Option<crate::sculpt_cli::density::ImportOptions>,
+    },
     SculptModifiers(Option<String>, u64),
     SculptGeometry(Option<String>, u64),
     EpisodeAudio(Option<String>, u64),
@@ -4069,6 +4075,40 @@ impl Post {
                 project.map(str::to_owned),
                 required_revision(query, "Sculpt modifiers")?,
             ));
+        }
+        if matches!(
+            endpoint,
+            "sculpt-density-preflight" | "sculpt-density-import"
+        ) {
+            let (revision, mut fields) = revision_query_fields(query, "Dense Sculpt mesh")?;
+            let invalid = || {
+                ApiError::invalid(
+                    "Expected dense mesh revision, optional memory, and reviewed import options",
+                )
+            };
+            let memory = fields
+                .remove("memory")
+                .map(|value| value.parse::<usize>().map_err(|_| invalid()))
+                .transpose()?
+                .unwrap_or(liris::sculpt_density::DENSE_MEMORY_DEFAULT_MIB);
+            let import = if endpoint == "sculpt-density-import" {
+                Some(crate::sculpt_cli::density::ImportOptions {
+                    id: fields.remove("id").ok_or_else(invalid)?,
+                    name: fields.remove("name").ok_or_else(invalid)?,
+                    sha256: fields.remove("sha256").ok_or_else(invalid)?,
+                })
+            } else {
+                None
+            };
+            if !fields.is_empty() {
+                return Err(invalid());
+            }
+            return Ok(Self::SculptDense {
+                project: project.map(str::to_owned),
+                revision,
+                memory,
+                import,
+            });
         }
         if endpoint == "sculpt-components" {
             return Ok(Self::SculptComponents(
@@ -6727,6 +6767,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/sculpt-lighting.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/sculpt-density.js" => (
+            include_bytes!("../studio/sculpt-density.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/sculpt-modifiers.js" => (
             include_bytes!("../studio/sculpt-modifiers.js"),
             "text/javascript; charset=utf-8",
@@ -7048,6 +7092,11 @@ where
         Post::EpisodeThumbnail(..) => (JSON, 4096, "Expected bounded thumbnail options"),
         Post::SculptModifiers(..) => (JSON, 8192, "Expected a bounded Sculpt modifier request"),
         Post::SculptPath(..) => (JSON, 8192, "Expected bounded Sculpt path render settings"),
+        Post::SculptDense { .. } => (
+            TXT,
+            liris::sculpt_density::DENSE_OBJ_MAX_BYTES,
+            "Choose a dense OBJ file of at most 24 MiB",
+        ),
         Post::SculptComponents(..) => (JSON, 8192, "Expected a bounded Sculpt component request"),
         Post::SculptGeometry(..) => (
             JSON,

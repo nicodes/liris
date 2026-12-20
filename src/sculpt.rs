@@ -11,6 +11,7 @@ use super::{Document, present};
 mod bake;
 mod bake_source;
 pub(crate) mod camera;
+pub mod density;
 pub use bake::{
     SCULPT_BAKE_DEFAULT_RAYS, SCULPT_BAKE_DEFAULT_SIZE, SCULPT_BAKE_DETAIL_DEFAULT_DISTANCE,
     SCULPT_BAKE_MAX_DISTANCE, SCULPT_BAKE_MAX_RAYS, SCULPT_BAKE_MAX_SIZE, SCULPT_BAKE_MIN_SIZE,
@@ -504,6 +505,11 @@ impl Document {
 
     fn export_evaluated_obj(&self) -> Result<String, String> {
         let mesh = self.evaluated_mesh()?;
+        let limit = if mesh.positions.len() > MAX_VERTICES || mesh.triangles.len() > MAX_TRIANGLES {
+            density::DENSE_OBJ_EXPORT_MAX_BYTES
+        } else {
+            OBJ_IMPORT_MAX_BYTES
+        };
         let mut output = String::from("# Liris Sculpt\no Mesh\n");
         for [x, y, z] in mesh.positions {
             let _ = writeln!(
@@ -513,11 +519,11 @@ impl Document {
                 ObjNumber(y),
                 ObjNumber(z)
             );
-            check_obj_size(&output)?;
+            check_obj_size(&output, limit)?;
         }
         for &[u, v] in mesh.uvs {
             let _ = writeln!(output, "vt {} {}", ObjNumber(u), ObjNumber(v));
-            check_obj_size(&output)?;
+            check_obj_size(&output, limit)?;
         }
         for [x, y, z] in mesh.normals {
             let _ = writeln!(
@@ -527,7 +533,7 @@ impl Document {
                 ObjNumber(y),
                 ObjNumber(z)
             );
-            check_obj_size(&output)?;
+            check_obj_size(&output, limit)?;
         }
         let mut material = None;
         for (&triangle, &index) in mesh.triangles.iter().zip(mesh.material_indices) {
@@ -541,7 +547,7 @@ impl Document {
                 let _ = write!(output, " {i}/{i}/{i}");
             }
             output.push('\n');
-            check_obj_size(&output)?;
+            check_obj_size(&output, limit)?;
         }
         Ok(output)
     }
@@ -559,9 +565,9 @@ impl fmt::Display for ObjNumber {
     }
 }
 
-fn check_obj_size(output: &str) -> Result<(), String> {
-    if output.len() > OBJ_IMPORT_MAX_BYTES {
-        return Err(format!("OBJ export exceeds {OBJ_IMPORT_MAX_BYTES} bytes"));
+fn check_obj_size(output: &str, limit: usize) -> Result<(), String> {
+    if output.len() > limit {
+        return Err(format!("OBJ export exceeds {limit} bytes"));
     }
     Ok(())
 }

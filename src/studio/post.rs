@@ -132,6 +132,7 @@ impl Studio {
             | Post::MaterialSbs { .. }
             | Post::ApplyMaterial(..)
             | Post::SculptComponents(..)
+            | Post::SculptDense { .. }
             | Post::SculptModifiers(..)
             | Post::SculptGeometry(..)
             | Post::ImportMesh(..)
@@ -2172,6 +2173,38 @@ impl Studio {
                     request,
                 )
                 .map_err(ApiError::edit)?;
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::SculptDense {
+                project,
+                revision,
+                memory,
+                import,
+            } => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let file = ProjectFile::new(path);
+                crate::sculpt_cli::density::guard(&file, revision).map_err(ApiError::edit)?;
+                let mut is_cancelled = || cancelled.load(Ordering::Relaxed);
+                let result = match import {
+                    Some(options) => crate::sculpt_cli::density::import(
+                        &file,
+                        revision,
+                        &body,
+                        memory,
+                        options,
+                        &mut is_cancelled,
+                    )
+                    .map_err(ApiError::edit)?,
+                    None => {
+                        let estimate = liris::sculpt_density::preflight_dense_obj(
+                            &body,
+                            memory,
+                            &mut is_cancelled,
+                        )
+                        .map_err(ApiError::invalid)?;
+                        json!({"revision":revision,"estimate":estimate})
+                    }
+                };
                 Ok(json_reply(StatusCode::OK, result))
             }
             Post::ImportMesh(format) => {

@@ -36,6 +36,7 @@ impl Corner {
 pub(in crate::sculpt) struct MeshBuilder {
     pub(in crate::sculpt) mesh: Mesh,
     indices: HashMap<([u64; 8], u32), u32>,
+    limits: [usize; 2],
 }
 
 impl MeshBuilder {
@@ -51,6 +52,16 @@ impl MeshBuilder {
                 uv_generated: source.uv_generated,
             },
             indices: HashMap::with_capacity(source.positions.len()),
+            limits: if source.positions.len() > MAX_VERTICES
+                || source.triangles.len() > MAX_TRIANGLES
+            {
+                [
+                    crate::sculpt::density::DENSE_MAX_VERTICES,
+                    crate::sculpt::density::DENSE_MAX_TRIANGLES,
+                ]
+            } else {
+                [MAX_VERTICES, MAX_TRIANGLES]
+            },
         }
     }
 
@@ -59,7 +70,7 @@ impl MeshBuilder {
         corners: [Corner; 3],
         material: u32,
     ) -> Result<(), String> {
-        if self.mesh.triangles.len() >= MAX_TRIANGLES {
+        if self.mesh.triangles.len() >= self.limits[1] {
             return Err("The component edit exceeds the Sculpt triangle limit".into());
         }
         let [a, b, c] = corners.map(|corner| corner.position);
@@ -79,7 +90,7 @@ impl MeshBuilder {
                 self.mesh.uvs.push(corner.uv);
                 index
             });
-            if self.mesh.positions.len() > MAX_VERTICES {
+            if self.mesh.positions.len() > self.limits[0] {
                 return Err("The component edit exceeds the Sculpt vertex limit".into());
             }
             triangle[index] = *vertex;

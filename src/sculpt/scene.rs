@@ -602,12 +602,15 @@ impl Document {
             scene.validate(self.sculpt.as_ref())?;
             let mut vertices = 0;
             let mut triangles = 0;
+            let mut opted_in = false;
             let mut textures = 0;
             let mut texture_pixels = 0;
             let mut maps = 0;
             for sculpt in self.sculpt_states() {
                 vertices += sculpt.summary.vertices;
                 triangles += sculpt.summary.triangles;
+                opted_in |= sculpt.summary.vertices > MAX_VERTICES
+                    || sculpt.summary.triangles > MAX_TRIANGLES;
                 textures += sculpt.textures.len();
                 texture_pixels += sculpt.mesh_map_pixels()
                     + sculpt
@@ -617,7 +620,15 @@ impl Document {
                         .sum::<u64>();
                 maps += sculpt.mesh_maps.len();
             }
-            if vertices > MAX_VERTICES || triangles > MAX_TRIANGLES {
+            let [vertex_limit, triangle_limit] = if opted_in {
+                [
+                    super::density::DENSE_MAX_VERTICES,
+                    super::density::DENSE_MAX_TRIANGLES,
+                ]
+            } else {
+                [MAX_VERTICES, MAX_TRIANGLES]
+            };
+            if vertices > vertex_limit || triangles > triangle_limit {
                 return Err("Sculpt scene exceeds the mesh vertex or triangle limit".into());
             }
             if textures > super::SCULPT_TEXTURE_MAX_COUNT
@@ -883,6 +894,42 @@ impl Document {
         candidate.refresh_texture_assets()?;
         *self = candidate;
         Ok(digest)
+    }
+
+    pub(crate) fn add_sculpt_dense_object(
+        &mut self,
+        prepared: super::density::PreparedDenseMesh,
+    ) -> Result<(), String> {
+        let id = prepared.object_id;
+        let name = prepared.name;
+        let mut scene = match &self.sculpt_scene {
+            Some(scene) => (**scene).clone(),
+            None if self.sculpt.is_some() => Scene::legacy(),
+            None => Scene::empty(),
+        };
+        if scene.objects.iter().any(|object| object.id == id) {
+            return Err(format!("Sculpt already has an object named {id:?}"));
+        }
+        let super::ObjPlacement { asset, digest } = prepared.placement;
+        let sculpt = Sculpt::from_asset(digest.clone(), &asset);
+        let first = scene.objects.is_empty();
+        if !first {
+            let index = scene.index(&scene.active)?;
+            scene.objects[index].parked = self.sculpt.take();
+        }
+        scene.active = id.clone();
+        scene.objects.push(Object {
+            id,
+            name,
+            collection: None,
+            parent: None,
+            local: SceneTransform::default(),
+            parked: None,
+        });
+        self.sculpt = Some(sculpt);
+        self.sculpt_scene = Some(Arc::new(scene));
+        self.mesh_assets.0.insert(digest, asset);
+        self.validate_sculpt_scene()
     }
 
     pub(crate) fn edit_sculpt_scene(&mut self, edit: SceneEdit) -> Result<(), String> {

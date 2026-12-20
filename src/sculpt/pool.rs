@@ -8,13 +8,16 @@ use serde::{Deserialize, Serialize, Serializer, ser::SerializeSeq};
 use sha2::{Digest, Sha256};
 
 use super::{
-    MAX_COORD, MAX_MATERIALS, MAX_TRIANGLES, MAX_UV, MAX_VERTICES, Mesh, MeshTransform, Sculpt,
-    Summary, bounded, cross, normalize, obj::material_name_valid, sub, vertex_key,
+    MAX_COORD, MAX_MATERIALS, MAX_UV, Mesh, MeshTransform, Sculpt, Summary, bounded, cross,
+    density::{DENSE_MAX_TRIANGLES, DENSE_MAX_VERTICES},
+    normalize,
+    obj::material_name_valid,
+    sub, vertex_key,
 };
 
 const MAGIC: &[u8] = b"LIRISMESH\x01";
 const MAX_BYTES: usize =
-    MAGIC.len() + 13 + 64 * MAX_VERTICES + 16 * MAX_TRIANGLES + 132 * MAX_MATERIALS;
+    MAGIC.len() + 13 + 64 * DENSE_MAX_VERTICES + 16 * DENSE_MAX_TRIANGLES + 132 * MAX_MATERIALS;
 
 #[derive(Clone, Debug)]
 pub(super) struct MeshAsset {
@@ -41,10 +44,10 @@ impl MeshAsset {
     }
 
     pub(super) fn new_checked(mesh: Mesh) -> Result<(String, Self), String> {
-        if !(3..=MAX_VERTICES).contains(&mesh.positions.len())
+        if !(3..=DENSE_MAX_VERTICES).contains(&mesh.positions.len())
             || mesh.positions.len() != mesh.normals.len()
             || mesh.positions.len() != mesh.uvs.len()
-            || !(1..=MAX_TRIANGLES).contains(&mesh.triangles.len())
+            || !(1..=DENSE_MAX_TRIANGLES).contains(&mesh.triangles.len())
             || mesh.triangles.len() != mesh.material_indices.len()
             || !(1..=MAX_MATERIALS).contains(&mesh.materials.len())
             || mesh.materials.iter().any(|name| !material_name_valid(name))
@@ -301,8 +304,8 @@ fn decode(bytes: &[u8]) -> Result<Mesh, String> {
     let vertices = reader.u32()? as usize;
     let triangles = reader.u32()? as usize;
     let materials = reader.u32()? as usize;
-    if !(3..=MAX_VERTICES).contains(&vertices)
-        || !(1..=MAX_TRIANGLES).contains(&triangles)
+    if !(3..=DENSE_MAX_VERTICES).contains(&vertices)
+        || !(1..=DENSE_MAX_TRIANGLES).contains(&triangles)
         || !(1..=MAX_MATERIALS).contains(&materials)
         || reader.0.len() < vertices * 64 + triangles * 16 + materials * 5
     {

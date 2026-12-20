@@ -1735,6 +1735,7 @@ pub enum ProjectEdit {
     SculptDetailSource(Option<crate::SculptDetailSource>),
     SculptComponents(Box<crate::sculpt_components::ComponentPlan>),
     SculptEnvironment(Box<crate::sculpt_lighting::EnvironmentPlacement>),
+    SculptDense(Box<crate::sculpt_density::PreparedDenseMesh>),
     SculptModifiers(Box<crate::sculpt_modifiers::ModifierEdit>),
     PlaceGlb(GlbPlacement),
     SetTexture(TexturePlacement),
@@ -2578,13 +2579,40 @@ impl ProjectFile {
         self.update_with_limit(expected_revision, edit, MAX_FILE_BYTES as usize)
     }
 
+    /// Publishes a guarded edit only if it remains active when the atomic replacement is ready.
+    pub fn update_cancellable(
+        &self,
+        expected_revision: u64,
+        edit: ProjectEdit,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Snapshot, ProjectError> {
+        self.update_with_limit_cancellable(
+            Some(expected_revision),
+            edit,
+            MAX_FILE_BYTES as usize,
+            &mut cancelled,
+        )
+    }
+
     fn update_with_limit(
         &self,
         expected_revision: Option<u64>,
         edit: ProjectEdit,
         limit: usize,
     ) -> Result<Snapshot, ProjectError> {
+        self.update_with_limit_cancellable(expected_revision, edit, limit, &mut || false)
+    }
+
+    fn update_with_limit_cancellable(
+        &self,
+        expected_revision: Option<u64>,
+        edit: ProjectEdit,
+        limit: usize,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Snapshot, ProjectError> {
         let _lock = self.lock()?;
+        ensure_edit_active(cancelled)?;
+
         let mut project = self.load()?;
         if expected_revision.is_some_and(|expected| project.revision != expected) {
             return Err(ProjectError::Conflict {
@@ -3080,6 +3108,18 @@ impl ProjectFile {
                 document.validate().map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(document, revision);
             }
+            ProjectEdit::SculptDense(prepared) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Dense Sculpt import requires an expected project revision".into(),
+                    ));
+                }
+                let mut document = project.document.clone();
+                document
+                    .add_sculpt_dense_object(*prepared)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(document, revision);
+            }
             ProjectEdit::SculptComponents(plan) => {
                 if expected_revision.is_none() {
                     return Err(ProjectError::InvalidEdit(
@@ -3204,7 +3244,7 @@ impl ProjectFile {
         {
             return Err(ProjectError::OutputTooLarge);
         }
-        store(&self.path, &bytes, true)?;
+        store_tracked_limit_cancellable(&self.path, &bytes, true, MAX_FILE_BYTES, cancelled)?;
         Ok(project.into_snapshot())
     }
 
@@ -3721,6 +3761,26 @@ fn store_tracked_limit(
     replace: bool,
     limit: u64,
 ) -> Result<Metadata, ProjectError> {
+    store_tracked_limit_cancellable(path, bytes, replace, limit, &mut || false)
+}
+
+fn ensure_edit_active(cancelled: &mut dyn FnMut() -> bool) -> Result<(), ProjectError> {
+    if cancelled() {
+        return Err(ProjectError::InvalidEdit(
+            "The edit was cancelled before publication".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn store_tracked_limit_cancellable(
+    path: &Path,
+    bytes: &[u8],
+    replace: bool,
+    limit: u64,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<Metadata, ProjectError> {
+    ensure_edit_active(cancelled)?;
     static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
 
     if bytes.len() as u64 > limit {
@@ -3739,22 +3799,24 @@ fn store_tracked_limit(
         ),
     )?;
     let mut file = File::create_new(&temp).map_err(storage("create temporary file", &temp))?;
-    let status = (|| -> io::Result<Metadata> {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        let metadata = file.metadata()?;
+    let write_error = |error| storage("write", path)(error);
+    let status = (|| -> Result<Metadata, ProjectError> {
+        file.write_all(bytes).map_err(&write_error)?;
+        file.sync_all().map_err(&write_error)?;
+        let metadata = file.metadata().map_err(&write_error)?;
         drop(file);
+        ensure_edit_active(cancelled)?;
         if replace {
-            fs::rename(&temp, path)?;
+            fs::rename(&temp, path).map_err(&write_error)?;
         } else {
-            fs::hard_link(&temp, path)?;
+            fs::hard_link(&temp, path).map_err(&write_error)?;
         }
         Ok(metadata)
     })();
     if !replace || status.is_err() {
         let _ = fs::remove_file(temp);
     }
-    status.map_err(storage("write", path))
+    status
 }
 
 struct SequenceDirectory<'a> {

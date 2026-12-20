@@ -4576,3 +4576,9 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #sculpt-geometry-dialog summary { cursor: pointer; }
 #sculpt-geometry-proof { display: block; max-width: 100%; max-height: 40dvh; object-fit: contain; margin: .6rem 0; }
 #sculpt-geometry-dialog p { overflow-wrap: anywhere; }
+
+#sculpt-density-dialog { box-sizing:border-box; inline-size:min(38rem,calc(100vw - 1.5rem)); max-block-size:calc(100dvh - 1.5rem); overflow:auto; }
+#sculpt-density-form { display:grid; gap:.75rem; }
+#sculpt-density-dialog input { max-inline-size:100%; min-inline-size:0; box-sizing:border-box; }
+#sculpt-density-estimate { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.35rem .75rem; }
+#sculpt-density-estimate dd { margin:0; }

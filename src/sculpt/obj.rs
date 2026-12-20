@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use super::{
     Bounds, MAX_COORD, MAX_MATERIALS, MAX_TRIANGLES, MAX_UV, MAX_VERTICES, Mesh,
-    OBJ_IMPORT_MAX_BYTES, Point, Uv, bounded, clean_zero, cross, dot, normalize, sub, vertex_key,
+    OBJ_IMPORT_MAX_BYTES, Point, Uv, bounded, clean_zero, cross,
+    density::{ObjLimits, check_cancel},
+    dot, normalize, sub, vertex_key,
 };
 
 const MAX_FACE_CORNERS: usize = 64;
@@ -45,8 +47,22 @@ pub(super) fn material_name_valid(name: &str) -> bool {
 }
 
 pub(super) fn parse(bytes: &[u8]) -> Result<Mesh, String> {
-    if bytes.len() > OBJ_IMPORT_MAX_BYTES {
-        return Err(format!("OBJ import exceeds {OBJ_IMPORT_MAX_BYTES} bytes"));
+    let limits = ObjLimits {
+        bytes: OBJ_IMPORT_MAX_BYTES,
+        lines: MAX_LINES,
+        vertices: MAX_VERTICES,
+        triangles: MAX_TRIANGLES,
+    };
+    parse_with_limits(bytes, limits, &mut || false)
+}
+
+pub(super) fn parse_with_limits(
+    bytes: &[u8],
+    limits: ObjLimits,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<Mesh, String> {
+    if bytes.len() > limits.bytes {
+        return Err(format!("OBJ import exceeds {} bytes", limits.bytes));
     }
     let source = std::str::from_utf8(bytes).map_err(|_| "OBJ import must be UTF-8")?;
     let mut obj = Obj::default();
@@ -55,7 +71,10 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Mesh, String> {
         .split('\n')
         .enumerate()
     {
-        if index >= MAX_LINES || line.len() > MAX_LINE_BYTES {
+        if index % 1024 == 0 {
+            check_cancel(cancelled)?;
+        }
+        if index >= limits.lines || line.len() > MAX_LINE_BYTES {
             return Err(format!("OBJ exceeds the line limit at line {}", index + 1));
         }
         let line = line.split('#').next().unwrap_or_default().trim();
@@ -63,24 +82,24 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Mesh, String> {
             continue;
         };
         let rest = line[command.len()..].trim();
-        obj.parse_line(command, rest)
+        obj.parse_line(command, rest, limits)
             .map_err(|message| format!("OBJ line {}: {message}", index + 1))?;
     }
-    obj.mesh()
+    obj.mesh(limits, cancelled)
 }
 
 impl Obj {
-    fn parse_line(&mut self, command: &str, rest: &str) -> Result<(), String> {
+    fn parse_line(&mut self, command: &str, rest: &str, limits: ObjLimits) -> Result<(), String> {
         match command {
-            "v" => push_vector(&mut self.positions, rest, MAX_COORD)?,
-            "vt" => push_vector(&mut self.uvs, rest, MAX_UV)?,
+            "v" => push_vector(&mut self.positions, rest, MAX_COORD, limits.vertices)?,
+            "vt" => push_vector(&mut self.uvs, rest, MAX_UV, limits.vertices)?,
             "vn" => {
-                push_vector(&mut self.normals, rest, MAX_COORD)?;
+                push_vector(&mut self.normals, rest, MAX_COORD, limits.vertices)?;
                 if normalize(*self.normals.last().expect("added normal")).is_none() {
                     return Err("normal cannot be zero".into());
                 }
             }
-            "f" => self.face(rest)?,
+            "f" => self.face(rest, limits.triangles)?,
             "usemtl" => self.material = Some(self.material_index(rest)?),
             "o" | "g" | "s" | "mtllib" => {
                 // These records do not contribute to this standalone triangulated mesh.
@@ -106,7 +125,7 @@ impl Obj {
         Ok(index)
     }
 
-    fn face(&mut self, rest: &str) -> Result<(), String> {
+    fn face(&mut self, rest: &str, triangle_limit: usize) -> Result<(), String> {
         let corners = rest
             .split_whitespace()
             .take(MAX_FACE_CORNERS + 1)
@@ -115,8 +134,8 @@ impl Obj {
         if !(3..=MAX_FACE_CORNERS).contains(&corners.len()) {
             return Err(format!("face must have 3 to {MAX_FACE_CORNERS} corners"));
         }
-        if self.triangles.len() + corners.len() - 2 > MAX_TRIANGLES {
-            return Err(format!("OBJ exceeds {MAX_TRIANGLES} triangles"));
+        if self.triangles.len() + corners.len() - 2 > triangle_limit {
+            return Err(format!("OBJ exceeds {triangle_limit} triangles"));
         }
         let points: Vec<_> = corners
             .iter()
@@ -172,7 +191,8 @@ impl Obj {
         })
     }
 
-    fn mesh(self) -> Result<Mesh, String> {
+    fn mesh(self, limits: ObjLimits, cancelled: &mut impl FnMut() -> bool) -> Result<Mesh, String> {
+        check_cancel(cancelled)?;
         let mut mesh = Mesh {
             positions: Vec::new(),
             normals: Vec::new(),
@@ -190,7 +210,10 @@ impl Obj {
         .map_err(|_| "OBJ has no polygon faces")?;
         let mut accumulated = vec![[0.0; 3]; self.positions.len()];
         let mut active_projections = [false; 3];
-        for triangle in &self.triangles {
+        for (index, triangle) in self.triangles.iter().enumerate() {
+            if index % 1024 == 0 {
+                check_cancel(cancelled)?;
+            }
             for corner in triangle.corners {
                 for (total, area) in accumulated[corner.position]
                     .iter_mut()
@@ -213,7 +236,10 @@ impl Obj {
                 .all(|corner| corner.normal.is_some())
         });
         let mut material_remap = vec![None; self.materials.len()];
-        for triangle in self.triangles {
+        for (index, triangle) in self.triangles.into_iter().enumerate() {
+            if index % 1024 == 0 {
+                check_cancel(cancelled)?;
+            }
             let mut indices = [0; 3];
             let fallback = normalize(triangle.area_normal).expect("valid triangle normal");
             for (out, corner) in indices.iter_mut().zip(triangle.corners) {
@@ -245,9 +271,10 @@ impl Obj {
                 *out = match unique.get(&key) {
                     Some(&index) => index,
                     None => {
-                        if mesh.positions.len() >= MAX_VERTICES {
+                        if mesh.positions.len() >= limits.vertices {
                             return Err(format!(
-                                "OBJ exceeds {MAX_VERTICES} distinct mesh vertices"
+                                "OBJ exceeds {} distinct mesh vertices",
+                                limits.vertices
                             ));
                         }
                         let index = mesh.positions.len() as u32;
@@ -276,10 +303,11 @@ fn push_vector<const N: usize>(
     target: &mut Vec<[f64; N]>,
     text: &str,
     limit: f64,
+    vertex_limit: usize,
 ) -> Result<(), String> {
-    if target.len() >= MAX_VERTICES {
+    if target.len() >= vertex_limit {
         return Err(format!(
-            "OBJ exceeds {MAX_VERTICES} source records of one vertex type"
+            "OBJ exceeds {vertex_limit} source records of one vertex type"
         ));
     }
     let mut values = text.split_whitespace();

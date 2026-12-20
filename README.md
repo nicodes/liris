@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c2bd6967a3c23f27516e5eee6e050a352ebc62be37dde567c2370038a38b35ec -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bca9a6f6861f5c933e777947377c8939e706ab31e3747abd4ff8256259c80a11 -->
 
 # Liris
 
@@ -3826,6 +3826,23 @@ liris sculpt read-geometry vase.json --object vase
 ```
 
 The graph supports a vase profile, optional radial flutes and one surface of revolution. Choose at least four sides per flute to keep the grooves visible.
+
+### Review an OBJ before adding it to a scene
+
+Choose **Import dense OBJ…** in the project menu. Select a file, choose your preparation budget and run **Preflight**. The estimate includes the source positions, triangle count after tessellation, working memory and reasons an import might be refused.
+
+Here is a small ridge you can use to try the same steps in a shell. The import checks the SHA-256 of the reviewed file and the revision of the destination scene.
+
+```sh
+printf 'o Ridge\nusemtl Stone\nv -2 0 -1\nv -2 0 1\nv 0 1 -1\nv 0 1 1\nv 2 0 -1\nv 2 0 1\nf 1 2 4 3\nf 3 4 6 5\n' > ridge.obj
+liris sculpt new terrain.json
+liris sculpt preflight-dense-mesh ridge.obj --memory-mib 224 > ridge-estimate.json
+spec=$(python3 -c 'import json; data=json.load(open("ridge-estimate.json")); assert data["can_prepare"]; print(data["source_sha256"])')
+liris sculpt import-dense-mesh terrain.json ridge.obj --id ridge --name Ridge --sha256 "$spec" --memory-mib 224 --if-revision 0
+liris sculpt read-scene terrain.json
+```
+
+The source can be up to 24 MiB, with at most 160,000 render vertices and 256,000 triangles. UV or normal seams may require additional vertices. Choose 32–256 MiB for the preparation estimate. The rest of the application also uses memory. To cancel a pending CLI import, supply `--cancel-file stop.txt` and create that file while the command is preparing the mesh.
 
 ### Render a mesh preview
 

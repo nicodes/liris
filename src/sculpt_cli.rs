@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::Result;
 
 pub(crate) mod components;
+pub(crate) mod density;
 pub(crate) mod geometry;
 pub(crate) mod lighting;
 pub(crate) mod modifiers;
@@ -27,6 +28,8 @@ pub(super) const VERBS: &[&str] = &[
     "select-components",
     "preview-component-edit",
     "apply-component-edit",
+    "preflight-dense-mesh",
+    "import-dense-mesh",
     "read-modifiers",
     "read-modifier-edges",
     "preview-modifier-edit",

@@ -268,6 +268,7 @@ pub use raster::{
     SEQUENCE_MIN_FRAMES,
 };
 pub use sculpt::components as sculpt_components;
+pub use sculpt::density as sculpt_density;
 pub use sculpt::geometry as sculpt_geometry;
 pub use sculpt::lighting as sculpt_lighting;
 pub use sculpt::modifiers as sculpt_modifiers;
