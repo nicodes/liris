@@ -1735,6 +1735,7 @@ pub enum ProjectEdit {
     SculptDetailSource(Option<crate::SculptDetailSource>),
     SculptComponents(Box<crate::sculpt_components::ComponentPlan>),
     SculptEnvironment(Box<crate::sculpt_lighting::EnvironmentPlacement>),
+    SculptModifiers(Box<crate::sculpt_modifiers::ModifierEdit>),
     PlaceGlb(GlbPlacement),
     SetTexture(TexturePlacement),
     SetMeshMap(crate::MeshMapPlacement),
@@ -3065,6 +3066,19 @@ impl ProjectFile {
                     .set_sculpt_environment(*placement)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
+            }
+            ProjectEdit::SculptModifiers(edit) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Sculpt modifier edits require an expected revision".into(),
+                    ));
+                }
+                let mut document = project.document.clone();
+                document
+                    .edit_sculpt_modifiers(*edit)
+                    .map_err(ProjectError::InvalidEdit)?;
+                document.validate().map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(document, revision);
             }
             ProjectEdit::SculptComponents(plan) => {
                 if expected_revision.is_none() {

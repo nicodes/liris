@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4623fabe7ac5d7f60fc2a707e484bd58e08c95718d5ac044efd70e4b1467dfe5 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a1e3c0ecfb3f5a719e6091d08abef06b3ae027a8fd6496a82f834847e57beae1 -->
 
 # Liris
 
@@ -3767,6 +3767,25 @@ liris sculpt render plinth.json evening.png --view material --lighting evening -
 ```
 
 For a panoramic environment, use a 2:1 equirectangular PNG between 4 and 2,048 pixels wide. For example, `liris sculpt set-environment plinth.json evening room.png --if-revision 2` adds the image to the saved setup. Control the image intensity, rotation and visibility behind the objects separately. A quick material preview uses one sample per pixel and can look grainy. Increase samples in **Final render** for the finished image.
+
+### Edit a modifier stack
+
+Select an object, open **Modifiers** and choose **Subdivision**, **Bevel** or **Boolean**. Use **Preview addition** to compare the result with the original mesh. **Save reviewed edit** keeps each setting available for later changes. You can disable, move or remove a row. **Apply to base** incorporates the first enabled row at the top of the stack into the base mesh and removes that row.
+
+The example adds one subdivision level. Compare `base.topology.triangles` with `evaluated.topology.triangles` in the final review. The box still has 12 triangles under the modifier, and the visible surface has 48.
+
+```sh
+liris sculpt new seat.json
+liris sculpt edit-scene seat.json '{"operations":[{"action":"create_primitive","id":"seat","name":"Seat","primitive":{"kind":"box","width":0.8,"height":0.25,"depth":0.55}}]}' --if-revision 0
+liris sculpt read-modifiers seat.json > modifiers.json
+spec=$(python3 -c 'import json; data=json.load(open("modifiers.json")); print(json.dumps({"target":data["review"]["target"],"operation":{"action":"add","modifier":{"id":"soft","enabled":True,"effect":{"kind":"subdivision","levels":1,"smooth":True}}}}))')
+liris sculpt preview-modifier-edit seat.json --spec "$spec" --if-revision 1
+liris sculpt apply-modifier-edit seat.json --spec "$spec" --if-revision 1
+liris sculpt read-modifiers seat.json
+liris sculpt render seat.json seat-smoothed.png --view material --projection perspective
+```
+
+To bevel an edge, use `read-modifier-edges` with the insertion position. The edge is tied to the geometry at that point in the stack. A Boolean combines two closed, consistently wound solids by union, difference or intersection. Moving the second object changes the result. Bevel and Boolean operations require unpainted geometry.
 
 ### Render a mesh preview
 

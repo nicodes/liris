@@ -136,6 +136,16 @@ impl Document {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<(Vec<u8>, Option<SculptBakeCoverage>), String> {
         options.validate()?;
+        if let Some(object) = self.active_sculpt_object()
+            && self
+                .sculpt_modifier_stack(object)?
+                .iter()
+                .any(|modifier| modifier.enabled)
+        {
+            return Err(
+                "Apply the active object's modifiers before baking and assigning mesh maps".into(),
+            );
+        }
         check_cancel(&mut cancelled)?;
         let high = if options.map == SculptBakeMap::DetailNormal {
             let source = self

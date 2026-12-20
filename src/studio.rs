@@ -3784,6 +3784,7 @@ enum Post {
     EpisodeBrand(Option<String>, u64),
     EpisodeThumbnail(Option<String>, u64),
     SculptComponents(Option<String>, u64),
+    SculptModifiers(Option<String>, u64),
     EpisodeAudio(Option<String>, u64),
     EpisodePublication(Option<String>, u64),
     EpisodeGraphics(Option<String>, u64),
@@ -4046,6 +4047,12 @@ impl Post {
                 project.map(str::to_owned),
                 revision,
                 setup,
+            ));
+        }
+        if endpoint == "sculpt-modifiers" {
+            return Ok(Self::SculptModifiers(
+                project.map(str::to_owned),
+                required_revision(query, "Sculpt modifiers")?,
             ));
         }
         if endpoint == "sculpt-components" {
@@ -6699,6 +6706,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/sculpt-lighting.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/sculpt-modifiers.js" => (
+            include_bytes!("../studio/sculpt-modifiers.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/sculpt-components.js" => (
             include_bytes!("../studio/sculpt-components.js"),
             "text/javascript; charset=utf-8",
@@ -7010,6 +7021,7 @@ where
             "Expected bounded episode audio settings or preview options",
         ),
         Post::EpisodeThumbnail(..) => (JSON, 4096, "Expected bounded thumbnail options"),
+        Post::SculptModifiers(..) => (JSON, 8192, "Expected a bounded Sculpt modifier request"),
         Post::SculptComponents(..) => (JSON, 8192, "Expected a bounded Sculpt component request"),
         Post::EpisodeBrand(..) => (
             JSON,

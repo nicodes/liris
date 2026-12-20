@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{Document, Mesh, Point, clean_zero, scene::SceneBounds};
 
-mod operations;
-mod topology;
+pub(super) mod operations;
+pub(super) mod topology;
 
 use topology::Topology;
 pub use topology::TopologyCounts;
@@ -342,7 +342,7 @@ fn material_report(before: &Mesh, after: &Mesh) -> Vec<MaterialAssignment> {
         .collect()
 }
 
-fn point_key(point: Point) -> [u64; 3] {
+pub(super) fn point_key(point: Point) -> [u64; 3] {
     point.map(|value| clean_zero(value).to_bits())
 }
 

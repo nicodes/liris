@@ -298,6 +298,10 @@ fn io_error(error: std::io::Error) -> String {
 impl Document {
     /// Exports transformed Sculpt geometry and embedded base-color texture atlases as glTF 2.0.
     pub fn export_glb(&self) -> Result<Vec<u8>, String> {
+        self.with_sculpt_evaluation(Self::export_evaluated_glb)
+    }
+
+    fn export_evaluated_glb(&self) -> Result<Vec<u8>, String> {
         let mesh = self.evaluated_mesh()?;
         let sculpt = self.sculpt.as_ref().ok_or("document has no Sculpt mesh")?;
         let mut materials = vec![Vec::new(); mesh.materials.len()];

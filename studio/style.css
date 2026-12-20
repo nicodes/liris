@@ -4530,3 +4530,9 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #sculpt-lighting-dialog h3{margin:14px 0 2px;font-size:14px}
 #sculpt-lighting-dialog .sculpt-scene-heading h2{margin:0}
 #sculpt-lighting-status{overflow-wrap:anywhere}
+#sculpt-modifiers-dialog { box-sizing:border-box; inline-size:min(45rem,calc(100vw - 1.5rem)); max-block-size:calc(100dvh - 1.5rem); overflow:auto; }
+#sculpt-modifiers-list { padding-inline-start:1.4rem; }
+#sculpt-modifiers-list li { padding:.35rem 0; }
+#sculpt-modifiers-form { display:grid; gap:.65rem; }
+#sculpt-modifiers-dialog input:not([type=checkbox]), #sculpt-modifiers-dialog select { inline-size:100%; min-inline-size:0; box-sizing:border-box; }
+#sculpt-modifiers-proof { display:block; max-inline-size:100%; margin-block:.6rem; border:1px solid var(--border,#596471); }

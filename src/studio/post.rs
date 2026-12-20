@@ -131,6 +131,7 @@ impl Studio {
             | Post::MaterialSbs { .. }
             | Post::ApplyMaterial(..)
             | Post::SculptComponents(..)
+            | Post::SculptModifiers(..)
             | Post::ImportMesh(..)
             | Post::SculptDetailSource { .. }
             | Post::PlaceMesh(..) => self.post_sculpt(action, body, filename),
@@ -2035,6 +2036,17 @@ impl Studio {
                 loss,
             } => self.import_sbs(project.as_deref(), revision, preview, loss, &body),
             Post::ApplyMaterial(project) => self.material_apply(project.as_deref(), &body),
+            Post::SculptModifiers(project, revision) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let request = serde_json::from_slice(&body).map_err(ApiError::invalid)?;
+                let result = crate::sculpt_cli::modifiers::execute(
+                    &ProjectFile::new(path),
+                    Some(revision),
+                    request,
+                )
+                .map_err(ApiError::edit)?;
+                Ok(json_reply(StatusCode::OK, result))
+            }
             Post::SculptComponents(project, revision) => {
                 let (_, path) = self.map_project(project.as_deref())?;
                 let request = serde_json::from_slice(&body).map_err(ApiError::invalid)?;

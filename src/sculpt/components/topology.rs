@@ -8,20 +8,20 @@ use super::{
 use crate::sculpt::{Mesh, Point, cross, dot, normalize, sub};
 
 #[derive(Clone, Copy)]
-pub(super) struct HalfEdge {
+pub(in crate::sculpt) struct HalfEdge {
     pub triangle: usize,
     pub from: VertexId,
     pub to: VertexId,
 }
 
-pub(super) struct Face {
+pub(in crate::sculpt) struct Face {
     pub id: FaceId,
     pub triangles: Vec<usize>,
     pub normal: Point,
     pub material: u32,
 }
 
-pub(super) struct Topology {
+pub(in crate::sculpt) struct Topology {
     pub vertices: Vec<Point>,
     pub render_to_vertex: Vec<VertexId>,
     pub triangles: Vec<[VertexId; 3]>,
@@ -44,7 +44,7 @@ pub struct TopologyCounts {
 }
 
 impl Topology {
-    pub(super) fn new(mesh: &Mesh) -> Self {
+    pub(in crate::sculpt) fn new(mesh: &Mesh) -> Self {
         let mut positions = HashMap::with_capacity(mesh.positions.len());
         let mut vertices = Vec::new();
         let render_to_vertex: Vec<_> = mesh
@@ -132,7 +132,7 @@ impl Topology {
         }
     }
 
-    pub(super) fn counts(&self) -> TopologyCounts {
+    pub(in crate::sculpt) fn counts(&self) -> TopologyCounts {
         TopologyCounts {
             vertices: self.vertices.len(),
             edges: self.edges.len(),
@@ -144,27 +144,27 @@ impl Topology {
         }
     }
 
-    pub(super) fn face(&self, id: FaceId) -> Result<&Face, String> {
+    pub(in crate::sculpt) fn face(&self, id: FaceId) -> Result<&Face, String> {
         self.faces
             .get(&id)
             .ok_or_else(|| format!("Unknown face {id} in the selected geometry"))
     }
 
-    pub(super) fn edge(&self, id: EdgeId) -> Result<&[HalfEdge], String> {
+    pub(in crate::sculpt) fn edge(&self, id: EdgeId) -> Result<&[HalfEdge], String> {
         self.edges
             .get(&id)
             .map(Vec::as_slice)
             .ok_or_else(|| format!("Unknown edge {:?} in the selected geometry", id.0))
     }
 
-    pub(super) fn vertex(&self, id: VertexId) -> Result<Point, String> {
+    pub(in crate::sculpt) fn vertex(&self, id: VertexId) -> Result<Point, String> {
         self.vertices
             .get(id as usize)
             .copied()
             .ok_or_else(|| format!("Unknown vertex {id} in the selected geometry"))
     }
 
-    pub(super) fn boundary(&self, face: &Face) -> Result<Vec<VertexId>, String> {
+    pub(in crate::sculpt) fn boundary(&self, face: &Face) -> Result<Vec<VertexId>, String> {
         let mut next = BTreeMap::new();
         let mut predecessors = BTreeSet::new();
         for &triangle in &face.triangles {
@@ -195,7 +195,7 @@ impl Topology {
         Ok(boundary)
     }
 
-    pub(super) fn select(
+    pub(in crate::sculpt) fn select(
         &self,
         mesh: &Mesh,
         selection: &ComponentSelection,
@@ -244,7 +244,7 @@ impl Topology {
         }
     }
 
-    pub(super) fn page(
+    pub(in crate::sculpt) fn page(
         &self,
         mesh: &Mesh,
         kind: ComponentKind,
@@ -290,11 +290,11 @@ impl Topology {
     }
 }
 
-pub(super) fn triangle_edges([a, b, c]: [VertexId; 3]) -> [(VertexId, VertexId); 3] {
+pub(in crate::sculpt) fn triangle_edges([a, b, c]: [VertexId; 3]) -> [(VertexId, VertexId); 3] {
     [(a, b), (b, c), (c, a)]
 }
 
-pub(super) fn check_ids<T: Ord + Copy>(ids: &[T]) -> Result<(), String> {
+pub(in crate::sculpt) fn check_ids<T: Ord + Copy>(ids: &[T]) -> Result<(), String> {
     if ids.is_empty() || ids.len() > super::MAX_SELECTION {
         return Err(format!("Select 1–{} mesh components", super::MAX_SELECTION));
     }

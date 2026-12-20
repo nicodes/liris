@@ -201,6 +201,13 @@ impl Document {
             let (png, report) = self.render_sculpt_path(&settings, |_, _| {}, || false)?;
             return Ok((png, report.projection));
         }
+        self.with_sculpt_evaluation(|document| document.render_evaluated_mesh_png(options))
+    }
+
+    fn render_evaluated_mesh_png(
+        &self,
+        options: &SculptRenderOptions,
+    ) -> Result<(Vec<u8>, &'static str), String> {
         let saved = options
             .camera
             .as_deref()

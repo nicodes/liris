@@ -9,21 +9,21 @@ use crate::sculpt::{
     dot, normalize, sub, vertex_key,
 };
 
-pub(super) struct GeometryEdit {
+pub(in crate::sculpt) struct GeometryEdit {
     pub mesh: Mesh,
     pub created: Vec<Point>,
     pub moved: Vec<(VertexId, Point)>,
 }
 
 #[derive(Clone, Copy)]
-struct Corner {
-    position: Point,
-    uv: Uv,
-    normal: Point,
+pub(in crate::sculpt) struct Corner {
+    pub(in crate::sculpt) position: Point,
+    pub(in crate::sculpt) uv: Uv,
+    pub(in crate::sculpt) normal: Point,
 }
 
 impl Corner {
-    fn from_mesh(mesh: &Mesh, index: u32) -> Self {
+    pub(in crate::sculpt) fn from_mesh(mesh: &Mesh, index: u32) -> Self {
         let index = index as usize;
         Self {
             position: mesh.positions[index],
@@ -33,13 +33,13 @@ impl Corner {
     }
 }
 
-struct MeshBuilder {
-    mesh: Mesh,
+pub(in crate::sculpt) struct MeshBuilder {
+    pub(in crate::sculpt) mesh: Mesh,
     indices: HashMap<([u64; 8], u32), u32>,
 }
 
 impl MeshBuilder {
-    fn new(source: &Mesh) -> Self {
+    pub(in crate::sculpt) fn new(source: &Mesh) -> Self {
         Self {
             mesh: Mesh {
                 positions: Vec::new(),
@@ -54,7 +54,11 @@ impl MeshBuilder {
         }
     }
 
-    fn push(&mut self, corners: [Corner; 3], material: u32) -> Result<(), String> {
+    pub(in crate::sculpt) fn push(
+        &mut self,
+        corners: [Corner; 3],
+        material: u32,
+    ) -> Result<(), String> {
         if self.mesh.triangles.len() >= MAX_TRIANGLES {
             return Err("The component edit exceeds the Sculpt triangle limit".into());
         }
@@ -120,7 +124,7 @@ fn scale(point: Point, scale: f64) -> Point {
     point.map(|n| n * scale)
 }
 
-pub(super) fn move_vertices(
+pub(in crate::sculpt) fn move_vertices(
     mesh: &Mesh,
     topology: &Topology,
     ids: &[VertexId],
@@ -203,7 +207,7 @@ pub(super) fn move_vertices(
     })
 }
 
-pub(super) fn extrude_face(
+pub(in crate::sculpt) fn extrude_face(
     mesh: &Mesh,
     topology: &Topology,
     face_id: FaceId,
@@ -263,7 +267,7 @@ pub(super) fn extrude_face(
     })
 }
 
-pub(super) fn bevel_edge(
+pub(in crate::sculpt) fn bevel_edge(
     mesh: &Mesh,
     topology: &Topology,
     id: EdgeId,

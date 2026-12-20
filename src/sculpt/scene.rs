@@ -42,7 +42,7 @@ impl SceneTransform {
         [x, y, z]
     }
 
-    fn inverse(self) -> Result<Self, String> {
+    pub(super) fn inverse(self) -> Result<Self, String> {
         if self
             .0
             .iter()
@@ -77,7 +77,7 @@ impl SceneTransform {
         Ok(inverse)
     }
 
-    fn compose(self, local: Self) -> Self {
+    pub(super) fn compose(self, local: Self) -> Self {
         Self(std::array::from_fn(|row| {
             let left = self.linear_row(row);
             let mut result = std::array::from_fn(|column| dot(left, local.0.map(|r| r[column])));
@@ -90,7 +90,7 @@ impl SceneTransform {
         std::array::from_fn(|row| dot(self.linear_row(row), point) + self.0[row][3])
     }
 
-    fn normal_from_inverse(self, normal: Point) -> Point {
+    pub(super) fn normal_from_inverse(self, normal: Point) -> Point {
         let normal = std::array::from_fn(|column| dot(self.0.map(|row| row[column]), normal));
         let length = normal[0].hypot(normal[1]).hypot(normal[2]);
         normal.map(|component| component / length)
@@ -646,8 +646,11 @@ impl Document {
         scene
             .objects
             .iter()
-            .map(|object| {
+            .filter_map(|object| {
                 let sculpt = object.parked.as_ref().unwrap_or(active);
+                (!sculpt.hidden_in_evaluation).then_some((object, sculpt))
+            })
+            .map(|(object, sculpt)| {
                 let geometry = self.object_geometry(sculpt, worlds[object.id.as_str()])?;
                 Ok((sculpt, geometry.evaluate()?))
             })
@@ -688,6 +691,50 @@ impl Document {
             return Err(format!("unknown Sculpt object {id:?}"));
         };
         Ok(sculpt)
+    }
+
+    pub(super) fn sculpt_modifier_state_mut(&mut self, id: &str) -> Result<&mut Sculpt, String> {
+        if self.active_sculpt_object() == Some(id) {
+            return self
+                .sculpt
+                .as_mut()
+                .ok_or_else(|| "document has no Sculpt mesh".into());
+        }
+        let scene = Arc::make_mut(
+            self.sculpt_scene
+                .as_mut()
+                .ok_or("document has no Sculpt scene")?,
+        );
+        let index = scene.index(id)?;
+        scene.objects[index]
+            .parked
+            .as_mut()
+            .ok_or_else(|| "document has no Sculpt mesh".into())
+    }
+
+    pub(super) fn sculpt_object_space(&self, id: &str) -> Result<SceneTransform, String> {
+        let sculpt = self.sculpt_object_state(id)?;
+        let center = self.mesh_assets.get(&sculpt.asset)?.summary.bounds.center();
+        let evaluation = sculpt.transform.evaluation(center);
+        let translation = evaluation.position([0.0; 3]);
+        let basis: [Point; 3] = std::array::from_fn(|axis| {
+            let mut vector = [0.0; 3];
+            vector[axis] = sculpt.transform.scale;
+            evaluation.normal(vector)
+        });
+        let local = SceneTransform(std::array::from_fn(|row| {
+            [
+                basis[0][row],
+                basis[1][row],
+                basis[2][row],
+                translation[row],
+            ]
+        }));
+        let world = match &self.sculpt_scene {
+            Some(scene) => scene.worlds()?[id],
+            None => SceneTransform::default(),
+        };
+        Ok(world.compose(local))
     }
 
     pub fn sculpt_object_mesh(&self, id: &str) -> Result<ObjectMesh<'_>, String> {

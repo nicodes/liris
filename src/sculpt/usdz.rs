@@ -61,6 +61,10 @@ impl Document {
     }
 
     pub(crate) fn build_usd(&self, directory: &str, standalone: bool) -> Result<UsdScene, String> {
+        self.with_sculpt_evaluation(|document| document.build_evaluated_usd(directory, standalone))
+    }
+
+    fn build_evaluated_usd(&self, directory: &str, standalone: bool) -> Result<UsdScene, String> {
         let mesh = self.evaluated_mesh()?;
         let sculpt = self.sculpt.as_ref().ok_or("document has no Sculpt mesh")?;
         let mut reserved = HashSet::new();

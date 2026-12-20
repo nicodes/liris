@@ -586,7 +586,9 @@ impl Document {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<(Vec<u8>, SculptPathReport), String> {
         options.check()?;
-        self.render_sculpt_path_frame(options, &mut progress, &mut cancelled)
+        self.with_sculpt_evaluation(|document| {
+            document.render_sculpt_path_frame(options, &mut progress, &mut cancelled)
+        })
     }
 
     fn render_sculpt_path_frame(

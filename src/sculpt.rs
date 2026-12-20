@@ -43,6 +43,7 @@ pub use texture::{
     is_valid_sculpt_material_name,
 };
 pub mod components;
+pub mod modifiers;
 mod pool;
 pub mod scene;
 use pool::MeshAsset;
@@ -272,6 +273,10 @@ pub(super) struct Sculpt {
     mesh_maps: Vec<mesh_map::MeshMap>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     material_colors: Vec<Option<Point>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    modifiers: Vec<modifiers::Modifier>,
+    #[serde(skip)]
+    hidden_in_evaluation: bool,
 }
 
 fn deserialize_material_tiles<'de, D: serde::Deserializer<'de>>(
@@ -291,6 +296,8 @@ impl Sculpt {
             textures: Vec::new(),
             mesh_maps: Vec::new(),
             material_colors: Vec::new(),
+            modifiers: Vec::new(),
+            hidden_in_evaluation: false,
         }
     }
 
@@ -314,7 +321,7 @@ impl Sculpt {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Mesh {
     pub positions: Vec<Point>,
     pub normals: Vec<Point>,
@@ -481,11 +488,17 @@ impl Document {
 
     /// Returns evaluated geometry with zero-based triangle and material indices.
     pub fn mesh_json(&self) -> Result<Value, String> {
-        serde_json::to_value(self.evaluated_mesh()?).map_err(|error| error.to_string())
+        self.with_sculpt_evaluation(|document| {
+            serde_json::to_value(document.evaluated_mesh()?).map_err(|error| error.to_string())
+        })
     }
 
     /// Exports the mesh as a triangulated Wavefront OBJ.
     pub fn export_obj(&self) -> Result<String, String> {
+        self.with_sculpt_evaluation(Self::export_evaluated_obj)
+    }
+
+    fn export_evaluated_obj(&self) -> Result<String, String> {
         let mesh = self.evaluated_mesh()?;
         let mut output = String::from("# Liris Sculpt\no Mesh\n");
         for [x, y, z] in mesh.positions {

@@ -269,6 +269,7 @@ pub use raster::{
 };
 pub use sculpt::components as sculpt_components;
 pub use sculpt::lighting as sculpt_lighting;
+pub use sculpt::modifiers as sculpt_modifiers;
 pub use sculpt::scene as sculpt_scene;
 pub use sculpt::{
     GLB_MAX_BYTES, GlbPlacement, MeshMapPlacement, OBJ_IMPORT_MAX_BYTES, ObjPlacement,
@@ -3607,6 +3608,7 @@ impl Document {
         self.mesh_assets.referenced_by(self.sculpt_states())?;
         self.validate_sculpt_scene()?;
         self.validate_sculpt_lighting()?;
+        self.validate_sculpt_modifiers()?;
         self.validate_typography_budget()?;
         self.font_assets.referenced_by(
             &self.layers,

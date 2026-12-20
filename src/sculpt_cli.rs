@@ -17,6 +17,7 @@ use crate::Result;
 
 pub(crate) mod components;
 pub(crate) mod lighting;
+pub(crate) mod modifiers;
 
 pub(super) const VERBS: &[&str] = &[
     "read-sbs",
@@ -25,6 +26,10 @@ pub(super) const VERBS: &[&str] = &[
     "select-components",
     "preview-component-edit",
     "apply-component-edit",
+    "read-modifiers",
+    "read-modifier-edges",
+    "preview-modifier-edit",
+    "apply-modifier-edit",
     "set-detail-source",
     "clear-detail-source",
     "import-sbs",
