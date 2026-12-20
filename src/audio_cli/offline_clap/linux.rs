@@ -1,4 +1,5 @@
 mod abi;
+mod lifecycle;
 mod vst3;
 
 use std::{
@@ -11,8 +12,7 @@ use std::{
         unix::{fs::OpenOptionsExt, process::CommandExt},
     },
     path::Path,
-    process::{Command, Stdio},
-    thread,
+    process::Command,
     time::{Duration, Instant},
 };
 
@@ -125,6 +125,8 @@ pub(super) fn process(
         "--cap-drop",
         "ALL",
     ]);
+    let startup = lifecycle::Startup::new(&mut command)
+        .map_err(|error| format!("Cannot configure isolated {label} worker startup: {error}"))?;
     for (kind, fd, path) in mounts {
         command.args([kind, &fd.to_string(), path]);
     }
@@ -143,15 +145,15 @@ pub(super) fn process(
             effect,
         ])
         .args([sample_rate.to_string(), frames.to_string()])
-        .stdin(Stdio::null())
         .stdout(stdout.try_clone().map_err(|e| e.to_string())?)
         .stderr(stderr.try_clone().map_err(|e| e.to_string())?);
-    // The forked launcher passes only standard I/O and the three read-only
-    // mounts. No directory, project, service, or unrelated fd may cross exec.
+    // Pass only standard I/O, the three read-only mounts, and the
+    // launch-only Bubblewrap startup report descriptor.
+    let handshake = startup.inherited();
     unsafe {
         command.pre_exec(move || {
             close_inherited(libc::CLOSE_RANGE_CLOEXEC)?;
-            for (_, fd, _) in mounts {
+            for fd in mounts.map(|(_, fd, _)| fd).into_iter().chain([handshake]) {
                 if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
                     return Err(io::Error::last_os_error());
                 }
@@ -160,40 +162,30 @@ pub(super) fn process(
         });
     }
 
-    let mut child = command
+    let expires = Instant::now() + DEADLINE;
+    let child = command
         .spawn()
         .map_err(|error| format!("Offline {label} could not start isolated Bubblewrap: {error}"))?;
-    let expires = Instant::now() + DEADLINE;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(status)) => {
-                let mut stderr = stderr;
-                rewind(&mut stderr)?;
-                let mut detail = Vec::new();
-                stderr
-                    .take(1536)
-                    .read_to_end(&mut detail)
-                    .map_err(|e| e.to_string())?;
-                let detail = String::from_utf8_lossy(&detail)
-                    .chars()
-                    .filter(|ch| !ch.is_control())
-                    .collect::<String>();
-                return Err(format!(
-                    "Isolated {label} worker failed ({status}). {}",
-                    detail.trim()
-                ));
-            }
-            Ok(None) if Instant::now() < expires => thread::sleep(Duration::from_millis(15)),
-            outcome => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(match outcome {
-                    Err(error) => format!("Cannot wait for isolated {label} worker: {error}"),
-                    _ => format!("Isolated {label} worker reached its 12-second deadline"),
-                });
-            }
+    match startup.wait(child, expires, label) {
+        lifecycle::Completion::Exited(status) if status.success() => {}
+        lifecycle::Completion::Exited(status) => {
+            let mut stderr = stderr;
+            rewind(&mut stderr)?;
+            let mut detail = Vec::new();
+            stderr
+                .take(1536)
+                .read_to_end(&mut detail)
+                .map_err(|e| e.to_string())?;
+            let detail = String::from_utf8_lossy(&detail)
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .collect::<String>();
+            return Err(format!(
+                "Isolated {label} worker failed ({status}). {}",
+                detail.trim()
+            ));
         }
+        lifecycle::Completion::Failed(error) => return Err(error),
     }
     let mut stdout = stdout;
     rewind(&mut stdout)?;
@@ -263,6 +255,7 @@ pub(crate) fn worker(args: &[String]) -> Result<()> {
         _ => return Err("Invalid offline plug-in worker format".into()),
     };
     ensure_worker_environment(module_path)?;
+    lifecycle::await_admission()?;
     let rate = rate.parse().map_err(|_| "Invalid plug-in sample rate")?;
     let frames = frames.parse().map_err(|_| "Invalid plug-in frame count")?;
     let mut input = bounded_read(

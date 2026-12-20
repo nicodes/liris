@@ -35,6 +35,8 @@ pub(crate) struct RepairStroke {
     method: RepairMethod,
     #[serde(default)]
     preserve_edges: bool,
+    #[serde(default)]
+    stroke_smoothing: f64,
     #[serde(flatten)]
     settings: DabSettings,
 }
@@ -55,7 +57,9 @@ impl Document {
             .ok_or_else(|| format!("layer {:?} is not a raster", stroke.id))?;
         raster.require_editable_pixels()?;
         stroke.settings.validate()?;
-        let dabs = stroke.settings.dabs(&stroke.points)?;
+        let dabs = stroke
+            .settings
+            .dabs(&stroke.points, stroke.stroke_smoothing)?;
         let size = [raster.width as usize, raster.height as usize];
         let Some(mask) =
             stroke

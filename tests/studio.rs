@@ -6725,7 +6725,7 @@ fn studio_repair_import_and_edit_match_cli_and_reject_invalid_batches() {
     };
     let before = studio.get(&format!("{url}state")).json();
     let before_bytes = fs::read(project).unwrap();
-    let edit = json!({"op":"repair","id":"@selection","method":"texture","preserve_edges":true,"points":[[20.5,20.5]],"size":12});
+    let edit = json!({"op":"repair","id":"@selection","method":"texture","preserve_edges":true,"stroke_smoothing":12.5,"points":[[20.5,20.5],[26.5,23.5],[25.5,28.5]],"size":12});
     let preview = |revision, change: Value| {
         studio.post(
             &format!("{url}preview-repair"),
@@ -6738,6 +6738,10 @@ fn studio_repair_import_and_edit_match_cli_and_reject_invalid_batches() {
     unsupported["method"] = json!("proximity");
     preview(0, unsupported.clone()).assert_status(422);
     apply(0, json!([unsupported])).assert_status(422);
+    let mut invalid = edit.clone();
+    invalid["stroke_smoothing"] = json!("true");
+    preview(0, invalid.clone()).assert_status(422);
+    apply(0, json!([invalid])).assert_status(422);
     let proposed = preview(0, edit.clone());
     proposed.assert_status(200);
     let cli_preview = workspace
@@ -6749,11 +6753,13 @@ fn studio_repair_import_and_edit_match_cli_and_reject_invalid_batches() {
             "@selection",
             "-",
             "--points",
-            "[[20.5,20.5]]",
+            "[[20.5,20.5],[26.5,23.5],[25.5,28.5]]",
             "--method",
             "texture",
             "--preserve-edges",
             "true",
+            "--stroke-smoothing",
+            "12.5",
             "--size",
             "12",
             "--if-revision",
@@ -6798,11 +6804,13 @@ fn studio_repair_import_and_edit_match_cli_and_reject_invalid_batches() {
             project,
             "@selection",
             "--points",
-            "[[20.5,20.5]]",
+            "[[20.5,20.5],[26.5,23.5],[25.5,28.5]]",
             "--method",
             "texture",
             "--preserve-edges",
             "true",
+            "--stroke-smoothing",
+            "12.5",
             "--size",
             "12",
             "--if-revision",

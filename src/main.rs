@@ -1429,7 +1429,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "repair" => (
             vec![argument("id", "raster-layer-id", true)],
             photo::stamp_options(verb),
-            "ID --points JSON [--method content-aware|proximity|texture] [--preserve-edges true|false] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
+            "ID --points JSON [--method content-aware|proximity|texture] [--preserve-edges true|false] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
             "drawing.json image-1 --points '[[20.5,20.5]]' --size 12".into(),
         ),
         "preview-repair" => {
@@ -1438,14 +1438,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             (
                 vec![argument("id","raster-layer-id",true), argument("output","path-or-stdout",true)],
                 options,
-                "ID OUTPUT.png|- --points JSON [--method content-aware|proximity|texture] [--preserve-edges true|false] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both] [--board ID] --if-revision N",
+                "ID OUTPUT.png|- --points JSON [--method content-aware|proximity|texture] [--preserve-edges true|false] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both] [--board ID] --if-revision N",
                 "drawing.json image-1 preview.png --points '[[20.5,20.5]]' --method texture --preserve-edges true --if-revision 0".into(),
             )
         }
         "clone" | "heal" => (
             vec![argument("id", "raster-layer-id", true)],
             photo::stamp_options(verb),
-            "ID --points JSON (--source X,Y | --offset DX,DY) [--source-layer ID] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
+            "ID --points JSON (--source X,Y | --offset DX,DY) [--source-layer ID] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
             "drawing.json retouch --points '[[25.5,30.5],[39.5,30.5]]' --source 15.5,30.5 --source-layer scan --size 12".into(),
         ),
         "adjust" => (

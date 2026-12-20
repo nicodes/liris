@@ -17181,6 +17181,7 @@ const repairMethods = {
 }
 let photoRepairMethod = 'content-aware'
 let photoPreserveEdges = false
+let photoStrokeSmoothing = 0
 let previewNextRepair = false
 const photoBrushTools = ['brush', 'eraser', 'clone', 'heal', 'repair']
 const isPhotoBrush = () => mode === 'photo' && photoBrushTools.includes(tool)
@@ -17312,8 +17313,9 @@ function photoStrokeSnapshot(layer) {
 
 function photoStrokeLabel(payload) {
   if (payload.op === 'paint') return payload.mode === 'erase' ? 'Eraser' : 'Brush'
-  if (payload.op === 'repair') return `Spot repair · ${repairMethods[payload.method ?? 'content-aware'][0]}${payload.preserve_edges ? ' · Preserve edges' : ''}`
-  return {heal: 'Heal', clone: 'Clone'}[payload.op]
+  const smoothing = payload.stroke_smoothing ? ` · Smoothing ${payload.stroke_smoothing}%` : ''
+  if (payload.op === 'repair') return `Spot repair · ${repairMethods[payload.method ?? 'content-aware'][0]}${payload.preserve_edges ? ' · Preserve edges' : ''}${smoothing}`
+  return {heal: 'Heal', clone: 'Clone'}[payload.op] + smoothing
 }
 
 function retainRetouchAlignment(retouch) {
@@ -17574,6 +17576,11 @@ function photoBrushSettings() {
         `<option value="${value}">${label}</option>`).join('')}</select>
       <label id="repair-preserve-edges-label" for="repair-preserve-edges" hidden>Preserve edges</label>
       <input id="repair-preserve-edges" type="checkbox" hidden>
+      <label id="brush-stroke-smoothing-label" for="brush-stroke-smoothing" hidden>Smoothing</label>
+      <div id="brush-stroke-smoothing-field" class="brush-number" hidden>
+        <input id="brush-stroke-smoothing" aria-label="Stroke smoothing (percent)" type="number"
+          inputmode="decimal" value="0" min="0" max="100" step="any"><span>%</span>
+      </div>
       <label id="brush-color-field" for="brush-color">Color</label>
       <input id="brush-color" aria-label="Brush color" type="color" value="${photoBrush.color}">
       ${Object.entries(photoBrushFields).map(([key, [label, value, min, max, unit]]) => `
@@ -17610,6 +17617,9 @@ function brushSettingsProblem() {
       return `Enter ${label.toLowerCase()} from ${min} to ${max}${unit === '%' ? '%' : ' px'}.`
     }
   }
+  if ((tool === 'repair' || activeRetouchSource()) && !(photoStrokeSmoothing >= 0 && photoStrokeSmoothing <= 100)) {
+    return 'Enter stroke smoothing from 0 to 100%.'
+  }
   return ''
 }
 
@@ -17621,6 +17631,7 @@ function brushPayload(layer, points, retouch) {
   const settings = {id: layer.id, points, size: photoBrush.size, hardness: photoBrush.hardness / 100,
     opacity: photoBrush.opacity / 100, flow: photoBrush.flow / 100, spacing: photoBrush.spacing / 100,
     pressure: photoBrush.pressure}
+  if (photoStrokeSmoothing && (tool === 'repair' || retouch)) settings.stroke_smoothing = photoStrokeSmoothing
   if (tool === 'repair') return {op: 'repair', method: photoRepairMethod,
     ...(photoPreserveEdges && photoRepairMethod === 'texture' ? {preserve_edges: true} : {}), ...settings}
   const mask = editsPhotoMask(layer)
@@ -17689,11 +17700,23 @@ function brushPressureFactors(settings, value) {
   return [sizing ? value : 1, strength ? value : 1]
 }
 
-function photoStrokeFootprint(payload, width, height) {
+function smoothBrushPoint([x, y], [nextX, nextY, pressure], smoothing) {
+  const follow = 1 - Math.min(95, smoothing) / 100
+  return [x + follow * (nextX - x), y + follow * (nextY - y), pressure]
+}
+
+function photoStrokeFootprint(payload, width, height, path = null) {
   const image = svgEl('svg', {width, height, overflow: 'hidden', 'data-stroke-footprint': ''})
   if (!payload.opacity || !payload.flow) return image
-  const stride = Math.ceil(payload.points.length / 256)
-  const points = payload.points.filter((_, index) => index % stride === 0 || index === payload.points.length - 1)
+  if (!path) {
+    path = payload.points
+    if (payload.stroke_smoothing) {
+      path = [payload.points[0]]
+      for (const point of payload.points.slice(1)) path.push(smoothBrushPoint(path.at(-1), point, payload.stroke_smoothing))
+    }
+  }
+  const stride = Math.ceil(path.length / 256)
+  const points = path.filter((_, index) => index % stride === 0 || index === path.length - 1)
   const radius = p => payload.size * brushPressureFactors(payload, p[2])[0] / 2
   if (payload.pressure === 'size' || payload.pressure === 'both') {
     const footprint = []
@@ -17723,7 +17746,7 @@ function photoStrokeFootprint(payload, width, height) {
 function showSpotFootprint(overlay, matrix, stroke) {
   const {width, height} = stroke.layer.raster
   const transform = svgEl('g', {transform: svgMatrix(matrixValues(matrix)), 'data-spot-footprint': ''})
-  transform.append(photoStrokeFootprint(stroke.payload, width, height))
+  transform.append(photoStrokeFootprint(stroke.payload, width, height, stroke.previewPoints))
   overlay.append(transform)
 }
 
@@ -17739,7 +17762,8 @@ function showPhotoBrushCursor() {
   overlay.setAttribute('viewBox', `${board.x} ${board.y} ${board.width} ${board.height}`)
   showRetouchMarker(overlay, layer)
   const stroke = drag?.brush
-  if (stroke?.payload.op === 'repair' && stroke.layer.id === layer.id) showSpotFootprint(overlay, matrix, stroke)
+  if (stroke && (stroke.payload.op === 'repair' || stroke.payload.op === 'heal' && stroke.payload.stroke_smoothing)
+      && stroke.layer.id === layer.id) showSpotFootprint(overlay, matrix, stroke)
   if (activeRetouchSource()?.sampling || cursor?.id !== layer.id || !pointInBrushImage(cursor.point, layer) || brushSettingsProblem()) return
   const [x, y, value] = cursor.point
   const [diameter] = brushPressureFactors(photoBrush, value)
@@ -17772,6 +17796,7 @@ function updatePhotoBrushUI() {
   const texture = repairing && photoRepairMethod === 'texture'
   $('#repair-preserve-edges-label').hidden = $('#repair-preserve-edges').hidden = !texture
   $('#repair-preserve-edges').checked = photoPreserveEdges
+  $('#brush-stroke-smoothing-label').hidden = $('#brush-stroke-smoothing-field').hidden = !repairing && !retouch
   $('#repair-preview-next').hidden = !repairing
   $('#repair-preview-next').disabled = !layer
   $('#repair-preview-next').setAttribute('aria-pressed', String(previewNextRepair))
@@ -17835,6 +17860,10 @@ function setupPhotoBrush() {
   })
   $('#repair-preserve-edges').addEventListener('change', event => {
     photoPreserveEdges = photoRepairMethod === 'texture' && event.target.checked
+    updatePhotoBrushUI()
+  })
+  $('#brush-stroke-smoothing').addEventListener('input', event => {
+    photoStrokeSmoothing = event.target.valueAsNumber
     updatePhotoBrushUI()
   })
   $('#repair-preview-next').addEventListener('click', () => {
@@ -18023,7 +18052,7 @@ function drawBrushPreview(stroke) {
   stroke.raf = requestAnimationFrame(() => {
     stroke.raf = 0
     if (drag?.brush !== stroke) return
-    const points = stroke.payload.points
+    const points = stroke.previewPoints
     const step = pressure => Math.max(.25, stroke.payload.size * stroke.payload.spacing *
       brushPressureFactors(stroke.payload, pressure)[0])
     const end = Math.min(stroke.previewIndex + 128, points.length)
@@ -18096,7 +18125,9 @@ function startPhotoStroke(event, stage) {
   if (!pointInBrushImage(point, layer)) return
   const retouch = state && retouchStrokeSource(state, layer, point)
   if (state && !retouch) return
-  const stroke = {layer, retouch, payload: brushPayload(layer, [point], retouch), inverse, previewIndex: 0, remaining: 0, raf: 0, work: 0, dabs: 0}
+  const payload = brushPayload(layer, [point], retouch)
+  const previewPoints = payload.stroke_smoothing ? [point] : payload.points
+  const stroke = {layer, retouch, payload, inverse, previewPoints, previewIndex: 0, remaining: 0, raf: 0, work: 0, dabs: 0}
   drag = {pointer: event.pointerId, revision: doc.revision, brush: stroke}
   stage.focus({preventScroll: true})
   stage.setPointerCapture(event.pointerId)
@@ -18144,13 +18175,16 @@ function startPhotoStroke(event, stage) {
 function appendPhotoBrushPoint(stroke, point) {
   if (!point) return true
   const points = stroke.payload.points, prior = points.at(-1)
-  if (point[0] === prior[0] && point[1] === prior[1]) return true
+  if (!stroke.payload.stroke_smoothing && point[0] === prior[0] && point[1] === prior[1]) return true
   if (points.length >= photoBrushMaxPoints) {
     endPhotoStroke(false)
     say('Stroke was too long. Paint a shorter stroke.')
     return false
   }
   points.push(point)
+  if (stroke.payload.stroke_smoothing) {
+    stroke.previewPoints.push(smoothBrushPoint(stroke.previewPoints.at(-1), point, stroke.payload.stroke_smoothing))
+  }
   return true
 }
 
@@ -18165,10 +18199,14 @@ function movePhotoBrush(event) {
   if (!inverse) return
   const point = brushSourcePoint(event, inverse)
   if (stroke) {
-    for (const sample of event.getCoalescedEvents?.() ?? []) {
+    const samples = event.getCoalescedEvents?.() ?? []
+    for (const sample of samples) {
       if (!appendPhotoBrushPoint(stroke, brushSourcePoint(sample, inverse))) return
     }
-    if (!appendPhotoBrushPoint(stroke, point)) return
+    const lastSample = samples.at(-1)
+    const alreadySampled = lastSample && lastSample.clientX === event.clientX &&
+      lastSample.clientY === event.clientY && lastSample.pressure === event.pressure
+    if (!alreadySampled && !appendPhotoBrushPoint(stroke, point)) return
     drawBrushPreview(stroke)
   }
   const hoverPoint = !stroke && point && event.pointerType === 'pen' && !event.buttons ? [point[0], point[1], 1] : point
@@ -18180,7 +18218,8 @@ function endPhotoStroke(commit, event) {
   const {pointer, revision, brush: stroke} = drag
   if (commit && event) {
     const last = stroke.payload.points.at(-1)
-    if (!appendPhotoBrushPoint(stroke, brushSourcePoint(event, stroke.inverse, last[2]))) return
+    const point = brushSourcePoint(event, stroke.inverse, last[2])
+    if (point && (point[0] !== last[0] || point[1] !== last[1]) && !appendPhotoBrushPoint(stroke, point)) return
   }
   const stage = $('#stage')
   drag = null
@@ -32265,12 +32304,14 @@ function cliCommands(cli, filePath, shell) {
           command('add-mask', displayedLayer().id, '--from', 'reveal', '--if-revision', String(doc.revision)),
         ]),
         command('clone', displayedLayer().id, '--points', '[[32.5,30.5],[44.5,30.5]]', '--source', '12.5,30.5',
-          '--size', '16', '--if-revision', String(doc.revision)),
+          '--size', '16', ...(photoStrokeSmoothing ? ['--stroke-smoothing', String(photoStrokeSmoothing)] : []),
+          '--if-revision', String(doc.revision)),
         command('heal', displayedLayer().id, '--points', '[[32.5,30.5],[44.5,30.5]]', '--source', '12.5,30.5',
-          '--size', '18', '--if-revision', String(doc.revision)),
+          '--size', '18', ...(photoStrokeSmoothing ? ['--stroke-smoothing', String(photoStrokeSmoothing)] : []),
+          '--if-revision', String(doc.revision)),
         command('repair', displayedLayer().id, '--points', '[[32.5,30.5]]', '--size', '18',
           '--method', photoRepairMethod, ...(photoPreserveEdges ? ['--preserve-edges', 'true'] : []),
-          '--if-revision', String(doc.revision)),
+          ...(photoStrokeSmoothing ? ['--stroke-smoothing', String(photoStrokeSmoothing)] : []), '--if-revision', String(doc.revision)),
         command('paint', displayedLayer().id, '--points', '[[10.5,12.5],[24.5,20.5,0.6]]', '--size', '20',
           '--pressure', 'both', '--if-revision', String(doc.revision)),
         command('adjust', displayedLayer().id, '--exposure', '1', '--if-revision', String(doc.revision)),

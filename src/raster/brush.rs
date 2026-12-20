@@ -193,7 +193,7 @@ fn sculpt_deposit(
     }
     settings.validate()?;
     let profile = BrushProfile::Sculpt;
-    let dabs = settings.dabs_with_profile(points, profile)?;
+    let dabs = settings.dabs_with_profile(points, profile, 0.0)?;
     let coverage =
         settings.mask_with_profile(dabs, size.0 as usize, size.1 as usize, 0, profile, work)?;
     Ok(coverage.map(|coverage| MaskDeposit {
@@ -293,21 +293,22 @@ impl DabSettings {
 }
 
 impl DabSettings {
-    pub(super) fn dabs(&self, points: &[BrushPoint]) -> Result<Vec<Dab>, String> {
-        self.dabs_with_profile(points, BrushProfile::Photo)
+    pub(super) fn dabs(&self, points: &[BrushPoint], smoothing: f64) -> Result<Vec<Dab>, String> {
+        self.dabs_with_profile(points, BrushProfile::Photo, smoothing)
     }
 
     fn dabs_with_profile(
         &self,
         points: &[BrushPoint],
         profile: BrushProfile,
+        smoothing: f64,
     ) -> Result<Vec<Dab>, String> {
         if points.is_empty() || points.len() > MAX_BRUSH_POINTS {
             return Err(format!(
                 "a brush stroke requires 1 to {MAX_BRUSH_POINTS} points"
             ));
         }
-        let points: Vec<_> = points.iter().map(|point| point.coordinates()).collect();
+        let mut points: Vec<_> = points.iter().map(|point| point.coordinates()).collect();
         for &[x, y, pressure] in &points {
             if !x.is_finite() || !y.is_finite() || !(0.0..=1.0).contains(&pressure) {
                 return Err(
@@ -322,6 +323,20 @@ impl DabSettings {
             .sum();
         if !length.is_finite() || length > step * MAX_DABS as f64 {
             return Err(format!("brush path exceeds the {MAX_DABS} dab work limit"));
+        }
+        if !(0.0..=100.0).contains(&smoothing) {
+            return Err("stroke smoothing must be between 0 and 100 percent".into());
+        }
+        if smoothing > 0.0 {
+            // Keep duplicate samples because each one advances the filter again.
+            let follow = 1.0 - smoothing.min(95.0) / 100.0;
+            let mut previous = points[0];
+            for point in &mut points[1..] {
+                for axis in 0..2 {
+                    point[axis] = previous[axis] + follow * (point[axis] - previous[axis]);
+                }
+                previous = *point;
+            }
         }
         let mut dabs = Vec::with_capacity(((length / step).ceil() as usize).max(1));
         let initial = self.dab(points[0]);
@@ -832,7 +847,7 @@ fn prepare_paint(
 ) -> Result<Option<PreparedPaint>, String> {
     settings.validate()?;
     let color = paint_color(color)?;
-    let dabs = settings.dabs_with_profile(points, profile)?;
+    let dabs = settings.dabs_with_profile(points, profile, 0.0)?;
     let coverage = settings.mask_with_profile(
         dabs,
         width as usize,
@@ -1081,12 +1096,12 @@ mod tests {
                 ..Default::default()
             };
             let result = settings
-                .dabs_with_profile(&points, BrushProfile::Sculpt)
+                .dabs_with_profile(&points, BrushProfile::Sculpt, 0.0)
                 .unwrap();
             assert_eq!(result.len(), sculpt);
             assert!(result.windows(2).all(|pair| pair[0].x < pair[1].x));
             assert!(result.last().unwrap().x < 192.0);
-            assert_eq!(settings.dabs(&points).unwrap().len(), photo);
+            assert_eq!(settings.dabs(&points, 0.0).unwrap().len(), photo);
         }
     }
 }

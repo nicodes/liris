@@ -20,6 +20,8 @@ pub(crate) struct CloneStroke {
     offset: Option<[f64; 2]>,
     #[serde(default, deserialize_with = "present")]
     pub(crate) source_layer: Option<String>,
+    #[serde(default)]
+    stroke_smoothing: f64,
     #[serde(flatten)]
     settings: DabSettings,
 }
@@ -157,7 +159,9 @@ impl Document {
         };
         stroke.settings.validate()?;
         let offset = stroke.sample_offset(mode)?;
-        let dabs = stroke.settings.dabs(&stroke.points)?;
+        let dabs = stroke
+            .settings
+            .dabs(&stroke.points, stroke.stroke_smoothing)?;
         if mode == SampleMode::Heal && offset == [0; 2] && destination.asset == source.asset {
             return Ok(());
         }

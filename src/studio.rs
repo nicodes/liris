@@ -801,6 +801,7 @@ pub(super) fn help() -> Value {
         "example":crate::photo::repair_example(),
         "methods":crate::photo::repair_methods(),
         "preserve_edges":crate::photo::repair_edge_option(),
+        "stroke_smoothing":{"type":"number","minimum":0,"maximum":100,"default":0,"unit":"percent","maximum_effective_level":95,"operations":["repair","clone","heal"]},
         "preview":"POST [PROJECT_PREFIX]/preview-repair with revision, optional board, and change",
         "coordinates":crate::photo::PAINT_COORDINATES,
         "cli_describe":"liris photo describe repair"

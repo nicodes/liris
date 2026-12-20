@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e59ff6e4d600773346b7e5f0fa98f16cd174daf0f6e8543b3b8967f2b6e5edec -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 706a7ed5a5e7d5551147ed882ac358824baaae1202c4c1eaf0eeb06c9b70304a -->
 
 # Liris
 
@@ -1775,6 +1775,19 @@ Choose exactly one of `--source X,Y` (the source pixel at the first point) or `-
 
 Use the same size, pressure, hardness, flow, opacity and spacing as `paint`. The source supplies the color. A clone stroke counts the source and destination images separately toward the raster work limit, even for one layer. For batches use `{"op":"clone","id":"repairs","source_layer":"ink","source":[100,60],"points":[[100,135]],"size":28}`. To repeat a spot correction at a different position, change `points` and keep `source` fixed.
 
+### Smooth a repair stroke
+
+Choose **Smoothing** in the brush settings for Clone stamp, sampled Heal or Spot repair. A higher percentage rounds changes of direction. The brush can fall behind a fast pointer, so check the end of the stroke. Pressure follows the original samples. Use zero for exact input coordinates.
+
+```sh
+liris photo new smooth.json --width 288 --height 160 --background '#f6e8bc'
+liris photo paint smooth.json image --points '[[26,36],[70,29],[117,46],[142,22],[186,37],[252,42]]' --color '#205667' --size 14
+liris photo clone smooth.json image --offset 0,-70 --points '[[26,106],[70,99],[117,116],[142,92],[186,107],[252,112]]' --size 34 --stroke-smoothing 37.5 --if-revision 1
+liris photo render smooth.json smooth.png
+```
+
+Use `--stroke-smoothing` on `clone`, `heal`, `repair` or `preview-repair`. In an edit batch use `stroke_smoothing`. The range is 0 to 100 percent and the default is zero. Fractions are allowed. Values of 95 and above share the same maximum effect.
+
 ### Remove a spot or scratch automatically
 
 Select an unlocked image in Photo and press **Shift+J** for **Spot repair**. Click a spot or drag along a scratch. Keep the brush a little wider than the mark. The overlay shows the path, and releasing the pointer applies the repair. Press Escape during a stroke to cancel.
@@ -2613,7 +2626,7 @@ Use `--bypass true` for a dry copy after identity checks. Processing leaves the 
 
 ### Process one local CLAP effect offline
 
-You can use a trusted CLAP effect instead of a separate host to produce the return WAV. This optional command runs on x86-64 GNU/Linux as a non-root user. It needs `/usr/bin/bwrap` with file descriptor mounts and user namespace restrictions, and the supported glibc library layout. If isolation is unavailable the command fails. Studio never scans for or launches plug-ins.
+You can use a trusted CLAP effect instead of a separate host to produce the return WAV. This optional command runs on x86-64 GNU/Linux as a non-root user. It needs `/usr/bin/bwrap` with file descriptor mounts and user namespace restrictions, and the supported glibc library layout. Both CLAP and VST3 require Linux process descriptors (pidfds), permission to signal the isolated worker and access to its status under `/proc`. The worker waits for the launcher to verify its identity before loading the effect. If the 12-second limit expires, cleanup takes up to another 500 milliseconds. The command reports a failure if it cannot confirm shutdown. Studio never scans for or launches plug-ins.
 
 ```sh
 liris audio describe process-plugin-bounce

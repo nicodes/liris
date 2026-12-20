@@ -8289,6 +8289,90 @@ fn photo_clone_reads_original_pixels_and_rounds_source_offset() {
 }
 
 #[test]
+fn photo_clone_stroke_smoothing_preserves_repeated_samples_and_raw_default() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let colors: Vec<_> = (0..64)
+        .map(|x| if x < 32 { [0, 0, 0, 255] } else { [255; 4] })
+        .collect();
+    fs::write(workspace.0.join("row.png"), support::clone_png_row(&colors)).unwrap();
+
+    let raw = "[[6.5,0.5],[19.05,0.5]]";
+    let filtered = "[[6.5,0.5],[17.795,0.5]]";
+    let repeated = "[[6.5,0.5],[19.05,0.5],[19.05,0.5]]";
+    let render = |file: &str, points: &str, opt: &[&str]| {
+        photo(&["import", file, "row.png", "--id", "row"]);
+        let mut args = vec![
+            "clone",
+            file,
+            "row",
+            "--source",
+            "38.5,0.5",
+            "--points",
+            points,
+            "--size",
+            "2",
+            "--spacing",
+            "1",
+        ];
+        args.extend_from_slice(opt);
+        photo(&args);
+        let output = format!("{file}.png");
+        photo(&["render", file, &output]);
+        fs::read(workspace.0.join(output)).unwrap()
+    };
+    let unsmoothed = render("plain.json", raw, &[]);
+    let smooth = render("smooth.json", raw, &["--stroke-smoothing", "10"]);
+    assert_ne!(smooth, unsmoothed);
+    assert_eq!(smooth, render("geometry.json", filtered, &[]));
+    assert_eq!(
+        unsmoothed,
+        render("repeat.json", repeated, &["--stroke-smoothing", "10"])
+    );
+    assert_eq!(
+        unsmoothed,
+        render("zero.json", raw, &["--stroke-smoothing", "0"])
+    );
+
+    let long = "[[6.5,0.5],[27.5,0.5],[27.5,0.5],[27.5,0.5],[27.5,0.5]]";
+    let maximum = render("maximum.json", long, &["--stroke-smoothing", "100"]);
+    assert_eq!(
+        maximum,
+        render("cap.json", long, &["--stroke-smoothing", "95"])
+    );
+    assert_ne!(maximum, render("one-dab.json", "[[6.5,0.5]]", &[]));
+    assert_eq!(
+        render("fraction.json", raw, &["--stroke-smoothing", "37.5"]),
+        render("fraction-geometry.json", "[[6.5,0.5],[14.34375,0.5]]", &[])
+    );
+    for verb in ["clone", "heal", "repair", "preview-repair"] {
+        let description = photo(&["describe", verb]);
+        let option = description["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|option| option["name"] == "--stroke-smoothing")
+            .unwrap();
+        assert_eq!(
+            (option["minimum"].as_u64(), option["maximum"].as_u64()),
+            (Some(0), Some(100))
+        );
+    }
+
+    let saved = fs::read(workspace.0.join("plain.json")).unwrap();
+    for edit in [
+        json!({"op":"clone","id":"row","points":[[6.5,0.5]],"offset":[32,0],"stroke_smoothing":null}),
+        json!({"op":"heal","id":"row","points":[[6.5,0.5]],"offset":[32,0],"stroke_smoothing":101}),
+    ] {
+        workspace.workspace_fails(
+            "photo",
+            &["apply", "plain.json", &json!([edit]).to_string()],
+        );
+        assert_eq!(fs::read(workspace.0.join("plain.json")).unwrap(), saved);
+    }
+}
+
+#[test]
 fn editable_typography_embeds_reuses_and_outlines_an_original_font() {
     let workspace = Workspace::new();
     let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
@@ -12586,6 +12670,7 @@ fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
             "--spacing",
             "--method",
             "--preserve-edges",
+            "--stroke-smoothing",
             "--pressure",
             "--if-revision"
         ]

@@ -647,6 +647,11 @@ pub(super) fn stamp_options(verb: &str) -> Vec<Value> {
             json!({"name":"--mode","required":false,"type":"enum","values":["normal","erase"],"default":"normal"}),
         );
     }
+    if matches!(verb, "clone" | "heal" | "repair" | "preview-repair") {
+        options.push(json!({"name":"--stroke-smoothing","required":false,"type":"number","minimum":0,"maximum":100,
+            "default":0,"unit":"percent","batch_field":"stroke_smoothing",
+            "description":"Smooth the path before placing dabs. At 0, follow every supplied coordinate. Levels from 95 through 100 use maximum smoothing. Pressure values are preserved."}));
+    }
     options.push(json!({"name":"--pressure","required":false,"type":"enum","values":["none","size","opacity","both"],"default":"none"}));
     options
 }
@@ -779,6 +784,9 @@ pub(super) fn stamp_fields<'a>(
                     .parse::<bool>()
                     .map_err(|_| "--preserve-edges requires true or false")?
             ),
+            "--stroke-smoothing" if sampled || verb == "repair" => {
+                json!(finite_number(value, flag)?)
+            }
             "--color" if matches!(verb, "paint" | "paint-texture") => json!(value),
             "--mode"
                 if matches!(
@@ -802,6 +810,8 @@ pub(super) fn stamp_fields<'a>(
             "source_layer"
         } else if flag == "--preserve-edges" {
             "preserve_edges"
+        } else if flag == "--stroke-smoothing" {
+            "stroke_smoothing"
         } else {
             &flag[2..]
         };
