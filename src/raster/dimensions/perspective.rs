@@ -441,7 +441,7 @@ fn clipped_area(cell: [[f64; 2]; 4], bounds: [f64; 2]) -> f64 {
     (area(&points[..count]) / area(&cell)).clamp(0.0, 1.0)
 }
 
-fn add_pixel(value: &mut [f64; 4], [r, g, b, alpha]: [u8; 4], weight: f64) {
+pub(super) fn add_pixel(value: &mut [f64; 4], [r, g, b, alpha]: [u8; 4], weight: f64) {
     let opacity = f64::from(alpha) * weight;
     for (output, color) in value[..3].iter_mut().zip([r, g, b]) {
         *output += f64::from(color) * opacity;
@@ -449,7 +449,7 @@ fn add_pixel(value: &mut [f64; 4], [r, g, b, alpha]: [u8; 4], weight: f64) {
     value[3] += opacity;
 }
 
-fn finish_pixel(value: [f64; 4]) -> [u8; 4] {
+pub(super) fn finish_pixel(value: [f64; 4]) -> [u8; 4] {
     let alpha = value[3].round() as u8;
     if alpha == 0 {
         return [0; 4];

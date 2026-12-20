@@ -5,7 +5,9 @@ use super::{
 };
 use crate::Document;
 
+mod lens;
 mod perspective;
+pub use lens::{PhotoLensEdge, PhotoLensReport, PhotoRadialLens};
 pub use perspective::{
     PHOTO_PERSPECTIVE_MAX_COORDINATE, PhotoInterpolation, PhotoPerspectiveCrop,
     PhotoPerspectiveReport,
@@ -124,6 +126,9 @@ pub enum PhotoDimensionEdit {
     },
     PerspectiveCrop {
         crop: PhotoPerspectiveCrop,
+    },
+    RadialLens {
+        lens: PhotoRadialLens,
     },
 }
 
@@ -252,6 +257,15 @@ impl Document {
                 )?;
                 self.print_density = density.or(self.print_density);
             }
+            PhotoDimensionEdit::RadialLens { lens } => {
+                let (report, next) = self.photo_radial_plan(lens, *processed)?;
+                if lens.distortion != 0.0 {
+                    self.remap_photo_pixels([report.width, report.height], |pixels, _| {
+                        report.pixels(pixels)
+                    })?;
+                    *processed = next;
+                }
+            }
             PhotoDimensionEdit::PerspectiveCrop { crop } => {
                 let (plan, next) = self.photo_perspective_plan(&crop, *processed)?;
                 let target = [plan.report.width, plan.report.height];
@@ -261,6 +275,47 @@ impl Document {
             }
         }
         Ok(())
+    }
+
+    /// Checks a correction and returns its geometry without changing the document.
+    pub fn preview_photo_radial_lens(
+        &self,
+        lens: PhotoRadialLens,
+    ) -> Result<PhotoLensReport, String> {
+        Ok(self.photo_radial_plan(lens, 0)?.0)
+    }
+
+    /// Renders the PNG that exporting the applied correction would produce.
+    pub fn preview_photo_radial_png(&self, lens: PhotoRadialLens) -> Result<Vec<u8>, String> {
+        let mut preview = self.clone();
+        preview.edit_photo_dimensions(PhotoDimensionEdit::RadialLens { lens }, &mut 0)?;
+        preview.render_png(None, 1, None)
+    }
+
+    fn photo_radial_plan(
+        &self,
+        lens: PhotoRadialLens,
+        processed: u64,
+    ) -> Result<(PhotoLensReport, u64), String> {
+        let size = self.photo_geometry().ok_or(
+            "Lens correction requires an unlocked, unmasked, untransformed full-canvas 8-bit raster layer without groups or artboards",
+        )?;
+        validate_dimensions(size[0], size[1])?;
+        let report = PhotoLensReport::new(size, self.print_density, lens)?;
+        let originals = self.layers[0]
+            .raster
+            .as_ref()
+            .is_some_and(|raster| raster.original.is_some());
+        let cost = if lens.distortion == 0.0 {
+            0
+        } else {
+            2 * pixel_count(size[0], size[1]) * (1 + u64::from(originals))
+        };
+        let next = processed + cost;
+        if next > MAX_RASTER_EDIT_PIXELS {
+            return Err("Lens correction exceeds the raster-edit pixel budget".into());
+        }
+        Ok((report, next))
     }
 
     /// Checks the crop and returns its output geometry without modifying the document.

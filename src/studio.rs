@@ -933,6 +933,8 @@ pub(super) fn help() -> Value {
         "example":{"op":"edit_photo_dimensions","edit":{"action":"set_density","resolution":{"x_ppi":300,"y_ppi":300}}},
         "perspective_geometry":"POST [PROJECT_PREFIX]/preview-edit with revision and change",
         "perspective_png":"POST [PROJECT_PREFIX]/photo-perspective-preview.png with revision and crop",
+        "lens_png":"POST [PROJECT_PREFIX]/photo-lens-preview.png with revision and lens",
+        "lens_change":{"op":"edit_photo_dimensions","edit":{"action":"radial_lens","lens":{"distortion":-35,"edge":"transparency"}}},
         "perspective_change":{"op":"edit_photo_dimensions","edit":{"action":"perspective_crop","crop":{"corners":[[12,10],[98,15],[111,72],[25,82]],"width":90,"interpolation":"bicubic"}}}
     });
     help["local_extensions"] = json!({
@@ -3574,6 +3576,13 @@ struct PhotoPerspectivePreview {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PhotoLensPreview {
+    revision: u64,
+    lens: liris::PhotoRadialLens,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PrototypeRequest {
     revision: u64,
     start: Option<String>,
@@ -3962,6 +3971,7 @@ enum Post {
     PreviewEdit(Option<String>),
     PreviewRepair(Option<String>),
     PhotoPerspectivePreview(Option<String>),
+    PhotoLensPreview(Option<String>),
     Prototype(Option<String>),
     Photos(Option<String>),
     PreviewDevelopment(Option<String>),
@@ -4960,6 +4970,12 @@ impl Post {
                         return Err(ApiError::invalid("Perspective preview takes JSON options"));
                     }
                     return Ok(Self::PhotoPerspectivePreview(id.map(str::to_owned)));
+                }
+                if operation == "photo-lens-preview.png" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Lens preview takes JSON options"));
+                    }
+                    return Ok(Self::PhotoLensPreview(id.map(str::to_owned)));
                 }
                 if operation == "preview-edit" {
                     if query.is_some() {
@@ -6989,6 +7005,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/photo-dimensions.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/photo-lens.js" => (
+            include_bytes!("../studio/photo-lens.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/photo-perspective.js" => (
             include_bytes!("../studio/photo-perspective.js"),
             "text/javascript; charset=utf-8",
@@ -7651,6 +7671,11 @@ where
             JSON,
             liris::ACTION_MAX_BYTES + 16 * 1024,
             "Expected a bounded action recipe JSON request",
+        ),
+        Post::PhotoLensPreview(..) => (
+            JSON,
+            1024,
+            "Expected a lens preview JSON body of at most 1 KiB",
         ),
         Post::PhotoPerspectivePreview(..) => (
             JSON,

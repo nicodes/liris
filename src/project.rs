@@ -261,6 +261,20 @@ impl Snapshot {
         Ok(png.len())
     }
 
+    /// Writes a radial lens preview to a new PNG file.
+    pub fn write_photo_radial_preview(
+        &self,
+        path: &Path,
+        lens: crate::PhotoRadialLens,
+    ) -> Result<usize, ProjectError> {
+        let png = self
+            .document
+            .preview_photo_radial_png(lens)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &png, false)?;
+        Ok(png.len())
+    }
+
     /// Writes an editable Penpot package without replacing an existing file.
     pub fn write_penpot(
         &self,

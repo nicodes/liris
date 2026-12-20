@@ -34055,6 +34055,83 @@ fn photo_perspective_crop_previews_guarded_pixels_and_remaps_reset_source() {
 }
 
 #[test]
+fn photo_radial_lens_previews_preserves_density_and_undoes() {
+    use png::{BitDepth, PixelDimensions, Unit};
+
+    let ws = Workspace::new();
+    let photo = |args: &[&str]| ws.workspace_ok("photo", args);
+    let fail = |args: &[&str]| ws.workspace_fails("photo", args);
+    let bytes = |name| fs::read(ws.0.join(name)).unwrap();
+    fs::write(
+        ws.0.join("source.png"),
+        support::density_png(
+            Some(PixelDimensions {
+                xppu: 4724,
+                yppu: 4724,
+                unit: Unit::Meter,
+            }),
+            BitDepth::Eight,
+        ),
+    )
+    .unwrap();
+    photo(&["import", PROJECT, "source.png"]);
+    photo(&["render", PROJECT, "before.png", "--if-revision", "0"]);
+    let original = bytes(PROJECT);
+    let dimensions = photo(&["read-dimensions", PROJECT, "--if-revision", "0"]);
+    let settings = |verb, revision| {
+        [
+            verb,
+            PROJECT,
+            "--distortion",
+            "-65",
+            "--edge",
+            "transparency",
+            "--if-revision",
+            revision,
+        ]
+    };
+    let mut preview = settings("preview-lens-correction", "0").to_vec();
+    preview.extend(["--output", "preview.png"]);
+    let report = photo(&preview);
+    assert_eq!(report["center"], json!([4.0, 3.0]));
+    assert_eq!(report["density"], dimensions["density"]);
+    assert_eq!(report["revision"], 0);
+    assert_ne!(bytes("preview.png"), bytes("before.png"));
+    fail(&preview);
+    assert_eq!(bytes(PROJECT), original);
+    let saved = photo(&settings("lens-correction", "0"));
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(saved["width"], report["width"]);
+    assert_eq!(saved["height"], report["height"]);
+    fail(&settings("lens-correction", "0"));
+    photo(&["render", PROJECT, "after.png", "--if-revision", "1"]);
+    assert_eq!(bytes("after.png"), bytes("preview.png"));
+    photo(&["undo", PROJECT, "--if-revision", "1"]);
+    photo(&["render", PROJECT, "undo.png", "--if-revision", "2"]);
+    assert_eq!(bytes("undo.png"), bytes("before.png"));
+    photo(&["redo", PROJECT, "--if-revision", "2"]);
+    photo(&["render", PROJECT, "redo.png", "--if-revision", "3"]);
+    assert_eq!(bytes("redo.png"), bytes("preview.png"));
+    fail(&[
+        "lens-correction",
+        PROJECT,
+        "--distortion",
+        "101",
+        "--if-revision",
+        "3",
+    ]);
+    photo(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"create","id":"extra","kind":"rectangle","x":0,"y":0,"width":2,"height":2}]"#,
+        "--if-revision",
+        "3",
+    ]);
+    fail(&settings("lens-correction", "4"));
+    assert_eq!(photo(&["read-dimensions", PROJECT])["revision"], 4);
+}
+
+#[test]
 fn photo_dimensions_preserve_unknown_units_legacy_and_sixteen_bit_crops() {
     use png::{BitDepth, Decoder, PixelDimensions, Unit};
     use std::io::Cursor;

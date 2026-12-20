@@ -37,6 +37,8 @@ pub(super) const VERBS: &[&str] = &[
     "resize",
     "preview-perspective-crop",
     "perspective-crop",
+    "lens-correction",
+    "preview-lens-correction",
     "read-depth-source",
     "import-depth",
     "read-depth",

@@ -2,8 +2,8 @@ use std::{collections::BTreeMap, path::Path};
 
 use liris::{
     EditBatch, PHOTO_MAX_PPI, PHOTO_MIN_PPI, PHOTO_PERSPECTIVE_MAX_COORDINATE, PhotoDimensionEdit,
-    PhotoInterpolation, PhotoPerspectiveCrop, PhotoResolution, ProjectEdit, ProjectError,
-    ProjectFile, Snapshot,
+    PhotoInterpolation, PhotoLensEdge, PhotoPerspectiveCrop, PhotoRadialLens, PhotoResolution,
+    ProjectEdit, ProjectError, ProjectFile, Snapshot,
 };
 use serde_json::{Value, json};
 
@@ -11,6 +11,8 @@ use crate::{Result, argument, finite_number, option};
 
 const PERSPECTIVE: &str = "perspective-crop";
 const PERSPECTIVE_PREVIEW: &str = "preview-perspective-crop";
+const LENS: &str = "lens-correction";
+const LENS_PREVIEW: &str = "preview-lens-correction";
 pub(crate) const VERBS: &[&str] = &[
     "read-dimensions",
     "set-density",
@@ -18,9 +20,35 @@ pub(crate) const VERBS: &[&str] = &[
     "resize",
     PERSPECTIVE_PREVIEW,
     PERSPECTIVE,
+    LENS_PREVIEW,
+    LENS,
 ];
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
+    if matches!(verb, LENS | LENS_PREVIEW) {
+        let preview = verb == LENS_PREVIEW;
+        let mut options = vec![
+            json!({"name":"--distortion","type":"number","required":true,"minimum":-100,"maximum":100}),
+            json!({"name":"--edge","type":"enum","required":false,"values":["transparency","extend","black","white"],"default":"transparency"}),
+            option("if-revision", "nonnegative-integer", true),
+        ];
+        let output = if preview {
+            options.push(option("output", "new-png-file-or-stdout", false));
+            " [--output PNG|-]"
+        } else {
+            ""
+        };
+        return Some(json!({
+            "verb":verb,
+            "syntax":format!("liris photo {verb} PROJECT --distortion N [--edge transparency|extend|black|white] --if-revision N{output}"),
+            "arguments":[argument("project","project-file",true)],
+            "options":options,
+            "examples":[format!("liris photo {verb} architectural-photo.json --distortion -35 --edge transparency --if-revision 0{}", if preview {" --output proof.png"} else {""})],
+            "scope":"Manual centered radial correction for one unlocked, unmasked, untransformed full-canvas 8-bit raster. Image size and print density are preserved. Negative amounts can expose edges. Zero leaves the raster unchanged.",
+            "sampling":"Premultiplied Catmull–Rom sampling with a one-pixel transition for transparent or solid-filled edges.",
+            "behavior":if preview {"Returns geometry without editing. --output writes the exact PNG from the corrected document."} else {"Applies one undoable raster edit. Repeated corrections apply to the current image."}
+        }));
+    }
     if matches!(verb, PERSPECTIVE | PERSPECTIVE_PREVIEW) {
         let preview = verb == PERSPECTIVE_PREVIEW;
         let mut options = vec![
@@ -141,6 +169,9 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         return Ok(Some(view(&snapshot)));
     }
     let revision = revision.ok_or("Photo dimension edits require --if-revision")?;
+    if matches!(verb, LENS | LENS_PREVIEW) {
+        return run_lens(project, verb, revision, flags);
+    }
     if matches!(verb, PERSPECTIVE | PERSPECTIVE_PREVIEW) {
         return run_perspective(project, verb, revision, flags);
     }
@@ -187,6 +218,67 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         .update(Some(revision), ProjectEdit::Batch(batch))
         .map_err(|error| error.to_string())?;
     Ok(Some(view(&snapshot)))
+}
+
+fn run_lens(
+    project: ProjectFile,
+    verb: &str,
+    revision: u64,
+    mut flags: Flags<'_>,
+) -> Result<Option<Value>> {
+    let distortion = finite_number(flags.require("--distortion")?, "distortion")?;
+    let edge = match flags.take("--edge") {
+        None | Some("transparency") => PhotoLensEdge::Transparency,
+        Some("extend") => PhotoLensEdge::Extend,
+        Some("black") => PhotoLensEdge::Black,
+        Some("white") => PhotoLensEdge::White,
+        _ => return Err("Use transparency, extend, black or white for --edge".into()),
+    };
+    let lens = PhotoRadialLens { distortion, edge };
+    let preview = verb == LENS_PREVIEW;
+    let output = if preview {
+        flags.take("--output")
+    } else {
+        None
+    };
+    flags.finish()?;
+    let snapshot = project.read().map_err(|error| error.to_string())?;
+    if snapshot.revision != revision {
+        return Err(ProjectError::Conflict {
+            current_revision: snapshot.revision,
+        }
+        .to_string());
+    }
+    let mut report = json!(snapshot.document.preview_photo_radial_lens(lens)?);
+    report["revision"] = json!(revision);
+    if let Some(output) = output {
+        if output == "-" {
+            return crate::write_binary_stdout(&snapshot.document.preview_photo_radial_png(lens)?);
+        }
+        let path = Path::new(output);
+        if !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        {
+            return Err("Lens preview output requires a new .png file or stdout".into());
+        }
+        report["bytes"] = json!(
+            snapshot
+                .write_photo_radial_preview(path, lens)
+                .map_err(|error| error.to_string())?
+        );
+        report["output"] = json!(output);
+    } else if !preview {
+        let edit = PhotoDimensionEdit::RadialLens { lens };
+        let batch = EditBatch::try_from(vec![json!({"op":"edit_photo_dimensions","edit":edit})])
+            .map_err(|error| error.to_string())?;
+        let saved = project
+            .update(Some(revision), ProjectEdit::Batch(batch))
+            .map_err(|error| error.to_string())?;
+        report["revision"] = json!(saved.revision);
+    }
+    Ok(Some(report))
 }
 
 fn run_perspective(

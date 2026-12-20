@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0117209c5c9099e2e0348bf459eb6091dd4f04c760c274727fd51ea76372dd96 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0dd90164d5d936130a67ea6bbdaa2c489398bb0e65933e340874403a8c3b92a3 -->
 
 # Liris
 
@@ -1579,6 +1579,20 @@ Photo accepts 8-bit baseline or progressive grayscale, YCbCr and RGB JPEGs. It a
 Use static 8-bit RGB or RGBA PNGs in sRGB. Liris treats untagged images as sRGB and rejects embedded ICC profiles, cICP tags and animation. The 16 MiB limit applies to both input and normalized PNG data. The same per-image dimensions and pixel limits apply as for rendering. Visible images together can use up to 36 million source pixels per render, counting each placement.
 
 Liris embeds each distinct normalized PNG once across the project and its history. The asset pool allows up to 128 ordinary images and 1,024 additional PNGs used only for footage, with a combined limit of 72 million source pixels. The project size limit still applies. Inspection returns the asset identifier and original dimensions. Bounds include transparent margins. SVG export embeds visible images. Keep the project file for editing because the SVG importer does not accept embedded images.
+
+### Correct radial lens distortion
+
+Select the full-canvas image and open **Lens correction**. Try a signed amount and check the center, straight lines near the edge and the image corners in the preview. Select transparent edges, extension, black or white before applying. Undo restores the prior raster.
+
+After importing a single raster into a new Photo project, review at revision 0 and apply the same settings.
+
+```sh
+liris photo import architectural-photo.json lake.png
+liris photo preview-lens-correction architectural-photo.json --distortion -35 --edge transparency --if-revision 0 --output lens-proof.png
+liris photo lens-correction architectural-photo.json --distortion -35 --edge transparency --if-revision 0
+```
+
+The correction keeps the image dimensions. It requires one unlocked, untransformed, unmasked full-canvas raster.
 
 ## Save alternate views of the same layers
 

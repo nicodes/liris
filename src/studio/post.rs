@@ -123,9 +123,8 @@ impl Studio {
             | Post::EpisodeThumbnail(..)
             | Post::Photos(..)
             | Post::PreviewRepair(..)
-            | Post::PhotoPerspectivePreview(..) => {
-                self.post_photo(action, body, filename, cancelled)
-            }
+            | Post::PhotoPerspectivePreview(..)
+            | Post::PhotoLensPreview(..) => self.post_photo(action, body, filename, cancelled),
             Post::SetMeshMap(..)
             | Post::SetTexture(..)
             | Post::SculptEnvironment(..)
@@ -1923,6 +1922,29 @@ impl Studio {
                 let bytes = snapshot
                     .document
                     .render_png(request.board.as_deref(), 1, None)
+                    .map_err(render_error)?;
+                let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                Ok(response(StatusCode::OK, PNG, body))
+            }
+            Post::PhotoLensPreview(project) => {
+                let request: PhotoLensPreview = decode(&body, "Invalid lens preview body")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let slot = Arc::clone(&self.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let bytes = snapshot
+                    .document
+                    .preview_photo_radial_png(request.lens)
                     .map_err(render_error)?;
                 let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
                 Ok(response(StatusCode::OK, PNG, body))

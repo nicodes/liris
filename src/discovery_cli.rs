@@ -207,6 +207,12 @@ const STUDIO_LINKS: &[StudioLink] = &[
     ),
     StudioLink::new(
         &[Photo],
+        &["preview-lens-correction", "lens-correction"],
+        "photo-lens",
+        "Lens correction",
+    ),
+    StudioLink::new(
+        &[Photo],
         &["layer-comps", "preview-layer-comp"],
         "photo-layer-comps",
         "Layer compositions",

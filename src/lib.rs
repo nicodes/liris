@@ -158,8 +158,8 @@ pub use raster::depth::{DepthExport, DepthFormat, PHOTO_DEPTH_MAX_BYTES};
 mod raster;
 pub use raster::dimensions::{
     DensityUnit, PHOTO_MAX_PPI, PHOTO_MIN_PPI, PHOTO_PERSPECTIVE_MAX_COORDINATE,
-    PhotoDimensionEdit, PhotoDimensions, PhotoInterpolation, PhotoPerspectiveCrop,
-    PhotoPerspectiveReport, PhotoResolution, PrintDensity,
+    PhotoDimensionEdit, PhotoDimensions, PhotoInterpolation, PhotoLensEdge, PhotoLensReport,
+    PhotoPerspectiveCrop, PhotoPerspectiveReport, PhotoRadialLens, PhotoResolution, PrintDensity,
 };
 pub use raster::{
     ASSET_VARIANT_MAX_BYTES, AssetLinkEdit, AssetLinkReview, AssetVariant, LinkedAsset,

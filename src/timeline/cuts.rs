@@ -140,6 +140,12 @@ impl Document {
                 return serde_json::to_value(self.preview_photo_perspective_crop(crop)?)
                     .map_err(|error| error.to_string());
             }
+            Change::EditPhotoDimensions {
+                edit: crate::PhotoDimensionEdit::RadialLens { lens },
+            } => {
+                return serde_json::to_value(self.preview_photo_radial_lens(*lens)?)
+                    .map_err(|error| error.to_string());
+            }
             Change::SetSpan { id, start, end } => {
                 return self.preview_span(
                     id,
