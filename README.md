@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 69e55a2acfa4e7a2b05ff8b596477b13811a75b57433fa74e563086c1a073230 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 46d86b08193eb8ba2be6fd6a89689d19784f88bea66d1722d5778dfbdf6063ed -->
 
 # Liris
 
@@ -431,6 +431,20 @@ liris video verify-episode-delivery episode.json JOB_ID
 ```
 
 Set 0.5–6 dB with mastering enabled. The default is 0.5 dB. With a −1 dBTP target and 3 dB of headroom, the PCM peak ceiling is −4 dBTP. A larger margin can lower loudness and the encoded peak still depends on AAC. Verify the new movie to measure the result. If a job needs more than 6 dB of headroom, review a lower saved true-peak target.
+
+### Save and recall Draw selections
+
+Use **Select multiple** in Layers and select the objects you want to revisit. Open **Saved selections** and save the current selection under a name. Later choose the set, use **Review recall**, then **Recall selection** to bring the available objects into multi-selection.
+
+```text
+liris draw save-selection print.json 'Trim marks' '["north","south"]' --if-revision 4
+liris draw list-selections print.json --if-revision 5
+liris draw recall-selection print.json 'Trim marks' --if-revision 5
+liris draw rename-selection print.json 'Trim marks' 'Registration marks' --if-revision 5
+liris draw delete-selection print.json 'Registration marks' --if-revision 6
+```
+
+CLI recall returns eligible IDs in saved order and gives reasons for skipped objects. Listing and recall keep the project and primary selection unchanged. Each set is saved in its native project and can contain up to 64 distinct objects. Renaming a layer's display label keeps it in the set. Deleting an object leaves a missing member even if another object later reuses its ID. Undo works for changes to saved sets.
 
 ### Average and join open path endpoints
 

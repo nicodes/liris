@@ -2528,6 +2528,26 @@ impl ProjectFile {
         Ok(result)
     }
 
+    /// Lists or recalls a named Draw selection at the requested saved revision.
+    pub fn draw_selection_sets(
+        &self,
+        name: Option<&str>,
+        revision: u64,
+    ) -> Result<Value, ProjectError> {
+        let snapshot = self.read()?;
+        if snapshot.revision != revision {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        let mut result = snapshot
+            .document
+            .read_draw_selection_sets(name)
+            .map_err(ProjectError::InvalidEdit)?;
+        result["revision"] = serde_json::json!(revision);
+        Ok(result)
+    }
+
     /// The project path used by this handle.
     pub fn path(&self) -> &Path {
         &self.path
@@ -3334,6 +3354,16 @@ impl ProjectFile {
                 project.commit_document(candidate, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::DrawSelectionSet { .. }))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Draw selection set edits require the reviewed revision".into(),
+                    ));
+                }
+
                 if expected_revision.is_none() && changes.iter().any(|change| {
                     matches!(change, Change::Sequence(crate::audio::SequenceEdit::SplitPlacement { id, .. })
                         if changes.len() != 1 || !project.document.is_recorded_pattern_placement(id))

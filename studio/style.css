@@ -5284,3 +5284,28 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 .photo-protection-fields label{display:grid;gap:3px;min-width:0;font-size:11px}
 .photo-protection-fields input{width:100%;min-width:0;padding:5px;color:var(--ink);background:var(--input);border:1px solid var(--line);border-radius:5px;font:inherit}
 .photo-protection-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+
+#draw-sets-dialog {
+  width: min(28rem, calc(100vw - 1rem));
+}
+
+#draw-sets-dialog form:not([method="dialog"]) {
+  display: grid;
+  gap: .5rem;
+  margin-block: .75rem;
+}
+
+#draw-sets-dialog label {
+  display: grid;
+  gap: .25rem;
+  min-width: 0;
+}
+
+#draw-sets-dialog input, #draw-sets-dialog select {
+  width: 100%;
+  min-width: 0;
+}
+
+#draw-set-result {
+  overflow-wrap: anywhere;
+}

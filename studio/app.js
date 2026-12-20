@@ -865,7 +865,7 @@ function mount() {
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
       <button type="button" data-action="artwork-views-open" aria-haspopup="dialog"><span>Saved views…</span></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationPackageStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${DrawSelectionSets.markup()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationPackageStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   ${pathEndpointsDialog()}
   ${pathAnchorsDialog()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
@@ -1012,6 +1012,32 @@ function mount() {
   })
   setupArrange()
   setupDrawSimilar()
+  DrawSelectionSets.setup({
+    context:()=>({allowed:mode==='draw' && !!doc,ready:!busy&&!drag&&!pen,
+      project:projectPrefix,revision:doc?.revision,
+      ids:grouping ? [...groupPicks] : [focusedGroup || doc?.selection].filter(Boolean)}),
+    read:(project,revision,name)=>{
+      const query = new URLSearchParams({revision})
+      if (name!==undefined) query.set('name',name)
+      return request(project+'/draw-selection-sets?'+query,{cache:'no-store'})
+    },
+    apply:(edit,revision,onError)=>apply([{op:'draw_selection_set',edit}],revision,onError),
+    focus:panel=>$(panel)?.querySelector('[data-action="draw-selection-sets"]')?.focus({preventScroll:true}),
+    use:(ids,revision,panel)=>{
+      focusedGroup = null
+      grouping = true
+      groupPicks = new Set(ids)
+      drawSimilarPicksRevision = revision
+      for (const id of ids) {
+        for (let parent=parents.get(id); parent; parent=parents.get(parent)) collapsed.delete(parent)
+      }
+      booleanError = ''
+      panels()
+      draw()
+      $(panel)?.querySelector('[data-action="group-mode"]')?.focus({preventScroll:true})
+      say(`Recalled ${ids.length} object${ids.length===1?'':'s'}.`)
+    },
+  })
   setupPublication()
   setupTextWrap()
   setupPublicationTables()
@@ -1544,7 +1570,7 @@ function groupTools() {
       : problem || 'Ready to group the selected items.'
   return `<div class="group-tools">
     <button type="button" data-action="group-mode" aria-pressed="${grouping}">${icon('layers-3')}${grouping ? 'Done' : 'Select multiple'}</button>
-    ${mode==='draw' ? `<button type="button" data-action="draw-find-similar" aria-haspopup="dialog" ${!doc.selection || focusedGroup ? 'disabled' : ''}>Find similar…</button>` : ''}
+    ${mode==='draw' ? `<button type="button" data-action="draw-selection-sets" aria-haspopup="dialog">Saved selections…</button><button type="button" data-action="draw-find-similar" aria-haspopup="dialog" ${!doc.selection || focusedGroup ? 'disabled' : ''}>Find similar…</button>` : ''}
     ${grouping ? `${canGroup ? `<button type="button" data-action="group-create" title="${escape(problem || 'Group selected items')}" ${problem ? 'disabled' : ''}>Group</button>` : ''}
       ${mode === 'canvas' ? `<button type="button" id="canvas-frame-create" data-action="canvas-frame-create" title="${escape(problem || 'Arrange selected items in a frame')}" ${problem ? 'disabled' : ''}>Create frame</button>` : ''}
       ${mode === 'canvas' ? `<button type="button" data-action="canvas-layout-suggest" aria-haspopup="dialog" ${problem ? 'disabled' : ''}>Suggest layout…</button>` : ''}
@@ -6119,6 +6145,7 @@ function properties(layer) {
 function syncWorkspace() {
   const name = workspaceTitle()
   if (doc) syncDrawSimilar()
+  DrawSelectionSets.sync()
   $('#editor').dataset.workspace = mode
   $('#workspace-name').textContent = name
   $('#font-collections-open').hidden=!supportsType()
@@ -36911,6 +36938,7 @@ function update(next) {
   doc = next
   syncAudioClipGain()
   syncDrawSimilar()
+  DrawSelectionSets.sync()
   openPluginBounce?.checkSource()
   slideMediaPanel?.syncPreview()
   slidePlayer?.sync()
@@ -38810,6 +38838,7 @@ document.addEventListener('click', async event => {
   else if (['add-board', 'lock-board', 'earlier-board', 'later-board', 'remove-board', 'review-board', 'discard-board'].includes(action)) boardAction(action)
   else if (action === 'layer') layerChange(value)
   else if (action === 'draw-find-similar') openDrawSimilar(control)
+  else if (action === 'draw-selection-sets') DrawSelectionSets.open(control.closest('#inspector') ? '#inspector' : '#layers')
   else if (action === 'group-mode') {
     if (busy) return
     grouping = !grouping

@@ -99,7 +99,11 @@ impl Criterion {
     }
 }
 
-fn private_layer(document: &Document, tree: &Hierarchy<'_>, layer: &Layer) -> Option<&'static str> {
+pub(super) fn private_layer(
+    document: &Document,
+    tree: &Hierarchy<'_>,
+    layer: &Layer,
+) -> Option<&'static str> {
     if layer.instance.is_some() {
         return Some("instance");
     }
@@ -119,7 +123,7 @@ fn private_layer(document: &Document, tree: &Hierarchy<'_>, layer: &Layer) -> Op
     None
 }
 
-fn ineligible_layer(
+pub(super) fn ineligible_layer(
     document: &Document,
     tree: &Hierarchy<'_>,
     layer: &Layer,

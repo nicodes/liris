@@ -412,6 +412,7 @@ pub(super) fn help() -> Value {
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N[&revision=N][&burn_captions=TRACK]",
         "freeze_panes":{"read":"GET [PROJECT_PREFIX]/state (docs.sheets[].freeze_panes)","edit":"POST [PROJECT_PREFIX]/apply with revision","example":{"op":"set_freeze_panes","sheet":"sheet-1","anchor":"B2"}},
         "video_clip_labels":{"read":"GET [PROJECT_PREFIX]/video-clip-labels?revision=N[&label=rose][&kind=video]","edit":"POST [PROJECT_PREFIX]/apply","example":{"op":"set_clip_label","clips":["video:cutaway"],"label":"rose"}},
+        "draw_selection_sets":"GET [PROJECT_PREFIX]/draw-selection-sets?revision=N with optional name",
         "draw_find_similar":"GET [PROJECT_PREFIX]/draw-find-similar?revision=N&id=ID&by=CRITERION",
         "preview_draw_object_blend":"POST [PROJECT_PREFIX]/preview-draw-object-blend with revision, edit and optional board",
         "draw_scenes":{"stretch_preview":"GET [PROJECT_PREFIX]/draw-scene-stretch?revision=N&id=ID&frames=N[&frame=LOCAL]","read":"GET [PROJECT_PREFIX]/draw-scenes?revision=N[&id=ID][&step=previous|next]","preview":"GET [PROJECT_PREFIX]/symbols.svg?revision=N&frame=N","edits":"POST [PROJECT_PREFIX]/apply","example":{"op":"edit_draw_scene","edit":{"action":"create","id":"intro","name":"Intro","frames":12}}},
@@ -1723,6 +1724,7 @@ impl Studio {
                 | "video-seek"
                 | "symbols"
                 | "draw-find-similar"
+                | "draw-selection-sets"
                 | "draw-scenes"
                 | "draw-scene-stretch"
                 | "compositions"
@@ -2254,6 +2256,18 @@ impl Studio {
                     .preview_draw_scene_stretch(&id, frames)
                     .map_err(render_error)?;
                 result["revision"] = json!(revision);
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            "draw-selection-sets" => {
+                let (revision, mut fields) =
+                    revision_query_fields(query, "Draw selection sets request")?;
+                let name = fields.remove("name");
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected Draw selection set argument"));
+                }
+                let result = ProjectFile::new(path)
+                    .draw_selection_sets(name.as_deref(), revision)
+                    .map_err(ApiError::edit)?;
                 Ok(json_reply(StatusCode::OK, result))
             }
             "draw-find-similar" => {
@@ -7786,6 +7800,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/publication-artwork-batch.js" => (
             include_bytes!("../studio/publication-artwork-batch.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/draw-selection-sets.js" => (
+            include_bytes!("../studio/draw-selection-sets.js"),
             "text/javascript; charset=utf-8",
         ),
         "/draw-object-blend.js" => (

@@ -148,6 +148,7 @@ pub use publication::{
 use publication::{IndexEdit, Publication, PublicationEdit, StoryEdit};
 pub use publication::{PUBLICATION_PACKAGE_MAX_BYTES, PublicationPackageOptions};
 mod draw_perspective;
+mod draw_selection_sets;
 mod draw_similar;
 use draw_perspective::DrawPerspective;
 pub use draw_perspective::{
@@ -453,6 +454,7 @@ pub struct Document {
     inspection: Option<Arc<inspection::Evidence>>,
     project_preferences: preferences::ProjectPreferences,
     photo_actions: Arc<photo_action::Library>,
+    draw_selection_sets: Arc<draw_selection_sets::Library>,
 }
 
 #[derive(Deserialize)]
@@ -582,6 +584,8 @@ struct DocumentData {
     project_preferences: preferences::ProjectPreferences,
     #[serde(default)]
     photo_actions: photo_action::Library,
+    #[serde(default)]
+    draw_selection_sets: draw_selection_sets::Library,
 }
 
 struct AssetStores<'a> {
@@ -794,6 +798,7 @@ impl DocumentData {
             inspection: data.inspection.map(Arc::new),
             project_preferences: data.project_preferences,
             photo_actions: Arc::new(data.photo_actions),
+            draw_selection_sets: Arc::new(data.draw_selection_sets),
         };
         document.refresh_loaded_compounds()?;
         document.reconcile_layer_comps();
@@ -936,6 +941,8 @@ struct DocumentView<'a> {
     project_preferences: preferences::ProjectPreferences,
     #[serde(skip_serializing_if = "photo_action::Library::is_empty")]
     photo_actions: &'a photo_action::Library,
+    #[serde(skip_serializing_if = "draw_selection_sets::Library::is_empty")]
+    draw_selection_sets: &'a draw_selection_sets::Library,
 }
 
 impl Serialize for Document {
@@ -1087,6 +1094,9 @@ enum FillRule {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
+    DrawSelectionSet {
+        edit: draw_selection_sets::Edit,
+    },
     ObjectBlend {
         edit: object_blend::ObjectBlendEdit,
     },
@@ -2340,6 +2350,7 @@ impl Change {
             | Self::EditMotionController { .. }
             | Self::EditExpression { .. }
             | Self::EditLayerComps { .. }
+            | Self::DrawSelectionSet { .. }
             | Self::ObjectBlend { .. }
             | Self::EditPathEndpoints { .. } => None,
         }
@@ -2448,6 +2459,7 @@ impl Document {
             inspection: None,
             project_preferences: preferences::ProjectPreferences::default(),
             photo_actions: photo_action::Library::default(),
+            draw_selection_sets: Default::default(),
         })
     }
 
@@ -2634,6 +2646,7 @@ impl Document {
                         | Change::Slide { .. }
                         | Change::Ripple { .. }
                 );
+                candidate.reconcile_draw_selection_sets();
                 let affects_frames = change.affects_frames();
                 let frame_pins = affects_frames.then(|| candidate.frame_pin_basis());
                 let prior_layers = candidate.layers.len();
@@ -2650,6 +2663,7 @@ impl Document {
                     &mut format_work,
                     &mut grid_recalculations,
                 )?;
+                candidate.reconcile_draw_selection_sets();
                 if blend_edit {
                     blend_guard = candidate.object_blend_guard()?;
                 }
@@ -2681,6 +2695,7 @@ impl Document {
                 if component_boundary {
                     component_guard = candidate.component_guard()?;
                 }
+                candidate.reconcile_draw_selection_sets();
                 if affects_tracks
                     || prior_layers != candidate.layers.len()
                     || prior_groups != candidate.groups.len()
@@ -2700,6 +2715,7 @@ impl Document {
             candidate.validate_hierarchy()?;
         }
         candidate.settle_object_blends(&blend_guard)?;
+        candidate.reconcile_draw_selection_sets();
         candidate.reconcile_layer_comps();
         candidate.retain_publication_references();
         candidate.retain_board_color_modes();
@@ -2858,6 +2874,7 @@ impl Document {
             inspection: self.inspection(),
             project_preferences: self.project_preferences,
             photo_actions: &self.photo_actions,
+            draw_selection_sets: &self.draw_selection_sets,
         }
     }
 
@@ -3111,6 +3128,7 @@ impl Document {
         grid_recalculations: &mut usize,
     ) -> Result<(), String> {
         match change {
+            Change::DrawSelectionSet { edit } => self.edit_draw_selection_sets(edit)?,
             Change::Publication { edit } => self.edit_publication(edit)?,
             Change::Compound { edit } => self.edit_compound(edit)?,
             Change::Appearance { edit } => self.edit_appearance(edit)?,
@@ -4076,6 +4094,7 @@ impl Document {
         )?;
         self.validate_depth_photo()?;
         self.photo_actions.validate()?;
+        self.validate_draw_selection_sets()?;
         self.smart_assets.referenced_by(&self.layers)?;
         if !self.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());
