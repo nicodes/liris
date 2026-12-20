@@ -420,6 +420,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if workspace == Workspace::Video
         && let Some(description) = video::recordings::describe(verb)
             .or_else(|| (verb == "preview-recording").then(video::recording_preview::describe))
+            .or_else(|| video::proxy::describe(verb))
     {
         return Ok(description);
     }
@@ -5320,6 +5321,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Video && input[0] == "read-timeline" {
         return video::movie_import::read_timeline(&input[1..]).map(Some);
+    }
+    if workspace == Workspace::Video && video::proxy::VERBS.contains(&input[0].as_str()) {
+        return video::proxy::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Video && video::recordings::VERBS.contains(&input[0].as_str()) {
         return video::recordings::run(&input[0], &input[1..]);

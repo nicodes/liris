@@ -3,6 +3,7 @@ mod decode;
 mod encode;
 pub(crate) mod process;
 mod prores;
+mod proxy;
 mod recording;
 mod recording_preview;
 pub use prores::{ProResOptions, ProResProfile};

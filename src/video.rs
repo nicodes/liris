@@ -8,6 +8,7 @@ pub(crate) mod movie_import;
 pub(crate) mod multicam;
 pub(crate) mod navigation;
 pub(crate) mod onion;
+pub(crate) mod proxy;
 pub(crate) mod quicktime;
 pub(crate) mod recording_preview;
 pub(crate) mod recordings;
@@ -39,6 +40,12 @@ pub(super) const VERBS: &[&str] = &[
     "preview-point-track",
     "apply-point-track",
     "codec-status",
+    "create-recording-proxy",
+    "inspect-recording-proxy",
+    "rebuild-recording-proxy",
+    "recording-proxy-progress",
+    "cancel-recording-proxy",
+    "remove-recording-proxy",
     "browse-recordings",
     "probe-recording",
     "attach-recording",

@@ -83,6 +83,7 @@ impl Studio {
             | Post::RenderQueue(..)
             | Post::Recordings(..)
             | Post::RecordingPreview(..)
+            | Post::RecordingProxy(..)
             | Post::PlaceMov(..)
             | Post::PlaceSequence(..)
             | Post::InspectTimeline
@@ -1136,6 +1137,20 @@ impl Studio {
             Post::DrawAnimation(request) => request.run(self, body, filename),
             Post::AnimationExchange(request) => request.handle(self, &body),
             Post::Aaf(request) => request.handle(self, &body, filename),
+            Post::RecordingProxy(project, revision) => {
+                let operation = serde_json::from_slice(&body).map_err(ApiError::invalid)?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let result = crate::video::proxy::execute(
+                    &ProjectFile::new(path),
+                    operation,
+                    Some(revision),
+                    Default::default(),
+                    cancelled,
+                    |_| {},
+                )
+                .map_err(ApiError::edit)?;
+                Ok(json_reply(StatusCode::OK, result))
+            }
             Post::Recordings(project, revision) => {
                 let operation = serde_json::from_slice(&body).map_err(ApiError::invalid)?;
                 let (_, path) = self.map_project(project.as_deref())?;

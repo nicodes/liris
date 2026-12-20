@@ -4157,6 +4157,18 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   min-width: 0;
   width: 100%;
 }
+#video-recordings-path {
+  color: var(--ink);
+  background: var(--input);
+  border: 1px solid var(--line);
+  border-radius: .4rem;
+  padding: .4rem .5rem;
+}
+#video-recordings-path:focus-visible {
+  border-color: var(--primary);
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
 .video-recordings-actions {
   display: flex;
   flex-wrap: wrap;
@@ -4189,4 +4201,17 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #recording-preview-sound { display: block; max-width: 100%; margin-top: .5rem; }
 @media (max-width: 600px) {
   .video-recordings-grid { grid-template-columns: 1fr; }
+}
+
+#video-proxy-details {
+  border-top: 1px solid var(--line);
+  margin-top: 1rem;
+  padding-top: .75rem;
+}
+#video-proxy-details summary {
+  cursor: pointer;
+  margin-bottom: .5rem;
+}
+#video-proxy-progress {
+  width: 100%;
 }

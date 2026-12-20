@@ -4,11 +4,12 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use liris::{
     ProjectError, ProjectFile,
     recordings::{
-        RECORDING_PREVIEW_MAX_MS, RECORDING_PREVIEW_RATE, RecordingPicture, RecordingRoot,
-        RecordingSound, RecordingTime,
+        RECORDING_PREVIEW_MAX_MS, RECORDING_PREVIEW_RATE, RecordingPicture, RecordingRational,
+        RecordingReader, RecordingRoot, RecordingSound, RecordingSource, RecordingTime,
+        proxy::{ProxyCache, ProxyResolution},
     },
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{Result, argument, option, write_binary_stdout};
@@ -22,6 +23,21 @@ pub(crate) struct Request {
     time: Option<String>,
     frame: Option<u32>,
     duration_ms: Option<u32>,
+    representation: Option<Representation>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Representation {
+    Original,
+    Proxy,
+    ProxyOrOriginal,
+}
+
+#[derive(Default)]
+struct MediaLocation<'a> {
+    root: Option<&'a Path>,
+    cache: Option<&'a Path>,
 }
 
 #[derive(Clone, Copy)]
@@ -36,6 +52,11 @@ struct Preview {
     revision: u64,
     time: RecordingTime,
     origin_us: i64,
+    source_origin_us: i64,
+    source_time_base: RecordingRational,
+    source_start_sample: Option<i64>,
+    representation: Representation,
+    fallback_reason: Option<String>,
     picture: Option<RecordingPicture>,
     sound: Option<RecordingSound>,
 }
@@ -43,13 +64,17 @@ struct Preview {
 impl Preview {
     fn json(self) -> Value {
         json!({
-            "id":self.id, "revision":self.revision, "source_time":self.time, "container_origin_us":self.origin_us,
+            "id":self.id, "revision":self.revision, "source_time":self.time,
+            "representation":self.representation, "fallback_reason":self.fallback_reason,
+            "container_origin_us":self.origin_us, "source_origin_us":self.source_origin_us,
+            "source_time_base":self.source_time_base,
             "picture":self.picture.map(|picture| json!({
                 "png":STANDARD.encode(picture.png), "timestamp":picture.timestamp,
                 "time_base":picture.time_base, "width":picture.width, "height":picture.height,
             })),
             "sound":self.sound.map(|sound| json!({
                 "wav":STANDARD.encode(sound.wav), "start_sample":sound.start_sample,
+                "source_start_sample":self.source_start_sample,
                 "sample_count":sound.sample_count, "sample_rate":RECORDING_PREVIEW_RATE, "channels":2,
             })),
         })
@@ -59,7 +84,7 @@ impl Preview {
 pub(crate) fn describe() -> Value {
     json!({
         "verb":"preview-recording",
-        "syntax":"liris video preview-recording PROJECT ID (--time SECONDS|--frame N) --if-revision N [--duration-ms N] [--output json|png|wav] [--media-root DIR]",
+        "syntax":"liris video preview-recording PROJECT ID (--time SECONDS|--frame N) --if-revision N [--duration-ms N] [--output json|png|wav] [--representation original|proxy|proxy-or-original] [--media-root DIR] [--proxy-cache DIR]",
         "arguments":[argument("project","project-file",true),argument("id","recording-id",true)],
         "options":[
             option("time","decimal-seconds-or-fraction",false),
@@ -68,12 +93,14 @@ pub(crate) fn describe() -> Value {
             option("duration-ms","integer-milliseconds",false),
             option("output","json|png|wav",false),
             option("media-root","local-directory (defaults to LIRIS_MEDIA_ROOT)",false),
+            option("proxy-cache","local-directory (defaults to LIRIS_PROXY_CACHE)",false),
+            option("representation","original|proxy|proxy-or-original (defaults to original)",false),
         ],
         "examples":[
             "liris video preview-recording draft.json recording-ID --time 3003/1000 --duration-ms 250 --if-revision 1",
             "liris video preview-recording draft.json recording-ID --frame 90 --output png --if-revision 1",
         ],
-        "behavior":"Preview a verified linked recording at a source time or a time on the saved project clock. JSON includes a base64 PNG and, when present, a base64 WAV. PNG and WAV modes write one binary preview to stdout. The project is unchanged.",
+        "behavior":"Preview a verified linked recording at a source time or a time on the saved project clock. JSON includes a base64 PNG and, when present, a base64 WAV. PNG and WAV modes write one binary preview to stdout. Choose proxy for offline cache-only preview, or proxy-or-original to allow explicit fallback. The response identifies the selected representation, its clock, and the original reference clock.",
         "limits":{"duration_ms":RECORDING_PREVIEW_MAX_MS,"default_duration_ms":DEFAULT_DURATION_MS,"picture":[640,360],"sound_rate":RECORDING_PREVIEW_RATE},
     })
 }
@@ -91,9 +118,10 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
         time: None,
         frame: None,
         duration_ms: None,
+        representation: None,
     };
     let mut revision = None;
-    let mut root = None;
+    let mut location = MediaLocation::default();
     let mut output = None;
     for pair in flags.chunks_exact(2) {
         let value = &pair[1];
@@ -108,7 +136,16 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
             "--if-revision" if revision.is_none() => {
                 revision = Some(value.parse().map_err(|_| invalid())?)
             }
-            "--media-root" if root.is_none() => root = Some(Path::new(value)),
+            "--media-root" if location.root.is_none() => location.root = Some(Path::new(value)),
+            "--proxy-cache" if location.cache.is_none() => location.cache = Some(Path::new(value)),
+            "--representation" if request.representation.is_none() => {
+                request.representation = Some(match value.as_str() {
+                    "original" => Representation::Original,
+                    "proxy" => Representation::Proxy,
+                    "proxy-or-original" => Representation::ProxyOrOriginal,
+                    _ => return Err(invalid()),
+                });
+            }
             "--output" if output.is_none() => {
                 output = Some(match value.as_str() {
                     "json" => Output::Json,
@@ -125,7 +162,7 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
         &ProjectFile::new(file),
         revision.ok_or_else(invalid)?,
         request,
-        root,
+        location,
         output,
         &mut || false,
     )
@@ -145,14 +182,22 @@ pub(crate) fn studio(
     request: Request,
     cancelled: &mut impl FnMut() -> bool,
 ) -> std::result::Result<Value, ProjectError> {
-    execute(project, revision, request, None, Output::Json, cancelled).map(Preview::json)
+    execute(
+        project,
+        revision,
+        request,
+        MediaLocation::default(),
+        Output::Json,
+        cancelled,
+    )
+    .map(Preview::json)
 }
 
 fn execute(
     project: &ProjectFile,
     revision: u64,
     request: Request,
-    explicit_root: Option<&Path>,
+    location: MediaLocation<'_>,
     output: Output,
     cancelled: &mut impl FnMut() -> bool,
 ) -> std::result::Result<Preview, ProjectError> {
@@ -179,12 +224,12 @@ fn execute(
         )));
     }
     let source = snapshot.document.recording(&request.id).map_err(invalid)?;
-    let root = match explicit_root {
-        Some(path) => RecordingRoot::new(path),
-        None => RecordingRoot::from_env(),
-    }
+    let (mut reader, representation, fallback_reason) = preview_reader(
+        source,
+        request.representation.unwrap_or(Representation::Original),
+        location,
+    )
     .map_err(invalid)?;
-    let mut reader = root.preview_reader(source).map_err(invalid)?;
     let picture = if matches!(output, Output::Json | Output::Png) {
         Some(reader.picture_at(time, cancelled).map_err(invalid)?)
     } else {
@@ -198,12 +243,68 @@ fn execute(
         None
     };
     guard(project.read()?.revision)?;
+    let (source_origin_us, source_time_base) = reader.source_clock();
+    let source_start_sample = if sound.is_some() {
+        Some(reader.source_sample_at(time).map_err(invalid)?)
+    } else {
+        None
+    };
     Ok(Preview {
         id: request.id,
         revision,
         time,
         origin_us: reader.origin_us(),
+        source_origin_us,
+        source_time_base,
+        source_start_sample,
+        representation,
+        fallback_reason,
         picture,
         sound,
     })
+}
+
+fn preview_reader(
+    source: &RecordingSource,
+    representation: Representation,
+    location: MediaLocation<'_>,
+) -> Result<(RecordingReader, Representation, Option<String>)> {
+    let fallback = match representation {
+        Representation::Original => None,
+        Representation::Proxy | Representation::ProxyOrOriginal => {
+            match proxy_reader(location.cache, source) {
+                Ok(reader) => return Ok((reader, Representation::Proxy, None)),
+                Err(error) if matches!(representation, Representation::ProxyOrOriginal) => {
+                    Some(error)
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    };
+    let root = match location.root {
+        Some(path) => RecordingRoot::new(path),
+        None => RecordingRoot::from_env(),
+    };
+    let reader = root
+        .and_then(|root| root.preview_reader(source))
+        .map_err(|error| {
+            fallback.as_ref().map_or_else(
+                || error.clone(),
+                |reason| format!("{reason}. Original preview failed ({error})"),
+            )
+        })?;
+    Ok((reader, Representation::Original, fallback))
+}
+
+fn proxy_reader(cache: Option<&Path>, source: &RecordingSource) -> Result<RecordingReader> {
+    let cache = match cache {
+        Some(path) => ProxyCache::new(path),
+        None => ProxyCache::from_env(),
+    }?;
+    match cache.open(source) {
+        ProxyResolution::Ready(proxy) => RecordingReader::from_proxy(source, *proxy),
+        ProxyResolution::Missing => Err("No cached proxy is available".into()),
+        ProxyResolution::Stale => Err("The cached proxy is stale".into()),
+        ProxyResolution::Invalid(detail) => Err(format!("The cached proxy is invalid ({detail})")),
+    }
 }

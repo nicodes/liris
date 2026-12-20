@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a4c507501eeb60a85a96d1dfc14dcab4de6663d872fe0e250af9b0ad0cb60dc0 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0ae2d3aae407a8ff70f5337c00361f4676a8160142fdde7757fae73ce22f4d6a -->
 
 # Liris
 
@@ -2857,6 +2857,27 @@ liris video preview-recording interview.json main-camera --time 3.003 --duration
 ```
 
 The JSON response carries a PNG and, when the source has audio, a stereo WAV. Binary output writes one of the two to standard output. The picture fits within 640 × 360 pixels. Audio uses 48,000 samples per second with up to two seconds per request. For a project with a saved timeline, `--frame N` converts a zero-based frame using that timeline’s exact rate. This frame number refers to elapsed source time. Use the picture timestamp to check which source frame covers the requested instant, including between keyframes and on variable-rate media.
+
+### Preview lower-resolution copies
+
+To work away from your originals, create a proxy in an existing folder separate from the media root. Set `LIRIS_PROXY_CACHE` before starting Studio. In **Recordings**, select a linked file, open **Editing proxy** and choose **Create proxy**. Choose **Proxy** under **Source preview** to use the cached copy even when the original is offline.
+
+With the restored link above and the original available, run these commands in Bash.
+
+```text
+mkdir -p "$HOME/Movies/LirisProxies"
+export LIRIS_PROXY_CACHE="$HOME/Movies/LirisProxies"
+liris video create-recording-proxy interview.json main-camera --if-revision 4 --progress
+liris video inspect-recording-proxy interview.json main-camera --if-revision 4
+liris video preview-recording interview.json main-camera --time 0 --if-revision 4 --representation proxy
+liris video preview-recording interview.json main-camera --time 0 --if-revision 4 --representation original
+```
+
+You can pass `--proxy-cache DIR` to individual commands. To explicitly allow a verified original when a proxy is unavailable, choose `--representation proxy-or-original`. Inspect `representation` and `fallback_reason` in the JSON reply. Original playback is the default. The two files can have different container start times.
+
+For progress and cancellation, run `recording-proxy-progress` or `cancel-recording-proxy` in another terminal with the same project and recording ID. Use `rebuild-recording-proxy` to replace an existing copy and `remove-recording-proxy` to clear one. A cancelled rebuild leaves the previous generation available. None of these cache operations edits the project.
+
+Proxies use local FFmpeg with an H.264 encoder and seekable descriptor support. Pictures fit inside 960 × 540 pixels. When present, sound is stereo AAC at 48 kHz. The cache supports up to 64 entries and 12 GiB of derived media, with a maximum of 4 GiB per proxy.
 
 ### Open a short QuickTime movie
 

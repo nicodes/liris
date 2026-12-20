@@ -2,7 +2,7 @@ use std::{
     env,
     fs::{File, Metadata},
     io,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use serde::Serialize;
@@ -18,7 +18,12 @@ pub struct RecordingFolderEntry {
 }
 
 /// Operator-selected directory, held open while a media operation runs.
-pub struct RecordingRoot(platform::Directory);
+pub struct RecordingRoot {
+    directory: platform::Directory,
+    selected: PathBuf,
+}
+
+pub(super) struct CacheDirectory(platform::Directory);
 
 impl RecordingRoot {
     pub fn new(path: impl AsRef<Path>) -> Result<Self, String> {
@@ -27,9 +32,12 @@ impl RecordingRoot {
             return Err("Choose a local recording directory".into());
         }
         let absolute = std::path::absolute(path).map_err(super::local_error)?;
-        platform::Directory::root(&absolute)
-            .map(Self)
-            .map_err(super::local_error)
+        let directory = platform::Directory::root(&absolute).map_err(super::local_error)?;
+        let selected = std::fs::canonicalize(absolute).map_err(super::local_error)?;
+        Ok(Self {
+            directory,
+            selected,
+        })
     }
 
     pub fn from_env() -> Result<Self, String> {
@@ -43,7 +51,7 @@ impl RecordingRoot {
     /// An empty path denotes the root.
     pub fn browse(&self, path: &str) -> Result<Vec<RecordingFolderEntry>, String> {
         let parts = parts(path, true)?;
-        let directory = self.0.descend(&parts).map_err(super::local_error)?;
+        let directory = self.directory.descend(&parts).map_err(super::local_error)?;
         let mut entries = directory.entries().map_err(super::local_error)?;
         entries
             .retain(|(name, directory)| parts_for_name(name) && (*directory || movie_path(name)));
@@ -74,7 +82,54 @@ impl RecordingRoot {
             return Err(invalid("Choose an MP4 or MOV recording"));
         }
         let (name, parents) = parts.split_last().expect("nonempty recording path");
-        self.0.descend(parents)?.open_file(name)
+        self.directory.descend(parents)?.open_file(name)
+    }
+    pub(super) fn movie_size(&self, path: &str) -> io::Result<u64> {
+        let invalid = |reason: &str| io::Error::new(io::ErrorKind::InvalidInput, reason);
+        let parts = parts(path, false).map_err(|reason| invalid(&reason))?;
+        if !movie_path(path) {
+            return Err(invalid("Choose an MP4 or MOV recording"));
+        }
+        let (name, parents) = parts.split_last().expect("nonempty recording path");
+        self.directory.descend(parents)?.file_size(name)
+    }
+}
+
+impl RecordingRoot {
+    pub(super) fn selected(&self) -> &Path {
+        &self.selected
+    }
+
+    pub(super) fn open_cache(&self) -> io::Result<CacheDirectory> {
+        self.directory
+            .create_private_directory("liris-recording-proxies-v1")
+            .map(CacheDirectory)
+    }
+}
+
+impl CacheDirectory {
+    pub(super) fn entries(&self) -> io::Result<Vec<(String, bool)>> {
+        self.0.entries()
+    }
+
+    pub(super) fn open(&self, name: &str) -> io::Result<File> {
+        self.0.open_cache_read(name)
+    }
+
+    pub(super) fn create(&self, name: &str) -> io::Result<File> {
+        self.0.open_cache_file(name, true)
+    }
+
+    pub(super) fn lock_file(&self) -> io::Result<File> {
+        self.0.open_cache_file("cache.lock", false)
+    }
+
+    pub(super) fn remove(&self, name: &str) -> io::Result<()> {
+        self.0.remove_file(name)
+    }
+
+    pub(super) fn replace(&self, from: &str, to: &str) -> io::Result<()> {
+        self.0.replace_file(from, to)
     }
 }
 
@@ -210,6 +265,10 @@ mod platform {
         }
 
         fn kind(&self, name: &CStr) -> io::Result<libc::mode_t> {
+            Ok(self.stat(name)?.st_mode & libc::S_IFMT)
+        }
+
+        fn stat(&self, name: &CStr) -> io::Result<libc::stat> {
             let mut stats = std::mem::MaybeUninit::<libc::stat>::uninit();
             // The directory and name remain valid until fstatat returns.
             let result = unsafe {
@@ -223,7 +282,7 @@ mod platform {
             if result != 0 {
                 return Err(io::Error::last_os_error());
             }
-            Ok(unsafe { stats.assume_init() }.st_mode & libc::S_IFMT)
+            Ok(unsafe { stats.assume_init() })
         }
 
         fn open(&self, name: &CStr, flags: libc::c_int) -> io::Result<File> {
@@ -251,6 +310,83 @@ mod platform {
                 return Err(unsafe_entry());
             }
             Ok(file)
+        }
+
+        pub(super) fn open_cache_read(&self, name: &str) -> io::Result<File> {
+            self.open_file(name)
+        }
+
+        pub(super) fn file_size(&self, name: &str) -> io::Result<u64> {
+            let name = CString::new(name).map_err(|_| unsafe_entry())?;
+            let stats = self.stat(&name)?;
+            if stats.st_mode & libc::S_IFMT != libc::S_IFREG {
+                return Err(unsafe_entry());
+            }
+            u64::try_from(stats.st_size).map_err(|_| unsafe_entry())
+        }
+
+        pub(super) fn create_private_directory(&self, name: &str) -> io::Result<Self> {
+            let name_c = CString::new(name).map_err(|_| unsafe_entry())?;
+            // mkdirat resolves the fixed cache directory name under the held root.
+            if unsafe { libc::mkdirat(self.0.as_raw_fd(), name_c.as_ptr(), 0o700) } != 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(error);
+                }
+            }
+            let directory = self.child(OsStr::new(name))?;
+            let stat = directory.0.metadata()?;
+            use std::os::unix::fs::MetadataExt;
+            if stat.uid() != unsafe { libc::geteuid() } || stat.mode() & 0o077 != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "The managed proxy directory must be private to the current account",
+                ));
+            }
+            Ok(directory)
+        }
+
+        pub(super) fn open_cache_file(&self, name: &str, exclusive: bool) -> io::Result<File> {
+            let name = CString::new(name).map_err(|_| unsafe_entry())?;
+            let flags = libc::O_RDWR
+                | libc::O_NOFOLLOW
+                | libc::O_NONBLOCK
+                | libc::O_CLOEXEC
+                | libc::O_CREAT;
+            let flags = if exclusive {
+                flags | libc::O_EXCL
+            } else {
+                flags
+            };
+            let fd = unsafe { libc::openat(self.0.as_raw_fd(), name.as_ptr(), flags, 0o600) };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let file = unsafe { File::from_raw_fd(fd) };
+            if !file.metadata()?.is_file() {
+                return Err(unsafe_entry());
+            }
+            Ok(file)
+        }
+
+        pub(super) fn remove_file(&self, name: &str) -> io::Result<()> {
+            let name = CString::new(name).map_err(|_| unsafe_entry())?;
+            if unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        pub(super) fn replace_file(&self, from: &str, to: &str) -> io::Result<()> {
+            let from = CString::new(from).map_err(|_| unsafe_entry())?;
+            let to = CString::new(to).map_err(|_| unsafe_entry())?;
+            let fd = self.0.as_raw_fd();
+            if unsafe { libc::renameat(fd, from.as_ptr(), fd, to.as_ptr()) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // The rename has already published the new entry.
+            let _ = self.0.sync_all();
+            Ok(())
         }
 
         pub(super) fn entries(&self) -> io::Result<Vec<(String, bool)>> {
@@ -350,6 +486,55 @@ mod platform {
             open(&self.path.join(name), false)
         }
 
+        pub(super) fn open_cache_read(&self, name: &str) -> io::Result<File> {
+            open_shared(&self.path.join(name), false, 5)
+        }
+
+        pub(super) fn file_size(&self, name: &str) -> io::Result<u64> {
+            let metadata = fs::symlink_metadata(self.path.join(name))?;
+            if metadata.file_attributes() & REPARSE_POINT != 0 || !metadata.is_file() {
+                return Err(unsafe_entry());
+            }
+            Ok(metadata.len())
+        }
+
+        pub(super) fn create_private_directory(&self, name: &str) -> io::Result<Self> {
+            if let Err(error) = fs::create_dir(self.path.join(name))
+                && error.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(error);
+            }
+            self.descend(&[name])
+        }
+
+        pub(super) fn open_cache_file(&self, name: &str, exclusive: bool) -> io::Result<File> {
+            let mut options = OpenOptions::new();
+            options
+                .read(true)
+                .write(true)
+                .share_mode(3)
+                .custom_flags(OPEN_REPARSE_POINT);
+            if exclusive {
+                options.create_new(true);
+            } else {
+                options.create(true);
+            }
+            let file = options.open(self.path.join(name))?;
+            let meta = file.metadata()?;
+            if meta.file_attributes() & REPARSE_POINT != 0 || !meta.is_file() {
+                return Err(unsafe_entry());
+            }
+            Ok(file)
+        }
+
+        pub(super) fn remove_file(&self, name: &str) -> io::Result<()> {
+            fs::remove_file(self.path.join(name))
+        }
+
+        pub(super) fn replace_file(&self, from: &str, to: &str) -> io::Result<()> {
+            fs::rename(self.path.join(from), self.path.join(to))
+        }
+
         pub(super) fn entries(&self) -> io::Result<Vec<(String, bool)>> {
             let mut entries = Vec::new();
             for (index, entry) in fs::read_dir(&self.path)?.enumerate() {
@@ -370,9 +555,13 @@ mod platform {
     }
 
     fn open(path: &Path, directory: bool) -> io::Result<File> {
+        open_shared(path, directory, 1)
+    }
+
+    fn open_shared(path: &Path, directory: bool, share_mode: u32) -> io::Result<File> {
         let file = OpenOptions::new()
             .read(true)
-            .share_mode(1)
+            .share_mode(share_mode)
             .custom_flags(OPEN_REPARSE_POINT | if directory { BACKUP_SEMANTICS } else { 0 })
             .open(path)?;
         let meta = file.metadata()?;

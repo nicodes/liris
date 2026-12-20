@@ -5,7 +5,9 @@ use std::{
 
 use serde::Serialize;
 
-use super::{RecordingRational, RecordingRoot, RecordingSource, local_error, root};
+use super::{
+    RecordingRational, RecordingRoot, RecordingSource, local_error, proxy::VerifiedProxy, root,
+};
 use crate::CodecTools;
 
 pub const RECORDING_PREVIEW_MAX_MS: u32 = 2_000;
@@ -108,6 +110,8 @@ pub struct RecordingReader {
     identity: Metadata,
     tools: CodecTools,
     origin: i64,
+    source_origin: i64,
+    source_time_base: RecordingRational,
 }
 
 impl RecordingRoot {
@@ -132,6 +136,8 @@ impl RecordingRoot {
             identity,
             tools,
             origin: probed.start_time_us,
+            source_origin: probed.start_time_us,
+            source_time_base: source.time_base,
         };
         reader.check()?;
         Ok(reader)
@@ -139,6 +145,51 @@ impl RecordingRoot {
 }
 
 impl RecordingReader {
+    /// Opens a scoped preview reader from an already-verified cached proxy.
+    /// No access to the original recording root is needed.
+    pub fn from_proxy(source: &RecordingSource, proxy: VerifiedProxy) -> Result<Self, String> {
+        let (file, identity, proxy) = proxy.into_recording(source)?;
+        let representation = RecordingSource {
+            sha256: proxy.sha256,
+            byte_length: proxy.byte_length,
+            width: proxy.width,
+            height: proxy.height,
+            rotation: proxy.rotation,
+            time_base: proxy.time_base,
+            fps: proxy.fps,
+            video_stream_index: proxy.video_stream_index,
+            audio: proxy.audio,
+            ..source.clone()
+        };
+        let reader = Self {
+            source: representation,
+            file,
+            identity,
+            tools: CodecTools::discover()?,
+            origin: proxy.origin_us,
+            source_origin: proxy.source_origin_us,
+            source_time_base: source.time_base,
+        };
+        reader.check()?;
+        Ok(reader)
+    }
+
+    /// The original recording's reference clock, also available during offline preview.
+    pub fn source_clock(&self) -> (i64, RecordingRational) {
+        (self.source_origin, self.source_time_base)
+    }
+
+    /// The first original-clock 48 kHz sample at or after the requested relative time.
+    pub fn source_sample_at(&self, time: RecordingTime) -> Result<i64, String> {
+        let denominator = i128::from(time.denominator);
+        let source_time =
+            i128::from(time.numerator) * MICROS + i128::from(self.source_origin) * denominator;
+        bounded(ceil(
+            source_time * i128::from(RECORDING_PREVIEW_RATE),
+            MICROS * denominator,
+        ))
+    }
+
     pub fn origin_us(&self) -> i64 {
         self.origin
     }

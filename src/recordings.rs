@@ -1,6 +1,7 @@
 //! Local recording links. Loading a project only validates its saved metadata.
 mod container;
 mod preview;
+pub mod proxy;
 mod root;
 
 pub use preview::{
@@ -153,12 +154,22 @@ pub(crate) fn validate(sources: &[RecordingSource]) -> Result<(), String> {
 }
 
 fn fingerprint(file: &mut File) -> Result<(String, u64), String> {
+    fingerprint_cancellable(file, &mut || false)
+}
+
+fn fingerprint_cancellable(
+    file: &mut File,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(String, u64), String> {
     let before = file.metadata().map_err(local_error)?;
     file.rewind().map_err(local_error)?;
     let mut data = (&mut *file).take(before.len());
     let mut digest = Sha256::new();
     let mut buffer = vec![0; 256 * 1024];
     loop {
+        if cancelled() {
+            return Err("Recording verification cancelled".into());
+        }
         let count = data.read(&mut buffer).map_err(local_error)?;
         if count == 0 {
             break;
@@ -272,6 +283,15 @@ impl RecordingRoot {
 
     /// Verifies the file and returns the same seekable handle, rewound and ready to read.
     pub fn open_verified(&self, source: &RecordingSource) -> Result<File, String> {
+        self.open_verified_with_stamp(source, || false)
+            .map(|(file, _)| file)
+    }
+
+    pub(super) fn open_verified_with_stamp(
+        &self,
+        source: &RecordingSource,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<(File, std::fs::Metadata), String> {
         source.validate()?;
         let mut file = self.open_movie(&source.path).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
@@ -284,7 +304,7 @@ impl RecordingRoot {
         if before.len() != source.byte_length {
             return Err("Linked recording has changed".into());
         }
-        let (hash, length) = fingerprint(&mut file)?;
+        let (hash, length) = fingerprint_cancellable(&mut file, &mut cancelled)?;
         if hash != source.sha256 || length != source.byte_length {
             return Err("Linked recording has changed".into());
         }
@@ -292,7 +312,7 @@ impl RecordingRoot {
         if !root::same_file(&before, &file.metadata().map_err(local_error)?) {
             return Err("Linked recording changed while it was being verified".into());
         }
-        Ok(file)
+        Ok((file, before))
     }
 }
 

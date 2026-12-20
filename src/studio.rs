@@ -602,9 +602,15 @@ pub(super) fn help() -> Value {
         "maximum_aaf_bytes":liris::AAF_MAX_BYTES,
         "maximum_media_bytes":liris::AAF_MAX_MEDIA_BYTES
     });
+    help["recording_proxy"] = json!({
+        "endpoint":"POST [PROJECT_PREFIX]/recording-proxy?revision=N",
+        "cache":"The local Studio process reads LIRIS_PROXY_CACHE and LIRIS_MEDIA_ROOT from the host environment.",
+        "request":{"action":"inspect","id":"recording-id"},
+        "actions":["inspect","create","rebuild","progress","cancel","remove"],
+    });
     help["recordings"] = json!({
         "endpoint":"POST [PROJECT_PREFIX]/recordings?revision=N",
-        "preview":{"endpoint":"POST [PROJECT_PREFIX]/recording-preview?revision=N","example":{"id":"recording-id","time":"12.125","duration_ms":500},"time":"Supply decimal or rational seconds as time or a zero-based project frame as frame. The response includes a timestamped base64 PNG and a bounded base64 stereo WAV when available."},
+        "preview":{"endpoint":"POST [PROJECT_PREFIX]/recording-preview?revision=N","example":{"id":"recording-id","time":"12.125","duration_ms":500,"representation":"original"},"time":"Supply decimal or rational seconds as time or a zero-based project frame as frame. The response includes a timestamped base64 PNG and a bounded base64 stereo WAV when available. Choose original, proxy, or proxy-or-original for explicit fallback."},
         "media_root":"The local Studio process reads LIRIS_MEDIA_ROOT. Paths in requests are root-relative.",
         "actions":{
             "list":{},"browse":{"path":""},"probe":{"path":"take.mp4"},
@@ -3727,6 +3733,7 @@ enum Post {
     AssetLink(asset_links::Request),
     Recordings(Option<String>, u64),
     RecordingPreview(Option<String>, u64),
+    RecordingProxy(Option<String>, u64),
     Preferences(preferences::Request),
     Extension(extensions::Request),
     PluginBounce(plugin_bounce::Import),
@@ -3931,6 +3938,12 @@ impl Post {
                 "pdf-signatures" => Self::PdfVerify(project),
                 _ => Self::PdfUnlock(project),
             });
+        }
+        if endpoint == "recording-proxy" {
+            return Ok(Self::RecordingProxy(
+                project.map(str::to_owned),
+                required_revision(query, "Recording proxy")?,
+            ));
         }
         if endpoint == "recordings" {
             return Ok(Self::Recordings(
@@ -6495,6 +6508,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/symbols.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/video-proxies.js" => (
+            include_bytes!("../studio/video-proxies.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/video-recordings.js" => (
             include_bytes!("../studio/video-recordings.js"),
             "text/javascript; charset=utf-8",
@@ -6771,6 +6788,7 @@ where
         Post::RenderQueue(_) => (JSON, 4096, "Expected a render queue action"),
         Post::Recordings(..) => (JSON, 8192, "Expected a recording browser operation"),
         Post::RecordingPreview(..) => (JSON, 4096, "Expected bounded recording preview options"),
+        Post::RecordingProxy(..) => (JSON, 2048, "Expected a recording proxy operation"),
         Post::PdfRecognize(_) => (JSON, 4096, "Expected PDF recognition details"),
         Post::PdfProtect(_) => (JSON, 4096, "Expected PDF protection details"),
         Post::PdfSign(_) => (

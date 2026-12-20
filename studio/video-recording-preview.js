@@ -9,6 +9,11 @@ const VideoRecordingPreview = (() => {
     return `<section class="recording-preview" aria-labelledby="recording-preview-heading">
       <h3 id="recording-preview-heading">Source preview</h3>
       <form id="recording-preview-form">
+        <label>Playback media<select name="representation">
+          <option value="original">Original recording</option>
+          <option value="proxy">Cached proxy</option>
+          <option value="proxy-or-original">Proxy with original fallback</option>
+        </select></label>
         <label>Read by<select name="clock">
           <option value="time">Source time</option>
           <option value="frame">Project frame</option>
@@ -75,7 +80,8 @@ const VideoRecordingPreview = (() => {
     try {
       const data = await jsonReply(await fetch(`${prefix}/recording-preview?revision=${revision}`, {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({id, ...position, duration_ms:fields.duration.valueAsNumber}),
+        body:JSON.stringify({id, ...position, duration_ms:fields.duration.valueAsNumber,
+          representation:fields.representation.value}),
         signal:controller.signal,
       }))
       if (request !== controller) return
@@ -83,7 +89,9 @@ const VideoRecordingPreview = (() => {
       show('picture', picture.png, 'image/png')
       const seconds = picture.timestamp * picture.time_base.numerator / picture.time_base.denominator
         - data.container_origin_us / 1e6
-      const actual = `Picture at ${seconds.toFixed(6)} s.`
+      const media = data.representation === 'proxy' ? 'Cached proxy' : 'Original recording'
+      const fallback = data.fallback_reason ? ` ${data.fallback_reason}.` : ''
+      const actual = `${media} · Picture at ${seconds.toFixed(6)} s.${fallback}`
       if (data.sound) {
         show('sound', data.sound.wav, 'audio/wav')
         el('status').textContent = actual + ` Audio ${(data.sound.sample_count / data.sound.sample_rate).toFixed(3)} s.`

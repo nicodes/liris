@@ -1,4 +1,4 @@
-/* global $, doc, jsonReply, mode, projectPrefix, reloadState */
+/* global $, VideoProxies, doc, jsonReply, mode, projectPrefix, reloadState */
 const VideoRecordings = (() => {
   const el = name => $('#video-recordings-' + name)
   let session
@@ -51,6 +51,7 @@ const VideoRecordings = (() => {
         </section>
       </div>
       ${VideoRecordingPreview.markup()}
+      ${VideoProxies.details()}
       <p id="video-recordings-message" role="status"></p>
       <p id="video-recordings-error" role="alert" hidden></p>
     </dialog>`
@@ -68,8 +69,14 @@ const VideoRecordings = (() => {
     const duration = Math.floor(item.duration_us / 1000000)
     const minutes = Math.floor(duration / 60)
     const clock = `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2,'0')}:${String(duration % 60).padStart(2,'0')}`
-    const fps = item.fps.denominator === 1 ? item.fps.numerator : `${item.fps.numerator}/${item.fps.denominator}`
-    return `${clock} · ${item.width} × ${item.height} · ${fps} fps${item.rotation ? ` · ${item.rotation}°` : ''}${item.audio ? ` · ${item.audio.channels} ch, ${item.audio.sample_rate} Hz` : ''}`
+    const fps = Number((item.fps.numerator / item.fps.denominator).toFixed(3))
+    return `${clock} · ${item.width} × ${item.height} · ${fps} fps avg${item.rotation ? ` · ${item.rotation}°` : ''}${item.audio ? ` · ${item.audio.channels} ch, ${item.audio.sample_rate} Hz` : ''}`
+  }
+
+  function showMetadata(element, item) {
+    element.textContent = describe(item)
+    if (item) element.title = `Exact average frame rate ${item.fps.numerator}/${item.fps.denominator} fps`
+    else element.removeAttribute('title')
   }
 
   function sync() {
@@ -89,8 +96,9 @@ const VideoRecordings = (() => {
       rendered = signature
     }
     const item = source()
+    VideoProxies.sync(projectPrefix, doc.revision, item?.id)
     const path = el('path').value
-    el('saved').textContent = describe(item)
+    showMetadata(el('saved'), item)
     el('status').textContent = checked?.source.id === item?.id && checked?.revision === doc.revision
       ? statusLabel[checked.status] : ''
     select.disabled = pending || !items.length
@@ -164,9 +172,10 @@ const VideoRecordings = (() => {
       if (context !== session) return
       el('message').textContent = ''
       if (action === 'browse') showFolder(data)
-      if (action === 'probe') el('probe').textContent = describe(data.source)
+      if (action === 'probe') showMetadata(el('probe'), data.source)
       if (action === 'status') checked = data
       if (action === 'preview_relink') {
+        showMetadata(el('probe'), null)
         preview = data
         el('probe').textContent = data.preview.can_relink ? 'Identical recording. Ready to relink.'
           : data.preview.status === 'available' ? 'This path is already linked.' : statusLabel[data.preview.status]
@@ -175,7 +184,7 @@ const VideoRecordings = (() => {
         if (action === 'attach') el('attach-id').value = ''
         preview = null
         checked = null
-        el('probe').textContent = ''
+        showMetadata(el('probe'), null)
         el('message').textContent = {attach:'Recording linked.', relink:'Recording relinked.', remove:'Link removed.'}[action]
       }
     } catch (error) {
@@ -191,6 +200,7 @@ const VideoRecordings = (() => {
 
   function mount() {
     VideoRecordingPreview.mount()
+    VideoProxies.mount()
     const open = event => {
       session = {prefix:projectPrefix, opener:event.currentTarget}
       folder = ''
@@ -204,7 +214,7 @@ const VideoRecordings = (() => {
       el('folder').hidden = true
       control('parent').hidden = true
       el('message').textContent = ''
-      el('probe').textContent = ''
+      showMetadata(el('probe'), null)
       el('error').hidden = true
       el('dialog').showModal()
       sync()
@@ -225,7 +235,7 @@ const VideoRecordings = (() => {
     el('source').addEventListener('change', sync)
     el('path').addEventListener('input', () => {
       preview = null
-      el('probe').textContent = ''
+      showMetadata(el('probe'), null)
       sync()
     })
   }
