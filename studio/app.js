@@ -29530,6 +29530,7 @@ function docsMergePanel() {
         <label for="merge-sheet">Recipient sheet</label>
         <select id="merge-sheet"></select>
         <p>Use the first nonblank row for field names.</p>
+        <button type="button" id="merge-recipients-open" aria-haspopup="dialog">Filter and sort recipients…</button>
         <button type="button" data-action="sheet-attach:recipients">${icon('plus')}Add recipients from file…</button>
       </div>
       <div id="merge-no-source" class="merge-empty" hidden>
@@ -29577,7 +29578,8 @@ function docsMergePanel() {
         <p id="merge-format-note"></p>
       </form>
     </div>
-  </aside>`
+  </aside>
+  ${DocsMergeRecipients.markup()}`
 }
 
 const mergeVisible = () => mergeOpen && mode === 'docs' && docsView === 'document'
@@ -29598,6 +29600,7 @@ function syncMerge() {
   if (!panel || !doc) return
   const visible = mergeVisible()
   panel.hidden = !visible
+  DocsMergeRecipients.sync()
   $('#merge-toggle').setAttribute('aria-expanded', String(visible))
   if (!visible) {
     stopMergeRequests()
@@ -29798,6 +29801,11 @@ function mergeAction(action) {
 }
 
 function setupDocsMerge() {
+  DocsMergeRecipients.mount({
+    target:()=>mergeVisible() && mergeSheet ? {sheet:mergeSheet,revision:doc.revision,prefix:projectPrefix} : null,
+    request, current:downloadIsCurrent, download:saveDownload,
+    styled:item=>formattedDocText(item.text,paragraphRuns(item)),
+  })
   $('#merge-sheet').addEventListener('change', event => {
     mergeSheet = event.target.value
     stopMergeRequests()

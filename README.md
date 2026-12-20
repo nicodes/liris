@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5ab1f624d111a984173827d06d5005e1b6ef6ccb7bc1acf40da3cb434931fce3 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ca01583381d1fa999101d646f88ad784d990f9e48c717ad49060c9df11bfdf59 -->
 
 # Liris
 
@@ -6387,6 +6387,20 @@ liris docs format-text story.json ending --start 4 --end 8 --clear true
 ```
 
 When you replace text without specifying runs, the CLI preserves formatting on the unchanged prefix and suffix. Replacement text inherits formatting from the preceding character or, at the beginning, the first replaced character. For several separate changes, use explicit runs to control the result. TXT and Markdown exports omit inline marks.
+
+### Filter and sort mail merge recipients
+
+In **Docs → Document → Mail merge**, select a saved worksheet, then open **Filter and sort recipients**. Add rules and up to three sort keys. Preview the ordered source rows and choose a sample record. Download all reviewed letters, the sample or an inclusive range in the reviewed order. The sheet and letter template stay unchanged.
+
+```text
+spec='{"sheet":"recipients","rules":[{"field":"Region","op":"equal","value":"North"}],"sort":[{"field":"Qty","descending":true}]}'
+liris docs read-merge-recipient-fields letters.json --spec '{"sheet":"recipients"}' --if-revision 2
+liris docs preview-merge-recipients letters.json --spec "$spec" --if-revision 2 > review.json
+review=$(python3 -c 'import json; print(json.load(open("review.json"))["review"])')
+liris docs merge-recipients letters.json selected.docx --spec "$spec" --if-revision 2 --review "$review"
+```
+
+AND binds before OR. Text comparisons ignore case, and finite numeric strings compare numerically. Ordered comparisons exclude blanks and mixed numeric/text values. Choose **Is blank** to include blanks. Equal sort keys preserve source order. Finish requires the reviewed query and revision. Preview supports up to 8,192 input rows and 12 rules, within the ordinary mail merge output limits.
 
 ### Make personalized letters from a sheet
 

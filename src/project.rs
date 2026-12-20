@@ -2674,6 +2674,23 @@ impl ProjectFile {
         store(path, png, false)
     }
 
+    /// Publishes bytes from a reviewed merge only at the expected source revision.
+    pub fn write_selected_merge(
+        &self,
+        expected: u64,
+        destination: &Path,
+        bytes: &[u8],
+    ) -> Result<(), ProjectError> {
+        let _lock = self.lock()?;
+        let snapshot = self.read()?;
+        if snapshot.revision != expected {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        store(destination, bytes, false)
+    }
+
     /// Finds literal matches within saved artwork text layers.
     pub fn find_artwork_text(
         &self,

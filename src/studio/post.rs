@@ -55,6 +55,9 @@ impl Studio {
             | Post::PdfRecognize(..)
             | Post::PublicationPress { .. }
             | Post::VectorPdf(..) => self.post_pdf(action, body, filename, cancelled),
+            Post::MergeRecipients(project, action) => {
+                self.post_merge_recipients(project, action, body)
+            }
             Post::DocsCompare(..)
             | Post::ArtworkFind(..)
             | Post::DocsFind(..)

@@ -22,6 +22,7 @@ mod layer_comps;
 mod library;
 mod library_cli;
 mod material;
+mod merge_recipients;
 mod organizations;
 mod pdf_bates;
 mod photo_depth;
@@ -229,6 +230,9 @@ fn spreadsheet_edits_help() -> Value {
 
 fn merge_routes_help() -> Value {
     json!({
+        "recipient_fields":"POST [PROJECT_PREFIX]/merge-recipient-fields",
+        "recipient_review":"POST [PROJECT_PREFIX]/preview-merge-recipients",
+        "recipient_finalize":"POST [PROJECT_PREFIX]/merge-recipients",
         "preview":"GET [PROJECT_PREFIX]/merge.json?revision=N&sheet=ID[&record=N]",
         "docx":"GET [PROJECT_PREFIX]/merge.docx?revision=N&sheet=ID[&from=N][&to=N]",
         "txt":"GET [PROJECT_PREFIX]/merge.txt?revision=N&sheet=ID[&from=N][&to=N]",
@@ -4690,6 +4694,7 @@ struct StrokeOutlineRequest {
 
 enum Post {
     DocsCompare(Option<String>, bool),
+    MergeRecipients(Option<String>, merge_recipients::Action),
     DocsFind(Option<String>, docs_find::Action),
     ArtworkFind(Option<String>, artwork_find::Action),
     GradientPresets(Option<String>),
@@ -5951,6 +5956,12 @@ impl Post {
                         return Err(ApiError::invalid("Texture stack review takes JSON options"));
                     }
                     return Ok(Self::SculptTextureStackPreview(id.map(str::to_owned)));
+                }
+                if let Some(action) = merge_recipients::Action::from_path(operation) {
+                    if query.is_some() {
+                        return Err(ApiError::invalid("Recipient review accepts JSON options"));
+                    }
+                    return Ok(Self::MergeRecipients(id.map(str::to_owned), action));
                 }
                 if matches!(operation, "stencil-print-proof" | "stencil-print-proof.png") {
                     if query.is_some() {
@@ -8231,6 +8242,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/sculpt-texture-mix.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/docs-merge-recipients.js" => (
+            include_bytes!("../studio/docs-merge-recipients.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/sculpt-texture-stack.js" => (
             include_bytes!("../studio/sculpt-texture-stack.js"),
             "text/javascript; charset=utf-8",
@@ -8645,6 +8660,11 @@ where
             JSON,
             crate::sculpt_cli::texture_mix::MAX_BYTES,
             "Expected texture channel mix JSON of at most 8 KiB",
+        ),
+        Post::MergeRecipients(..) => (
+            JSON,
+            crate::docs_cli::merge_recipients::MAX_BODY,
+            "Expected recipient query JSON of at most 32 KiB",
         ),
         Post::SculptTextureStackPreview(..) => (
             JSON,

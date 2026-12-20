@@ -17,6 +17,7 @@ pub(crate) mod fill;
 pub(crate) mod filter;
 pub(crate) mod find;
 pub(crate) mod freeze;
+pub(crate) mod merge_recipients;
 pub(crate) mod pivot;
 pub(crate) mod sort;
 pub(crate) mod structure;
@@ -24,6 +25,9 @@ pub(crate) mod subtotals;
 pub(crate) mod table;
 
 pub(super) const VERBS: &[&str] = &[
+    "read-merge-recipient-fields",
+    "preview-merge-recipients",
+    "merge-recipients",
     "new",
     "import",
     "import-sheet",

@@ -5898,6 +5898,12 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   overflow: auto;
   overflow-wrap: anywhere;
 }
+#merge-recipients-dialog {
+  width: min(690px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
 #sculpt-mix-dialog h2 { margin: 0; }
 #sculpt-mix-form { display: grid; gap: 9px; }
 #sculpt-mix-form fieldset { min-width: 0; display: grid; gap: 6px; }
@@ -5906,3 +5912,17 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #sculpt-mix-dialog :is(input, select) { max-width: 100%; }
 #sculpt-mix-dialog input { width: 110px; }
 #sculpt-mix-dialog [hidden] { display: none !important; }
+#merge-recipients-dialog h2 { margin: 0; }
+#merge-recipients-form, #merge-recipients-dialog .recipient-query-list { display: grid; gap: 8px; }
+#merge-recipients-dialog fieldset { min-width: 0; }
+#merge-recipients-dialog :is(.recipient-query-row, #merge-recipients-export, #merge-recipients-range) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+#merge-recipients-dialog :is(input, select, button) { box-sizing: border-box; max-width: 100%; }
+#merge-recipients-dialog input[type=number] { width: 72px; }
+#merge-recipients-dialog fieldset > button { margin-top: 8px; }
+#merge-recipients-letter { border: 1px solid var(--line); padding: 10px; margin-block: 10px; }
+#merge-recipients-dialog [hidden] { display: none !important; }

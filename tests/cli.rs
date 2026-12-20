@@ -11950,6 +11950,85 @@ fn docs_xlsx_interchange_keeps_named_sheets_cached_values_and_live_formulas() {
 }
 
 #[test]
+fn docs_recipient_selection_cli_binds_review_and_does_not_clobber() {
+    let workspace = Workspace::new();
+    let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
+    let fail = |args: &[&str]| workspace.workspace_fails("docs", args);
+    for verb in [
+        "read-merge-recipient-fields",
+        "preview-merge-recipients",
+        "merge-recipients",
+    ] {
+        let help = docs(&["describe", verb]);
+        assert_eq!(help, docs(&[verb, "--help"]));
+    }
+    fs::write(
+        workspace.0.join("recipients.csv"),
+        b"Name,Region,Qty\nA,West,20\nB,North,3\nC,North,11\n",
+    )
+    .unwrap();
+    docs(&["import", PROJECT, "recipients.csv"]);
+    docs(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"add_paragraph","id":"letter","text":"Dear {{Name}}"}]"#,
+    ]);
+    let spec = r#"{"sheet":"sheet-1","rules":[{"field":"Region","op":"equal","value":"north"}],"sort":[{"field":"Qty","descending":true}]}"#;
+    let status = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let plan = docs(&[
+        "preview-merge-recipients",
+        PROJECT,
+        "--spec",
+        spec,
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(plan["source_rows"], json!([4, 3]));
+    let review = plan["review"].as_str().unwrap();
+    let output = [
+        "merge-recipients",
+        PROJECT,
+        "letters.txt",
+        "--spec",
+        spec,
+        "--if-revision",
+        "1",
+        "--review",
+        review,
+    ];
+    docs(&output);
+    assert_eq!(
+        fs::read(workspace.0.join("letters.txt")).unwrap(),
+        b"Dear C\r\n\r\nDear B"
+    );
+    fail(&output);
+    fail(&[
+        "merge-recipients",
+        PROJECT,
+        "stale.txt",
+        "--spec",
+        spec,
+        "--if-revision",
+        "0",
+        "--review",
+        review,
+    ]);
+    fail(&[
+        "merge-recipients",
+        PROJECT,
+        "bad.txt",
+        "--spec",
+        spec,
+        "--if-revision",
+        "1",
+        "--review",
+        "wrong",
+    ]);
+    assert!(!workspace.0.join("bad.txt").exists());
+    assert_eq!(status, fs::read(workspace.0.join(PROJECT)).unwrap());
+}
+
+#[test]
 fn docs_mail_merge_previews_numbered_records_and_exports_without_editing_the_project() {
     let workspace = Workspace::new();
     let docs = |args: &[&str]| workspace.workspace_ok("docs", args);

@@ -51,7 +51,7 @@ mod pivot;
 pub use pivot::GRID_MAX_PIVOTS;
 pub(crate) use pivot::PivotEdit;
 mod merge;
-pub use merge::MergeFormat;
+pub use merge::{MergeFormat, MergeRecipientQuery};
 mod highlight;
 mod macros;
 mod ods;

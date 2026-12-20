@@ -8,6 +8,9 @@ use crate::docs::{
     TXT_IMPORT_MAX_BYTES, check_limit, paragraph_limit, runs_limit, validate_text,
 };
 
+mod recipients;
+pub use recipients::MergeRecipientQuery;
+
 const MAX_MERGE_PARTS: usize = 1_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -329,14 +332,17 @@ impl Document {
         {
             return Err("merge export requires at least one template field".into());
         }
-        let mut output = Self::new_docs()?;
-        output.docs.as_mut().expect("new Docs project").paragraphs =
-            render(&records, &templates, rows, true)?;
-        match format {
-            MergeFormat::Docx => output.export_docx(),
-            MergeFormat::Txt => Ok(output.export_txt()?.into_bytes()),
-            MergeFormat::Md => Ok(output.export_md()?.into_bytes()),
-        }
+        encode(render(&records, &templates, rows, true)?, format)
+    }
+}
+
+fn encode(paragraphs: Vec<Paragraph>, format: MergeFormat) -> Result<Vec<u8>, String> {
+    let mut output = Document::new_docs()?;
+    output.docs.as_mut().expect("new Docs project").paragraphs = paragraphs;
+    match format {
+        MergeFormat::Docx => output.export_docx(),
+        MergeFormat::Txt => Ok(output.export_txt()?.into_bytes()),
+        MergeFormat::Md => Ok(output.export_md()?.into_bytes()),
     }
 }
 
