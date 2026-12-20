@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::episode::ResolvedEpisodeDissolve;
+use crate::episode::{DissolveBlend, ResolvedEpisodeDissolve};
 
 const LEG_LIMIT: u64 = 128 * 1024 * 1024;
 
@@ -39,6 +39,11 @@ pub(crate) fn validate_dissolve_pair<'a>(
         .ok_or("Dissolve incoming recording is missing")?;
     if left_id != right_id && !left_source.color.compatible_sdr(&right_source.color) {
         return Err("A dissolve between different recordings requires matching tagged SDR color and square pixels".into());
+    }
+    if dissolve.blend == DissolveBlend::LinearLight
+        && !left_source.color.compatible_sdr(&right_source.color)
+    {
+        return Err("Linear-light dissolve needs matching tagged square-pixel SDR recordings with BT.709 primaries and sRGB or BT.709 transfer. Choose Encoded for compatible untagged footage from one recording, or normalize the inputs first.".into());
     }
     for (clip, source) in [(left, left_source), (right, right_source)] {
         source.verify_dissolve_handle(clip, clock, dissolve.start_frame..dissolve.end_frame)?;
@@ -170,12 +175,21 @@ impl CodecTools {
                 .arg(path);
         }
         let offset = chunk.frames.start - dissolve.start_frame;
-        let denominator = dissolve.end_frame - dissolve.start_frame - 1;
-        // FFmpeg numbers blend frames from one. Keep the fractional weight
-        // anchored to the program, even when a cut splits the cache chunks.
-        let mut graph = format!(
-            "[0:v][1:v]blend=all_expr='A+(B-A)*(N-1+{offset})/{denominator}':shortest=1,setparams=range=limited:colorspace=bt709:color_primaries={primaries}:color_trc={transfer}"
-        );
+        let denominator = dissolve
+            .blend
+            .denominator(dissolve.end_frame - dissolve.start_frame);
+        // FFmpeg numbers blend frames from one. Keep the weight anchored to
+        // the program, not the current preview or cache chunk.
+        let weight = format!("(N-1+{offset})/{denominator}");
+        let mut graph = match dissolve.blend {
+            DissolveBlend::Encoded => {
+                format!("[0:v][1:v]blend=all_expr='A+(B-A)*{weight}':shortest=1")
+            }
+            DissolveBlend::LinearLight => linear_blend_graph(transfer, &weight)?,
+        };
+        graph.push_str(&format!(
+            ",setparams=range=limited:colorspace=bt709:color_primaries={primaries}:color_trc={transfer}"
+        ));
         if let Some(path) = overlay {
             command
                 .args([
@@ -263,5 +277,53 @@ impl CodecTools {
             return Err("Dissolve source did not decode every picture in its handle".into());
         }
         Ok(())
+    }
+}
+
+fn linear_blend_graph(transfer: u16, weight: &str) -> Result<String, String> {
+    // Work on 16-bit RGB so transfer-curve rounding does not accumulate at
+    // the input or at the blend. Source decoding and episode output retain
+    // their existing constrained, opaque 8-bit video formats.
+    let (decode, encode) = match transfer {
+        // IEC 61966-2-1 (sRGB).
+        13 => (
+            "if(lte(clipval/maxval,0.04045),clipval/maxval/12.92,pow((clipval/maxval+0.055)/1.055,2.4))",
+            "if(lte(clipval/maxval,0.0031308),12.92*clipval/maxval,1.055*pow(clipval/maxval,1/2.4)-0.055)",
+        ),
+        // BT.709 encoding transfer. Its inverse is not display gamma 2.2.
+        1 => (
+            "if(lt(clipval/maxval,0.081),clipval/maxval/4.5,pow((clipval/maxval+0.099)/1.099,1/0.45))",
+            "if(lt(clipval/maxval,0.018),4.5*clipval/maxval,1.099*pow(clipval/maxval,0.45)-0.099)",
+        ),
+        _ => return Err("Linear-light dissolve cannot apply this color transfer".into()),
+    };
+    let lut = |expression: &str| {
+        let channel = format!("'floor(maxval*{expression}+0.5)'");
+        format!("lutrgb=r={channel}:g={channel}:b={channel}")
+    };
+    let rgb = "scale=flags=bicubic+accurate_rnd+full_chroma_int:in_color_matrix=bt709:in_range=tv:out_range=pc,format=gbrp16le";
+    let yuv = "scale=flags=bicubic+accurate_rnd+full_chroma_int:in_range=pc:out_color_matrix=bt709:out_range=tv,format=yuv420p";
+    let decode = lut(decode);
+    let encode = lut(encode);
+    Ok(format!(
+        "[0:v]{rgb},{decode}[linear_a];[1:v]{rgb},{decode}[linear_b];[linear_a][linear_b]blend=all_expr='floor(A+(B-A)*{weight}+0.5)':shortest=1,{encode},{yuv}"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linear_dissolve_uses_tagged_transfer_and_exclusive_endpoint_weights() {
+        assert_eq!(DissolveBlend::Encoded.denominator(8), 7);
+        assert_eq!(DissolveBlend::LinearLight.denominator(8), 8);
+        let srgb = linear_blend_graph(13, "(N-1+3)/8").unwrap();
+        assert!(srgb.contains("0.04045") && srgb.contains("0.0031308"));
+        assert!(srgb.contains("floor(A+(B-A)*(N-1+3)/8+0.5)"));
+        let bt709 = linear_blend_graph(1, "(N-1)/8").unwrap();
+        assert!(bt709.contains("0.081") && bt709.contains("0.018"));
+        assert!(linear_blend_graph(2, "1/2").is_err());
+        assert!(linear_blend_graph(16, "1/2").is_err());
     }
 }

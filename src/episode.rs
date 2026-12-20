@@ -69,6 +69,27 @@ pub struct EpisodeBrief {
     pub protected: Vec<ProtectedMoment>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DissolveBlend {
+    #[default]
+    Encoded,
+    LinearLight,
+}
+
+impl DissolveBlend {
+    fn is_encoded(&self) -> bool {
+        *self == Self::Encoded
+    }
+
+    pub(crate) fn denominator(self, frames: u32) -> u32 {
+        match self {
+            Self::Encoded => frames - 1,
+            Self::LinearLight => frames,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EpisodeTransition {
@@ -77,7 +98,12 @@ pub enum EpisodeTransition {
     /// Dip at the outgoing boundary without changing the program duration.
     DipToBlack { duration_us: u64 },
     /// Video-only dissolve centered at the boundary to the named next shot.
-    CrossDissolve { to: String, frames: u32 },
+    CrossDissolve {
+        to: String,
+        frames: u32,
+        #[serde(default, skip_serializing_if = "DissolveBlend::is_encoded")]
+        blend: DissolveBlend,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -230,6 +256,8 @@ pub enum EpisodeEdit {
         id: String,
         to: String,
         frames: Option<u32>,
+        #[serde(default)]
+        blend: Option<DissolveBlend>,
     },
     Lock {
         id: String,
@@ -283,6 +311,8 @@ pub struct ResolvedEpisodeDissolve {
     pub start_frame: u32,
     pub cut_frame: u32,
     pub end_frame: u32,
+    #[serde(skip_serializing_if = "DissolveBlend::is_encoded")]
+    pub blend: DissolveBlend,
     #[serde(skip)]
     pub(crate) outgoing_index: usize,
 }
@@ -542,7 +572,7 @@ impl Document {
             ) {
                 return Err("Dip to black requires a positive duration".into());
             }
-            if let EpisodeTransition::CrossDissolve { to, frames } = &clip.transition
+            if let EpisodeTransition::CrossDissolve { to, frames, .. } = &clip.transition
                 && (!(2..=60).contains(frames) || !frames.is_multiple_of(2) || to == &clip.id)
             {
                 return Err(
@@ -851,13 +881,31 @@ impl Document {
                 });
             }
             EpisodeEdit::Move { id, index } => draft.move_to(&id, index)?,
-            EpisodeEdit::Dissolve { id, to, frames } => {
+            EpisodeEdit::Dissolve {
+                id,
+                to,
+                frames,
+                blend,
+            } => {
+                if frames.is_none() && blend.is_some() {
+                    return Err("Choose a blend mode only when setting a dissolve".into());
+                }
                 if frames.is_some() && draft.choices[draft.index(&to)?].locked {
                     return Err("Unlock the incoming choice before setting its dissolve".into());
                 }
                 let outgoing = draft.unlocked(&id)?;
                 if let Some(frames) = frames {
-                    outgoing.clip.transition = EpisodeTransition::CrossDissolve { to, frames };
+                    let current = match &outgoing.clip.transition {
+                        EpisodeTransition::CrossDissolve {
+                            to: next, blend, ..
+                        } if next == &to => *blend,
+                        _ => DissolveBlend::Encoded,
+                    };
+                    outgoing.clip.transition = EpisodeTransition::CrossDissolve {
+                        to,
+                        frames,
+                        blend: blend.unwrap_or(current),
+                    };
                 } else if matches!(&outgoing.clip.transition, EpisodeTransition::CrossDissolve { to: next, .. } if *next == to)
                 {
                     outgoing.clip.transition = EpisodeTransition::Cut;

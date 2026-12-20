@@ -4618,6 +4618,8 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 .episode-review-decision[data-decision="rejected"] { background: #4e303b; color: #ffc2d0; }
 .episode-review-lock { background: #50402b; color: #ffe0ab; }
 #video-episode-choices > li > .episode-actions { margin-block: .5rem .35rem; }
+#video-episode-choices [data-review-control="dissolve-blend"] { max-inline-size: 100%; }
+#video-episode-choices .episode-actions > small { flex-basis: 100%; }
 #video-episode-dialog summary { cursor: pointer; }
 #video-episode-dialog :is(#video-episode-proposal-panel, #video-episode-draft-details) {
   margin-block: .9rem .3rem;

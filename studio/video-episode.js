@@ -485,22 +485,37 @@ const EpisodeStudio = (() => {
       Object.assign(frames, {type:'number',min:'2',max:'60',step:'2',value:String(dissolve?.frames ?? 12),required:true,disabled})
       frames.dataset.reviewControl = 'dissolve-length'
       field.append(frames)
+      const profile = node('label','Dissolve blend')
+      const blend = node('select')
+      blend.dataset.reviewControl = 'dissolve-blend'
+      blend.disabled = disabled
+      for (const [value,label] of [['encoded','Encoded'],['linear_light','Linear light']]) {
+        const choice = node('option',label)
+        choice.value = value
+        blend.append(choice)
+      }
+      blend.value = dissolve?.blend ?? 'encoded'
+      profile.append(blend)
       const save = node('button','Save dissolve')
       save.type = 'submit'
       save.disabled = disabled || !next || next.locked
       save.dataset.reviewControl = 'save-dissolve'
-      editor.append(field, save)
+      editor.append(field, profile, save)
       if (dissolve) {
         editor.append(action('Remove dissolve', {action:'dissolve', id, to:dissolve.to, frames:null}, disabled))
       }
       editor.addEventListener('submit', event => {
         event.preventDefault()
         if (save.disabled || !next || !editor.reportValidity()) return
-        request({action:'edit',edit:{action:'dissolve',id,to:next.clip.id,frames:Number(frames.value)}})
+        request({action:'edit',edit:{action:'dissolve',id,to:next.clip.id,frames:Number(frames.value),blend:blend.value}})
       })
       if (next && next.clip.source.recording !== source.recording) {
         editor.append(node('span','Preview and render verify matching tagged SDR color for these recordings.'))
       }
+      const hint = node('small','Linear light blends matched, tagged SDR footage and reaches full incoming picture at the end boundary.')
+      hint.id = `episode-dissolve-blend-${id}`
+      blend.setAttribute('aria-describedby',hint.id)
+      editor.append(hint)
       item.append(editor)
     }
     return item

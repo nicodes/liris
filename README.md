@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2ceffee1ced252b1ba9a60b5e106fd4146bd38cdf8a9e46fd95b297bd00c3500 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bcf64593bf85abb2fed9849fafa19da15f82e0164c89551bc1125f3944ebdcd7 -->
 
 # Liris
 
@@ -503,6 +503,18 @@ liris video move-span edit.json camera --start 12 --if-revision 9
 ```
 
 Picture and recorder sources may start at different positions and have different durations. Linking preserves the current sound sample-for-sample. Moving and trimming use the original calibration phase, so at fractional frame rates a moved sample boundary can be one sample from the absolute frame rounding. Ordinary linked split stays sample-contiguous. Edits that require unavailable source frames or samples are refused. Unlink before changing the clip speed or exporting the pair as independent editable tracks in OTIO, FCPXML or Video AAF.
+
+### Choose how an episode dissolve blends color
+
+In **Video → Episode cut**, enter the centered dissolve length and choose **Encoded** or **Linear light**. Save the dissolve and apply the reviewed cut to update the approved episode.
+
+```text
+liris video edit-episode-choice edit.json --if-revision 7 --spec '{"action":"dissolve","id":"left","to":"right","frames":10,"blend":"linear_light"}'
+liris video apply-episode edit.json --if-revision 8
+liris video preview-episode-caption edit.json --if-revision 9 --frame 24 --burn false
+```
+
+Encoded keeps the existing gradual mix of encoded picture values and reaches full incoming on the final included frame. Linear light uses the verified sRGB or BT.709 transfer and reaches full incoming at the exclusive end. Both use the same centered edit, timing and sound. Linear light requires matching tagged square-pixel SDR recordings with BT.709 primaries. For compatible untagged material from one recording, choose Encoded. You can also normalize and verify the source color tags before attaching new copies. Episode graphics keep their existing alpha compositing after the picture blend.
 
 ### Leave a project note
 

@@ -105,6 +105,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     let examples = if verb == "edit-episode-choice" {
         vec![
             r#"liris video edit-episode-choice review.json --if-revision 3 --spec '{"action":"dissolve","id":"arrival","to":"room","frames":12}'"#.to_owned(),
+            r#"liris video edit-episode-choice review.json --if-revision 4 --spec '{"action":"dissolve","id":"arrival","to":"room","frames":12,"blend":"linear_light"}'"#.to_owned(),
             r#"liris video edit-episode-choice review.json --if-revision 4 --spec '{"action":"dissolve","id":"arrival","to":"room","frames":null}'"#.to_owned(),
             r#"liris video edit-episode-choice review.json --if-revision 6 --spec '{"action":"set_picture_hold","id":"arrival","hold":{"start_frame":8,"end_frame":24,"picture_frame":7}}'"#.to_owned(),
             r#"liris video edit-episode-choice review.json --if-revision 5 --media-root recordings --spec '{"action":"replace_source","id":"arrival","source":{"recording":"alternate","start_us":500000,"end_us":1500000}}'"#.to_owned(),
@@ -136,6 +137,15 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "arguments":[argument("project","project-file",true)],"options":options,"behavior":behavior,
         "examples":examples,
     });
+    if verb == "edit-episode-choice" {
+        description["dissolve"] = json!({
+            "action":"dissolve","id":"outgoing-choice","to":"incoming-choice","frames":"even 2..60 or null to clear",
+            "blend":["encoded","linear_light"],
+            "default":"Encoded for new dissolves. Omit to retain the current blend when editing the same pair.",
+            "timing":"Both modes retain the half-open centered interval, scene timing and audio. Encoded reaches full incoming on the last included frame. Linear light reaches it at the end boundary.",
+            "media":"Linear light needs verified matching tagged SDR with BT.709 primaries, square pixels, and sRGB or BT.709 transfer. Picture is opaque. Existing graphics are composited afterward.",
+        });
+    }
     if matches!(verb, "edit-episode-choice" | "apply-episode") {
         description["replacement"] = json!({
             "action":"replace_source",

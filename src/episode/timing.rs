@@ -216,7 +216,7 @@ fn resolve_dissolves(
 ) -> Result<Vec<ResolvedEpisodeDissolve>, String> {
     let mut result: Vec<ResolvedEpisodeDissolve> = Vec::new();
     for (index, left) in clips.iter().enumerate() {
-        let EpisodeTransition::CrossDissolve { to, frames } = &left.clip.transition else {
+        let EpisodeTransition::CrossDissolve { to, frames, blend } = &left.clip.transition else {
             continue;
         };
         let right = clips
@@ -306,6 +306,7 @@ fn resolve_dissolves(
             start_frame: start,
             cut_frame: cut,
             end_frame: end,
+            blend: *blend,
             outgoing_index: index,
         });
     }

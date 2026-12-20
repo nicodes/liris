@@ -76,6 +76,7 @@ fn specimen(protected: bool, dissolve: bool) -> Document {
                             EpisodeTransition::CrossDissolve {
                                 to: "detail".into(),
                                 frames: 4,
+                                blend: DissolveBlend::Encoded,
                             }
                         } else {
                             EpisodeTransition::Cut
@@ -557,4 +558,77 @@ fn picture_hold_protects_precise_half_open_source_ranges() {
     proposal.clips[0].picture_hold = hold(1, 4, 2);
     proposal.brief.protected = vec![moment(625_000, 687_500)];
     assert!(timing::resolve(&proposal.brief, proposal.clips.iter(), clock, recordings).is_ok());
+}
+
+#[test]
+fn dissolve_blend_is_backward_compatible_and_changes_only_on_apply() {
+    let legacy = json!({"kind":"cross_dissolve","to":"detail","frames":4});
+    let read: EpisodeTransition = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(read).unwrap(), legacy);
+    let mut doc = specimen(false, true);
+    let original = doc.resolve_episode_program().unwrap().unwrap();
+    assert_eq!(original.dissolves[0].blend, DissolveBlend::Encoded);
+    assert!(
+        serde_json::to_value(&original.dissolves[0])
+            .unwrap()
+            .get("blend")
+            .is_none()
+    );
+
+    mutate(
+        &mut doc,
+        4,
+        json!({"action":"dissolve","id":"arrival","to":"detail","frames":4,"blend":"linear_light"}),
+    )
+    .unwrap();
+    assert_eq!(
+        doc.resolve_episode_program().unwrap().unwrap().dissolves[0].blend,
+        DissolveBlend::Encoded
+    );
+    mutate(
+        &mut doc,
+        5,
+        json!({"action":"dissolve","id":"arrival","to":"detail","frames":4}),
+    )
+    .unwrap();
+    assert_eq!(
+        doc.resolve_episode_draft().unwrap().unwrap().dissolves[0].blend,
+        DissolveBlend::LinearLight
+    );
+    let roundtrip: Document = serde_json::from_slice(&serde_json::to_vec(&doc).unwrap()).unwrap();
+    assert_eq!(
+        roundtrip
+            .resolve_episode_draft()
+            .unwrap()
+            .unwrap()
+            .dissolves[0]
+            .blend,
+        DissolveBlend::LinearLight
+    );
+    mutate(&mut doc, 6, json!({"action":"apply"})).unwrap();
+    let current = doc.resolve_episode_program().unwrap().unwrap();
+    assert_eq!(
+        (current.frame_count, current.sample_count),
+        (original.frame_count, original.sample_count)
+    );
+    let (left, right) = (&original.dissolves[0], &current.dissolves[0]);
+    assert_eq!(
+        (left.start_frame, left.cut_frame, left.end_frame),
+        (right.start_frame, right.cut_frame, right.end_frame)
+    );
+    assert_eq!(right.blend, DissolveBlend::LinearLight);
+
+    let saved = serde_json::to_vec(&doc).unwrap();
+    assert!(mutate(&mut doc,7,json!({"action":"dissolve","id":"arrival","to":"detail","frames":null,"blend":"encoded"})).is_err());
+    assert_eq!(serde_json::to_vec(&doc).unwrap(), saved);
+    mutate(
+        &mut doc,
+        7,
+        json!({"action":"dissolve","id":"arrival","to":"detail","frames":4,"blend":"encoded"}),
+    )
+    .unwrap();
+    assert_eq!(
+        doc.resolve_episode_draft().unwrap().unwrap().dissolves[0].blend,
+        DissolveBlend::Encoded
+    );
 }

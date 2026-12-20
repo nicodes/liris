@@ -719,7 +719,8 @@ pub(super) fn help() -> Value {
         "actions":["read","pack","preview","apply","overrides","clear","export"],
         "workspace":"Canvas",
     });
-    help["episode"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode?revision=N","actions":["read","preview","edit"],"workflow":"Preview a proposal, save a draft, review its choices and apply the accepted program."});
+    help["episode"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode?revision=N","actions":["read","preview","edit"],"workflow":"Preview a proposal, save a draft, review its choices and apply the accepted program.",
+        "dissolve_blend":{"action":"dissolve","blend":["encoded","linear_light"],"default":"encoded","cli_describe":"liris video describe edit-episode-choice"}});
     help["speech"] = json!({"endpoint":"POST [PROJECT_PREFIX]/speech?revision=N","actions":["search","preview","correct","timing"],"cli_describe":"liris video describe check-transcript-timing"});
     help["episode_render"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode-render","actions":["queue","list","run","cancel","inspect","remove"],
         "workflow":"Queue by revision and local MP4 basename. Run or resume from verified originals and checkpoints. The master is published beside the project.",

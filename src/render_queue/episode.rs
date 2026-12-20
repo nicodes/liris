@@ -687,8 +687,15 @@ fn render(
         validate_dissolve_pair(&sources, dissolve, &program.clips, program.clock)?;
     }
     let dissolve_policy = format!("{EPISODE_VIDEO_POLICY}+centered-dissolve-v1");
+    let linear_dissolve_policy = format!("{dissolve_policy}+linear-light-exclusive-v1");
     let video_policy = if program.dissolves.is_empty() {
         EPISODE_VIDEO_POLICY
+    } else if program
+        .dissolves
+        .iter()
+        .any(|dissolve| dissolve.blend == crate::episode::DissolveBlend::LinearLight)
+    {
+        &linear_dissolve_policy
     } else {
         &dissolve_policy
     };
