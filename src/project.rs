@@ -3548,6 +3548,15 @@ impl ProjectFile {
                         "Editing timeline clip labels requires an expected revision".into(),
                     ));
                 }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::EditPhotoSmartAlbum { .. }))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Smart album editing requires an expected revision".into(),
+                    ));
+                }
                 if changes
                     .iter()
                     .any(|change| matches!(change, Change::EditPhotoCatalogFields { .. }))

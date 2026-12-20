@@ -27,7 +27,12 @@ pub use fields::{
 mod local_masks;
 mod optics;
 mod print_layout;
+mod smart_album;
 mod sync;
+pub use smart_album::{
+    PHOTO_MAX_SMART_ALBUMS, PHOTO_SMART_MAX_DEPTH, PHOTO_SMART_MAX_NODES, PHOTO_SMART_MAX_TEXT,
+    PhotoSmartAlbumEdit,
+};
 mod tone_curve;
 mod xmp;
 use super::dng;
@@ -288,6 +293,12 @@ pub(crate) struct PhotoLibrary {
     albums: Vec<Album>,
     #[serde(deserialize_with = "filters")]
     filters: Vec<SavedFilter>,
+    #[serde(
+        default,
+        deserialize_with = "smart_album::deserialize",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    smart_albums: Vec<smart_album::SmartAlbum>,
     #[serde(default, skip_serializing_if = "print_layout::PhotoPrints::is_empty")]
     print: print_layout::PhotoPrints,
 }
@@ -446,6 +457,7 @@ impl PhotoLibrary {
         self.photos.is_empty()
             && self.albums.is_empty()
             && self.filters.is_empty()
+            && self.smart_albums.is_empty()
             && self.print.is_empty()
     }
 
@@ -458,6 +470,7 @@ impl PhotoLibrary {
             self.albums.iter().map(|a| (a.id.as_str(), a.name.as_str())),
             "album",
         )?;
+        self.validate_smart_albums(&album_ids)?;
         check_records(
             self.filters
                 .iter()
@@ -543,7 +556,7 @@ impl PhotoLibrary {
         for filter in &self.filters {
             filter.query.validate()?;
             if let Some(album) = &filter.query.album
-                && !album_ids.contains(album.as_str())
+                && !self.has_album(album)
             {
                 return Err(format!(
                     "saved filter {:?} references missing album {album:?}",
@@ -623,7 +636,11 @@ impl Document {
     pub fn photos(&self, query: &PhotoQuery, filter: Option<&str>) -> Result<Value, String> {
         let photos = self.selected_photos(query, filter)?;
         let library = &self.photo_library;
-        Ok(json!({"photos":photos,"albums":library.albums,"filters":library.filters}))
+        let mut result = json!({"photos":photos,"albums":library.albums,"filters":library.filters});
+        if !library.smart_albums.is_empty() {
+            result["smart_albums"] = json!(library.smart_albums);
+        }
+        Ok(result)
     }
 
     pub(crate) fn photos_for_slides(
@@ -692,11 +709,7 @@ impl Document {
         let members = query
             .album
             .as_ref()
-            .map(|id| {
-                library
-                    .album_index(id)
-                    .map(|i| library.albums[i].photos.iter().collect::<HashSet<_>>())
-            })
+            .map(|id| library.selected_album_members(id))
             .transpose()?;
         let search = query.search.as_ref().map(|search| search.to_lowercase());
         Ok(library
@@ -704,7 +717,9 @@ impl Document {
             .iter()
             .filter(|photo| {
                 query.matches_metadata(photo)
-                    && members.as_ref().is_none_or(|ids| ids.contains(&photo.id))
+                    && members
+                        .as_ref()
+                        .is_none_or(|ids| ids.contains(photo.id.as_str()))
                     && search
                         .as_ref()
                         .is_none_or(|search| photo.name.to_lowercase().contains(search))
@@ -905,6 +920,9 @@ impl Document {
     }
 
     pub(crate) fn add_photo_album(&mut self, id: String, name: String) -> Result<(), String> {
+        if self.photo_library.smart_album_index(&id).is_ok() {
+            return Err(format!("Photo album {id:?} already exists."));
+        }
         let albums = &mut self.photo_library.albums;
         check_new(albums, "album", &id, &name, PHOTO_MAX_ALBUMS, |album| {
             &album.id
@@ -976,8 +994,10 @@ impl Document {
             |filter| &filter.id,
         )?;
         args.query.validate()?;
-        if let Some(album) = &args.query.album {
-            library.album_index(album)?;
+        if let Some(album) = &args.query.album
+            && !library.has_album(album)
+        {
+            return Err(format!("unknown photo album {album:?}"));
         }
         library.filters.push(SavedFilter {
             id: args.id,
@@ -1164,6 +1184,98 @@ mod tests {
             doc.asset_png(original).is_some(),
             "the raster layer retains its original for reset"
         );
+    }
+
+    #[test]
+    fn smart_album_membership_follows_metadata_and_saved_filters() {
+        let mut doc = Document::new(16, 12).unwrap();
+        let png = png();
+        let edit = json!({"action":"create","id":"review","name":"Reviewed keepers","rule":{
+            "kind":"all","rules":[{"kind":"any","rules":[
+                {"kind":"rating","op":"at-least","value":4},{"kind":"flag","value":"pick"}]},
+                {"kind":"not","rule":{"kind":"flag","value":"reject"}}
+            ]
+        }});
+        let change = json!({"op":"edit_photo_smart_album","edit":edit});
+        doc.edit(&[
+            add("cedar", "Cedar.png", &png),
+            add("dune", "Dune.png", &png),
+            add("harbor", "Harbor.png", &png),
+            add("pond", "Pond.png", &png),
+            json!({"op":"set_photo","id":"cedar","rating":5}),
+            json!({"op":"set_photo","id":"dune","flag":"pick"}),
+            json!({"op":"set_photo","id":"harbor","rating":4,"flag":"reject"}),
+        ])
+        .unwrap();
+        let before = doc.inspect();
+        assert_eq!(
+            doc.preview_edit(change.clone()).unwrap()["photo_ids"],
+            json!(["cedar", "dune"])
+        );
+        assert_eq!(doc.inspect(), before);
+        doc.edit(&[change]).unwrap();
+        let selected = query(json!({"album":"review"}));
+        assert_eq!(
+            ids(&doc.photos(&selected, None).unwrap()),
+            ["cedar", "dune"]
+        );
+        assert!(
+            doc.edit(&[json!({"op":"add_album","id":"review","name":"Duplicate"})])
+                .is_err()
+        );
+        doc.edit(&[
+            json!({"op":"set_photo","id":"cedar","rating":1}),
+            json!({"op":"save_filter","id":"picked","name":"Picked keepers","query":{"album":"review","flag":"pick"}}),
+        ]).unwrap();
+        assert_eq!(
+            doc.read_photo_smart_albums(Some("review")).unwrap()["album"]["photo_ids"],
+            json!(["dune"])
+        );
+        assert_eq!(
+            ids(&doc.photos(&PhotoQuery::default(), Some("picked")).unwrap()),
+            ["dune"]
+        );
+        let remove =
+            json!({"op":"edit_photo_smart_album","edit":{"action":"remove","id":"review"}});
+        assert!(
+            doc.preview_edit(remove.clone())
+                .unwrap_err()
+                .contains("used by saved filter")
+        );
+        assert!(doc.edit(std::slice::from_ref(&remove)).is_err());
+        doc.edit(&[json!({"op":"remove_filter","id":"picked"}), remove])
+            .unwrap();
+        assert!(doc.read_photo_smart_albums(Some("review")).is_err());
+    }
+
+    #[test]
+    fn smart_album_validates_zero_rating_text_and_tree_limits() {
+        let mut doc = Document::new(16, 12).unwrap();
+        let png = png();
+        doc.edit(&[add("dune", "Été.png", &png)]).unwrap();
+        let change = |rule| {
+            json!({"op":"edit_photo_smart_album","edit":{
+                "action":"create","id":"album","name":"Album","rule":rule
+            }})
+        };
+        let rule = json!({"kind":"all","rules":[{"kind":"text","field":"name","value":"ÉTÉ"},
+            {"kind":"rating","op":"exactly","value":0}]});
+        assert_eq!(
+            doc.preview_edit(change(rule)).unwrap()["photo_ids"],
+            json!(["dune"])
+        );
+        let leaf = json!({"kind":"flag","value":"pick"});
+        let too_deep = (0..6).fold(leaf.clone(), |rule, _| json!({"kind":"not","rule":rule}));
+        let too_many = json!({"kind":"any","rules":vec![leaf;32]});
+        for rule in [
+            too_deep,
+            too_many,
+            json!({"kind":"all","rules":[]}),
+            json!({"kind":"text","field":"name","value":" "}),
+            json!({"kind":"rating","op":"at-least","value":6}),
+        ] {
+            assert!(doc.preview_edit(change(rule)).is_err());
+        }
     }
 
     #[test]

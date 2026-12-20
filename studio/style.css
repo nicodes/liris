@@ -5467,3 +5467,40 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #photo-collection-review span {
   display: block;
 }
+
+#photo-smart-album-dialog {
+  box-sizing: border-box;
+  width: min(42rem, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+}
+#photo-smart-album-dialog label,
+.photo-smart-album-condition {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+}
+#photo-smart-album-dialog :is(fieldset, input, select) {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+}
+#photo-smart-album-dialog fieldset {
+  margin: 0.65rem 0;
+}
+.photo-smart-album-condition {
+  padding-block: 0.45rem;
+}
+.photo-smart-album-condition button {
+  justify-self: start;
+}
+.photo-smart-album-children {
+  margin-inline-start: 0.25rem;
+  padding-inline-start: 0.45rem;
+  border-inline-start: 1px solid currentColor;
+}
+#photo-smart-album-matches {
+  max-height: 9rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}

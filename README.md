@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 20eec89a80f90afbea32d71cf0d1a5e8911b0f3cc19e1f6f60de1c0a2c594a78 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: db751170fc34e9b8d4fa1e594d613d606a913acdc11940553ce517ef95f77bc8 -->
 
 # Liris
 
@@ -824,6 +824,19 @@ liris sculpt render-motion-sheet turn.json review.png --spec '{"camera":"Review"
 The inclusive frame range includes both endpoints. Short ranges use fewer samples to avoid duplicates. Choose material, shaded, or wireframe. The native renderer uses a transparent background and packs each evaluated cell without resizing it. The PNG and JSON are written without replacing existing files. Inspect renders the same sampled frames to calculate coverage and returns JSON without saving files.
 
 The JSON gives the zero-based frame, exact timestamp as a rational number of seconds, cell rectangle, and nonzero-alpha bounds within that cell. A blank tile has no nonzero-alpha pixels. A touched edge indicates possible cropping. The review supports up to 16 samples and 512 pixels per cell side, subject to the total sheet size limit.
+
+### Save a Photo smart album
+
+In **Photo → Photo library → Manage albums → Smart albums**, name an album and add conditions. Use **Match all** or **Match any** to group conditions, and **Exclude a condition** to negate a condition. Preview matches at the current revision, then save. Select the album in the library, slides or contact sheets. Membership updates when saved catalog fields change.
+
+```text
+liris photo preview-smart-album shoot.json --spec '{"action":"create","id":"keepers","name":"Reviewed keepers","rule":{"kind":"all","rules":[{"kind":"any","rules":[{"kind":"rating","op":"at-least","value":4},{"kind":"flag","value":"pick"}]},{"kind":"not","rule":{"kind":"flag","value":"reject"}}]}}' --if-revision 7
+liris photo edit-smart-album shoot.json --spec '{"action":"create","id":"keepers","name":"Reviewed keepers","rule":{"kind":"all","rules":[{"kind":"any","rules":[{"kind":"rating","op":"at-least","value":4},{"kind":"flag","value":"pick"}]},{"kind":"not","rule":{"kind":"flag","value":"reject"}}]}}' --if-revision 7
+liris photo read-smart-albums shoot.json keepers --if-revision 8
+liris photo photos shoot.json --album keepers
+```
+
+Use `update` with the same ID and the complete new rule and name, or `remove` with only the ID. A smart album referenced by a saved filter can be removed after that filter is removed. Removing an album keeps its photos. Rating 0 matches unrated items when used with the **Exactly** comparison. Text checks match case-insensitive substrings in the selected saved field. The catalog supports up to 32 smart albums, with up to six levels and 32 nodes per rule.
 
 ### Leave a project note
 

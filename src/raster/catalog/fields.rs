@@ -17,19 +17,19 @@ pub const PHOTO_FIELD_KEYWORD_LIMIT: usize = 60;
 #[serde(deny_unknown_fields)]
 pub(super) struct Editorial {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    title: Option<String>,
+    pub(super) title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    caption: Option<String>,
+    pub(super) caption: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    creator: Option<String>,
+    pub(super) creator: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    copyright: Option<String>,
+    pub(super) copyright: Option<String>,
     #[serde(
         default,
         deserialize_with = "keywords",
         skip_serializing_if = "Vec::is_empty"
     )]
-    keywords: Vec<String>,
+    pub(super) keywords: Vec<String>,
 }
 
 fn keywords<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {

@@ -168,6 +168,7 @@ impl Document {
                 return self.preview_stencil_mat(edit.clone());
             }
             Change::ApplyLayoutSuggestion(args) => return self.preview_layout_suggestion(args),
+            Change::EditPhotoSmartAlbum { edit } => return self.preview_photo_smart_album(edit),
             Change::EditPhotoDimensions {
                 edit: crate::PhotoDimensionEdit::PerspectiveCrop { crop },
             } => {

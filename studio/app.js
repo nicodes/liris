@@ -21688,6 +21688,8 @@ let photoLibrarySession
 const photoLibraryState=()=>doc?.photo_library ?? {photos:[],albums:[],filters:[]}
 const libraryPhoto=id=>photoLibraryState().photos.find(photo=>photo.id===id)
 const libraryAlbum=id=>photoLibraryState().albums.find(album=>album.id===id)
+const libraryQueryAlbums=()=>[...photoLibraryState().albums,...(photoLibraryState().smart_albums || [])]
+const libraryQueryAlbum=id=>libraryQueryAlbums().find(album=>album.id===id)
 const libraryFilter=id=>photoLibraryState().filters.find(filter=>filter.id===id)
 const libraryAsset=asset=>/^[a-f0-9]{64}$/.test(asset)?`${projectPrefix}/assets/${asset}.png`:''
 const libraryOptionMarkup=items=>items.map(([id,label])=>`<option value="${escape(id)}">${escape(label)}</option>`).join('')
@@ -23028,7 +23030,7 @@ function photoSlidesDialog() {
 function photoSlidesSource(source) {
   const [kind,...parts]=source.split(':')
   const id=parts.join(':')
-  if (kind==='album' && libraryAlbum(id)) return {album:id}
+  if (kind==='album' && libraryQueryAlbum(id)) return {album:id}
   if (kind==='filter' && libraryFilter(id)) return {filter:id}
   return source ? null : {}
 }
@@ -23065,7 +23067,7 @@ function photoSlideMarkup(plan,index) {
 function syncPhotoSlides() {
   const session=photoSlidesSession
   if (!session) return
-  const {albums,filters}=photoLibraryState()
+  const {filters}=photoLibraryState()
   const scope=photoSlidesSource(session.source)
   const busy=Boolean(session.exporting), revision=doc.revision
   if (session.revision!==revision) {
@@ -23073,7 +23075,7 @@ function syncPhotoSlides() {
     session.revision=revision
     session.message='The project changed. Preview the latest photos before downloading.'
   }
-  const options=[['','Whole library'],...albums.map(album=>['album:'+album.id,`Album · ${album.name}`]),
+  const options=[['','Whole library'],...libraryQueryAlbums().map(album=>['album:'+album.id,`${album.rule?'Smart album':'Album'} · ${album.name}`]),
     ...filters.map(filter=>['filter:'+filter.id,`Filter · ${filter.name}`])]
   if (!scope) options.push([session.source,'Source unavailable'])
   libraryOptions($('#photo-slides-source'),options,session.source)
@@ -23268,9 +23270,9 @@ function syncPhotoContact() {
     session.ids=session.ids.filter(id=>libraryPhoto(id))
     session.message='The project changed. Preview the latest photos before downloading.'
   }
-  const {photos,albums,filters}=photoLibraryState()
+  const {photos,filters}=photoLibraryState()
   const options=[['','Whole library'],['selected','Selected photos'],
-    ...albums.map(item=>['album:'+item.id,'Album · '+item.name]),
+    ...libraryQueryAlbums().map(item=>['album:'+item.id,(item.rule?'Smart album':'Album')+' · '+item.name]),
     ...filters.map(item=>['filter:'+item.id,'Filter · '+item.name])]
   if (!options.some(([value])=>value===source.value)) options.push([source.value,'Source unavailable'])
   libraryOptions(source,options,source.value)
@@ -23356,10 +23358,10 @@ function setupPhotoContact() {
   open.addEventListener('click',()=>{
     const library=photoLibrarySession
     if (mode!=='photo' || !library || library.draft || photoContactSession) return
-    const {albums,filters}=photoLibraryState()
+    const {filters}=photoLibraryState()
     const source=library.filter?'filter:'+library.filter:library.query.album?'album:'+library.query.album:''
     libraryOptions(photoContactField('source'),[['','Whole library'],['selected','Selected photos'],
-      ...albums.map(item=>['album:'+item.id,'Album · '+item.name]),
+      ...libraryQueryAlbums().map(item=>['album:'+item.id,(item.rule?'Smart album':'Album')+' · '+item.name]),
       ...filters.map(item=>['filter:'+item.id,'Filter · '+item.name])],source)
     photoContactField('paper').value='a4'
     photoContactField('orientation').value='portrait'
@@ -23475,6 +23477,7 @@ function photoLibraryDialog() {
         </details>
         <details id="photo-library-albums">
           <summary>Manage albums</summary>
+          <button type="button" id="photo-library-smart-open" aria-haspopup="dialog">Smart albums…</button>
           <label>Album<select id="photo-library-album-target"></select></label>
           <label>Album name<input id="photo-library-album-name" type="text" maxlength="320"></label>
           <div class="photo-library-actions">
@@ -23545,7 +23548,7 @@ function syncPhotoLibrary() {
   const pendingPhoto=draft?.kind==='photo', pendingCopy=draft?.kind==='copy', pendingAlbum=draft?.kind==='album', pendingFilter=draft?.kind==='filter'
   const blocked=allBlocked || Boolean(stale)
   const missing=Boolean(((pendingPhoto||pendingCopy)&&!libraryPhoto(draft.id)) || (pendingAlbum&&draft.id&&!libraryAlbum(draft.id))
-    || (pendingFilter&&draft.query.album&&!libraryAlbum(draft.query.album)))
+    || (pendingFilter&&draft.query.album&&!libraryQueryAlbum(draft.query.album)))
   if (!draft && !shown.some(photo=>photo.id===session.photo)) session.photo=shown[0]?.id ?? ''
   if (photoLibraryDownload?.session===session && session.photo!==photoLibraryDownload.id) {
     photoLibraryDownload.controller.abort()
@@ -23565,6 +23568,7 @@ function syncPhotoLibrary() {
   $('#photo-library-more').hidden=visible.length===shown.length
   $('#photo-library-slides-open').disabled=$('#photo-library-contact-open').disabled=allBlocked || Boolean(draft) || !photos.length
   $('#photo-library-print-open').disabled=allBlocked || Boolean(draft)
+  $('#photo-library-smart-open').disabled=allBlocked || Boolean(draft)
   $('#photo-library-choose').disabled=allBlocked || Boolean(draft && draft.kind!=='files') || photos.length>=128
   $('#photo-library-upload').hidden=draft?.kind!=='files'
   const additionalFiles=draft?.kind==='files'?draft.files.length-1:0
@@ -23575,7 +23579,7 @@ function syncPhotoLibrary() {
   $('#photo-library-raw-consent').checked=Boolean(raw && draft.consent)
   $('#photo-library-raw-consent').disabled=blocked
   $('#photo-library-import').disabled=blocked || Boolean(raw&&!draft.consent)
-  libraryOptions($('#photo-library-album'),[['','All albums'],...albums.map(item=>[item.id,item.name])],session.query.album ?? '')
+  libraryOptions($('#photo-library-album'),[['','All albums'],...libraryQueryAlbums().map(item=>[item.id,item.rule?`${item.name} (smart)`:item.name])],session.query.album ?? '')
   libraryOptions($('#photo-library-filter'),[['','Custom filters'],...filters.map(item=>[item.id,item.name])],session.filter)
   for (const control of $('#photo-library-dialog').querySelectorAll('.photo-library-query:not(#photo-library-meta .photo-library-query) :is(input,select)'))
     control.disabled=allBlocked || Boolean(draft)
@@ -23720,7 +23724,7 @@ function photoLibraryChanged() {
     session.filter=''
     session.message='The selected saved filter was removed.'
   }
-  if (session.query.album && !libraryAlbum(session.query.album)) {
+  if (session.query.album && !libraryQueryAlbum(session.query.album)) {
     delete session.query.album
     session.message='The selected album was removed.'
   }
@@ -23773,9 +23777,9 @@ async function commitPhotoLibrary(action) {
     }
     if (action==='save-album') {
       if (draft.id ? !libraryAlbum(draft.id) : albums.length>=64) return
-      change={op:draft.id?'set_album':'add_album',id:draft.id || makeLibraryId('album-',albums)(),name}
+      change={op:draft.id?'set_album':'add_album',id:draft.id || makeLibraryId('album-',libraryQueryAlbums())(),name}
     } else {
-      if (filters.length>=64 || draft.query.album && !libraryAlbum(draft.query.album)) return
+      if (filters.length>=64 || draft.query.album && !libraryQueryAlbum(draft.query.album)) return
       change={op:'save_filter',id:makeLibraryId('filter-',filters)(),name,query:draft.query}
     }
   } else if (!draft) {
@@ -23854,6 +23858,24 @@ function setupPhotoLibrary() {
   PhotoPrint.bind()
   PhotoLayerComps.bind()
   setupPhotoXmp()
+  PhotoSmartAlbums.setup({
+    context:()=>({photos:photoLibraryState().photos,albums:photoLibraryState().smart_albums || [],
+      selected:photoLibrarySession?.query.album,revision:doc?.revision,project:projectPrefix,
+      allowed:mode==='photo' && Boolean(photoLibrarySession)}),
+    newId:()=>makeLibraryId('smart-',libraryQueryAlbums())(),
+    apply:(edit,revision,onError)=>apply([{op:'edit_photo_smart_album',edit}],revision,onError),
+    refresh:reloadState,
+    notify:edit=>{
+      const session=photoLibrarySession
+      if (!session) return
+      if (edit.action!=='remove') {
+        session.query={album:edit.id}
+        session.filter=''
+      }
+      session.message=edit.action==='remove'?'Removed smart album.':'Saved smart album.'
+      photoLibraryChanged()
+    }
+  })
   PhotoCatalogFields.setup({
     context:()=>({photos:photoLibraryState().photos,source:photoLibrarySession?.photo,revision:doc?.revision,project:projectPrefix,allowed:mode==='photo'}),
     request:options=>request(projectPrefix+'/preview-catalog-fields',options),
@@ -37004,6 +37026,7 @@ function update(next) {
   photoDevelopmentChanged()
   syncPhotoXmp()
   PhotoCatalogSync.sync()
+  PhotoSmartAlbums.sync()
   PhotoCatalogFields.sync()
   PhotoCollectionExport.sync()
   syncPhotoSlides()

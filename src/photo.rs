@@ -11,6 +11,7 @@ pub(crate) mod library;
 pub(crate) mod print_layout;
 pub(crate) mod sidecar;
 pub(crate) mod slides;
+pub(crate) mod smart_albums;
 pub(crate) mod stack_modes;
 pub(crate) mod thumbnail;
 
@@ -85,6 +86,9 @@ pub(super) const VERBS: &[&str] = &[
     "place-photo",
     "develop",
     "preview-development",
+    "read-smart-albums",
+    "preview-smart-album",
+    "edit-smart-album",
     "preview-catalog-fields",
     "edit-catalog-fields",
     "preview-catalog-sync",

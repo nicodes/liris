@@ -60,6 +60,10 @@ pub use catalog::{
     PHOTO_MAX_LOCAL_COMPONENTS, PHOTO_MAX_LOCAL_MASKS, PHOTO_MAX_MASK_COMPONENTS,
     PHOTO_MAX_MASK_WORK, PhotoDevelopmentEdit, PhotoExportFormat, PhotoLocalMask,
 };
+pub use catalog::{
+    PHOTO_MAX_SMART_ALBUMS, PHOTO_SMART_MAX_DEPTH, PHOTO_SMART_MAX_NODES, PHOTO_SMART_MAX_TEXT,
+    PhotoSmartAlbumEdit,
+};
 pub use catalog::{PHOTO_MAX_TONE_POINTS, PhotoCatalogCropEdit, PhotoOpticsEdit, PhotoToneCurve};
 pub use catalog::{PHOTO_SYNC_MAX_TARGETS, PhotoCatalogSync};
 pub use catalog::{PHOTO_XMP_MAX_BYTES, PHOTO_XMP_MAX_TARGETS, PhotoXmpEdit, PhotoXmpScope};
