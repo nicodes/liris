@@ -424,6 +424,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| video::transcripts::describe(verb))
             .or_else(|| video::episode::describe(verb))
             .or_else(|| video::speech::describe(verb))
+            .or_else(|| video::episode_render::describe(verb))
     {
         return Ok(description);
     }
@@ -5342,6 +5343,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Video && video::episode::VERBS.contains(&input[0].as_str()) {
         return video::episode::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Video && video::episode_render::VERBS.contains(&input[0].as_str()) {
+        return video::episode_render::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Video && input[0] == "codec-status" {
         if input.len() != 1 {

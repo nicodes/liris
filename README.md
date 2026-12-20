@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1d01b8ad37f830beeb4ded031e405bc7c3a70fa32b39125284c6a76bf48ea76f -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2837dc822b62b9067ad4d7508c51795b44c1f1d864d5145493c6b4a25eefc640 -->
 
 # Liris
 
@@ -2966,6 +2966,21 @@ liris video read-episode speech.json
 ```
 
 Use `trim_speech` to adjust an existing choice by word IDs. Ordinary decision, move and lock actions work on the same draft. If recognition got a word wrong, `correct-transcript-word` changes the text while keeping the original media, timestamps and approved clip ranges.
+
+### Render an approved episode
+
+Open **Render episode** in Video. Choose a new MP4 filename beside the project. The queue uses the approved choices and the picture size, frame rate and original recordings from the saved project revision. Use even dimensions. Local FFmpeg and FFprobe must support seekable inputs, H.264 encoding and AAC audio.
+
+```text
+liris video queue-episode-render episode.json --filename crossing.mp4 --if-revision 6
+liris video list-episode-renders episode.json
+liris video run-episode-render episode.json JOB_ID --media-root ./recordings
+liris video inspect-episode-render episode.json JOB_ID
+```
+
+Replace `JOB_ID` with the returned `job.id`. A running job reports verified frame and sample counts. You can run `liris video cancel-episode-render episode.json JOB_ID` from another terminal, then repeat the same run command to resume. The completed MP4 appears after inspection. A cancelled job retains its checked work beside the project. Use `liris video remove-episode-render episode.json JOB_ID` to remove a finished or cancelled job and its local working files. This leaves an exported movie in place.
+
+Keep the originals available, even if you used proxies to choose the shots. Allow extra disk space for compressed picture chunks and uncompressed audio while the job runs. Edits made after queuing require a fresh job.
 
 ### Open a short QuickTime movie
 

@@ -1,0 +1,751 @@
+//! Checkpointed episode export. Only verified originals feed the master.
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::{JobState, lock, open_lock, private_dir, read, valid_id, write};
+use crate::{
+    CodecTools, Document, MAX_FILE_BYTES, ProjectFile,
+    codecs::episode::{EpisodeSource, MAX_CHUNK_BYTES, MAX_MASTER_BYTES, VideoChunk},
+    episode::EpisodeResolution,
+    recordings::RecordingRoot,
+};
+
+pub use crate::codecs::episode::EpisodeMediaInspection;
+
+const MAX_JOBS: usize = 16;
+const CHUNK_FRAMES: u32 = 120;
+const VERSION: u32 = 1;
+
+/// A pinned project's future audio mix, in contiguous 48 kHz stereo frames.
+pub trait EpisodePcmMix {
+    fn mix(&mut self, first_sample: u64, frames: &mut [[i16; 2]]) -> Result<(), String>;
+}
+
+/// Builds fresh state from the exact pinned project used by both render clocks.
+pub type EpisodePcmFactory = for<'a> fn(
+    &'a Document,
+    &'a EpisodeResolution,
+) -> Result<Option<Box<dyn EpisodePcmMix + 'a>>, String>;
+
+#[derive(Clone, Copy)]
+pub struct EpisodePcmPipeline {
+    /// Change this ID when the same saved document renders differently.
+    pub version: &'static str,
+    pub prepare: EpisodePcmFactory,
+}
+
+/// A pinned project's future graphics overlay in packed, straight-alpha RGBA.
+pub trait EpisodeRgbaOverlay {
+    fn write_frames(
+        &mut self,
+        first_frame: u32,
+        frame_count: u32,
+        width: u32,
+        height: u32,
+        output: &mut dyn Write,
+    ) -> Result<(), String>;
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EpisodeRenderJob {
+    pub id: String,
+    pub version: u32,
+    pub revision: u64,
+    pub snapshot_sha256: String,
+    pub filename: String,
+    pub status: JobState,
+    pub frames: u32,
+    pub frames_done: u32,
+    pub samples: u64,
+    pub samples_done: u64,
+    pub error: Option<String>,
+    pub inspection: Option<EpisodeMediaInspection>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct Fingerprint {
+    bytes: u64,
+    sha256: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Master {
+    artifact: Fingerprint,
+    inspection: EpisodeMediaInspection,
+    pcm_pipeline: String,
+}
+
+pub struct EpisodeRenderQueue {
+    root: PathBuf,
+    project_path: PathBuf,
+}
+
+impl EpisodeRenderQueue {
+    pub fn new(project: &Path) -> Result<Self, String> {
+        let project_path = fs::canonicalize(project).map_err(io_error)?;
+        let mut name = project_path
+            .file_name()
+            .ok_or("Choose a saved project")?
+            .to_os_string();
+        name.push(".liris-episodes");
+        let root = project_path.with_file_name(name);
+        Ok(Self { root, project_path })
+    }
+
+    fn root_exists(&self) -> Result<bool, String> {
+        match fs::symlink_metadata(&self.root) {
+            Ok(info) if info.is_dir() => Ok(true),
+            Ok(_) => Err("Episode queue path must be a local directory".into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(io_error(error)),
+        }
+    }
+
+    fn queue_lock(&self) -> Result<File, String> {
+        if !self.root_exists()? {
+            match private_dir(&self.root) {
+                Ok(()) => {}
+                Err(error)
+                    if error.kind() == io::ErrorKind::AlreadyExists && self.root_exists()? => {}
+                Err(error) => return Err(io_error(error)),
+            }
+        }
+        lock(&self.root.join("queue.lock"))
+    }
+
+    pub fn list(&self) -> Result<Vec<EpisodeRenderJob>, String> {
+        if !self.root_exists()? {
+            return Ok(Vec::new());
+        }
+        let mut jobs = Vec::new();
+        for item in fs::read_dir(&self.root).map_err(io_error)? {
+            let item = item.map_err(io_error)?;
+            let id = item.file_name();
+            let Some(id) = id.to_str().filter(|id| valid_id(id)) else {
+                continue;
+            };
+            if item.file_type().map_err(io_error)?.is_dir() && item.path().join("job.json").exists()
+            {
+                if jobs.len() >= MAX_JOBS {
+                    return Err("Episode render queue exceeds its job limit".into());
+                }
+                jobs.push(self.read(id)?);
+            }
+        }
+        jobs.sort_by(|a, b| a.revision.cmp(&b.revision).then_with(|| a.id.cmp(&b.id)));
+        Ok(jobs)
+    }
+
+    pub fn enqueue(&self, revision: u64, filename: &str) -> Result<EpisodeRenderJob, String> {
+        let destination = self.destination(filename)?;
+        let snapshot = ProjectFile::new(&self.project_path)
+            .read()
+            .map_err(|error| error.to_string())?;
+        if snapshot.revision != revision {
+            return Err(format!(
+                "Project revision conflict: current revision {}",
+                snapshot.revision
+            ));
+        }
+        let program = program(&snapshot.document)?;
+        let _guard = self.queue_lock()?;
+        let existing = self.list()?;
+        if existing.len() >= MAX_JOBS {
+            return Err("Episode queue is full. Remove an ended job.".into());
+        }
+        require_empty(&destination)?;
+        if existing
+            .iter()
+            .any(|job| job.filename.eq_ignore_ascii_case(filename))
+        {
+            return Err("An episode render job already uses that filename".into());
+        }
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let path = self.root.join(&id);
+        let data = serde_json::to_vec(&snapshot.document).map_err(json_error)?;
+        let job = EpisodeRenderJob {
+            id,
+            version: VERSION,
+            revision,
+            snapshot_sha256: format!("{:x}", Sha256::digest(&data)),
+            filename: filename.to_owned(),
+            status: JobState::Queued,
+            frames: program.frame_count,
+            frames_done: 0,
+            samples: program.sample_count,
+            samples_done: 0,
+            inspection: None,
+            error: None,
+        };
+        private_dir(&path).map_err(io_error)?;
+        if let Err(error) =
+            write(&path.join("snapshot.json"), &data, false).and_then(|()| save(&path, &job))
+        {
+            let _ = fs::remove_dir_all(path);
+            return Err(error);
+        }
+        Ok(job)
+    }
+
+    fn path(&self, id: &str) -> Result<PathBuf, String> {
+        if !valid_id(id) || !self.root_exists()? {
+            return Err("Unknown episode render job".into());
+        }
+        let path = self.root.join(id);
+        if !fs::symlink_metadata(&path).is_ok_and(|info| info.is_dir()) {
+            return Err("Unknown episode render job".into());
+        }
+        Ok(path)
+    }
+
+    pub fn read(&self, id: &str) -> Result<EpisodeRenderJob, String> {
+        load(&self.path(id)?, id)
+    }
+
+    pub fn inspect(&self, id: &str) -> Result<EpisodeRenderJob, String> {
+        let folder = self.path(id)?;
+        let job = load(&folder, id)?;
+        if job.status == JobState::Done {
+            let master: Master = serde_json::from_slice(&read(&folder.join("master.json"), 8192)?)
+                .map_err(json_error)?;
+            let destination = self.destination(&job.filename)?;
+            if fingerprint(&destination, MAX_MASTER_BYTES, &mut || false)
+                .ok()
+                .as_ref()
+                != Some(&master.artifact)
+            {
+                return Err("Published episode is missing or its bytes have changed".into());
+            }
+        }
+        Ok(job)
+    }
+
+    pub fn cancel(&self, id: &str) -> Result<EpisodeRenderJob, String> {
+        let path = self.path(id)?;
+        let _state = lock(&path.join("state.lock"))?;
+        let mut job = load(&path, id)?;
+        match job.status {
+            JobState::Queued => job.status = JobState::Cancelled,
+            JobState::Running => {
+                let marker = path.join("cancel");
+                if !marker.exists() {
+                    write(&marker, b"", false)?;
+                }
+                job.status = JobState::Cancelling;
+            }
+            _ => return Ok(job),
+        }
+        save(&path, &job)?;
+        Ok(job)
+    }
+
+    pub fn run(&self, id: &str, root: &RecordingRoot) -> Result<EpisodeRenderJob, String> {
+        self.run_with_pcm(id, root, None)
+    }
+
+    pub fn run_with_pcm(
+        &self,
+        id: &str,
+        root: &RecordingRoot,
+        pipeline: Option<EpisodePcmPipeline>,
+    ) -> Result<EpisodeRenderJob, String> {
+        let worker = self.worker()?;
+        let (path, job) = self.begin(id)?;
+        self.run_worker(path, job, root, worker, pipeline)
+    }
+
+    pub fn start(self, id: String, root: RecordingRoot) -> Result<EpisodeRenderJob, String> {
+        self.start_with_pcm(id, root, None)
+    }
+
+    pub fn start_with_pcm(
+        self,
+        id: String,
+        root: RecordingRoot,
+        pipeline: Option<EpisodePcmPipeline>,
+    ) -> Result<EpisodeRenderJob, String> {
+        let worker = self.worker()?;
+        let (path, job) = self.begin(&id)?;
+        if job.status == JobState::Done {
+            return Ok(job);
+        }
+        let response = job.clone();
+        let status_path = path.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("liris-episode-render".into())
+            .spawn(move || {
+                let _ = self.run_worker(path, job, &root, worker, pipeline);
+            })
+        {
+            let _state = lock(&status_path.join("state.lock"))?;
+            let mut job = load(&status_path, &id)?;
+            job.status = JobState::Failed;
+            job.error = Some(io_error(error));
+            save(&status_path, &job)?;
+            return Ok(job);
+        }
+        Ok(response)
+    }
+
+    fn worker(&self) -> Result<File, String> {
+        let worker = open_lock(&self.root.join("worker.lock"))?;
+        worker
+            .try_lock()
+            .map_err(|_| "This project already has an episode render worker")?;
+        Ok(worker)
+    }
+
+    fn begin(&self, id: &str) -> Result<(PathBuf, EpisodeRenderJob), String> {
+        let path = self.path(id)?;
+        let _state = lock(&path.join("state.lock"))?;
+        let mut job = load(&path, id)?;
+        if job.status != JobState::Done {
+            remove_file(&path.join("cancel"))?;
+            job.status = JobState::Running;
+            job.error = None;
+            job.frames_done = 0;
+            job.samples_done = 0;
+            save(&path, &job)?;
+        }
+        Ok((path, job))
+    }
+
+    fn run_worker(
+        &self,
+        path: PathBuf,
+        mut job: EpisodeRenderJob,
+        root: &RecordingRoot,
+        _worker: File,
+        pipeline: Option<EpisodePcmPipeline>,
+    ) -> Result<EpisodeRenderJob, String> {
+        if job.status == JobState::Done {
+            return Ok(job);
+        }
+        let cancelled = || path.join("cancel").exists();
+        let rendered = render(&path, &mut job, root, pipeline, cancelled);
+        let _state = lock(&path.join("state.lock"))?;
+        if cancelled() {
+            job.status = JobState::Cancelled;
+        } else {
+            let completed = rendered.and_then(|master| {
+                let stage = path.join("master.mp4");
+                let destination = self.destination(&job.filename)?;
+                match fs::hard_link(&stage, &destination) {
+                    Ok(()) => {}
+                    Err(error)
+                        if error.kind() == io::ErrorKind::AlreadyExists
+                            && fingerprint(&destination, MAX_MASTER_BYTES, &mut || false)
+                                .ok()
+                                .as_ref()
+                                == Some(&master.artifact) => {}
+                    Err(error) => {
+                        return Err(format!(
+                            "Cannot publish episode without replacing the destination: {error}"
+                        ));
+                    }
+                }
+                Ok(master.inspection)
+            });
+            match completed {
+                Ok(inspection) => {
+                    job.status = JobState::Done;
+                    job.inspection = Some(inspection);
+                }
+                Err(error) => {
+                    job.status = JobState::Failed;
+                    job.error = Some(error);
+                }
+            }
+        }
+        save(&path, &job)?;
+        Ok(job)
+    }
+
+    pub fn remove(&self, id: &str) -> Result<(), String> {
+        let _queue = self.queue_lock()?;
+        let path = self.path(id)?;
+        let worker = open_lock(&self.root.join("worker.lock"))?;
+        worker
+            .try_lock()
+            .map_err(|_| "Wait for the episode worker to finish before removing jobs")?;
+        let state = lock(&path.join("state.lock"))?;
+        let job = load(&path, id)?;
+        if matches!(
+            job.status,
+            JobState::Queued | JobState::Running | JobState::Cancelling
+        ) {
+            return Err("Cancel the episode render before removing its job".into());
+        }
+        let retired = self.root.join(format!("removed-{id}"));
+        fs::rename(path, &retired).map_err(io_error)?;
+        drop(state);
+        fs::remove_dir_all(retired).map_err(io_error)
+    }
+
+    fn destination(&self, filename: &str) -> Result<PathBuf, String> {
+        let stem = filename
+            .strip_suffix(".mp4")
+            .ok_or("Use a plain .mp4 filename")?;
+        if stem.is_empty()
+            || filename.len() > 96
+            || !stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(
+                "Use a filename with letters, numbers, dashes or underscores and a .mp4 extension"
+                    .into(),
+            );
+        }
+        Ok(self.project_path.with_file_name(filename))
+    }
+}
+
+fn program(document: &Document) -> Result<EpisodeResolution, String> {
+    let program = document
+        .resolve_episode_program()?
+        .ok_or("Apply an approved episode program before rendering")?;
+    let [width, height] = size(document)?;
+    if program
+        .sample_count
+        .checked_mul(4)
+        .is_none_or(|bytes| bytes > MAX_MASTER_BYTES)
+        || u64::from(width) * u64::from(height) > 33_554_432
+    {
+        return Err("Episode exceeds the render dimensions or audio byte limit".into());
+    }
+    Ok(program)
+}
+
+fn size(document: &Document) -> Result<[u32; 2], String> {
+    let values = [document.width, document.height];
+    if values
+        .iter()
+        .any(|value| !(2.0..=7680.0).contains(value) || value % 2.0 != 0.0)
+    {
+        return Err(
+            "Episode H.264 export needs even whole document dimensions from 2 to 7680 pixels"
+                .into(),
+        );
+    }
+    Ok(values.map(|value| value as u32))
+}
+
+fn render(
+    folder: &Path,
+    job: &mut EpisodeRenderJob,
+    root: &RecordingRoot,
+    pipeline: Option<EpisodePcmPipeline>,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<Master, String> {
+    let snapshot = read(&folder.join("snapshot.json"), MAX_FILE_BYTES)?;
+    if format!("{:x}", Sha256::digest(&snapshot)) != job.snapshot_sha256 {
+        return Err("Episode snapshot changed after enqueue".into());
+    }
+    let document: Document = serde_json::from_slice(&snapshot).map_err(json_error)?;
+    let program = program(&document)?;
+    let size = size(&document)?;
+    if program.frame_count != job.frames || program.sample_count != job.samples {
+        return Err("Episode snapshot duration does not match the queued job".into());
+    }
+    let tools = CodecTools::discover()?;
+    let mut sources = BTreeMap::new();
+    for clip in &program.clips {
+        let id = &clip.clip.source.recording;
+        if !sources.contains_key(id) {
+            check_cancel(&mut cancelled)?;
+            sources.insert(
+                id,
+                EpisodeSource::open(root, document.recording(id)?, &tools, &mut cancelled)?,
+            );
+        }
+    }
+    let master_path = folder.join("master.mp4");
+    let master_receipt = folder.join("master.json");
+    let pcm_pipeline = pipeline.map_or("original-only-v1", |pipeline| pipeline.version);
+    if let Ok(prior) = read(&master_receipt, 8192)
+        .and_then(|bytes| serde_json::from_slice::<Master>(&bytes).map_err(json_error))
+        && prior.pcm_pipeline == pcm_pipeline
+        && fingerprint(&master_path, MAX_MASTER_BYTES, &mut cancelled)
+            .ok()
+            .as_ref()
+            == Some(&prior.artifact)
+    {
+        for source in sources.values() {
+            source.check()?;
+        }
+        job.frames_done = job.frames;
+        job.samples_done = job.samples;
+        return Ok(prior);
+    }
+    remove_file(&master_path)?;
+    remove_file(&master_receipt)?;
+    let mut mix = pipeline
+        .map(|p| (p.prepare)(&document, &program))
+        .transpose()?
+        .flatten();
+    let wave = folder.join("episode.pcm");
+    remove_file(&wave)?;
+    let mut pcm = File::options()
+        .create_new(true)
+        .write(true)
+        .open(&wave)
+        .map_err(io_error)?;
+    let mut playlist = String::from("ffconcat version 1.0\n");
+    let mut previous = None;
+    for (index, clip) in program.clips.iter().enumerate() {
+        let source = sources
+            .get_mut(&clip.clip.source.recording)
+            .expect("pinned episode source");
+        let mut start = clip.start_frame;
+        while start < clip.end_frame {
+            check_cancel(&mut cancelled)?;
+            let end = (start + CHUNK_FRAMES).min(clip.end_frame);
+            let filename = format!("picture-{start:07}-{end:07}.mp4");
+            checkpoint(
+                folder,
+                &filename,
+                MAX_CHUNK_BYTES,
+                &mut cancelled,
+                |output, cancel| {
+                    tools.render_episode_video(
+                        source,
+                        VideoChunk {
+                            clip,
+                            previous,
+                            final_clip: index + 1 == program.clips.len(),
+                            clock: program.clock,
+                            frames: start..end,
+                            size,
+                        },
+                        output,
+                        cancel,
+                    )
+                },
+            )?;
+            playlist.push_str(&format!("file {filename}\n"));
+            job.frames_done = end;
+            progress(folder, job, &mut cancelled)?;
+            start = end;
+        }
+        let filename = format!("audio-{index:04}.pcm");
+        let length = (clip.end_sample - clip.start_sample) * 4;
+        checkpoint(
+            folder,
+            &filename,
+            length,
+            &mut cancelled,
+            |output, cancel| tools.render_episode_audio(source, clip, output, cancel),
+        )?;
+        copy_pcm(
+            &folder.join(filename),
+            &mut pcm,
+            clip.start_sample,
+            length,
+            &mut mix,
+            &mut cancelled,
+        )?;
+        job.samples_done = clip.end_sample;
+        progress(folder, job, &mut cancelled)?;
+        previous = Some(clip.clip.transition);
+    }
+    pcm.sync_all().map_err(io_error)?;
+    drop(pcm);
+    let playlist_path = folder.join("picture.ffconcat");
+    write(&playlist_path, playlist.as_bytes(), true)?;
+    let inspection = tools.mux_episode(
+        &program,
+        &playlist_path,
+        &wave,
+        &master_path,
+        &mut cancelled,
+    )?;
+    for source in sources.values() {
+        source.check()?;
+    }
+    File::open(&master_path)
+        .and_then(|file| file.sync_all())
+        .map_err(io_error)?;
+    let artifact = fingerprint(&master_path, MAX_MASTER_BYTES, &mut cancelled)?;
+    let master = Master {
+        artifact,
+        inspection,
+        pcm_pipeline: pcm_pipeline.to_owned(),
+    };
+    write(
+        &master_receipt,
+        &serde_json::to_vec(&master).map_err(json_error)?,
+        false,
+    )?;
+    remove_file(&wave)?;
+    Ok(master)
+}
+
+fn checkpoint<C: FnMut() -> bool>(
+    folder: &Path,
+    name: &str,
+    limit: u64,
+    cancelled: &mut C,
+    build: impl FnOnce(&Path, &mut C) -> Result<(), String>,
+) -> Result<(), String> {
+    let output = folder.join(name);
+    let receipt = folder.join(format!("{name}.json"));
+    if let Ok(prior) = read(&receipt, 8192)
+        .and_then(|bytes| serde_json::from_slice::<Fingerprint>(&bytes).map_err(json_error))
+        && fingerprint(&output, limit, cancelled).ok().as_ref() == Some(&prior)
+    {
+        return Ok(());
+    }
+    check_cancel(cancelled)?;
+    remove_file(&output)?;
+    remove_file(&receipt)?;
+    build(&output, cancelled)?;
+    check_cancel(cancelled)?;
+    File::open(&output)
+        .and_then(|file| file.sync_all())
+        .map_err(io_error)?;
+    let artifact = fingerprint(&output, limit, cancelled)?;
+    write(
+        &receipt,
+        &serde_json::to_vec(&artifact).map_err(json_error)?,
+        false,
+    )
+}
+
+fn copy_pcm(
+    path: &Path,
+    output: &mut File,
+    first_sample: u64,
+    length: u64,
+    mix: &mut Option<Box<dyn EpisodePcmMix + '_>>,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(), String> {
+    let mut input = File::open(path).map_err(io_error)?;
+    if input.metadata().map_err(io_error)?.len() != length {
+        return Err("Episode audio checkpoint does not cover its sample range".into());
+    }
+    let mut buffer = [0; 64 * 1024];
+    let mut stereo = [[0i16; 2]; 16 * 1024];
+    let mut remaining = length;
+    while remaining != 0 {
+        check_cancel(cancelled)?;
+        let count = remaining.min(buffer.len() as u64) as usize;
+        input.read_exact(&mut buffer[..count]).map_err(io_error)?;
+        if let Some(mix) = mix {
+            let frames = &mut stereo[..count / 4];
+            for (frame, bytes) in frames.iter_mut().zip(buffer[..count].chunks_exact(4)) {
+                *frame = [
+                    i16::from_le_bytes([bytes[0], bytes[1]]),
+                    i16::from_le_bytes([bytes[2], bytes[3]]),
+                ];
+            }
+            mix.mix(first_sample + (length - remaining) / 4, frames)?;
+            for (frame, bytes) in frames.iter().zip(buffer[..count].chunks_exact_mut(4)) {
+                bytes[..2].copy_from_slice(&frame[0].to_le_bytes());
+                bytes[2..].copy_from_slice(&frame[1].to_le_bytes());
+            }
+        }
+        output.write_all(&buffer[..count]).map_err(io_error)?;
+        remaining -= count as u64;
+    }
+    Ok(())
+}
+
+fn fingerprint(
+    path: &Path,
+    limit: u64,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<Fingerprint, String> {
+    let info = fs::symlink_metadata(path).map_err(io_error)?;
+    if !info.is_file() || info.len() > limit {
+        return Err("Invalid or oversized episode artifact".into());
+    }
+    let mut input = File::open(path)
+        .map_err(io_error)?
+        .take(limit.saturating_add(1));
+    let mut buffer = [0; 64 * 1024];
+    let mut digest = Sha256::new();
+    let mut bytes = 0;
+    loop {
+        check_cancel(cancelled)?;
+        let count = input.read(&mut buffer).map_err(io_error)?;
+        if count == 0 {
+            break;
+        }
+        bytes += count as u64;
+        digest.update(&buffer[..count]);
+    }
+    if bytes > limit || bytes != info.len() {
+        return Err("Episode artifact changed while verifying it".into());
+    }
+    Ok(Fingerprint {
+        bytes,
+        sha256: format!("{:x}", digest.finalize()),
+    })
+}
+
+fn check_cancel(cancelled: &mut impl FnMut() -> bool) -> Result<(), String> {
+    if cancelled() {
+        Err("Episode render cancelled".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn progress(
+    path: &Path,
+    job: &EpisodeRenderJob,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(), String> {
+    let _guard = lock(&path.join("state.lock"))?;
+    check_cancel(cancelled)?;
+    save(path, job)
+}
+
+fn load(path: &Path, id: &str) -> Result<EpisodeRenderJob, String> {
+    let job: EpisodeRenderJob =
+        serde_json::from_slice(&read(&path.join("job.json"), 8192)?).map_err(json_error)?;
+    if job.id != id || job.version != VERSION {
+        return Err("Episode job identity or version does not match".into());
+    }
+    Ok(job)
+}
+
+fn save(path: &Path, job: &EpisodeRenderJob) -> Result<(), String> {
+    write(
+        &path.join("job.json"),
+        &serde_json::to_vec(job).map_err(json_error)?,
+        true,
+    )
+}
+
+fn remove_file(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error(error)),
+    }
+}
+
+fn require_empty(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Err("Episode destination already exists".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error(error)),
+    }
+}
+
+fn json_error(error: serde_json::Error) -> String {
+    error.to_string()
+}
+fn io_error(error: io::Error) -> String {
+    format!("Episode render I/O: {error}")
+}

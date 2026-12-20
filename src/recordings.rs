@@ -9,6 +9,7 @@ pub use preview::{
     RECORDING_PREVIEW_MAX_MS, RECORDING_PREVIEW_RATE, RecordingPicture, RecordingReader,
     RecordingSound, RecordingTime,
 };
+pub(crate) use root::same_file as same_recording_file;
 pub use root::{RecordingFolderEntry, RecordingRoot};
 
 use std::{
@@ -333,7 +334,7 @@ impl RecordingRoot {
             .map(|(file, _)| file)
     }
 
-    pub(super) fn open_verified_with_stamp(
+    pub(crate) fn open_verified_with_stamp(
         &self,
         source: &RecordingSource,
         mut cancelled: impl FnMut() -> bool,

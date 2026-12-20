@@ -20,7 +20,7 @@ const WIDTH: u32 = 640;
 const HEIGHT: u32 = 360;
 
 impl CodecTools {
-    fn recording_decoder(&self, seek_us: Option<i64>) -> Command {
+    pub(super) fn recording_decoder(&self, seek_us: Option<i64>) -> Command {
         let mut command = self.ffmpeg();
         command.args(["-copyts", "-xerror"]);
         if let Some(seek_us) = seek_us {

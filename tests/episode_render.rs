@@ -1,0 +1,206 @@
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+};
+
+use serde_json::{Value, json};
+
+struct Project(PathBuf);
+
+impl Project {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("episode-render-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        Self(root)
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_liris"))
+            .current_dir(&self.0)
+            .env("LIRIS_MEDIA_ROOT", &self.0)
+            .env("LIRIS_PREFERENCES_FILE", self.0.join("preferences.json"))
+            .arg("video")
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn ok(&self, args: &[&str]) -> Value {
+        serde_json::from_slice(&successful(self.run(args))).unwrap()
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn successful(output: Output) -> Vec<u8> {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+#[test]
+fn episode_render_resumes_verified_originals_without_replacing_output() {
+    let Some(ffmpeg) =
+        std::env::var_os("LIRIS_FFMPEG").filter(|_| liris::CodecTools::discover().is_ok())
+    else {
+        eprintln!("Episode render requires the optional local FFmpeg environment");
+        return;
+    };
+    let workspace = Project::new();
+    for (name, color, tone) in [
+        ("first.mov", "red", "0.6*sin(2*PI*330*t)|0"),
+        ("last.mov", "blue", "0|0.6*sin(2*PI*440*t)"),
+    ] {
+        let picture = format!("color={color}:s=64x32:r=30000/1001");
+        let sound = format!("aevalsrc={tone}:s=48000");
+        successful(
+            Command::new(&ffmpeg)
+                .current_dir(&workspace.0)
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &picture,
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &sound,
+                    "-t",
+                    "3",
+                    "-c:v",
+                    "libx264",
+                    "-threads:v",
+                    "1",
+                    "-video_track_timescale",
+                    "30000",
+                    "-c:a",
+                    "pcm_s16le",
+                    name,
+                ])
+                .output()
+                .unwrap(),
+        );
+    }
+    let project = "review.json";
+    workspace.ok(&["new", project, "--width", "64", "--height", "32"]);
+    workspace.ok(&[
+        "set-timeline",
+        project,
+        "--fps",
+        "30000/1001",
+        "--frames",
+        "80",
+    ]);
+    workspace.ok(&[
+        "attach-recording",
+        project,
+        "first.mov",
+        "--if-revision",
+        "1",
+    ]);
+    let sources = workspace.ok(&[
+        "attach-recording",
+        project,
+        "last.mov",
+        "--if-revision",
+        "2",
+    ]);
+    let proposal = json!({
+        "brief":{"audience":"After-hours guests","target_duration_us":2_002_000},
+        "clips":[
+            {"id":"arrival","source":{"recording":sources["recordings"][0]["id"],"start_us":0,"end_us":1_001_000},
+                "reason":"Establish the entrance","transition":{"kind":"dip_to_black","duration_us":200_000}},
+            {"id":"room","source":{"recording":sources["recordings"][1]["id"],"start_us":101_003,"end_us":1_602_503},
+                "reason":"Reveal the room","speed":{"numerator":3,"denominator":2}},
+        ],
+    });
+    workspace.ok(&[
+        "save-episode-draft",
+        project,
+        "--spec",
+        &proposal.to_string(),
+        "--if-revision",
+        "3",
+    ]);
+    for (id, revision) in [("arrival", "4"), ("room", "5")] {
+        let decision = json!({"action":"decide","id":id,"decision":"accepted"}).to_string();
+        workspace.ok(&[
+            "edit-episode-choice",
+            project,
+            "--spec",
+            &decision,
+            "--if-revision",
+            revision,
+        ]);
+    }
+    workspace.ok(&["apply-episode", project, "--if-revision", "6"]);
+    let job = workspace.ok(&[
+        "queue-episode-render",
+        project,
+        "--filename",
+        "master.mp4",
+        "--if-revision",
+        "7",
+    ]);
+    let id = job["job"]["id"].as_str().unwrap();
+    let source = workspace.0.join("last.mov");
+    let moved = workspace.0.join("moved.mov");
+    fs::rename(&source, &moved).unwrap();
+    let failed = workspace.ok(&["run-episode-render", project, id]);
+    assert_eq!(failed["job"]["status"], "failed");
+    assert!(failed["job"]["error"].as_str().unwrap().contains("missing"));
+    let destination = workspace.0.join("master.mp4");
+    assert!(!destination.exists());
+    fs::rename(moved, source).unwrap();
+    workspace.ok(&[
+        "create",
+        project,
+        "rectangle",
+        "newer-title",
+        "--x",
+        "2",
+        "--y",
+        "3",
+        "--width",
+        "4",
+        "--height",
+        "5",
+    ]);
+    let rendered = workspace.ok(&["run-episode-render", project, id]);
+    let job = &rendered["job"];
+    assert_eq!(job["status"], "done", "{job}");
+    assert_eq!(job["revision"], 7);
+    assert_eq!(job["inspection"]["frames"], 60);
+    assert_eq!(job["inspection"]["samples"], 96_096);
+    assert_eq!(job["inspection"]["audio_channels"], 2);
+    let inspect = workspace.ok(&["inspect-episode-render", project, id]);
+    assert_eq!(inspect["job"], *job);
+    let bytes = fs::read(&destination).unwrap();
+    assert_eq!(&bytes[4..8], b"ftyp");
+    assert!(
+        !workspace
+            .run(&[
+                "queue-episode-render",
+                project,
+                "--filename",
+                "master.mp4",
+                "--if-revision",
+                "8"
+            ])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(&destination).unwrap(), bytes);
+    workspace.ok(&["remove-episode-render", project, id]);
+    assert_eq!(fs::read(destination).unwrap(), bytes);
+}

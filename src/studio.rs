@@ -628,6 +628,7 @@ pub(super) fn help() -> Value {
     });
     help["episode"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode?revision=N","actions":["read","preview","edit"],"workflow":"Preview a proposal, save a draft, review its choices and apply the accepted program."});
     help["speech"] = json!({"endpoint":"POST [PROJECT_PREFIX]/speech?revision=N","actions":["search","preview","correct"],"cli_describe":"liris video describe preview-speech-range"});
+    help["episode_render"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode-render","actions":["queue","list","run","cancel","inspect","remove"],"workflow":"Queue by revision and local MP4 basename. Run or resume from verified originals and checkpoints. The master is published beside the project."});
     help["multicam"] = json!({
         "read":"GET [PROJECT_PREFIX]/state",
         "preview":"GET [PROJECT_PREFIX]/multicam.png?revision=N&frame=N[&angle=SOURCE_LAYER_ID]",
@@ -3778,6 +3779,7 @@ enum Post {
         download: bool,
     },
     RenderQueue(Option<String>),
+    EpisodeRender(Option<String>),
     Aaf(aaf::Request),
     AnimationExchange(animation_exchange::Request),
     New,
@@ -3985,6 +3987,14 @@ impl Post {
                 project.map(str::to_owned),
                 required_revision(query, "Transcript selections")?,
             ));
+        }
+        if endpoint == "episode-render" {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Episode render operations take JSON options",
+                ));
+            }
+            return Ok(Self::EpisodeRender(project.map(str::to_owned)));
         }
         if let Some(request) = asset_links::Request::parse(project, endpoint, query) {
             return request.map(Self::AssetLink);
@@ -6553,6 +6563,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/video-episode.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/video-episode-render.js" => (
+            include_bytes!("../studio/video-episode-render.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/video-captions.js" => (
             include_bytes!("../studio/video-captions.js"),
             "text/javascript; charset=utf-8",
@@ -6819,6 +6833,7 @@ where
         ),
         Post::New => (JSON, NEW_LIMIT, "Expected new project details"),
         Post::RenderQueue(_) => (JSON, 4096, "Expected a render queue action"),
+        Post::EpisodeRender(_) => (JSON, 4096, "Expected an episode render action"),
         Post::Recordings(..) => (JSON, 8192, "Expected a recording browser operation"),
         Post::RecordingPreview(..) => (JSON, 4096, "Expected bounded recording preview options"),
         Post::RecordingProxy(..) => (JSON, 2048, "Expected a recording proxy operation"),

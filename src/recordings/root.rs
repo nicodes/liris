@@ -199,7 +199,7 @@ fn scan_limit() -> io::Error {
     )
 }
 
-pub(super) fn same_file(before: &Metadata, after: &Metadata) -> bool {
+pub(crate) fn same_file(before: &Metadata, after: &Metadata) -> bool {
     if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
         return false;
     }

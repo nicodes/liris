@@ -124,6 +124,14 @@ impl CodecTools {
     }
 
     pub(crate) fn probe_recording(&self, file: &File) -> Result<Metadata, String> {
+        self.probe_recording_cancellable(file, &mut || false)
+    }
+
+    pub(crate) fn probe_recording_cancellable(
+        &self,
+        file: &File,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Metadata, String> {
         let scratch = Scratch::new()?;
         let report = scratch.path("recording.json");
         let mut command = self.ffprobe();
@@ -149,7 +157,7 @@ impl CodecTools {
                 Some((&report, 128 * 1024)),
                 None,
                 input,
-                &mut || false,
+                cancelled,
             )
             .map_err(|error| format!("Cannot probe local recording with ffprobe: {error}"))?;
         let parsed: Probe = serde_json::from_slice(&fs::read(report).map_err(io_error)?)

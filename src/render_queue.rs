@@ -1,4 +1,5 @@
 //! Explicit, project-local render jobs. The workspace owns paths, and jobs own snapshots.
+pub mod episode;
 use std::{
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},

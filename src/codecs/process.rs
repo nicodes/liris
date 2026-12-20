@@ -33,7 +33,7 @@ pub(crate) fn executable(variable: &str, name: &str) -> Option<PathBuf> {
         .find_map(|directory| absolute_file(&directory.join(&name)))
 }
 
-pub(crate) struct Scratch(PathBuf);
+pub(crate) struct Scratch(PathBuf, Duration);
 
 impl Scratch {
     pub(crate) fn new() -> Result<Self, String> {
@@ -50,7 +50,13 @@ impl Scratch {
         }
         #[cfg(not(unix))]
         DirBuilder::new().create(&path).map_err(io_error)?;
-        Ok(Self(path))
+        Ok(Self(path, TIME_LIMIT))
+    }
+
+    pub(crate) fn with_timeout(timeout: Duration) -> Result<Self, String> {
+        let mut scratch = Self::new()?;
+        scratch.1 = timeout;
+        Ok(scratch)
     }
 
     pub(crate) fn path(&self, name: &str) -> PathBuf {
@@ -99,6 +105,7 @@ impl Scratch {
             &mut child,
             [stdout, output, Some((&diagnostics, LOG_LIMIT))],
             cancelled,
+            self.1,
         )?;
         if !status.success() {
             let mut message = Vec::new();
@@ -135,7 +142,7 @@ impl Scratch {
         let mut pipe = child.stdin.take().expect("private input pipe");
         thread::scope(|scope| {
             let feed = scope.spawn(move || pipe.write_all(input));
-            let status = wait_for_child(&mut child, [output], cancelled).map_err(
+            let status = wait_for_child(&mut child, [output], cancelled, self.1).map_err(
                 |_| "Local document tool was cancelled or exceeded its time or output limit",
             )?;
             if feed.join().expect("private tool input writer").is_err() && status.success() {
@@ -150,6 +157,7 @@ fn wait_for_child<const N: usize>(
     child: &mut Child,
     paths: [Option<(&Path, u64)>; N],
     cancelled: &mut impl FnMut() -> bool,
+    timeout: Duration,
 ) -> Result<ExitStatus, String> {
     let requested = Instant::now();
     loop {
@@ -162,7 +170,7 @@ fn wait_for_child<const N: usize>(
             Some("compressed media operation cancelled")
         } else if limit {
             Some("compressed media operation exceeded its byte limit")
-        } else if requested.elapsed() > TIME_LIMIT {
+        } else if requested.elapsed() > timeout {
             Some("compressed media operation timed out")
         } else {
             None

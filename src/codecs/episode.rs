@@ -1,0 +1,523 @@
+use std::{
+    fs::{self, File, Metadata},
+    io::Seek,
+    ops::Range,
+    path::Path,
+    process::Stdio,
+    time::Duration,
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    episode::{EPISODE_SAMPLE_RATE, EpisodeResolution, EpisodeTransition, ResolvedEpisodeClip},
+    recordings::{RecordingRational, RecordingRoot, RecordingSource, same_recording_file},
+};
+
+use super::{
+    CodecTools,
+    process::{Scratch, io_error},
+};
+
+pub(crate) const MAX_CHUNK_BYTES: u64 = 512 * 1024 * 1024;
+pub(crate) const MAX_MASTER_BYTES: u64 = 128 * 1024 * 1024 * 1024;
+const MICROSECONDS: i128 = 1_000_000;
+const LONG_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
+
+pub(crate) struct EpisodeSource {
+    file: File,
+    saved: RecordingSource,
+    identity: Metadata,
+    origin_us: i64,
+}
+
+impl EpisodeSource {
+    pub(crate) fn open(
+        root: &RecordingRoot,
+        source: &RecordingSource,
+        tools: &CodecTools,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Self, String> {
+        let (file, identity) = root.open_verified_with_stamp(source, &mut *cancelled)?;
+        let probed = tools.probe_recording_cancellable(&file, cancelled)?;
+        if probed.time_base != source.time_base
+            || probed.video_stream_index != source.video_stream_index
+            || probed.duration_us != source.duration_us
+            || probed.audio != source.audio
+            || probed.width != source.width
+            || probed.height != source.height
+        {
+            return Err("Recording metadata changed after the episode was saved".into());
+        }
+        let source = Self {
+            file,
+            saved: source.clone(),
+            identity,
+            origin_us: probed.start_time_us,
+        };
+        source.check()?;
+        Ok(source)
+    }
+
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if !same_recording_file(&self.identity, &self.file.metadata().map_err(io_error)?) {
+            return Err(format!(
+                "Episode source {:?} changed during rendering",
+                self.saved.id
+            ));
+        }
+        Ok(())
+    }
+
+    fn input(&mut self) -> Result<Stdio, String> {
+        self.check()?;
+        self.file.rewind().map_err(io_error)?;
+        Ok(Stdio::from(self.file.try_clone().map_err(io_error)?))
+    }
+
+    fn seek(&self, desired_us: i128) -> Result<Option<i64>, String> {
+        let seek = desired_us - 500_000;
+        if seek <= i128::from(self.origin_us) {
+            Ok(None)
+        } else {
+            Ok(Some(i64::try_from(seek).map_err(
+                |_| "Episode source time exceeds the decoder range",
+            )?))
+        }
+    }
+}
+
+pub(crate) struct VideoChunk<'a> {
+    pub clip: &'a ResolvedEpisodeClip,
+    pub previous: Option<EpisodeTransition>,
+    pub final_clip: bool,
+    pub clock: RecordingRational,
+    pub frames: Range<u32>,
+    pub size: [u32; 2],
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct EpisodeMediaInspection {
+    pub video_codec: String,
+    pub audio_codec: String,
+    pub width: u32,
+    pub height: u32,
+    pub clock: RecordingRational,
+    pub frames: u32,
+    pub sample_rate: u32,
+    pub audio_channels: u16,
+    pub samples: u64,
+}
+
+impl CodecTools {
+    pub(crate) fn render_episode_video(
+        &self,
+        source: &mut EpisodeSource,
+        chunk: VideoChunk<'_>,
+        output: &Path,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<(), String> {
+        let VideoChunk {
+            clip,
+            previous,
+            final_clip,
+            clock,
+            frames,
+            size: [width, height],
+        } = chunk;
+        let source_range = &clip.clip.source;
+        let speed = speed(clip);
+        let relative = frames.start - clip.start_frame;
+        let length = frames.end - frames.start;
+        let absolute_start = i128::from(source.origin_us) + i128::from(source_range.start_us);
+        let absolute_end = i128::from(source.origin_us) + i128::from(source_range.end_us);
+        let base = i128::from(clock.numerator) * i128::from(speed.denominator);
+        let offset = i128::from(relative)
+            * MICROSECONDS
+            * i128::from(clock.denominator)
+            * i128::from(speed.numerator);
+        let target = absolute_start * base + offset;
+        let seek = source.seek(target.div_euclid(base))?;
+        let time_base = source.saved.time_base;
+        let stop_pts = ceil(
+            absolute_end * i128::from(time_base.denominator),
+            MICROSECONDS * i128::from(time_base.numerator),
+        );
+        let phase = video_phase(time_base, clock, speed, target, base)?;
+        // Normalize each source before concatenating clips with different color ranges.
+        let mut filters = format!(
+            "trim=end_pts={stop_pts},{phase},fps=fps={}/{}:start_time=0:round=near,tpad=stop_mode=clone:stop={length},scale=w={width}:h={height}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1:out_color_matrix=bt709:out_range=tv,format=yuv420p,pad=w={width}:h={height}:x=(ow-iw)/2:y=(oh-ih)/2:color=black,setparams=range=limited:colorspace=bt709",
+            clock.numerator, clock.denominator,
+        );
+        let incoming = match previous {
+            Some(EpisodeTransition::DipToBlack { duration_us }) => duration_us / 2,
+            _ => 0,
+        };
+        if incoming != 0 || !matches!(clip.clip.transition, EpisodeTransition::Cut) {
+            // Apply both fades on the clip clock, including after a resumed chunk.
+            filters.push_str(&format!(",setpts=PTS+{relative}"));
+            if incoming != 0 {
+                filters.push_str(&format!(",fade=t=in:st=0:d={incoming}us"));
+            }
+            if let EpisodeTransition::DipToBlack { duration_us } = clip.clip.transition {
+                let outgoing = if final_clip {
+                    duration_us
+                } else {
+                    duration_us.div_ceil(2)
+                };
+                let clip_frames = u64::from(clip.end_frame - clip.start_frame);
+                let clip_us = clip_frames * 1_000_000 * u64::from(clock.denominator)
+                    / u64::from(clock.numerator);
+                let start = clip_us.saturating_sub(outgoing);
+                filters.push_str(&format!(",fade=t=out:st={start}us:d={outgoing}us"));
+            }
+            filters.push_str(",setpts=PTS-STARTPTS");
+        }
+        let mut command = self.recording_decoder(seek);
+        command
+            .arg("-map")
+            .arg(format!("0:{}", source.saved.video_stream_index))
+            .arg("-vf")
+            .arg(filters)
+            .arg("-frames:v")
+            .arg(length.to_string());
+        command
+            .args([
+                "-an",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "18",
+                "-bf",
+                "0",
+                "-g",
+                "120",
+                "-threads:v",
+                "2",
+                "-fps_mode",
+                "passthrough",
+                "-video_track_timescale",
+            ])
+            .arg(clock.numerator.to_string())
+            .args(["-f", "mp4"])
+            .arg(output);
+        let scratch = Scratch::new()?;
+        scratch.run_with_input(
+            &mut command,
+            None,
+            Some((output, MAX_CHUNK_BYTES)),
+            source.input()?,
+            cancelled,
+        )?;
+        source.check()?;
+        let metadata = self.episode_streams(output)?;
+        let video = metadata
+            .streams
+            .first()
+            .ok_or("An episode video chunk produced no picture")?;
+        if video.codec_name != "h264"
+            || video
+                .nb_frames
+                .as_deref()
+                .and_then(|number| number.parse().ok())
+                != Some(length)
+            || video.width != Some(width)
+            || video.height != Some(height)
+        {
+            return Err(
+                "Episode video chunk differs from the requested frame range or dimensions".into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn render_episode_audio(
+        &self,
+        source: &mut EpisodeSource,
+        clip: &ResolvedEpisodeClip,
+        output: &Path,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<(), String> {
+        let count = clip.end_sample - clip.start_sample;
+        let max_bytes = count
+            .checked_mul(4)
+            .filter(|&size| size <= MAX_MASTER_BYTES)
+            .ok_or("Episode audio exceeds the render byte limit")?;
+        let Some(audio) = &source.saved.audio else {
+            return File::options()
+                .write(true)
+                .create_new(true)
+                .open(output)
+                .and_then(|file| file.set_len(max_bytes))
+                .map_err(io_error);
+        };
+        if !(8_000..=192_000).contains(&audio.sample_rate) || audio.channels > 8 {
+            return Err(
+                "Episode rendering supports 8–192 kHz audio with up to eight channels".into(),
+            );
+        }
+        let stream_index = audio.stream_index;
+        let reference = &clip.clip.source;
+        let start_us = i128::from(source.origin_us) + i128::from(reference.start_us);
+        let end_us = i128::from(source.origin_us) + i128::from(reference.end_us);
+        let warm_up = (start_us - MICROSECONDS).max(i128::from(source.origin_us));
+        let rate = i128::from(EPISODE_SAMPLE_RATE);
+        let divisor = i128::from(gcd(audio.sample_rate, EPISODE_SAMPLE_RATE));
+        let anchor = (warm_up * divisor).div_euclid(MICROSECONDS);
+        let seek = source.seek((anchor * MICROSECONDS).div_euclid(divisor))?;
+        let input = anchor * i128::from(audio.sample_rate) / divisor;
+        let aligned = anchor * rate / divisor;
+        let start = ceil(start_us * rate, MICROSECONDS);
+        let end = ceil(end_us * rate, MICROSECONDS);
+        let mut filters = format!(
+            "asettb=1/sr,atrim=start_pts={input},asetpts=PTS-({input}),aresample={EPISODE_SAMPLE_RATE}:ochl=stereo:async=1:min_hard_comp=0.000021:first_pts=0,asetpts=PTS+({aligned}),atrim=start_pts={start}:end_pts={end},asetpts=PTS-STARTPTS",
+        );
+        let speed = speed(clip);
+        if speed.numerator != speed.denominator {
+            let mut tempo = f64::from(speed.numerator) / f64::from(speed.denominator);
+            while tempo > 2.0 {
+                filters.push_str(",atempo=2");
+                tempo /= 2.0;
+            }
+            while tempo < 0.5 {
+                filters.push_str(",atempo=0.5");
+                tempo *= 2.0;
+            }
+            filters.push_str(&format!(",atempo={tempo:.16}"));
+        }
+        filters.push_str(&format!(",atrim=end_sample={count}"));
+        let scratch = Scratch::with_timeout(LONG_TIMEOUT)?;
+        let mut command = self.recording_decoder(seek);
+        command
+            .arg("-map")
+            .arg(format!("0:{stream_index}"))
+            .arg("-af")
+            .arg(filters)
+            .args([
+                "-c:a",
+                "pcm_s16le",
+                "-threads:a",
+                "1",
+                "-f",
+                "s16le",
+                "pipe:1",
+            ]);
+        scratch.run_with_input(
+            &mut command,
+            Some((output, max_bytes)),
+            None,
+            source.input()?,
+            cancelled,
+        )?;
+        source.check()?;
+        let pcm = File::options().write(true).open(output).map_err(io_error)?;
+        if !pcm.metadata().map_err(io_error)?.len().is_multiple_of(4) {
+            return Err("Episode audio produced a partial stereo sample".into());
+        }
+        pcm.set_len(max_bytes).map_err(io_error)
+    }
+
+    pub(crate) fn mux_episode(
+        &self,
+        program: &EpisodeResolution,
+        playlist: &Path,
+        wave: &Path,
+        output: &Path,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<EpisodeMediaInspection, String> {
+        let scratch = Scratch::with_timeout(LONG_TIMEOUT)?;
+        let mut command = self.ffmpeg();
+        let clock = program.clock;
+        let n = clock.numerator;
+        let d = clock.denominator;
+        command
+            .args([
+                "-f",
+                "concat",
+                "-safe",
+                "1",
+                "-protocol_whitelist",
+                "file",
+                "-i",
+            ])
+            .arg(playlist)
+            .args([
+                "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "pipe:0", "-map", "0:v", "-map",
+                "1:a", "-c:v", "copy", "-bsf:v",
+            ])
+            .arg(format!(
+                "setts=pts=N*{d}:dts=N*{d}:duration={d}:time_base=1/{n}"
+            ))
+            .args(["-video_track_timescale"])
+            .arg(n.to_string())
+            .args([
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movie_timescale",
+                "48000",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+            ])
+            .arg(output);
+        scratch.run_with_input(
+            &mut command,
+            None,
+            Some((output, MAX_MASTER_BYTES)),
+            File::open(wave).map(Stdio::from).map_err(io_error)?,
+            cancelled,
+        )?;
+        let probe = self.episode_streams(output)?;
+        let [video, audio] = probe.streams.as_slice() else {
+            return Err("Episode master needs one picture and one sound stream".into());
+        };
+        let expected_rate = format!("{n}/{d}");
+        let dimensions = video
+            .width
+            .zip(video.height)
+            .ok_or("Episode master has no dimensions")?;
+        let frames = video
+            .nb_frames
+            .as_deref()
+            .and_then(|value| value.parse().ok());
+        let samples = audio
+            .duration_ts
+            .and_then(|value| u64::try_from(value).ok());
+        if video.codec_name != "h264"
+            || audio.codec_name != "aac"
+            || video.avg_frame_rate.as_deref() != Some(expected_rate.as_str())
+            || video.start_pts != Some(0)
+            || audio.start_pts != Some(0)
+            || frames != Some(program.frame_count)
+            || audio.time_base.as_deref() != Some("1/48000")
+            || audio.sample_rate.as_deref() != Some("48000")
+            || audio.channels != Some(2)
+            || samples != Some(program.sample_count)
+        {
+            return Err(
+                "Episode master does not match its approved frame and sample clocks".into(),
+            );
+        }
+        Ok(EpisodeMediaInspection {
+            video_codec: video.codec_name.clone(),
+            audio_codec: audio.codec_name.clone(),
+            width: dimensions.0,
+            height: dimensions.1,
+            clock,
+            frames: program.frame_count,
+            sample_rate: EPISODE_SAMPLE_RATE,
+            audio_channels: 2,
+            samples: program.sample_count,
+        })
+    }
+
+    fn episode_streams(&self, file: &Path) -> Result<Streams, String> {
+        let scratch = Scratch::new()?;
+        let report = scratch.path("streams.json");
+        let mut command = self.ffprobe();
+        command.args(["-protocol_whitelist", "fd", "-f", "mov", "-enable_drefs", "0",
+            "-use_absolute_path", "0", "-threads", "1", "-show_streams", "-show_entries",
+            "stream=codec_name,width,height,time_base,avg_frame_rate,start_pts,duration_ts,nb_frames,sample_rate,channels",
+            "-of", "json", "-i", "fd:"]);
+        scratch.run_with_input(
+            &mut command,
+            Some((&report, 128 * 1024)),
+            None,
+            File::open(file).map(Stdio::from).map_err(io_error)?,
+            &mut || false,
+        )?;
+        serde_json::from_slice(&fs::read(report).map_err(io_error)?)
+            .map_err(|_| "Invalid episode render inspection".into())
+    }
+}
+
+#[derive(Deserialize)]
+struct Streams {
+    streams: Vec<Stream>,
+}
+
+#[derive(Deserialize)]
+struct Stream {
+    codec_name: String,
+    width: Option<u32>,
+    height: Option<u32>,
+    time_base: Option<String>,
+    avg_frame_rate: Option<String>,
+    start_pts: Option<i64>,
+    duration_ts: Option<i64>,
+    nb_frames: Option<String>,
+    sample_rate: Option<String>,
+    channels: Option<u16>,
+}
+
+fn speed(clip: &ResolvedEpisodeClip) -> RecordingRational {
+    clip.clip.speed.unwrap_or(RecordingRational {
+        numerator: 1,
+        denominator: 1,
+    })
+}
+
+// Preserve every original tick, then snap its retimed presentation to the
+// first eligible output frame. Microsecond filter timestamps would round
+// fractional-rate source frames to opposite sides of their own boundaries.
+fn video_phase(
+    source: RecordingRational,
+    clock: RecordingRational,
+    speed: RecordingRational,
+    target_us: i128,
+    target_base: i128,
+) -> Result<String, String> {
+    let common = i128::from(source.denominator / gcd(source.denominator, clock.numerator))
+        * i128::from(clock.numerator);
+    if common > i128::from(i32::MAX) {
+        return Err("Source and project frame clocks have no supported common tick rate".into());
+    }
+    let divisor = MICROSECONDS * target_base;
+    let remainder = target_us.rem_euclid(divisor) * common;
+    let tick = target_us.div_euclid(divisor) * common + remainder.div_euclid(divisor);
+    let fraction = remainder.rem_euclid(divisor);
+    let fraction_gcd = gcd_wide(fraction, divisor);
+    let mut slope_n = i128::from(clock.numerator) * i128::from(speed.denominator);
+    let mut slope_d = common * i128::from(clock.denominator) * i128::from(speed.numerator);
+    let slope_gcd = gcd_wide(slope_n, slope_d);
+    slope_n /= slope_gcd;
+    slope_d /= slope_gcd;
+    let fraction_n = fraction / fraction_gcd;
+    let fraction_d = divisor / fraction_gcd;
+    let exact = |value: Option<i128>| {
+        value
+            .filter(|&value| value.abs() < (1i128 << 53))
+            .ok_or("Episode time exceeds the codec's exact frame phase range")
+    };
+    exact(Some(tick))?;
+    let coefficient = exact(fraction_d.checked_mul(slope_n))?;
+    let bias = exact(fraction_n.checked_mul(slope_n))?;
+    let denominator = exact(fraction_d.checked_mul(slope_d))?;
+    let step = common / i128::from(clock.numerator) * i128::from(clock.denominator);
+    Ok(format!(
+        "settb=1/{common},setpts=ceil(((PTS-({tick}))*{coefficient}-{bias})/{denominator})*{step}"
+    ))
+}
+
+fn ceil(numerator: i128, denominator: i128) -> i128 {
+    numerator.div_euclid(denominator) + i128::from(numerator.rem_euclid(denominator) != 0)
+}
+
+fn gcd_wide(mut a: i128, mut b: i128) -> i128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+fn gcd(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}

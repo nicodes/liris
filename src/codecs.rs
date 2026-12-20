@@ -1,6 +1,7 @@
 //! Optional local MP4, AAC and ProRes exchange. Native project files remain self-contained.
 mod decode;
 mod encode;
+pub(crate) mod episode;
 pub(crate) mod process;
 mod prores;
 mod proxy;

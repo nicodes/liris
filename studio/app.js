@@ -1048,6 +1048,7 @@ function mount() {
   AssetLinksStudio.mount()
   VideoRecordings.mount()
   EpisodeStudio.mount()
+  EpisodeRenderStudio.mount()
   ExtensionsStudio.mount()
   ProjectSyncStudio.mount()
   OrganizationStudio.mount()
@@ -9865,6 +9866,7 @@ function videoTransport() {
         <button type="button" data-open-recordings aria-haspopup="dialog">${icon('folder-open')}Recordings</button>
         <button type="button" id="video-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open movie…</button>
         <button type="button" id="video-episode-open" aria-haspopup="dialog">Episode cut</button>
+        <button type="button" id="episode-render-open" aria-haspopup="dialog">Render episode</button>
         <button type="button" id="video-open-timeline" data-action="video-open-timeline">Open timeline ZIP…</button>
         <button type="button" id="video-place-mov" data-action="video-place-mov-open" title="Place a movie on the current timeline">${icon('plus')}Place movie…</button>
         <button type="button" data-action="video-sequence-open" aria-label="Place PNG sequence">${icon('file-image')}Place PNGs</button>
@@ -9909,6 +9911,7 @@ function videoTransport() {
     </section>
     ${VideoRecordings.dialog()}
     ${EpisodeStudio.dialog()}
+    ${EpisodeRenderStudio.dialog()}
     ${videoSequenceDialog()}
     ${moviePlacementDialog()}
     ${videoCutDialog()}
