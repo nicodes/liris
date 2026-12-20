@@ -1289,6 +1289,7 @@ enum Change {
         new_id: String,
         at: u32,
     },
+    ConsolidateClips(audio::consolidate::ConsolidateClips),
     RemoveClip {
         id: String,
     },
@@ -1999,6 +2000,7 @@ impl Change {
             | Self::SetClip { .. }
             | Self::FadeClip { .. }
             | Self::SplitClip { .. }
+            | Self::ConsolidateClips(_)
             | Self::RemoveClip { .. }
             | Self::Sequence(_)
             | Self::RemoveWorkbookMacros
@@ -2252,8 +2254,14 @@ impl Document {
         let mut component_guard = candidate.component_guard()?;
         let mut compound_guard = candidate.compound_guard()?;
         let mut compound_work = 0;
+        let mut consolidated = false;
         for (index, change) in changes.into_iter().enumerate() {
             let result = change.and_then(|mut change| {
+                if matches!(&change, Change::ConsolidateClips(_))
+                    && std::mem::replace(&mut consolidated, true)
+                {
+                    return Err("a batch can consolidate one audio range".into());
+                }
                 if let Some(id) = change.layer_or_group_id_mut()
                     && id == "@selection"
                 {
@@ -2366,6 +2374,7 @@ impl Document {
                         | Change::MoveClip { .. }
                         | Change::TrimClip { .. }
                         | Change::SplitClip { .. }
+                        | Change::ConsolidateClips(_)
                         | Change::RemoveClip { .. }
                         | Change::SetTimeline { .. }
                         | Change::AddTitle(_)
@@ -3164,6 +3173,7 @@ impl Document {
                 shape,
             } => self.fade_clip(&id, side, length, shape)?,
             Change::SplitClip { id, new_id, at } => self.split_clip(&id, new_id, at)?,
+            Change::ConsolidateClips(edit) => self.consolidate_clips(edit)?,
             Change::RemoveClip { id } => self.remove_clip(&id)?,
             Change::Sequence(edit) => self.edit_sequence(edit)?,
             Change::RemoveWorkbookMacros => self.remove_workbook_macros()?,

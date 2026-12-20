@@ -2790,6 +2790,15 @@ impl ProjectFile {
                         "Sketch parallel edits require an expected revision".into(),
                     ));
                 }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::ConsolidateClips(_)))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Consolidating clips requires an expected revision".into(),
+                    ));
+                }
                 let edited = project
                     .document
                     .edited_changes(changes.into_iter().map(Ok))

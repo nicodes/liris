@@ -1,4 +1,5 @@
 pub(crate) mod beat_export;
+pub(crate) mod consolidate;
 pub(crate) mod instruments;
 pub(crate) mod midi_import;
 pub(crate) mod mixer;
@@ -88,6 +89,7 @@ pub(super) const VERBS: &[&str] = &[
     "strip-silence-tracks",
     "preview-strip-silence",
     "strip-silence",
+    consolidate::VERB,
     "plugin-bounce-tracks",
     "export-plugin-bounce",
     "read-plugin-automation",

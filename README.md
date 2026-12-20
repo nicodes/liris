@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0dd90164d5d936130a67ea6bbdaa2c489398bb0e65933e340874403a8c3b92a3 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 21f70fe0167694d801cf08116a328295046cbf7aec80d6fb05e28bd47846fa27 -->
 
 # Liris
 
@@ -2672,6 +2672,18 @@ liris audio bounce sound.json faded.wav
 ```
 
 In Studio select a clip, set the fade lengths and curves, and choose **Apply fades**. To split, set the playhead inside the clip and choose **Split**. The original keeps its fade-in and the new clip keeps the fade-out. A cut through a fade shortens it to fit. Overlapping fades multiply. Use **Clear** or set a length of zero to remove a fade. Curve names are `linear` (default), `equal-power`, `s-curve`, `exponential` and `logarithmic`.
+
+### Consolidate a range of clips on one track
+
+In **Audio → Clips**, choose **Consolidate clips**. Select a saved PCM track and set the inclusive first sample and exclusive end. The new clip replaces audio within that range, fills gaps with silence, and leaves track gain, pan, routing and effects live. The Studio view selects the consolidated clip. Undo restores the source edits and clips.
+
+```text
+liris audio consolidate-clips session.json joined --track audio-1 --from 0 --to 8400 --if-revision 4
+liris audio inspect session.json joined
+liris audio undo session.json --if-revision 5
+```
+
+The result is an embedded float32 WAV using the selected source channel count. The operation preserves supported source trims, clip gain and fades. It refuses overlapping or mixed-channel selections, affected locked or muted clips, linked or retimed media, protected recording or plug-in provenance, video timelines, and edits that cut through a fade in a way that would change retained audio.
 
 ### Edit a group of notes
 

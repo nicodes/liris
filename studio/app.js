@@ -1252,6 +1252,7 @@ function mount() {
   setupAudioBounce()
   setupAudioRecorder()
   setupAudioMixer()
+  setupAudioConsolidate()
   setupBeats()
   setupMidiImport()
   $('#video-scrub').addEventListener('input', event => seekVideo(Number(event.target.value)))
@@ -4943,6 +4944,7 @@ const finderButtons = {
   'revision-history': ['#revision-review-open','#revision-review'],
   'named-versions': ['#project-versions-open','#project-version-dialog'],
   'audio-samples': ['[data-action="audio-sample-browser"]','#sample-browser'],
+  'audio-consolidate': ['[data-action="audio-consolidate"]','#audio-consolidate-dialog'],
   'strip-silence': ['[data-action="strip-silence-open"]','#strip-silence-dialog'],
   'plugin-bounce': ['[data-action="plugin-bounce-open"]','#plugin-bounce-dialog'],
   'layout-guides': ['[data-action="artwork-guides-open"]','#artwork-guide-dialog'],
@@ -15700,7 +15702,7 @@ function wavDepthField(id, selected = '16') {
     .map(([depth, label]) => `<option value="${depth}" ${depth===selected?'selected':''}>${label}</option>`).join('')}</select></label>`
 }
 let audioClipId, audioHead = 0, audioZoom = 1, audioPlacement
-let audioRecorder, audioMixer
+let audioRecorder, audioMixer, openAudioConsolidate
 let audioContext, audioPlayer, audioStarting, audioMix, audioDownload
 const audioDrafts = new Map(), waveformCache = new Map()
 let waveformQueue = Promise.resolve()
@@ -16704,6 +16706,7 @@ function audioStage() {
     <div class="audio-view-toggle" role="group" aria-label="Audio view">
       <button type="button" id="audio-view-clips" aria-pressed="true">Clips</button>
       <button type="button" id="audio-view-beats" aria-pressed="false">Beats</button>
+      <button type="button" data-action="audio-consolidate" aria-haspopup="dialog">Consolidate clips…</button>
       <button type="button" data-action="audio-mixer" aria-haspopup="dialog">Mixer</button>
       <button type="button" data-action="audio-sample-browser" aria-haspopup="dialog">Samples…</button>
     </div>
@@ -16723,7 +16726,98 @@ function audioStage() {
         <div id="audio-playhead" aria-hidden="true"></div>
       </div>
     </div>
-  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${beatNoteToolDialog()}`
+  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${audioConsolidateDialog()}${beatNoteToolDialog()}`
+}
+
+function audioConsolidateDialog() {
+  return `<dialog id="audio-consolidate-dialog" aria-labelledby="audio-consolidate-title">
+    <form>
+      <h2 id="audio-consolidate-title">Consolidate clips</h2>
+      <p>Replace the selected sample range with one clip. Undo restores the original clips.</p>
+      <fieldset disabled>
+        <label>Audio track<select name="track" required></select></label>
+        <label>First sample<input name="start" type="number" step="1" min="0" max="${AUDIO_MAX_FRAME}" required></label>
+        <label>End sample (exclusive)<input name="end" type="number" step="1" min="1" max="${AUDIO_MAX_FRAME}" required></label>
+      </fieldset>
+      <p role="status"></p>
+      <div class="strip-silence-actions">
+        <button type="submit" disabled>Consolidate range</button>
+        <button type="button">Close</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function setupAudioConsolidate() {
+  const dialog = $('#audio-consolidate-dialog')
+  const form = dialog.querySelector('form'), {track, start, end} = form.elements
+  const inputs = form.querySelector('fieldset'), status = form.querySelector('[role="status"]')
+  const submit = form.querySelector('[type="submit"]'), close = form.querySelector('[type="button"]')
+  let tracks = [], revision, saving = false
+
+  function setRange() {
+    const selected = tracks.find(item => item.id === track.value)
+    start.value = selected?.start ?? ''
+    end.value = selected?.end ?? ''
+    submit.disabled = inputs.disabled = !selected
+  }
+
+  openAudioConsolidate = async () => {
+    if (dialog.open || busy) return
+    const project = projectPrefix
+    revision = doc.revision
+    const openingRevision = revision
+    const previous = track.value
+    tracks = []
+    track.replaceChildren()
+    setRange()
+    status.textContent = 'Loading audio tracks…'
+    dialog.showModal()
+    try {
+      const reply = await request(`${project}/strip-silence-tracks?revision=${openingRevision}`)
+      if (!dialog.open || projectPrefix !== project || revision !== openingRevision) return
+      tracks = reply.tracks.filter(item => !item.locked)
+      track.replaceChildren(...tracks.map(item => new Option(item.name, item.id)))
+      if (tracks.some(item => item.id === previous)) track.value = previous
+      setRange()
+      status.textContent = tracks.length ? '' : 'There are no unlocked audio tracks with clips.'
+    } catch (error) {
+      if (dialog.open) status.textContent = error.message
+    }
+  }
+
+  track.addEventListener('change', setRange)
+  close.addEventListener('click', () => dialog.close())
+  dialog.addEventListener('cancel', event => { if (saving) event.preventDefault() })
+  form.addEventListener('submit', async event => {
+    event.preventDefault()
+    if (saving || busy || inputs.disabled) return
+    const first = start.valueAsNumber, until = end.valueAsNumber
+    if (first >= until) {
+      status.textContent = 'The end sample must be after the first sample.'
+      return
+    }
+    if (revision !== doc.revision) {
+      status.textContent = 'The project changed. Reopen Consolidate clips to choose a new range.'
+      return
+    }
+    const id = nextAudioId(), audioTrack = track.value
+    saving = inputs.disabled = submit.disabled = close.disabled = true
+    status.textContent = 'Consolidating clips…'
+    try {
+      stopAudio(false)
+      if (await apply([{op:'consolidate_clips', id, track:audioTrack, start:first, end:until}],
+        revision, error => { status.textContent = error })) {
+        audioClipId = id
+        dialog.close()
+        panels()
+        say('Consolidated clip saved.')
+      }
+    } finally {
+      saving = inputs.disabled = submit.disabled = close.disabled = false
+    }
+  })
+  dialog.addEventListener('close', () => $('[data-action="audio-consolidate"]')?.focus())
 }
 
 function audioList() {
@@ -16990,6 +17084,7 @@ function renderAudioLanes() {
   renderBeats()
   $('#audio-empty').hidden = audioView === 'beats' || Boolean(clips.length)
   $('#audio-arrangement').hidden = audioView === 'beats' || !clips.length
+  $('[data-action="audio-consolidate"]').hidden = audioView !== 'clips' || Boolean(doc.timeline)
   for (const id of waveformCache.keys()) if (!clips.some(clip => clip.asset === id)) waveformCache.delete(id)
   lanes.innerHTML = clips.map(clip => `<div class="audio-lane">
     <button type="button" class="audio-wave ${clip.muted ? 'muted-clip' : ''}" data-action="audio-select:${escape(clip.id)}"
@@ -17047,6 +17142,7 @@ function syncAudioTransport() {
   split.disabled = busy || !canSplitClip(clip, position)
   split.title = itemLocked(clip) ? 'Unlock this clip to split' : clip && clipHasDraft(clip)
     ? 'Apply or discard clip edits before splitting' : split.disabled ? 'Move the playhead inside the selected clip' : 'Split clip at playhead'
+  $('[data-action="audio-consolidate"]').disabled = busy || !audioClips().length
   $('#audio-zoom').disabled = !end
   syncBeatsPlayhead()
   audioMixer?.sync()
@@ -17574,6 +17670,7 @@ async function audioAction(action, value, control) {
   if (action === 'audio-start') seekAudio(0)
   else if (action === 'audio-play') toggleAudio()
   else if (action === 'audio-record') { if (!busy) audioRecorder.show() }
+  else if (action === 'audio-consolidate') { if (!busy) openAudioConsolidate() }
   else if (action === 'audio-mixer') { if (!busy) audioMixer.open() }
   else if (action === 'audio-split') splitAudioClip()
   else if (action === 'audio-linked-video' && clip?.linked_layer && !busy) {

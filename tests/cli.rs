@@ -5035,13 +5035,7 @@ fn bounce_fade(workspace: &Workspace, flags: &[&str]) -> Vec<u8> {
     output.stdout
 }
 
-fn expected_fade_gain(
-    frame: u32,
-    bounce: std::ops::Range<u32>,
-    clip: std::ops::Range<u32>,
-    fades: [u32; 2],
-    shape: &str,
-) -> f64 {
+fn expected_fade_gain(frame: u32, clip: std::ops::Range<u32>, fades: [u32; 2], shape: &str) -> f64 {
     if !clip.contains(&frame) {
         return 0.0;
     }
@@ -5058,14 +5052,7 @@ fn expected_fade_gain(
         let out_ratio = f64::from(clip.end - position) / f64::from(fades[1]);
         curve(in_ratio.min(1.0)) * curve(out_ratio.min(1.0))
     };
-    let block = bounce.start + (frame - bounce.start) / 32 * 32;
-    let first = block.max(clip.start);
-    let last = (block + 32).min(bounce.end).min(clip.end) - 1;
-    if first == last {
-        return at(first);
-    }
-    let time = f64::from(frame - first) / f64::from(last - first);
-    at(first) * (1.0 - time) + at(last) * time
+    at(frame)
 }
 
 #[test]
@@ -5120,8 +5107,7 @@ fn audio_fades_follow_measured_pcm_curves_in_full_and_off_grid_bounces() {
             assert_eq!((channels, rate), (2, 48_000));
             assert_eq!(samples.len(), range.len() * 2);
             for (frame, pair) in range.clone().zip(samples.chunks_exact(2)) {
-                let gain =
-                    expected_fade_gain(frame, range.clone(), 2_400..14_400, [2_400, 4_800], shape);
+                let gain = expected_fade_gain(frame, 2_400..14_400, [2_400, 4_800], shape);
                 for (actual, source) in pair.iter().zip(support::FADE_SAMPLE) {
                     let expected = (f64::from(source) * gain).round() as i16;
                     assert!(
@@ -5261,7 +5247,7 @@ fn audio_split_preserves_fades_gain_source_alignment_and_history() {
     ))
     .2;
     for (frame, pair) in (5600..6600).zip(mixed.chunks_exact(2)) {
-        let gain = expected_fade_gain(frame, 5600..6600, 5600..6600, [1000, 1000], "linear")
+        let gain = expected_fade_gain(frame, 5600..6600, [1000, 1000], "linear")
             * 10_f64.powf(-6.0 / 20.0);
         for (actual, source) in pair.iter().zip(support::FADE_SAMPLE) {
             assert!(actual.abs_diff((f64::from(source) * gain).round() as i16) <= 1);
@@ -33761,6 +33747,137 @@ fn audio_strip_silence_previews_exact_gaps_preserves_assets_and_is_undoable() {
     assert_eq!(audio(&["inspect", PROJECT, "signal"])["length"], 9000);
 }
 
+#[test]
+fn audio_consolidate_replaces_one_range_keeps_the_mix_and_undoes_as_one_edit() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    fs::write(workspace.0.join("pulse.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    audio(&["import", PROJECT, "pulse.wav", "--id", "early"]);
+    audio(&["move-clip", PROJECT, "early", "--start", "100"]);
+    audio(&[
+        "trim-clip",
+        PROJECT,
+        "early",
+        "--start",
+        "120",
+        "--end",
+        "240",
+    ]);
+    audio(&["place", PROJECT, "late", "pulse.wav", "--start", "290"]);
+    audio(&[
+        "trim-clip",
+        PROJECT,
+        "late",
+        "--start",
+        "300",
+        "--end",
+        "460",
+    ]);
+    audio(&["save-tracks", PROJECT]);
+    audio(&["move-to-track", PROJECT, "late", "audio-1"]);
+    audio(&[
+        "fade-clip",
+        PROJECT,
+        "early",
+        "--side",
+        "out",
+        "--length",
+        "2",
+    ]);
+    audio(&[
+        "fade-clip",
+        PROJECT,
+        "late",
+        "--side",
+        "in",
+        "--length",
+        "2",
+    ]);
+    audio(&[
+        "set-mix-track",
+        PROJECT,
+        "audio:audio-1",
+        "--gain-db",
+        "-3",
+        "--pan",
+        "-0.2",
+    ]);
+    audio(&["place", PROJECT, "other", "pulse.wav", "--start", "197"]);
+    audio(&["move-to-track", PROJECT, "other", "audio-2"]);
+    let state = audio(&["inspect", PROJECT]);
+    let revision = state["revision"].as_u64().unwrap().to_string();
+    let old_mixer = audio(&["read-mixer", PROJECT, "--if-revision", &revision]);
+    audio(&["bounce", PROJECT, "before.wav", "--bit-depth", "32f"]);
+    let path = workspace.0.join(PROJECT);
+    let before = fs::read(&path).unwrap();
+    workspace.workspace_fails(
+        "audio",
+        &[
+            "consolidate-clips",
+            PROJECT,
+            "joined",
+            "--track",
+            "audio-1",
+            "--from",
+            "239",
+            "--to",
+            "410",
+            "--if-revision",
+            &revision,
+        ],
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let saved = audio(&[
+        "consolidate-clips",
+        PROJECT,
+        "joined",
+        "--track",
+        "audio-1",
+        "--from",
+        "145",
+        "--to",
+        "410",
+        "--if-revision",
+        &revision,
+    ]);
+    let selected = audio(&["inspect", PROJECT, "joined"]);
+    assert_eq!(
+        (selected["start"].as_u64(), selected["length"].as_u64()),
+        (Some(145), Some(265))
+    );
+    assert_eq!(audio(&["inspect", PROJECT, "early"])["offset"], 20);
+    assert_eq!(audio(&["inspect", PROJECT, "late"])["offset"], 120);
+    let current = saved["revision"].as_u64().unwrap().to_string();
+    let new_mixer = audio(&["read-mixer", PROJECT, "--if-revision", &current]);
+    assert_eq!(new_mixer["tracks"][0]["mix"], old_mixer["tracks"][0]["mix"]);
+    assert_eq!(new_mixer["tracks"][1], old_mixer["tracks"][1]);
+    audio(&["bounce", PROJECT, "after.wav", "--bit-depth", "32f"]);
+    assert_eq!(
+        fs::read(workspace.0.join("before.wav")).unwrap(),
+        fs::read(workspace.0.join("after.wav")).unwrap()
+    );
+    workspace.workspace_fails(
+        "audio",
+        &[
+            "consolidate-clips",
+            PROJECT,
+            "stale",
+            "--track",
+            "audio-1",
+            "--from",
+            "145",
+            "--to",
+            "410",
+            "--if-revision",
+            &revision,
+        ],
+    );
+    audio(&["undo", PROJECT, "--if-revision", &current]);
+    assert_eq!(audio(&["inspect", PROJECT, "early"])["length"], 120);
+    assert_eq!(audio(&["inspect", PROJECT, "late"])["length"], 160);
+    workspace.workspace_fails("audio", &["inspect", PROJECT, "joined"]);
+}
+
 fn png_density_tuple(value: Option<png::PixelDimensions>) -> Option<(u32, u32, png::Unit)> {
     value.map(|density| (density.xppu, density.yppu, density.unit))
 }
@@ -34916,6 +35033,7 @@ fn cli_descriptions_cover_advertised_commands_in_every_workspace_without_project
                 "strip-silence-tracks",
                 "preview-strip-silence",
                 "strip-silence",
+                "consolidate-clips",
                 "plugin-bounce-tracks",
                 "export-plugin-bounce",
                 "inspect-plugin-bounce",

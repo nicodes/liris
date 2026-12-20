@@ -21,6 +21,7 @@ pub fn audition_sample(bytes: &[u8]) -> Result<(serde_json::Value, Vec<u8>), Str
 }
 
 use bwf::Bwf;
+pub(crate) mod consolidate;
 pub(crate) mod episode_bed;
 pub(crate) mod fade;
 mod flac;
@@ -63,7 +64,7 @@ pub use recording::{
     PcmCapture, RECORDING_MAX_SECONDS,
 };
 
-use fade::{Fade, WINDOW_FRAMES};
+use fade::Fade;
 pub(crate) use fade::{FadeShape, FadeSide};
 pub(crate) use pool::{WavePool, WaveRecord};
 use pool::{digest, valid_digest};
@@ -1051,7 +1052,7 @@ impl Document {
                         if clip.fade_in.is_none() && clip.fade_out.is_none() {
                             add_samples(destination, samples, clip, gain);
                         } else {
-                            add_faded_samples(destination, samples, clip, gain, block, first);
+                            add_faded_samples(destination, samples, clip, gain, first);
                         }
                     }
                 }
@@ -1086,39 +1087,34 @@ fn add_faded_samples(
     samples: &[u8],
     clip: &Clip,
     gain: f64,
-    block: u32,
     first: u32,
 ) {
     let end = first + destination.len() as u32;
     let sample_bytes = clip.bit_depth.sample_bytes();
-    let bytes_per_frame = usize::from(clip.channels) * sample_bytes;
+    let stride = usize::from(clip.channels) * sample_bytes;
     let decode = clip.bit_depth.decoder();
-    let mut start = first;
-    // Mixing blocks are a multiple of WINDOW_FRAMES and start at the bounce origin.
-    while start < end {
-        let next_window = start + WINDOW_FRAMES - (start - block) % WINDOW_FRAMES;
-        let until = end.min(next_window);
-        let size = until - start;
-        let first_gain = clip.envelope(start);
-        let offset = (start - first) as usize;
-        let count = size as usize;
-        let destination = &mut destination[offset..offset + count];
-        let source = &samples[offset * bytes_per_frame..(offset + count) * bytes_per_frame];
-        let last_gain = clip.envelope(until - 1);
-        if first_gain == last_gain {
-            add_samples(destination, source, clip, gain * first_gain);
+    let steady_start = (clip.start + clip.fade_in.map_or(0, |fade| fade.length)).clamp(first, end);
+    let steady_end =
+        (clip.end() - clip.fade_out.map_or(0, |fade| fade.length)).clamp(steady_start, end);
+    // The clip-local envelope must be independent of bounce and block boundaries.
+    for (range, steady) in [
+        (first..steady_start, false),
+        (steady_start..steady_end, true),
+        (steady_end..end, false),
+    ] {
+        let start = (range.start - first) as usize;
+        let stop = (range.end - first) as usize;
+        let out = &mut destination[start..stop];
+        let raw = &samples[start * stride..stop * stride];
+        if steady {
+            add_samples(out, raw, clip, gain);
         } else {
-            let step = (last_gain - first_gain) / f64::from(size - 1);
-            for (index, (out, raw)) in destination
-                .iter_mut()
-                .zip(source.chunks_exact(bytes_per_frame))
-                .enumerate()
+            for (index, (frame, bytes)) in out.iter_mut().zip(raw.chunks_exact(stride)).enumerate()
             {
-                let scaled = gain * (first_gain + step * index as f64);
-                add_frame(out, raw, clip.channels, sample_bytes, decode, scaled);
+                let scaled = gain * clip.envelope(range.start + index as u32);
+                add_frame(frame, bytes, clip.channels, sample_bytes, decode, scaled);
             }
         }
-        start = until;
     }
 }
 
@@ -1560,14 +1556,19 @@ mod fade_tests {
     }
 
     #[test]
-    fn off_grid_and_single_sample_windows_use_clip_local_fade_coordinates() {
+    fn off_grid_and_single_sample_bounces_use_clip_local_fade_coordinates() {
         let mut doc = fixture();
         fades(&mut doc, "exponential");
         let start = 2773_u32;
         let from = |frame: u32| (f64::from(frame - 2400) / 2400.0).powi(3);
         let wave = doc.bounce_wav(Some(start), Some(start + 33)).unwrap();
-        let mid = from(start) + 16.0 / 31.0 * (from(start + 31) - from(start));
-        assert_eq!(sample(&wave, 16), (24000.0 * mid).round() as i16);
+        assert_eq!(
+            sample(&wave, 16),
+            (24000.0 * from(start + 16)).round() as i16
+        );
+        let full = doc.bounce_wav(None, None).unwrap();
+        let offset = 44 + start as usize * 4;
+        assert_eq!(&wave[44..], &full[offset..offset + 33 * 4]);
         assert_eq!(
             sample(&wave, 32),
             (24000.0 * from(start + 32)).round() as i16
@@ -1577,6 +1578,43 @@ mod fade_tests {
         let wave = doc.bounce_wav(Some(2399), Some(2402)).unwrap();
         assert_eq!(sample(&wave, 0), 0);
         assert_eq!(sample(&wave, 1), 0);
+    }
+
+    #[test]
+    fn short_fades_are_identical_across_bounce_origins_with_or_without_live_mixer() {
+        let mut doc = fixture();
+        doc.edit(&[
+            json!({"op":"fade_clip","id":"source","side":"in","length":2,"shape":"linear"}),
+            json!({"op":"fade_clip","id":"source","side":"out","length":2,"shape":"exponential"}),
+        ])
+        .unwrap();
+
+        let verify = |doc: &Document| {
+            let full = doc.bounce_wav(None, None).unwrap();
+            assert_eq!(sample(&full, 2400), 0);
+            assert_eq!(sample(&full, 2402), sample(&full, 2403));
+            assert!(sample(&full, 2401) > 0 && sample(&full, 2401) < sample(&full, 2402));
+            assert_eq!(sample(&full, 14397), sample(&full, 14398));
+            assert!(sample(&full, 14399) > 0 && sample(&full, 14399) < sample(&full, 14398));
+            for (start, end) in [
+                (2369, 2405),
+                (2399, 2404),
+                (2401, 2403),
+                (14347, 14400),
+                (14397, 14400),
+                (14399, 14400),
+            ] {
+                let part = doc.bounce_wav(Some(start), Some(end)).unwrap();
+                assert_eq!(
+                    &part[44..],
+                    &full[44 + start as usize * 4..44 + end as usize * 4]
+                );
+            }
+        };
+
+        verify(&doc);
+        doc.edit(&[json!({"op":"set_mix_track","track":"audio:audio-1","mix":{"pan":-0.25,"gain_db":-6.0}})]).unwrap();
+        verify(&doc);
     }
 
     #[test]

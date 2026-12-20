@@ -298,6 +298,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     {
         return Ok(description);
     }
+    if workspace == Workspace::Audio && verb == audio::consolidate::VERB {
+        return Ok(audio::consolidate::describe());
+    }
     if workspace == Workspace::Audio
         && let Some(description) = audio::strip_silence::describe(verb)
             .or_else(|| audio::plugin_bounce::describe(verb))
@@ -5639,6 +5642,9 @@ fn run() -> Result<Option<Value>> {
 
     if workspace == Workspace::Sculpt && sculpt_cli::DETAIL_VERBS.contains(&input[0].as_str()) {
         return sculpt_cli::run_detail(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Audio && input[0] == audio::consolidate::VERB {
+        return audio::consolidate::run(&input[1..]);
     }
     if workspace == Workspace::Audio && audio::strip_silence::VERBS.contains(&input[0].as_str()) {
         return audio::strip_silence::run(&input);

@@ -86,6 +86,12 @@ const STUDIO_LINKS: &[StudioLink] = &[
     ),
     StudioLink::new(
         &[Audio],
+        &["consolidate-clips"],
+        "audio-consolidate",
+        "Consolidate clips",
+    ),
+    StudioLink::new(
+        &[Audio],
         &["preview-strip-silence", "strip-silence"],
         "strip-silence",
         "Strip silence",

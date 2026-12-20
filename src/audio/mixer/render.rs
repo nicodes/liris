@@ -421,7 +421,7 @@ fn mix_clips(clips: &[ClipSource<'_>], at: u32, buffer: &mut [Stereo]) {
             if clip.fade_in.is_none() && clip.fade_out.is_none() {
                 add_samples(dest, samples, clip, gain);
             } else {
-                add_faded_samples(dest, samples, clip, gain, at, first);
+                add_faded_samples(dest, samples, clip, gain, first);
             }
         }
     }
