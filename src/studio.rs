@@ -4681,6 +4681,7 @@ enum Post {
     SculptModifiers(Option<String>, u64),
     SculptDecal(Option<String>, u64),
     SculptTextureLayersAt(Option<String>),
+    SculptTextureRay(Option<String>),
     SculptTextureStackPreview(Option<String>),
     SculptGeometry(Option<String>, u64),
     SculptOrganic(Option<String>, u64),
@@ -5056,6 +5057,14 @@ impl Post {
                 project.map(str::to_owned),
                 required_revision(query, "Sculpt brush")?,
             ));
+        }
+        if endpoint == "sculpt-texture-ray" {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Projected texture lookup takes JSON options.",
+                ));
+            }
+            return Ok(Self::SculptTextureRay(project.map(str::to_owned)));
         }
         if endpoint == "sculpt-texture-layers-at" {
             if query.is_some() {
@@ -7984,6 +7993,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/draw-grid-split.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/sculpt-texture-ray.js" => (
+            include_bytes!("../studio/sculpt-texture-ray.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/sculpt-texture-picks.js" => (
             include_bytes!("../studio/sculpt-texture-picks.js"),
             "text/javascript; charset=utf-8",
@@ -8565,6 +8578,11 @@ where
         Post::EpisodeThumbnail(..) => (JSON, 4096, "Expected bounded thumbnail options"),
         Post::SculptOrganic(..) => (JSON, 32 * 1024, "Expected a bounded Sculpt brush request"),
         Post::SculptModifiers(..) => (JSON, 8192, "Expected a bounded Sculpt modifier request"),
+        Post::SculptTextureRay(..) => (
+            JSON,
+            crate::sculpt_cli::texture_ray::MAX_BODY,
+            "Expected a projected texture lookup",
+        ),
         Post::SculptTextureLayersAt(..) => (
             JSON,
             crate::sculpt_cli::texture_picks::MAX_BODY,

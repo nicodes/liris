@@ -121,6 +121,26 @@ impl Triangle {
             tangents: None,
         })
     }
+    fn coverage(&self, point: ScreenPoint) -> Option<(f64, Point)> {
+        let weights = self
+            .edges
+            .each_ref()
+            .map(|edge| edge.value(point) * self.inverse_area);
+        if weights.iter().any(|&weight| weight < -1e-10) {
+            return None;
+        }
+        let depth: f64 = weights
+            .into_iter()
+            .zip(self.vertices)
+            .map(|(weight, vertex)| weight * vertex.depth)
+            .sum();
+        Some((depth, weights))
+    }
+
+    pub(super) fn surface_hit(&self, point: ScreenPoint) -> Option<(f64, Point, ScreenPoint)> {
+        let (depth, weights) = self.coverage(point)?;
+        Some((depth, weights, interpolated_uv(self.vertices, weights)))
+    }
 }
 
 impl RasterPrimitive for Triangle {
@@ -139,18 +159,9 @@ impl RasterPrimitive for Triangle {
     }
 
     fn paint(&self, point: ScreenPoint, view: View, textures: &Sampler, sample: &mut Sample) {
-        let weights = self
-            .edges
-            .each_ref()
-            .map(|edge| edge.value(point) * self.inverse_area);
-        if weights.iter().any(|&weight| weight < -1e-10) {
+        let Some((depth, weights)) = self.coverage(point) else {
             return;
-        }
-        let depth: f64 = weights
-            .into_iter()
-            .zip(self.vertices)
-            .map(|(weight, vertex)| weight * vertex.depth)
-            .sum();
+        };
         if view == View::Wire {
             // Coplanar triangles can yield last-bit differences in interpolated depth.
             const SAME_DEPTH: f64 = 1e-10;

@@ -5865,3 +5865,30 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #sculpt-stack-dialog .stack-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 #sculpt-stack-result { padding-inline-start: 1.4rem; }
 #sculpt-stack-dialog [hidden] { display: none !important; }
+
+#sculpt-ray-panel {
+  box-sizing: border-box;
+  flex: 0 0 min(8rem, 28vh);
+  min-height: 0;
+  overflow: auto;
+  padding: 5px 10px;
+  border-top: 1px solid currentColor;
+  overflow-wrap: anywhere;
+}
+#sculpt-ray-status {
+  margin: 0.3rem 0;
+}
+#sculpt-ray-layers {
+  margin: 0.3rem 0;
+  padding-inline-start: 1.5rem;
+}
+#sculpt-ray-marker {
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  border: 1px solid white;
+  outline: 1px solid #172331;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}

@@ -17,7 +17,7 @@ pub struct TextureLayerPoint {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum PickChannel {
+pub(in crate::sculpt) enum PickChannel {
     BaseColor,
     Roughness,
     Metallic,
@@ -105,6 +105,33 @@ impl Pixel<'_> {
 }
 
 impl TextureLayerPoint {
+    pub(in crate::sculpt) fn new(
+        material: String,
+        tile: u32,
+        pixel: [u32; 2],
+        channels: Vec<PickChannel>,
+    ) -> Self {
+        Self {
+            material,
+            tile,
+            pixel,
+            channels,
+        }
+    }
+
+    pub(in crate::sculpt) fn validate_channels(channels: &[PickChannel]) -> Result<(), String> {
+        if channels.is_empty()
+            || channels.len() > 3
+            || channels
+                .iter()
+                .enumerate()
+                .any(|(i, c)| channels[..i].contains(c))
+        {
+            return Err("Specify one to three distinct texture channels.".into());
+        }
+        Ok(())
+    }
+
     fn check(&self, texture: &Texture) -> Result<(), String> {
         if self.pixel[0] >= texture.width || self.pixel[1] >= texture.height {
             return Err(format!(
@@ -112,17 +139,7 @@ impl TextureLayerPoint {
                 texture.width, texture.height
             ));
         }
-        if self.channels.is_empty()
-            || self.channels.len() > 3
-            || self
-                .channels
-                .iter()
-                .enumerate()
-                .any(|(i, c)| self.channels[..i].contains(c))
-        {
-            return Err("Specify one to three distinct texture channels.".into());
-        }
-        Ok(())
+        Self::validate_channels(&self.channels)
     }
 }
 

@@ -477,6 +477,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| sculpt_cli::density::describe(verb))
             .or_else(|| sculpt_cli::decal::describe(verb))
             .or_else(|| sculpt_cli::texture_picks::describe(verb))
+            .or_else(|| sculpt_cli::texture_ray::describe(verb))
             .or_else(|| sculpt_cli::texture_stack::describe(verb))
             .or_else(|| sculpt_cli::rigging::describe(verb))
             .or_else(|| sculpt_cli::modifiers::describe(verb))
@@ -6176,6 +6177,10 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Sculpt && sculpt_cli::organic::VERBS.contains(&input[0].as_str()) {
         return sculpt_cli::organic::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Sculpt && sculpt_cli::texture_ray::VERBS.contains(&input[0].as_str())
+    {
+        return sculpt_cli::texture_ray::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Sculpt
         && sculpt_cli::texture_picks::VERBS.contains(&input[0].as_str())

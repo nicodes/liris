@@ -30,6 +30,7 @@ use mask::Mask;
 pub(crate) use mask::{
     AddTextureMask, CopyTextureMask, ImportTextureMask, MaskEdit, SetTextureMask,
 };
+pub(in crate::sculpt) use picks::PickChannel;
 pub use picks::TextureLayerPoint;
 pub(crate) use stack::TextureStackEdit;
 

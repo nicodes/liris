@@ -31543,6 +31543,7 @@ function sculptStage() {
         ${button('sculpt-zoom:out', 'zoom-out', 'Zoom out')}
         ${button('sculpt-zoom:in', 'zoom-in', 'Zoom in')}
         ${button('sculpt-fit', 'maximize-2', 'Fit mesh')}
+        <button type="button" id="sculpt-ray-tool" aria-pressed="false" title="Pick texture from a saved mesh">Pick texture</button>
       </div>
       <output id="sculpt-active-object" class="sculpt-active-object" aria-label="Scene object count and active object" hidden></output>
     </header>
@@ -31550,6 +31551,7 @@ function sculptStage() {
       <div id="sculpt-viewport" tabindex="0" role="group" aria-label="Mesh viewport" aria-describedby="sculpt-hint" hidden>
         <canvas id="sculpt-gl" aria-hidden="true"></canvas>
         <canvas id="sculpt-cpu" aria-hidden="true" hidden></canvas>
+        <span id="sculpt-ray-marker" aria-hidden="true" hidden></span>
         <svg id="sculpt-axis" aria-hidden="true" viewBox="0 0 72 72">
           ${['X', 'Y', 'Z'].map((axis, i) => `<g class="sculpt-axis-${i}"><line x1="36" y1="36"></line><text>${axis}</text></g>`).join('')}
         </svg>
@@ -31576,6 +31578,7 @@ function sculptStage() {
         <button type="button" id="sculpt-native-retry" data-action="sculpt-native-retry" hidden>Retry preview</button>
       </div>
     </div>
+    ${SculptTextureRay.panel()}
     <p class="sculpt-error" id="sculpt-error" role="alert" hidden></p>
     ${SculptAnimationStudio.transport()}
     ${SculptAnimationStudio.markup()}
@@ -33212,11 +33215,12 @@ function setupSculptLayerControls() {
   })
 }
 
-function openSculptTextureEditor(create) {
+function openSculptTextureEditor(create,picked) {
   if (busy || importing || sculptTextureBusy || textureEditor) return
   const {material, tile, texture} = sculptTextureSlot()
   if (material == null || !Number.isInteger(tile) || create === Boolean(texture)) return
   textureEditor = {mesh: doc.sculpt.asset, material, tile, create, revision: doc.revision, channel: 'color', tool: 'normal', undo: 0, redo: 0}
+  if (picked) Object.assign(textureEditor,picked)
   const dialog = $('#sculpt-texture-editor')
   $('#sculpt-texture-create-form').reset()
   $('#sculpt-create-color-label').hidden = true
@@ -33224,7 +33228,7 @@ function openSculptTextureEditor(create) {
   $('#sculpt-layer-add-form').reset()
   dialog.showModal()
   syncSculptTextureEditor()
-  $(create ? '#sculpt-create-width' : '#sculpt-paint-brush').focus()
+  $(create ? '#sculpt-create-width' : picked ? '#sculpt-layer-select' : '#sculpt-paint-brush').focus()
 }
 
 function syncSculptTextureEditor() {
@@ -33964,6 +33968,7 @@ function syncSculptStage() {
   projection.setAttribute('aria-pressed', String(sculptProjection === 'perspective' && sculptView !== 'uv'))
   $('#sculpt-error').hidden = !sculptError
   $('#sculpt-error').textContent = sculptError
+  SculptTextureRay.sync()
   if (ready) scheduleSculptRender()
   else if (sculptNativeRequest || sculptNativeFrame) cancelSculptNativeFrame(true)
 }
@@ -34408,9 +34413,40 @@ function setupSculptViewport() {
     syncSculptStage()
   })
   const view = $('#sculpt-viewport')
+  SculptTextureRay.setup({
+    viewport:view,project:()=>projectPrefix,revision:()=>doc?.revision,render:scheduleSculptRender,
+    eligible:()=>mode==='sculpt' && !!doc?.sculpt && !!sculptGeometry && !doc.sculpt_scene &&
+      !sculptDraft && !SculptAnimationStudio.active() && !sculptLightingOptions().lighting &&
+      ['shaded','color','material','roughness','metallic'].includes(sculptView),
+    frame:()=>{
+      const dpr=Math.min(2,devicePixelRatio||1)
+      const width=Math.max(1,Math.round(view.clientWidth*dpr)),height=Math.max(1,Math.round(view.clientHeight*dpr))
+      const options=sculptNativeViewOptions(width,height)
+      const key=new URLSearchParams(options).toString()
+      if (sculptNativeFrame?.drawn!==key || sculptNativeFrame.key!==key) return null
+      const {revision,...render}=options
+      if (typeof render.target==='string') render.target=render.target.split(',').map(Number)
+      return {key,render}
+    },
+    open:(hit,layer)=>{
+      if (busy || importing || sculptTextureBusy || textureEditor) return false
+      const index=doc.sculpt.summary.materials.indexOf(hit.material)
+      if (index<0 || !sculptTextures().some(item=>item.material===hit.material && item.tile===hit.tile)) return false
+      sculptMaterial=index
+      sculptTile=hit.tile
+      const channel=layer.channels[0]==='base-color'?'color':layer.channels[0]
+      openSculptTextureEditor(false,{layer:layer.layer,channel,point:hit.pixel.map(value=>value+.5)})
+      return Boolean(textureEditor)
+    }
+  })
   new ResizeObserver(scheduleSculptRender).observe(view)
   view.addEventListener('keydown', event => {
     if (event.ctrlKey || event.metaKey || event.altKey) return
+    if (SculptTextureRay.key(event)) {
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
     const arrows = {ArrowLeft: [-.12, 0], ArrowRight: [.12, 0], ArrowUp: [0, .12], ArrowDown: [0, -.12]}
     if(event.shiftKey && Object.hasOwn(arrows,event.key)) panSculpt(...arrows[event.key].map(amount=>amount*160))
     else if (Object.hasOwn(arrows, event.key)) orbitSculpt(...arrows[event.key])
@@ -34429,6 +34465,10 @@ function setupSculptViewport() {
   }, {passive: false})
   view.addEventListener('pointerdown', event => {
     if (event.button !== 0 || sculptPointers.size >= 2 || !sculptGeometry) return
+    if (SculptTextureRay.pointer(event)) {
+      event.preventDefault()
+      return
+    }
     view.focus({preventScroll: true})
     sculptPointers.set(event.pointerId, [event.clientX, event.clientY])
     view.setPointerCapture(event.pointerId)
@@ -34598,10 +34638,14 @@ function cancelSculptNativeFrame(forget = false) {
   }
 }
 
-function requestSculptNativeFrame(width, height) {
+function sculptNativeViewOptions(width,height) {
   const scale = Math.min(1, 1280 / Math.max(width, height))
-  const options = {revision: doc.revision, width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)),
+  return {revision: doc.revision, width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)),
     ...sculptCameraOptions(), background: 'transparent'}
+}
+
+function requestSculptNativeFrame(width, height) {
+  const options = sculptNativeViewOptions(width,height)
   const key = new URLSearchParams(options).toString()
   if (sculptNativeRequest?.key === key) return key
   cancelSculptNativeFrame()
@@ -34947,7 +34991,7 @@ function renderSculpt() {
   const atlas = sculptGpu && textures.length ? sculptAtlas(sculptGpu, textures) : null
   if (!sculptTextures().length) clearSculptAtlas(sculptGpu)
   const waiting = atlas?.phase === 'loading'
-  const native = scene || material || textures.length && (!sculptGpu || atlas?.phase === 'fallback')
+  const native = scene || material || SculptTextureRay.active() || textures.length && (!sculptGpu || atlas?.phase === 'fallback')
   const gpu = !uv && !waiting && !native && sculptGpu
   glCanvas.hidden = !gpu
   cpuCanvas.hidden = Boolean(gpu)
@@ -34973,7 +35017,10 @@ function renderSculpt() {
       if (uv) drawSculptUV(ctx, width, height, dpr)
       else if (native) {
         const frame = sculptNativeFrame
-        if (frame?.revision === doc.revision && frame.view===sculptView && !failed) ctx.drawImage(frame.image, 0, 0, width, height)
+        if (frame?.revision === doc.revision && frame.view===sculptView && !failed) {
+          ctx.drawImage(frame.image, 0, 0, width, height)
+          frame.drawn=frame.key===nativeKey?frame.key:null
+        }
       } else if (!waiting) sampled = drawSculptCPU(ctx, width, height, axes, scale)
     }
   }
@@ -34997,6 +35044,7 @@ function renderSculpt() {
   else if (!uv && !gpu) status = sampled ? 'Simplified preview' : 'Software preview'
   const hintText = status ? `${message} · ${status}` : message
   if (hint.textContent !== hintText) hint.textContent = hintText
+  SculptTextureRay.sync()
 }
 
 // Shared keyboard navigation and focus restoration for controls rebuilt by panels().

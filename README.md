@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5d73b97c16c8b622c83605db695e5bd28c42a9bc7f60054e9bcecbf6af023f6d -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fa3e5b13958418b86dab6a8bce7da09f55fea6af5b66ede7378e99ca804cadf2 -->
 
 # Liris
 
@@ -955,6 +955,19 @@ liris sculpt pick-texture-layer panel.json --material Enamel --tile 1001 --pixel
 ```
 
 Tile pixel coordinates start at zero at the top left, increasing right and down. Omit `--channels` to look up base color, roughness and metallic together. The report lists layers top first and includes each contributing channel and its effective source coverage after opacity and the enabled mask. A covered lower layer can still contribute at that pixel. Omit `--layer` to pick the top contribution. An explicit layer must contribute in a requested channel. CLI lookup and picking read the saved revision without editing it. Studio selection is local to the paint editor.
+
+### Pick texture from a projected mesh
+
+In **Sculpt**, choose **Pick texture** in the viewport controls. Once the native view is ready, click the mesh to list contributors at the hit. Focus the viewport and use the arrow keys to move the cursor, **Space** to list contributors and **Escape** to leave picking. Select a listed layer or **Pick top layer** to open Texture paint at that layer.
+
+```text
+liris sculpt read-texture-ray surface.json --spec '{"point":[320.5,240.5],"render":{"width":640,"height":480,"view":"material","projection":"perspective","yaw":0,"pitch":0}}' --if-revision 5
+liris sculpt pick-texture-ray surface.json --spec '{"point":[320.5,240.5],"render":{"width":640,"height":480,"view":"material","projection":"perspective","yaw":0,"pitch":0}}' --layer ink --if-revision 5
+```
+
+Use continuous viewport coordinates measured from the top left. A screen pixel center is at its integer position plus 0.5. The picker resolves the visible triangle's position and perspective-correct UV, then selects the nearest editable pixel in the resolved UDIM. The viewport render uses bilinear filtering. At a UV tile edge, the integer boundary belongs to the next tile. An untextured front surface still occludes a textured rear surface.
+
+Use a saved standalone mesh in the native shaded, color, material, roughness or metallic view, with an orthographic or perspective camera. Explicit scene objects, animated frames, path lighting, wire and UV views require a different workflow. Both commands read a pinned saved revision. Picking changes the editor selection without saving a project edit.
 
 ### Leave a project note
 

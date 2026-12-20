@@ -194,6 +194,7 @@ pub use raster::{PreparedSmart, SMART_SOURCE_MAX_BYTES, SmartStackMode};
 mod sculpt;
 mod sketch;
 mod stencil;
+pub use sculpt::SculptTextureRay;
 pub use sculpt::procedural::sbs::{MAX_SBS_BYTES, MaterialSbsImport};
 pub use sculpt::procedural::{MaterialApply, MaterialOutput, MaterialPreview, PreviewMesh};
 use sculpt::procedural::{MaterialEdit, MaterialGraph};

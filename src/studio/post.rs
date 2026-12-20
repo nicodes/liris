@@ -182,6 +182,7 @@ impl Studio {
             | Post::SculptRig(..)
             | Post::SculptModifiers(..)
             | Post::SculptTextureLayersAt(..)
+            | Post::SculptTextureRay(..)
             | Post::SculptTextureStackPreview(..)
             | Post::SculptDecal(..)
             | Post::SculptGeometry(..)
@@ -2441,6 +2442,32 @@ impl Studio {
         cancelled: &AtomicBool,
     ) -> ApiResult<Reply> {
         match action {
+            Post::SculptTextureRay(project) => {
+                let request: crate::sculpt_cli::texture_ray::StudioRequest =
+                    decode(&body, "Invalid projected texture lookup options")?;
+                if !request.pick && request.layer.is_some() {
+                    return Err(ApiError::invalid("A layer ID requires a pick request."));
+                }
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != request.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let mut report = if request.pick {
+                    snapshot
+                        .document
+                        .pick_sculpt_texture_ray(&request.spec, request.layer.as_deref())
+                } else {
+                    snapshot.document.sculpt_texture_ray(&request.spec)
+                }
+                .map_err(render_error)?;
+                report["revision"] = json!(snapshot.revision);
+                Ok(json_reply(StatusCode::OK, report))
+            }
             Post::SculptTextureLayersAt(project) => {
                 let request: crate::sculpt_cli::texture_picks::StudioRequest =
                     decode(&body, "Invalid texture layer lookup options")?;

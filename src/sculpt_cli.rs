@@ -28,6 +28,7 @@ pub(crate) mod organic;
 pub(crate) mod physics;
 pub(crate) mod rigging;
 pub(crate) mod texture_picks;
+pub(crate) mod texture_ray;
 pub(crate) mod texture_stack;
 
 pub(super) const VERBS: &[&str] = &[
@@ -40,6 +41,8 @@ pub(super) const VERBS: &[&str] = &[
     "read-texture-decals",
     "read-texture-layers-at",
     "pick-texture-layer",
+    "read-texture-ray",
+    "pick-texture-ray",
     "preview-texture-decal",
     "edit-texture-decal",
     "read-components",

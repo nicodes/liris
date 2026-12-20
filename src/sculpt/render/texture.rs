@@ -163,15 +163,10 @@ impl Sampler {
     }
 
     fn slot_uv(&self, material: usize, [u, v]: Uv) -> Option<(&Slot, Uv)> {
-        if !(0.0..10.0).contains(&u) || !(0.0..1_000_000.0).contains(&v) {
-            return None;
-        }
+        let (tile, local) = texture_tile_uv([u, v])?;
         let slots = self.slots.get(material)?;
-        let tile_u = u.floor();
-        let tile_v = v.floor();
-        let tile = 1001 + tile_u as u32 + 10 * tile_v as u32;
         let index = slots.binary_search_by_key(&tile, |slot| slot.tile).ok()?;
-        Some((&slots[index], [u - tile_u, v - tile_v]))
+        Some((&slots[index], local))
     }
 
     pub(super) fn color(&self, material: usize, uv: Uv, fallback: Point) -> Point {
@@ -281,6 +276,16 @@ impl Slot {
                 })
         })
     }
+}
+
+pub(super) fn texture_tile_uv([u, v]: Uv) -> Option<(u32, Uv)> {
+    if !(0.0..10.0).contains(&u) || !(0.0..1_000_000.0).contains(&v) {
+        return None;
+    }
+    let tile_u = u.floor();
+    let tile_v = v.floor();
+    let tile = 1001 + tile_u as u32 + 10 * tile_v as u32;
+    Some((tile, [u - tile_u, v - tile_v]))
 }
 
 fn sample_plane(values: &[u16], indices: [usize; 4], weights: [f64; 4]) -> f64 {

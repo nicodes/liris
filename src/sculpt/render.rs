@@ -12,6 +12,8 @@ mod path;
 pub use path::{SculptOfflineWork, SculptPathOptions, SculptPathReport, ToneMapping};
 mod raster;
 pub(super) mod texture;
+mod texture_ray;
+pub use texture_ray::SculptTextureRay;
 
 use texture::Sampler;
 
@@ -381,15 +383,13 @@ impl RasterCamera {
     }
 }
 
-fn surface_triangles(
+fn surface_vertices(
     mesh: &EvaluatedMesh<'_>,
     bounds: Bounds,
-    material_offset: usize,
     config: &Config,
-) -> Vec<Triangle> {
+) -> Vec<ScreenVertex> {
     let camera = RasterCamera::new(bounds, config);
-    let vertices: Vec<_> = mesh
-        .positions
+    mesh.positions
         .iter()
         .zip(&mesh.normals)
         .zip(mesh.uvs)
@@ -404,8 +404,16 @@ fn surface_triangles(
                 inverse_distance,
             }
         })
-        .collect();
+        .collect()
+}
 
+fn surface_triangles(
+    mesh: &EvaluatedMesh<'_>,
+    bounds: Bounds,
+    material_offset: usize,
+    config: &Config,
+) -> Vec<Triangle> {
+    let vertices = surface_vertices(mesh, bounds, config);
     mesh.triangles
         .iter()
         .zip(mesh.material_indices)

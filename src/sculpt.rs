@@ -37,6 +37,7 @@ pub use glb::{
 pub(crate) mod motion_review;
 pub(crate) mod procedural;
 mod render;
+pub use render::SculptTextureRay;
 pub mod rigging;
 mod usdz;
 pub(crate) use usdz::usd_texture_directory;
