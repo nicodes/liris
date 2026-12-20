@@ -3673,6 +3673,10 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #revision-review figure img{width:100%;height:clamp(110px,28vh,230px);object-fit:contain;background:var(--canvas,#171822);border:1px solid var(--line);border-radius:6px}
 #revision-review li{overflow-wrap:anywhere;white-space:pre-wrap}
 #revision-review ul{padding-inline-start:22px;margin:6px 0}
+#revision-review [aria-labelledby="revision-jump-heading"]{margin-block:12px}
+#revision-jump-heading{margin-block:0 6px;font-size:1rem}
+#revision-review [aria-labelledby="revision-jump-heading"] .revision-controls{flex-wrap:wrap;justify-content:flex-start;align-items:end}
+#revision-jump-result{margin-top:8px}
 #revision-review #revision-details{margin-top:12px}
 #revision-review #revision-note{display:grid;justify-items:start;gap:8px;margin:8px 0}
 #revision-review #revision-note label{width:100%}

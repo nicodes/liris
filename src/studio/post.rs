@@ -39,6 +39,7 @@ impl Studio {
             | Post::Preferences(..)
             | Post::ProjectHandoff(..)
             | Post::RevisionReview(..)
+            | Post::RevisionJump(..)
             | Post::NamedVersion(..)
             | Post::Extension(..)
             | Post::ProjectSync(..)
@@ -623,6 +624,7 @@ impl Studio {
             Post::ProjectHandoff(project) => {
                 project_handoff::update(self, project.as_deref(), &body)
             }
+            Post::RevisionJump(project) => revisions::jump(self, project.as_deref(), &body),
             Post::RevisionReview(project, comment) => {
                 revisions::update(self, project.as_deref(), comment, &body)
             }

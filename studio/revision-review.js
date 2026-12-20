@@ -19,6 +19,18 @@ const RevisionReviewStudio = (() => {
       </div>
       <p id="revision-status" role="status"></p>
       <p id="revision-error" role="alert"></p>
+      <section aria-labelledby="revision-jump-heading">
+        <h3 id="revision-jump-heading">Jump to a saved revision</h3>
+        <div class="revision-controls">
+          <label>Saved revision<select id="revision-jump-target"></select></label>
+          <button id="revision-jump-preview" type="button">Preview jump</button>
+        </div>
+        <div id="revision-jump-result" hidden>
+          <p id="revision-jump-summary" role="status"></p>
+          <ul id="revision-jump-changes"></ul>
+          <button id="revision-jump-apply" type="button">Jump to revision</button>
+        </div>
+      </section>
       <section id="revision-result" hidden>
         <div class="revision-pair">
           <figure><figcaption id="revision-before-title"></figcaption><img id="revision-before" alt="Before artwork" hidden><p id="revision-before-error"></p></figure>
@@ -73,6 +85,11 @@ const RevisionReviewStudio = (() => {
     const validPair = element('from').selectedIndex >= 0
       && element('from').selectedIndex < element('to').selectedIndex
     element('compare').disabled = pending || stale() || !validPair
+    const jumpTarget = element('jump-target')
+    jumpTarget.disabled = pending || active.history.length < 2
+    element('jump-preview').disabled = pending || stale() || !jumpTarget.value
+    element('jump-apply').disabled = pending || stale() || !active.jump || busy || importing || drag
+    if (stale() && active.jump) clearJump(active)
     element('refresh').disabled = active.writing
     element('close').disabled = active.writing
     for (const name of ['from','to','layer']) element(name).disabled = pending || active.history.length < 2
@@ -83,6 +100,95 @@ const RevisionReviewStudio = (() => {
       active.result.layers.find(layer=>layer.id===selected.layer)?.revertible ? '' :
       'This change is unavailable for selective revert.'
     if (stale() && !pending) element('status').textContent = 'The project changed. Refresh history to review the saved revisions.'
+  }
+
+  function clearJump(session) {
+    session.jump = null
+    element('jump-result').hidden = true
+  }
+
+  async function previewJump() {
+    const session = active
+    if (!session || element('jump-preview').disabled) return
+    const controller = startRead(session)
+    const saved = element('jump-target').value
+    clearJump(session)
+    element('status').textContent = 'Reviewing the history jump…'
+    try {
+      const query = new URLSearchParams({revision:session.revision,saved})
+      const response = await fetch(`${session.prefix}/preview-revision-jump?${query}`,{signal:controller.signal})
+      if (response.status===409) {
+        if (active===session && projectPrefix===session.prefix) {
+          session.reading=false
+          await refresh()
+          if (active===session) element('status').textContent='The project changed. Review a new jump preview.'
+        }
+        return
+      }
+      const result = await jsonReply(response)
+      if (active!==session || controller.signal.aborted || projectPrefix!==session.prefix || stale()) return
+      session.jump = result
+      const count = result.layers.length + result.omitted_layers
+      element('jump-summary').textContent = `Revision ${result.from} → ${result.to} · ${result.steps} ${result.direction==='undo'?'Undo':'Redo'} ${result.steps===1?'step':'steps'}. You can return through history until you make a new edit.`
+      const changes = [
+        ...result.document_fields.map(escape),
+        ...result.layers.slice(0,12).map(layer=>`${layer.name} · ${layer.change}`),
+        ...(count>12 ? [`${count-12} more changed layers`] : []),
+        ...(result.unidentified_steps ? [`${result.unidentified_steps} legacy entries without saved IDs along this path`] : []),
+      ]
+      element('jump-changes').replaceChildren(...(changes.length ? changes : ['No saved content differences.']).map(text=>node('li',text)))
+      element('jump-result').hidden = false
+      element('status').textContent = ''
+    } catch (error) {
+      if (active===session && !controller.signal.aborted) {
+        element('status').textContent = ''
+        element('error').textContent = error.message
+      }
+    } finally {
+      if (active===session && session.controller===controller) {
+        session.reading = false
+        sync()
+      }
+    }
+  }
+
+  async function applyJump() {
+    sync()
+    const session = active
+    if (!session || element('jump-apply').disabled || projectPrefix!==session.prefix) return
+    const preview = session.jump
+    session.writing = true
+    element('error').textContent = ''
+    sync()
+    try {
+      const response = await fetch(session.prefix+'/jump-revision',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({revision:preview.revision,saved:preview.to}),
+      })
+      if (active!==session || projectPrefix!==session.prefix) return
+      if (response.status===409) {
+        clearJump(session)
+        session.writing = false
+        await refresh()
+        if (active===session) element('status').textContent = 'The project changed. Review a new jump preview.'
+        return
+      }
+      const result = await jsonReply(response)
+      if (active!==session || projectPrefix!==session.prefix) return
+      session.writing = false
+      await refresh()
+      if (active===session && !element('error').textContent) {
+        element('status').textContent = `Revision ${result.current} is current. Select another saved revision to return.`
+        focusControl(element('jump-target'))
+      }
+    } catch (error) {
+      if (active===session) element('error').textContent = error.message
+    } finally {
+      if (active===session) {
+        session.writing = false
+        sync()
+      }
+    }
   }
 
   function showLayer() {
@@ -176,17 +282,19 @@ const RevisionReviewStudio = (() => {
 
   async function refresh({comparePair=false, refreshState=true}={}) {
     const session = active
-    if (!session || session.writing) return
+    if (!session || session.writing || session.prefix!==projectPrefix) return
     const previous = [element('from').value,element('to').value,element('layer').value]
+    const previousJump = element('jump-target').value
+    clearJump(session)
     const controller = startRead(session)
     element('status').textContent = 'Loading history…'
     try {
       if (refreshState) await reloadState()
-      if (active!==session || controller.signal.aborted) return
+      if (active!==session || controller.signal.aborted || session.prefix!==projectPrefix) return
       if (!Number.isSafeInteger(doc.revision)) throw Error('This revision number requires the CLI.')
       session.revision = doc.revision
       const result = await request(`${projectPrefix}/revision-history?revision=${session.revision}`,{signal:controller.signal})
-      if (active!==session || controller.signal.aborted) return
+      if (active!==session || controller.signal.aborted || session.prefix!==projectPrefix) return
       session.history = result.entries
       session.result = null
       element('result').hidden = true
@@ -194,6 +302,10 @@ const RevisionReviewStudio = (() => {
       const entries = result.entries
       for (const name of ['from','to']) element(name).replaceChildren(...entries.map(entry=>
         option(entry.id,`Revision ${entry.id}${entry.location==='current' ? ' · Current' : entry.location==='redo' ? ' · Redo' : ''}`)))
+      const choices = entries.filter(entry=>entry.location!=='current')
+      element('jump-target').replaceChildren(...choices.map(entry=>
+        option(entry.id,`Revision ${entry.id} · ${entry.location==='redo'?'Redo':'Undo'}`)))
+      if (choices.some(entry=>String(entry.id)===previousJump)) element('jump-target').value = previousJump
       const first = entries.findIndex(entry=>String(entry.id)===previous[0])
       const second = entries.findIndex(entry=>String(entry.id)===previous[1])
       const now = entries.findIndex(entry=>entry.id===result.current)
@@ -252,6 +364,9 @@ const RevisionReviewStudio = (() => {
     const dialog = element('review')
     element('close').addEventListener('click',()=>dialog.close())
     element('compare').addEventListener('click',()=>compare())
+    element('jump-preview').addEventListener('click',previewJump)
+    element('jump-apply').addEventListener('click',applyJump)
+    element('jump-target').addEventListener('change',()=>{clearJump(active);sync()})
     element('refresh').addEventListener('click',()=>refresh())
     for (const name of ['from','to']) element(name).addEventListener('change',()=>{
       active.result = null
@@ -280,7 +395,8 @@ const RevisionReviewStudio = (() => {
     if (active || busy || importing || drag) return
     const menu = $('#project-menu')
     if (menu.matches(':popover-open')) menu.hidePopover()
-    active = {revision:doc.revision,history:[],urls:[],drafts:new Map()}
+    active = {prefix:projectPrefix,revision:doc.revision,history:[],urls:[],drafts:new Map()}
+    clearJump(active)
     for (const name of ['from','to']) element(name).replaceChildren()
     element('result').hidden = true
     element('review').showModal()

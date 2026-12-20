@@ -8,7 +8,11 @@ use super::{
 pub(super) fn matches(endpoint: &str) -> bool {
     matches!(
         endpoint,
-        "revision-history" | "revision-diff" | "revision-preview.png" | "project-versions"
+        "revision-history"
+            | "revision-diff"
+            | "revision-preview.png"
+            | "project-versions"
+            | "preview-revision-jump"
     )
 }
 
@@ -44,6 +48,16 @@ pub(super) fn get(
             }
             json!(
                 file.revision_history(Some(revision))
+                    .map_err(ApiError::edit)?
+            )
+        }
+        "preview-revision-jump" => {
+            let saved = take("saved")?;
+            if !fields.is_empty() {
+                return Err(ApiError::invalid("Unexpected revision jump options"));
+            }
+            json!(
+                file.preview_revision_jump(saved, Some(revision))
                     .map_err(ApiError::edit)?
             )
         }
@@ -144,5 +158,27 @@ pub(super) fn update_version(
     Ok(json_reply(
         StatusCode::OK,
         json!({"revision":saved.revision,"action":action,"id":id}),
+    ))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JumpRevision {
+    revision: u64,
+    saved: u64,
+}
+
+pub(super) fn jump(studio: &Studio, project: Option<&str>, body: &[u8]) -> ApiResult<Reply> {
+    let request: JumpRevision = decode(body, "Invalid revision jump")?;
+    let (_, path) = studio.map_project(project)?;
+    let saved = ProjectFile::new(path)
+        .update(
+            Some(request.revision),
+            ProjectEdit::JumpRevision(request.saved),
+        )
+        .map_err(ApiError::edit)?;
+    Ok(json_reply(
+        StatusCode::OK,
+        json!({"revision":saved.revision,"current":request.saved,"action":"jump-revision"}),
     ))
 }

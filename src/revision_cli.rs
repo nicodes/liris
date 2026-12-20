@@ -6,6 +6,8 @@ use crate::{Result, argument, option};
 pub(crate) const VERBS: &[&str] = &[
     "list-revisions",
     "compare-revisions",
+    "preview-revision-jump",
+    "jump-revision",
     "render-revision",
     "comment-revision",
     "revert-revision-layer",
@@ -21,6 +23,14 @@ pub(crate) fn describe(namespace: &str, verb: &str) -> Option<Value> {
             " FROM TO",
             "Compares two saved revision IDs in history order. Layer details include changed fields and whether the inverse can be applied.",
         ),
+        "preview-revision-jump" => (
+            " SAVED",
+            "Reviews the exact Undo or Redo steps and changed content for a retained saved revision ID without writing.",
+        ),
+        "jump-revision" => (
+            " SAVED",
+            "Moves the history cursor to the selected saved revision in one guarded write. Retains Undo and Redo states so you can jump back.",
+        ),
         "render-revision" => (
             " SAVED",
             "Writes the first artwork board as PNG to stdout using the native renderer.",
@@ -35,7 +45,10 @@ pub(crate) fn describe(namespace: &str, verb: &str) -> Option<Value> {
         ),
         _ => return None,
     };
-    let writes = matches!(verb, "comment-revision" | "revert-revision-layer");
+    let writes = matches!(
+        verb,
+        "comment-revision" | "revert-revision-layer" | "jump-revision"
+    );
     let args = std::iter::once(argument("file", "project-file", true))
         .chain(positions.split_whitespace().map(|word| {
             argument(
@@ -52,6 +65,7 @@ pub(crate) fn describe(namespace: &str, verb: &str) -> Option<Value> {
     let example = match verb {
         "list-revisions" => "",
         "compare-revisions" => " 1 2",
+        "preview-revision-jump" | "jump-revision" => " 1 --if-revision 2",
         "render-revision" => " 1 > before.png",
         "comment-revision" => " 1 2 emblem 'Review the fill' --if-revision 2",
         _ => " 1 2 emblem --if-revision 2",
@@ -91,6 +105,19 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, input: &[String]) -> Result
                 .compare_revisions(revision(from)?, revision(to)?, expected)
                 .map_err(|error| error.to_string())?
         ),
+        ("preview-revision-jump", [id]) => json!(
+            project
+                .preview_revision_jump(revision(id)?, expected)
+                .map_err(|error| error.to_string())?
+        ),
+        ("jump-revision", [id]) => {
+            let expected = expected.ok_or("jump-revision requires --if-revision")?;
+            let id = revision(id)?;
+            let saved = project
+                .update(Some(expected), ProjectEdit::JumpRevision(id))
+                .map_err(|error| error.to_string())?;
+            json!({"revision":saved.revision,"current":id,"action":verb})
+        }
         ("render-revision", [id]) => {
             let data = project
                 .render_revision(revision(id)?, expected)

@@ -65,6 +65,19 @@ pub struct RevisionHistory {
 }
 
 #[derive(Serialize)]
+pub struct RevisionJump {
+    pub revision: u64,
+    pub from: u64,
+    pub to: u64,
+    pub direction: &'static str,
+    pub steps: usize,
+    pub unidentified_steps: usize,
+    pub document_fields: Vec<String>,
+    pub layers: Vec<LayerDifference>,
+    pub omitted_layers: usize,
+}
+
+#[derive(Serialize)]
 pub struct RevisionComparison {
     pub revision: u64,
     pub from: u64,
@@ -206,30 +219,83 @@ impl StoredProject {
         self.future.clear();
     }
 
-    pub(super) fn navigate_history(&mut self, undo: bool, next: u64) -> Result<(), ProjectError> {
-        let review = self.review_mut();
-        let (source, target) = if undo {
-            (&mut review.past, &mut review.future)
+    pub(super) fn navigate_history(
+        &mut self,
+        undo: bool,
+        steps: usize,
+        anonymous_endpoint: Option<u64>,
+    ) -> Result<(), ProjectError> {
+        self.review_mut();
+        let review = self.review.as_mut().expect("initialized revision review");
+        let (ids, moved_ids, documents, moved_documents) = if undo {
+            (
+                &mut review.past,
+                &mut review.future,
+                &mut self.past,
+                &mut self.future,
+            )
         } else {
-            (&mut review.future, &mut review.past)
+            (
+                &mut review.future,
+                &mut review.past,
+                &mut self.future,
+                &mut self.past,
+            )
         };
-        let missing = if undo {
-            ProjectError::NothingToUndo
-        } else {
-            ProjectError::NothingToRedo
-        };
-        let id = source.pop_back().ok_or(missing)?.unwrap_or(next);
-        target.push_back(Some(std::mem::replace(&mut review.current, id)));
-        let (source, target) = if undo {
-            (&mut self.past, &mut self.future)
-        } else {
-            (&mut self.future, &mut self.past)
-        };
-        let document = source
-            .pop_back()
-            .expect("revision metadata matches document history");
-        target.push_back(std::mem::replace(&mut self.document, document));
+        if steps > ids.len() {
+            return Err(if undo {
+                ProjectError::NothingToUndo
+            } else {
+                ProjectError::NothingToRedo
+            });
+        }
+        let mut current = Some(review.current);
+        for _ in 0..steps {
+            let id = ids.pop_back().expect("planned revision history step");
+            let document = documents
+                .pop_back()
+                .expect("revision metadata matches document history");
+            moved_ids.push_back(std::mem::replace(&mut current, id));
+            moved_documents.push_back(std::mem::replace(&mut self.document, document));
+        }
+        review.current = current
+            .or(anonymous_endpoint)
+            .expect("identified revision endpoint");
         Ok(())
+    }
+
+    fn jump_position(&self, id: u64) -> Result<(u64, bool, usize), ProjectError> {
+        let current = self
+            .review
+            .as_ref()
+            .map_or(self.revision, |review| review.current);
+        if current == id {
+            return Err(invalid("the selected saved revision is already current"));
+        }
+        let mut matches = self.review.iter().flat_map(|review| {
+            [(true, &review.past), (false, &review.future)]
+                .into_iter()
+                .flat_map(|(undo, ids)| {
+                    ids.iter()
+                        .rev()
+                        .enumerate()
+                        .filter_map(move |(offset, found)| {
+                            (*found == Some(id)).then_some((current, undo, offset + 1))
+                        })
+                })
+        });
+        let position = matches.next().ok_or_else(|| {
+            invalid(format!("saved revision {id} is unavailable; unidentified history entries cannot be selected"))
+        })?;
+        if matches.next().is_some() {
+            return Err(invalid("the selected saved revision is ambiguous"));
+        }
+        Ok(position)
+    }
+
+    pub(super) fn jump_revision(&mut self, id: u64) -> Result<(), ProjectError> {
+        let (_, undo, steps) = self.jump_position(id)?;
+        self.navigate_history(undo, steps, None)
     }
 
     pub(super) fn drop_revision(&mut self, past: bool) {
@@ -461,6 +527,54 @@ impl ProjectFile {
             omitted_layers,
             document_fields,
             comments,
+        })
+    }
+
+    /// Reviews navigation to a retained saved revision without changing the history cursor.
+    pub fn preview_revision_jump(
+        &self,
+        id: u64,
+        expected: Option<u64>,
+    ) -> Result<RevisionJump, ProjectError> {
+        let project = self.load()?;
+        project.guarded(expected)?;
+        let (from, undo, steps) = project.jump_position(id)?;
+        let (documents, ids, direction) = if undo {
+            (
+                &project.past,
+                &project.review.as_ref().unwrap().past,
+                "undo",
+            )
+        } else {
+            (
+                &project.future,
+                &project.review.as_ref().unwrap().future,
+                "redo",
+            )
+        };
+        let target = &documents[documents.len() - steps];
+        let before = object(&project.document.project_view())?;
+        let after = object(&target.project_view())?;
+        let document_fields = changed(&before, &after)
+            .filter(|key| *key != "layers")
+            .map(str::to_owned)
+            .collect();
+        let (layers, omitted_layers) = differences(&project.document, target, None, DIFF_LIMIT)?;
+        Ok(RevisionJump {
+            revision: project.revision,
+            from,
+            to: id,
+            direction,
+            steps,
+            unidentified_steps: ids
+                .iter()
+                .rev()
+                .take(steps)
+                .filter(|id| id.is_none())
+                .count(),
+            document_fields,
+            layers,
+            omitted_layers,
         })
     }
 

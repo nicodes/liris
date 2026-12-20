@@ -272,9 +272,9 @@ pub use presentation::{BLEND_MODES, MAX_DISPLAY_NAME_BYTES};
 pub use project::{
     EditBatch, MAX_FILE_BYTES, MAX_PROJECT_VERSIONS, PROJECT_HANDOFF_MAX_BYTES, ProjectEdit,
     ProjectError, ProjectFile, ProjectHandoff, ProjectPngCache, ProjectVersion, ProjectVersionEdit,
-    ProjectVersions, RevisionComparison, RevisionHistory, RevisionLayer, SharedSnapshotInfo,
-    Snapshot, SyncComparison, SyncError, SyncFolder, SyncGuard, SyncHead, SyncResolution,
-    SyncResult, SyncState, inspect_shared_snapshot,
+    ProjectVersions, RevisionComparison, RevisionHistory, RevisionJump, RevisionLayer,
+    SharedSnapshotInfo, Snapshot, SyncComparison, SyncError, SyncFolder, SyncGuard, SyncHead,
+    SyncResolution, SyncResult, SyncState, inspect_shared_snapshot,
 };
 use raster::{
     Adjustment, AssetRecord, Assets, BlankRaster, CloneStroke, MaskOrigin, Raster, RepairStroke,

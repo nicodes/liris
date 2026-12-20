@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: db4fafac7e8f1f9c141de424099fe594a9b19b4bd1aecbf3744501d57a5e1dd2 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 58a785765db5ba93d42dd4a33b0e902eef2762a0b1767971100c32de291b7915 -->
 
 # Liris
 
@@ -420,6 +420,19 @@ liris draw edit-path-endpoints drawing.json --spec '{"action":"average_join","fi
 ```
 
 Join bridges separate ends with a straight segment, or closes one contour. Average and join meets at the midpoint. Preserve keeps the adjacent handles’ offsets, Corner retracts the seam handles, and Smooth aligns the handles along the chord between adjacent anchors. Two-path joins keep the first path ID and require adjacent, unfilled, fully opaque, normal-blend paths with matching undashed solid strokes. Work with static top-level single contours at native scale. The operation saves as one edit.
+
+### Jump to a saved revision
+
+Open **Projects → Revision history**, choose a saved revision and select **Preview jump**. The preview shows how many Undo or Redo steps the jump will take and what differs. Select **Jump to revision** to move the history cursor in one save. You can jump back to the previous state until a new edit replaces the Redo path.
+
+```text
+liris draw list-revisions trail.json
+liris draw preview-revision-jump trail.json 1 --if-revision 3
+liris draw jump-revision trail.json 1 --if-revision 3
+liris draw jump-revision trail.json 3 --if-revision 4
+```
+
+Replace the numbers with the retained saved IDs and the current write revision from list-revisions. A jump updates the write revision once. It preserves saved IDs, named versions, notes and retained content on both sides of the cursor. Unidentified legacy entries can remain in the path but cannot be selected by ID. Use the same verbs in any workspace. If another editor saves, refresh and preview again.
 
 ### Leave a project note
 

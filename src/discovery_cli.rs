@@ -73,7 +73,12 @@ const STUDIO_LINKS: &[StudioLink] = &[
     StudioLink::new(&[], &["read-handoff"], "handoff", "Handoff note"),
     StudioLink::new(
         &[],
-        &["list-revisions", "compare-revisions"],
+        &[
+            "list-revisions",
+            "compare-revisions",
+            "preview-revision-jump",
+            "jump-revision",
+        ],
         "revision-history",
         "Revision history",
     ),

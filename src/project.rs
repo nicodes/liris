@@ -44,7 +44,7 @@ mod revision;
 mod sync;
 mod versions;
 use revision::RevisionReview;
-pub use revision::{RevisionComparison, RevisionHistory, RevisionLayer};
+pub use revision::{RevisionComparison, RevisionHistory, RevisionJump, RevisionLayer};
 use sync::SyncMark;
 pub use sync::{
     SharedSnapshotInfo, SyncComparison, SyncError, SyncFolder, SyncGuard, SyncHead, SyncResolution,
@@ -1882,6 +1882,7 @@ pub enum ProjectEdit {
     ImportMaterialSbs(crate::MaterialSbsImport, bool),
     CommentRevision(RevisionLayer, String),
     RevertRevisionLayer(RevisionLayer),
+    JumpRevision(u64),
     NamedVersion(ProjectVersionEdit),
     Undo,
     Redo,
@@ -2990,6 +2991,7 @@ impl ProjectFile {
             .revision
             .checked_add(1)
             .ok_or(ProjectError::RevisionOverflow)?;
+        let jumping_history = matches!(edit, ProjectEdit::JumpRevision(..));
         let adding_comment = matches!(edit, ProjectEdit::CommentRevision(..));
         let editing_version = matches!(edit, ProjectEdit::NamedVersion(..));
         let restoring_version = matches!(
@@ -3899,15 +3901,23 @@ impl ProjectFile {
                 }
                 project.edit_version(edit, revision)?;
             }
-            ProjectEdit::Undo => project.navigate_history(true, revision)?,
-            ProjectEdit::Redo => project.navigate_history(false, revision)?,
+            ProjectEdit::JumpRevision(id) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "jumping to a saved revision requires an expected revision".into(),
+                    ));
+                }
+                project.jump_revision(id)?;
+            }
+            ProjectEdit::Undo => project.navigate_history(true, 1, Some(revision))?,
+            ProjectEdit::Redo => project.navigate_history(false, 1, Some(revision))?,
         }
         project.revision = revision;
         project
             .document
             .validate()
             .map_err(ProjectError::InvalidDocument)?;
-        let versions_history = editing_version.then(|| {
+        let retained_history = (editing_version || jumping_history).then(|| {
             let past = if restoring_version {
                 project.past.len().min(HISTORY)
             } else {
@@ -3916,7 +3926,7 @@ impl ProjectFile {
             (past, project.future.len())
         });
         let bytes = project.encode(limit)?;
-        if let Some((past, future)) = versions_history
+        if let Some((past, future)) = retained_history
             && (project.past.len() != past || project.future.len() != future)
         {
             return Err(ProjectError::OutputTooLarge);
@@ -4664,6 +4674,146 @@ fn same_sequence_entry(first: &Metadata, second: &Metadata) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn revision_jump_preserves_history_metadata_and_refuses_pruning() {
+        let space = TestDirectory::new();
+        let path = space.0.join("jump.json");
+        let file = ProjectFile::new(&path);
+        file.create(Document::new(64, 48).unwrap()).unwrap();
+        file.update(
+            Some(0),
+            batch(vec![json!({
+                "op":"create","kind":"rectangle","id":"label","x":3,"y":5,"width":16,"height":12
+            })]),
+        )
+        .unwrap();
+        file.update(
+            Some(1),
+            batch(vec![json!({
+                "op":"move","id":"label","x":19,"y":5
+            })]),
+        )
+        .unwrap();
+        file.update(
+            Some(2),
+            ProjectEdit::CommentRevision(
+                RevisionLayer {
+                    from: 1,
+                    to: 2,
+                    layer: "label".into(),
+                },
+                "Keep this edit for comparison".into(),
+            ),
+        )
+        .unwrap();
+        file.update(
+            Some(3),
+            ProjectEdit::NamedVersion(ProjectVersionEdit::Create {
+                id: "tip".into(),
+                name: "Prepared tip".into(),
+            }),
+        )
+        .unwrap();
+
+        let original = fs::read(&path).unwrap();
+        let plan = file.preview_revision_jump(0, Some(4)).unwrap();
+        assert_eq!(
+            (plan.from, plan.to, plan.direction, plan.steps),
+            (2, 0, "undo", 2)
+        );
+        assert_eq!(
+            (plan.layers[0].id.as_str(), plan.layers[0].change),
+            ("label", "removed")
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(file.preview_revision_jump(2, Some(4)).is_err());
+        assert!(file.preview_revision_jump(4, Some(4)).is_err());
+        assert!(file.update(None, ProjectEdit::JumpRevision(0)).is_err());
+        assert!(matches!(
+            file.update(Some(3), ProjectEdit::JumpRevision(0)),
+            Err(ProjectError::Conflict {
+                current_revision: 4
+            })
+        ));
+        assert!(matches!(
+            file.update_with_limit(Some(4), ProjectEdit::JumpRevision(0), original.len() - 100),
+            Err(ProjectError::OutputTooLarge)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        let first = file.update(Some(4), ProjectEdit::JumpRevision(0)).unwrap();
+        assert_eq!(first.revision, 5);
+        assert!(first.document.layers.is_empty());
+        let plan = file.preview_revision_jump(2, Some(5)).unwrap();
+        assert_eq!(
+            (plan.from, plan.to, plan.direction, plan.steps),
+            (0, 2, "redo", 2)
+        );
+        assert_eq!(
+            file.compare_revisions(1, 2, Some(5))
+                .unwrap()
+                .comments
+                .len(),
+            1
+        );
+        assert_eq!(file.named_versions(Some(5)).unwrap().versions[0].id, "tip");
+
+        file.update(Some(5), ProjectEdit::Redo).unwrap();
+        assert_eq!(file.revision_history(Some(6)).unwrap().current, 1);
+        let restored = file.update(Some(6), ProjectEdit::JumpRevision(2)).unwrap();
+        assert_eq!(restored.document.inspect()["layers"][0]["x"], 19.0);
+        let history = file.revision_history(Some(7)).unwrap();
+        assert_eq!(
+            history
+                .entries
+                .iter()
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+    }
+
+    #[test]
+    fn revision_jump_traverses_legacy_slots_without_claiming_new_ids() {
+        let space = TestDirectory::new();
+        let path = space.0.join("legacy.json");
+        let file = ProjectFile::new(&path);
+        file.create(Document::new(64, 48).unwrap()).unwrap();
+        file.update(
+            Some(0),
+            batch(vec![json!({
+                "op":"create","kind":"rectangle","id":"label","x":3,"y":5,"width":16,"height":12
+            })]),
+        )
+        .unwrap();
+        file.update(
+            Some(1),
+            batch(vec![json!({
+                "op":"move","id":"label","x":19,"y":5
+            })]),
+        )
+        .unwrap();
+        let mut legacy = file.load().unwrap();
+        legacy.review.as_mut().unwrap().past[1] = None;
+        fs::write(&path, legacy.encode(MAX_FILE_BYTES as usize).unwrap()).unwrap();
+
+        assert!(file.preview_revision_jump(1, Some(2)).is_err());
+        let plan = file.preview_revision_jump(0, Some(2)).unwrap();
+        assert_eq!((plan.steps, plan.unidentified_steps), (2, 1));
+        file.update(Some(2), ProjectEdit::JumpRevision(0)).unwrap();
+        assert_eq!(
+            file.load().unwrap().review.unwrap().future,
+            VecDeque::from([Some(2), None])
+        );
+        file.update(Some(3), ProjectEdit::JumpRevision(2)).unwrap();
+        assert_eq!(
+            file.load().unwrap().review.unwrap().past,
+            VecDeque::from([Some(0), None])
+        );
+        file.update(Some(4), ProjectEdit::Undo).unwrap();
+        assert_eq!(file.revision_history(Some(5)).unwrap().current, 5);
+    }
 
     #[test]
     fn delimited_snapshot_export_is_sheet_specific_and_does_not_clobber() {

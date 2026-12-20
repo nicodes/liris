@@ -979,6 +979,8 @@ pub(super) fn help() -> Value {
         "preview":"GET [PROJECT_PREFIX]/revision-preview.png?revision=N&saved=ID",
         "comment":"POST [PROJECT_PREFIX]/revision-comment",
         "revert_layer":"POST [PROJECT_PREFIX]/revert-revision-layer",
+        "preview_jump":"GET [PROJECT_PREFIX]/preview-revision-jump?revision=N&saved=ID",
+        "jump":"POST [PROJECT_PREFIX]/jump-revision with {revision,saved}",
         "target":{"from":1,"to":2,"layer":"mark"}
     });
     help["project_sync"] = json!({"discovery":"GET /project-sync","setup":"--sync-root DIR"});
@@ -4268,6 +4270,7 @@ enum Post {
     PdfRecognize(Option<String>),
     ProjectHandoff(Option<String>),
     RevisionReview(Option<String>, bool),
+    RevisionJump(Option<String>),
     NamedVersion(Option<String>),
     SelectionTransfer(Option<String>, SelectionTransfer),
     SimplifyPath(Option<String>, bool),
@@ -4862,6 +4865,12 @@ impl Post {
                 ));
             }
             return Ok(Self::NamedVersion(project.map(str::to_owned)));
+        }
+        if endpoint == "jump-revision" {
+            if query.is_some() {
+                return Err(ApiError::invalid("Revision jumps take a guarded JSON body"));
+            }
+            return Ok(Self::RevisionJump(project.map(str::to_owned)));
         }
         if matches!(endpoint, "revision-comment" | "revert-revision-layer") {
             if query.is_some() {
@@ -8260,7 +8269,7 @@ where
         Post::PointTrack(..) => (JSON, 4096, "Expected bounded point tracking options"),
         Post::PreviewStrokeOutline(..) => (JSON, 4096, "Expected a guarded stroke outline request"),
         Post::SimplifyPath(..) => (JSON, 4096, "Expected bounded path simplification options"),
-        Post::RevisionReview(..) | Post::NamedVersion(..) => (
+        Post::RevisionReview(..) | Post::RevisionJump(..) | Post::NamedVersion(..) => (
             JSON,
             8 * 1024,
             "Expected a revision edit JSON body of at most 8 KiB",
