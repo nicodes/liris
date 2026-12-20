@@ -1,4 +1,4 @@
-//! Read-only index for the little-endian INDD database tested in CS6.
+//! Read-only index for verified InDesign database profiles.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -9,6 +9,7 @@ const PAGE: usize = 4096;
 const IDENTIFIER: &[u8] =
     b"\x06\x06\xed\xf5\xd8\x1d\x46\xe5\xbd\x31\xef\xe7\xfe\x74\xb7\x1dDOCUMENT";
 const CS6: &[u8] = b"\x01\x70\x0f\x00\x00\x08\x00\x00\x00";
+const LEGACY: &[u8] = b"\x02\x00\x00\x0f\x70\x00\x00\x00\x03";
 const DOCUMENT_XMP_UID: u32 = 0x80000001;
 const DOCUMENT_XMP_CLASS: u32 = 0xc0000000;
 const METADATA_HEADER: &[u8; 16] =
@@ -18,8 +19,12 @@ const METADATA_TRAILER: &[u8; 16] =
 const CONTIGUOUS_WRAPPER: &[u8] =
     b"<?xpacket begin=\"\xef\xbb\xbf\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>";
 const PAGED_WRAPPER: &[u8] = b"<?xpacket begin=\"\xef\xbb\xbf\" id=\"W6M1MpCehiHzreSzNTczkc0d\"?>";
+const LEGACY_CONTIGUOUS_WRAPPER: &[u8] =
+    b"<?xpacket begin='\xef\xbb\xbf' id='W5M0MpCehiHzreSzNTczkc9d'?>";
+const LEGACY_PAGED_WRAPPER: &[u8] =
+    b"<?xpacket begin='\xef\xbb\xbf' id='W6M1MpCehiHzreSzNTczkc0d'?>";
 const BAD: &str = "The native InDesign object directory is incomplete, ambiguous, or unsupported.";
-const PROFILE: &str = "Editable native recovery currently requires the verified little-endian CS6 save profile. Export IDML for other files.";
+const PROFILE: &str = "Editable native recovery currently requires the verified CS6 or legacy InDesign 3 save profile. Export IDML for other files.";
 
 pub(super) type NativeResult<T> = Result<T, &'static str>;
 
@@ -39,21 +44,35 @@ pub(super) fn u16_at(bytes: &[u8], offset: usize) -> NativeResult<u16> {
         .map(u16::from_le_bytes)
         .ok_or(BAD)
 }
-pub(super) fn float_at(bytes: &[u8], offset: usize) -> NativeResult<f64> {
-    let number = bytes
-        .get(offset..)
-        .and_then(|data| data.first_chunk::<8>())
-        .copied()
-        .map(f64::from_le_bytes)
-        .ok_or(BAD)?;
-    if number.is_finite() && number.abs() <= 1_000_000.0 {
-        Ok(number)
-    } else {
-        Err(BAD)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Profile {
+    Cs6,
+    Legacy,
+}
+
+impl Profile {
+    pub(super) fn u32(self, bytes: &[u8], offset: usize) -> NativeResult<u32> {
+        let value = u32_at(bytes, offset)?;
+        Ok(match self {
+            Self::Cs6 => value,
+            Self::Legacy => value.swap_bytes(),
+        })
+    }
+
+    fn wrappers(self) -> (&'static [u8], &'static [u8], &'static [u8]) {
+        match self {
+            Self::Cs6 => (CONTIGUOUS_WRAPPER, PAGED_WRAPPER, b"<?xpacket end=\"w\"?>"),
+            Self::Legacy => (
+                LEGACY_CONTIGUOUS_WRAPPER,
+                LEGACY_PAGED_WRAPPER,
+                b"<?xpacket end='w'?>",
+            ),
+        }
     }
 }
 
 pub(super) struct Index<'a> {
+    pub(super) profile: Profile,
     bytes: &'a [u8],
     kinds: BTreeMap<u32, u32>,
     extents: BTreeMap<u32, BTreeMap<u32, Vec<Range<usize>>>>,
@@ -68,9 +87,14 @@ impl<'a> Index<'a> {
         let alternate = checked_page(bytes, 1)?;
         let sequence =
             |page: &[u8]| u64::from_le_bytes(page[264..272].try_into().expect("master field"));
-        if ![master, alternate]
-            .iter()
-            .all(|page| page.starts_with(IDENTIFIER) && page.get(24..33) == Some(CS6))
+        let profile = match master.get(24..33) {
+            Some(CS6) => Profile::Cs6,
+            Some(LEGACY) => Profile::Legacy,
+            _ => return Err(PROFILE),
+        };
+        if !master.starts_with(IDENTIFIER)
+            || !alternate.starts_with(IDENTIFIER)
+            || master.get(24..33) != alternate.get(24..33)
             || sequence(master) <= sequence(alternate)
         {
             return Err(PROFILE);
@@ -89,8 +113,8 @@ impl<'a> Index<'a> {
 
         // The contiguous XMP object belongs to the active master. Each directory
         // has a paged copy. A unique match identifies the saved object graph.
-        let saved_xmp = contiguous_xmp(bytes.get(paged_end..).ok_or(BAD)?)?;
-        let first = Self::read_directory(paged, 8)?;
+        let saved_xmp = contiguous_xmp(bytes.get(paged_end..).ok_or(BAD)?, profile)?;
+        let first = Self::read_directory(paged, 8, profile)?;
         let first_matches = first.matches_xmp(saved_xmp)?;
         if checked_page(paged, 9)?.iter().all(|byte| *byte == 0) {
             return if first_matches {
@@ -99,7 +123,7 @@ impl<'a> Index<'a> {
                 Err(BAD)
             };
         }
-        let second = Self::read_directory(paged, 9)?;
+        let second = Self::read_directory(paged, 9, profile)?;
         match (first_matches, second.matches_xmp(saved_xmp)?) {
             (true, false) => Ok((first, 8)),
             (false, true) => Ok((second, 9)),
@@ -111,7 +135,7 @@ impl<'a> Index<'a> {
 
     fn matches_xmp(&self, saved: &[u8]) -> NativeResult<bool> {
         let body = self.object(DOCUMENT_XMP_UID, DOCUMENT_XMP_CLASS)?;
-        let declared = u32_at(&body, 0)? as usize;
+        let declared = self.profile.u32(&body, 0)? as usize;
         let (packet, padding) = body
             .get(4..)
             .ok_or(BAD)?
@@ -120,14 +144,15 @@ impl<'a> Index<'a> {
         if padding.len() > 3 {
             return Err(BAD);
         }
-        let xml = packet.strip_prefix(PAGED_WRAPPER).ok_or(BAD)?;
-        if !xml.ends_with(b"<?xpacket end=\"w\"?>") {
+        let (_, wrapper, end) = self.profile.wrappers();
+        let xml = packet.strip_prefix(wrapper).ok_or(BAD)?;
+        if !xml.ends_with(end) {
             return Err(BAD);
         }
         Ok(xml == saved)
     }
 
-    fn read_directory(paged: &'a [u8], physical: u32) -> NativeResult<Self> {
+    fn read_directory(paged: &'a [u8], physical: u32, profile: Profile) -> NativeResult<Self> {
         let directory = checked_page(paged, physical)?;
         if u32_at(directory, 4084)? != 5 || u32_at(directory, 4088)? != 17 - physical {
             return Err(BAD);
@@ -152,10 +177,14 @@ impl<'a> Index<'a> {
         if u32_at(directory, 0)? as u64 + mapping.len() as u64 != 988 {
             return Err(BAD);
         }
-        Self::read_objects(paged, &mapping)
+        Self::read_objects(paged, &mapping, profile)
     }
 
-    fn read_objects(bytes: &'a [u8], mapping: &BTreeMap<u32, u32>) -> NativeResult<Self> {
+    fn read_objects(
+        bytes: &'a [u8],
+        mapping: &BTreeMap<u32, u32>,
+        profile: Profile,
+    ) -> NativeResult<Self> {
         let mut kinds = BTreeMap::new();
         let mut extents = BTreeMap::<u32, BTreeMap<u32, Vec<Range<usize>>>>::new();
         let mut ranges = Vec::new();
@@ -207,9 +236,11 @@ impl<'a> Index<'a> {
         }
         ranges.sort_unstable_by_key(|span| span.start);
         if ranges.windows(2).any(|pair| pair[0].end > pair[1].start)
-            || kinds
-                .iter()
-                .any(|(uid, kind)| *kind != 0 && !extents.contains_key(uid))
+            || kinds.iter().any(|(uid, kind)| {
+                !extents.contains_key(uid)
+                    && *kind != 0
+                    && !(profile == Profile::Legacy && matches!(*kind, 0x2025 | 0x7c08))
+            })
             || extents.keys().any(|uid| !kinds.contains_key(uid))
             || extents
                 .values()
@@ -218,6 +249,7 @@ impl<'a> Index<'a> {
             return Err(BAD);
         }
         Ok(Self {
+            profile,
             bytes,
             kinds,
             extents,
@@ -259,7 +291,7 @@ fn checked_page(bytes: &[u8], index: u32) -> NativeResult<&[u8]> {
         .ok_or(BAD)
 }
 
-fn contiguous_xmp(objects: &[u8]) -> NativeResult<&[u8]> {
+fn contiguous_xmp(objects: &[u8], profile: Profile) -> NativeResult<&[u8]> {
     let header = objects.get(..32).ok_or(BAD)?;
     if !header.starts_with(METADATA_HEADER)
         || u32_at(header, 16)? != DOCUMENT_XMP_UID
@@ -276,12 +308,12 @@ fn contiguous_xmp(objects: &[u8]) -> NativeResult<&[u8]> {
     if !trailer.starts_with(METADATA_TRAILER)
         || trailer[16..] != header[16..]
         || objects[64 + length..].iter().any(|byte| *byte != 0)
-        || u32_at(body, 0)? as usize != length.saturating_sub(4)
+        || profile.u32(body, 0)? as usize != length.saturating_sub(4)
     {
         return Err(BAD);
     }
     body.get(4..)
-        .and_then(|packet| packet.strip_prefix(CONTIGUOUS_WRAPPER))
+        .and_then(|packet| packet.strip_prefix(profile.wrappers().0))
         .ok_or(BAD)
 }
 

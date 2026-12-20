@@ -4,7 +4,7 @@ mod index;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use index::{Index, NativeResult, float_at, u16_at, u32_at};
+use index::{Index, NativeResult, Profile, u16_at};
 use serde::Serialize;
 
 use super::{Frame, Layout, Margins, PT_PER_MM, Page, Rect, Side, Story};
@@ -22,6 +22,7 @@ const INNER_FRAME: u32 = 0x0227;
 const FRAME_BOUNDARY: u32 = 0x0263;
 const FRAME: u32 = 0x6201;
 const SPREAD_LAYER: u32 = 0x0301;
+const GROUP: u32 = 0x0401;
 const MAX_TEXT: usize = 96 * 1024;
 
 #[derive(Debug, Serialize)]
@@ -60,9 +61,10 @@ struct NativePage {
 
 pub(super) fn recover(bytes: &[u8]) -> NativeResult<(Layout, NativeInDesignProvenance)> {
     let (index, object_map_page) = Index::open(bytes)?;
+    let profile = index.profile;
     let document = index.object(1, DOCUMENT)?;
-    let spreads = list(component(&document, 0x501)?, 64)?;
-    let source_stories = list(component(&document, 0x222)?, 32)?;
+    let spreads = profile.list(profile.component(&document, 0x501)?, 64)?;
+    let source_stories = profile.list(profile.component(&document, 0x222)?, 32)?;
     if spreads.is_empty() || source_stories.is_empty() {
         return Err(BAD);
     }
@@ -122,7 +124,10 @@ pub(super) fn recover(bytes: &[u8]) -> NativeResult<(Layout, NativeInDesignProve
         linked_assets: Vec::new(),
     };
     let mut provenance = NativeInDesignProvenance {
-        profile: "CS6 little-endian saved object map",
+        profile: match profile {
+            Profile::Cs6 => "CS6 little-endian saved object map",
+            Profile::Legacy => "InDesign 3 big-endian saved object map",
+        },
         object_map_page,
         stories: Vec::new(),
     };
@@ -169,26 +174,47 @@ fn page_id(uid: u32) -> String {
 }
 
 fn read_pages(index: &Index<'_>, spreads: &[u32]) -> NativeResult<Vec<NativePage>> {
+    let profile = index.profile;
     let mut pages = Vec::new();
     for &spread in spreads {
         let spread_object = index.object(spread, SPREAD)?;
         // A spread translation moves pages and frames together on the pasteboard.
-        translation(component(&spread_object, 0x56e)?)?;
+        let spread_transform = if profile == Profile::Legacy {
+            0x151
+        } else {
+            0x56e
+        };
+        profile.translation(profile.component(&spread_object, spread_transform)?)?;
         let mut current = Vec::new();
         for uid in index.of_kind(PAGE) {
             let object = index.object(uid, PAGE)?;
-            let parent = component(&object, 0x15b)?;
-            if u32_at(parent, 0)? != spread {
+            let parent = profile.component(&object, 0x15b)?;
+            if profile.u32(parent, 0)? != spread {
                 continue;
             }
-            let bounds = component(&object, 0x5dd)?;
+            if profile == Profile::Legacy {
+                let layer_id = profile.u32(parent, 4)?;
+                let layer = index.object(layer_id, SPREAD_LAYER)?;
+                let tree = profile.component(&layer, 0x303)?;
+                if profile.u32(tree, 0)? != spread
+                    || profile.u32(tree, 4)? != spread
+                    || !profile.list(tree.get(8..).ok_or(BAD)?, 256)?.contains(&uid)
+                {
+                    return Err(BAD);
+                }
+            }
+            let (bounds_component, transform_component) = match profile {
+                Profile::Cs6 => (0x5dd, 0x5cc),
+                Profile::Legacy => (0x154, 0x151),
+            };
+            let bounds = profile.component(&object, bounds_component)?;
             let [x, y, right, bottom] = [
-                float_at(bounds, 0)?,
-                float_at(bounds, 8)?,
-                float_at(bounds, 16)?,
-                float_at(bounds, 24)?,
+                profile.float(bounds, 0)?,
+                profile.float(bounds, 8)?,
+                profile.float(bounds, 16)?,
+                profile.float(bounds, 24)?,
             ];
-            let [dx, dy] = translation(component(&object, 0x5cc)?)?;
+            let [dx, dy] = profile.translation(profile.component(&object, transform_component)?)?;
             current.push(NativePage {
                 uid,
                 spread,
@@ -230,15 +256,20 @@ struct StoryText {
 }
 
 fn read_story(index: &Index<'_>, uid: u32) -> NativeResult<StoryText> {
+    let profile = index.profile;
     let object = index.object(uid, STORY)?;
-    let descriptor = component(&object, 0x223)?;
-    let units = u32_at(descriptor, 0)? as usize;
+    let descriptor = profile.component(&object, 0x223)?;
+    let units = profile.u32(descriptor, 0)? as usize;
     if units > MAX_TEXT {
         return Err(BAD);
     }
-    let streams = u16_at(descriptor, 4)? as usize;
-    let components = 6 + 4 * streams;
-    let references = u32_at(descriptor, components)? as usize;
+    let streams = profile.u16(descriptor, 4)? as usize;
+    let components = match profile {
+        Profile::Cs6 => 6 + 4 * streams,
+        Profile::Legacy if streams <= 1 => 10,
+        Profile::Legacy => return Err(BAD),
+    };
+    let references = profile.u32(descriptor, components)? as usize;
     if references > 64 {
         return Err(BAD);
     }
@@ -246,26 +277,26 @@ fn read_story(index: &Index<'_>, uid: u32) -> NativeResult<StoryText> {
     let end = begin + references * 4;
     let mut text_order = None;
     for part in descriptor.get(begin..end).ok_or(BAD)?.chunks_exact(4) {
-        let part = u32_at(part, 0)?;
+        let part = profile.u32(part, 0)?;
         if index.kind(part) == Some(TEXT_ORDER) && text_order.replace(part).is_some() {
             return Err(BAD);
         }
     }
     let text_order = text_order.ok_or(BAD)?;
-    let flow = u32_at(descriptor, end)?;
+    let flow = profile.u32(descriptor, end)?;
     let thread = index.object(flow, STORY_FLOW)?;
-    let frames = component(&thread, 0x205)?;
-    if u32_at(frames, 0)? != uid {
+    let frames = profile.component(&thread, 0x205)?;
+    if profile.u32(frames, 0)? != uid {
         return Err(BAD);
     }
-    let frames = list(&frames[4..], 96)?;
+    let frames = profile.list(&frames[4..], 96)?;
     let order = index.object(text_order, TEXT_ORDER)?;
-    let ownership = component(&order, 0x210)?;
-    if u32_at(ownership, 4)? != uid {
+    let ownership = profile.component(&order, 0x210)?;
+    if profile.u32(ownership, 4)? != uid {
         return Err(BAD);
     }
-    let order = component(&order, 0x261)?;
-    let count = u16_at(order, 0)? as usize;
+    let order = profile.component(&order, 0x261)?;
+    let count = profile.u16(order, 0)? as usize;
     if count == 0 || count > 256 || order.len() != 2 + count * 8 {
         return Err(BAD);
     }
@@ -279,17 +310,17 @@ fn read_story(index: &Index<'_>, uid: u32) -> NativeResult<StoryText> {
     let mut read_units = 0;
     let mut seen = BTreeSet::new();
     for entry in order[2..].chunks_exact(8) {
-        let declared = u32_at(entry, 0)? as usize;
-        let block_id = u32_at(entry, 4)?;
+        let declared = profile.u32(entry, 0)? as usize;
+        let block_id = profile.u32(entry, 4)?;
         if !seen.insert(block_id) {
             return Err(BAD);
         }
         let block = index.object(block_id, TEXT_BLOCK)?;
-        let body = component(&block, 0x262)?;
-        if u32_at(body, 0)? != 0x202 || u32_at(body, 4)? != text_order {
+        let body = profile.component(&block, 0x262)?;
+        if profile.u32(body, 0)? != 0x202 || profile.u32(body, 4)? != text_order {
             return Err(BAD);
         }
-        let length = decode_text(body, &mut text)?;
+        let length = decode_text(profile, body, &mut text)?;
         if length != declared {
             return Err(BAD);
         }
@@ -301,16 +332,16 @@ fn read_story(index: &Index<'_>, uid: u32) -> NativeResult<StoryText> {
     Ok(text)
 }
 
-fn decode_text(data: &[u8], story: &mut StoryText) -> NativeResult<usize> {
-    let blocks = u16_at(data, 8)? as usize;
+fn decode_text(profile: Profile, data: &[u8], story: &mut StoryText) -> NativeResult<usize> {
+    let blocks = profile.u16(data, 8)? as usize;
     if !(1..=512).contains(&blocks) {
         return Err(BAD);
     }
     let mut input = data.get(10..).ok_or(BAD)?;
     let mut total = 0;
     for _ in 0..blocks {
-        let size = u32_at(input, 0)? as usize;
-        let count = u32_at(input, 4)? as usize;
+        let size = profile.u32(input, 0)? as usize;
+        let count = profile.u32(input, 4)? as usize;
         if size < 4 {
             return Err(BAD);
         }
@@ -319,19 +350,19 @@ fn decode_text(data: &[u8], story: &mut StoryText) -> NativeResult<usize> {
         input = input.get(end..).ok_or(BAD)?;
         let mut units = 0;
         while !runs.is_empty() {
-            let tag = u16_at(runs, 0)?;
+            let tag = profile.u16(runs, 0)?;
             let count = usize::from(tag & 0x3fff);
             let mode = tag >> 14;
             let length = match mode {
                 1 => count,
-                2 => 2 * count,
+                2 if profile == Profile::Cs6 => 2 * count,
                 _ => return Err(BAD),
             };
             let content = runs.get(2..2 + length).ok_or(BAD)?;
             runs = &runs[2 + length..];
             if mode == 1 {
                 for &byte in content {
-                    if byte >= 128 && byte != 0xa9 {
+                    if byte >= 128 && (profile == Profile::Legacy || byte != 0xa9) {
                         return Err(BAD);
                     }
                     append_char(story, char::from(byte));
@@ -422,48 +453,50 @@ fn read_frame(
     flow: u32,
     pages: &[NativePage],
 ) -> NativeResult<(Frame, NativeInDesignFrame)> {
+    let profile = index.profile;
     let object = index.object(inner, INNER_FRAME)?;
-    if u32_at(component(&object, 0x220)?, 0)? != flow {
+    if profile.u32(profile.component(&object, 0x220)?, 0)? != flow {
         return Err(BAD);
     }
-    let inner_tree = component(&object, 0x15b)?;
-    let boundary_id = u32_at(inner_tree, 4)?;
+    let inner_tree = profile.component(&object, 0x15b)?;
+    let boundary_id = profile.u32(inner_tree, 4)?;
     let boundary = index.object(boundary_id, FRAME_BOUNDARY)?;
-    let boundary_tree = component(&boundary, 0x15b)?;
-    if !list(boundary_tree.get(8..).ok_or(BAD)?, 96)?.contains(&inner) {
+    let boundary_tree = profile.component(&boundary, 0x15b)?;
+    if !profile
+        .list(boundary_tree.get(8..).ok_or(BAD)?, 96)?
+        .contains(&inner)
+    {
         return Err(BAD);
     }
-    let top_id = u32_at(boundary_tree, 4)?;
+    let top_id = profile.u32(boundary_tree, 4)?;
     let top = index.object(top_id, FRAME)?;
-    let top_tree = component(&top, 0x15b)?;
-    let spread = u32_at(top_tree, 0)?;
-    let layer = index.object(u32_at(top_tree, 4)?, SPREAD_LAYER)?;
-    let layer_tree = component(&layer, 0x303)?;
-    if u32_at(layer_tree, 0)? != spread
-        || u32_at(layer_tree, 4)? != spread
-        || !list(layer_tree.get(8..).ok_or(BAD)?, 256)?.contains(&top_id)
-        || translation(component(&layer, 0x151)?)? != [0.0, 0.0]
+    let top_tree = profile.component(&top, 0x15b)?;
+    let spread = profile.u32(top_tree, 0)?;
+    if profile.u32(inner_tree, 0)? != spread
+        || profile.u32(boundary_tree, 0)? != spread
+        || !profile
+            .list(top_tree.get(8..).ok_or(BAD)?, 96)?
+            .contains(&boundary_id)
     {
         return Err(BAD);
     }
-    if u32_at(inner_tree, 0)? != spread
-        || u32_at(boundary_tree, 0)? != spread
-        || !list(top_tree.get(8..).ok_or(BAD)?, 96)?.contains(&boundary_id)
-    {
-        return Err(BAD);
-    }
-    let [dx, dy] = translation(component(&top, 0x151)?)?;
-    let path = component(&top, 0x162b)?;
-    if path.len() != 90 || u32_at(path, 0)? != 1 || u32_at(path, 4)? != 4 {
+    let [dx, dy] = profile.translation(profile.component(&top, 0x151)?)?;
+    let [group_x, group_y] = frame_ancestors(index, spread, top_id, profile.u32(top_tree, 4)?)?;
+    let (dx, dy) = (dx + group_x, dy + group_y);
+    let path = profile.component(&top, 0x162b)?;
+    if path.len() != 90 || profile.u32(path, 0)? != 1 || profile.u32(path, 4)? != 4 {
         return Err(BAD);
     }
     let mut points = Vec::new();
     for i in 0..4 {
         let pos = 8 + i * 20;
-        if u32_at(path, pos)? != 2 {
+        if profile.u32(path, pos)? != 2 {
             return Err(BAD);
         }
-        points.push((float_at(path, pos + 4)?, float_at(path, pos + 12)?));
+        points.push((
+            profile.float(path, pos + 4)?,
+            profile.float(path, pos + 12)?,
+        ));
     }
     let x = points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
     let y = points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
@@ -521,49 +554,133 @@ fn read_frame(
     Ok((frame, source))
 }
 
-fn component(mut object: &[u8], key: u32) -> NativeResult<&[u8]> {
-    while object.len() >= 8 {
-        let kind = u32_at(object, 0)?;
-        let size = u32_at(object, 4)? as usize;
-        let end = 8_usize.checked_add(size).ok_or(BAD)?;
-        let body = object.get(8..end).ok_or(BAD)?;
-        if kind == key {
-            return Ok(body);
+fn frame_ancestors(
+    index: &Index<'_>,
+    spread: u32,
+    mut child: u32,
+    mut parent: u32,
+) -> NativeResult<[f64; 2]> {
+    let profile = index.profile;
+    let mut offset = [0.0, 0.0];
+    for _ in 0..=8 {
+        match index.kind(parent) {
+            Some(SPREAD_LAYER) => {
+                let layer = index.object(parent, SPREAD_LAYER)?;
+                let tree = profile.component(&layer, 0x303)?;
+                if profile.u32(tree, 0)? != spread
+                    || profile.u32(tree, 4)? != spread
+                    || !profile
+                        .list(tree.get(8..).ok_or(BAD)?, 256)?
+                        .contains(&child)
+                {
+                    return Err(BAD);
+                }
+                let transform = profile.find_component(&layer, 0x151)?;
+                if match transform {
+                    Some(matrix) => profile.translation(matrix)? != [0.0, 0.0],
+                    None => profile == Profile::Cs6,
+                } {
+                    return Err(BAD);
+                }
+                return Ok(offset);
+            }
+            Some(GROUP) if profile == Profile::Legacy => {
+                let group = index.object(parent, GROUP)?;
+                let tree = profile.component(&group, 0x15b)?;
+                if profile.u32(tree, 0)? != spread
+                    || !profile
+                        .list(tree.get(8..).ok_or(BAD)?, 256)?
+                        .contains(&child)
+                {
+                    return Err(BAD);
+                }
+                if let Some(matrix) = profile.find_component(&group, 0x40d)? {
+                    let [x, y] = profile.translation(matrix)?;
+                    offset[0] += x;
+                    offset[1] += y;
+                }
+                child = parent;
+                parent = profile.u32(tree, 4)?;
+            }
+            _ => return Err(BAD),
         }
-        object = &object[end..];
     }
     Err(BAD)
 }
 
-fn list(bytes: &[u8], maximum: usize) -> NativeResult<Vec<u32>> {
-    let count = u32_at(bytes, 0)? as usize;
-    if count > maximum {
-        return Err(BAD);
+impl Profile {
+    fn u16(self, bytes: &[u8], offset: usize) -> NativeResult<u16> {
+        let value = u16_at(bytes, offset)?;
+        Ok(match self {
+            Self::Cs6 => value,
+            Self::Legacy => value.swap_bytes(),
+        })
     }
-    let values = bytes
-        .get(4..4 + count * 4)
-        .ok_or(BAD)?
-        .chunks_exact(4)
-        .map(|bytes| u32_at(bytes, 0))
-        .collect::<NativeResult<Vec<_>>>()?;
-    let unique: BTreeSet<_> = values.iter().copied().collect();
-    if unique.len() != count || unique.contains(&0) {
-        return Err(BAD);
+
+    fn float(self, bytes: &[u8], offset: usize) -> NativeResult<f64> {
+        let field = bytes
+            .get(offset..)
+            .and_then(|data| data.first_chunk::<8>())
+            .ok_or(BAD)?;
+        let value = match self {
+            Self::Cs6 => f64::from_le_bytes(*field),
+            Self::Legacy => f64::from_be_bytes(*field),
+        };
+        if value.is_finite() && value.abs() <= 1_000_000.0 {
+            Ok(value)
+        } else {
+            Err(BAD)
+        }
     }
-    Ok(values)
+    fn component(self, object: &[u8], key: u32) -> NativeResult<&[u8]> {
+        self.find_component(object, key)?.ok_or(BAD)
+    }
+
+    fn find_component(self, mut object: &[u8], key: u32) -> NativeResult<Option<&[u8]>> {
+        while object.len() >= 8 {
+            let kind = self.u32(object, 0)?;
+            let size = self.u32(object, 4)? as usize;
+            let end = 8_usize.checked_add(size).ok_or(BAD)?;
+            let body = object.get(8..end).ok_or(BAD)?;
+            if kind == key {
+                return Ok(Some(body));
+            }
+            object = &object[end..];
+        }
+        Ok(None)
+    }
+
+    fn list(self, bytes: &[u8], maximum: usize) -> NativeResult<Vec<u32>> {
+        let count = self.u32(bytes, 0)? as usize;
+        if count > maximum {
+            return Err(BAD);
+        }
+        let values = bytes
+            .get(4..4 + count * 4)
+            .ok_or(BAD)?
+            .chunks_exact(4)
+            .map(|bytes| self.u32(bytes, 0))
+            .collect::<NativeResult<Vec<_>>>()?;
+        let unique: BTreeSet<_> = values.iter().copied().collect();
+        if unique.len() != count || unique.contains(&0) {
+            return Err(BAD);
+        }
+        Ok(values)
+    }
+
+    fn translation(self, bytes: &[u8]) -> NativeResult<[f64; 2]> {
+        if bytes.len() != 48
+            || ![1.0, 0.0, 0.0, 1.0].iter().enumerate().all(|(i, value)| {
+                self.float(bytes, 8 * i)
+                    .is_ok_and(|actual| approx(actual, *value))
+            })
+        {
+            return Err(BAD);
+        }
+        Ok([self.float(bytes, 32)?, self.float(bytes, 40)?])
+    }
 }
 
 fn approx(a: f64, b: f64) -> bool {
     (a - b).abs() < 0.0001
-}
-fn translation(bytes: &[u8]) -> NativeResult<[f64; 2]> {
-    if bytes.len() != 48
-        || ![1.0, 0.0, 0.0, 1.0]
-            .iter()
-            .enumerate()
-            .all(|(i, value)| float_at(bytes, 8 * i).is_ok_and(|actual| approx(actual, *value)))
-    {
-        return Err(BAD);
-    }
-    Ok([float_at(bytes, 32)?, float_at(bytes, 40)?])
 }

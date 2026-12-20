@@ -39461,3 +39461,31 @@ fn canvas_native_indesign_uses_the_saved_map_only() {
     fs::write(workspace.0.join("missing-active.indd"), missing_active).unwrap();
     fails(&["inspect-indd-stories", "missing-active.indd"]);
 }
+
+#[test]
+fn canvas_native_legacy_indesign_preserves_big_endian_stories_and_group_positions() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let bytes = support::idml::native_legacy_story_fixture(9);
+    fs::write(workspace.0.join("legacy.indd"), &bytes).unwrap();
+    let inspected = canvas(&["inspect-indd-stories", "legacy.indd"]);
+    assert_eq!(
+        inspected["native_provenance"]["profile"],
+        "InDesign 3 big-endian saved object map"
+    );
+    assert_eq!(inspected["native_provenance"]["object_map_page"], 9);
+    let frame = &inspected["native_provenance"]["stories"][0]["recovered_frames"][0];
+    assert_eq!(frame["source_uid"], 10);
+    assert!((frame["x_mm"].as_f64().unwrap() - 30.0 * 25.4 / 72.0).abs() < 1e-8);
+    assert!((frame["y_mm"].as_f64().unwrap() - 60.0 * 25.4 / 72.0).abs() < 1e-8);
+    canvas(&[
+        "import-indd-stories",
+        PROJECT,
+        "legacy.indd",
+        "--allow-loss",
+        "true",
+    ]);
+    let stories = canvas(&["read-stories", PROJECT]);
+    assert_eq!(stories["stories"][0]["text"], "Cove proof\nNext line\n");
+    assert_eq!(fs::read(workspace.0.join("legacy.indd")).unwrap(), bytes);
+}

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e8ae87807908b565ccf1fd1de2bed1d5dbf4a4bdc3ed1918738dea1150ead7e7 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c284599d52c4c9354edae59f7764a8634fc90473d04562808059be820d33734d -->
 
 # Liris
 
@@ -1141,6 +1141,10 @@ liris canvas read-stories issue.json
 ```
 
 If the saved version cannot be identified reliably, obtain an IDML export from the source application.
+
+### Open text from a supported older InDesign file
+
+The same native recovery commands accept some big-endian InDesign 3 documents. Check `native_provenance.profile`, then compare text, page dimensions and frame positions with the original. Empty stories and repeated placements can be meaningful. Review the warnings and any text that has no verified frame before using the project.
 
 ### Format part of a manuscript
 

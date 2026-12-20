@@ -279,7 +279,7 @@ pub fn native_story_fixture() -> Vec<u8> {
     bytes
 }
 
-fn native_story_storage_fixture() -> Vec<u8> {
+fn native_story_storage_fixture(legacy: bool) -> Vec<u8> {
     const PAGE: usize = 4096;
     let mut source = vec![0; 13 * PAGE];
     for index in 0..=1 {
@@ -287,36 +287,68 @@ fn native_story_storage_fixture() -> Vec<u8> {
         page[..24].copy_from_slice(
             b"\x06\x06\xed\xf5\xd8\x1d\x46\xe5\xbd\x31\xef\xe7\xfe\x74\xb7\x1dDOCUMENT",
         );
-        page[24..33].copy_from_slice(b"\x01\x70\x0f\x00\x00\x08\x00\x00\x00");
+        page[24..33].copy_from_slice(if legacy {
+            b"\x02\x00\x00\x0f\x70\x00\x00\x00\x03"
+        } else {
+            b"\x01\x70\x0f\x00\x00\x08\x00\x00\x00"
+        });
         page[264..272].copy_from_slice(&(7_u64 - index as u64).to_le_bytes());
         page[280..284].copy_from_slice(&13_u32.to_le_bytes());
     }
-    let words = |values: &[u32]| {
+    let storage_words = |values: &[u32]| {
         values
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect::<Vec<_>>()
+    };
+    let words = |values: &[u32]| {
+        values
+            .iter()
+            .flat_map(|word| {
+                if legacy {
+                    word.to_be_bytes()
+                } else {
+                    word.to_le_bytes()
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let short = |value: u16| {
+        if legacy {
+            value.to_be_bytes().to_vec()
+        } else {
+            value.to_le_bytes().to_vec()
+        }
     };
     let doubles = |values: &[f64]| {
         values
             .iter()
-            .flat_map(|word| word.to_le_bytes())
+            .flat_map(|word| {
+                if legacy {
+                    word.to_be_bytes()
+                } else {
+                    word.to_le_bytes()
+                }
+            })
             .collect::<Vec<_>>()
     };
     let chunk = |kind: u32, bytes: Vec<u8>| [words(&[kind, bytes.len() as u32]), bytes].concat();
-    let unicode = "Cove café\rNext line\r".encode_utf16().collect::<Vec<_>>();
-    let characters = unicode.len() as u32;
-    let text_run = [
-        (0x8000_u16 | characters as u16).to_le_bytes().to_vec(),
-        unicode
-            .iter()
-            .flat_map(|value| value.to_le_bytes())
-            .collect::<Vec<_>>(),
-    ]
-    .concat();
+    let (count, mode, body) = if legacy {
+        let text = b"Cove proof\rNext line\r";
+        (text.len(), 0x4000, text.to_vec())
+    } else {
+        let text = "Cove café\rNext line\r".encode_utf16().collect::<Vec<_>>();
+        (
+            text.len(),
+            0x8000,
+            text.into_iter().flat_map(u16::to_le_bytes).collect(),
+        )
+    };
+    let characters = count as u32;
+    let text_run = [short(mode | count as u16), body].concat();
     let block = [
         words(&[0x202, 6]),
-        1_u16.to_le_bytes().to_vec(),
+        short(1),
         words(&[4 + text_run.len() as u32, characters]),
         text_run,
     ]
@@ -330,7 +362,7 @@ fn native_story_storage_fixture() -> Vec<u8> {
         vec![0, 0],
     ]
     .concat();
-    let objects = [
+    let mut objects = vec![
         (
             1,
             0xe01,
@@ -339,15 +371,24 @@ fn native_story_storage_fixture() -> Vec<u8> {
         (
             2,
             0x501,
-            chunk(0x56e, doubles(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])),
+            chunk(
+                if legacy { 0x151 } else { 0x56e },
+                doubles(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+            ),
         ),
         (
             3,
             0x50f,
             [
-                chunk(0x15b, words(&[2, 0, 0])),
-                chunk(0x5dd, doubles(&[0.0, 0.0, 612.0, 792.0])),
-                chunk(0x5cc, doubles(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])),
+                chunk(0x15b, words(&[2, if legacy { 13 } else { 0 }, 0])),
+                chunk(
+                    if legacy { 0x154 } else { 0x5dd },
+                    doubles(&[0.0, 0.0, 612.0, 792.0]),
+                ),
+                chunk(
+                    if legacy { 0x151 } else { 0x5cc },
+                    doubles(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+                ),
             ]
             .concat(),
         ),
@@ -358,8 +399,12 @@ fn native_story_storage_fixture() -> Vec<u8> {
                 0x223,
                 [
                     words(&[characters]),
-                    0_u16.to_le_bytes().to_vec(),
-                    words(&[1, 6, 5]),
+                    short(u16::from(legacy)),
+                    if legacy {
+                        words(&[14, 1, 6, 5])
+                    } else {
+                        words(&[1, 6, 5])
+                    },
                 ]
                 .concat(),
             ),
@@ -370,10 +415,7 @@ fn native_story_storage_fixture() -> Vec<u8> {
             0x234,
             [
                 chunk(0x210, words(&[7, 4])),
-                chunk(
-                    0x261,
-                    [1_u16.to_le_bytes().to_vec(), words(&[characters, 7])].concat(),
-                ),
+                chunk(0x261, [short(1), words(&[characters, 7])].concat()),
             ]
             .concat(),
         ),
@@ -392,7 +434,7 @@ fn native_story_storage_fixture() -> Vec<u8> {
             10,
             0x6201,
             [
-                chunk(0x15b, words(&[2, 11, 1, 9])),
+                chunk(0x15b, words(&[2, if legacy { 12 } else { 11 }, 1, 9])),
                 chunk(0x151, doubles(&[1.0, 0.0, 0.0, 1.0, 12.0, 24.0])),
                 chunk(0x162b, shape),
             ]
@@ -402,20 +444,39 @@ fn native_story_storage_fixture() -> Vec<u8> {
             11,
             0x301,
             [
-                chunk(0x303, words(&[2, 2, 1, 10])),
-                chunk(0x151, doubles(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])),
+                chunk(0x303, words(&[2, 2, 1, if legacy { 12 } else { 10 }])),
+                if legacy {
+                    Vec::new()
+                } else {
+                    chunk(0x151, doubles(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]))
+                },
             ]
             .concat(),
         ),
         (99, 0x201, chunk(0x223, b"Unreferenced stale text".to_vec())),
     ];
-    let mut leaf = words(&[(2 * objects.len()) as u32]);
+    if legacy {
+        objects.extend([
+            (
+                12,
+                0x401,
+                [
+                    chunk(0x15b, words(&[2, 11, 1, 10])),
+                    chunk(0x40d, doubles(&[1.0, 0.0, 0.0, 1.0, 18.0, 36.0])),
+                ]
+                .concat(),
+            ),
+            (13, 0x301, chunk(0x303, words(&[2, 2, 1, 3]))),
+            (14, 0x236, chunk(0x210, words(&[7, 4]))),
+        ]);
+    }
+    let mut leaf = storage_words(&[(2 * objects.len()) as u32]);
     let mut offset = 0;
     source[12 * PAGE + 4060..12 * PAGE + 4064]
         .copy_from_slice(&(objects.len() as u32).to_le_bytes());
     for (index, (uid, class, body)) in objects.into_iter().enumerate() {
         let slot = (index + 1) as u32;
-        leaf.extend(words(&[
+        leaf.extend(storage_words(&[
             0,
             uid,
             class,
@@ -437,17 +498,25 @@ fn native_story_storage_fixture() -> Vec<u8> {
     source[10 * PAGE..10 * PAGE + leaf.len()].copy_from_slice(&leaf);
     for (physical, kind, tag) in [(8, 5, 9), (10, 6, 1), (12, 9, 2)] {
         let field = physical * PAGE + 4084;
-        source[field..field + 8].copy_from_slice(&words(&[kind, tag]));
+        source[field..field + 8].copy_from_slice(&storage_words(&[kind, tag]));
     }
     source[8 * PAGE..8 * PAGE + 4].copy_from_slice(&986_u32.to_le_bytes());
-    source[8 * PAGE + 132..8 * PAGE + 140].copy_from_slice(&words(&[10, 12]));
+    source[8 * PAGE + 132..8 * PAGE + 140].copy_from_slice(&storage_words(&[10, 12]));
     source
 }
 
 pub fn native_dual_map_story_fixture(active_map: usize) -> Vec<u8> {
+    native_dual_map_story_variant(active_map, false)
+}
+
+pub fn native_legacy_story_fixture(active_map: usize) -> Vec<u8> {
+    native_dual_map_story_variant(active_map, true)
+}
+
+fn native_dual_map_story_variant(active_map: usize, legacy: bool) -> Vec<u8> {
     const PAGE: usize = 4096;
     const COUNT: usize = 16;
-    let mut bytes = native_story_storage_fixture();
+    let mut bytes = native_story_storage_fixture(legacy);
     bytes.resize((COUNT + 1) * PAGE, 0);
     for master in 0..=1 {
         bytes[master * PAGE + 280..master * PAGE + 284]
@@ -460,24 +529,37 @@ pub fn native_dual_map_story_fixture(active_map: usize) -> Vec<u8> {
     bytes.copy_within(10 * PAGE..11 * PAGE, 13 * PAGE);
     bytes.copy_within(12 * PAGE..13 * PAGE, 15 * PAGE);
 
-    let active = b"\n<metadata>saved version</metadata>\n<?xpacket end=\"w\"?>";
-    let stale = b"\n<metadata>prior version</metadata>\n<?xpacket end=\"w\"?>";
-    let paged = b"<?xpacket begin=\"\xef\xbb\xbf\" id=\"W6M1MpCehiHzreSzNTczkc0d\"?>";
-    let contiguous = b"<?xpacket begin=\"\xef\xbb\xbf\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>";
-    let packet = |wrapper: &[u8], xml: &[u8]| {
-        [
-            &((wrapper.len() + xml.len()) as u32).to_le_bytes()[..],
-            wrapper,
-            xml,
-        ]
-        .concat()
+    let packet = |is_paged: bool, is_active: bool| {
+        let wrapper: &[u8] = match (legacy, is_paged) {
+            (false, false) => b"<?xpacket begin=\"\xef\xbb\xbf\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>",
+            (false, true) => b"<?xpacket begin=\"\xef\xbb\xbf\" id=\"W6M1MpCehiHzreSzNTczkc0d\"?>",
+            (true, false) => b"<?xpacket begin='\xef\xbb\xbf' id='W5M0MpCehiHzreSzNTczkc9d'?>",
+            (true, true) => b"<?xpacket begin='\xef\xbb\xbf' id='W6M1MpCehiHzreSzNTczkc0d'?>",
+        };
+        let xml = if is_active {
+            b"\n<metadata>saved version</metadata>\n"
+        } else {
+            b"\n<metadata>prior version</metadata>\n"
+        };
+        let end = if legacy {
+            b"<?xpacket end='w'?>"
+        } else {
+            b"<?xpacket end=\"w\"?>"
+        };
+        let size = (wrapper.len() + xml.len() + end.len()) as u32;
+        let field = if legacy {
+            size.to_be_bytes()
+        } else {
+            size.to_le_bytes()
+        };
+        [&field[..], wrapper, xml, end].concat()
     };
     let uid = 0x8000_0001_u32;
     let class = 0xc000_0000_u32;
     for (map, leaf, data, overflow) in [(8, 10, 12, 11), (9, 13, 15, 14)] {
         bytes[map * PAGE..map * PAGE + 4].copy_from_slice(&985_u32.to_le_bytes());
         bytes[map * PAGE + 140..map * PAGE + 144].copy_from_slice(&(overflow as u32).to_le_bytes());
-        let record = packet(paged, if map == active_map { active } else { stale });
+        let record = packet(true, map == active_map);
         let page = &mut bytes[data * PAGE..(data + 1) * PAGE];
         let slot = u32::from_le_bytes(page[4060..4064].try_into().unwrap()) + 1;
         let text_slot = 7;
@@ -485,7 +567,7 @@ pub fn native_dual_map_story_fixture(active_map: usize) -> Vec<u8> {
         let text_offset =
             u32::from_le_bytes(page[text_dir..text_dir + 4].try_into().unwrap()) as usize;
         if map != active_map {
-            page[text_offset + 32..text_offset + 34].copy_from_slice(&('D' as u16).to_le_bytes());
+            page[text_offset + 32] = b'D';
         }
         let text_length = usize::from(u16::from_le_bytes(
             page[text_offset..text_offset + 2].try_into().unwrap(),
@@ -534,7 +616,7 @@ pub fn native_dual_map_story_fixture(active_map: usize) -> Vec<u8> {
             page[start + 4 * index..start + 4 * index + 4].copy_from_slice(&field.to_le_bytes());
         }
     }
-    let saved = packet(contiguous, active);
+    let saved = packet(false, true);
     let base = COUNT * PAGE;
     bytes[base..base + 16]
         .copy_from_slice(b"\xde\x39\x39\x79\x51\x88\x4b\x6c\x8e\x63\xee\xf8\xae\xe0\xdd\x38");
