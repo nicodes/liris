@@ -178,14 +178,15 @@ pub(super) fn parse_sheet(
         } else if kind == Some("array") {
             let text = formula_text(formula)?;
             let (_, expr) = checked_formula(text)?;
-            if !formula::can_spill(&expr) {
-                return Err(format!("unsupported array formula at {address}"));
-            }
             let range_text = formula
                 .attribute("ref")
                 .ok_or("array formula missing its range")?;
             let first = range_text.split(':').next().unwrap_or(range_text);
             let range = Range::parse(range_text)?;
+            let supported = formula::can_spill(&expr) || (range.area() == 1 && scalar_index(&expr));
+            if !supported {
+                return Err(format!("unsupported array formula at {address}"));
+            }
             if range.start != address || Address::parse(first)? != address {
                 return Err(format!("array range does not start at {address}"));
             }
@@ -261,6 +262,26 @@ pub(super) fn parse_sheet(
         }
     }
     Ok(result)
+}
+
+// Some XLSX writers wrap a scalar INDEX in a singleton array record.
+// A full row or column remains possible unless both indices are fixed and nonzero.
+fn scalar_index(expr: &Expr) -> bool {
+    fn nonzero_coordinate(expr: &Expr) -> bool {
+        let number = match expr {
+            Expr::Scalar(Scalar::Number(number)) => Some(*number),
+            Expr::Scalar(Scalar::Text(text)) => text.trim().parse::<f64>().ok(),
+            Expr::Unary(formula::Operator::Add | formula::Operator::Subtract, inner) => {
+                return nonzero_coordinate(inner);
+            }
+            _ => None,
+        };
+        number.is_some_and(|number| number.is_finite() && number.abs() >= 1.0)
+    }
+
+    matches!(expr, Expr::Call(name, args) if name == "INDEX"
+        && matches!(args.as_slice(), [_, row, column]
+            if nonzero_coordinate(row) && nonzero_coordinate(column)))
 }
 
 fn read_cell(
@@ -445,7 +466,10 @@ fn validate_functions(expr: &Expr) -> Result<(), String> {
         Expr::Call(name, args) => {
             if !matches!(
                 name.as_str(),
-                "COUNTIF"
+                "XLOOKUP"
+                    | "INDEX"
+                    | "MATCH"
+                    | "COUNTIF"
                     | "COUNTIFS"
                     | "SUMIF"
                     | "SUMIFS"
@@ -529,6 +553,13 @@ pub(super) fn translate_formula(mut text: &str) -> Result<String, String> {
             result.push_str(reference);
             result.push('#');
             text = suffix;
+            token_start = false;
+        } else if token_start
+            && let Some(rest) = prefix_eq(text, "_xlfn.XLOOKUP")
+            && rest.trim_start().starts_with('(')
+        {
+            result.push_str("XLOOKUP");
+            text = rest;
             token_start = false;
         } else if token_start
             && is_sequence(text)

@@ -230,6 +230,8 @@ enum Error {
     Name,
     #[serde(rename = "#NUM!")]
     Number,
+    #[serde(rename = "#N/A")]
+    NotAvailable,
     #[serde(rename = "#SPILL!")]
     Spill,
     #[serde(rename = "#CALC!")]
@@ -246,6 +248,7 @@ impl Error {
             Error::Reference => "#REF!",
             Error::Name => "#NAME?",
             Error::Number => "#NUM!",
+            Error::NotAvailable => "#N/A",
             Error::Spill => "#SPILL!",
             Error::Calc => "#CALC!",
             Error::Circular => "#CIRC!",

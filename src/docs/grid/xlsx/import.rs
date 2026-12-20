@@ -335,6 +335,35 @@ mod tests {
     }
 
     #[test]
+    fn reads_proven_scalar_index_array_wrappers_without_accepting_array_selection() {
+        let rows = r#"<row r="1"><c r="A1"><v>5</v></c><c r="B1"><v>11</v></c>
+            <c r="C1" cm="1"><f t="array" ref="C1">INDEX(A1:B1,"1","2")</f><v>0</v></c>
+            <c r="D1" cm="1" t="e"><f t="array" ref="D1">INDEX(A1:B1,-1,2)</f><v>#VALUE!</v></c>
+            </row>"#;
+        let book = Document::from_xlsx(&workbook(rows, "", false)).unwrap();
+        let state = book.sheet_range("sheet-1", "C1:D1").unwrap();
+        assert_eq!(state["rows"][0][0]["value"], 11.0);
+        assert_eq!(state["rows"][0][1]["error"], "#VALUE!");
+        for (reference, formula) in [
+            ("C1:D1", "INDEX(A1:B1,1,2)"),
+            ("C1", "INDEX(A1:B2,1)"),
+            ("C1", "INDEX(A1:B2,1,0)"),
+            ("C1", "INDEX(A1:B2,1,A1)"),
+            ("C1", "XLOOKUP(5,A1:A2,A1:B2)"),
+        ] {
+            let rows = format!(
+                r#"<row r="1"><c r="C1"><f t="array" ref="{reference}">{formula}</f><v>0</v></c></row>"#
+            );
+            assert!(
+                Document::from_xlsx(&workbook(&rows, "", false))
+                    .err()
+                    .unwrap()
+                    .contains("unsupported array formula")
+            );
+        }
+    }
+
+    #[test]
     fn imports_direct_cell_styles_on_values_blank_cells_and_spill_children() {
         let styles = format!(
             r#"<styleSheet xmlns="{NS}">

@@ -1,67 +1,9 @@
 //! Bounded, typed criteria aggregates over rectangular references.
 use std::cmp::Ordering;
 
-use super::{
-    Address, Error, Evaluation, Expr, MAX_DEPTH, Operand, Range, Scalar, Sequence, Work, finite,
-};
-use crate::docs::grid::GRID_MAX_CELLS;
-
-enum Input {
-    Cells(usize, Range),
-    Spill(Sequence),
-}
-
-impl Input {
-    fn dimensions(&self) -> (usize, usize) {
-        match self {
-            Self::Cells(_, range) => (range.area() / range.cols(), range.cols()),
-            Self::Spill(sequence) => (sequence.rows as usize, sequence.cols as usize),
-        }
-    }
-
-    fn read(
-        &self,
-        evaluation: &mut Evaluation<'_>,
-        index: usize,
-        depth: usize,
-    ) -> Result<Scalar, Error> {
-        match self {
-            Self::Cells(sheet, range) => {
-                let cells = range.cols();
-                let cell = Address::new(
-                    range.start.row() + (index / cells) as u32,
-                    range.start.col() + (index % cells) as u32,
-                );
-                evaluation.read_cell((*sheet, cell), depth + 1)
-            }
-            Self::Spill(sequence) => Ok(sequence.value(index)),
-        }
-    }
-}
+use super::{Error, Evaluation, Expr, Operand, Scalar, Work, finite};
 
 impl Evaluation<'_> {
-    fn criteria_input(&mut self, expr: &Expr, sheet: usize, depth: usize) -> Result<Input, Error> {
-        self.work.pay(1)?;
-        if depth >= MAX_DEPTH {
-            return Err(Error::Calc);
-        }
-        match expr {
-            Expr::Cell(cell) => Ok(Input::Cells(sheet, Range::new(*cell, *cell))),
-            Expr::Range(range) if range.area() <= GRID_MAX_CELLS => Ok(Input::Cells(sheet, *range)),
-            Expr::Range(_) => Err(Error::Calc),
-            Expr::Qualified(name, child) => {
-                let sheet = *self.names.get(name).ok_or(Error::Reference)?;
-                self.criteria_input(child, sheet, depth + 1)
-            }
-            Expr::Spill(_) => match self.expr(expr, sheet, depth + 1)? {
-                Operand::Sequence(sequence) => Ok(Input::Spill(sequence)),
-                _ => Err(Error::Reference),
-            },
-            Expr::Error(error) => Err(*error),
-            _ => Err(Error::Value),
-        }
-    }
-
     pub(super) fn criteria_total(
         &mut self,
         name: &str,
@@ -80,7 +22,7 @@ impl Evaluation<'_> {
         };
         let mut pairs = Vec::with_capacity(criteria.len() / 2);
         for pair in criteria.chunks_exact(2) {
-            let input = self.criteria_input(&pair[0], sheet, depth)?;
+            let input = self.range_input(&pair[0], sheet, depth)?;
             let value = self.expr(&pair[1], sheet, depth);
             let condition = match value {
                 Ok(Operand::Scalar(value)) => Criterion::scalar(value, self.work)?,
@@ -98,7 +40,7 @@ impl Evaluation<'_> {
         }
         let (rows, cols) = pairs[0].0.dimensions();
         let total_input = total
-            .map(|expr| self.criteria_input(expr, sheet, depth))
+            .map(|expr| self.range_input(expr, sheet, depth))
             .transpose()?;
         if pairs
             .iter()
@@ -133,7 +75,7 @@ impl Evaluation<'_> {
     }
 }
 
-fn fatal(error: Error) -> bool {
+pub(super) fn fatal(error: Error) -> bool {
     matches!(error, Error::Calc | Error::Circular)
 }
 
@@ -209,6 +151,7 @@ fn error_code(text: &str) -> Option<Error> {
         Error::Reference,
         Error::Name,
         Error::Number,
+        Error::NotAvailable,
         Error::Spill,
     ]
     .into_iter()
@@ -294,13 +237,13 @@ impl Criterion {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Token {
+pub(super) enum Token {
     Many,
     One,
     Literal(char),
 }
 
-fn tokens(body: &str) -> Vec<Token> {
+pub(super) fn tokens(body: &str) -> Vec<Token> {
     let mut out = Vec::new();
     let mut chars = body.chars();
     while let Some(ch) = chars.next() {
@@ -321,7 +264,7 @@ fn tokens(body: &str) -> Vec<Token> {
     out
 }
 
-fn wildcard(pattern: &[Token], text: &str, work: &mut Work) -> Result<bool, Error> {
+pub(super) fn wildcard(pattern: &[Token], text: &str, work: &mut Work) -> Result<bool, Error> {
     let chars: Vec<_> = text.chars().flat_map(char::to_lowercase).collect();
     let (mut current, mut cursor) = (0, 0);
     let mut previous_star = None;

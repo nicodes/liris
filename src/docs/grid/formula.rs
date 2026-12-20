@@ -257,6 +257,7 @@ impl<'a> Parser<'a> {
                     ("#REF!", Error::Reference),
                     ("#NAME?", Error::Name),
                     ("#NUM!", Error::Number),
+                    ("#N/A", Error::NotAvailable),
                     ("#SPILL!", Error::Spill),
                     ("#CALC!", Error::Calc),
                     ("#CIRC!", Error::Circular),

@@ -391,6 +391,7 @@ fn write_cache(xml: &mut String, cell: &Cell, formula: bool) {
         Some(Error::Reference) => "#REF!",
         Some(Error::Name) => "#NAME?",
         Some(Error::Number) => "#NUM!",
+        Some(Error::NotAvailable) => "#N/A",
         None => "",
     };
     if !error.is_empty() {
@@ -512,7 +513,8 @@ fn export_formula(input: &str) -> Option<Formula> {
             }
             b'#' => {
                 let errors = [
-                    "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#SPILL!", "#CALC!", "#CIRC!",
+                    "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#SPILL!", "#CALC!",
+                    "#CIRC!",
                 ];
                 if let Some(error) = errors.into_iter().find(|error| {
                     bytes
@@ -547,8 +549,9 @@ fn export_formula(input: &str) -> Option<Formula> {
                             output.push_str("_xlfn.");
                             root_sequence |= input[..start].trim().is_empty();
                         }
-                        "COUNTIF" | "COUNTIFS" | "SUMIF" | "SUMIFS" | "SUM" | "AVERAGE" | "MIN"
-                        | "MAX" | "COUNT" | "IF" | "IFERROR" => {}
+                        "XLOOKUP" => output.push_str("_xlfn."),
+                        "INDEX" | "MATCH" | "COUNTIF" | "COUNTIFS" | "SUMIF" | "SUMIFS" | "SUM"
+                        | "AVERAGE" | "MIN" | "MAX" | "COUNT" | "IF" | "IFERROR" => {}
                         // An unknown native function must not become active in Excel.
                         _ => return None,
                     }

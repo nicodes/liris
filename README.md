@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c0bcedf2be9d50908046ecb64bf041975982a3996bf09f1b9d7f681cc48a6eef -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 58837501a43643fb99d207cd79aaa89c4b424e8eba3a2d5630f4ae10e048e9d8 -->
 
 # Liris
 
@@ -630,6 +630,20 @@ liris sculpt apply-sketch-window-move profile.json --spec '{"selection":{"mode":
 Inputs use the current sketch unit. Preview geometry uses millimetres. Lines, rectangle edges, circle outlines and actual arc sweeps can be selected. A window wholly inside an outline picks nothing unless it touches the boundary. Hidden layers are excluded. Visible locked hits are reported and prevent the full move.
 
 The move preserves supported driven sizes and snaps within the selected group. External snapped positions, selected parallel constraints, and measurements, blocks, hatches or geometry that depend on the selection need review before moving. Re-read and preview after a revision conflict.
+
+### Find a worksheet record exactly
+
+In **Docs → Sheets**, use `XLOOKUP` to retrieve one value from a matching row or column. Use `MATCH` with mode `0` to find a 1-based position and `INDEX` to read one cell at that position.
+
+```text
+liris docs set-cell inventory.json parts F2 --input '=XLOOKUP(E2,A2:A12,B2:B12,"Check code")' --if-revision 8
+liris docs set-cell inventory.json parts F3 --input '=INDEX(B2:C12,MATCH(E2,A2:A12,0),2)' --if-revision 9
+liris docs read-range inventory.json parts F2:F3 --if-revision 10
+```
+
+Text matching ignores case. Number, text and boolean keys stay distinct. MATCH supports wildcard characters `*` and `?` and uses `~` to escape them. XLOOKUP exact mode treats them literally. Its lookup and return vectors must have the same shape. XLOOKUP returns the first match by default. For the last match supply search direction `-1` as the sixth argument after a fallback and match mode `0`.
+
+A missing lookup returns `#N/A` unless XLOOKUP provides a scalar fallback. A matched empty return cell yields zero. A formula error in the selected return cell stays visible. INDEX uses positive, 1-based coordinates, discards fractional coordinate parts and requires a column coordinate for a 2D range. XLSX keeps supported formulas editable. Approximate or binary searches and multi-cell lookup results are outside this support.
 
 ### Leave a project note
 

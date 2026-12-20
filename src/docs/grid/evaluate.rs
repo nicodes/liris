@@ -6,6 +6,8 @@ use super::{
 };
 
 mod criteria;
+mod lookup;
+mod ranges;
 
 const MAX_WORK: usize = 2_000_000;
 const MAX_DEPTH: usize = 128;
@@ -287,6 +289,9 @@ impl Evaluation<'_> {
                     start,
                     step,
                 }))
+            }
+            "XLOOKUP" | "INDEX" | "MATCH" => {
+                self.lookup(name, args, sheet, depth).map(Operand::Scalar)
             }
             "COUNTIF" | "COUNTIFS" | "SUMIF" | "SUMIFS" => self
                 .criteria_total(name, args, sheet, depth)

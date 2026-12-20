@@ -301,6 +301,7 @@ impl Pivot {
                         | "=#REF!"
                         | "=#NAME?"
                         | "=#NUM!"
+                        | "=#N/A"
                         | "=#SPILL!"
                         | "=#CALC!"
                         | "=#CIRC!"

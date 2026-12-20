@@ -251,7 +251,7 @@ pub(super) fn spreadsheet_help() -> Value {
         "maximum_cell_input_utf8_bytes":GRID_MAX_INPUT_BYTES,
         "maximum_total_input_utf8_bytes":GRID_MAX_TOTAL_INPUT_BYTES,
         "input":"Use strings for text, numbers, booleans or formulas beginning with =. Prefix an apostrophe to force literal text, including a leading = or another apostrophe. An empty string clears a cell. Accepted range values are strings, numbers, booleans and null.",
-        "functions":["SUM","AVERAGE","MIN","MAX","COUNT","COUNTIF","COUNTIFS","SUMIF","SUMIFS","IF","IFERROR","SEQUENCE"],
+        "functions":["SUM","AVERAGE","MIN","MAX","COUNT","COUNTIF","COUNTIFS","SUMIF","SUMIFS","XLOOKUP","INDEX","MATCH","IF","IFERROR","SEQUENCE"],
         "criteria_functions":{
             "signatures":["COUNTIF(range, criterion)","COUNTIFS(range1, criterion1, ...)","SUMIF(range, criterion, [sum_range])","SUMIFS(sum_range, range1, criterion1, ...)"],
             "ranges":"Use rectangular cell, range or spill references, including named sheet qualifiers. Every paired range must have identical row and column counts. Criteria may be scalar expressions such as ">"&B2.",
@@ -261,6 +261,10 @@ pub(super) fn spreadsheet_help() -> Value {
         "formatting":sheet_format_help(),
         "highlights":"Add numeric conditional colors with add-highlight-rule. Inspect priority with read-highlight-rules and effective colors with read-range. Clear intersecting rules with clear-highlight-rules.",
         "list_validation":"Use set-list-validation with literal choices or a worksheet source range. Read saved rules and violations with read-list-validation, resolve choices with read-list-validation-options, and test prospective input with check-list-validation. Clear rules with clear-list-validation. Stop is the default. Use Warn to retain invalid input for review.",
+        "lookup":{
+            "signatures":["XLOOKUP(value, lookup_range, return_range, [if_missing], [0], [search_direction])","INDEX(range, row, [column])","MATCH(value, lookup_range, 0)"],
+            "scope":"Scalar exact lookups in one row or column. XLOOKUP search direction 1 takes the first match, -1 the last. MATCH supports wildcard patterns. INDEX selects one cell with 1-based coordinates. Missing lookups yield #N/A unless XLOOKUP supplies a scalar fallback."
+        },
         "computed_values":"Inspect docs.sheets to find sheets and their sparse cell maps. Use read-range for rectangular rows with null for blank cells. The range limit counts every cell in the rectangle, including blanks. Computed errors have null value and an error code. Spill children have spill_from and omit input."
     })
 }
