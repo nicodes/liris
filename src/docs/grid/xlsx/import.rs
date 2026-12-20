@@ -107,6 +107,13 @@ impl Document {
         if !root.has_tag_name((ns, "workbook")) {
             return Err("invalid XLSX workbook".into());
         }
+        if let Some(properties) = child(root, ns, "workbookPr")? {
+            match properties.attribute("date1904") {
+                None | Some("0" | "false") => {}
+                Some("1" | "true") => return Err("XLSX 1904 date system is unsupported. Use a workbook with the Excel 1900 date system.".into()),
+                _ => return Err("invalid XLSX date1904 Boolean".into()),
+            }
+        }
         if child(root, ns, "externalReferences")?.is_some() {
             return Err("external XLSX workbook links are unsupported".into());
         }
@@ -281,6 +288,16 @@ mod tests {
         macro_enabled: bool,
         styles: Option<&str>,
     ) -> Vec<u8> {
+        workbook_with_style_properties(cells, shared, macro_enabled, styles, "")
+    }
+
+    fn workbook_with_style_properties(
+        cells: &str,
+        shared: &str,
+        macro_enabled: bool,
+        styles: Option<&str>,
+        properties: &str,
+    ) -> Vec<u8> {
         let mime = if macro_enabled {
             "application/vnd.ms-excel.sheet.macroEnabled.main+xml"
         } else {
@@ -303,7 +320,7 @@ mod tests {
             r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="first" Type="{REL_NS}/worksheet" Target="a.xml"/><Relationship Id="strings" Type="{REL_NS}/sharedStrings" Target="words.xml"/><Relationship Id="second" Type="{REL_NS}/worksheet" Target="/xl/b.xml"/>{style_relationship}</Relationships>"#
         );
         let book = format!(
-            r#"<workbook xmlns="{NS}" xmlns:r="{REL_NS}"><sheets><sheet name="Café" sheetId="7" r:id="first"/><sheet name="Mix &amp; café" sheetId="2" r:id="second"/></sheets></workbook>"#
+            r#"<workbook xmlns="{NS}" xmlns:r="{REL_NS}">{properties}<sheets><sheet name="Café" sheetId="7" r:id="first"/><sheet name="Mix &amp; café" sheetId="2" r:id="second"/></sheets></workbook>"#
         );
         let first =
             format!(r#"<worksheet xmlns="{NS}"><sheetData>{cells}</sheetData></worksheet>"#);
@@ -332,6 +349,52 @@ mod tests {
             zip.write_all(styles.as_bytes()).unwrap();
         }
         zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn retains_opaque_custom_codes_and_builtin_ids_and_refuses_1904_epoch() {
+        let styles = format!(
+            r#"<styleSheet xmlns="{NS}">
+            <numFmts><numFmt numFmtId="164" formatCode="&quot;&lt;A&amp;B&gt;&quot;0"/>
+                <numFmt numFmtId="165" formatCode="[h]:mm"/></numFmts>
+            <cellXfs><xf/><xf numFmtId="164"/><xf numFmtId="165"/><xf numFmtId="11"/><xf numFmtId="14"/></cellXfs>
+            </styleSheet>"#
+        );
+        let cells = r#"<row><c r="A1" s="1"><v>12</v></c><c r="B1" s="2"><v>1.5</v></c>
+            <c r="C1" s="3"><v>100</v></c><c r="D1" s="4"><v>60</v></c></row>"#;
+        let bytes = workbook_with_style_properties(
+            cells,
+            "",
+            false,
+            Some(&styles),
+            r#"<workbookPr date1904="false"/>"#,
+        );
+        let workbook = Document::from_xlsx(&bytes).unwrap();
+        let range = workbook.sheet_range("sheet-1", "A1:D1").unwrap();
+        assert_eq!(range["styles"]["A1"]["format_code"], r#""<A&B>"0"#);
+        assert_eq!(range["styles"]["B1"]["format_code"], "[h]:mm");
+        assert_eq!(range["styles"]["C1"]["xlsx_format_id"], 11);
+        assert_eq!(range["rows"][0][3]["display"], "2/29/00");
+        for col in 0..3 {
+            assert!(range["rows"][0][col].get("display").is_none());
+            assert!(range["rows"][0][col]["display_warning"].is_string());
+        }
+        let reopened = Document::from_xlsx(&workbook.export_xlsx().unwrap()).unwrap();
+        assert_eq!(reopened.sheet_range("sheet-1", "A1:D1").unwrap(), range);
+
+        let epoch = workbook_with_style_properties(
+            cells,
+            "",
+            false,
+            Some(&styles),
+            r#"<workbookPr date1904="1"/>"#,
+        );
+        assert!(
+            Document::from_xlsx(&epoch)
+                .err()
+                .unwrap()
+                .contains("1904 date system")
+        );
     }
 
     #[test]
@@ -403,7 +466,11 @@ mod tests {
             range["styles"]["D1"],
             json!({"number_format":"percent","decimals":1})
         );
-        assert!(range["styles"].get("E1").is_none());
+        assert_eq!(
+            range["styles"]["E1"],
+            json!({"number_format":"custom","format_code":"yyyy-mm-dd"})
+        );
+        assert_eq!(range["rows"][0][4]["display"], "2023-03-15");
         assert!(range["styles"].get("F1").is_none());
         assert_eq!(range["rows"][0][4]["value"], 45000.0);
         let reopened = Document::from_xlsx(&doc.export_xlsx().unwrap()).unwrap();

@@ -30,7 +30,7 @@ struct Font {
 struct Tables {
     fonts: Vec<Font>,
     fills: Vec<Option<String>>,
-    number_formats: BTreeMap<u32, Option<(NumberFormat, u8)>>,
+    number_formats: BTreeMap<u32, String>,
     borders: usize,
 }
 
@@ -49,10 +49,7 @@ impl Styles {
             let code = record
                 .attribute("formatCode")
                 .ok_or("missing XLSX number format code")?;
-            if number_formats
-                .insert(id, custom_number_format(code))
-                .is_some()
-            {
+            if number_formats.insert(id, code.to_owned()).is_some() {
                 return Err("duplicate XLSX number format ID".into());
             }
         }
@@ -133,15 +130,33 @@ impl Tables {
             }
         }
         if let Some(id) = number_attribute(node, "numFmtId")? {
-            let format = match self.number_formats.get(&id) {
-                Some(&style) => style,
-                None if id < 164 => builtin_number_format(id),
-                None => return Err("XLSX custom number format ID is missing".into()),
-            };
+            let code = self.number_formats.get(&id);
+            if code.is_none() && id >= 164 {
+                return Err("XLSX custom number format ID is missing".into());
+            }
             if apply_number {
-                let (kind, decimals) = format.unwrap_or((NumberFormat::General, 2));
-                style.number_format = kind;
-                style.decimals = (decimals != 2).then_some(decimals);
+                style.number_format = NumberFormat::General;
+                style.decimals = None;
+                style.format_code = None;
+                style.xlsx_format_id = None;
+                if let Some(code) = code {
+                    if let Some((kind, decimals)) = custom_number_format(code) {
+                        style.number_format = kind;
+                        style.decimals = (decimals != 2).then_some(decimals);
+                    } else {
+                        style.number_format = NumberFormat::Custom;
+                        style.format_code = Some(code.clone());
+                    }
+                } else if let Some((kind, decimals)) = builtin_number_format(id) {
+                    style.number_format = kind;
+                    style.decimals = (decimals != 2).then_some(decimals);
+                } else if let Some(code) = builtin_code(id) {
+                    style.number_format = NumberFormat::Custom;
+                    style.format_code = Some(code.into());
+                } else if id != 0 {
+                    style.number_format = NumberFormat::Custom;
+                    style.xlsx_format_id = Some(id as u8);
+                }
             }
         }
         if let Some(alignment) = child(node, ns, "alignment")?
@@ -155,6 +170,7 @@ impl Tables {
                 None => style.align,
             };
         }
+        style.validate()?;
         Ok(style)
     }
 }
@@ -279,6 +295,23 @@ fn builtin_number_format(id: u32) -> Option<(NumberFormat, u8)> {
         10 => Some((Percent, 2)),
         _ => None,
     }
+}
+
+fn builtin_code(id: u32) -> Option<&'static str> {
+    Some(match id {
+        3 => "#,##0",
+        4 => "#,##0.00",
+        14 => "m/d/yy",
+        15 => "d-mmm-yy",
+        16 => "d-mmm",
+        17 => "mmm-yy",
+        18 => "h:mm AM/PM",
+        19 => "h:mm:ss AM/PM",
+        20 => "h:mm",
+        21 => "h:mm:ss",
+        22 => "m/d/yy h:mm",
+        _ => return None,
+    })
 }
 
 fn custom_number_format(code: &str) -> Option<(NumberFormat, u8)> {

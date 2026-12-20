@@ -3,7 +3,7 @@ use std::{
     fmt::Write as _,
 };
 
-use super::{MAIN, XML};
+use super::{MAIN, XML, plain_xml};
 
 const MAX_CELL_FORMATS: usize = 4096;
 const DEFAULT_FILL_COUNT: usize = 2;
@@ -14,11 +14,27 @@ use super::super::super::{
     highlight::Colors,
 };
 
+fn code(style: &CellStyle) -> Option<String> {
+    if style.number_format == NumberFormat::Custom {
+        return style.format_code.clone();
+    }
+    let decimal = match style.decimals.unwrap_or(2) {
+        0 => String::new(),
+        digits => format!(".{}", "0".repeat(usize::from(digits))),
+    };
+    match style.number_format {
+        NumberFormat::General | NumberFormat::Custom => None,
+        NumberFormat::Number => Some(format!("0{decimal}")),
+        NumberFormat::Percent => Some(format!("0{decimal}%")),
+        NumberFormat::Currency => Some(format!("\"$\"#,##0{decimal}")),
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Styles<'a> {
     fonts: BTreeMap<(u8, Option<&'a str>), usize>,
     fills: BTreeMap<&'a str, usize>,
-    numbers: BTreeMap<(&'a str, u8), usize>,
+    numbers: BTreeMap<String, usize>,
     formats: BTreeMap<(usize, usize, usize, Option<&'a str>), usize>,
     differential: Vec<&'a Colors>,
 }
@@ -52,25 +68,20 @@ impl<'a> Styles<'a> {
         } else {
             0
         };
-        let kind = match style.number_format {
-            NumberFormat::General => None,
-            NumberFormat::Number => Some("number"),
-            NumberFormat::Percent => Some("percent"),
-            NumberFormat::Currency => Some("currency"),
-        };
         let align = match style.align {
             Alignment::Auto => None,
             Alignment::Left => Some("left"),
             Alignment::Center => Some("center"),
             Alignment::Right => Some("right"),
         };
-        let number = kind.map_or(0, |kind| {
+        let number = if let Some(id) = style.xlsx_format_id {
+            usize::from(id)
+        } else if let Some(code) = code(style) {
             let next = self.numbers.len() + 164;
-            *self
-                .numbers
-                .entry((kind, style.decimals.unwrap_or(2)))
-                .or_insert(next)
-        });
+            *self.numbers.entry(code).or_insert(next)
+        } else {
+            0
+        };
         if (font, fill, number, align) == (0, 0, 0, None) {
             return Ok(0);
         }
@@ -100,19 +111,10 @@ impl<'a> Styles<'a> {
         let mut xml = format!(r#"{XML}<styleSheet xmlns="{MAIN}">"#);
         if !self.numbers.is_empty() {
             write!(xml, r#"<numFmts count="{}">"#, self.numbers.len()).unwrap();
-            for ((kind, decimals), id) in ordered(&self.numbers) {
-                let decimal = if decimals == 0 {
-                    String::new()
-                } else {
-                    format!(".{}", "0".repeat(usize::from(decimals)))
-                };
-                let code = match kind {
-                    "number" => format!("0{decimal}"),
-                    "percent" => format!("0{decimal}%"),
-                    "currency" => format!("&quot;$&quot;#,##0{decimal}"),
-                    _ => unreachable!("validated numeric format"),
-                };
-                write!(xml, r#"<numFmt numFmtId="{id}" formatCode="{code}"/>"#).unwrap();
+            for (code, id) in ordered(&self.numbers) {
+                write!(xml, r#"<numFmt numFmtId="{id}" formatCode=""#).unwrap();
+                plain_xml(&mut xml, code);
+                xml.push_str(r#""/>"#);
             }
             xml.push_str("</numFmts>");
         }
@@ -122,7 +124,7 @@ impl<'a> Styles<'a> {
             self.fonts.len() + 1
         )
         .unwrap();
-        for ((marks, color), _) in ordered(&self.fonts) {
+        for (&(marks, color), _) in ordered(&self.fonts) {
             xml.push_str("<font>");
             for (bit, element) in ["b", "i", "u", "strike"].into_iter().enumerate() {
                 if marks & (1 << bit) != 0 {
@@ -146,7 +148,7 @@ impl<'a> Styles<'a> {
             self.formats.len() + 1
         )
         .unwrap();
-        for ((font, fill, number, align), _) in ordered(&self.formats) {
+        for (&(font, fill, number, align), _) in ordered(&self.formats) {
             write!(
                 xml,
                 r#"<xf numFmtId="{number}" fontId="{font}" fillId="{fill}" borderId="0" xfId="0""#
@@ -174,8 +176,8 @@ impl<'a> Styles<'a> {
     }
 }
 
-fn ordered<K: Copy>(entries: &BTreeMap<K, usize>) -> Vec<(K, usize)> {
-    let mut entries: Vec<_> = entries.iter().map(|(&key, &id)| (key, id)).collect();
+fn ordered<K>(entries: &BTreeMap<K, usize>) -> Vec<(&K, usize)> {
+    let mut entries: Vec<_> = entries.iter().map(|(key, &id)| (key, id)).collect();
     entries.sort_unstable_by_key(|&(_, id)| id);
     entries
 }

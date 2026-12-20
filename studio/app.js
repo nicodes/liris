@@ -25306,14 +25306,14 @@ async function reviewSheetAttachment() {
 
 const sheetFormatDefaults = {
   bold: false, italic: false, underline: false, strike: false, color: 'auto', fill: 'auto',
-  align: 'auto', number_format: 'general', decimals: 2,
+  align: 'auto', number_format: 'general', decimals: 2, format_code: '',
 }
 const sheetFormatMarks = {bold: 'Bold', italic: 'Italic', underline: 'Underline', strike: 'Strikethrough'}
 const sheetColor = /^#[a-f\d]{6}$/i
 let sheetFormatTarget
 
 function sheetFormatDialog() {
-  const formats = {general: 'General', number: 'Number', percent: 'Percentage', currency: 'Currency'}
+  const formats = {general: 'General', number: 'Number', percent: 'Percentage', currency: 'Currency', custom: 'Custom'}
   return `<dialog id="sheet-format-dialog" aria-labelledby="sheet-format-title">
     <form id="sheet-format-form">
       <h2 id="sheet-format-title">Format cells</h2>
@@ -25338,6 +25338,11 @@ function sheetFormatDialog() {
             ${Object.entries(formats).map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></label>
         </div>
         <label class="sheet-format-decimals">Decimal places<input type="number" id="sheet-format-decimals" name="decimals" min="0" max="9" step="1" inputmode="numeric"></label>
+        <div id="sheet-format-custom" hidden>
+          <label>Format code<input id="sheet-format-code" name="format_code" type="text" maxlength="255"
+            spellcheck="false" autocomplete="off" aria-describedby="sheet-format-custom-help"></label>
+          <small id="sheet-format-custom-help">Examples include 00000, #,##0.00, yyyy-mm-dd and hh:mm:ss.</small>
+        </div>
       </fieldset>
       <p id="sheet-format-status" role="status" hidden></p>
       <div class="sheet-format-actions">
@@ -25421,6 +25426,13 @@ function paintSheetFormatDialog() {
   if (document.activeElement !== form.elements.decimals)
     form.elements.decimals.value = format === 'general' ? '' : value('decimals') ?? ''
   form.elements.decimals.placeholder = format === 'general' ? 'Auto' : value('decimals') === null ? 'Mixed' : ''
+  form.elements.decimals.disabled = format === 'custom'
+  $('#sheet-format-custom').hidden = format !== 'custom'
+  const code = form.elements.format_code
+  if (document.activeElement !== code) code.value = value('format_code') ?? ''
+  code.placeholder = value('format_code') === null ? 'Mixed' : '00000'
+  const needsCode = patch.number_format === 'custom' && !patch.format_code
+
   $('#sheet-format-fields').disabled = invalid || pending || draft
   const message = target.message || (invalid ? 'The selected sheet is no longer available.'
     : draft ? 'Save or discard the pending cell edits in this range before formatting.'
@@ -25431,7 +25443,7 @@ function paintSheetFormatDialog() {
   $('#sheet-format-review').hidden = !stale || invalid || draft
   $('#sheet-format-review').disabled = pending
   $('#sheet-format-cancel').disabled = pending
-  $('#sheet-format-apply').disabled = invalid || stale || draft || pending || !Object.keys(patch).length
+  $('#sheet-format-apply').disabled = invalid || stale || draft || pending || needsCode || !Object.keys(patch).length
   $('#sheet-format-clear').disabled = invalid || stale || draft || pending ||
     !Object.keys(sheetFormatDefaults).some(key => base[key] !== sheetFormatDefaults[key])
 }
@@ -25455,7 +25467,7 @@ async function saveSheetFormat(clear = false) {
   const target = sheetFormatTarget
   if (!target || sheetWorking || busy || target.revision !== doc.revision ||
     target.id !== currentSheet()?.id || sheetFormatHasDraft(target)) return
-  if (!clear && !Object.keys(target.patch).length) return
+  if (!clear && (!Object.keys(target.patch).length || target.patch.number_format === 'custom' && !target.patch.format_code)) return
   const change = {op:'format_range', sheet:target.id, range:target.range, ...(clear ? {clear:true} : target.patch)}
   if (await sheetEdit([change], target.revision)) $('#sheet-format-dialog').close()
   else {
@@ -25482,7 +25494,14 @@ function setupSheetFormat() {
   })
   form.addEventListener('input', ({target: field}) => {
     const target = sheetFormatTarget
-    if (!target || field.name !== 'decimals' || !field.checkValidity()) return
+    if (!target) return
+    if (field.name === 'format_code') {
+      target.message = ''
+      target.patch.format_code = field.value
+      paintSheetFormatDialog()
+      return
+    }
+    if (field.name !== 'decimals' || !field.checkValidity()) return
     target.message = ''
     if (!field.value) delete target.patch.decimals
     else {
@@ -25493,10 +25512,13 @@ function setupSheetFormat() {
   })
   form.addEventListener('change', ({target: field}) => {
     const target = sheetFormatTarget
-    if (!target || field.name === 'decimals' || !Object.hasOwn(sheetFormatDefaults, field.name)) return
+    if (!target || ['decimals','format_code'].includes(field.name) || !Object.hasOwn(sheetFormatDefaults, field.name)) return
     target.message = ''
     target.patch[field.name] = field.value
-    if (field.name === 'number_format' && field.value === 'general') delete target.patch.decimals
+    if (field.name === 'number_format') {
+      if (field.value === 'general' || field.value === 'custom') delete target.patch.decimals
+      if (field.value !== 'custom') delete target.patch.format_code
+    }
     paintSheetFormatDialog()
   })
   $('#sheet-format-review').addEventListener('click', () => {
@@ -28033,11 +28055,11 @@ function renderSheetGrid() {
       const styled = sheetStyleDisplay(style)
       const display = escape(sheetCellDisplay(cell))
       const outsideList = invalid.has(address)
-      const title = outsideList ? 'Value is outside list choices'
-        : cell?.spill_from ? `Spilled from ${cell.spill_from}` : cell?.spill_range ? `Spills into ${cell.spill_range}` : ''
+      const title = cell?.display_warning || (outsideList ? 'Value is outside list choices'
+        : cell?.spill_from ? `Spilled from ${cell.spill_from}` : cell?.spill_range ? `Spills into ${cell.spill_range}` : '')
       cells.push(`<div class="sheet-cell${col<pinColumns?' sheet-frozen-column':''}${outsideList ? ' sheet-invalid-list' : ''}${tableClass}${pivotClass}${selected ? ' sheet-selected' : ''}${active ? ' sheet-active' : ''}${draft ? ' sheet-dirty' : ''}${cell?.error ? ' sheet-error' : ''}${sheetColor.test(style?.fill) ? ' sheet-custom-fill' : ''}
         ${typeof cell?.value === 'number' ? ' sheet-number' : ''}" id="sheet-cell-${address}" data-cell="${address}"
-        role="gridcell" aria-colindex="${col + 2}" aria-selected="${selected}" aria-label="${address}${display ? ' ' + display : ''}${outsideList ? ', outside list choices' : ''}${highlight ? ', conditional color' : ''}"
+        role="gridcell" aria-colindex="${col + 2}" aria-selected="${selected}" aria-label="${address}${display ? ' ' + display : ''}${outsideList ? ', outside list choices' : ''}${highlight ? ', conditional color' : ''}${cell?.display_warning ? ', ' + escape(cell.display_warning) : ''}"
         ${title ? `title="${escape(title)}"` : ''} style="left:${columnX(col)}px;${styled}">${display}${cell?.spill_from || cell?.spill_range ? '<i class="sheet-spill" aria-hidden="true"></i>' : ''}</div>`)
     }
     rows.push(`<div class="sheet-data-row${frozen?' sheet-frozen-row':''}" role="row" aria-rowindex="${row + 2}" style="top:${y}px">${cells.join('')}</div>`)
@@ -28093,7 +28115,7 @@ function syncSheetEditor() {
   const stale = draft && draft.revision !== doc.revision
   const info = stale ? `Project changed. Saved input: ${cell?.input ?? '(blank)'}`
     : draft ? 'Unsaved cell edit' : pivot ? 'Pivot snapshot. Use Pivot to refresh or edit the report.' : cell?.spill_from ? `Spill from ${cell.spill_from}. Entering a value here can block it.`
-      : cell?.spill_range ? `Formula spills into ${cell.spill_range}.` : ''
+      : cell?.display_warning || (cell?.spill_range ? `Formula spills into ${cell.spill_range}.` : '')
   const message = sheetMessage || sheet?.highlight_error || info
   syncSheetListPicker(sheet, cell, Boolean(pivot) || Boolean(cell?.spill_from))
   $('#sheet-notice').hidden = !message && !draft

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d2d60d450ea510e7e703a1f115dbe9563561706d6000c43e8ee6aa56032a2e8b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e8257b84b1fe65c7f74378e9ba0d1322fde6c9ea1beebadc4e802ca0f00d0826 -->
 
 # Liris
 
@@ -669,6 +669,18 @@ liris docs read-range book.json dispatch E1:E2 --if-revision 5
 Separate arguments need identical row and column counts. Multi-cell inputs contribute zero for text, blanks, and Booleans. A one-cell text factor returns #VALUE!. Explicit arithmetic can coerce Boolean masks, and calculation errors propagate. Inside an argument, existing operators work elementwise with singleton axes. Ranges, qualified references and supported SEQUENCE and spill inputs work within the shared calculation budget. Inline array constants are unsupported.
 
 XLSX import and export keep supported SUMPRODUCT formulas editable. Changing a source cell recalculates the total.
+
+### Display worksheet numbers with custom formats
+
+In **Docs → Sheets → Format cells**, choose **Custom** and enter a format code. For example, `00000` adds leading zeroes, `#,##0.0##` groups digits and keeps up to three decimal places, `yyyy-mm-dd` displays a calendar date, and `hh:mm:ss` displays the clock time. A format changes display only. The cell keeps its underlying number or formula, and the formula bar still shows its input.
+
+```text
+liris docs format-range inventory.json parts A2:A12 --format-code '00000' --if-revision 8
+liris docs format-range inventory.json parts B2:B12 --format-code 'yyyy-mm-dd hh:mm:ss' --if-revision 9
+liris docs read-range inventory.json parts A2:B12 --if-revision 10
+```
+
+The grid uses Excel's 1900 serial system with the historical serial 60 displayed as February 29, 1900. Unsupported serial dates show a diagnostic. Workbooks using the 1904 epoch are refused. XLSX preserves supported fixed decimal and date/time patterns, including formatting on empty cells. Unsupported imported styles, such as elapsed hours or multi-section masks, are retained for XLSX exchange. Liris shows the raw value with a warning until you replace or clear the style. CSV and TSV carry cell values without formatting.
 
 ### Leave a project note
 

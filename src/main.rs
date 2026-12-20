@@ -888,7 +888,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "format-range" => (
             vec![argument("sheet", "sheet-id", true), argument("range", "cell-range", true)],
             docs_cli::SHEET_FORMAT_FLAGS.iter().map(|(name, typ)| option(name, typ, false)).collect(),
-            "SHEET RANGE [--bold BOOL] [--italic BOOL] [--underline BOOL] [--strike BOOL] [--color COLOR] [--fill COLOR] [--align ALIGN] [--number-format FORMAT] [--decimals N] [--clear true]",
+            "SHEET RANGE [--bold BOOL] [--italic BOOL] [--underline BOOL] [--strike BOOL] [--color COLOR] [--fill COLOR] [--align ALIGN] [--number-format FORMAT] [--format-code CODE] [--decimals N] [--clear true]",
             "story.json budget B2:B4 --number-format currency --bold true".into(),
         ),
         "read-list-validation" | "read-highlight-rules" => (

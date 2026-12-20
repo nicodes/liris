@@ -7,6 +7,8 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use super::{Address, Cell, Range, Scalar, Sheet};
 use crate::{Document, present};
 
+mod custom;
+
 /// Maximum styled addresses across all sheets, including blank cells.
 pub const GRID_MAX_STYLED_CELLS: usize = 16_384;
 /// Maximum fractional digits in a formatted grid value.
@@ -31,6 +33,7 @@ pub(in crate::docs::grid) enum NumberFormat {
     Number,
     Percent,
     Currency,
+    Custom,
 }
 
 fn is_auto(alignment: &Alignment) -> bool {
@@ -78,6 +81,18 @@ pub(in crate::docs::grid) struct CellStyle {
         skip_serializing_if = "default_precision"
     )]
     pub(in crate::docs::grid) decimals: Option<u8>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(in crate::docs::grid) format_code: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(in crate::docs::grid) xlsx_format_id: Option<u8>,
 }
 
 impl CellStyle {
@@ -92,6 +107,24 @@ impl CellStyle {
         }
         if self.number_format == NumberFormat::General && self.decimals.is_some() {
             return Err("general number format does not accept decimals".into());
+        }
+        if self.number_format == NumberFormat::Custom {
+            if self.decimals.is_some()
+                || self.format_code.is_some() == self.xlsx_format_id.is_some()
+            {
+                return Err("custom number formats require one code or XLSX built-in ID and no separate decimal setting".into());
+            }
+            if let Some(code) = &self.format_code {
+                custom::validate_code(code)?;
+            }
+            if self
+                .xlsx_format_id
+                .is_some_and(|id| !(1..164).contains(&id))
+            {
+                return Err("XLSX built-in format ID must be from 1 through 163".into());
+            }
+        } else if self.format_code.is_some() || self.xlsx_format_id.is_some() {
+            return Err("number format codes and XLSX format IDs require custom formatting".into());
         }
         for color in [&self.color, &self.fill].into_iter().flatten() {
             if !is_rgb(color) {
@@ -177,6 +210,8 @@ pub(crate) struct FormatRange {
     #[serde(default, deserialize_with = "present")]
     decimals: Option<u8>,
     #[serde(default, deserialize_with = "present")]
+    format_code: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     clear: Option<bool>,
 }
 
@@ -190,7 +225,8 @@ impl FormatRange {
             || self.fill.is_some()
             || self.align.is_some()
             || self.number_format.is_some()
-            || self.decimals.is_some();
+            || self.decimals.is_some()
+            || self.format_code.is_some();
         match self.clear {
             Some(false) => return Err("clear must be true when specified".into()),
             Some(true) if has_attributes => {
@@ -206,8 +242,28 @@ impl FormatRange {
                 return Err("grid color and fill must be #RRGGBB or auto".into());
             }
         }
+        let format = if let Some(code) = &self.format_code {
+            custom::validate_code(code)?;
+            if custom::Pattern::parse(&code.to_ascii_lowercase()).is_none() {
+                return Err(format!(
+                    "Unsupported custom number format {code:?}. Use a decimal mask or a supported date or time format."
+                ));
+            }
+            if self
+                .number_format
+                .is_some_and(|format| format != NumberFormat::Custom)
+            {
+                return Err(
+                    "format_code cannot be combined with a non-custom number format".into(),
+                );
+            }
+            NumberFormat::Custom
+        } else {
+            self.number_format.unwrap_or(NumberFormat::Number)
+        };
         let style = CellStyle {
-            number_format: self.number_format.unwrap_or(NumberFormat::Number),
+            number_format: format,
+            format_code: self.format_code.clone(),
             decimals: self.decimals,
             ..CellStyle::default()
         };
@@ -228,8 +284,15 @@ impl FormatRange {
             }
         }
         style.align = self.align.unwrap_or(style.align);
-        if let Some(format) = self.number_format {
+        if let Some(code) = &self.format_code {
+            style.number_format = NumberFormat::Custom;
+            style.format_code = Some(code.clone());
+            style.xlsx_format_id = None;
+            style.decimals = None;
+        } else if let Some(format) = self.number_format {
             style.number_format = format;
+            style.format_code = None;
+            style.xlsx_format_id = None;
         } else if self.decimals.is_some() && style.number_format == NumberFormat::General {
             style.number_format = NumberFormat::Number;
         }
@@ -264,7 +327,16 @@ impl Document {
             if edit.clear == Some(true) {
                 continue;
             }
+            if edit.decimals.is_some()
+                && edit.number_format.is_none()
+                && old
+                    .as_ref()
+                    .is_some_and(|style| style.number_format == NumberFormat::Custom)
+            {
+                return Err("Change the custom format code or choose a standard number format before setting decimals.".into());
+            }
             let style = edit.apply(old.unwrap_or_default());
+            style.validate()?;
             if style != CellStyle::default() {
                 count += 1;
                 if count > GRID_MAX_STYLED_CELLS {
@@ -285,23 +357,46 @@ pub(super) struct CellView<'a> {
     cell: &'a Cell,
     #[serde(skip_serializing_if = "Option::is_none")]
     display: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_warning: Option<&'static str>,
 }
 
 impl Sheet {
     pub(super) fn view_cell<'a>(&self, address: Address, cell: &'a Cell) -> CellView<'a> {
-        let display = match (&cell.value, self.styles.get(&address)) {
-            (Scalar::Number(value), Some(style))
-                if style.number_format != NumberFormat::General =>
+        let mut display = None;
+        let mut display_warning = None;
+        if let Some(style) = self.styles.get(&address) {
+            if style.number_format == NumberFormat::Custom {
+                if let Some(code) = &style.format_code
+                    && let Some(pattern) = custom::Pattern::parse(&code.to_ascii_lowercase())
+                {
+                    if let Scalar::Number(value) = cell.value {
+                        display = pattern.display(value);
+                        if display.is_none() {
+                            display = Some("########".into());
+                            display_warning =
+                                Some("Value is outside the supported Excel 1900 date/time range.");
+                        }
+                    }
+                } else {
+                    display_warning =
+                        Some("Unsupported imported number format. The raw value is shown.");
+                }
+            } else if style.number_format != NumberFormat::General
+                && let Scalar::Number(value) = cell.value
             {
-                number_display(*value, style.number_format, style.decimals.unwrap_or(2))
+                display = number_display(value, style.number_format, style.decimals.unwrap_or(2));
             }
-            _ => None,
-        };
-        CellView { cell, display }
+        }
+        CellView {
+            cell,
+            display,
+            display_warning,
+        }
     }
 }
 
-fn number_display(value: f64, format: NumberFormat, decimals: u8) -> Option<String> {
+fn decimal_digits(value: f64, shift: i32, decimals: u8) -> Option<(Vec<u8>, usize)> {
     if !value.is_finite() {
         return None;
     }
@@ -318,13 +413,7 @@ fn number_display(value: f64, format: NumberFormat, decimals: u8) -> Option<Stri
                     right.parse::<i32>().expect("valid formatted exponent"),
                 )
             });
-    let point = mantissa.find('.').unwrap_or(mantissa.len()) as i32
-        + exponent
-        + if format == NumberFormat::Percent {
-            2
-        } else {
-            0
-        };
+    let point = mantissa.find('.').unwrap_or(mantissa.len()) as i32 + exponent + shift;
     let mut integer_digits = point.max(1) as usize;
     let keep = integer_digits + usize::from(decimals);
     let mut digits = vec![b'0'; (1 - point).max(0) as usize];
@@ -347,6 +436,16 @@ fn number_display(value: f64, format: NumberFormat, decimals: u8) -> Option<Stri
             integer_digits += 1;
         }
     }
+    Some((digits, integer_digits))
+}
+
+fn number_display(value: f64, format: NumberFormat, decimals: u8) -> Option<String> {
+    let shift = if format == NumberFormat::Percent {
+        2
+    } else {
+        0
+    };
+    let (digits, integer_digits) = decimal_digits(value, shift, decimals)?;
     let start = digits[..integer_digits]
         .iter()
         .position(|&digit| digit != b'0')
@@ -388,6 +487,70 @@ mod tests {
         doc.edit(&[json!({"op":"add_sheet","id":"ledger","name":"Ledger"})])
             .unwrap();
         doc
+    }
+
+    #[test]
+    fn custom_formats_preserve_typed_inputs_and_formulas_through_xlsx() {
+        let mut doc = Document::new(32, 32).unwrap();
+        doc.edit(&[
+            json!({"op":"add_sheet","id":"parts","name":"Parts"}),
+            json!({"op":"set_range","sheet":"parts","start":"A1","values":[
+                [17,17,0,59,60,61,0.625,2958466],
+                ["'0017","=A1+1",-1,59.999999,60.5,45321.625,0.999999,2958465],
+            ]}),
+            json!({"op":"format_range","sheet":"parts","range":"A1:A2","format_code":"00000"}),
+            json!({"op":"format_range","sheet":"parts","range":"B1:B2","format_code":"000.00"}),
+            json!({"op":"format_range","sheet":"parts","range":"C1:E2","format_code":"yyyy-mm-dd"}),
+            json!({"op":"format_range","sheet":"parts","range":"F1:F2","format_code":"yyyy-mm-dd hh:mm:ss"}),
+            json!({"op":"format_range","sheet":"parts","range":"G1:G2","format_code":"hh:mm:ss"}),
+            json!({"op":"format_range","sheet":"parts","range":"H1:H2","format_code":"yyyy-mm-dd"}),
+        ]).unwrap();
+        let view = doc.sheet_range("parts", "A1:H2").unwrap();
+        let display = |row: usize, col: usize| view["rows"][row][col]["display"].as_str().unwrap();
+        assert_eq!(display(0, 0), "00017");
+        assert_eq!(view["rows"][0][0]["value"], 17.0);
+        assert_eq!(view["rows"][1][0]["value"], "0017");
+        assert!(view["rows"][1][0].get("display").is_none());
+        assert_eq!(display(1, 1), "018.00");
+        assert_eq!(view["rows"][1][1]["input"], "=A1+1");
+        assert_eq!(display(0, 2), "1900-01-00");
+        assert_eq!(display(0, 3), "1900-02-28");
+        assert_eq!(display(0, 4), "1900-02-29");
+        assert_eq!(display(0, 5), "1900-03-01 00:00:00");
+        assert_eq!(display(1, 2), "########");
+        assert!(view["rows"][1][2]["display_warning"].is_string());
+        assert_eq!(display(1, 3), "1900-02-29");
+        assert_eq!(display(1, 5), "2024-01-30 15:00:00");
+        assert_eq!(display(0, 6), "15:00:00");
+        assert_eq!(display(1, 6), "00:00:00");
+        assert_eq!(display(0, 7), "########");
+        assert_eq!(display(1, 7), "9999-12-31");
+
+        let reopened = Document::from_xlsx(&doc.export_xlsx().unwrap()).unwrap();
+        let actual = reopened.sheet_range("sheet-1", "A1:H2").unwrap();
+        assert_eq!(actual["styles"], view["styles"]);
+        for row in 0..2 {
+            for col in 0..8 {
+                assert_eq!(
+                    actual["rows"][row][col]["value"],
+                    view["rows"][row][col]["value"]
+                );
+                assert_eq!(
+                    actual["rows"][row][col]["display"],
+                    view["rows"][row][col]["display"]
+                );
+            }
+        }
+
+        for patch in [
+            json!({"op":"format_range","sheet":"parts","range":"A1","format_code":"[h]:mm"}),
+            json!({"op":"format_range","sheet":"parts","range":"A1","format_code":"0.0;[Red](0.0)"}),
+            json!({"op":"format_range","sheet":"parts","range":"A1","format_code":"000","decimals":1}),
+            json!({"op":"format_range","sheet":"parts","range":"A1","decimals":2}),
+        ] {
+            assert!(doc.edit(&[patch]).is_err());
+            assert_eq!(doc.sheet_range("parts", "A1:H2").unwrap(), view);
+        }
     }
 
     #[test]
